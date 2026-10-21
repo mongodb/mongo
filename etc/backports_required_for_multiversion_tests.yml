@@ -27,6 +27,8 @@ last-patch:
       ticket: SERVER-134872
     - test_file: jstests/replsets/localhostAuthBypass.js
       ticket: SERVER-134872
+    - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
+      ticket: SERVER-137004
   suites: null
 
 last-continuous:
@@ -261,6 +263,8 @@ last-continuous:
       ticket: SERVER-133600
     - test_file: jstests/fle2/create_encrypted_collection.js
       ticket: SERVER-130498
+    - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
+      ticket: SERVER-137004
   suites: null
 last-lts:
   all:
@@ -1004,4 +1008,6 @@ last-lts:
       ticket: SERVER-133600
     - test_file: jstests/fle2/create_encrypted_collection.js
       ticket: SERVER-130498
+    - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
+      ticket: SERVER-137004
   suites: null
