@@ -2023,7 +2023,8 @@ selects.config_setting_group(
 
 disable_streams(
     name = "disable_streams",
-    build_setting_default = False,
+    # Streams is disabled throughout v8.3, including general unit-test builds.
+    build_setting_default = True,
 )
 
 config_setting(

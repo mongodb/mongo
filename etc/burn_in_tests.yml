@@ -5,19 +5,6 @@ selector:
     exclude_suites:
       # Requires an HTTP server to be running in the background.
       - queryable_wt
-      # When splitting into multiple suites, each suite will need
-      # its own broker
-      - streams_kafka
-      # This suite requires sidecar containers.
-      - streams_aspio
-      - streams_aspio_iceberg_0
-      - streams_aspio_iceberg_1
-      - streams_aspio_iceberg_2
-      - streams_aspio_iceberg_3
-      - streams_aspio_iceberg_large
-      - streams_aspio_iceberg_5
-      - streams_aspio_utilities
-      - streams_aspio_pubsub
     # Exclude list of etc/evergreen.yml task names.
     exclude_tasks:
     # Exclude list of jstests file names.

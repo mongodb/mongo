@@ -395,6 +395,11 @@ def mongo_cc_library(
             "//bazel/config:build_enterprise_enabled": [],
             "//conditions:default": ["@platforms//:incompatible"],
         })
+        if native.package_name().startswith("src/mongo/db/modules/enterprise/src/streams/"):
+            target_compatible_with += select({
+                "//bazel/config:streams_enabled": [],
+                "//conditions:default": ["@platforms//:incompatible"],
+            })
     elif "modules/atlas" in native.package_name():
         target_compatible_with += select({
             "//bazel/config:build_atlas_required_settings": [],
@@ -603,6 +608,11 @@ def _mongo_cc_binary_and_test(
             "//bazel/config:build_enterprise_enabled": [],
             "//conditions:default": ["@platforms//:incompatible"],
         })
+        if native.package_name().startswith("src/mongo/db/modules/enterprise/src/streams/"):
+            target_compatible_with += select({
+                "//bazel/config:streams_enabled": [],
+                "//conditions:default": ["@platforms//:incompatible"],
+            })
 
         if "modules/enterprise/src/fle" not in native.package_name():
             target_compatible_with += select({

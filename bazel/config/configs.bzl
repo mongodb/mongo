@@ -430,7 +430,8 @@ streams_release_build_provider = provider(
 
 streams_release_build = rule(
     implementation = lambda ctx: streams_release_build_provider(enabled = ctx.build_setting_value),
-    build_setting = config.bool(flag = True),
+    # v8.3 does not support enabling Streams from the command line.
+    build_setting = config.bool(flag = False),
 )
 
 # =========
@@ -443,7 +444,7 @@ disable_streams_provider = provider(
 
 disable_streams = rule(
     implementation = lambda ctx: disable_streams_provider(enabled = ctx.build_setting_value),
-    build_setting = config.bool(flag = True),
+    build_setting = config.bool(flag = False),
 )
 
 # =========
