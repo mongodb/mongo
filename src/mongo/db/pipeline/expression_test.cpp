@@ -191,6 +191,34 @@ TEST(ExpressionConstantTest, ConstantRedaction) {
         BSON("field" << expression->serialize(options)));
 }
 
+TEST(ExpressionConstantTest, CreateShredsCollectionValidatorConstants) {
+    auto expCtx = ExpressionContextForTest{};
+    expCtx.setIsParsingCollectionValidator(true);
+
+    auto constant =
+        ExpressionConstant::create(&expCtx,
+                                   Value(BSON("a" << 1 << "subObj" << BSON("a" << 1) << "subArray"
+                                                  << BSON_ARRAY(BSON("a" << 1)))));
+
+    // A shredded constant has no backing BSON, so reading a field must not materialize anything.
+    Document doc = constant->getValue().getDocument();
+    const auto size = doc.getCurrentApproximateSize();
+    doc["a"];
+    ASSERT_EQ(doc.getCurrentApproximateSize(), size);
+
+    // Nested documents are measured separately, because the outer document memoizes their sizes
+    // into '_snapshottedSize' and a delta taken on it would not observe a nested cache growing.
+    Document nestedInObject = doc["subObj"].getDocument();
+    const auto nestedInObjectSize = nestedInObject.getCurrentApproximateSize();
+    nestedInObject["a"];
+    ASSERT_EQ(nestedInObject.getCurrentApproximateSize(), nestedInObjectSize);
+
+    Document nestedInArray = doc["subArray"].getArray()[0].getDocument();
+    const auto nestedInArraySize = nestedInArray.getCurrentApproximateSize();
+    nestedInArray["a"];
+    ASSERT_EQ(nestedInArray.getCurrentApproximateSize(), nestedInArraySize);
+}
+
 }  // namespace Constant
 
 TEST(ExpressionArray, ExpressionArrayWithAllConstantValuesShouldOptimizeToExpressionConstant) {

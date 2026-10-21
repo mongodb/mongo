@@ -946,19 +946,22 @@ void assertNoRestrictedBinDataSubtype(const BSONElement& elem) {
         }
     }
 }
+
+// Shred values when building collection-validator constants to avoid lazily
+// populating the BSON cache on write paths.
+Value shredForValidator(ExpressionContext* const expCtx, const Value& value) {
+    if (MONGO_unlikely(expCtx->getIsParsingCollectionValidator())) {
+        return value.shred();
+    }
+    return value;
+}
 }  // namespace
 
 intrusive_ptr<Expression> ExpressionConstant::parse(ExpressionContext* const expCtx,
                                                     BSONElement exprElement,
                                                     const VariablesParseState& vps) {
     assertNoRestrictedBinDataSubtype(exprElement);
-    Value exprValue = Value(exprElement);
-    // Shred values when parsing collection-validator constants to avoid lazily
-    // populating the BSON cache on write paths.
-    if (MONGO_unlikely(expCtx->getIsParsingCollectionValidator())) {
-        exprValue = exprValue.shred();
-    }
-    return new ExpressionConstant(expCtx, std::move(exprValue));
+    return new ExpressionConstant(expCtx, Value(exprElement));
 }
 
 
@@ -969,7 +972,7 @@ intrusive_ptr<ExpressionConstant> ExpressionConstant::create(ExpressionContext* 
 }
 
 ExpressionConstant::ExpressionConstant(ExpressionContext* const expCtx, const Value& value)
-    : Expression(expCtx), _value(value) {}
+    : Expression(expCtx), _value(shredForValidator(expCtx, value)) {}
 
 
 intrusive_ptr<Expression> ExpressionConstant::optimize() {
