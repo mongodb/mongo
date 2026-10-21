@@ -15,6 +15,8 @@
  *  requires_standalone,
  * ]
  */
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
+
 const kObj = {
     one: 1,
     nested: {
@@ -32,16 +34,25 @@ const kObj = {
 
 const kSlots = 5;
 
+// 36-character hex strings, differing only in the last digit, so that each slot maps to a distinct
+// UUID. The last group is completed with the slot index.
+const kUuidHexPrefix = "0e3b9063-8abd-4eb3-9f9f-f4c59fd30a6";
+
 export const $config = (function() {
     function setup(db, collName) {
+        this.binDataConvertEnabled = FeatureFlagUtil.isPresentAndEnabled(db, "BinDataConvert");
+
         for (let i = 0; i < 200; ++i) {
+            const uuidHex = kUuidHexPrefix + (i % kSlots);
             assert.commandWorked(db[collName].insert({
                 _id: i,
                 a: i,
                 one: 1,
                 counter: 0,
                 array: [0, i],
-                obj: {slot: "s" + (i % kSlots), deep: i % kSlots}
+                obj: {slot: "s" + (i % kSlots), deep: i % kSlots},
+                uuidHex: uuidHex,
+                uuid: UUID(uuidHex)
             }));
         }
 
@@ -98,7 +109,24 @@ export const $config = (function() {
                                   ]
                               }
                           }
-                        }
+                        },
+                        ...(this.binDataConvertEnabled ? [
+                            {
+                              $eq: ["$uuid", {$toUUID: "$uuidHex"}]
+                            },
+                            {
+                              $eq: [
+                                  "$uuid",
+                                  {
+                                    $convert: {
+                                        input: "$uuidHex",
+                                        to: {type: "binData", subtype: 4},
+                                        format: "uuid"
+                                    }
+                                  }
+                              ]
+                            }
+                        ] : [])
                     ]
                 }
             }
@@ -130,6 +158,17 @@ export const $config = (function() {
                 db[collName].update(
                     {_id: 5},
                     {$set: {"obj.slot": "s" + slot, "obj.deep": (slot + 1) % kSlots}}),
+                ErrorCodes.DocumentValidationFailure);
+
+            if (!this.binDataConvertEnabled) {
+                return;
+            }
+            const uuidHex = kUuidHexPrefix + slot;
+            assert.commandWorked(
+                db[collName].update({_id: 6}, {$set: {uuidHex: uuidHex, uuid: UUID(uuidHex)}}));
+            // 'uuidHex' no longer converts to the stored 'uuid'.
+            assert.commandFailedWithCode(
+                db[collName].update({_id: 6}, {$set: {uuidHex: kUuidHexPrefix + "f"}}),
                 ErrorCodes.DocumentValidationFailure);
         }
     };
