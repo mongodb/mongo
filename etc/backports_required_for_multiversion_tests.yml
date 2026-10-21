@@ -47,6 +47,8 @@ last-patch:
       ticket: SERVER-125858
     - test_file: jstests/core/query/group_sbe_accumulator_limit.js
       ticket: SERVER-118700
+    - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
+      ticket: SERVER-137004
     - test_file: jstests/core/query/parsing/write_command_duplicate_stmt_ids_validation.js
       ticket: SERVER-131326
     - test_file: jstests/core/query/query_settings/query_settings_raw_data.js
@@ -166,6 +168,8 @@ last-continuous:
       ticket: SERVER-125858
     - test_file: jstests/core/query/group_sbe_accumulator_limit.js
       ticket: SERVER-118700
+    - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
+      ticket: SERVER-137004
     - test_file: jstests/core/query/parsing/write_command_duplicate_stmt_ids_validation.js
       ticket: SERVER-131326
     - test_file: jstests/core/query/query_settings/query_settings_raw_data.js
@@ -531,6 +535,8 @@ last-lts:
       ticket: SERVER-92147
     - test_file: jstests/core/query/internal_apply_oplog_update.js
       ticket: SERVER-107211
+    - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
+      ticket: SERVER-137004
     - test_file: jstests/core/query/json_schema/json_schema.js
       ticket: SERVER-98676
     - test_file: jstests/core/query/notablescan_sbe_consistency.js

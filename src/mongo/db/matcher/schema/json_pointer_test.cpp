@@ -7,6 +7,16 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/duration.h"
+#include "mongo/util/timer.h"
+
+#include <algorithm>
+#include <string>
+#include <string_view>
+
+#if defined(__linux__)
+#include <ctime>
+#endif
 
 namespace mongo {
 namespace {
@@ -45,6 +55,26 @@ TEST(JSONPointerTest, EscapeCharacterParse) {
     assertPointerEvaluatesTo("/test~00~0~1~11~00", obj, "test~0~//1~0", 6);
 }
 
+TEST(JSONPointerTest, EscapeSequencesDecodeLeftToRight) {
+    BSONObj obj =
+        BSON("~/" << 1 << "/~" << 2 << "/0" << 3 << "~~" << 4 << "//" << 5 << "~1~0" << 6);
+    assertPointerEvaluatesTo("/~0~1", obj, "~/", 1);
+    assertPointerEvaluatesTo("/~1~0", obj, "/~", 2);
+    assertPointerEvaluatesTo("/~10", obj, "/0", 3);
+    assertPointerEvaluatesTo("/~0~0", obj, "~~", 4);
+    assertPointerEvaluatesTo("/~1~1", obj, "//", 5);
+    assertPointerEvaluatesTo("/~01~00", obj, "~1~0", 6);
+}
+
+TEST(JSONPointerTest, EscapesAreDecodedPerSegment) {
+    JSONPointer pointer("/a~1b/c~0d/~01");
+    auto ref = pointer.toFieldRef();
+    ASSERT_EQ(ref.numParts(), 3U);
+    ASSERT_EQ(ref.getPart(0), "a/b");
+    ASSERT_EQ(ref.getPart(1), "c~d");
+    ASSERT_EQ(ref.getPart(2), "~1");
+}
+
 TEST(JSONPointerTest, EmptyKeyTest) {
     BSONObj blankKeysObj = BSON("transit" << BSON("" << 1) << "" << BSON("" << 2));
     assertPointerEvaluatesTo("/transit/", blankKeysObj, "", 1);
@@ -77,6 +107,11 @@ TEST(JSONPointerTest, InvalidPointerThrows) {
     ASSERT_THROWS_CODE(JSONPointer("/ran~dom/valid"), AssertionException, 51063);
     ASSERT_THROWS_CODE(JSONPointer("/ran~0~dom/random"), AssertionException, 51063);
     ASSERT_THROWS_CODE(JSONPointer("/ran~1~dom/random"), AssertionException, 51063);
+    ASSERT_THROWS_CODE(JSONPointer("/~"), AssertionException, 51063);
+    ASSERT_THROWS_CODE(JSONPointer("/~~1"), AssertionException, 51063);
+    ASSERT_THROWS_CODE(JSONPointer("/~0~"), AssertionException, 51063);
+    ASSERT_THROWS_CODE(JSONPointer("/~1~2"), AssertionException, 51063);
+    ASSERT_THROWS_CODE(JSONPointer("/a/~"), AssertionException, 51063);
 }
 
 TEST(JSONPointerTest, AcceptsPointerAtMaxDepth) {
@@ -161,6 +196,71 @@ TEST(JSONPointerTest, ToFieldRefBuildsCorrectRef) {
     JSONPointer pointer{"/first/second"};
     FieldRef ref{"first.second"};
     ASSERT_EQ(pointer.toFieldRef(), ref);
+}
+
+// CPU time used by the calling thread. Unlike wall-clock time, it doesn't grow while the thread
+// is descheduled, so a loaded machine doesn't skew the measurements below.
+Nanoseconds threadCPUTime() {
+#if defined(__linux__)
+    struct timespec t;
+    invariant(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0);
+    return Seconds(t.tv_sec) + Nanoseconds(t.tv_nsec);
+#else
+    static const Timer timer;
+    return timer.elapsed();
+#endif
+}
+
+// Unescaping must be linear in the input length. These tests parse a single segment of escape pairs
+// at two sizes and compare the times. Growing the input 10x should grow the time about 10x if
+// parsing is linear and about 100x if it is quadratic; the 25x limit leaves headroom for cache and
+// allocation effects on the larger input while still catching quadratic growth.
+constexpr size_t kSmallEscapePairs = 32 * 1024;
+constexpr size_t kInputGrowth = 10;
+constexpr int kMaxTimeGrowth = 25;
+
+// Each size is parsed several times and the fastest run is kept, which discards runs slowed by
+// one-off effects such as page faults.
+constexpr int kRunsPerSize = 5;
+
+// Returns the fastest time to parse a pointer to a single segment of 'numPairs' copies of
+// 'escape', checking that the segment decodes to 'numPairs' copies of 'unescaped'.
+Nanoseconds fastestParseTime(std::string_view escape, char unescaped, size_t numPairs) {
+    std::string pointerStr = "/";
+    pointerStr.reserve(1 + escape.size() * numPairs);
+    for (size_t i = 0; i < numPairs; ++i) {
+        pointerStr.append(escape.data(), escape.size());
+    }
+
+    auto fastest = Nanoseconds::max();
+    for (int run = 0; run < kRunsPerSize; ++run) {
+        auto start = threadCPUTime();
+        JSONPointer pointer(pointerStr);
+        fastest = std::min(fastest, threadCPUTime() - start);
+
+        auto ref = pointer.toFieldRef();
+        ASSERT_EQ(ref.numParts(), 1U);
+        auto part = ref.getPart(0);
+        ASSERT_EQ(part.size(), numPairs);
+        ASSERT_TRUE(std::all_of(part.begin(), part.end(), [&](char c) { return c == unescaped; }));
+    }
+    return fastest;
+}
+
+void assertEscapedSegmentParsesInLinearTime(std::string_view escape, char unescaped) {
+    auto smallTime = fastestParseTime(escape, unescaped, kSmallEscapePairs);
+    auto largeTime = fastestParseTime(escape, unescaped, kSmallEscapePairs * kInputGrowth);
+    ASSERT_LT(largeTime, smallTime * kMaxTimeGrowth)
+        << "parsing " << kInputGrowth << "x as many escape pairs took " << largeTime
+        << " compared to " << smallTime;
+}
+
+TEST(JSONPointerTest, LongSegmentOfEscapedSlashesParsesInLinearTime) {
+    assertEscapedSegmentParsesInLinearTime("~1", '/');
+}
+
+TEST(JSONPointerTest, LongSegmentOfEscapedTildesParsesInLinearTime) {
+    assertEscapedSegmentParsesInLinearTime("~0", '~');
 }
 
 }  // namespace
