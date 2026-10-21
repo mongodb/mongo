@@ -326,5 +326,45 @@ TEST_F(LiteParsedRankFusionTest, ValidateSucceedsWithMultipleValidPipelines) {
     liteParsed->validate(getExpCtx()->getOperationContext());  // Should not throw.
 }
 
+TEST_F(LiteParsedRankFusionTest, IsSearchStageReflectsExecutedHeadNotBsonOrder) {
+    // isSearchStage() gates whether view-on-view resolution skips prepending the view (relying on
+    // $_internalSearchIdLookup instead). It must reflect the pipeline the desugarer executes as the
+    // head -- the name-sorted-first one -- not the BSON-order-first one. Here the $search decoy is
+    // written first in the BSON but sorts last ("zzz_..."); the $match head sorts first
+    // ("aaa_..."). A BSON-order answer would report "search" and cause the view filter to be
+    // skipped while the unfiltered $match head runs on the base collection.
+    auto spec = fromjson(R"({
+        $rankFusion: {
+            input: {
+                pipelines: {
+                    zzz_search_decoy: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    aaa_leak_match: [{$match: {}}, {$sort: {_id: 1}}]
+                }
+            }
+        }
+    })");
+    auto nss = getExpCtx()->getNamespaceString();
+    auto liteParsed = LiteParsedRankFusion::parse(nss, spec.firstElement(), {});
+    ASSERT_FALSE(liteParsed->isSearchStage());
+}
+
+TEST_F(LiteParsedRankFusionTest, IsSearchStageTrueWhenExecutedHeadIsSearch) {
+    // Sanity check the other direction: when the name-sorted-first pipeline is the search one, the
+    // head is a mongot pipeline and isSearchStage() must be true.
+    auto spec = fromjson(R"({
+        $rankFusion: {
+            input: {
+                pipelines: {
+                    aaa_search: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    zzz_match: [{$match: {}}, {$sort: {_id: 1}}]
+                }
+            }
+        }
+    })");
+    auto nss = getExpCtx()->getNamespaceString();
+    auto liteParsed = LiteParsedRankFusion::parse(nss, spec.firstElement(), {});
+    ASSERT_TRUE(liteParsed->isSearchStage());
+}
+
 }  // namespace
 }  // namespace mongo

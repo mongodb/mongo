@@ -293,5 +293,43 @@ TEST_F(LiteParsedScoreFusionTest, ValidateSucceedsWithMultipleValidPipelines) {
     liteParsed->validate(getExpCtx()->getOperationContext());  // Should not throw.
 }
 
+TEST_F(LiteParsedScoreFusionTest, IsSearchStageReflectsExecutedHeadNotBsonOrder) {
+    // isSearchStage() must reflect the desugarer's head (name-sorted-first), not the BSON-order
+    // -first pipeline. The $search decoy is written first in the BSON but sorts last ("zzz_...");
+    // the scored $match head sorts first ("aaa_..."). A BSON-order answer would report "search" and
+    // skip the view filter while the unfiltered head runs on the base collection.
+    auto spec = fromjson(R"({
+        $scoreFusion: {
+            input: {
+                pipelines: {
+                    zzz_search_decoy: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    aaa_leak_match: [{$match: {}}, {$score: {}}]
+                },
+                normalization: "none"
+            }
+        }
+    })");
+    auto nss = getExpCtx()->getNamespaceString();
+    auto liteParsed = LiteParsedScoreFusion::parse(nss, spec.firstElement(), {});
+    ASSERT_FALSE(liteParsed->isSearchStage());
+}
+
+TEST_F(LiteParsedScoreFusionTest, IsSearchStageTrueWhenExecutedHeadIsSearch) {
+    auto spec = fromjson(R"({
+        $scoreFusion: {
+            input: {
+                pipelines: {
+                    aaa_search: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    zzz_match: [{$match: {}}, {$score: {}}]
+                },
+                normalization: "none"
+            }
+        }
+    })");
+    auto nss = getExpCtx()->getNamespaceString();
+    auto liteParsed = LiteParsedScoreFusion::parse(nss, spec.firstElement(), {});
+    ASSERT_TRUE(liteParsed->isSearchStage());
+}
+
 }  // namespace
 }  // namespace mongo

@@ -31,14 +31,21 @@ class Pipeline;
 class ScoreFusionStageParams : public StageParams {
 public:
     ScoreFusionStageParams(ScoreFusionSpec spec,
+                           const std::vector<std::string>& pipelineNames,
                            const std::vector<OwnedLiteParsedPipeline>& pipelines,
                            BSONObj originalBson)
-        : _spec(std::move(spec)), _originalBson(std::move(originalBson)) {
-        _pipelines.reserve(pipelines.size());
-        for (const auto& ownedPipeline : pipelines) {
-            _pipelines.push_back(ownedPipeline->clone());
-        }
-    }
+        : _spec(std::move(spec)),
+          _namedPipelines([&]() {
+              tassert(13075701,
+                      "$scoreFusion: mismatch between pipelineNames and pipelines",
+                      pipelineNames.size() == pipelines.size());
+              std::map<std::string, LiteParsedPipeline> namedPipelines;
+              for (size_t idx = 0; idx < pipelineNames.size(); ++idx) {
+                  namedPipelines.insert_or_assign(pipelineNames[idx], pipelines[idx]->clone());
+              }
+              return namedPipelines;
+          }()),
+          _originalBson(std::move(originalBson)) {}
 
     static const Id& id;
     Id getId() const final {
@@ -48,24 +55,24 @@ public:
     const ScoreFusionSpec& getSpec() const {
         return _spec;
     }
-    const std::vector<LiteParsedPipeline>& getPipelines() const {
-        return _pipelines;
-    }
+
     BSONElement getOriginalBson() const {
         return _originalBson.firstElement();
     }
 
     /**
-     * Builds the input pipelines map from the already-validated LiteParsedPipelines stored on
-     * this object. Used by DocumentSourceScoreFusion::createFromStageParams to avoid re-parsing
-     * the IDL.
+     * Builds the input pipelines map from the already-lite-parsed subpipelines forwarded on this
+     * object (see SERVER-121920), avoiding a second lite-parse of the IDL. Used by
+     * DocumentSourceScoreFusion::createFromStageParams.
      */
     std::map<std::string, std::unique_ptr<Pipeline>> buildInputPipelines(
         const boost::intrusive_ptr<ExpressionContext>& pExpCtx) const;
 
 private:
     ScoreFusionSpec _spec;
-    std::vector<LiteParsedPipeline> _pipelines;
+    // Forwarded from LiteParsedScoreFusion, stored in name-sorted (desugarer execution) order so it
+    // aligns with the name-sorted iteration in buildInputPipelines.
+    const std::map<std::string, LiteParsedPipeline> _namedPipelines;
     BSONObj _originalBson;
 };
 
@@ -73,7 +80,7 @@ private:
  * Lite-parsed representation of the $scoreFusion stage.
  */
 class LiteParsedScoreFusion final
-    : public LiteParsedDocumentSourceNestedPipelines<LiteParsedScoreFusion> {
+    : public LiteParsedDocumentSourceOrderedNestedPipelines<LiteParsedScoreFusion> {
 public:
     static std::unique_ptr<LiteParsedScoreFusion> parse(const NamespaceString& nss,
                                                         const BSONElement& spec,
@@ -82,9 +89,9 @@ public:
     LiteParsedScoreFusion(const BSONElement& spec,
                           const NamespaceString& nss,
                           ScoreFusionSpec parsedSpec,
-                          std::vector<OwnedLiteParsedPipeline> pipelines,
+                          std::map<std::string, OwnedLiteParsedPipeline> namedPipelines,
                           bool extensionsInHybridSearchEnabled = false)
-        : LiteParsedDocumentSourceNestedPipelines(spec, nss, std::move(pipelines)),
+        : LiteParsedDocumentSourceOrderedNestedPipelines(spec, nss, std::move(namedPipelines)),
           _parsedSpec(std::move(parsedSpec)),
           _extensionsInHybridSearchEnabled(extensionsInHybridSearchEnabled) {}
 
@@ -152,7 +159,7 @@ public:
 
     std::unique_ptr<StageParams> getStageParams() const override {
         return std::make_unique<ScoreFusionStageParams>(
-            _parsedSpec, _pipelines, getOriginalBson().wrap().getOwned());
+            _parsedSpec, _pipelineNames, _pipelines, getOriginalBson().wrap().getOwned());
     }
 
     const ScoreFusionSpec& getSpec() const {

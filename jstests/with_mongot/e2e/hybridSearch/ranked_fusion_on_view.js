@@ -281,6 +281,39 @@ const runRankFusionViewTest = (
     );
 })();
 
+// Regression test: the desugarer picks the execution "head" input pipeline (spliced onto the
+// collection scan) by name-sorted order, while the view-resolution classifier used to inspect the
+// BSON-order-first pipeline. When those disagree, a $search decoy written first in the BSON could
+// make the classifier drop the view definition, while the actual head (a $match/$score pipeline)
+// executed unfiltered against the base collection -- leaking view-hidden documents.
+(function testRankFusionViewPipelineOrderingCannotBypassViewFilter() {
+    // Leak pipeline (name-sorted first => desugarer head) matches documents of both a: "foo" and
+    // a: "bar"; the view only exposes a: "foo", so a leak surfaces the a: "bar" documents.
+    runRankFusionViewTest(
+        "search_decoy_bson_first_match_leak_name_first",
+        {
+            zzz_search_decoy: [searchPipelineFoo],
+            aaa_leak_match: [{$match: {$expr: {$gte: ["$x", 0]}}}, {$sort: {x: -1}}],
+        },
+        [{$match: {$expr: {$eq: ["$a", "foo"]}}}],
+        /*checkCorrectness=**/ true,
+        /*isMongotPipeline=**/ true,
+    );
+    // Same divergence with three input pipelines: a $match leak sorts first, a $sort pipeline in the
+    // middle, and the $search decoy written first in the BSON but sorting last.
+    runRankFusionViewTest(
+        "search_decoy_bson_first_match_leak_name_first_three_pipelines",
+        {
+            zzz_search_decoy: [searchPipelineFoo],
+            mmm_sort: [{$sort: {x: 1}}],
+            aaa_leak_match: [{$match: {$expr: {$gte: ["$x", 0]}}}, {$sort: {x: -1}}],
+        },
+        [{$match: {$expr: {$eq: ["$a", "foo"]}}}],
+        /*checkCorrectness=**/ true,
+        /*isMongotPipeline=**/ true,
+    );
+})();
+
 // Test a $unionWith following a $rankFusion to verify that the $rankFusion desugaring doesn't
 // interfere with view resolution of the user provided $unionWith.
 (function testRankFusionViewWithSubsequentUnionOnSameView() {

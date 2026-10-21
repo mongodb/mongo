@@ -218,6 +218,52 @@ TEST_F(SearchTest, IsExtensionMongotPipelineReturnsFalseForSearchFlagDisabled) {
     ASSERT_TRUE(search_helper_bson_obj::isMongotPipeline(ifrContext, pipeline));
 }
 
+TEST_F(SearchTest, IsMongotPipelineClassifiesRankFusionByExecutedHeadNotBsonOrder) {
+    auto ifrContext = IncrementalFeatureRolloutContext::forTest({});
+    auto pipeline = std::vector<BSONObj>{fromjson(R"({
+        $rankFusion: {
+            input: {
+                pipelines: {
+                    z_search_decoy: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    a_leak: [{$match: {}}, {$sort: {_id: 1}}]
+                }
+            }
+        }
+    })")};
+    ASSERT_FALSE(search_helper_bson_obj::isMongotPipeline(ifrContext, pipeline));
+}
+
+TEST_F(SearchTest, IsMongotPipelineClassifiesRankFusionAsMongotWhenExecutedHeadIsSearch) {
+    auto ifrContext = IncrementalFeatureRolloutContext::forTest({});
+    auto pipeline = std::vector<BSONObj>{fromjson(R"({
+        $rankFusion: {
+            input: {
+                pipelines: {
+                    a_search: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    z_match: [{$match: {}}, {$sort: {_id: 1}}]
+                }
+            }
+        }
+    })")};
+    ASSERT_TRUE(search_helper_bson_obj::isMongotPipeline(ifrContext, pipeline));
+}
+
+TEST_F(SearchTest, IsMongotPipelineClassifiesScoreFusionByExecutedHeadNotBsonOrder) {
+    auto ifrContext = IncrementalFeatureRolloutContext::forTest({});
+    auto pipeline = std::vector<BSONObj>{fromjson(R"({
+        $scoreFusion: {
+            input: {
+                pipelines: {
+                    z_search_decoy: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    a_leak: [{$match: {}}, {$score: {score: 1.0}}]
+                },
+                normalization: "none"
+            }
+        }
+    })")};
+    ASSERT_FALSE(search_helper_bson_obj::isMongotPipeline(ifrContext, pipeline));
+}
+
 TEST_F(SearchTest, IsExtensionMongotPipelineReturnsTrueForSearchMeta) {
     auto& flag = feature_flags::gFeatureFlagSearchExtension;
     std::vector<BSONObj> flagValues{BSON("name" << flag.getName() << "value" << true)};

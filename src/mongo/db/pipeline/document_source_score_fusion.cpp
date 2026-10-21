@@ -62,29 +62,29 @@ REGISTER_STAGE_PARAMS_TO_DOCUMENT_SOURCE_MAPPING(scoreFusion,
 std::map<std::string, std::unique_ptr<Pipeline>> parseScoredSelectionPipelines(
     const ScoreFusionSpec& spec, const boost::intrusive_ptr<ExpressionContext>& pExpCtx) {
     // It's important to use an ordered map here, so that we get stability in the desugaring =>
-    // stability in the query shape.
-    std::map<std::string, std::unique_ptr<Pipeline>> inputPipelines;
-    for (const auto& innerPipelineBsonElem : spec.getInput().getPipelines()) {
-        auto bsonPipeline = parsePipelineFromBSON(innerPipelineBsonElem);
-        LiteParsedPipeline liteParsedPipeline(
-            pExpCtx->getNamespaceString(),
-            bsonPipeline,
-            false,
-            LiteParserOptions{.ifrContext = pExpCtx->getIfrContext()});
-        auto pipeline = Pipeline::parseFromLiteParsed(liteParsedPipeline, pExpCtx);
+    // stability in the query shape. We build the ordered map through a shared helper that is also
+    // used during view resolution. This guarantees that both call sites agree on what the ordering
+    // of the inner pipelines should be.
+    return hybrid_scoring_util::getOrderedInputPipelines(
+        spec.getInput().getPipelines(), [&](const BSONElement& innerPipelineBsonElem) {
+            auto bsonPipeline = parsePipelineFromBSON(innerPipelineBsonElem);
+            LiteParsedPipeline liteParsedPipeline(
+                pExpCtx->getNamespaceString(),
+                bsonPipeline,
+                false,
+                LiteParserOptions{.ifrContext = pExpCtx->getIfrContext()});
+            auto pipeline = Pipeline::parseFromLiteParsed(liteParsedPipeline, pExpCtx);
 
-        // Post-condition sanity check: LiteParsedScoreFusion::validate() already asserted the
-        // input pipeline produces score metadata; confirm the fully-parsed pipeline agrees.
-        tassert(
-            10535800,
-            "The metadata dependency tracker determined $scoreFusion input pipeline does not "
-            "generate score metadata, despite the input pipeline stages being previously validated "
-            "as such.",
-            pipeline->generatesMetadataType(DocumentMetadataFields::kScore));
+            // Post-condition sanity check: LiteParsedScoreFusion::validate() already asserted the
+            // input pipeline produces score metadata; confirm the fully-parsed pipeline agrees.
+            tassert(10535800,
+                    "The metadata dependency tracker determined $scoreFusion input pipeline does "
+                    "not generate score metadata, despite the input pipeline stages being "
+                    "previously validated as such.",
+                    pipeline->generatesMetadataType(DocumentMetadataFields::kScore));
 
-        inputPipelines[innerPipelineBsonElem.fieldName()] = std::move(pipeline);
-    }
-    return inputPipelines;
+            return pipeline;
+        });
 }
 
 std::list<boost::intrusive_ptr<DocumentSource>> DocumentSourceScoreFusion::createFromStageParams(

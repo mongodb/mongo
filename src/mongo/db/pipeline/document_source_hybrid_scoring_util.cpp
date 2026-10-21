@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/pipeline/aggregation_request_helper.h"
 #include "mongo/db/pipeline/document_source_geo_near.h"
 #include "mongo/db/pipeline/document_source_internal_inhibit_optimization.h"
 #include "mongo/db/pipeline/document_source_limit.h"
@@ -50,6 +51,12 @@ bool isScoreStage(const boost::intrusive_ptr<DocumentSource>& stage) {
 double getPipelineWeight(const StringMap<double>& weights, const std::string& pipelineName) {
     // If no weight is provided, default to 1.
     return weights.contains(pipelineName) ? weights.at(pipelineName) : 1;
+}
+
+BSONElement firstExecutedInputPipeline(const BSONObj& pipelines) {
+    auto ordered =
+        getOrderedInputPipelines(pipelines, [](const BSONElement& elem) { return elem; });
+    return ordered.empty() ? BSONElement{} : ordered.begin()->second;
 }
 
 StringMap<double> validateWeights(

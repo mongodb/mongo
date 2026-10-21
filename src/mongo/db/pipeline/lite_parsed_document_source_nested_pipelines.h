@@ -219,4 +219,48 @@ protected:
     bool _viewSubpipelineMaterialized = false;
 };
 
+/**
+ * Template for DocumentSources which can reference one or more named child pipelines, where the
+ * order of the pipelines is important. This template is in a separate header because it requires
+ * LiteParsedPipeline to be a complete type.
+ */
+template <typename Derived>
+class LiteParsedDocumentSourceOrderedNestedPipelines
+    : public LiteParsedDocumentSourceNestedPipelines<Derived> {
+public:
+    LiteParsedDocumentSourceOrderedNestedPipelines(
+        const BSONElement& originalBson,
+        boost::optional<NamespaceString> foreignNss,
+        std::map<std::string, OwnedLiteParsedPipeline> namedPipelines)
+        : LiteParsedDocumentSourceNestedPipelines<Derived>(
+              originalBson,
+              std::move(foreignNss),
+              [&]() {
+                  std::vector<OwnedLiteParsedPipeline> orderedPipelines;
+                  orderedPipelines.reserve(namedPipelines.size());
+                  for (auto& kv : namedPipelines) {
+                      orderedPipelines.push_back(std::move(kv.second));
+                  }
+                  return orderedPipelines;
+              }()),
+          _pipelineNames([&]() {
+              std::vector<std::string> orderedPipelineNames;
+              orderedPipelineNames.reserve(namedPipelines.size());
+              for (const auto& kv : namedPipelines) {
+                  orderedPipelineNames.push_back(kv.first);
+              }
+              return orderedPipelineNames;
+          }()) {}
+
+    const std::vector<std::string>& getPipelineNames() const {
+        return _pipelineNames;
+    }
+
+protected:
+    // Names in the same order as the base class's _pipelines (both are built from the same
+    // name-sorted map iteration). The alignment is preserved because _pipelines is only exposed
+    // to non-members through SubPipelinesView, which forbids reordering, insertion, and removal.
+    std::vector<std::string> _pipelineNames;
+};
+
 }  // namespace mongo

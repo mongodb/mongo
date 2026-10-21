@@ -47,16 +47,16 @@ std::unique_ptr<LiteParsedRankFusion> LiteParsedRankFusion::parse(
     auto inputPipesObj = parsedSpec.getInput().getPipelines();
 
     // Only parse input pipelines here. All semantic validation happens in validate().
-    std::vector<OwnedLiteParsedPipeline> ownedPipelines;
-    for (const auto& elem : inputPipesObj) {
-        auto bsonPipeline = parsePipelineFromBSON(elem);
-        ownedPipelines.emplace_back(nss, bsonPipeline, options);
-    }
-
+    // Parse the subpipelines into a name-keyed, alphabetically ordered map, which ensures future
+    // checks involving the head pipeline are consistent with the desugarer's ordering.
+    auto namedPipelines =
+        hybrid_scoring_util::getOrderedInputPipelines(inputPipesObj, [&](const BSONElement& elem) {
+            return OwnedLiteParsedPipeline(nss, parsePipelineFromBSON(elem), options);
+        });
     return std::make_unique<LiteParsedRankFusion>(spec,
                                                   nss,
                                                   std::move(parsedSpec),
-                                                  std::move(ownedPipelines),
+                                                  std::move(namedPipelines),
                                                   extensionsInHybridSearchEnabled);
 }
 
@@ -135,15 +135,13 @@ void LiteParsedRankFusion::validate(const OperationContext* opCtx) const {
 std::map<std::string, std::unique_ptr<Pipeline>> RankFusionStageParams::buildInputPipelines(
     const boost::intrusive_ptr<ExpressionContext>& pExpCtx) const {
     tassert(12192000,
-            "$rankFusion: mismatch between spec and parsed input pipelines",
-            static_cast<size_t>(_spec.getInput().getPipelines().nFields()) == _pipelines.size());
+            "$rankFusion: mismatch between spec and forwarded lite-parsed pipelines",
+            static_cast<size_t>(_spec.getInput().getPipelines().nFields()) ==
+                _namedPipelines.size());
 
     std::map<std::string, std::unique_ptr<Pipeline>> inputPipelines;
-    size_t i = 0;
-    for (const auto& innerPipelineBsonElem : _spec.getInput().getPipelines()) {
-        auto pipeline = Pipeline::parseFromLiteParsed(_pipelines[i], pExpCtx);
-        inputPipelines[innerPipelineBsonElem.fieldName()] = std::move(pipeline);
-        ++i;
+    for (const auto& [name, liteParsedPipeline] : _namedPipelines) {
+        inputPipelines[name] = Pipeline::parseFromLiteParsed(liteParsedPipeline, pExpCtx);
     }
     return inputPipelines;
 }
