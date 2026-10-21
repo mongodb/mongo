@@ -28,6 +28,8 @@
  */
 
 #include <cstddef>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "mongo/db/matcher/schema/json_pointer.h"
@@ -36,29 +38,24 @@
 namespace {
 
 
-//  Check for unespaced '~' characters, then replace all occurrences of '~1' with '/', and '~0'
-//  with '~'.
-std::string replaceEscapeChars(std::string str) {
-    size_t tildaLoc = 0;
-    // Search the string for any '~', and replace it if it is part of '~1'.
-    while ((tildaLoc = str.find('~', tildaLoc)) != std::string::npos) {
+// Unescapes a single JSON Pointer segment in one pass: '~1' becomes '/', '~0' becomes '~', and
+// any other '~' is rejected. Decoding left to right means '~01' yields '~1', as RFC 6901
+// requires.
+std::string replaceEscapeChars(std::string_view str) {
+    std::string out;
+    out.reserve(str.size());
+    for (size_t i = 0; i < str.size(); ++i) {
+        if (str[i] != '~') {
+            out.push_back(str[i]);
+            continue;
+        }
         uassert(51063,
                 "JSONPointer cannot contain unescaped ~ character",
-                str.length() > tildaLoc + 1 &&
-                    (str[tildaLoc + 1] == '0' || str[tildaLoc + 1] == '1'));
-        // If we can replace the '~' in this loop, do it now.
-        if (str[tildaLoc + 1] == '1') {
-            str.replace(tildaLoc, 2, "/");
-        }
-        ++tildaLoc;
+                i + 1 < str.size() && (str[i + 1] == '0' || str[i + 1] == '1'));
+        out.push_back(str[i + 1] == '1' ? '/' : '~');
+        ++i;
     }
-
-    // Replace all '~0' with '~' after all other tilda characters have been removed.
-    size_t escapeLoc = 0;
-    while ((escapeLoc = str.find("~0", escapeLoc)) != std::string::npos) {
-        str.replace(escapeLoc, 2, "~");
-    }
-    return str;
+    return out;
 }
 }  // namespace
 
@@ -68,28 +65,24 @@ JSONPointer::JSONPointer(std::string ptr) {
     // Check if pointer specifies root.
     uassert(51064, "Empty JSONPointers are not supported", ptr.length() != 0);
     uassert(51065, "JSONPointer must start with a '/'", ptr[0] == '/');
+    std::string_view ptrView{ptr};
     size_t startOfKeyIndex = 1;
     size_t nextSlashIndex = 0;
-    std::string key;
-    while ((nextSlashIndex = ptr.find('/', startOfKeyIndex)) != std::string::npos) {
-        key = ptr.substr(startOfKeyIndex, nextSlashIndex - startOfKeyIndex);
-        key = replaceEscapeChars(std::move(key));
-        _parsed.push_back(std::move(key));
+    while ((nextSlashIndex = ptrView.find('/', startOfKeyIndex)) != std::string_view::npos) {
+        _parsed.push_back(
+            replaceEscapeChars(ptrView.substr(startOfKeyIndex, nextSlashIndex - startOfKeyIndex)));
         uassert(51067,
                 str::stream() << "JSONPointer exceeds maximum depth of " << kMaxJSONPointerDepth,
                 _parsed.size() <= kMaxJSONPointerDepth);
         startOfKeyIndex = nextSlashIndex + 1;
     }
     // Parse the last key.
-    nextSlashIndex = ptr.size();
-    key = ptr.substr(startOfKeyIndex, nextSlashIndex - startOfKeyIndex);
-    key = replaceEscapeChars(std::move(key));
-    _parsed.push_back(std::move(key));
+    _parsed.push_back(replaceEscapeChars(ptrView.substr(startOfKeyIndex)));
     uassert(51069,
             str::stream() << "JSONPointer exceeds maximum depth of " << kMaxJSONPointerDepth,
             _parsed.size() <= kMaxJSONPointerDepth);
 
-    _original = ptr;
+    _original = std::move(ptr);
 }
 
 BSONElement JSONPointer::evaluate(const BSONObj& obj) const {
