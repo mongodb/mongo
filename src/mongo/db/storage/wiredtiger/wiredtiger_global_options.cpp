@@ -6,6 +6,7 @@
 #include "mongo/base/error_codes.h"
 #include "mongo/base/status.h"
 #include "mongo/db/storage/wiredtiger/spill_wiredtiger_kv_engine.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_config_string_allowlist.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options_gen.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_kv_engine.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_util.h"
@@ -51,10 +52,7 @@ Status WiredTigerGlobalOptions::store(const moe::Environment& params) {
 }
 
 Status WiredTigerGlobalOptions::validateWiredTigerCompressor(const std::string& value) {
-    if (!(str::equalCaseInsensitive(value, "none"sv) ||
-          str::equalCaseInsensitive(value, "snappy"sv) ||
-          str::equalCaseInsensitive(value, "zlib"sv) ||
-          str::equalCaseInsensitive(value, "zstd"sv))) {
+    if (!wiredtiger_config_validation::isSupportedCompressor(str::toLower(value))) {
         return {ErrorCodes::BadValue,
                 "Compression option must be one of: 'none', 'snappy', 'zlib', or 'zstd'"};
     }
@@ -179,6 +177,11 @@ Status WiredTigerEngineRuntimeConfigParameter::setFromString(std::string_view st
     if (auto s = validateNoNullCharacter(str); !s.isOK())
         return s;
 
+    if (auto s = wiredtiger_config_validation::validateConfigString(
+            wiredtiger_config_validation::Type::kConnection, str);
+        !s.isOK())
+        return s;
+
     LOGV2(22376,
           "WiredTiger engine runtime configuration parameter set",
           "parameter"_attr = name(),
@@ -190,6 +193,11 @@ Status WiredTigerEngineRuntimeConfigParameter::setFromString(std::string_view st
 Status SpillWiredTigerEngineRuntimeConfigParameter::setFromString(
     std::string_view str, const boost::optional<TenantId>&) {
     if (auto s = validateNoNullCharacter(str); !s.isOK())
+        return s;
+
+    if (auto s = wiredtiger_config_validation::validateConfigString(
+            wiredtiger_config_validation::Type::kConnection, str);
+        !s.isOK())
         return s;
 
     LOGV2(10320900,

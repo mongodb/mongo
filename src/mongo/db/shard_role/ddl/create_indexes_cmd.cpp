@@ -64,6 +64,7 @@
 #include "mongo/db/stats/top.h"
 #include "mongo/db/storage/exceptions.h"
 #include "mongo/db/storage/recovery_unit.h"
+#include "mongo/db/storage/storage_engine_init.h"
 #include "mongo/db/storage/storage_parameters_gen.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/timeseries/catalog_helper.h"
@@ -134,6 +135,11 @@ std::vector<BSONObj> parseAndValidateIndexSpecs(OperationContext* opCtx,
         }
 
         parsedIndexSpec = index_key_validate::parseAndValidateIndexSpecs(opCtx, parsedIndexSpec);
+        if (auto storageEngine = parsedIndexSpec[IndexDescriptor::kStorageEngineFieldName];
+            storageEngine.type() == BSONType::object) {
+            uassertStatusOK(
+                validateUserIndexStorageOptions(opCtx->getServiceContext(), storageEngine.Obj()));
+        }
         uassert(ErrorCodes::BadValue,
                 "Can't hide index on system collection",
                 !(ns.isSystem() && !ns.isTimeseriesBucketsCollection()) ||

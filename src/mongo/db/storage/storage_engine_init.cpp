@@ -276,6 +276,20 @@ Status validateStorageOptions(
     return Status::OK();
 }
 
+Status validateUserCollectionStorageOptions(ServiceContext* service,
+                                            const BSONObj& storageEngineOptions) {
+    return validateStorageOptions(service, storageEngineOptions, [](const auto& f, const auto& o) {
+        return f->validateUserCollectionStorageOptions(o);
+    });
+}
+
+Status validateUserIndexStorageOptions(ServiceContext* service,
+                                       const BSONObj& storageEngineOptions) {
+    return validateStorageOptions(service, storageEngineOptions, [](const auto& f, const auto& o) {
+        return f->validateUserIndexStorageOptions(o);
+    });
+}
+
 std::vector<std::string_view> getStorageEngineNames(ServiceContext* svcCtx) {
     const auto& factories = storageFactories(svcCtx);
     std::vector<std::string_view> ret;

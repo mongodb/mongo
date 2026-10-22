@@ -49,6 +49,7 @@ TEST_F(CreateCommandTest, CreateFailsWithEncryptionOptions) {
 TEST_F(CreateCommandTest, LegacyCreateSucceedsWithEncryptionOptions) {
     unittest::ServerParameterGuard controller{"featureFlagBanEncryptionOptionsInCollectionCreation",
                                               false};
+    unittest::ServerParameterGuard disabled{"wiredTigerDisableSecureConfigStringHandling", true};
     auto opCtx = operationContext();
     // Drop config.system.indexBuilds collection.
 

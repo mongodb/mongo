@@ -25,7 +25,9 @@
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
 #include "mongo/db/shard_role/shard_catalog/create_collection.h"
+#include "mongo/db/shard_role/shard_catalog/index_descriptor.h"
 #include "mongo/db/shard_role/shard_catalog/operation_sharding_state.h"
+#include "mongo/db/storage/storage_engine_init.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/db/timeseries/timeseries_gen.h"
 #include "mongo/idl/command_generic_argument.h"
@@ -51,6 +53,27 @@ namespace {
 using namespace std::literals::string_view_literals;
 
 MONGO_FAIL_POINT_DEFINE(preImagesEnabledOnAllCollectionsByDefault);
+
+/**
+ * Rejects 'storageEngine' options in the request that users may not set.
+ */
+void validateUserSuppliedStorageEngineOptions(OperationContext* opCtx, const CreateCommand& cmd) {
+    auto service = opCtx->getServiceContext();
+    if (auto storageEngine = cmd.getStorageEngine()) {
+        uassertStatusOK(validateUserCollectionStorageOptions(service, *storageEngine));
+    }
+    if (auto indexOptionDefaults = cmd.getIndexOptionDefaults()) {
+        if (auto storageEngine = indexOptionDefaults->getStorageEngine()) {
+            uassertStatusOK(validateUserIndexStorageOptions(service, *storageEngine));
+        }
+    }
+    if (auto idIndex = cmd.getIdIndex()) {
+        if (auto storageEngine = (*idIndex)[IndexDescriptor::kStorageEngineFieldName];
+            storageEngine.type() == BSONType::object) {
+            uassertStatusOK(validateUserIndexStorageOptions(service, storageEngine.Obj()));
+        }
+    }
+}
 
 constexpr auto kCreateCommandHelp =
     "explicitly creates a collection or view\n"
@@ -328,6 +351,8 @@ public:
                         "when the 'clusteredIndex' option is specified",
                         cmd.getTimeseries() || cmd.getClusteredIndex());
             }
+
+            validateUserSuppliedStorageEngineOptions(opCtx, cmd);
 
             // Validate _id index spec and fill in missing fields.
             if (cmd.getIdIndex()) {

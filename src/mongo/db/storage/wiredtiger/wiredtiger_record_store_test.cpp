@@ -25,6 +25,7 @@
 #include "mongo/stdx/thread.h"
 #include "mongo/unittest/barrier.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 
@@ -99,6 +100,8 @@ TEST(WiredTigerRecordStoreTest, GenerateCreateStringOverridesValueFormat) {
 }
 
 TEST(WiredTigerRecordStoreTest, ConfigStringValueFormatOverridesUserSuppliedFormat) {
+    // The server overrides a user-supplied value_format.
+    unittest::ServerParameterGuard disabled{"wiredTigerDisableSecureConfigStringHandling", true};
     const auto harnessHelper(newRecordStoreHarnessHelper());
 
     // User-supplied 'value_format' must be silently overridden to 'u' by generateCreateString -
