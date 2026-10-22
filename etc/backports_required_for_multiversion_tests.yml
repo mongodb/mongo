@@ -21,6 +21,10 @@
 #
 last-patch:
   all:
+    - test_file: jstests/core/query/boolean_simplifier_tautology.js
+      ticket: SERVER-131802
+    - test_file: jstests/core/query/bson_size_limit_agg.js
+      ticket: SERVER-130677
     - test_file: jstests/fle2/create_encrypted_collection.js
       ticket: SERVER-130498
     - test_file: jstests/sharding/localhostAuthBypass.js
