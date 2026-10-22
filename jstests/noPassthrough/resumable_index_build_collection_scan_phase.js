@@ -54,6 +54,9 @@ runTests([{a: [1, 2], b: 1}, {a: 2, b: [1, 2]}], [{a: 1}, {b: 1}], "_multikey_mi
 runTests([{a: [1, 2], b: {c: [3, 4]}, d: ""}, {e: "", f: [[]], g: null, h: 8}],
          [{"$**": 1}, {h: 1}],
          "_wildcard");
+runTests([{a: [1, 2], b: {c: [3, 4]}, d: ""}, {a: [5, 6], e: "", f: [[]], g: null, h: 8}],
+         [{"$**": 1}, {h: 1}],
+         "_wildcard_shared_multikey_path");
 if (columnstoreEnabled) {
     runTests([{a: 1, b: 1}, {a: 2, b: 2}], [{"$**": "columnstore"}, {b: 1}], "_columnstore");
 }

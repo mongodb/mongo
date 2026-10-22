@@ -1001,6 +1001,11 @@ SortedDataIndexAccessMethod::BulkBuilderImpl::BulkBuilderImpl(const IndexCatalog
       _sorter(
           _makeSorter(maxMemoryUsageBytes, dbName, stateInfo.getFileName(), stateInfo.getRanges())),
       _isMultiKey(stateInfo.getIsMultikey()),
+      _hasMultiKeyMetadataKeys(_isMultiKey &&
+                               entry->descriptor()->getAccessMethodName() == IndexNames::WILDCARD),
+      _wildcardMultikeyMetadataRecordId(record_id_helpers::reservedIdFor(
+          record_id_helpers::ReservationId::kWildcardMultikeyMetadataId,
+          iam->getSortedDataInterface()->rsKeyFormat())),
       _indexMultikeyPaths(createMultikeyPaths(stateInfo.getMultikeyPaths())) {
     countResumedBuildInStats();
 }
