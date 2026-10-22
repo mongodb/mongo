@@ -30,8 +30,15 @@
 #pragma once
 
 #include "mongo/base/status.h"
+#include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/document_source.h"
+#include "mongo/db/pipeline/lite_parsed_pipeline.h"
 #include "mongo/util/modules.h"
+
+#include <map>
+#include <string>
+#include <type_traits>
+#include <vector>
 
 namespace mongo::hybrid_scoring_util {
 
@@ -47,6 +54,52 @@ bool isScoreStage(const boost::intrusive_ptr<DocumentSource>& stage);
  * Return pipeline's associated weight, if it exists. Otherwise, return a default of 1.
  */
 double getPipelineWeight(const StringMap<double>& weights, const std::string& pipelineName);
+
+/**
+ * Builds the canonical ordered view of a $rankFusion/$scoreFusion 'input.pipelines' object: a
+ * std::map keyed by pipeline name, whose value for each entry is produced by
+ * 'makeValue(pipelineElem)' where 'pipelineElem' is that pipeline's BSONElement. Because the
+ * container is a std::map<std::string, ...>, iteration and begin() yield pipelines in
+ * name-sorted order.
+ *
+ * This is the single source of truth for how input pipelines are ordered. Every consumer that
+ * needs the ordering -- the desugarer (value = a parsed Pipeline) and the view-resolution
+ * classifier (value = the pipeline's BSONElement) -- constructs its map through this function,
+ * so no consumer can reimplement the ordering and drift out of agreement about which pipeline
+ * is the head.
+ *
+ * Duplicate pipeline names collapse to a single (last-wins) entry unless makeValue rejects them.
+ * Callers requiring unique names must validate them explicitly, as the full
+ * $rankFusion/$scoreFusion parsers do in their makeValue callbacks.
+ */
+template <typename MakeValue>
+auto getOrderedInputPipelines(const BSONObj& pipelines, MakeValue&& makeValue)
+    -> std::map<std::string, std::invoke_result_t<MakeValue&, const BSONElement&>> {
+    std::map<std::string, std::invoke_result_t<MakeValue&, const BSONElement&>> ordered;
+    for (const auto& pipelineElem : pipelines) {
+        ordered.insert_or_assign(std::string{pipelineElem.fieldNameStringData()},
+                                 makeValue(pipelineElem));
+    }
+    return ordered;
+}
+
+/**
+ * Parses each pipeline in the provided $rankFusion/$scoreFusion 'input.pipelines' object into a
+ * LiteParsedPipeline, returning the pipelines in alphabetical by pipeline name; see
+ * getOrderedInputPipelines()).
+ */
+std::vector<LiteParsedPipeline> orderedLiteParsedInputPipelines(const BSONObj& pipelines,
+                                                                const NamespaceString& nss,
+                                                                const LiteParserOptions& opts);
+
+/**
+ * Returns the BSONElement for the pipeline the desugarer executes as the head (see
+ * getOrderedInputPipelines()), or an EOO (missing) element if 'pipelines' is empty. Code
+ * deciding whether a view definition can be elided in favor of the filter re-applied by
+ * $_internalSearchIdLookup must derive the head from here so it agrees with what the desugarer
+ * actually executes.
+ */
+BSONElement firstExecutedInputPipeline(const BSONObj& pipelines);
 
 /**
  * Verifies that each entry in inputWeights specifies a numerical weight value associated with a

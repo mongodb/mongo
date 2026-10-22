@@ -32,6 +32,7 @@
 #include "mongo/base/string_data.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/pipeline/aggregation_request_helper.h"
 #include "mongo/db/pipeline/document_source_geo_near.h"
 #include "mongo/db/pipeline/document_source_internal_inhibit_optimization.h"
 #include "mongo/db/pipeline/document_source_limit.h"
@@ -68,6 +69,27 @@ bool isScoreStage(const boost::intrusive_ptr<DocumentSource>& stage) {
 double getPipelineWeight(const StringMap<double>& weights, const std::string& pipelineName) {
     // If no weight is provided, default to 1.
     return weights.contains(pipelineName) ? weights.at(pipelineName) : 1;
+}
+
+std::vector<LiteParsedPipeline> orderedLiteParsedInputPipelines(const BSONObj& pipelines,
+                                                                const NamespaceString& nss,
+                                                                const LiteParserOptions& opts) {
+    auto ordered = getOrderedInputPipelines(pipelines, [&](const BSONElement& elem) {
+        return LiteParsedPipeline(nss, parsePipelineFromBSON(elem), false, opts);
+    });
+
+    std::vector<LiteParsedPipeline> out;
+    out.reserve(ordered.size());
+    for (auto& kv : ordered) {
+        out.push_back(std::move(kv.second));
+    }
+    return out;
+}
+
+BSONElement firstExecutedInputPipeline(const BSONObj& pipelines) {
+    auto ordered =
+        getOrderedInputPipelines(pipelines, [](const BSONElement& elem) { return elem; });
+    return ordered.empty() ? BSONElement{} : ordered.begin()->second;
 }
 
 StringMap<double> validateWeights(

@@ -36,6 +36,7 @@
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/pipeline/search/document_source_internal_search_id_lookup.h"
 #include "mongo/db/pipeline/search/document_source_internal_search_mongot_remote.h"
+#include "mongo/db/pipeline/search/search_helper_bson_obj.h"
 #include "mongo/db/query/search/mongot_options.h"
 #include "mongo/transport/mock_session.h"
 #include "mongo/unittest/unittest.h"
@@ -127,6 +128,52 @@ TEST_F(SearchTest, ShouldFailToParseIfSpecIsNotObject) {
     ASSERT_THROWS_CODE(DocumentSourceSearch::createFromBson(specObj.firstElement(), getExpCtx()),
                        AssertionException,
                        ErrorCodes::FailedToParse);
+}
+
+TEST_F(SearchTest, IsMongotPipelineClassifiesRankFusionByExecutedHeadNotBsonOrder) {
+    auto ifrContext = std::make_shared<IncrementalFeatureRolloutContext>(std::vector<BSONObj>{});
+    auto pipeline = std::vector<BSONObj>{fromjson(R"({
+        $rankFusion: {
+            input: {
+                pipelines: {
+                    z_search_decoy: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    a_leak: [{$match: {}}, {$sort: {_id: 1}}]
+                }
+            }
+        }
+    })")};
+    ASSERT_FALSE(search_helper_bson_obj::isMongotPipeline(ifrContext, pipeline));
+}
+
+TEST_F(SearchTest, IsMongotPipelineClassifiesRankFusionAsMongotWhenExecutedHeadIsSearch) {
+    auto ifrContext = std::make_shared<IncrementalFeatureRolloutContext>(std::vector<BSONObj>{});
+    auto pipeline = std::vector<BSONObj>{fromjson(R"({
+        $rankFusion: {
+            input: {
+                pipelines: {
+                    a_search: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    z_match: [{$match: {}}, {$sort: {_id: 1}}]
+                }
+            }
+        }
+    })")};
+    ASSERT_TRUE(search_helper_bson_obj::isMongotPipeline(ifrContext, pipeline));
+}
+
+TEST_F(SearchTest, IsMongotPipelineClassifiesScoreFusionByExecutedHeadNotBsonOrder) {
+    auto ifrContext = std::make_shared<IncrementalFeatureRolloutContext>(std::vector<BSONObj>{});
+    auto pipeline = std::vector<BSONObj>{fromjson(R"({
+        $scoreFusion: {
+            input: {
+                pipelines: {
+                    z_search_decoy: [{$search: {index: "idx", text: {query: "a", path: "b"}}}],
+                    a_leak: [{$match: {}}, {$score: {score: 1.0}}]
+                },
+                normalization: "none"
+            }
+        }
+    })")};
+    ASSERT_FALSE(search_helper_bson_obj::isMongotPipeline(ifrContext, pipeline));
 }
 
 // Each internal routing field must be individually rejected when supplied by an external client.

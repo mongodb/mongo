@@ -43,6 +43,7 @@
 #include "mongo/db/pipeline/pipeline_factory.h"
 #include "mongo/db/pipeline/score_fusion_pipeline_builder.h"
 #include "mongo/db/query/allowed_contexts.h"
+#include "mongo/util/string_map.h"
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
@@ -70,17 +71,10 @@ std::unique_ptr<DocumentSourceScoreFusion::LiteParsed> DocumentSourceScoreFusion
     auto opts = options;
     opts.makeSubpipelineOwned = true;
 
-    // Parse each pipeline.
-    std::vector<LiteParsedPipeline> liteParsedPipelines;
-    std::transform(inputPipesObj.begin(),
-                   inputPipesObj.end(),
-                   std::back_inserter(liteParsedPipelines),
-                   [nss, opts](const auto& elem) {
-                       return LiteParsedPipeline(nss, parsePipelineFromBSON(elem), false, opts);
-                   });
-
+    // Parse the subpipelines into an alphabetically ordered vector, which ensures future checks
+    // involving the head pipeline are consistent with the desugarer's ordering.
     return std::make_unique<DocumentSourceScoreFusion::LiteParsed>(
-        spec, nss, std::move(liteParsedPipelines));
+        spec, nss, hybrid_scoring_util::orderedLiteParsedInputPipelines(inputPipesObj, nss, opts));
 }
 
 /**
@@ -125,55 +119,56 @@ static void scoreFusionBsonPipelineValidator(const std::vector<BSONObj>& pipelin
 std::map<std::string, std::unique_ptr<Pipeline>> parseAndValidateScoredSelectionPipelines(
     const ScoreFusionSpec& spec, const boost::intrusive_ptr<ExpressionContext>& pExpCtx) {
     // It's important to use an ordered map here, so that we get stability in the desugaring =>
-    // stability in the query shape.
-    std::map<std::string, std::unique_ptr<Pipeline>> inputPipelines;
-    for (const auto& innerPipelineBsonElem : spec.getInput().getPipelines()) {
-        auto bsonPipeline = parsePipelineFromBSON(innerPipelineBsonElem);
-        // Ensure that all pipelines are valid scored selection pipelines.
-        scoreFusionBsonPipelineValidator(bsonPipeline, pExpCtx);
+    // stability in the query shape. We build the ordered map through a shared helper that is also
+    // used during view resolution. This guarantees that both call sites agree on what the ordering
+    // of the inner pipelines should be.
+    StringSet seenNames;
+    return hybrid_scoring_util::getOrderedInputPipelines(
+        spec.getInput().getPipelines(), [&](const BSONElement& innerPipelineBsonElem) {
+            auto bsonPipeline = parsePipelineFromBSON(innerPipelineBsonElem);
+            // Ensure that all pipelines are valid scored selection pipelines.
+            scoreFusionBsonPipelineValidator(bsonPipeline, pExpCtx);
 
-        LiteParsedPipeline liteParsedPipeline =
-            LiteParsedPipeline(pExpCtx->getNamespaceString(),
-                               bsonPipeline,
-                               false,
-                               LiteParserOptions{.ifrContext = pExpCtx->getIfrContext()});
+            LiteParsedPipeline liteParsedPipeline =
+                LiteParsedPipeline(pExpCtx->getNamespaceString(),
+                                   bsonPipeline,
+                                   false,
+                                   LiteParserOptions{.ifrContext = pExpCtx->getIfrContext()});
 
-        if (liteParsedPipeline.hasExtensionVectorSearchStage()) {
-            // If any input pipeline has an extension $vectorSearch stage, we perform the IFR flag
-            // retry kickback to use legacy $vectorSearch instead.
-            // TODO SERVER-117661: Implement support for extension $vectorSearch stages in
-            // scoreFusion pipelines.
-            vector_search_metrics::inHybridSearchKickbackRetryCount.increment();
-            uassertStatusOK(
-                Status(IFRFlagRetryInfo(feature_flags::gFeatureFlagVectorSearchExtension.getName()),
-                       "$vectorSearch-as-an-extension is not allowed against in a $scoreFusion "
-                       "pipeline."));
-        }
+            if (liteParsedPipeline.hasExtensionVectorSearchStage()) {
+                // If any input pipeline has an extension $vectorSearch stage, we perform the IFR
+                // flag retry kickback to use legacy $vectorSearch instead.
+                // TODO SERVER-117661: Implement support for extension $vectorSearch stages in
+                // scoreFusion pipelines.
+                vector_search_metrics::inHybridSearchKickbackRetryCount.increment();
+                uassertStatusOK(Status(
+                    IFRFlagRetryInfo(feature_flags::gFeatureFlagVectorSearchExtension.getName()),
+                    "$vectorSearch-as-an-extension is not allowed against in a $scoreFusion "
+                    "pipeline."));
+            }
 
-        auto pipeline = Pipeline::parseFromLiteParsed(liteParsedPipeline, pExpCtx);
+            auto pipeline = Pipeline::parseFromLiteParsed(liteParsedPipeline, pExpCtx);
 
-        tassert(
-            10535800,
-            "The metadata dependency tracker determined $scoreFusion input pipeline does not "
-            "generate score metadata, despite the input pipeline stages being previously validated "
-            "as such.",
-            (*pipeline).generatesMetadataType(DocumentMetadataFields::kScore));
+            tassert(10535800,
+                    "The metadata dependency tracker determined $scoreFusion input pipeline does "
+                    "not generate score metadata, despite the input pipeline stages being "
+                    "previously validated as such.",
+                    (*pipeline).generatesMetadataType(DocumentMetadataFields::kScore));
 
-        // Validate pipeline name.
-        auto inputName = innerPipelineBsonElem.fieldName();
-        uassertStatusOKWithContext(
-            FieldPath::validateFieldName(inputName),
-            "$scoreFusion pipeline names must follow the naming rules of field path expressions.");
-        uassert(9402203,
-                str::stream()
-                    << "$scoreFusion pipeline names must be unique, but found duplicate name '"
-                    << inputName << "'.",
-                !inputPipelines.contains(inputName));
+            // Validate pipeline name and uniqueness.
+            auto inputName = innerPipelineBsonElem.fieldName();
+            uassertStatusOKWithContext(
+                FieldPath::validateFieldName(inputName),
+                "$scoreFusion pipeline names must follow the naming rules of "
+                "field path expressions.");
+            uassert(9402203,
+                    str::stream() << "$scoreFusion pipeline names must be unique, but found "
+                                     "duplicate name '"
+                                  << inputName << "'.",
+                    seenNames.insert(inputName).second);
 
-        // Input pipeline has been validated; save it in the resulting maps.
-        inputPipelines[inputName] = std::move(pipeline);
-    }
-    return inputPipelines;
+            return pipeline;
+        });
 }
 
 std::list<boost::intrusive_ptr<DocumentSource>> DocumentSourceScoreFusion::createFromBson(

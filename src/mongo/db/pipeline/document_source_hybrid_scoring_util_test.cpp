@@ -578,5 +578,55 @@ TEST(BsonPipelineContainsScoreStage, PipelineContainsScoreStage) {
     ASSERT_TRUE(hybrid_scoring_util::pipelineContainsScoreStage(scoreStageFirstPipeline));
 }
 
+TEST(GetOrderedInputPipelines, KeysSortedRegardlessOfValueTypeAndInsertionOrder) {
+    auto pipelines = fromjson(R"({charlie: [{$match: {}}], alpha: [{$match: {}}], bravo: []})");
+
+    auto elems = hybrid_scoring_util::getOrderedInputPipelines(
+        pipelines, [](const BSONElement& e) { return e; });
+    auto names = hybrid_scoring_util::getOrderedInputPipelines(
+        pipelines, [](const BSONElement& e) { return std::string{e.fieldName()}; });
+
+    std::vector<std::string> elemOrder;
+    for (const auto& [name, elem] : elems) {
+        elemOrder.push_back(name);
+    }
+    std::vector<std::string> nameOrder;
+    for (const auto& [name, value] : names) {
+        nameOrder.push_back(name);
+    }
+    const std::vector<std::string> expected{"alpha", "bravo", "charlie"};
+    ASSERT(elemOrder == expected);
+    ASSERT(nameOrder == expected);
+}
+
+TEST(FirstExecutedInputPipeline, EmptyPipelinesReturnsEoo) {
+    ASSERT_TRUE(hybrid_scoring_util::firstExecutedInputPipeline(BSONObj{}).eoo());
+}
+
+TEST(FirstExecutedInputPipeline, SingleName) {
+    auto pipelines = fromjson(R"({onlyPipeline: [{$match: {}}]})");
+    ASSERT_EQ(std::string{"onlyPipeline"},
+              std::string{hybrid_scoring_util::firstExecutedInputPipeline(pipelines).fieldName()});
+}
+
+TEST(FirstExecutedInputPipeline, PicksNameSortedFirstNotBsonFirst) {
+    auto pipelines = fromjson(R"({
+        z_search_decoy: [{$search: {}}],
+        a_leak: [{$match: {}}, {$sort: {_id: 1}}]
+    })");
+    auto head = hybrid_scoring_util::firstExecutedInputPipeline(pipelines);
+    ASSERT_EQ(std::string{"a_leak"}, std::string{head.fieldName()});
+    ASSERT_BSONOBJ_EQ(fromjson("{$match: {}}"), head.Array()[0].Obj());
+}
+
+TEST(FirstExecutedInputPipeline, MatchesStdMapOrderingAcrossInsertionOrders) {
+    auto forward = fromjson(R"({apple: [{$match: {}}], banana: [{$match: {}}]})");
+    auto reversed = fromjson(R"({banana: [{$match: {}}], apple: [{$match: {}}]})");
+    ASSERT_EQ(std::string{"apple"},
+              std::string{hybrid_scoring_util::firstExecutedInputPipeline(forward).fieldName()});
+    ASSERT_EQ(std::string{"apple"},
+              std::string{hybrid_scoring_util::firstExecutedInputPipeline(reversed).fieldName()});
+}
+
 }  // namespace
 }  // namespace mongo

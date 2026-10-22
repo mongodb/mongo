@@ -30,6 +30,7 @@
 #pragma once
 
 #include "mongo/db/feature_flag.h"
+#include "mongo/db/pipeline/document_source_hybrid_scoring_util.h"
 #include "mongo/db/pipeline/document_source_rank_fusion.h"
 #include "mongo/db/pipeline/document_source_rank_fusion_gen.h"
 #include "mongo/db/pipeline/document_source_score_fusion.h"
@@ -160,28 +161,25 @@ inline bool isMongotPipeline(const std::shared_ptr<IncrementalFeatureRolloutCont
         //})
         // will become the first firstStageBson in the final desugared ouput. Thus, there is an
         // extra recursive call to check for this.
-        auto rankFusionFirstPipeline =
+        auto rankFusionHeadPipeline = hybrid_scoring_util::firstExecutedInputPipeline(
             firstStageBson[DocumentSourceRankFusion::kStageName][RankFusionSpec::kInputFieldName]
                           [RankFusionInputSpec::kPipelinesFieldName]
-                              .Obj()
-                              .firstElement()
-                              .Array();
-        if (rankFusionFirstPipeline.empty()) {
-            return false;
-        }
-        return isMongotPipeline(ifrContext, std::vector<BSONObj>{rankFusionFirstPipeline[0].Obj()});
-    } else if (is<DocumentSourceScoreFusion>(firstStageBson)) {
-        auto scoreFusionFirstPipeline =
-            firstStageBson[DocumentSourceScoreFusion::kStageName][ScoreFusionSpec::kInputFieldName]
-                          [ScoreFusionInputsSpec::kPipelinesFieldName]
-                              .Obj()
-                              .firstElement()
-                              .Array();
-        if (scoreFusionFirstPipeline.empty()) {
+                              .Obj());
+        if (rankFusionHeadPipeline.eoo() || rankFusionHeadPipeline.Array().empty()) {
             return false;
         }
         return isMongotPipeline(ifrContext,
-                                std::vector<BSONObj>{scoreFusionFirstPipeline[0].Obj()});
+                                std::vector<BSONObj>{rankFusionHeadPipeline.Array()[0].Obj()});
+    } else if (is<DocumentSourceScoreFusion>(firstStageBson)) {
+        auto scoreFusionHeadPipeline = hybrid_scoring_util::firstExecutedInputPipeline(
+            firstStageBson[DocumentSourceScoreFusion::kStageName][ScoreFusionSpec::kInputFieldName]
+                          [ScoreFusionInputsSpec::kPipelinesFieldName]
+                              .Obj());
+        if (scoreFusionHeadPipeline.eoo() || scoreFusionHeadPipeline.Array().empty()) {
+            return false;
+        }
+        return isMongotPipeline(ifrContext,
+                                std::vector<BSONObj>{scoreFusionHeadPipeline.Array()[0].Obj()});
     } else {
         return is<DocumentSourceSearch>(firstStageBson) ||
             is<DocumentSourceSearchMeta>(firstStageBson) ||

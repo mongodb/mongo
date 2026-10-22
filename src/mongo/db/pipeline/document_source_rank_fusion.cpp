@@ -79,17 +79,10 @@ std::unique_ptr<DocumentSourceRankFusion::LiteParsed> DocumentSourceRankFusion::
     auto opts = options;
     opts.makeSubpipelineOwned = true;
 
-    // Ensure that all pipelines are valid ranked selection pipelines.
-    std::vector<LiteParsedPipeline> liteParsedPipelines;
-    std::transform(inputPipesObj.begin(),
-                   inputPipesObj.end(),
-                   std::back_inserter(liteParsedPipelines),
-                   [nss, opts](const auto& elem) {
-                       return LiteParsedPipeline(nss, parsePipelineFromBSON(elem), false, opts);
-                   });
-
+    // Parse the subpipelines into an alphabetically ordered vector, which ensures future checks
+    // involving the head pipeline are consistent with the desugarer's ordering.
     return std::make_unique<DocumentSourceRankFusion::LiteParsed>(
-        spec, nss, std::move(liteParsedPipelines));
+        spec, nss, hybrid_scoring_util::orderedLiteParsedInputPipelines(inputPipesObj, nss, opts));
 }
 
 /**
@@ -137,45 +130,46 @@ static void rankFusionBsonPipelineValidator(const std::vector<BSONObj>& pipeline
 std::map<std::string, std::unique_ptr<Pipeline>> parseAndValidateRankedSelectionPipelines(
     const RankFusionSpec& spec, const boost::intrusive_ptr<ExpressionContext>& pExpCtx) {
     // It's important to use an ordered map here, so that we get stability in the desugaring =>
-    // stability in the query shape.
-    std::map<std::string, std::unique_ptr<Pipeline>> inputPipelines;
-    for (const auto& innerPipelineBsonElem : spec.getInput().getPipelines()) {
-        auto bsonPipeline = parsePipelineFromBSON(innerPipelineBsonElem);
-        // Ensure that all pipelines are valid ranked selection pipelines.
-        rankFusionBsonPipelineValidator(bsonPipeline);
+    // stability in the query shape. We build the ordered map through a shared helper that is also
+    // used during view resolution. This guarantees that both call sites agree on what the ordering
+    // of the inner pipelines should be.
+    StringSet seenNames;
+    return hybrid_scoring_util::getOrderedInputPipelines(
+        spec.getInput().getPipelines(), [&](const BSONElement& innerPipelineBsonElem) {
+            auto bsonPipeline = parsePipelineFromBSON(innerPipelineBsonElem);
+            // Ensure that all pipelines are valid ranked selection pipelines.
+            rankFusionBsonPipelineValidator(bsonPipeline);
 
-        LiteParsedPipeline liteParsedPipeline =
-            LiteParsedPipeline(pExpCtx->getNamespaceString(),
-                               bsonPipeline,
-                               false,
-                               LiteParserOptions{.ifrContext = pExpCtx->getIfrContext()});
+            LiteParsedPipeline liteParsedPipeline =
+                LiteParsedPipeline(pExpCtx->getNamespaceString(),
+                                   bsonPipeline,
+                                   false,
+                                   LiteParserOptions{.ifrContext = pExpCtx->getIfrContext()});
 
-        if (liteParsedPipeline.hasExtensionVectorSearchStage()) {
-            // If any input pipeline has an extension $vectorSearch stage, we perform the IFR flag
-            // retry kickback to use legacy $vectorSearch instead.
-            // TODO SERVER-115791: Implement support for extension $vectorSearch stages in
-            // rankFusion pipelines.
-            vector_search_metrics::inHybridSearchKickbackRetryCount.increment();
-            uassertStatusOK(
-                Status(IFRFlagRetryInfo(feature_flags::gFeatureFlagVectorSearchExtension.getName()),
-                       "$vectorSearch-as-an-extension is not allowed in a $rankFusion pipeline."));
-        }
+            if (liteParsedPipeline.hasExtensionVectorSearchStage()) {
+                // If any input pipeline has an extension $vectorSearch stage, we perform the IFR
+                // flag retry kickback to use legacy $vectorSearch instead.
+                // TODO SERVER-115791: Implement support for extension $vectorSearch stages in
+                // rankFusion pipelines.
+                vector_search_metrics::inHybridSearchKickbackRetryCount.increment();
+                uassertStatusOK(Status(
+                    IFRFlagRetryInfo(feature_flags::gFeatureFlagVectorSearchExtension.getName()),
+                    "$vectorSearch-as-an-extension is not allowed in a $rankFusion pipeline."));
+            }
 
-        auto pipeline = Pipeline::parseFromLiteParsed(liteParsedPipeline, pExpCtx);
+            // Validate pipeline name and uniqueness.
+            auto inputName = innerPipelineBsonElem.fieldName();
+            uassertStatusOKWithContext(FieldPath::validateFieldName(inputName),
+                                       "$rankFusion pipeline names must follow the naming rules of "
+                                       "field path expressions.");
+            uassert(9921000,
+                    str::stream() << "$rankFusion pipeline names must be unique, but found "
+                                     "duplicate name '"
+                                  << inputName << "'.",
+                    seenNames.insert(inputName).second);
 
-        // Validate pipeline name.
-        auto inputName = innerPipelineBsonElem.fieldName();
-        uassertStatusOKWithContext(
-            FieldPath::validateFieldName(inputName),
-            "$rankFusion pipeline names must follow the naming rules of field path expressions.");
-        uassert(
-            9921000,
-            str::stream() << "$rankFusion pipeline names must be unique, but found duplicate name '"
-                          << inputName << "'.",
-            !inputPipelines.contains(inputName));
-        inputPipelines[inputName] = std::move(pipeline);
-    }
-    return inputPipelines;
+            return Pipeline::parseFromLiteParsed(liteParsedPipeline, pExpCtx);
+        });
 }
 
 std::list<boost::intrusive_ptr<DocumentSource>> DocumentSourceRankFusion::createFromBson(
