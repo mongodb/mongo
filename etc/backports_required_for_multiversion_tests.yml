@@ -25,6 +25,10 @@ last-patch:
     # old binary lacks the fix. These drop off by themselves once a v8.0 patch release
     # contains the same entry -- the exclusion is computed by diffing this file against
     # the old binary's copy of it.
+    - test_file: jstests/core/query/boolean_simplifier_tautology.js
+      ticket: SERVER-131802
+    - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
+      ticket: SERVER-121207
     - test_file: jstests/replsets/configurable_fetcher_timeout.js
       ticket: SERVER-106165
     - test_file: jstests/replsets/arbiter_afterClusterTime_read_concern.js
