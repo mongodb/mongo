@@ -1043,8 +1043,8 @@ TEST_F(DocumentSourceScoreTest, QueryShapeDebugStringExpressionMinMaxScalerNorma
                         "HASH<internal_min_max_scaler_normalization_score>": {
                             "$minMaxScaler": {
                                 "input": {"$meta": "score"},
-                                "min": 0,
-                                "max": 1
+                                "min": "?number",
+                                "max": "?number"
                             },
                             "window": {
                                 "documents": [
