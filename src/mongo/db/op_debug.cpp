@@ -312,7 +312,7 @@ void OpDebug::report(OperationContext* opCtx,
     OPDEBUG_TOATTR_HELP(nShards);
     OPDEBUG_TOATTR_HELP(cursorid);
     if (mongotCursorId) {
-        pAttrs->add("mongot", makeMongotDebugStatsObject());
+        pAttrs->add("mongot", redact(makeMongotDebugStatsObject()));
     }
 
     if (!extensionMetrics.empty()) {
