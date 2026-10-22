@@ -822,5 +822,97 @@ TEST_F(DocumentSourceSetWindowFieldsTest, RoundTripSerializationExpMovingAvg) {
         })"));
 }
 
+TEST_F(DocumentSourceSetWindowFieldsTest, SerializationOnMinMaxScalerOperator) {
+    auto spec = fromjson(R"({
+        $setWindowFields: {
+            partitionBy: '$foo.bar',
+            sortBy: {bar: 1},
+            output: {x: {$minMaxScaler: {input: '$y', min: 42, max: 9999}}}
+        }
+    })");
+    auto docSource =
+        DocumentSourceInternalSetWindowFields::createFromBson(spec.firstElement(), getExpCtx());
+
+    ASSERT_BSONOBJ_EQ_AUTO(  // NOLINT
+        R"({
+            "$_internalSetWindowFields": {
+                "partitionBy": "$HASH<foo>.HASH<bar>",
+                "sortBy": {
+                    "HASH<bar>": 1
+                },
+                "output": {
+                    "HASH<x>": {
+                        "$minMaxScaler": {
+                            "input": "$HASH<y>",
+                            "min": "?number",
+                            "max": "?number"
+                        },
+                        "window": {
+                            "documents": [
+                                "unbounded",
+                                "unbounded"
+                            ]
+                        }
+                    }
+                }
+            }
+        })",
+        redact(*docSource));
+}
+
+TEST_F(DocumentSourceSetWindowFieldsTest, RoundTripSerializationMinMaxScaler) {
+    assertRepresentativeShapeIsStable(
+        getExpCtx(),
+        fromjson("{$setWindowFields: {partitionBy: '$foo.bar', sortBy: {bar: 1}, "
+                 "output: {x: {$minMaxScaler: {input: '$y', min: 42, max: 9999}}}}}"),
+        fromjson("{$_internalSetWindowFields: {partitionBy: '$foo.bar', sortBy: {bar: 1}, "
+                 "output: {x: {$minMaxScaler: {input: '$y', min: 0, max: 1}, "
+                 "window: {documents: ['unbounded', 'unbounded']}}}}}"));
+}
+
+TEST_F(DocumentSourceSetWindowFieldsTest, RoundTripSerializationMinMaxScalerDefaultArgs) {
+    auto spec = fromjson(
+        "{$setWindowFields: {sortBy: {bar: 1}, output: {x: {$minMaxScaler: {input: '$y'}}}}}");
+    auto docSource =
+        DocumentSourceInternalSetWindowFields::createFromBson(spec.firstElement(), getExpCtx());
+
+    std::vector<Value> unchanged;
+    docSource->serializeToArray(unchanged);
+    std::vector<Value> representative;
+    docSource->serializeToArray(
+        representative,
+        SerializationOptions{LiteralSerializationPolicy::kToRepresentativeParseableValue});
+    ASSERT_EQ(unchanged.size(), 1UL);
+    ASSERT_EQ(representative.size(), 1UL);
+    // The representative shape of the default arguments must be byte-identical to the unchanged
+    // serialization so that existing query shape hashes (e.g. for $score) are preserved.
+    ASSERT_BSONOBJ_BINARY_EQ(unchanged[0].getDocument().toBson(),
+                             representative[0].getDocument().toBson());
+
+    assertRepresentativeShapeIsStable(
+        getExpCtx(),
+        spec,
+        fromjson("{$_internalSetWindowFields: {sortBy: {bar: 1}, "
+                 "output: {x: {$minMaxScaler: {input: '$y', min: 0, max: 1}, "
+                 "window: {documents: ['unbounded', 'unbounded']}}}}}"));
+}
+
+TEST_F(DocumentSourceSetWindowFieldsTest, DefaultSerializationMinMaxScalerKeepsLiterals) {
+    auto spec = fromjson(
+        "{$setWindowFields: {partitionBy: '$foo.bar', sortBy: {bar: 1}, "
+        "output: {x: {$minMaxScaler: {input: '$y', min: 42, max: 9999}}}}}");
+    auto docSource =
+        DocumentSourceInternalSetWindowFields::createFromBson(spec.firstElement(), getExpCtx());
+
+    std::vector<Value> serialization;
+    docSource->serializeToArray(serialization);
+    ASSERT_EQ(serialization.size(), 1UL);
+    ASSERT_BSONOBJ_EQ(serialization[0].getDocument().toBson(),
+                      fromjson("{$_internalSetWindowFields: {partitionBy: '$foo.bar', "
+                               "sortBy: {bar: 1}, output: {x: {$minMaxScaler: "
+                               "{input: '$y', min: 42, max: 9999}, "
+                               "window: {documents: ['unbounded', 'unbounded']}}}}}"));
+}
+
 }  // namespace
 }  // namespace mongo

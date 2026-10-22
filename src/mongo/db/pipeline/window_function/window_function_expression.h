@@ -1026,8 +1026,9 @@ public:
         MutableDocument result;
         // $minMaxScaler args
         result[_accumulatorName][kInputArg] = _input->serialize(opts);
-        result[_accumulatorName][kMinArg] = _sMinAndsMax.first;
-        result[_accumulatorName][kMaxArg] = _sMinAndsMax.second;
+        // Max must be strictly greater than min, so choose legal representative values.
+        result[_accumulatorName][kMinArg] = opts.serializeLiteral(_sMinAndsMax.first, Value(0));
+        result[_accumulatorName][kMaxArg] = opts.serializeLiteral(_sMinAndsMax.second, Value(1));
 
         // window args
         MutableDocument windowField;
