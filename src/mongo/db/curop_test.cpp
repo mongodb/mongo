@@ -42,9 +42,11 @@
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/query/query_test_service_context.h"
 #include "mongo/idl/server_parameter_test_util.h"
+#include "mongo/logv2/log_util.h"
 #include "mongo/transport/transport_layer_mock.h"
 #include "mongo/unittest/assert.h"
 #include "mongo/unittest/framework.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/tick_source_mock.h"
 
 namespace mongo {
@@ -581,6 +583,114 @@ TEST(CurOpTest, GetCursorMetricsProducesValidObject) {
     auto curop = CurOp::get(*opCtx);
     auto metrics = curop->debug().getCursorMetrics();
     ASSERT_DOES_NOT_THROW(metrics.toBSON());
+}
+
+void setUpMongotDebugStats(OperationContext* opCtx) {
+    auto curop = CurOp::get(opCtx);
+    {
+        stdx::lock_guard<Client> clientLock(*opCtx->getClient());
+        curop->setGenericOpRequestDetails_inlock(NamespaceString::createNamespaceString_forTest(
+                                                     "myDb.coll"),
+                                                 nullptr,
+                                                 BSON("aggregate"
+                                                      << "coll"),
+                                                 NetworkOp::dbMsg);
+    }
+    curop->ensureStarted();
+    curop->done();
+
+    auto& debug = curop->debug();
+    debug.mongotCursorId = 12345;
+    debug.msWaitingForMongot = 7;
+    debug.mongotBatchNum = 2;
+    debug.mongotCountVal = BSON("count" << 42);
+    debug.mongotSlowQueryLog = BSON("slowQueryLog" << BSON("msg"
+                                                           << "Arbitrary client payload"));
+}
+
+BSONObj getMongotAttrFromSlowQueryLogReport(OperationContext* opCtx) {
+    SingleThreadedLockStats ls;
+    logv2::DynamicAttributes pAttrs;
+    CurOp::get(opCtx)->debug().report(opCtx, &ls, nullptr, &pAttrs);
+    logv2::TypeErasedAttributeStorage attrs{pAttrs};
+    for (auto it = attrs.begin(); it != attrs.end(); ++it) {
+        if (StringData{it->name} == "mongot"_sd) {
+            return std::get<BSONObj>(it->value).getOwned();
+        }
+    }
+    return BSONObj();
+}
+
+void assertMongotDebugStatsUnredacted(const BSONObj& mongot) {
+    ASSERT_BSONOBJ_EQ(mongot,
+                      BSON("cursorid" << 12345LL << "timeWaitingMillis" << 7LL << "batchNum" << 2LL
+                                      << "resultCount" << BSON("count" << 42) << "slowQueryLog"
+                                      << BSON("msg"
+                                              << "Arbitrary client payload")));
+}
+
+void assertMongotDebugStatsRedacted(const BSONObj& mongot) {
+    ASSERT_BSONOBJ_EQ(mongot,
+                      BSON("cursorid"
+                           << "###"
+                           << "timeWaitingMillis"
+                           << "###"
+                           << "batchNum"
+                           << "###"
+                           << "resultCount"
+                           << BSON("count"
+                                   << "###")
+                           << "slowQueryLog"
+                           << BSON("msg"
+                                   << "###")));
+}
+
+TEST(CurOpTest, MongotDebugStatsRedactedInSlowQueryLogReport) {
+    QueryTestServiceContext serviceContext;
+    auto opCtx = serviceContext.makeOperationContext();
+    setUpMongotDebugStats(opCtx.get());
+
+    logv2::setShouldRedactLogs(true);
+    ON_BLOCK_EXIT([] { logv2::setShouldRedactLogs(false); });
+
+    assertMongotDebugStatsRedacted(getMongotAttrFromSlowQueryLogReport(opCtx.get()));
+}
+
+TEST(CurOpTest, MongotDebugStatsUnredactedInSlowQueryLogReportWithoutRedaction) {
+    QueryTestServiceContext serviceContext;
+    auto opCtx = serviceContext.makeOperationContext();
+    setUpMongotDebugStats(opCtx.get());
+
+    logv2::setShouldRedactLogs(false);
+    assertMongotDebugStatsUnredacted(getMongotAttrFromSlowQueryLogReport(opCtx.get()));
+}
+
+TEST(CurOpTest, MongotDebugStatsUnredactedInProfilerAppend) {
+    QueryTestServiceContext serviceContext;
+    auto opCtx = serviceContext.makeOperationContext();
+    setUpMongotDebugStats(opCtx.get());
+
+    logv2::setShouldRedactLogs(true);
+    ON_BLOCK_EXIT([] { logv2::setShouldRedactLogs(false); });
+
+    SingleThreadedLockStats ls;
+    BSONObjBuilder builder;
+    CurOp::get(*opCtx)->debug().append(opCtx.get(), ls, {}, /*omitCommand=*/false, builder);
+    assertMongotDebugStatsUnredacted(builder.done()["mongot"].Obj());
+}
+
+TEST(CurOpTest, MongotDebugStatsUnredactedInProfileFilter) {
+    QueryTestServiceContext serviceContext;
+    auto opCtx = serviceContext.makeOperationContext();
+    setUpMongotDebugStats(opCtx.get());
+
+    logv2::setShouldRedactLogs(true);
+    ON_BLOCK_EXIT([] { logv2::setShouldRedactLogs(false); });
+
+    auto curop = CurOp::get(*opCtx);
+    auto fn = OpDebug::appendStaged({"mongot"}, /*needWholeDocument=*/false);
+    ProfileFilter::Args args{opCtx.get(), curop->debug(), *curop};
+    assertMongotDebugStatsUnredacted(fn(args)["mongot"].Obj());
 }
 
 // A mock command with one redacted field, used to verify that reportState() applies the command's
