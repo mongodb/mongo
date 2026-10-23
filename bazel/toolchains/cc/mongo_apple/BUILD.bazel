@@ -1,0 +1,29 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "mongo_apple_toolchain_test",
+    size = "small",
+    srcs = ["mongo_apple_toolchain_test.py"],
+    data = [
+        "BUILD.tmpl",
+        "mongo_apple_llvm_cc_toolchain_config.bzl",
+        "mongo_apple_toolchain.bzl",
+    ],
+    tags = ["no-remote-exec"],
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
+py_test(
+    name = "package_llvm_test",
+    size = "small",
+    srcs = ["package_llvm_test.py"],
+    data = ["package_llvm.sh"],
+    tags = ["no-remote-exec"],
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
