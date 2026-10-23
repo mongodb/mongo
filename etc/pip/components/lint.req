@@ -3,7 +3,11 @@
 GitPython ~= 3.1.7
 mypy ~= 0.942
 pydocstyle == 6.1.1
-pylint == 2.7.2
+# pylint 2.7.2 -> astroid 2.5.x -> wrapt <1.13, and wrapt 1.12.x imports
+# inspect.formatargspec which was removed in Python 3.11. The macOS 15 hosts use
+# Python 3.12, so give them a pylint whose astroid no longer constrains wrapt.
+pylint == 2.7.2; python_version < "3.11"
+pylint == 3.2.7; python_version >= "3.11"
 structlog ~= 19.2.0
 yamllint == 1.15.0
 yapf == 0.26.0
