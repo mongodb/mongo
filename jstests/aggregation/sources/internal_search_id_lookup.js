@@ -26,7 +26,7 @@ import {
     assertDropCollection,
 } from "jstests/libs/collection_drop_recreate.js";
 import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util.js";
-import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+import {configureFailPoint, withFailPoint} from "jstests/libs/fail_point_util.js";
 import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
 import {
     createInternalDB,
@@ -35,7 +35,10 @@ import {
     runAggWithMockMongotResults,
 } from "jstests/libs/query/internal_search_id_lookup_util.js";
 import {withClusteredColl, withCollation} from "jstests/libs/query/collection_config_decorators.js";
-import {setParameterOnAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
+import {
+    runWithParamsAllNonConfigNodes,
+    setParameterOnAllNonConfigNodes,
+} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
 const testDB = db.getSiblingDB(jsTestName());
 const internalDB = createInternalDB(testDB.getMongo().uri, testDB.getName());
@@ -66,6 +69,16 @@ const docs = [
     {_id: MaxKey(), x: "maxkey"},
     {_id: true, x: "bool"},
 ];
+
+// Finds the single operation tagged with 'comment' via $currentOp and kills it.
+function findAndKillOpWithComment(conn, comment) {
+    const adminDB = conn.getDB("admin");
+    const ops = adminDB
+        .aggregate([{$currentOp: {}}, {$match: {"command.comment": comment}}])
+        .toArray();
+    assert.eq(ops.length, 1, {ops});
+    assert.commandWorked(testDB.killOp(ops[0].opid));
+}
 
 describe("$_internalSearchIdLookup", function () {
     for (const config of configs) {
@@ -283,79 +296,120 @@ describe("$_internalSearchIdLookup", function () {
         }
     });
 
-    // killOp between two enrich calls of one batch (default searchIdLookupMaxBatchSize 100),
-    // while the batch scope and its cached acquisition are still held.
-    it("fails cleanly when killed between two enrich calls in the same batch", function () {
-        const collName = jsTestName() + "_killop_midbatch";
-        const coll = assertDropAndRecreateCollection(testDB, collName);
-        assert.writeOK(
-            coll.insert([
-                {_id: 1, x: "first"},
-                {_id: 2, x: "second"},
-            ]),
-        );
+    // killOp at several points of an in-flight $_internalSearchIdLookup aggregate: hang it via a
+    // failpoint, kill it while hung, expect the command to fail cleanly with Interrupted.
+    // 'shouldCheckForInterrupt' is required for the hung op to observe the killOp.
+    // The acquire-window scenarios interrupt each executor while it holds the per-lookup collection
+    // resources: the unwind must stash them back exactly as the successful path does.
+    const killOpScenarios = [
+        {
+            description:
+                "fails cleanly when killed between two enrich calls in the same batch (SBE executor)",
+            fpName: "hangBeforeResultsInInternalSearchIdLookup",
+            failPointMode: {skip: 1},
+            optimizedIdLookup: true,
+        },
+        {
+            description:
+                "fails cleanly when killed between two enrich calls in the same batch (aggregation executor)",
+            fpName: "hangBeforeResultsInInternalSearchIdLookup",
+            failPointMode: {skip: 1},
+            optimizedIdLookup: false,
+        },
+        {
+            description:
+                "fails cleanly when killed while holding the per-lookup collection resources (SBE executor)",
+            fpName: "hangAfterAcquiringCollectionResourcesInSBESingleDocumentLookupExecutor",
+            optimizedIdLookup: true,
+        },
+        {
+            description:
+                "fails cleanly when killed while holding the per-lookup collection resources (aggregation executor)",
+            fpName: "hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup",
+            optimizedIdLookup: false,
+        },
+    ];
+    for (const scenario of killOpScenarios) {
+        it(scenario.description, function () {
+            const collName = jsTestName() + "_killop_" + scenario.description.replace(/\W+/g, "_");
+            const coll = assertDropAndRecreateCollection(testDB, collName);
+            assert.writeOK(
+                coll.insert([
+                    {_id: 1, x: "first"},
+                    {_id: 2, x: "second"},
+                ]),
+            );
 
-        const comment = "internal_search_id_lookup_killop_midbatch";
+            // Every scenario needs the hung op to observe the killOp and fail with Interrupted.
+            const comment = collName;
+            const fpData = {shouldCheckForInterrupt: true};
+            runWithParamsAllNonConfigNodes(
+                testDB,
+                {featureFlagSearchOptimizedIdLookup: scenario.optimizedIdLookup},
+                function () {
+                    // The parallel shell body: mark the connection as an internal client, then
+                    // expect the killed aggregate to fail with Interrupted.
+                    const runInterruptedAggregate = funWithArgs(
+                        function (dbName, collName, pipeline, comment) {
+                            const connInternal = connect(db.getMongo().uri).getMongo();
+                            assert.commandWorked(
+                                connInternal.getDB("admin").runCommand({
+                                    hello: 1,
+                                    internalClient: {
+                                        minWireVersion: NumberInt(0),
+                                        maxWireVersion: NumberInt(7),
+                                    },
+                                }),
+                            );
+                            assert.commandFailedWithCode(
+                                connInternal.getDB(dbName).runCommand({
+                                    aggregate: collName,
+                                    pipeline: pipeline,
+                                    cursor: {batchSize: 10},
+                                    readConcern: {},
+                                    writeConcern: {},
+                                    comment,
+                                }),
+                                ErrorCodes.Interrupted,
+                            );
+                        },
+                        testDB.getName(),
+                        collName,
+                        mockMongotPipeline([1, 2], {}),
+                        comment,
+                    );
 
-        // Skip the first lookup, then hang before the second lookup inside the same batch.
-        // 'shouldCheckForInterrupt' makes the hung op observe the killOp and fail with
-        // Interrupted; without it the hang only ever ends via fp.off() below, and the op then
-        // finishes the tiny remaining batch without necessarily hitting a later interrupt
-        // check, so the aggregate can succeed and this test flakes (observed in burn-in).
-        const fp = configureFailPoint(
-            testDB.getMongo(),
-            "hangBeforeResultsInInternalSearchIdLookup",
-            {shouldCheckForInterrupt: true},
-            {skip: 1},
-        );
+                    let join;
+                    try {
+                        withFailPoint(
+                            testDB.getMongo(),
+                            scenario.fpName,
+                            function (fp) {
+                                join = startParallelShell(
+                                    runInterruptedAggregate,
+                                    testDB.getMongo().port,
+                                );
+                                fp.wait();
+                                findAndKillOpWithComment(testDB.getMongo(), comment);
 
-        const join = startParallelShell(
-            funWithArgs(
-                function (dbName, collName, pipeline, comment) {
-                    const connInternal = connect(db.getMongo().uri).getMongo();
-                    assert.commandWorked(
-                        connInternal.getDB("admin").runCommand({
-                            hello: 1,
-                            internalClient: {
-                                minWireVersion: NumberInt(0),
-                                maxWireVersion: NumberInt(7),
+                                // Join while the failpoint is still armed.
+                                const joiner = join;
+                                join = null;
+                                joiner();
                             },
-                        }),
-                    );
-                    assert.commandFailedWithCode(
-                        connInternal.getDB(dbName).runCommand({
-                            aggregate: collName,
-                            pipeline: pipeline,
-                            cursor: {batchSize: 10},
-                            readConcern: {},
-                            writeConcern: {},
-                            comment,
-                        }),
-                        ErrorCodes.Interrupted,
-                    );
+                            {data: fpData, failPointMode: scenario.failPointMode ?? "alwaysOn"},
+                        );
+                    } finally {
+                        if (join) {
+                            join();
+                        }
+                    }
                 },
-                testDB.getName(),
-                collName,
-                mockMongotPipeline([1, 2], {}),
-                comment,
-            ),
-            testDB.getMongo().port,
-        );
+            );
 
-        fp.wait();
-        try {
-            const adminDB = testDB.getMongo().getDB("admin");
-            const ops = adminDB
-                .aggregate([{$currentOp: {}}, {$match: {"command.comment": comment}}])
-                .toArray();
-            assert.eq(ops.length, 1, {ops});
-            assert.commandWorked(testDB.killOp(ops[0].opid));
-        } finally {
-            // Release the hung op before joining even if the $currentOp asserts fail above.
-            fp.off();
-            join();
-        }
-    });
+            assertDropCollection(testDB, collName);
+        });
+    }
 
     // A view-backed search index reapplies the view's pipeline after lookup, forced through the aggregation fallback.
     it("applies the view's defining pipeline to the resolved document, entirely via the aggregation fallback", function () {

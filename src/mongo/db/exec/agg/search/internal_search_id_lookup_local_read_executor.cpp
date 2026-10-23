@@ -4,17 +4,26 @@
 #include "mongo/db/exec/agg/search/internal_search_id_lookup_local_read_executor.h"
 
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/curop_failpoint_helpers.h"
 #include "mongo/db/curop_metrics.h"
 #include "mongo/db/exec/agg/pipeline_builder.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/pipeline.h"
 #include "mongo/db/pipeline/pipeline_factory.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
+#include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/fail_point.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 #include "mongo/util/timer.h"
 
+#define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
+
 namespace mongo::exec::agg {
+
+MONGO_FAIL_POINT_DEFINE(hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup);
+
 namespace {
 
 /**
@@ -66,6 +75,30 @@ SingleDocumentLookupExecutor::LookupResult InternalSearchIdLookUpLocalReadExecut
     // Scope ScopedSetShardRole to ensure it's cleaned up before any future execution.
     {
         _catalogResourceHandle->acquire(expCtx->getOperationContext());
+        ScopeGuard releaseBlock([&] {
+            _catalogResourceHandle->release();
+
+            // release() opened a non-ticketed interval; immediately close it to suppress it. Time
+            // between consecutive local id lookups includes mongot network I/O (not local server
+            // work) and must not be counted. The interval for subsequent in-memory stages is opened
+            // explicitly when the search source is exhausted.
+            auto* opCtx = expCtx->getOperationContext();
+            closeAggNonTicketedIntervalIfOpen(getAggNonTicketedIntervalTracker(opCtx), opCtx);
+        });
+
+        if (MONGO_unlikely(
+                hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup.shouldFail())) {
+            CurOpFailpointHelpers::waitWhileFailPointEnabled(
+                &hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup,
+                expCtx->getOperationContext(),
+                "hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup",
+                []() {
+                    LOGV2(13763700,
+                          "Hanging aggregation after acquiring collection resources in "
+                          "'$_internalSearchIdLookup' local read");
+                });
+        }
+
         auto collection = _catalogResourceHandle->getCollection();
         // This never-routed local _id lookup must drop orphans physically present on the shard but
         // no longer owned (e.g. left behind by a chunk migration).
@@ -75,13 +108,6 @@ SingleDocumentLookupExecutor::LookupResult InternalSearchIdLookUpLocalReadExecut
                 std::move(pipeline),
                 MultipleCollectionAccessor{collection},
                 _catalogResourceHandle);
-        _catalogResourceHandle->release();
-        // release() opened a non-ticketed interval; immediately close it to suppress it. Time
-        // between consecutive local id lookups includes mongot network I/O (not local server work)
-        // and must not be counted. The interval for subsequent in-memory stages is opened
-        // explicitly when the search source is exhausted.
-        auto opCtx = expCtx->getOperationContext();
-        closeAggNonTicketedIntervalIfOpen(getAggNonTicketedIntervalTracker(opCtx), opCtx);
     }
 
     auto execPipeline = buildPipeline(pipeline->freeze());

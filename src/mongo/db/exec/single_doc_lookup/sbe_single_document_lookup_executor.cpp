@@ -4,6 +4,7 @@
 #include "mongo/db/exec/single_doc_lookup/sbe_single_document_lookup_executor.h"
 
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/curop_failpoint_helpers.h"
 #include "mongo/db/exec/single_doc_lookup/collection_acquirer.h"
 #include "mongo/db/exec/single_doc_lookup/local_lookup_util.h"
 #include "mongo/db/matcher/expression_leaf.h"
@@ -30,6 +31,7 @@
 #include "mongo/db/storage/key_string/key_string.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 #include "mongo/util/timer.h"
@@ -41,6 +43,9 @@
 using namespace std::literals::string_view_literals;
 
 namespace mongo::exec::agg {
+
+MONGO_FAIL_POINT_DEFINE(hangAfterAcquiringCollectionResourcesInSBESingleDocumentLookupExecutor);
+
 namespace {
 
 // True when the _id value can be resolved through the SBE fast path. validIdField() refuses
@@ -407,6 +412,20 @@ SingleDocumentLookupExecutor::LookupResult SbeSingleDocumentLookupExecutor::perf
                     return {LookupResult::HandledStatus::kDocumentNotFound, boost::none};
                 }
                 assertLocalLookupReadAtOrAfter(opCtx, afterClusterTime);
+
+                if (MONGO_unlikely(
+                        hangAfterAcquiringCollectionResourcesInSBESingleDocumentLookupExecutor
+                            .shouldFail())) {
+                    CurOpFailpointHelpers::waitWhileFailPointEnabled(
+                        &hangAfterAcquiringCollectionResourcesInSBESingleDocumentLookupExecutor,
+                        opCtx,
+                        "hangAfterAcquiringCollectionResourcesInSBESingleDocumentLookupExecutor",
+                        []() {
+                            LOGV2(13763701,
+                                  "Hanging aggregation after acquiring collection resources in "
+                                  "the SBE single document lookup executor");
+                        });
+                }
 
                 if (!getOrMakeExecutor(
                         opCtx, coll, nss, *idFilter, !_eligibilityChecksShardKeyOwnership)) {
