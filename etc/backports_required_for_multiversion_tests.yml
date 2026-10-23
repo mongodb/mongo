@@ -33,6 +33,8 @@ last-patch:
       ticket: SERVER-134872
     - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
       ticket: SERVER-137004
+    - test_file: jstests/sharding/migration_blocking_operation/multi_update_coordinator_state_document_privilege_escalation.js
+      ticket: SERVER-133600
   suites: null
 
 last-continuous:
