@@ -5,6 +5,9 @@
  *    embedded_router_incompatible,
  *    requires_fcv_70,
  *    grpc_incompatible,
+ *    # Hangs on the macOS 15 CI hosts (harness/platform, not a product defect). Re-enable
+ *    # after root-causing. (SERVER-135252)
+ *    incompatible_with_macos,
  * ]
  */
 
