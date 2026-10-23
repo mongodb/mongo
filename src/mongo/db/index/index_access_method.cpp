@@ -118,12 +118,70 @@ std::unique_ptr<IndexAccessMethod> IndexAccessMethod::make(
 }
 
 namespace {
-auto& keysInsertedCounter = otel::metrics::MetricsService::instance().createInt64Counter(
-    otel::metrics::MetricNames::kIndexBuildKeysInsertedFromScan,
-    "Total number of keys inserted to indexes from collection scan",
-    otel::metrics::MetricUnit::kEvents);
+otel::metrics::AttributeDefinition<std::string_view> makeIndexBuildPhaseAttribute() {
+    return {.name = "phase",
+            .values = {idl::serialize(IndexBuildPhaseEnum::kCollectionScan),
+                       idl::serialize(IndexBuildPhaseEnum::kBulkLoad),
+                       idl::serialize(IndexBuildPhaseEnum::kDrainWrites)}};
+}
+
+auto& keysProcessedCounter =
+    otel::metrics::MetricsService::instance().createInt64Counter<std::string_view>(
+        otel::metrics::MetricNames::kIndexBuildKeysProcessed,
+        "Total number of index keys processed during index builds",
+        otel::metrics::MetricUnit::kCount,
+        makeIndexBuildPhaseAttribute(),
+        otel::metrics::CounterOptions{
+            .serverStatusOptions =
+                otel::metrics::ServerStatusOptions{.dottedPath = "indexBuilds.keysProcessed",
+                                                   .role = ClusterRole::None},
+            .reportingPolicy = otel::metrics::ReportingPolicy::kUnconditionally});
+
+auto& bytesProcessedCounter =
+    otel::metrics::MetricsService::instance().createInt64Counter<std::string_view>(
+        otel::metrics::MetricNames::kIndexBuildBytesProcessed,
+        "Total number of index key bytes processed during index builds",
+        otel::metrics::MetricUnit::kBytes,
+        makeIndexBuildPhaseAttribute(),
+        otel::metrics::CounterOptions{
+            .serverStatusOptions =
+                otel::metrics::ServerStatusOptions{.dottedPath = "indexBuilds.bytesProcessed",
+                                                   .role = ClusterRole::None},
+            .reportingPolicy = otel::metrics::ReportingPolicy::kUnconditionally});
+
+auto& indexBuildPhasesDurationCounter =
+    otel::metrics::MetricsService::instance().createInt64Counter<std::string_view>(
+        otel::metrics::MetricNames::kIndexBuildPhasesDuration,
+        "The cumulative amount of time spent during index build phases.",
+        otel::metrics::MetricUnit::kMicroseconds,
+        makeIndexBuildPhaseAttribute(),
+        otel::metrics::CounterOptions{
+            .serverStatusOptions =
+                otel::metrics::ServerStatusOptions{.dottedPath = "indexBuilds.phaseDurationMicros",
+                                                   .role = ClusterRole::None},
+            .reportingPolicy = otel::metrics::ReportingPolicy::kUnconditionally});
 
 constexpr int32_t kMetricUpdateIntervalKeyCount = 1000;
+constexpr int32_t kMetricUpdateIntervalBytes = 1024 * 1024;  // 1 MiB
+
+inline void updateProcessedMetrics(std::string_view phase,
+                                   const Timer& timer,
+                                   int64_t* const keysCounted,
+                                   int64_t* const bytesCounted,
+                                   Microseconds* const durationLastUpdated,
+                                   bool force = false) {
+    if (force || *keysCounted >= kMetricUpdateIntervalKeyCount ||
+        *bytesCounted >= kMetricUpdateIntervalBytes) {
+        keysProcessedCounter.add(*keysCounted, {phase});
+        bytesProcessedCounter.add(*bytesCounted, {phase});
+        auto timeElapsed = timer.elapsed();
+        indexBuildPhasesDurationCounter.add(
+            durationCount<Microseconds>(timeElapsed - *durationLastUpdated), {phase});
+        *durationLastUpdated = timeElapsed;
+        *keysCounted = 0;
+        *bytesCounted = 0;
+    }
+}
 
 /**
  * Returns true if at least one prefix of any of the indexed fields causes the index to be
@@ -157,6 +215,15 @@ MultikeyPaths createMultikeyPaths(const std::vector<MultikeyPath>& multikeyPaths
 
 auto& insertFailedDueToDuplicateKeyError =
     *MetricBuilder<Counter64>{"operation.insertFailedDueToDuplicateKeyError"};
+
+void recordIndexBuildSideWritesProcessedStats(int64_t keysProcessed,
+                                              int64_t bytesProcessed,
+                                              Microseconds durationMicros) {
+    auto attr = std::tuple{idl::serialize(IndexBuildPhaseEnum::kDrainWrites)};
+    keysProcessedCounter.add(keysProcessed, attr);
+    bytesProcessedCounter.add(bytesProcessed, attr);
+    indexBuildPhasesDurationCounter.add(durationMicros.count(), attr);
+}
 
 SortedDataIndexAccessMethod::SortedDataIndexAccessMethod(const IndexCatalogEntry* btreeState,
                                                          std::unique_ptr<SortedDataInterface> btree)
@@ -766,7 +833,9 @@ Status SortedDataIndexAccessMethod::applyIndexBuildSideWrite(OperationContext* o
                                                              const InsertDeleteOptions& options,
                                                              KeyHandlerFn&& onDuplicateKey,
                                                              int64_t* const keysInserted,
-                                                             int64_t* const keysDeleted) {
+                                                             int64_t* const keysDeleted,
+                                                             int64_t* const bytesInserted,
+                                                             int64_t* const bytesDeleted) {
     auto opType = [&operation] {
         switch (operation.getStringField("op")[0]) {
             case 'i':
@@ -789,6 +858,7 @@ Status SortedDataIndexAccessMethod::applyIndexBuildSideWrite(OperationContext* o
 
     auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
     const KeyStringSet keySet{keyString};
+    const auto keySize = keyString.getSize();
 
     // TODO(SERVER-110289): Use utility function instead of checking fcvSnapshot.
     auto fcvSnapshot = serverGlobalParams.featureCompatibility.acquireFCVSnapshot();
@@ -816,8 +886,11 @@ Status SortedDataIndexAccessMethod::applyIndexBuildSideWrite(OperationContext* o
         }
 
         *keysInserted += numInserted;
-        ru.onRollback(
-            [keysInserted, numInserted](OperationContext*) { *keysInserted -= numInserted; });
+        *bytesInserted += keySize;
+        ru.onRollback([keysInserted, bytesInserted, numInserted, keySize](OperationContext*) {
+            *keysInserted -= numInserted;
+            *bytesInserted -= keySize;
+        });
     } else {
         int64_t numDeleted;
         Status s =
@@ -835,7 +908,11 @@ Status SortedDataIndexAccessMethod::applyIndexBuildSideWrite(OperationContext* o
         }
 
         *keysDeleted += numDeleted;
-        ru.onRollback([keysDeleted, numDeleted](OperationContext*) { *keysDeleted -= numDeleted; });
+        *bytesDeleted += keySize;
+        ru.onRollback([keysDeleted, bytesDeleted, numDeleted, keySize](OperationContext*) {
+            *keysDeleted -= numDeleted;
+            *bytesDeleted -= keySize;
+        });
     }
     return Status::OK();
 }
@@ -926,6 +1003,11 @@ protected:
                        const MultikeyPaths& multikeyPaths);
 
     int64_t _keysInserted = 0;
+
+    int64_t _keysInsertedCounted = 0;
+    int64_t _bytesInsertedCounted = 0;
+    Timer _timer;
+    Microseconds _durationLastUpdated{0};
 
     SortedDataIndexAccessMethod* _iam;
 
@@ -1142,12 +1224,19 @@ Status BulkBuilderImpl::insert(OperationContext* opCtx,
 
     for (const auto& keyString : *keys) {
         ++_keysInserted;
+        ++_keysInsertedCounted;
+        _bytesInsertedCounted += keyString.getSize();
         _sorter->add(keyString, mongo::NullValue());
     }
     for (const auto& keyString : multikeyMetadataKeys) {
         ++_keysInserted;
+        ++_keysInsertedCounted;
+        _bytesInsertedCounted += keyString.getSize();
         _sorter->add(keyString, mongo::NullValue());
     }
+    auto phase = idl::serialize(IndexBuildPhaseEnum::kCollectionScan);
+    updateProcessedMetrics(
+        phase, _timer, &_keysInsertedCounted, &_bytesInsertedCounted, &_durationLastUpdated);
 
     setIsMultikey(keys->size(), multikeyMetadataKeys, *multikeyPaths);
 
@@ -1161,6 +1250,12 @@ void BulkBuilderImpl::done(bool forceSpill) {
         _sorter->spill();
     }
     _sortedIterator = _sorter->done();
+    updateProcessedMetrics(idl::serialize(IndexBuildPhaseEnum::kCollectionScan),
+                           _timer,
+                           &_keysInsertedCounted,
+                           &_bytesInsertedCounted,
+                           &_durationLastUpdated,
+                           true);
 }
 
 Status BulkBuilderImpl::commit(OperationContext* opCtx,
@@ -1180,6 +1275,7 @@ Status BulkBuilderImpl::commit(OperationContext* opCtx,
         ErrorCodes::BadValue, "onNKeysLoadedFnInterval must be >= 1", onNKeysLoadedFnInterval >= 1);
     tassert(12723201, "BulkBuilder::done must be called before commit", _sortedIterator);
     Timer timer;
+    auto phase = idl::serialize(IndexBuildPhaseEnum::kBulkLoad);
 
     _ns = entry->getNSSFromCatalog(opCtx);
     auto it = std::move(_sortedIterator);
@@ -1203,6 +1299,8 @@ Status BulkBuilderImpl::commit(OperationContext* opCtx,
     size_t bytesInBatch = 0;
     int64_t nKeys = 0;
     int64_t keysCounted = 0;
+    int64_t bytesCounted = 0;
+    Microseconds durationLastUpdated{0};
 
     auto commitBatch = [&]() {
         if (batch.empty()) {
@@ -1220,20 +1318,21 @@ Status BulkBuilderImpl::commit(OperationContext* opCtx,
             return keysAdded;
         });
         nKeys += keysInserted;
-        keysCounted += keysInserted;
+        keysCounted += batch.size();
+        bytesCounted += bytesInBatch;
         batch.clear();
         bytesInBatch = 0;
-        if (keysCounted >= kMetricUpdateIntervalKeyCount) {
-            keysInsertedCounter.add(keysCounted);
-            keysCounted = 0;
-        }
+        updateProcessedMetrics(phase, timer, &keysCounted, &bytesCounted, &durationLastUpdated);
         if (nKeys >= onNKeysLoadedFnInterval) {
             onNKeysLoaded();
             nKeys = 0;
         }
     };
 
-    ON_BLOCK_EXIT([&] { keysInsertedCounter.add(keysCounted); });
+    ON_BLOCK_EXIT([&] {
+        updateProcessedMetrics(
+            phase, timer, &keysCounted, &bytesCounted, &durationLastUpdated, true);
+    });
 
     while (it && it->more()) {
         opCtx->checkForInterrupt();

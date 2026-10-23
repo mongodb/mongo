@@ -212,6 +212,10 @@ Status SideWritesTracker::drainWritesIntoIndex(
     int64_t totalInserted = 0;
     int64_t totalBytesDrained = 0;
     Timer timer;
+    Microseconds durationLastUpdated{0};
+    ON_BLOCK_EXIT([&] {
+        recordIndexBuildSideWritesProcessedStats(0, 0, timer.elapsed() - durationLastUpdated);
+    });
 
     const int64_t appliedAtStart = _numApplied;
 
@@ -260,6 +264,9 @@ Status SideWritesTracker::drainWritesIntoIndex(
         // build starting from scratch. A "resumed" index build does not use a majority read
         // concern. And thus will observe data that can be rolled back via replication.
         shard_role_details::getRecoveryUnit(opCtx)->allowOneUntimestampedWrite();
+
+        int64_t batchKeyBytesInserted = 0;
+        int64_t batchKeyBytesDeleted = 0;
 
         // TODO(SERVER-110289): Use utility function instead of checking fcvSnapshot.
         auto fcvSnapshot = serverGlobalParams.featureCompatibility.acquireFCVSnapshot();
@@ -315,7 +322,9 @@ Status SideWritesTracker::drainWritesIntoIndex(
                     options,
                     std::move(onDuplicateKeyUniqueFn),
                     &totalInserted,
-                    &totalDeleted);
+                    &totalDeleted,
+                    &batchKeyBytesInserted,
+                    &batchKeyBytesDeleted);
                 !status.isOK()) {
                 return status;
             }
@@ -365,6 +374,12 @@ Status SideWritesTracker::drainWritesIntoIndex(
         _numApplied += batchSize;
         sideWritesDrainedCounter.add(batchSize);
         totalBytesDrained += batchSizeBytes;
+        auto timeElapsed = timer.elapsed();
+
+        recordIndexBuildSideWritesProcessedStats(batchSize,
+                                                 batchKeyBytesInserted + batchKeyBytesDeleted,
+                                                 timeElapsed - durationLastUpdated);
+        durationLastUpdated = timeElapsed;
 
         // Lock yielding will be directed by the yield policy provided.
         // We will typically yield locks during the draining phase if we are holding intent

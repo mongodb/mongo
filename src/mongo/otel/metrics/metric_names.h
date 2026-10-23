@@ -507,8 +507,12 @@ public:
     static constexpr MetricName kReplicatedFastCountOplogLagSecs =
         MetricNameMaker::make("mongodb.serverStatus.metrics.replicatedFastCount.oplogLagSecs");
 
-    static constexpr MetricName kIndexBuildKeysInsertedFromScan =
-        MetricNameMaker::make("mongodb.serverStatus.indexBuilds.keysInsertedFromScan");
+    static constexpr MetricName kIndexBuildKeysProcessed =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.indexBuilds.keysProcessed");
+    static constexpr MetricName kIndexBuildBytesProcessed =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.indexBuilds.bytesProcessed");
+    static constexpr MetricName kIndexBuildPhasesDuration =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.indexBuilds.phaseDurationMicros");
     static constexpr MetricName kIndexBuildDocsScanned =
         MetricNameMaker::make("mongodb.serverStatus.indexBuilds.docsScanned");
     static constexpr MetricName kIndexBuildResumeSucceeded =
