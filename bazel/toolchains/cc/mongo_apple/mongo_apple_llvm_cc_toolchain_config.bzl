@@ -319,6 +319,15 @@ def _impl(ctx):
         enabled = True,
         flag_sets = [
             flag_set(
+                actions = all_compile_actions + [ACTION_NAMES.objc_compile, ACTION_NAMES.objcpp_compile],
+                flag_groups = [
+                    flag_group(
+                        # Keep builtin header paths relative to the compiler in cached .d files.
+                        flags = ["-no-canonical-prefixes"],
+                    ),
+                ],
+            ),
+            flag_set(
                 actions = all_compile_actions,
                 flag_groups = [
                     flag_group(

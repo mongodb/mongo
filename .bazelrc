@@ -60,9 +60,6 @@ common --experimental_remote_downloader_local_fallback
 # not filtered due to their size, timeout, tag, or language.
 test --build_tests_only
 
-# Pin down the OSS LLVM Clang version for MacOS builds.
-common:macos --repo_env=LLVM_VERSION=19
-
 # Pin down the Microsoft Visual compiler. If you would like to use
 # the default compiler version installed in this host, comment the line.
 common:windows --repo_env=BAZEL_VS="C:/Program Files/Microsoft Visual Studio/2022/Professional"

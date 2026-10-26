@@ -336,7 +336,7 @@
     },
     "//bazel/toolchains/cc/mongo_apple:mongo_apple_toolchain.bzl%setup_mongo_apple_toolchain_extension": {
       "general": {
-        "bzlTransitiveDigest": "ZHwWP7qZ4ZGJrFL3joyvvtFhckegJMpjXbNmOeHCSNg=",
+        "bzlTransitiveDigest": "sjDPGBliMhX661OOjgpWsgfdt1LpMSap3QPIWQqQt2s=",
         "usagesDigest": "5jcfs/9THcpOV6/hUDotupzJpZQonmplpSQs1TbLgaU=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -344,7 +344,7 @@
         "generatedRepoSpecs": {
           "mongo_apple_toolchain": {
             "bzlFile": "@@//bazel/toolchains/cc/mongo_apple:mongo_apple_toolchain.bzl",
-            "ruleClassName": "mongo_apple_brew_llvm_toolchain_config",
+            "ruleClassName": "mongo_apple_llvm_toolchain_config",
             "attributes": {}
           }
         },
