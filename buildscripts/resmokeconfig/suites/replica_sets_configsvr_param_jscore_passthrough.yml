@@ -43,6 +43,12 @@ selector:
   # within it from being read by the dbcheck process. Therefore, if the test keeps the transaction
   # in a prepared state for an extended period, it will result in a timeout for the dbcheck process.
   - jstests/core/txns/prepare_conflict.js
+  # TODO(SERVER-135132): Remove this exclusion
+  # The test drops and recreates its collection and then runs sustained unordered bulk writes,
+  # which can hold back the all_durable timestamp. A background dbCheck batch reading at the
+  # no-overlap timestamp may then observe the collection around the (re)creation without a
+  # visible _id index and log a spurious "dbCheck needs _id index" health log error.
+  - jstests/core/write/delete/removeb.js
   # Implicit collection creation not supported for certain commands that are run direct to shard.
   - jstests/core/ddl/capped_convertToCapped1.js
   - jstests/core/collation.js
