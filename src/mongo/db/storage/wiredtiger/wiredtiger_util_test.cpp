@@ -37,6 +37,7 @@
 #include "mongo/db/storage/wiredtiger/wiredtiger_connection.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_event_handler.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options_gen.h"
+#include "mongo/idl/server_parameter_test_controller.h"
 #include "mongo/logv2/log_component.h"
 #include "mongo/logv2/log_severity.h"
 #include "mongo/unittest/death_test.h"
@@ -511,6 +512,26 @@ TEST_F(WiredTigerUtilTest, CheckTableCreationOptionsRejectsManagedKeys) {
 
     // A banned key name appearing inside a value (rather than as a top-level key) is allowed.
     ASSERT_OK(check("app_metadata=\"source=file:example.wt\""));
+
+    // The create path only accepts the unquoted form.
+    ASSERT_OK(check("type=file"));
+    ASSERT_EQ(check("type=\"file\"").code(), ErrorCodes::IllegalOperation);
+    ASSERT_EQ(check("type=lsm").code(), ErrorCodes::IllegalOperation);
+}
+
+TEST_F(WiredTigerUtilTest, CheckTableCreationOptionsRejectsFormatKeys) {
+    auto check = [](const std::string& config) {
+        return WiredTigerUtil::checkTableCreationOptions(
+            BSON(WiredTigerUtil::kConfigStringField << config).firstElement());
+    };
+
+    ASSERT_EQ(check("key_format=u").code(), ErrorCodes::IllegalOperation);
+    ASSERT_EQ(check("value_format=Q").code(), ErrorCodes::IllegalOperation);
+
+    RAIIServerParameterControllerForTest disabled{"wiredTigerDisableSecureConfigStringHandling",
+                                                  true};
+    ASSERT_OK(check("key_format=u"));
+    ASSERT_OK(check("value_format=Q"));
 }
 
 TEST_F(WiredTigerUtilTest, GetSanitizedStorageOptionsForSecondaryReplication) {

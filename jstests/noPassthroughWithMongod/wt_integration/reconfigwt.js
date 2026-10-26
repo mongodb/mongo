@@ -33,18 +33,20 @@ if (ss.storageEngine.name !== "wiredTiger") {
         assert.eq("eviction_updates_trigger=0", admin.adminCommand({getParameter: 1, [paramName]: 1})[paramName]);
         assert.commandWorked(reconfigure("cache_size=81M"));
         assert.eq("cache_size=81M", admin.adminCommand({getParameter: 1, [paramName]: 1})[paramName]);
-        assert.commandWorked(reconfigure("shared_cache=(chunk=11MB, name=bar, reserve=12MB, size=1G)"));
 
         // Negative tests - bad input to mongod
         assert.commandFailed(reconfigure("abc\0as"));
 
+        // Negative tests - valid WiredTiger options that users may not set
+        assert.commandFailedWithCode(
+            reconfigure("shared_cache=(chunk=11MB, name=bar, reserve=12MB, size=1G)"),
+            ErrorCodes.IllegalOperation,
+        );
+
         // Negative tests - bad input to wt
         assert.commandFailed(reconfigure("eviction_target=a"));
         assert.commandFailed(reconfigure("fake_config_key=1"));
-        assert.eq(
-            "shared_cache=(chunk=11MB, name=bar, reserve=12MB, size=1G)",
-            admin.adminCommand({getParameter: 1, [paramName]: 1})[paramName],
-        );
+        assert.eq("cache_size=81M", admin.adminCommand({getParameter: 1, [paramName]: 1})[paramName]);
     }
 
     runTestForParam("wiredTigerEngineRuntimeConfig");

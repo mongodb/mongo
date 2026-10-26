@@ -33,6 +33,7 @@
 #include "mongo/base/status.h"
 #include "mongo/base/string_data.h"
 #include "mongo/db/storage/wiredtiger/spill_wiredtiger_kv_engine.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_config_string_allowlist.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options_gen.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_kv_engine.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_util.h"
@@ -75,10 +76,7 @@ Status WiredTigerGlobalOptions::store(const moe::Environment& params) {
 }
 
 Status WiredTigerGlobalOptions::validateWiredTigerCompressor(const std::string& value) {
-    if (!(str::equalCaseInsensitive(value, "none"_sd) ||
-          str::equalCaseInsensitive(value, "snappy"_sd) ||
-          str::equalCaseInsensitive(value, "zlib"_sd) ||
-          str::equalCaseInsensitive(value, "zstd"_sd))) {
+    if (!wiredtiger_config_validation::isSupportedCompressor(str::toLower(value))) {
         return {ErrorCodes::BadValue,
                 "Compression option must be one of: 'none', 'snappy', 'zlib', or 'zstd'"};
     }
@@ -203,6 +201,11 @@ Status WiredTigerEngineRuntimeConfigParameter::setFromString(StringData str,
     if (auto s = validateNoNullCharacter(str); !s.isOK())
         return s;
 
+    if (auto s = wiredtiger_config_validation::validateConfigString(
+            wiredtiger_config_validation::Type::kConnection, toStdStringViewForInterop(str));
+        !s.isOK())
+        return s;
+
     LOGV2(22376,
           "WiredTiger engine runtime configuration parameter set",
           "parameter"_attr = name(),
@@ -214,6 +217,11 @@ Status WiredTigerEngineRuntimeConfigParameter::setFromString(StringData str,
 Status SpillWiredTigerEngineRuntimeConfigParameter::setFromString(
     StringData str, const boost::optional<TenantId>&) {
     if (auto s = validateNoNullCharacter(str); !s.isOK())
+        return s;
+
+    if (auto s = wiredtiger_config_validation::validateConfigString(
+            wiredtiger_config_validation::Type::kConnection, toStdStringViewForInterop(str));
+        !s.isOK())
         return s;
 
     LOGV2(10320900,

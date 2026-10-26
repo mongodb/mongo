@@ -44,6 +44,7 @@ mongo_cc_library(
         "wiredtiger_begin_transaction_block.cpp",
         "wiredtiger_cache_pressure_monitor.cpp",
         "wiredtiger_compiled_configuration.cpp",
+        "wiredtiger_config_string_allowlist.cpp",
         "wiredtiger_connection.cpp",
         "wiredtiger_container.cpp",
         "wiredtiger_cursor.cpp",
@@ -77,6 +78,7 @@ mongo_cc_library(
         "//src/mongo/db:server_base",
         "//src/mongo/db:server_feature_flags",
         "//src/mongo/db:service_context",
+        "//src/mongo/db/commands:test_commands_enabled",
         "//src/mongo/db/replicated_fast_count:replicated_fast_count_manager",
         "//src/mongo/db/rss:replicated_storage_service",
         "//src/mongo/db/storage:container",
@@ -156,6 +158,7 @@ mongo_cc_unit_test(
     srcs = [
         "spill_wiredtiger_kv_engine_test.cpp",
         "wiredtiger_c_api_test.cpp",
+        "wiredtiger_config_string_allowlist_test.cpp",
         "wiredtiger_connection_test.cpp",
         "wiredtiger_error_util_test.cpp",
         "wiredtiger_init_test.cpp",

@@ -52,6 +52,18 @@ server_parameters:
         condition: {expr: false}
         redact: false
 
+    wiredTigerDisableSecureConfigStringHandling:
+        description: >-
+            When false, WiredTiger configuration strings in create and createIndexes commands, the
+            WiredTiger configString startup options and wiredTigerEngineRuntimeConfig are checked
+            against the key allowlist and supported values. When true, only the checks that predate
+            secure config string handling apply.
+        set_at: [startup, runtime]
+        cpp_vartype: "Atomic<bool>"
+        cpp_varname: gWiredTigerDisableSecureConfigStringHandling
+        default: false
+        redact: false
+
     wiredTigerSessionCloseIdleTimeSecs:
         description: "Close idle wiredtiger sessions in the session cache after this many seconds"
         cpp_vartype: "AtomicWord<std::int32_t>"

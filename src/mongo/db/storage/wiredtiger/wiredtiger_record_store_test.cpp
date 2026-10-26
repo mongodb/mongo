@@ -49,6 +49,7 @@
 #include "mongo/db/storage/wiredtiger/wiredtiger_record_store_test_harness.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_recovery_unit.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_util.h"
+#include "mongo/idl/server_parameter_test_controller.h"
 #include "mongo/stdx/thread.h"
 #include "mongo/unittest/barrier.h"
 #include "mongo/unittest/death_test.h"
@@ -125,6 +126,9 @@ TEST(WiredTigerRecordStoreTest, GenerateCreateStringOverridesValueFormat) {
 }
 
 TEST(WiredTigerRecordStoreTest, ConfigStringValueFormatOverridesUserSuppliedFormat) {
+    // The server overrides a user-supplied value_format.
+    RAIIServerParameterControllerForTest disabled{"wiredTigerDisableSecureConfigStringHandling",
+                                                  true};
     const auto harnessHelper(newRecordStoreHarnessHelper());
 
     // User-supplied 'value_format' must be silently overridden to 'u' by generateCreateString -

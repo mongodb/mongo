@@ -37,6 +37,7 @@
 #include "mongo/db/storage/execution_context.h"
 #include "mongo/db/storage/storage_options.h"
 #include "mongo/db/storage/storage_parameters_gen.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_config_string_allowlist.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_event_handler.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options_gen.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_prepare_conflict.h"
@@ -351,6 +352,12 @@ Status WiredTigerUtil::checkTableCreationOptions(const BSONElement& configElem) 
                 "supported"};
     }
 
+    if (auto formatStatus =
+            wiredtiger_config_validation::checkFormatKeys(toStdStringViewForInterop(config));
+        !formatStatus.isOK()) {
+        return formatStatus;
+    }
+
     Status status = wtRCToStatus(
         wiredtiger_config_validate(nullptr, &eventHandler, "WT_SESSION.create", config.data()),
         nullptr);
@@ -366,12 +373,9 @@ Status WiredTigerUtil::checkTableCreationOptions(const BSONElement& configElem) 
 
     // Only allow type=file (the default), which must also be unquoted.
     WiredTigerConfigParser parser(config);
-    WT_CONFIG_ITEM typeItem;
-    if (parser.get("type", &typeItem) == 0 &&
-        !(typeItem.type == WT_CONFIG_ITEM::WT_CONFIG_ITEM_ID &&
-          std::string_view(typeItem.str, typeItem.len) == "file")) {
-        return {ErrorCodes::IllegalOperation,
-                "Configuration of the WiredTiger 'type' option is not supported."};
+    if (auto typeStatus = wiredtiger_config_validation::checkTableType(parser);
+        !typeStatus.isOK()) {
+        return typeStatus;
     }
 
     if (auto bannedKeyStatus = checkConfigStringBannedKeys(config); !bannedKeyStatus.isOK()) {

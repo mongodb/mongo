@@ -184,3 +184,6 @@ filters:
   - "invalid_shard_identity_doc.js":
     approvers:
       - 10gen/server-catalog-and-routing-routing-and-topology
+  - "wt_config_string_allowlist.js":
+    approvers:
+      - 10gen/server-storage-engine-integration

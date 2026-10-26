@@ -45,6 +45,7 @@
 #include "mongo/db/storage/storage_parameters_gen.h"
 #include "mongo/db/storage/wiredtiger/spill_wiredtiger_kv_engine.h"
 #include "mongo/db/storage/wiredtiger/spill_wiredtiger_server_status.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_config_string_allowlist.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_extensions.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options_gen.h"
@@ -83,6 +84,21 @@ namespace {
 std::string kWiredTigerBackupFile = "WiredTiger.backup";
 std::once_flag wiredTigerServerStatusSectionFlag;
 std::once_flag spillWiredTigerServerStatusSectionFlag;
+
+std::string startupConfigStringError(std::string_view option) {
+    return "Invalid value for " + std::string(option) +
+        ". Set wiredTigerDisableSecureConfigStringHandling to true to disable these checks";
+}
+
+// Validates the configuration string that WiredTigerRecordStore::parseOptionsField or
+// WiredTigerIndex::parseIndexOptions builds from a user's storage engine options.
+Status validateUserTableConfig(const StatusWith<std::string>& config) {
+    if (!config.isOK()) {
+        return config.getStatus();
+    }
+    return wiredtiger_config_validation::validateConfigString(
+        wiredtiger_config_validation::Type::kTable, config.getValue());
+}
 
 class WiredTigerFactory : public StorageEngine::Factory {
 public:
@@ -129,6 +145,26 @@ public:
             }
         }
 #endif
+
+        // Runs after all startup options and server parameters are set.
+        uassertStatusOKWithContext(
+            wiredtiger_config_validation::validateConfigString(
+                wiredtiger_config_validation::Type::kConnection,
+                wiredTigerGlobalOptions.engineConfig),
+            startupConfigStringError("storage.wiredTiger.engineConfig.configString"));
+        uassertStatusOKWithContext(
+            wiredtiger_config_validation::validateConfigString(
+                wiredtiger_config_validation::Type::kTable,
+                wiredTigerGlobalOptions.collectionConfig),
+            startupConfigStringError("storage.wiredTiger.collectionConfig.configString"));
+        uassertStatusOKWithContext(
+            wiredtiger_config_validation::validateConfigString(
+                wiredtiger_config_validation::Type::kTable, wiredTigerGlobalOptions.indexConfig),
+            startupConfigStringError("storage.wiredTiger.indexConfig.configString"));
+        uassertStatusOKWithContext(
+            wiredtiger_config_validation::validateConfigString(
+                wiredtiger_config_validation::Type::kConnection, gSpillWiredTigerEngineConfig),
+            startupConfigStringError("spillWiredTigerEngineConfig"));
 
         size_t cacheMB = WiredTigerUtil::getMainCacheSizeMB(wiredTigerGlobalOptions.cacheSizeGB,
                                                             wiredTigerGlobalOptions.cacheSizePct);
@@ -220,6 +256,14 @@ public:
 
     Status validateIndexStorageOptions(const BSONObj& options) const override {
         return WiredTigerIndex::parseIndexOptions(options).getStatus();
+    }
+
+    Status validateUserCollectionStorageOptions(const BSONObj& options) const override {
+        return validateUserTableConfig(WiredTigerRecordStore::parseOptionsField(options));
+    }
+
+    Status validateUserIndexStorageOptions(const BSONObj& options) const override {
+        return validateUserTableConfig(WiredTigerIndex::parseIndexOptions(options));
     }
 
     Status validateMetadata(const StorageEngineMetadata& metadata,
