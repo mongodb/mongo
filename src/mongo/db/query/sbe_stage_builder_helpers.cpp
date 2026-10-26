@@ -1058,7 +1058,7 @@ SbExpr generateSortTraverse(boost::optional<SbVar> inputVar,
 
         auto helperArgs = SbExpr::makeSeq(std::move(var));
         if (collatorSlot) {
-            helperArgs.emplace_back(makeVariable(*collatorSlot));
+            helperArgs.emplace_back(b.makeVariable(*collatorSlot));
         }
 
         StringData helperFn = isAscending ? "getSortKeyAsc"_sd : "getSortKeyDesc"_sd;
