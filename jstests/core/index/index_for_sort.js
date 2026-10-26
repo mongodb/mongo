@@ -11,10 +11,13 @@
  *  wildcard_indexes_incompatible,
  *  # Test creates specific indexes and assumes no implicit indexes are added.
  *  assumes_no_implicit_index_creation,
+ *  # Uses setParametersOnAllNonConfigNodes which requires a stable shard list.
+ *  assumes_stable_shard_list,
  * ]
  */
 
 import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
+import {setParametersOnAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {
     getPlanStage,
     getPlanStages,
@@ -27,9 +30,9 @@ import {
 const originalKnobValue = assert.commandWorked(
     db.adminCommand({getParameter: 1, internalQueryPlannerPushdownFilterToIxscanForSort: 1}),
 ).internalQueryPlannerPushdownFilterToIxscanForSort;
-assert.commandWorked(
-    db.adminCommand({setParameter: 1, internalQueryPlannerPushdownFilterToIxscanForSort: true}),
-);
+setParametersOnAllNonConfigNodes(db.getMongo(), {
+    internalQueryPlannerPushdownFilterToIxscanForSort: true,
+});
 
 try {
     const collName = "index_for_sort";
@@ -713,10 +716,7 @@ try {
         },
     );
 } finally {
-    assert.commandWorked(
-        db.adminCommand({
-            setParameter: 1,
-            internalQueryPlannerPushdownFilterToIxscanForSort: originalKnobValue,
-        }),
-    );
+    setParametersOnAllNonConfigNodes(db.getMongo(), {
+        internalQueryPlannerPushdownFilterToIxscanForSort: originalKnobValue,
+    });
 }

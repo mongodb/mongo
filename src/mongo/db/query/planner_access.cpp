@@ -2414,10 +2414,11 @@ std::unique_ptr<QuerySolutionNode> QueryPlannerAccess::scanWholeIndex(
             solnRoot = pushdownFilterToFullIxscan(
                 std::move(filter), std::move(isn), index, queryContext, params, query.nss());
         } else {
-            LOGV2_INFO(10360100,
-                       "Not optimizing full IXSCAN as disabled by query knob",
-                       "query"_attr = redact(filter->debugString()),
-                       "index"_attr = index.toString());
+            LOGV2_DEBUG(10360100,
+                        5,
+                        "Not optimizing full IXSCAN as disabled by query knob",
+                        "query"_attr = redact(filter->debugString()),
+                        "index"_attr = redact(index.toString()));
             unique_ptr<FetchNode> fetch = std::make_unique<FetchNode>(query.nss());
             fetch->filter = std::move(filter);
             fetch->children.push_back(std::move(isn));

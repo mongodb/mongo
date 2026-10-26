@@ -1401,7 +1401,7 @@ server_parameters:
         set_at: [startup, runtime]
         cpp_varname: "internalQueryPlannerPushdownFilterToIxscanForSort"
         cpp_vartype: Atomic<bool>
-        default: true
+        default: false
         redact: false
         annotations:
             query_knob:

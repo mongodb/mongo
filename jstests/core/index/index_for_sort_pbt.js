@@ -11,12 +11,15 @@
  *  wildcard_indexes_incompatible,
  *  # Test creates specific indexes and assumes no implicit indexes are added.
  *  assumes_no_implicit_index_creation,
+ *  # Uses setParametersOnAllNonConfigNodes which requires a stable shard list.
+ *  assumes_stable_shard_list,
  * ]
  */
 
 import {createCorrectnessProperty} from "jstests/libs/property_test_helpers/common_properties.js";
 import {testProperty} from "jstests/libs/property_test_helpers/property_testing_utils.js";
 import {isSlowBuild} from "jstests/libs/query/aggregation_pipeline_utils.js";
+import {setParametersOnAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {fc} from "jstests/third_party/fast_check/fc-3.1.0.js";
 
 if (isSlowBuild(db)) {
@@ -27,9 +30,9 @@ if (isSlowBuild(db)) {
 const originalKnobValue = assert.commandWorked(
     db.adminCommand({getParameter: 1, internalQueryPlannerPushdownFilterToIxscanForSort: 1}),
 ).internalQueryPlannerPushdownFilterToIxscanForSort;
-assert.commandWorked(
-    db.adminCommand({setParameter: 1, internalQueryPlannerPushdownFilterToIxscanForSort: true}),
-);
+setParametersOnAllNonConfigNodes(db.getMongo(), {
+    internalQueryPlannerPushdownFilterToIxscanForSort: true,
+});
 
 const controlColl = db.index_for_sort_pbt_control;
 const experimentColl = db.index_for_sort_pbt;
@@ -274,10 +277,7 @@ function correctnessProperty(getQuery, testHelpers, extraParams) {
 try {
     testProperty(correctnessProperty, {controlColl, experimentColl}, workloadModel, numRuns);
 } finally {
-    assert.commandWorked(
-        db.adminCommand({
-            setParameter: 1,
-            internalQueryPlannerPushdownFilterToIxscanForSort: originalKnobValue,
-        }),
-    );
+    setParametersOnAllNonConfigNodes(db.getMongo(), {
+        internalQueryPlannerPushdownFilterToIxscanForSort: originalKnobValue,
+    });
 }
