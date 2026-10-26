@@ -3,6 +3,9 @@
  *
  * @tags: [
  *    requires_sharding,
+ *    # v8.0 reports two-phase upserts in nMatched, so newer branches' version of this test cannot
+ *    # run against it, nor this one against older versions.
+ *    multiversion_incompatible,
  * ]
  */
 

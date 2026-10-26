@@ -1033,8 +1033,6 @@ last-continuous:
     ticket: SERVER-133600
   - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
     ticket: SERVER-121207
-  - test_file: jstests/sharding/updateOne_without_shard_key/bulk_write_without_shard_key_errors_only.js
-    ticket: SERVER-113344
   - test_file: jstests/sharding/resharding_recipient_buildindex_stepup_deadlock.js
     ticket: SERVER-127745
   - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
@@ -2104,8 +2102,6 @@ last-lts:
     ticket: SERVER-133600
   - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
     ticket: SERVER-121207
-  - test_file: jstests/sharding/updateOne_without_shard_key/bulk_write_without_shard_key_errors_only.js
-    ticket: SERVER-113344
   - test_file: jstests/sharding/resharding_recipient_buildindex_stepup_deadlock.js
     ticket: SERVER-127745
   - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
