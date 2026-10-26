@@ -14,7 +14,7 @@ if (ss.storageEngine.name !== "wiredTiger") {
     var admin = conn.getDB("admin");
 
     function reconfigure(str) {
-        ret = admin.runCommand({setParameter: 1, "wiredTigerEngineRuntimeConfig": str});
+        let ret = admin.runCommand({setParameter: 1, "wiredTigerEngineRuntimeConfig": str});
         print("ret: " + tojson(ret));
         return ret;
     }
@@ -32,16 +32,20 @@ if (ss.storageEngine.name !== "wiredTiger") {
         admin.adminCommand({getParameter: 1,
                             "wiredTigerEngineRuntimeConfig": 1})["wiredTigerEngineRuntimeConfig"]);
     assert.commandWorked(reconfigure("eviction_dirty_target=82"));
-    assert.commandWorked(reconfigure("shared_cache=(chunk=11MB, name=bar, reserve=12MB, size=1G)"));
 
     // Negative tests - bad input to mongod
     assert.commandFailed(reconfigure("abc\0as"));
+
+    // Negative tests - valid WiredTiger options that users may not set
+    assert.commandFailedWithCode(
+        reconfigure("shared_cache=(chunk=11MB, name=bar, reserve=12MB, size=1G)"),
+        ErrorCodes.IllegalOperation);
 
     // Negative tests - bad input to wt
     assert.commandFailed(reconfigure("eviction_target=a"));
     assert.commandFailed(reconfigure("fake_config_key=1"));
     assert.eq(
-        "shared_cache=(chunk=11MB, name=bar, reserve=12MB, size=1G)",
+        "eviction_dirty_target=82",
         admin.adminCommand({getParameter: 1,
                             "wiredTigerEngineRuntimeConfig": 1})["wiredTigerEngineRuntimeConfig"]);
 

@@ -48,6 +48,7 @@
 #include "mongo/db/repl/repl_client_info.h"
 #include "mongo/db/s/operation_sharding_state.h"
 #include "mongo/db/service_context.h"
+#include "mongo/db/storage/storage_engine_init.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/uuid.h"
 
@@ -70,6 +71,45 @@ bool checkCOperationType(const BSONObj& opObj, const StringData opName) {
     }
     return false;
 };
+
+namespace {
+
+void validateCreateStorageOptions(OperationContext* opCtx, const BSONObj& createCommand) {
+    auto service = opCtx->getServiceContext();
+    if (auto storageEngine = createCommand["storageEngine"];
+        storageEngine.type() == BSONType::Object) {
+        uassertStatusOK(validateUserCollectionStorageOptions(service, storageEngine.Obj()));
+    }
+    if (auto defaults = createCommand["indexOptionDefaults"]; defaults.type() == BSONType::Object) {
+        if (auto storageEngine = defaults.Obj()["storageEngine"];
+            storageEngine.type() == BSONType::Object) {
+            uassertStatusOK(validateUserIndexStorageOptions(service, storageEngine.Obj()));
+        }
+    }
+    if (auto idIndex = createCommand["idIndex"]; idIndex.type() == BSONType::Object) {
+        if (auto storageEngine = idIndex.Obj()["storageEngine"];
+            storageEngine.type() == BSONType::Object) {
+            uassertStatusOK(validateUserIndexStorageOptions(service, storageEngine.Obj()));
+        }
+    }
+}
+
+void validateApplyOpsStorageOptions(OperationContext* opCtx, const BSONObj& applyOpsCommand) {
+    for (const auto& op : applyOpsCommand.firstElement().Array()) {
+        const BSONObj opObj = op.Obj();
+        if (opObj["op"].valueStringDataSafe() != "c") {
+            continue;
+        }
+        const BSONObj o = opObj["o"].Obj();
+        if (o.firstElementFieldNameStringData() == "create") {
+            validateCreateStorageOptions(opCtx, o);
+        } else if (o.firstElementFieldNameStringData() == "applyOps") {
+            validateApplyOpsStorageOptions(opCtx, o);
+        }
+    }
+}
+
+}  // namespace
 
 /**
  * Returns kNeedsSuperuser, if the provided applyOps command contains an empty applyOps command or
@@ -259,6 +299,7 @@ public:
         OperationShardingState::ScopedAllowImplicitCollectionCreate_UNSAFE unsafeCreateCollection(
             opCtx);
 
+        validateApplyOpsStorageOptions(opCtx, cmdObj);
         auto applyOpsStatus = CommandHelpers::appendCommandStatusNoThrow(
             result, repl::applyOps(opCtx, dbName, cmdObj, oplogApplicationMode, &result));
 
