@@ -211,9 +211,8 @@ std::unique_ptr<DocumentSourceMerge::LiteParsed> DocumentSourceMerge::LiteParsed
         spec, std::move(targetNss), whenMatched, whenNotMatched, std::move(liteParsedPipeline));
 }
 
-PrivilegeVector DocumentSourceMerge::LiteParsed::requiredPrivileges(
-    bool isMongos, bool bypassDocumentValidation) const {
-    tassert(11282974, "Missing foreignNss", _foreignNss);
+void DocumentSourceMerge::LiteParsed::_addForeignNssPrivileges(
+    PrivilegeVector& requiredPrivileges, bool bypassDocumentValidation) const {
     // AllowInsertWithUpdateBackupStrategies doesn't affect required priviledges, so we can pass any
     // value.
     auto actions = ActionSet{
@@ -223,8 +222,7 @@ PrivilegeVector DocumentSourceMerge::LiteParsed::requiredPrivileges(
     if (bypassDocumentValidation) {
         actions.addAction(ActionType::bypassDocumentValidation);
     }
-
-    return {{ResourcePattern::forExactNamespace(*_foreignNss), actions}};
+    _addPrivilegesOnForeignNss(requiredPrivileges, std::move(actions));
 }
 
 DocumentSourceMerge::DocumentSourceMerge(

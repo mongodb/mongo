@@ -28,8 +28,17 @@
  */
 #pragma once
 
+#include "mongo/db/auth/action_type.h"
+#include "mongo/db/auth/privilege.h"
+#include "mongo/db/auth/resource_pattern.h"
 #include "mongo/db/pipeline/lite_parsed_document_source.h"
 #include "mongo/db/pipeline/lite_parsed_pipeline.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <limits>
+
+#include <fmt/format.h>
 
 namespace mongo {
 
@@ -140,22 +149,123 @@ public:
         return true;
     }
 
+    PrivilegeVector requiredPrivileges(bool isMongos, bool bypassDocumentValidation) const final {
+        PrivilegeVector requiredPrivileges;
+        _addForeignNssPrivileges(requiredPrivileges, bypassDocumentValidation);
+        _addSubpipelinePrivileges(requiredPrivileges, isMongos, bypassDocumentValidation);
+        return requiredPrivileges;
+    }
+
 protected:
     /**
-     * Simple implementation that only gets the privileges needed by children pipelines.
+     * Adds the privileges this stage requires on '_foreignNss', if any. Stages that neither read
+     * nor write a foreign namespace (e.g. $facet, whose sub-pipelines read the stage's own input)
+     * must still override this and leave 'requiredPrivileges' untouched, so that every stage makes
+     * a deliberate decision rather than silently requiring nothing.
      */
-    PrivilegeVector requiredPrivilegesBasic(bool isMongos, bool bypassDocumentValidation) const {
-        PrivilegeVector requiredPrivileges;
+    virtual void _addForeignNssPrivileges(PrivilegeVector& requiredPrivileges,
+                                          bool bypassDocumentValidation) const = 0;
+
+    void _assertHasForeignNss() const {
+        tassert(13741600,
+                fmt::format(
+                    "Missing foreignNss for a stage that reads its own aggregation namespace: {}",
+                    this->getParseTimeName()),
+                _foreignNss);
+    }
+
+    void _addPrivilegesOnForeignNss(PrivilegeVector& requiredPrivileges,
+                                    ActionSet&& actions) const {
+        _assertHasForeignNss();
+        Privilege::addPrivilegeToPrivilegeVector(
+            &requiredPrivileges,
+            Privilege(ResourcePattern::forExactNamespace(*_foreignNss), std::move(actions)));
+    }
+
+    /**
+     * Adds the privileges required by this stage's sub-pipelines. Stages that cannot have a
+     * sub-pipeline at authz time (e.g. $out) or that deliberately do not propagate its privileges
+     * override this with an empty body.
+     */
+    virtual void _addSubpipelinePrivileges(PrivilegeVector& requiredPrivileges,
+                                           bool isMongos,
+                                           bool bypassDocumentValidation) const {
         for (auto&& pipeline : _pipelines) {
             Privilege::addPrivilegesToPrivilegeVector(
                 &requiredPrivileges,
                 pipeline.requiredPrivileges(isMongos, bypassDocumentValidation));
         }
-        return requiredPrivileges;
     }
 
     boost::optional<NamespaceString> _foreignNss;
     std::vector<LiteParsedPipeline> _pipelines;
 };
 
+/*
+ * Template for DocumentSources for stages with at most one nested pipeline.
+ */
+template <typename Derived>
+class LiteParsedDocumentSourceSingleNestedPipeline
+    : public LiteParsedDocumentSourceNestedPipelines<Derived> {
+public:
+    LiteParsedDocumentSourceSingleNestedPipeline(const BSONElement& originalBson,
+                                                 boost::optional<NamespaceString> foreignNss,
+                                                 boost::optional<LiteParsedPipeline> pipeline)
+        : LiteParsedDocumentSourceNestedPipelines<Derived>(
+              originalBson, std::move(foreignNss), std::move(pipeline)) {}
+
+protected:
+    void _addForeignNssPrivileges(PrivilegeVector& requiredPrivileges,
+                                  bool /*bypassDocumentValidation*/) const override {
+        // If no pipeline is specified, then assume that we're reading directly from the
+        // collection. Otherwise check whether the pipeline starts with an "initial source"
+        // indicating that we don't require the "find" privilege.
+        if (this->_pipelines.empty() || !this->_pipelines[0].startsWithInitialSource()) {
+            ActionSet actions{ActionType::find};
+            this->_addPrivilegesOnForeignNss(requiredPrivileges, std::move(actions));
+        }
+    }
+
+    void _addSubpipelinePrivileges(PrivilegeVector& requiredPrivileges,
+                                   bool isMongos,
+                                   bool bypassDocumentValidation) const override {
+        tassert(13741601,
+                fmt::format("{} only supports one subpipeline, got {}",
+                            this->getParseTimeName(),
+                            this->_pipelines.size()),
+                this->_pipelines.size() <= 1u);
+
+        LiteParsedDocumentSourceNestedPipelines<Derived>::_addSubpipelinePrivileges(
+            requiredPrivileges, isMongos, bypassDocumentValidation);
+    }
+};
+
+/**
+ * Template for DocumentSources for hybrid search stages before desugaring.
+ */
+template <typename Derived>
+class LiteParsedDocumentSourceNestedPipelinesForHybridSearch
+    : public LiteParsedDocumentSourceNestedPipelines<Derived> {
+public:
+    LiteParsedDocumentSourceNestedPipelinesForHybridSearch(
+        const BSONElement& originalBson,
+        boost::optional<NamespaceString> foreignNss,
+        std::vector<LiteParsedPipeline> pipelines)
+        : LiteParsedDocumentSourceNestedPipelines<Derived>(
+              originalBson, std::move(foreignNss), std::move(pipelines)) {}
+
+protected:
+    void _addForeignNssPrivileges(PrivilegeVector& requiredPrivileges,
+                                  bool /*bypassDocumentValidation*/) const override {
+        // These stages introduce a read of the aggregation namespace regardless of pipeline
+        // position (e.g. $rankFusion/$scoreFusion, which desugar into $unionWith stages targeting
+        // it). Relying on the implicit "find" privilege is unsound because it is suppressed when
+        // the pipeline begins with an initial source (e.g. $indexStats). '_foreignNss' must hold
+        // the aggregation namespace for such stages.
+        if (this->_foreignNss && !this->_foreignNss->isCollectionlessAggregateNS()) {
+            ActionSet actions{ActionType::find};
+            this->_addPrivilegesOnForeignNss(requiredPrivileges, std::move(actions));
+        }
+    }
+};
 }  // namespace mongo

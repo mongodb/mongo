@@ -114,7 +114,7 @@ public:
     static boost::intrusive_ptr<DocumentSource> createFromBson(
         BSONElement elem, const boost::intrusive_ptr<ExpressionContext>& expCtx);
 
-    class LiteParsed final : public LiteParsedDocumentSourceNestedPipelines<LiteParsed> {
+    class LiteParsed final : public LiteParsedDocumentSourceSingleNestedPipeline<LiteParsed> {
     public:
         static std::unique_ptr<LiteParsed> parse(const NamespaceString& nss,
                                                  const BSONElement& spec,
@@ -123,11 +123,8 @@ public:
         LiteParsed(const BSONElement& spec,
                    NamespaceString foreignNss,
                    boost::optional<LiteParsedPipeline> pipeline)
-            : LiteParsedDocumentSourceNestedPipelines(
+            : LiteParsedDocumentSourceSingleNestedPipeline(
                   spec, std::move(foreignNss), std::move(pipeline)) {}
-
-        PrivilegeVector requiredPrivileges(bool isMongos,
-                                           bool bypassDocumentValidation) const final;
 
         bool requiresAuthzChecks() const override {
             return false;

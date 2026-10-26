@@ -243,31 +243,6 @@ std::unique_ptr<DocumentSourceUnionWith::LiteParsed> DocumentSourceUnionWith::Li
         spec, std::move(unionNss), std::move(liteParsedPipeline));
 }
 
-PrivilegeVector DocumentSourceUnionWith::LiteParsed::requiredPrivileges(
-    bool isMongos, bool bypassDocumentValidation) const {
-    PrivilegeVector requiredPrivileges;
-    tassert(11282960,
-            str::stream() << "$unionWith only supports 1 subpipeline, got " << _pipelines.size(),
-            _pipelines.size() <= 1);
-    tassert(11282959, "Missing foreignNss", _foreignNss);
-    // If no pipeline is specified, then assume that we're reading directly from the collection.
-    // Otherwise check whether the pipeline starts with an "initial source" indicating that we don't
-    // require the "find" privilege.
-    if (_pipelines.empty() || !_pipelines[0].startsWithInitialSource()) {
-        Privilege::addPrivilegeToPrivilegeVector(
-            &requiredPrivileges,
-            Privilege(ResourcePattern::forExactNamespace(*_foreignNss), ActionType::find));
-    }
-
-    // Add the sub-pipeline privileges, if one was specified.
-    if (!_pipelines.empty()) {
-        const LiteParsedPipeline& pipeline = _pipelines[0];
-        Privilege::addPrivilegesToPrivilegeVector(
-            &requiredPrivileges, pipeline.requiredPrivileges(isMongos, bypassDocumentValidation));
-    }
-    return requiredPrivileges;
-}
-
 boost::intrusive_ptr<DocumentSource> DocumentSourceUnionWith::createFromBson(
     BSONElement elem, const boost::intrusive_ptr<ExpressionContext>& expCtx) {
     uassert(ErrorCodes::FailedToParse,

@@ -476,32 +476,6 @@ std::unique_ptr<DocumentSourceLookUp::LiteParsed> DocumentSourceLookUp::LitePars
         spec, std::move(fromNss), std::move(liteParsedPipeline));
 }
 
-PrivilegeVector DocumentSourceLookUp::LiteParsed::requiredPrivileges(
-    bool isMongos, bool bypassDocumentValidation) const {
-    PrivilegeVector requiredPrivileges;
-    tassert(11282983,
-            str::stream() << "$lookup only supports 1 subpipeline, got " << _pipelines.size(),
-            _pipelines.size() <= 1);
-    tassert(11282982, "Missing foreignNss", _foreignNss);
-
-    // If no pipeline is specified or the local/foreignField syntax was used, then assume that we're
-    // reading directly from the collection.
-    if (_pipelines.empty() || !_pipelines[0].startsWithInitialSource()) {
-        Privilege::addPrivilegeToPrivilegeVector(
-            &requiredPrivileges,
-            Privilege(ResourcePattern::forExactNamespace(*_foreignNss), ActionType::find));
-    }
-
-    // Add the sub-pipeline privileges, if one was specified.
-    if (!_pipelines.empty()) {
-        const LiteParsedPipeline& pipeline = _pipelines[0];
-        Privilege::addPrivilegesToPrivilegeVector(
-            &requiredPrivileges, pipeline.requiredPrivileges(isMongos, bypassDocumentValidation));
-    }
-
-    return requiredPrivileges;
-}
-
 REGISTER_LITE_PARSED_DOCUMENT_SOURCE(lookup,
                                      DocumentSourceLookUp::LiteParsed::parse,
                                      AllowedWithApiStrict::kConditionally);

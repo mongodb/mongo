@@ -727,6 +727,127 @@ TEST_F(AuthorizationSessionTest, CanAggregateIndexStatsWithIndexStatsAction) {
     }
 }
 
+TEST_F(AuthorizationSessionTest, CannotAggregateHybridSearchAfterInitialSourceWithoutFindAction) {
+    // Regression test: a pipeline beginning with an initial source ($indexStats) suppresses the
+    // implicit "find" privilege on the namespace. $rankFusion/$scoreFusion read the collection
+    // regardless (they desugar into $unionWith stages targeting it), so they must require "find"
+    // on the namespace themselves.
+    for (auto multitenancy : {false, true}) {
+        RAIIServerParameterControllerForTest multitenancyController("multitenancySupport",
+                                                                    multitenancy);
+
+        auto nss = multitenancy ? testTenant1FooNss : testFooNss;
+        auto rsrc = ResourcePattern::forExactNamespace(nss);
+
+        authzSession->assumePrivilegesForDB(
+            Privilege(rsrc, {ActionType::indexStats, ActionType::collStats}), nss.dbName());
+
+        const auto rankFusion =
+            BSON("$rankFusion" << BSON(
+                     "input" << BSON("pipelines" << BSON(
+                                         "a" << BSON_ARRAY(BSON("$sort" << BSON("x" << 1))) << "b"
+                                             << BSON_ARRAY(BSON("$sort" << BSON("y" << -1)))))));
+        const auto scoreFusion =
+            BSON("$scoreFusion" << BSON(
+                     "input" << BSON("pipelines"
+                                     << BSON("a" << BSON_ARRAY(BSON("$sort" << BSON("x" << 1))
+                                                               << BSON("$score" << BSONObj()))
+                                                 << "b"
+                                                 << BSON_ARRAY(BSON("$sort" << BSON("y" << -1))
+                                                               << BSON("$score" << BSONObj())))
+                                     << "normalization"
+                                     << "none")));
+
+        for (const auto& hybridStage : {rankFusion, scoreFusion}) {
+            BSONArray pipeline = BSON_ARRAY(BSON("$indexStats" << BSONObj()) << hybridStage);
+            auto aggReq = buildAggReq(nss, pipeline);
+            PrivilegeVector privileges = uassertStatusOK(auth::getPrivilegesForAggregate(
+                _opCtx.get(), authzSession.get(), nss, aggReq, false));
+            ASSERT_FALSE(authzSession->isAuthorizedForPrivileges(privileges));
+        }
+    }
+}
+
+TEST_F(AuthorizationSessionTest, CanAggregateHybridSearchAfterInitialSourceWithFindAction) {
+    for (auto multitenancy : {false, true}) {
+        RAIIServerParameterControllerForTest multitenancyController("multitenancySupport",
+                                                                    multitenancy);
+
+        auto nss = multitenancy ? testTenant1FooNss : testFooNss;
+        auto rsrc = ResourcePattern::forExactNamespace(nss);
+
+        authzSession->assumePrivilegesForDB(
+            Privilege(rsrc, {ActionType::indexStats, ActionType::find}), nss.dbName());
+
+        const auto rankFusion =
+            BSON("$rankFusion" << BSON(
+                     "input" << BSON("pipelines" << BSON(
+                                         "a" << BSON_ARRAY(BSON("$sort" << BSON("x" << 1))) << "b"
+                                             << BSON_ARRAY(BSON("$sort" << BSON("y" << -1)))))));
+        BSONArray pipeline = BSON_ARRAY(BSON("$indexStats" << BSONObj()) << rankFusion);
+        auto aggReq = buildAggReq(nss, pipeline);
+        PrivilegeVector privileges = uassertStatusOK(
+            auth::getPrivilegesForAggregate(_opCtx.get(), authzSession.get(), nss, aggReq, false));
+        ASSERT_TRUE(authzSession->isAuthorizedForPrivileges(privileges));
+    }
+}
+
+TEST_F(AuthorizationSessionTest, CannotAggregateFacetHybridSearchAfterInitialSourceWithoutFind) {
+    // Regression test: a $rankFusion/$scoreFusion nested in a $facet branch re-reads the
+    // collection (its desugared $unionWith inputs target it), so "find" must be required even when
+    // the outer pipeline begins with an initial source ($indexStats).
+    for (auto multitenancy : {false, true}) {
+        RAIIServerParameterControllerForTest multitenancyController("multitenancySupport",
+                                                                    multitenancy);
+
+        auto nss = multitenancy ? testTenant1FooNss : testFooNss;
+        auto rsrc = ResourcePattern::forExactNamespace(nss);
+
+        authzSession->assumePrivilegesForDB(Privilege(rsrc, ActionType::indexStats), nss.dbName());
+
+        const auto facetWithRankFusion =
+            BSON("$facet" << BSON(
+                     "x" << BSON_ARRAY(BSON(
+                         "$rankFusion"
+                         << BSON("input" << BSON(
+                                     "pipelines" << BSON(
+                                         "a" << BSON_ARRAY(BSON("$sort" << BSON("x" << 1))) << "b"
+                                             << BSON_ARRAY(BSON("$sort" << BSON("y" << -1))))))))));
+        BSONArray pipeline = BSON_ARRAY(BSON("$indexStats" << BSONObj()) << facetWithRankFusion);
+        auto aggReq = buildAggReq(nss, pipeline);
+        PrivilegeVector privileges = uassertStatusOK(
+            auth::getPrivilegesForAggregate(_opCtx.get(), authzSession.get(), nss, aggReq, false));
+        ASSERT_FALSE(authzSession->isAuthorizedForPrivileges(privileges));
+    }
+}
+
+TEST_F(AuthorizationSessionTest, CanAggregateFacetHybridSearchAfterInitialSourceWithFind) {
+    for (auto multitenancy : {false, true}) {
+        RAIIServerParameterControllerForTest multitenancyController("multitenancySupport",
+                                                                    multitenancy);
+
+        auto nss = multitenancy ? testTenant1FooNss : testFooNss;
+        auto rsrc = ResourcePattern::forExactNamespace(nss);
+
+        authzSession->assumePrivilegesForDB(
+            Privilege(rsrc, {ActionType::indexStats, ActionType::find}), nss.dbName());
+
+        const auto facetWithRankFusion =
+            BSON("$facet" << BSON(
+                     "x" << BSON_ARRAY(BSON(
+                         "$rankFusion"
+                         << BSON("input" << BSON(
+                                     "pipelines" << BSON(
+                                         "a" << BSON_ARRAY(BSON("$sort" << BSON("x" << 1))) << "b"
+                                             << BSON_ARRAY(BSON("$sort" << BSON("y" << -1))))))))));
+        BSONArray pipeline = BSON_ARRAY(BSON("$indexStats" << BSONObj()) << facetWithRankFusion);
+        auto aggReq = buildAggReq(nss, pipeline);
+        PrivilegeVector privileges = uassertStatusOK(
+            auth::getPrivilegesForAggregate(_opCtx.get(), authzSession.get(), nss, aggReq, false));
+        ASSERT_TRUE(authzSession->isAuthorizedForPrivileges(privileges));
+    }
+}
+
 TEST_F(AuthorizationSessionTest, CanAggregateCurrentOpAllUsersFalseWithoutInprogActionOnMongoD) {
     for (auto multitenancy : {false, true}) {
         RAIIServerParameterControllerForTest multitenancyController("multitenancySupport",

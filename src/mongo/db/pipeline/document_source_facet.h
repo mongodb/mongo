@@ -135,11 +135,6 @@ public:
         LiteParsed(const BSONElement& spec, std::vector<LiteParsedPipeline> pipelines)
             : LiteParsedDocumentSourceNestedPipelines(spec, boost::none, std::move(pipelines)) {}
 
-        PrivilegeVector requiredPrivileges(bool isMongos,
-                                           bool bypassDocumentValidation) const final {
-            return requiredPrivilegesBasic(isMongos, bypassDocumentValidation);
-        };
-
         bool requiresAuthzChecks() const override {
             return false;
         }
@@ -147,6 +142,12 @@ public:
         std::unique_ptr<StageParams> getStageParams() const override {
             return std::make_unique<FacetStageParams>(_originalBson);
         }
+
+    protected:
+        // $facet has no foreign namespace: its sub-pipelines read the stage's own input, so the
+        // privileges they require are covered by the sub-pipeline walk alone.
+        void _addForeignNssPrivileges(PrivilegeVector& /*requiredPrivileges*/,
+                                      bool /*bypassDocumentValidation*/) const override {}
     };
 
     static boost::intrusive_ptr<DocumentSource> createFromBson(

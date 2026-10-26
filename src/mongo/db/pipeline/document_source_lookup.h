@@ -107,7 +107,7 @@ public:
     static constexpr StringData kPipelineField = "pipeline"_sd;
     static constexpr StringData kAsField = "as"_sd;
 
-    class LiteParsed final : public LiteParsedDocumentSourceNestedPipelines<LiteParsed> {
+    class LiteParsed final : public LiteParsedDocumentSourceSingleNestedPipeline<LiteParsed> {
     public:
         static std::unique_ptr<LiteParsed> parse(const NamespaceString& nss,
                                                  const BSONElement& spec,
@@ -116,7 +116,7 @@ public:
         LiteParsed(const BSONElement& spec,
                    NamespaceString foreignNss,
                    boost::optional<LiteParsedPipeline> pipeline)
-            : LiteParsedDocumentSourceNestedPipelines(
+            : LiteParsedDocumentSourceSingleNestedPipeline(
                   spec, std::move(foreignNss), std::move(pipeline)) {}
 
         /**
@@ -143,9 +143,6 @@ public:
             tassert(6235100, "Expected foreignNss to be initialized for $lookup", _foreignNss);
             nssSet.emplace(*_foreignNss);
         }
-
-        PrivilegeVector requiredPrivileges(bool isMongos,
-                                           bool bypassDocumentValidation) const final;
 
         bool requiresAuthzChecks() const override {
             return false;
