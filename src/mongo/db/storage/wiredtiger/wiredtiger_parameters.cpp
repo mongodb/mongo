@@ -44,6 +44,7 @@
 #include "mongo/bson/bsonmisc.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_config_string_allowlist.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_kv_engine.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_parameters_gen.h"
@@ -104,6 +105,11 @@ Status WiredTigerEngineRuntimeConfigParameter::setFromString(StringData str,
                           "Embedded null found at position "
                        << pos));
     }
+
+    if (auto s = wiredtiger_config_validation::validateConfigString(
+            wiredtiger_config_validation::Type::kConnection, std::string_view{str});
+        !s.isOK())
+        return s;
 
     LOGV2(22376, "Reconfiguring WiredTiger storage engine", "config"_attr = str);
 

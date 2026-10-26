@@ -77,6 +77,8 @@ TEST_F(CreateCommandTest, CreateFailsWithEncryptionOptions) {
 TEST_F(CreateCommandTest, LegacyCreateSucceedsWithEncryptionOptions) {
     RAIIServerParameterControllerForTest controller{
         "featureFlagBanEncryptionOptionsInCollectionCreation", false};
+    RAIIServerParameterControllerForTest disabled{"wiredTigerDisableSecureConfigStringHandling",
+                                                  true};
     auto opCtx = operationContext();
     // Drop config.system.indexBuilds collection.
 

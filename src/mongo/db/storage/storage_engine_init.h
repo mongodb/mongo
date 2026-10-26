@@ -127,6 +127,14 @@ Status validateStorageOptions(
     const BSONObj& storageEngineOptions,
     std::function<Status(const StorageEngine::Factory* const, const BSONObj&)> validateFunc);
 
+/**
+ * Rejects 'storageEngine' options that users may not set.
+ */
+Status validateUserCollectionStorageOptions(ServiceContext* service,
+                                            const BSONObj& storageEngineOptions);
+Status validateUserIndexStorageOptions(ServiceContext* service,
+                                       const BSONObj& storageEngineOptions);
+
 /*
  * Appends a the list of available storage engines to a BSONObjBuilder for reporting purposes.
  */

@@ -30,11 +30,13 @@
 
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options.h"
 #include "mongo/base/error_codes.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_config_string_allowlist.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_util.h"
 #include "mongo/logv2/log.h"
 #include "mongo/logv2/log_attr.h"
 #include "mongo/logv2/log_component.h"
 #include "mongo/util/options_parser/value.h"
+#include "mongo/util/str.h"
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kStorage
 
@@ -88,13 +90,7 @@ Status WiredTigerGlobalOptions::validateWiredTigerConfigString(const std::string
 }
 
 Status WiredTigerGlobalOptions::validateWiredTigerCompressor(const std::string& value) {
-    constexpr auto kNone = "none"_sd;
-    constexpr auto kSnappy = "snappy"_sd;
-    constexpr auto kZlib = "zlib"_sd;
-    constexpr auto kZstd = "zstd"_sd;
-
-    if (!kNone.equalCaseInsensitive(value) && !kSnappy.equalCaseInsensitive(value) &&
-        !kZlib.equalCaseInsensitive(value) && !kZstd.equalCaseInsensitive(value)) {
+    if (!wiredtiger_config_validation::isSupportedCompressor(str::toLower(value))) {
         return {ErrorCodes::BadValue,
                 "Compression option must be one of: 'none', 'snappy', 'zlib', or 'zstd'"};
     }

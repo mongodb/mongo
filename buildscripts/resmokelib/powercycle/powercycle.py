@@ -343,6 +343,18 @@ def parse_options(options):
     opts = shlex.split(options)
     opt_name = None
     opt_form = None
+
+    def add_option(name, value, form):
+        # --setParameter can be repeated; keep every value.
+        if name == "setParameter":
+            values = options_map[name][0] if name in options_map else None
+            if not isinstance(values, list):
+                values = [] if not values else [values]
+            values.append(value)
+            options_map[name] = (values, form)
+        else:
+            options_map[name] = (value, form)
+
     for opt in opts:
         # Handle options which could start with "-" or "--".
         if opt.startswith("-"):
@@ -351,13 +363,14 @@ def parse_options(options):
             eq_idx = opt.find("=")
             if eq_idx == -1:
                 opt_name = opt[opt_idx:]
-                options_map[opt_name] = (None, opt_form)
+                if opt_name not in options_map or not options_map[opt_name][0]:
+                    options_map[opt_name] = (None, opt_form)
             else:
                 opt_name = opt[opt_idx:eq_idx]
-                options_map[opt_name] = (opt[eq_idx + 1 :], opt_form)
+                add_option(opt_name, opt[eq_idx + 1 :], opt_form)
                 opt_name = None
         elif opt_name:
-            options_map[opt_name] = (opt, opt_form)
+            add_option(opt_name, opt, opt_form)
     return options_map
 
 
@@ -658,6 +671,10 @@ class MongodControl(object):
         opt_string = ""
         for opt_name in self.options_map:
             opt_val, opt_form = self.options_map[opt_name]
+            if isinstance(opt_val, list):
+                for value in opt_val:
+                    opt_string += " {}{} {}".format(opt_form, opt_name, value)
+                continue
             opt_string += " {}{}".format(opt_form, opt_name)
             if opt_val:
                 opt_string += " {}".format(opt_val)
