@@ -118,7 +118,8 @@ private:
     BSONObj _ownedOriginalBson;
 };
 
-class LiteParsedLookUp final : public LiteParsedDocumentSourceNestedPipelines<LiteParsedLookUp> {
+class LiteParsedLookUp final
+    : public LiteParsedDocumentSourceSingleNestedPipeline<LiteParsedLookUp> {
 public:
     static constexpr std::string_view kStageName = "$lookup"sv;
 
@@ -147,8 +148,6 @@ public:
                                           bool inMultiDocumentTransaction) const final;
 
     void getForeignExecutionNamespaces(stdx::unordered_set<NamespaceString>& nssSet) const final;
-
-    PrivilegeVector requiredPrivileges(bool isMongos, bool bypassDocumentValidation) const final;
 
     bool requiresAuthzChecks() const override {
         return false;

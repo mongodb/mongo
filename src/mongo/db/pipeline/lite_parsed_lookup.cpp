@@ -47,7 +47,7 @@ LiteParsedLookUp::LiteParsedLookUp(const BSONElement& spec,
                                    bool internalFromIsAView,
                                    bool noUserPipeline,
                                    bool allowGenericForeignDbLookup)
-    : LiteParsedDocumentSourceNestedPipelines(
+    : LiteParsedDocumentSourceSingleNestedPipeline(
           spec, options, std::move(foreignNss), std::move(pipeline)),
       _rawPipeline(std::move(rawPipeline)),
       _as(std::move(as)),
@@ -161,29 +161,6 @@ std::unique_ptr<LiteParsedLookUp> LiteParsedLookUp::parse(const NamespaceString&
                                               internalFromIsAView,
                                               noUserPipeline,
                                               options.allowGenericForeignDbLookup);
-}
-
-PrivilegeVector LiteParsedLookUp::requiredPrivileges(bool isMongos,
-                                                     bool bypassDocumentValidation) const {
-    PrivilegeVector requiredPrivileges;
-    tassert(11282983,
-            str::stream() << "$lookup only supports 1 subpipeline, got " << _pipelines.size(),
-            _pipelines.size() <= 1);
-    tassert(11282982, "Missing foreignNss", _foreignNss);
-
-    if (_pipelines.empty() || !_pipelines[0]->startsWithInitialSource()) {
-        Privilege::addPrivilegeToPrivilegeVector(
-            &requiredPrivileges,
-            Privilege(ResourcePattern::forExactNamespace(*_foreignNss), ActionType::find));
-    }
-
-    if (!_pipelines.empty()) {
-        const LiteParsedPipeline& pipeline = *_pipelines[0];
-        Privilege::addPrivilegesToPrivilegeVector(
-            &requiredPrivileges, pipeline.requiredPrivileges(isMongos, bypassDocumentValidation));
-    }
-
-    return requiredPrivileges;
 }
 
 Status LiteParsedLookUp::checkShardedForeignCollAllowed(const NamespaceString& nss,

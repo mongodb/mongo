@@ -87,17 +87,6 @@ public:
                           "$out to a sharded collection is not allowed");
         }
 
-        PrivilegeVector requiredPrivileges(bool isMongos,
-                                           bool bypassDocumentValidation) const override {
-            ActionSet actions{ActionType::insert, ActionType::remove};
-            if (bypassDocumentValidation) {
-                actions.addAction(ActionType::bypassDocumentValidation);
-            }
-
-            tassert(12541301, "Expected foreign namespace to be set for $out", _foreignNss);
-            return {Privilege(ResourcePattern::forExactNamespace(*_foreignNss), actions)};
-        }
-
         ReadConcernSupportResult supportsReadConcern(repl::ReadConcernLevel level,
                                                      bool isImplicitDefault) const final {
             return {{level == repl::ReadConcernLevel::kLinearizableReadConcern,
@@ -114,6 +103,18 @@ public:
         std::unique_ptr<StageParams> getStageParams() const override {
             return std::make_unique<OutStageParams>(_originalBson);
         }
+
+    protected:
+        void _addForeignNssPrivileges(PrivilegeVector& requiredPrivileges,
+                                      bool bypassDocumentValidation) const override {
+            ActionSet actions{ActionType::insert, ActionType::remove};
+            if (bypassDocumentValidation) {
+                actions.addAction(ActionType::bypassDocumentValidation);
+            }
+            _addPrivilegesOnForeignNss(requiredPrivileges, std::move(actions));
+        }
+
+        void _addSubpipelinePrivileges(PrivilegeVector&, bool, bool) const override {}
     };
 
     StageConstraints constraints(PipelineSplitState pipeState) const final;

@@ -96,10 +96,6 @@ public:
           _parsedSpec(std::move(parsedSpec)),
           _extensionsInHybridSearchEnabled(extensionsInHybridSearchEnabled) {}
 
-    PrivilegeVector requiredPrivileges(bool isMongos, bool bypassDocumentValidation) const final {
-        return requiredPrivilegesBasic(isMongos, bypassDocumentValidation);
-    }
-
     bool requiresAuthzChecks() const override {
         return false;
     }

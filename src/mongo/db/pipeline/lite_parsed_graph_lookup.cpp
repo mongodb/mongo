@@ -86,7 +86,7 @@ LiteParsedGraphLookUp::LiteParsedGraphLookUp(const BSONElement& spec,
                                              boost::optional<long long> maxDepth,
                                              const LiteParserOptions& options,
                                              boost::optional<OwnedLiteParsedPipeline> fromPipeline)
-    : LiteParsedDocumentSourceNestedPipelines(
+    : LiteParsedDocumentSourceSingleNestedPipeline(
           spec, options, std::move(foreignNss), std::vector<OwnedLiteParsedPipeline>{}),
       _as(std::move(as)),
       _connectFromField(std::move(connectFromField)),
@@ -177,15 +177,6 @@ std::unique_ptr<LiteParsedGraphLookUp> LiteParsedGraphLookUp::parse(
                                                    maxDepth,
                                                    options,
                                                    std::move(fromPipeline));
-}
-
-PrivilegeVector LiteParsedGraphLookUp::requiredPrivileges(bool isMongos,
-                                                          bool bypassDocumentValidation) const {
-    // find on the 'from' namespace is the correct and complete required privilege. MongoDB's view
-    // access control model gates access at the view boundary: find on the view is sufficient, and
-    // the view's underlying pipeline stages are checked at view creation time, not query time.
-    tassert(12509600, "Expected foreign namespace to be set for $graphLookup", _foreignNss);
-    return {Privilege(ResourcePattern::forExactNamespace(*_foreignNss), ActionType::find)};
 }
 
 const std::vector<std::string_view>& LiteParsedGraphLookUp::getInternalOnlyFieldNames() const {
