@@ -130,6 +130,12 @@ last-continuous:
       ticket: SERVER-134795
     - test_file: jstests/change_streams/change_stream_metrics_update_lookup.js
       ticket: SERVER-133661
+    - test_file: jstests/change_streams/resume_inside_transaction.js
+      ticket: SERVER-136798
+    - test_file: jstests/change_streams/resume_with_image_filter.js
+      ticket: SERVER-136798
+    - test_file: jstests/change_streams/resume_with_required_image.js
+      ticket: SERVER-136798
     - test_file: jstests/change_streams/update_lookup_before_ddl.js
       ticket: SERVER-134745
     - test_file: jstests/concurrency/fsm_workloads/ddl/random_ddl/random_ddl_critical_section_with_replica_set_write_block.js
@@ -383,6 +389,12 @@ last-lts:
       ticket: SERVER-88142
     - test_file: jstests/change_streams/resume_expanded_events.js
       ticket: SERVER-93153
+    - test_file: jstests/change_streams/resume_inside_transaction.js
+      ticket: SERVER-136798
+    - test_file: jstests/change_streams/resume_with_image_filter.js
+      ticket: SERVER-136798
+    - test_file: jstests/change_streams/resume_with_required_image.js
+      ticket: SERVER-136798
     - test_file: jstests/change_streams/show_expanded_events.js
       ticket: SERVER-88142
     - test_file: jstests/change_streams/show_resharding_system_events.js

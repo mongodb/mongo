@@ -4,6 +4,7 @@
 #include "mongo/db/exec/agg/change_stream_check_resumability_stage.h"
 
 #include "mongo/db/exec/agg/document_source_to_stage_registry.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source_change_stream_check_resumability.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
@@ -41,6 +42,47 @@ ChangeStreamCheckResumabilityStage::ChangeStreamCheckResumabilityStage(
     const boost::intrusive_ptr<ExpressionContext>& pExpCtx,
     ResumeTokenData tokenFromClient)
     : Stage(stageName, pExpCtx), _tokenFromClient(std::move(tokenFromClient)) {}
+
+boost::optional<ResumeTokenData> ChangeStreamCheckResumabilityStage::getClientResumeToken(
+    const boost::intrusive_ptr<ExpressionContext>& expCtx) {
+    const auto& spec = expCtx->getChangeStreamSpec();
+    if (!spec ||
+        (!spec->getStartAfter() && !spec->getResumeAfter() && !spec->getStartAtOperationTime())) {
+        return boost::none;
+    }
+    return change_stream::resolveResumeTokenFromSpec(expCtx, *spec);
+}
+
+ChangeStreamResumeTokenTracker::ChangeStreamResumeTokenTracker(
+    boost::optional<ResumeTokenData> tokenFromClient)
+    : _tokenFromClient(std::move(tokenFromClient)) {}
+
+ChangeStreamResumeTokenTracker::EventPosition ChangeStreamResumeTokenTracker::classify(
+    const Document& event) {
+    // With no resume token, or once the resume point has been passed, every event is past the
+    // resume point. This also covers events without a sort key, which cannot be the resume token.
+    if (!_tokenFromClient || _atOrPastResumePoint || !event.metadata().hasSortKey()) {
+        return EventPosition::kAfterResumePoint;
+    }
+
+    switch (ChangeStreamCheckResumabilityStage::compareAgainstClientResumeToken(
+        event, *_tokenFromClient)) {
+        case ChangeStreamCheckResumabilityStage::ResumeStatus::kCheckNextDoc:
+            // The event precedes the resume point; more events may still need to be checked.
+            return EventPosition::kBeforeResumePoint;
+        case ChangeStreamCheckResumabilityStage::ResumeStatus::kFoundToken:
+            // The event is the resume point itself. Every later event is past it, so stop
+            // comparing.
+            _atOrPastResumePoint = true;
+            return EventPosition::kAtResumePoint;
+        case ChangeStreamCheckResumabilityStage::ResumeStatus::kSurpassedToken:
+        case ChangeStreamCheckResumabilityStage::ResumeStatus::kNeedsSplit:
+            // The event is at or past the resume point. Stop comparing.
+            _atOrPastResumePoint = true;
+            return EventPosition::kAfterResumePoint;
+    }
+    MONGO_UNREACHABLE;
+}
 
 GetNextResult ChangeStreamCheckResumabilityStage::doGetNext() {
     if (_resumeStatus == ResumeStatus::kSurpassedToken) {
@@ -105,13 +147,17 @@ GetNextResult ChangeStreamCheckResumabilityStage::doGetNext() {
 ChangeStreamCheckResumabilityStage::ResumeStatus
 ChangeStreamCheckResumabilityStage::compareAgainstClientResumeToken(
     const Document& eventFromResumedStream, const ResumeTokenData& tokenDataFromClient) {
-    // Parse the stream doc into comprehensible ResumeTokenData.
-    auto tokenDataFromResumedStream =
-        ResumeToken::parse(eventFromResumedStream.metadata().getSortKey().getDocument()).getData();
+    const auto tokenFromResumedStream =
+        eventFromResumedStream.metadata().getSortKey().getDocument();
+
+    auto tokenDataFromResumedStream = ResumeToken::parse(tokenFromResumedStream).getData();
 
     // We start the resume with a $gte query on the timestamp, so we never expect it to be lower
     // than our resume token's timestamp.
-    invariant(tokenDataFromResumedStream.clusterTime >= tokenDataFromClient.clusterTime);
+    tassert(13679800,
+            "Expected the stream's resume token clusterTime to not be older than the client's "
+            "resume token clusterTime",
+            tokenDataFromResumedStream.clusterTime >= tokenDataFromClient.clusterTime);
 
     // If the clusterTime differs from the client's token, this stream cannot be resumed.
     if (tokenDataFromResumedStream.clusterTime != tokenDataFromClient.clusterTime) {
