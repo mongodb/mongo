@@ -21,6 +21,8 @@
 #
 last-patch:
   all:
+    - test_file: jstests/aggregation/sources/replaceRoot/replace_root_match_empty_field_name.js
+      ticket: SERVER-135492
     - test_file: jstests/auth/apply_ops_uuid_ddl_auth_divergence.js
       ticket: SERVER-130139
     - test_file: jstests/change_streams/update_lookup_before_ddl.js
@@ -59,6 +61,8 @@ last-patch:
       ticket: SERVER-127051
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield.js
       ticket: SERVER-121084
+    - test_file: jstests/core/timeseries/query/timeseries_empty_metafield_subfield.js
+      ticket: SERVER-135492
     - test_file: jstests/core/timeseries/write/timeseries_empty_metafield_write.js
       ticket: SERVER-134555
     - test_file: jstests/core/txns/multi_statement_transaction_command_args.js
@@ -122,6 +126,8 @@ last-continuous:
       ticket: SERVER-129103
     - test_file: jstests/aggregation/sources/bucket/bucket_literal_values.js
       ticket: SERVER-134618
+    - test_file: jstests/aggregation/sources/replaceRoot/replace_root_match_empty_field_name.js
+      ticket: SERVER-135492
     - test_file: jstests/aggregation/sources/setWindowFields/min_max_scaler_output_values.js
       ticket: SERVER-136678
     - test_file: jstests/auth/apply_ops_uuid_ddl_auth_divergence.js
@@ -194,6 +200,8 @@ last-continuous:
       ticket: SERVER-127051
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield.js
       ticket: SERVER-121084
+    - test_file: jstests/core/timeseries/query/timeseries_empty_metafield_subfield.js
+      ticket: SERVER-135492
     - test_file: jstests/core/timeseries/query/timeseries_explain_delete.js
       ticket: SERVER-122559
     - test_file: jstests/core/timeseries/query/timeseries_lookup_index_use.js
@@ -339,6 +347,8 @@ last-lts:
       ticket: SERVER-99121
     - test_file: jstests/aggregation/sources/redact/root_redact.js
       ticket: SERVER-91339
+    - test_file: jstests/aggregation/sources/replaceRoot/replace_root_match_empty_field_name.js
+      ticket: SERVER-135492
     - test_file: jstests/aggregation/sources/setWindowFields/partition_results.js
       ticket: SERVER-96405
     - test_file: jstests/aggregation/sources/sort_by_count_validation.js
@@ -661,6 +671,8 @@ last-lts:
       ticket: SERVER-91512
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield.js
       ticket: SERVER-121084
+    - test_file: jstests/core/timeseries/query/timeseries_empty_metafield_subfield.js
+      ticket: SERVER-135492
     - test_file: jstests/core/timeseries/query/timeseries_explain_delete.js
       ticket: SERVER-122559
     - test_file: jstests/core/timeseries/query/timeseries_explicit_unpack_bucket.js
