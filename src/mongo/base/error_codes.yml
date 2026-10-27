@@ -1339,5 +1339,12 @@ error_codes:
 
   - {code: 525, name: ZeroCEEstimate, categories: [PlannerEstimationError]}
 
+  # Search request was canceled due to overload
+  - {
+      code: 530,
+      name: SearchRequestCanceledDueToOverload,
+      categories: [SystemOverloadedError],
+    }
+
   # ^^^^
   # Add new codes, sequentially numbered, above.
