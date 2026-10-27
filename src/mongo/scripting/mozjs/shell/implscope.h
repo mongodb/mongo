@@ -18,6 +18,7 @@
 #include "mongo/scripting/mozjs/common/freeOpToJSContext.h"
 #include "mongo/scripting/mozjs/common/global.h"
 #include "mongo/scripting/mozjs/common/internedstring.h"
+#include "mongo/scripting/mozjs/common/print_budget.h"
 #include "mongo/scripting/mozjs/common/types/bindata.h"
 #include "mongo/scripting/mozjs/common/types/bson.h"
 #include "mongo/scripting/mozjs/common/types/code.h"
@@ -442,6 +443,8 @@ public:
 
     bool requiresOwnedObjects() const override;
 
+    JSPrintBudget* printBudget() override;
+
     JS::HandleId getInternedStringId(InternedString name) override {
         return _internedStrings.getInternedString(name);
     }
@@ -580,6 +583,7 @@ private:
     static bool _interruptCallback(JSContext* cx);
     static void _gcCallback(JSContext* rt, JSGCStatus status, JS::GCReason reason, void* data);
     bool _checkErrorState(bool success, bool reportError = true, bool assertOnError = true);
+
     Status _checkForPendingException();
 
     /**
@@ -633,6 +637,10 @@ private:
     bool _requireOwnedObjects;
     Deferred<std::string (*)(const MozJSImplScope&)> _baseURL;
     bool _hasOutOfMemoryException;
+
+    // Engaged only for mongod/mongos scopes, where JS output is user-controlled and must be
+    // bounded; the shell keeps print() unbounded.
+    boost::optional<JSPrintBudget> _printBudget;
 
     const std::unique_ptr<ModuleLoader> _moduleLoader;
     std::unique_ptr<EnvironmentPreparer> _environmentPreparer;
