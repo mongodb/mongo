@@ -55,6 +55,30 @@ describe("FastCount validation", function () {
         }
     });
 
+    it("rejects enforcing FastCount with collHash and WT Verify Config Override", () => {
+        const validateOptions = {
+            collHash: true,
+            enforceFastCount: true,
+            wiredtigerVerifyConfigurationOverride: "",
+        };
+        assert.commandFailedWithCode(
+            this.db[collName].validate(validateOptions),
+            ErrorCodes.InvalidOptions,
+        );
+    });
+
+    it("rejects enforcing FastSize with collHash and WT Verify Config Override", () => {
+        const validateOptions = {
+            collHash: true,
+            enforceFastSize: true,
+            wiredtigerVerifyConfigurationOverride: "",
+        };
+        assert.commandFailedWithCode(
+            this.db[collName].validate(validateOptions),
+            ErrorCodes.InvalidOptions,
+        );
+    });
+
     // TOOD(SERVER-115100): Write a test to verify that neither the WT size storer nor the
     // replicated fast count collection is created.
     //
