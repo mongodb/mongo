@@ -24,6 +24,7 @@
 #include "mongo/db/version_context.h"
 #include "mongo/db/write_concern_options.h"
 #include "mongo/logv2/log.h"
+#include "mongo/logv2/redaction.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/duration.h"
@@ -64,6 +65,10 @@ TxnNumber getNextTxnNumber() {
 }  // namespace
 
 namespace migrationutil {
+
+void logMigrationTermination(logv2::DynamicAttributes attrs) {
+    LOGV2(12960100, "Chunk migration terminated", attrs);
+}
 
 MigrationCoordinator::MigrationCoordinator(UUID migrationId,
                                            MigrationSessionId sessionId,
@@ -206,8 +211,32 @@ boost::optional<SharedSemiFuture<void>> MigrationCoordinator::completeMigration(
     }
 
     forgetMigration(opCtx);
+    _completed = true;
 
     return cleanupCompleteFuture;
+}
+
+void MigrationCoordinator::logTermination(const Status& abortReason,
+                                          boost::optional<std::string_view> failedPhase,
+                                          const BSONObj& lastPrimary) const {
+    const bool committed = _migrationInfo.getDecision() == DecisionEnum::kCommitted;
+    BSONObjBuilder infoBuilder;
+    infoBuilder.append("status", committed ? "success" : "failed");
+    if (!committed) {
+        infoBuilder.append("errorCode", ErrorCodes::errorString(abortReason.code()));
+        infoBuilder.append("errorMsg", redact(abortReason.reason()));
+        if (failedPhase) {
+            infoBuilder.append("failedPhase", *failedPhase);
+        }
+    }
+    infoBuilder.append("lastPrimary", lastPrimary);
+    logMigrationTermination(
+        logv2::DynamicAttributes{logv2::DynamicAttributes{},
+                                 logAttrs(_migrationInfo.getNss()),
+                                 "migrationId"_attr = _migrationInfo.getId(),
+                                 "fromShard"_attr = _migrationInfo.getDonorShardId(),
+                                 "toShard"_attr = _migrationInfo.getRecipientShardId(),
+                                 "info"_attr = infoBuilder.obj()});
 }
 
 SharedSemiFuture<void> MigrationCoordinator::_commitMigrationOnDonorAndRecipient(

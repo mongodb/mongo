@@ -542,6 +542,10 @@ void FilteringMetadataCache::_recoverMigrationCoordinations(OperationContext* op
                 coordinator.setShardKeyPattern(
                     rangedeletionutil::getShardKeyPatternFromRangeDeletionTask(opCtx, doc.getId()));
                 coordinator.completeMigration(opCtx, true /* clearShardCatalogCache */);
+                coordinator.logTermination(
+                    Status(ErrorCodes::UnknownError,
+                           "Migration was aborted before this recovery; the original abort "
+                           "reason was not persisted"));
                 return true;
             }
 
@@ -619,6 +623,9 @@ void FilteringMetadataCache::_recoverMigrationCoordinations(OperationContext* op
                     doc.getRange(),
                     defaultMajorityWriteConcernDoNotUse());
                 coordinator.forgetMigration(opCtx);
+                coordinator.logTermination(
+                    Status(ErrorCodes::NamespaceNotFound,
+                           "Collection dropped or recreated during migration recovery"));
                 setCollectionMetadata();
                 return true;
             }
@@ -645,6 +652,11 @@ void FilteringMetadataCache::_recoverMigrationCoordinations(OperationContext* op
 
             coordinator.setShardKeyPattern(KeyPattern(currentMetadata.getKeyPattern()));
             coordinator.completeMigration(opCtx, true /* clearShardCatalogCache */);
+            coordinator.logTermination(
+                Status(ErrorCodes::UnknownError,
+                       "Migration had no decision when recovery ran, for example after a primary "
+                       "change or an interrupted commit; recovery aborted it because the chunk "
+                       "is still owned by the donor"));
             setCollectionMetadata();
             return true;
         });

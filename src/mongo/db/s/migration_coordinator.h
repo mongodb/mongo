@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include "mongo/base/status.h"
+#include "mongo/bson/bsonobj.h"
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/global_catalog/type_chunk.h"
 #include "mongo/db/keypattern.h"
 #include "mongo/db/namespace_string.h"
@@ -13,10 +16,12 @@
 #include "mongo/db/session/logical_session_id_gen.h"
 #include "mongo/db/sharding_environment/shard_id.h"
 #include "mongo/db/versioning_protocol/chunk_version.h"
+#include "mongo/logv2/attribute_storage.h"
 #include "mongo/util/future.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/uuid.h"
 
+#include <string_view>
 #include <utility>
 
 #include <boost/move/utility_core.hpp>
@@ -24,6 +29,8 @@
 
 namespace mongo {
 namespace migrationutil {
+
+void logMigrationTermination(logv2::DynamicAttributes attrs);
 
 /**
  * Manages the migration commit/abort process, including updates to config.rangeDeletions on the
@@ -116,6 +123,14 @@ public:
     void launchReleaseRecipientCriticalSection(OperationContext* opCtx,
                                                bool clearShardCatalogCache);
 
+    bool isCompleted() const {
+        return _completed;
+    }
+
+    void logTermination(const Status& abortReason,
+                        boost::optional<std::string_view> failedPhase = boost::none,
+                        const BSONObj& lastPrimary = BSON("recoveredFromDisk" << true)) const;
+
 private:
     /**
      * Deletes the range deletion task from the recipient node and marks the range deletion task on
@@ -140,6 +155,7 @@ private:
     boost::optional<KeyPattern> _shardKeyPattern;
     ChunkVersion _shardVersionPriorToTheMigration;
     bool _waitForDelete = false;
+    bool _completed = false;
     boost::optional<ExecutorFuture<void>> _releaseRecipientCriticalSectionFuture;
     boost::optional<RangeDeletionTask> _donorRangeDeletionTask;
 };

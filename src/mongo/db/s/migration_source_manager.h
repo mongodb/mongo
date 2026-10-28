@@ -25,6 +25,7 @@
 #include "mongo/util/uuid.h"
 
 #include <memory>
+#include <string_view>
 #include <utility>
 
 #include <boost/move/utility_core.hpp>
@@ -229,6 +230,22 @@ public:
         return _entireOpTimer.millis();
     }
 
+    boost::optional<MigrationChunkClonerSource::CloneStats> getLastCloneStats() {
+        if (_cloneDriver) {
+            return _cloneDriver->getCloneStats();
+        }
+        return _lastCloneStats;
+    }
+
+    void logTerminationIfCompleted(const Status& abortReason,
+                                   boost::optional<std::string_view> failedPhase,
+                                   const BSONObj& lastPrimary) const {
+        if (_managementMode == ManagementModeEnum::kStandalone && _coordinator &&
+            _coordinator->isCompleted()) {
+            _coordinator->logTermination(abortReason, failedPhase, lastPrimary);
+        }
+    }
+
 private:
     // Private constructor, use the createMigrationSourceManager() factory method instead.
     MigrationSourceManager(OperationContext* opCtx,
@@ -374,6 +391,8 @@ private:
     // remove it, the CSRLock needs to be acquired in exclusive mode. To access it, the CSRlock has
     // to be acquired at least in shared mode. Available after cloning stage has completed.
     std::shared_ptr<MigrationChunkClonerSource> _cloneDriver;
+
+    boost::optional<MigrationChunkClonerSource::CloneStats> _lastCloneStats;
 
     // Contains logic for ensuring the donor's and recipient's config.rangeDeletions entries are
     // correctly updated based on whether the migration committed or aborted.

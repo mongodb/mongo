@@ -5,6 +5,7 @@
 #include "mongo/base/checked_cast.h"
 #include "mongo/base/error_codes.h"
 #include "mongo/base/status.h"
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/client/read_preference.h"
 #include "mongo/db/auth/action_type.h"
 #include "mongo/db/auth/authorization_session.h"
@@ -47,10 +48,12 @@
 #include "mongo/util/fail_point.h"
 #include "mongo/util/future.h"
 #include "mongo/util/future_impl.h"
+#include "mongo/util/timer.h"
 #include "mongo/util/uuid.h"
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <boost/move/utility_core.hpp>
@@ -145,11 +148,64 @@ void _runLegacyImpl(OperationContext* opCtx,
     auto migrationSourceManager = MigrationSourceManager::createMigrationSourceManager(
         opCtx, std::move(request), std::move(writeConcern), donorConnStr, recipientHost);
 
-    migrationSourceManager->startClone();
-    migrationSourceManager->awaitToCatchUp();
-    migrationSourceManager->enterCriticalSection();
-    migrationSourceManager->commitChunkOnRecipient();
-    migrationSourceManager->commitChunkMetadataOnConfig();
+    BSONObjBuilder phasesBuilder;
+    std::string_view currentPhase;
+    Timer phaseTimer;
+    auto runPhase = [&](std::string_view phase, auto&& fn) {
+        currentPhase = phase;
+        phaseTimer.reset();
+        fn();
+        phasesBuilder.append(phase, phaseTimer.millis());
+    };
+
+    auto buildLastPrimary = [&] {
+        BSONObjBuilder lastPrimaryBuilder;
+        lastPrimaryBuilder.append("recoveredFromDisk", false);
+        lastPrimaryBuilder.append("totalTimeMillis", migrationSourceManager->getOpTimeMillis());
+        lastPrimaryBuilder.append("phasesMillis", phasesBuilder.asTempObj());
+        {
+            BSONObjBuilder cloneBuilder(lastPrimaryBuilder.subobjStart("clone"));
+            cloneBuilder.append("docsCloned",
+                                ShardingStatistics::get(opCtx).countDocsClonedOnDonor.load() -
+                                    totalDocsCloned);
+            cloneBuilder.append("bytesCloned",
+                                ShardingStatistics::get(opCtx).countBytesClonedOnDonor.load() -
+                                    totalBytesCloned);
+            cloneBuilder.append(
+                "cloneTimeMillis",
+                ShardingStatistics::get(opCtx).totalDonorChunkCloneTimeMillis.load() -
+                    totalCloneTime);
+        }
+        if (const auto cloneStats = migrationSourceManager->getLastCloneStats()) {
+            {
+                BSONObjBuilder xferModsBuilder(lastPrimaryBuilder.subobjStart("xferMods"));
+                xferModsBuilder.append("deletes", cloneStats->xferModsDeletes);
+                xferModsBuilder.append("upserts", cloneStats->xferModsUpserts);
+            }
+            BSONObjBuilder sessionBuilder(lastPrimaryBuilder.subobjStart("sessionOplogEntries"));
+            sessionBuilder.append("toBeMigrated", cloneStats->sessionOplogEntriesToBeMigrated);
+            sessionBuilder.append("skippedLowerBound",
+                                  cloneStats->sessionOplogEntriesSkippedLowerBound);
+        }
+        return lastPrimaryBuilder.obj();
+    };
+
+    try {
+        runPhase("startClone", [&] { migrationSourceManager->startClone(); });
+        runPhase("awaitToCatchUp", [&] { migrationSourceManager->awaitToCatchUp(); });
+        runPhase("enterCriticalSection", [&] { migrationSourceManager->enterCriticalSection(); });
+        runPhase("commitChunkOnRecipient",
+                 [&] { migrationSourceManager->commitChunkOnRecipient(); });
+        runPhase("commitChunkMetadataOnConfig",
+                 [&] { migrationSourceManager->commitChunkMetadataOnConfig(); });
+    } catch (const DBException& ex) {
+        phasesBuilder.append(currentPhase, phaseTimer.millis());
+        migrationSourceManager->logTerminationIfCompleted(
+            ex.toStatus(), currentPhase, buildLastPrimary());
+        throw;
+    }
+    migrationSourceManager->logTerminationIfCompleted(
+        Status::OK(), boost::none, buildLastPrimary());
 
     long long docsCloned =
         ShardingStatistics::get(opCtx).countDocsClonedOnDonor.load() - totalDocsCloned;

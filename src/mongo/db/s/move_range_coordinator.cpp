@@ -195,9 +195,9 @@ ExecutorFuture<void> MoveRangeCoordinator::_runImpl(
                 LOGV2(
                     12894207, "MoveRangeCoordinator executing kMigrate", getCoordinatorLogAttrs());
 
-                // The MigrationSourceManager doesn't support resuming a chunk migration after a
-                // primary failover (new term). If this is not the first execution, abort so the
-                // caller can retry the migration from scratch.
+                // The MigrationSourceManager doesn't support resuming a chunk migration
+                // after a primary failover (new term). If this is not the first
+                // execution, abort so the caller can retry the migration from scratch.
                 uassert(ErrorCodes::RetriableRemoteCommandFailure,
                         "MoveRangeCoordinator interrupted during data transfer",
                         _firstExecution);
@@ -235,10 +235,10 @@ ExecutorFuture<void> MoveRangeCoordinator::_runImpl(
 
                 _migrationAttempt->promoteCriticalSection(opCtx);
 
-                // Persist the donor's pre-migration shard version for using it to build the global
-                // catalog commit on kGlobalCatalogCommit.
-                // We cannot read it during kGlobalCatalogCommit because, after a failover, it may
-                // no longer reflect the pre-migration shard version.
+                // Persist the donor's pre-migration shard version for using it to build the
+                // global catalog commit on kGlobalCatalogCommit. We cannot read it during
+                // kGlobalCatalogCommit because, after a failover, it may no longer reflect the
+                // pre-migration shard version.
 
                 auto newDoc = MoveRangeCoordinatorDocument(_doc);
                 newDoc.setDonorShardVersionPreMigration(
@@ -331,6 +331,7 @@ ExecutorFuture<void> MoveRangeCoordinator::_runImpl(
             // only once, so a retry (or the abort cleanup) completes from the persisted document
             // instead. The destructor is not enough because the coordinator can stay alive after a
             // stepdown until the node steps up again.
+            _captureMigrationAttemptStats();
             _migrationAttempt.reset();
             return status;
         });
@@ -411,6 +412,93 @@ void MoveRangeCoordinator::MigrationAttempt::recordCommitSuccess(OperationContex
 void MoveRangeCoordinator::MigrationAttempt::finalize(OperationContext* opCtx) {
     AlternativeClientRegion acr(_ownedClient);
     _msm->finishCommit();
+}
+
+void MoveRangeCoordinator::MigrationAttempt::captureStats(TerminationStats* stats) {
+    auto* opCtx = _ownedOpCtx.get();
+    stats->docsCloned = _cloneMetrics.docsCloned(opCtx);
+    stats->bytesCloned = _cloneMetrics.bytesCloned(opCtx);
+    stats->cloneTimeMillis = _cloneMetrics.cloneTimeMillis(opCtx);
+    if (auto cloneStats = _msm->getLastCloneStats()) {
+        stats->cloneStats = std::move(cloneStats);
+    }
+}
+
+std::function<void(OperationContext*)> MoveRangeCoordinator::_decoratePhaseHandler(
+    Phase phase, std::function<void(OperationContext*)> handlerFn) {
+    return _timePhase(phase, std::move(handlerFn));
+}
+
+std::function<void(OperationContext*)> MoveRangeCoordinator::_timePhase(
+    Phase phase, std::function<void(OperationContext*)> fn) {
+    return [this, phase, fn = std::move(fn)](OperationContext* opCtx) {
+        _phaseInFlight = phase;
+        _phaseInFlightTimer.reset();
+        ScopeGuard recordGuard([&] { _flushInFlightPhase(); });
+        fn(opCtx);
+    };
+}
+
+void MoveRangeCoordinator::_recordPhaseMillis(Phase phase, long long millis) {
+    auto& phases = _terminationStats.phasesMillis;
+    auto it = std::find_if(
+        phases.begin(), phases.end(), [&](const auto& entry) { return entry.first == phase; });
+    if (it != phases.end()) {
+        it->second += millis;
+    } else {
+        phases.emplace_back(phase, millis);
+    }
+}
+
+void MoveRangeCoordinator::_flushInFlightPhase() {
+    if (_phaseInFlight) {
+        _recordPhaseMillis(*_phaseInFlight, _phaseInFlightTimer.millis());
+        _phaseInFlight = boost::none;
+    }
+}
+
+void MoveRangeCoordinator::_captureMigrationAttemptStats() {
+    if (_migrationAttempt) {
+        _migrationAttempt->captureStats(&_terminationStats);
+    }
+}
+
+void MoveRangeCoordinator::_appendTerminationStats(BSONObjBuilder* builder,
+                                                   const Status& outcome) const {
+    const auto& stats = _terminationStats;
+    if (!outcome.isOK()) {
+        builder->append("failedPhase", idl::serialize(_doc.getPhase()));
+    }
+
+    BSONObjBuilder lastPrimaryBuilder(builder->subobjStart("lastPrimary"));
+    lastPrimaryBuilder.append("recoveredFromDisk", _recoveredFromDisk);
+    lastPrimaryBuilder.append("totalTimeMillis", _coordinatorTimer.millis());
+
+    if (!stats.phasesMillis.empty()) {
+        BSONObjBuilder phasesBuilder(lastPrimaryBuilder.subobjStart("phasesMillis"));
+        for (const auto& [phase, millis] : stats.phasesMillis) {
+            phasesBuilder.append(idl::serialize(phase), millis);
+        }
+    }
+
+    if (stats.docsCloned) {
+        BSONObjBuilder cloneBuilder(lastPrimaryBuilder.subobjStart("clone"));
+        cloneBuilder.append("docsCloned", *stats.docsCloned);
+        cloneBuilder.append("bytesCloned", *stats.bytesCloned);
+        cloneBuilder.append("cloneTimeMillis", *stats.cloneTimeMillis);
+    }
+
+    if (const auto& cloneStats = stats.cloneStats) {
+        {
+            BSONObjBuilder xferModsBuilder(lastPrimaryBuilder.subobjStart("xferMods"));
+            xferModsBuilder.append("deletes", cloneStats->xferModsDeletes);
+            xferModsBuilder.append("upserts", cloneStats->xferModsUpserts);
+        }
+        BSONObjBuilder sessionBuilder(lastPrimaryBuilder.subobjStart("sessionOplogEntries"));
+        sessionBuilder.append("toBeMigrated", cloneStats->sessionOplogEntriesToBeMigrated);
+        sessionBuilder.append("skippedLowerBound",
+                              cloneStats->sessionOplogEntriesSkippedLowerBound);
+    }
 }
 
 std::vector<BSONObj> MoveRangeCoordinator::_commitToGlobalCatalog(OperationContext* opCtx) {
@@ -697,10 +785,13 @@ void MoveRangeCoordinator::_releaseCriticalSectionAndFinalize(OperationContext* 
         infoBuilder.append("status", outcome.isOK() ? "success" : "failed");
         if (!outcome.isOK()) {
             infoBuilder.append("errorCode", ErrorCodes::errorString(outcome.code()));
+            infoBuilder.append("errorMsg", redact(outcome.reason()));
         }
-        LOGV2(12960100,
-              "MoveRange coordinator terminated",
-              logv2::DynamicAttributes{getCoordinatorLogAttrs(), "info"_attr = infoBuilder.obj()});
+        _captureMigrationAttemptStats();
+        _flushInFlightPhase();
+        _appendTerminationStats(&infoBuilder, outcome);
+        migrationutil::logMigrationTermination(
+            logv2::DynamicAttributes{getCoordinatorLogAttrs(), "info"_attr = infoBuilder.obj()});
     }
 
     _scopedDonateChunk->signalComplete(outcome);

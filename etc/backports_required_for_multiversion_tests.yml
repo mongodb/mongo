@@ -95,6 +95,10 @@ last-patch:
       ticket: SERVER-134872
     - test_file: jstests/sharding/migration_blocking_operation/multi_update_coordinator_state_document_privilege_escalation.js
       ticket: SERVER-133600
+    - test_file: jstests/sharding/migration_coordinator_basic.js
+      ticket: SERVER-136722
+    - test_file: jstests/sharding/migration_coordinator_basic.js
+      ticket: SERVER-137052
     - test_file: jstests/sharding/query/agg/agg_all_hosts_targeting.js
       ticket: SERVER-136520
     - test_file: jstests/sharding/query/change_streams/change_stream_update_lookup_uncataloged_db.js
@@ -262,6 +266,10 @@ last-continuous:
       ticket: SERVER-134872
     - test_file: jstests/sharding/migration_blocking_operation/multi_update_coordinator_state_document_privilege_escalation.js
       ticket: SERVER-133600
+    - test_file: jstests/sharding/migration_coordinator_basic.js
+      ticket: SERVER-136722
+    - test_file: jstests/sharding/migration_coordinator_basic.js
+      ticket: SERVER-137052
     - test_file: jstests/sharding/query/agg/agg_all_hosts_targeting.js
       ticket: SERVER-136520
     - test_file: jstests/sharding/query/change_streams/change_stream_update_lookup_sharded_insert_update.js
@@ -941,6 +949,10 @@ last-lts:
       ticket: SERVER-133600
     - test_file: jstests/sharding/migration_coordinator_abort_failover.js
       ticket: SERVER-91331
+    - test_file: jstests/sharding/migration_coordinator_basic.js
+      ticket: SERVER-136722
+    - test_file: jstests/sharding/migration_coordinator_basic.js
+      ticket: SERVER-137052
     - test_file: jstests/sharding/migration_coordinator_commit_failover.js
       ticket: SERVER-91331
     - test_file: jstests/sharding/migration_fails_with_spurious_documents.js
