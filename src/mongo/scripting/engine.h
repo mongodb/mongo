@@ -268,7 +268,8 @@ public:
     /** gets a scope from the pool or a new one if pool is empty
      * @param db The db name
      * @param scopeType A unique id to limit scope sharing.
-     *                  This must include authenticated users.
+     *                  This must identify the user scopes are for: the impersonated user, if any,
+     *                  else the authenticated user.
      * @return the scope
      */
     std::unique_ptr<Scope> getPooledScope(OperationContext* opCtx,
