@@ -6,3 +6,6 @@ filters:
   - "list_catalog*":
     approvers:
       - 10gen/server-catalog-and-routing-shard-catalog
+  - "js_scope_leak_sharded.js":
+    approvers:
+      - 10gen/query-integration-features

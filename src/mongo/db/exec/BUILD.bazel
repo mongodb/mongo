@@ -37,6 +37,7 @@ mongo_cc_library(
         "//src/mongo/db:service_context",
         "//src/mongo/db/auth",
         "//src/mongo/db/query:query_knobs",
+        "//src/mongo/rpc:metadata_impersonated_user",
         "//src/mongo/scripting:scripting_common",
     ],
 )
