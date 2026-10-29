@@ -961,6 +961,21 @@ TEST_F(WasmMozJSBridgeTest, Throw) {
         invokeFunction(h1, emptyArgs), AssertionException, ErrorCodes::JSInterpreterFailure);
 }
 
+TEST_F(WasmMozJSBridgeTest, RegExpToJSONRejectsNonObjectReceiver) {
+    for (auto receiver : {"null", "undefined", "1.5", "'str'", "true", "Symbol('s')"}) {
+        auto h = createFunction(std::string("function() { return RegExp.prototype.toJSON.call(") +
+                                receiver + "); }");
+        ASSERT_THROWS_WITH_CHECK(invokeFunction(h, BSONObj()),
+                                 AssertionException,
+                                 getContainsCheck(ErrorCodes::BadValue, "Cannot call \"toJSON\""));
+    }
+}
+
+TEST_F(WasmMozJSBridgeTest, RegExpToJSON) {
+    auto h = createFunction("function() { return /a.b/i.toJSON(); }");
+    ASSERT_BSONOBJ_EQ(invokeFunction(h, BSONObj()), BSON("$regex" << "a.b" << "$options" << "i"));
+}
+
 TEST_F(WasmMozJSBridgeTest, CreateMultipleFunctions) {
     auto h1 = createFunction("function() { return 1; }");
     auto h2 = createFunction("function() { return 2; }");
