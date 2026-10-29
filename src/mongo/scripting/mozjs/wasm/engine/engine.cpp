@@ -5,6 +5,7 @@
 
 #include "mongo/base/status.h"
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/config.h"
 #include "mongo/scripting/mozjs/common/error.h"
 #include "mongo/scripting/mozjs/common/hex_md5.h"
 #include "mongo/scripting/mozjs/common/jsfile.h"
@@ -39,6 +40,7 @@
 #include "error.h"
 #include "jsapi.h"
 #include "jsfriendapi.h"
+#include "jsmath.h"
 
 #include "js/CharacterEncoding.h"
 #include "js/CompilationAndEvaluation.h"
@@ -57,7 +59,73 @@
 #include "js/String.h"
 #include "js/Value.h"
 #include "js/ValueArray.h"
+#include "vm/Realm.h"
+#include "vm/Runtime.h"
 #include <mozilla/Utf8.h>
+
+namespace {
+// SpiderMonkey seeds its hash-key generators during startup, which the build-time snapshot
+// captures, and offers no API to re-seed them. An explicit template instantiation may name private
+// members ([temp.spec.general]), which gives this file access to exactly these three. If
+// SpiderMonkey renames or retypes them, this fails to compile rather than silently doing nothing.
+using KeyGenerator = mozilla::non_crypto::XorShift128PlusRNG;
+
+template <typename Tag, typename Tag::Type Member>
+struct PrivateMember {
+    friend typename Tag::Type memberOf(Tag) {
+        return Member;
+    }
+};
+
+struct RuntimeKeyGenerator {
+    using Type = mozilla::Maybe<KeyGenerator> JSRuntime::*;
+    friend Type memberOf(RuntimeKeyGenerator);
+};
+struct RuntimeHashCodeGenerator {
+    using Type = mozilla::Maybe<KeyGenerator> JSRuntime::*;
+    friend Type memberOf(RuntimeHashCodeGenerator);
+};
+struct RealmKeyGenerator {
+    using Type = KeyGenerator JS::Realm::*;
+    friend Type memberOf(RealmKeyGenerator);
+};
+
+template struct PrivateMember<RuntimeKeyGenerator, &JSRuntime::randomKeyGenerator_>;
+template struct PrivateMember<RuntimeHashCodeGenerator, &JSRuntime::randomHashCodeGenerator_>;
+template struct PrivateMember<RealmKeyGenerator, &JS::Realm::randomKeyGenerator_>;
+
+// The non-configurable own properties every compiled function has, which reset() cannot and need
+// not delete.
+bool isIntrinsicFunctionProperty(JS::HandleId id) {
+    if (!id.isString())
+        return false;
+    for (const char* name : {"prototype", "arguments", "caller"}) {
+        if (JS_LinearStringEqualsAscii(id.toLinearString(), name))
+            return true;
+    }
+    return false;
+}
+
+#if defined(MONGO_CONFIG_DEBUG_BUILD)
+// Debug builds only: __hashKeyFingerprintForTest() returns a fingerprint of the runtime's and the
+// realm's hash-key state, so tests can check that bridges restored from the snapshot don't share
+// it. Not exposed in release builds: user JS that knew the keys could craft colliding hash keys.
+bool hashKeyFingerprintForTest(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    constexpr uint32_t kProbe = 0x9e3779b9;
+    const auto runtimeKeys = JS_GetRuntime(cx)->randomHashCodeScrambler();
+    const auto realmKeys = JS::GetCurrentRealmOrNull(cx)->randomHashCodeScrambler();
+    const std::string fingerprint = std::to_string(runtimeKeys.scramble(kProbe)) + ":" +
+        std::to_string(realmKeys.scramble(kProbe));
+    JSString* str = JS_NewStringCopyZ(cx, fingerprint.c_str());
+    if (!str) {
+        return false;
+    }
+    args.rval().setString(str);
+    return true;
+}
+#endif
+}  // namespace
 
 namespace mongo {
 namespace JSFiles {
@@ -113,13 +181,6 @@ err_code_t MozJSScriptEngine::_freezeBuiltins(ExecutionCheck& chk, wasm_mozjs_er
     // ObjectId.prototype, ...): reset()'s scrubbing pass only tracks own properties of the
     // engine-installed *constructors* (_initFnProps), not their prototypes, so e.g.
     // Timestamp.prototype.custom = 'leak' would otherwise survive reset() indefinitely.
-    //
-    // Rather than naming built-ins in a JS string (fragile — every new type installed by
-    // installTypes() would need a matching edit, invisible to the type system), enumerate
-    // every own property of _global, freeze each object, and walk its full .prototype chain.
-    // A visited set drives termination and prevents re-processing shared objects
-    // (Object.prototype, the shared TypedArray prototype, ...). This automatically covers all
-    // types installed by installTypes(), all standard built-ins, and any future additions.
     //
     // Must run after types.js has attached its prototype extensions (tojson, toString, ...)
     // and after the Array helpers are installed; freezing any earlier would silently drop the
@@ -353,11 +414,19 @@ err_code_t MozJSScriptEngine::_setupNewGlobal(ExecutionCheck& chk, wasm_mozjs_er
             return err ? err->code : SM_E_INTERNAL;
 
         // Install tojson (from types.js) and the WASM assert library BEFORE the snapshot so
-        // they appear in _initGlobalNames and survive reset() in the child realm without
-        // re-execution. Placed after installTypes() so BSON types (NumberLong, etc.) are
-        // available when these scripts run. The child realm copies them via kGlobalHelpers.
+        // they appear in _initGlobalNames and survive reset() without re-execution. Placed
+        // after installTypes() so BSON types (NumberLong, etc.) are available when these
+        // scripts run.
         invariant(exec(JSFiles::types.source, JSFiles::types.name));
         invariant(exec(JSFiles::assert_wasm.source, JSFiles::assert_wasm.name));
+
+#if defined(MONGO_CONFIG_DEBUG_BUILD)
+        if (!chk.ok(
+                JS_DefineFunction(
+                    _cx, _global, "__hashKeyFingerprintForTest", hashKeyFingerprintForTest, 0, 0),
+                SM_E_INTERNAL))
+            return err ? err->code : SM_E_INTERNAL;
+#endif
 
         // Snapshot all own property keys (including non-enumerable and symbols) so
         // reset() can distinguish engine-installed names from user JS writes.
@@ -420,184 +489,24 @@ err_code_t MozJSScriptEngine::_setupNewGlobal(ExecutionCheck& chk, wasm_mozjs_er
         // Freeze after Array helpers so Array.sum etc. become permanently immutable.
         if (err_code_t rc = _freezeBuiltins(chk, err); rc != SM_OK)
             return rc;
-    }
 
-    return SM_OK;
-}
-
-err_code_t MozJSScriptEngine::_setupChildRealm(ExecutionCheck& chk, wasm_mozjs_error_t* err) {
-    // Same-compartment as parent: no CCW overhead when sharing frozen objects.
-    JS::RealmOptions ro;
-    ro.creationOptions().setExistingCompartment(_parentGlobal);
-
-    {
-        JS::RootedObject g(_cx,
-                           chk.okPtr(JS_NewGlobalObject(
-                               _cx, &kGlobalClass, nullptr, JS::DontFireOnNewGlobalHook, ro)));
-        if (!g)
+        // Keep internal helpers out of the user-visible global. The parse helper is kept here
+        // instead (it captures Reflect in a closure), and BSONAwareMap is only an
+        // implementation detail of types.js. Freezing locks each object's own slots but not
+        // _global itself, so these deletions still succeed.
+        JS::RootedValue parseHelper(_cx);
+        if (!chk.ok(JS_GetProperty(_cx, _global, "__parseJSFunctionOrExpression", &parseHelper),
+                    SM_E_INTERNAL))
             return err ? err->code : SM_E_INTERNAL;
-        _global = g;
-    }
-
-    {
-        JSAutoRealm ar(_cx, _global);
-        if (!chk.ok(JS::InitRealmStandardClasses(_cx), SM_E_INTERNAL))
-            return err ? err->code : SM_E_INTERNAL;
-    }
-
-    JS_FireOnNewGlobalObject(_cx, _global);
-    if (!chk.ok(!JS_IsExceptionPending(_cx), SM_E_INTERNAL))
-        return err ? err->code : SM_E_INTERNAL;
-
-    {
-        JSAutoRealm ar(_cx, _global);
-
-        _internedStrings = std::make_unique<InternedStringTable>(_cx);
-
-        // Fresh prototype installer: _proto.init() must be called on a newly constructed
-        // PersistentRooted — calling it twice would double-register the GC root.
-        _prototypeInstaller = std::make_unique<MozJSPrototypeInstaller>(_cx);
-        _prototypeInstaller->installTypes(_global);
-
-        // Fresh per-realm parse helper: copying from the parent would share the object,
-        // allowing user JS to attach own properties (e.g. __stash__) that persist across
-        // resetRealm(). After freezing, Reflect and __parseJSFunctionOrExpression are
-        // deleted from the child's global — they must not appear in user-visible scope.
-        // _parseFunctionSource() reads __parseJSFunctionOrExpression from _parentGlobal.
-        if (!chk.ok(installParseJSFunctionHelper(_cx, _global), SM_E_INTERNAL))
-            return err ? err->code : SM_E_INTERNAL;
-
-        // Mirror the parent realm's globals into the freshly-created child realm. The parent is
-        // the single source of truth: it has run the hex_md5 inline script, types.js and
-        // assert_wasm.js, and had installTypes() applied, so it holds every helper, Mongo type
-        // and built-in extension the child must expose. InitRealmStandardClasses() and the
-        // child's own installTypes() already gave it standard built-ins and Mongo type
-        // constructors, so we copy only what the child is *missing*:
-        //   - top-level globals it lacks (hex_md5, ISODate, tojson, assert, ...),
-        //   - own properties types.js added to shared constructors/prototypes that the child's
-        //     fresh copies lack (Array.tojson, RegExp.escape, Date.prototype.tojson, ...).
-        // The parent is populated only by trusted init scripts, so "copy what the child lacks"
-        // introduces nothing dangerous (eval/Function/Proxy/Reflect and the per-realm parse
-        // helper already exist in the child and are skipped). Anything that must NOT be mirrored
-        // goes in kChildRealmMirrorExclusions; the BuiltinExtensions/GlobalHelpers scope tests
-        // fail loudly if a future parent global silently stops reaching the child.
-        {
-            static constexpr std::string_view kChildRealmMirrorExclusions[] = {
-                // BSONAwareMap is the internal implementation of Map used by types.js. It must
-                // not appear in user-visible scope; the user-facing name is "Map". The parent
-                // realm keeps it as "BSONAwareMap" (unlike the native MozJS shell which renames
-                // it to "Map") so that the parent's standard Map slot is unchanged, but the
-                // child realm must not expose the implementation name.
-                "BSONAwareMap",
-            };
-            auto isExcluded = [&](const char* name) {
-                for (std::string_view e : kChildRealmMirrorExclusions)
-                    if (e == name)
-                        return true;
-                return false;
-            };
-
-            // Copy own properties present on `from` but missing on `to`, by *descriptor*. Using
-            // descriptors (not get/set) is essential: a value-based copy would invoke getters, and
-            // some standard accessors are poison pills that throw on get (Function.prototype.caller
-            // / .arguments). Existence is checked with HasOwnProperty so we never read a value
-            // either. Members the child already has are left untouched; only the additions land.
-            auto copyMissingProps = [&](JS::HandleObject from, JS::HandleObject to) -> bool {
-                JS::RootedVector<JS::PropertyKey> ids(_cx);
-                if (!js::GetPropertyKeys(_cx, from, JSITER_OWNONLY | JSITER_HIDDEN, &ids))
-                    return false;
-                JS::RootedId id(_cx);
-                JS::Rooted<mozilla::Maybe<JS::PropertyDescriptor>> maybeDesc(_cx);
-                for (size_t i = 0; i < ids.length(); ++i) {
-                    id.set(ids[i]);
-                    bool hasOwn = false;
-                    if (!JS_HasOwnPropertyById(_cx, to, id, &hasOwn))
-                        return false;
-                    if (hasOwn)
-                        continue;  // child already has its own — don't clobber standard members
-                    if (!JS_GetOwnPropertyDescriptorById(_cx, from, id, &maybeDesc))
-                        return false;
-                    if (maybeDesc.isNothing())
-                        continue;
-                    JS::Rooted<JS::PropertyDescriptor> desc(_cx, *maybeDesc);
-                    if (!JS_DefinePropertyById(_cx, to, id, desc))
-                        return false;
-                }
-                return true;
-            };
-
-            JS::RootedVector<JS::PropertyKey> parentIds(_cx);
-            if (!chk.ok(js::GetPropertyKeys(
-                            _cx, _parentGlobal, JSITER_OWNONLY | JSITER_HIDDEN, &parentIds),
-                        SM_E_JSAPI_FAIL))
-                return err ? err->code : SM_E_JSAPI_FAIL;
-
-            JS::RootedId id(_cx);
-            JS::Rooted<mozilla::Maybe<JS::PropertyDescriptor>> maybeDesc(_cx);
-            JS::RootedValue parentVal(_cx), childVal(_cx);
-            for (size_t i = 0; i < parentIds.length(); ++i) {
-                id.set(parentIds[i]);
-                if (!id.isString())
-                    continue;
-                JS::RootedString rstr(_cx, id.toString());
-                JS::UniqueChars name = JS_EncodeStringToUTF8(_cx, rstr);
-                if (!name || isExcluded(name.get()))
-                    continue;
-
-                bool childHas = false;
-                if (!chk.ok(JS_HasOwnPropertyById(_cx, _global, id, &childHas), SM_E_JSAPI_FAIL))
-                    return err ? err->code : SM_E_JSAPI_FAIL;
-
-                if (!childHas) {
-                    // A top-level global the child lacks (helper, Mongo type, ...):
-                    // copy it by descriptor.
-                    if (!chk.ok(JS_GetOwnPropertyDescriptorById(_cx, _parentGlobal, id, &maybeDesc),
-                                SM_E_JSAPI_FAIL))
-                        return err ? err->code : SM_E_JSAPI_FAIL;
-                    if (maybeDesc.isNothing())
-                        continue;
-                    JS::Rooted<JS::PropertyDescriptor> desc(_cx, *maybeDesc);
-                    if (!chk.ok(JS_DefinePropertyById(_cx, _global, id, desc), SM_E_JSAPI_FAIL))
-                        return err ? err->code : SM_E_JSAPI_FAIL;
-                    continue;
-                }
-
-                // Present in both realms. If it's a shared constructor/object, copy the own props
-                // types.js added that the child's fresh copy lacks, plus its prototype's. Reading
-                // the constructor value is safe — globals are data properties, not accessors.
-                if (!JS_GetPropertyById(_cx, _parentGlobal, id, &parentVal) ||
-                    !parentVal.isObject())
-                    continue;
-                if (!JS_GetPropertyById(_cx, _global, id, &childVal) || !childVal.isObject())
-                    continue;
-                JS::RootedObject pObj(_cx, &parentVal.toObject()), cObj(_cx, &childVal.toObject());
-                if (pObj == cObj || pObj == _parentGlobal)
-                    continue;  // genuinely shared object, or the globalThis self-reference
-                if (!chk.ok(copyMissingProps(pObj, cObj), SM_E_JSAPI_FAIL))
-                    return err ? err->code : SM_E_JSAPI_FAIL;
-
-                JS::RootedValue pProto(_cx), cProto(_cx);
-                if (JS_GetProperty(_cx, pObj, "prototype", &pProto) && pProto.isObject() &&
-                    JS_GetProperty(_cx, cObj, "prototype", &cProto) && cProto.isObject()) {
-                    JS::RootedObject pP(_cx, &pProto.toObject()), cP(_cx, &cProto.toObject());
-                    if (pP != cP && !chk.ok(copyMissingProps(pP, cP), SM_E_JSAPI_FAIL))
-                        return err ? err->code : SM_E_JSAPI_FAIL;
-                }
-            }
-        }
-
-        // Freeze standard constructors and prototypes so mutations don't survive reset().
-        // The child realm is dropped on resetRealm(); within a realm's lifetime, reset()
-        // is the fast path so freezing is the only protection against cross-request leakage.
-        if (err_code_t rc = _freezeBuiltins(chk, err); rc != SM_OK)
-            return rc;
-
-        // Remove internal helpers from the child's user-visible scope. Freezing above locks
-        // each object's own slots but not _global itself, so these deletions still succeed.
-        {
-            JS::ObjectOpResult ignored;
-            JS_DeleteProperty(_cx, _global, "__parseJSFunctionOrExpression", ignored);
-            JS_DeleteProperty(_cx, _global, "Reflect", ignored);
+        _parseHelper.set(parseHelper);
+        JS::ObjectOpResult ignored;
+        for (const char* name : {"__parseJSFunctionOrExpression", "Reflect", "BSONAwareMap"}) {
+            if (!chk.ok(JS_DeleteProperty(_cx, _global, name, ignored), SM_E_INTERNAL))
+                return err ? err->code : SM_E_INTERNAL;
+            // No longer engine-installed: a global user JS later creates under this name is user
+            // state, which reset() must remove.
+            _initGlobalNames.erase(name);
+            _initFnProps.erase(name);
         }
     }
 
@@ -608,8 +517,34 @@ err_code_t MozJSScriptEngine::init(const wasm_mozjs_startup_options_t* opt,
                                    wasm_mozjs_error_t* err) {
     clear_error(err);
 
-    if (_initialized)
+    constexpr size_t kMaxHeapSizeMB = 2048;
+    if (opt->heapSize == 0 || opt->heapSize > kMaxHeapSizeMB) {
+        if (err) {
+            err->code = SM_E_INVALID_ARG;
+            set_string(&err->msg, &err->msg_len, "heapSize out of valid range (1-2048 MB)");
+        }
+        return SM_E_INVALID_ARG;
+    }
+
+    if (_initialized) {
+        // Restored from the build-time snapshot (see wasm_wizer), which started the engine
+        // with default options: apply this bridge's options instead.
+        JS_SetGCParameter(_cx, JSGC_MAX_BYTES, static_cast<uint32_t>(opt->heapSize) * 1024 * 1024);
+        g_wasmJsHeapLimitMB = opt->heapSize;
+        _javascriptProtection = opt->javascriptProtection;
+        // Give this bridge its own random state rather than the one captured in the snapshot.
+        // The runtime generators are created lazily from a fresh seed on next use once cleared.
+        JSRuntime* rt = JS_GetRuntime(_cx);
+        (rt->*memberOf(RuntimeKeyGenerator{})).reset();
+        (rt->*memberOf(RuntimeHashCodeGenerator{})).reset();
+        mozilla::Array<uint64_t, 2> seed;
+        js::GenerateXorShift128PlusSeed(seed);
+        JS::GetObjectRealmOrNull(_global)->*memberOf(RealmKeyGenerator{}) =
+            KeyGenerator(seed[0], seed[1]);
+        JSAutoRealm ar(_cx, _global);
+        JS::ResetRealmMathRandomSeed(_cx);
         return SM_OK;
+    }
 
     // A shutdown()+init() cycle reuses this instance; don't let a stale pinned-bytes
     // count from the previous lifetime trigger a premature GC in the new one.
@@ -626,14 +561,6 @@ err_code_t MozJSScriptEngine::init(const wasm_mozjs_startup_options_t* opt,
         _smRuntimeInitialized = true;
     }
 
-    constexpr size_t kMaxHeapSizeMB = 2048;
-    if (opt->heapSize == 0 || opt->heapSize > kMaxHeapSizeMB) {
-        if (err) {
-            err->code = SM_E_INVALID_ARG;
-            set_string(&err->msg, &err->msg_len, "heapSize out of valid range (1-2048 MB)");
-        }
-        return SM_E_INVALID_ARG;
-    }
     _cx = JS_NewContext(static_cast<size_t>(opt->heapSize) * 1024 * 1024);
     if (!_cx) {
         if (err) {
@@ -667,19 +594,9 @@ err_code_t MozJSScriptEngine::init(const wasm_mozjs_startup_options_t* opt,
     JS_SetContextPrivate(_cx, static_cast<MozJSCommonRuntimeInterface*>(this));
 
     _global.init(_cx);
-    _parentGlobal.init(_cx);
+    _parseHelper.init(_cx);
 
-    // Parent realm holds frozen built-ins, MongoDB types, Array helpers, and the parse
-    // helper. Lives for the lifetime of the JSContext.
     err_code_t rc = _setupNewGlobal(chk, err);
-    if (rc != SM_OK) {
-        shutdown(nullptr);
-        return rc;
-    }
-    _parentGlobal.set(_global.get());
-
-    // Child realm in the parent's compartment: where user functions are compiled and run.
-    rc = _setupChildRealm(chk, err);
     if (rc != SM_OK) {
         shutdown(nullptr);
         return rc;
@@ -700,7 +617,7 @@ err_code_t MozJSScriptEngine::shutdown(wasm_mozjs_error_t* err) {
     _slots.clear();
     _internedStrings.reset();
     _global.reset();
-    _parentGlobal.reset();
+    _parseHelper.reset();
 
     if (_prototypeInstaller)
         _prototypeInstaller->dropRoots();
@@ -727,42 +644,6 @@ err_code_t MozJSScriptEngine::shutdown(wasm_mozjs_error_t* err) {
     return SM_OK;
 }
 
-err_code_t MozJSScriptEngine::resetRealm(wasm_mozjs_error_t* err) {
-    clear_error(err);
-    if (!_initialized || !_cx)
-        return SM_E_BAD_STATE;
-
-    _slots.clear();
-    _emitBuffer.clear();
-    _emitBytesUsed = 0;
-    _emitByteLimit = kDefaultEmitByteLimitBytes;
-    _status = Status::OK();
-    _printBudget.reset();
-
-    // Release all child-realm GC roots BEFORE allocating the new realm. Without this,
-    // the live-set is nearly doubled during JS_NewGlobalObject, risking OOM under
-    // sustained rapid resets.
-    _prototypeInstaller.reset();
-    _internedStrings.reset();
-    _global.set(nullptr);
-
-    // Full GC before allocating the new child realm. JS_MaybeGC may not collect the old
-    // realm if the heap hasn't hit its trigger threshold; under sustained load this causes
-    // JS_NewGlobalObject to OOM. JS_GC blocks ~1-5ms but resetRealm() is once per request.
-    JS_GC(_cx);
-    _pinnedHostBytesSinceGc = 0;
-
-    // Recreate only the child realm; the parent realm (frozen built-ins, etc.) is preserved.
-    ExecutionCheck chk(_cx, err);
-    err_code_t rc = _setupChildRealm(chk, err);
-    if (rc != SM_OK) {
-        _initialized = false;
-        return rc;
-    }
-
-    return SM_OK;
-}
-
 err_code_t MozJSScriptEngine::interrupt(wasm_mozjs_error_t* err) {
     clear_error(err);
     if (!_initialized || !_cx)
@@ -780,9 +661,14 @@ bool MozJSScriptEngine::_parseFunctionSource(std::string_view raw,
                                              std::string* out,
                                              wasm_mozjs_error_t* err) {
     ExecutionCheck chk(_cx, err);
-    // __parseJSFunctionOrExpression is deleted from the child realm to keep the
-    // user-visible global scope clean; it lives in the parent realm.
-    if (!chk.ok(parseJSFunctionOrExpression(_cx, _parentGlobal, raw, out), SM_E_COMPILE)) {
+    // The helper is kept off the user-visible global (see _setupNewGlobal()).
+    JS::RootedValue inputVal(_cx);
+    ValueReader(_cx, &inputVal).fromStringData(raw);
+    JS::RootedValue result(_cx);
+    if (chk.ok(JS::Call(_cx, _global, _parseHelper, JS::HandleValueArray(inputVal), &result),
+               SM_E_COMPILE)) {
+        *out = ValueWriter(_cx, result).toString();
+    } else {
         if (err && err->code == SM_E_PENDING_EXCEPTION)
             err->code = SM_E_COMPILE;
         return false;
@@ -918,8 +804,8 @@ err_code_t MozJSScriptEngine::invokeFunction(uint64_t handle,
     if (!slot)
         return SM_E_INVALID_ARG;
 
-    _notePinnedHostBytes(argsObject.objsize());
-
+    // 'argsObject' is borrowed (see the generation guard below), so its bytes are not pinned by
+    // the proxies over it and are not charged to _notePinnedHostBytes().
     JSAutoRealm ar(_cx, _global);
 
     ExecutionCheck chk(_cx, err);
@@ -932,9 +818,9 @@ err_code_t MozJSScriptEngine::invokeFunction(uint64_t handle,
     // caller frees once this export returns, so wrappers over it must be invalidated when this
     // call ends, not merely when the next one begins.
     //
-    // TODO SERVER-135290: only invokeFunction borrows its input today, so only invokeFunction
-    // needs this. Standardize the rule across the other BSON-taking entry points so a call that
-    // later stops copying is covered without anyone having to remember.
+    // TODO SERVER-135290: only invokeFunction, invokePredicate and invokeMap borrow their input
+    // today, so only they need this. Standardize the rule across the other BSON-taking entry
+    // points so a call that later stops copying is covered without anyone having to remember.
     auto generationGuard = _advanceGenerationOnExit();
 
     const int nargs = argsObject.nFields();
@@ -1078,14 +964,17 @@ err_code_t MozJSScriptEngine::invokePredicate(uint64_t handle,
     if (!slot)
         return SM_E_INVALID_ARG;
 
-    _notePinnedHostBytes(document.objsize());
-
+    // 'document' is borrowed (see below), so it is not charged to _notePinnedHostBytes().
     JSAutoRealm ar(_cx, _global);
     ExecutionCheck chk(_cx, err);
 
     // Advance generation so any unowned BSONHolder retained from a prior invokeFunction call
     // is detected as stale if accessed during this predicate.
     ++_generation;
+    // The document is not owned: its buffer is freed when this call returns. Advance again on
+    // exit so a BSON-backed `this` retained past the call is detected as stale before any other
+    // entry point (e.g. getGlobal) can read the freed buffer.
+    auto generationGuard = _advanceGenerationOnExit();
 
     JS::RootedValue smrecv(_cx);
     if (!document.isEmpty())
@@ -1131,14 +1020,15 @@ err_code_t MozJSScriptEngine::invokeMap(uint64_t handle,
     if (!slot)
         return SM_E_INVALID_ARG;
 
-    _notePinnedHostBytes(document.objsize());
-
+    // 'document' is borrowed (see below), so it is not charged to _notePinnedHostBytes().
     JSAutoRealm ar(_cx, _global);
     ExecutionCheck chk(_cx, err);
 
     // Advance generation so any unowned BSONHolder retained from a prior invokeFunction call
     // is detected as stale if accessed during this map invocation.
     ++_generation;
+    // The document is not owned: see invokePredicate().
+    auto generationGuard = _advanceGenerationOnExit();
 
     JS::RootedValue smrecv(_cx);
     if (!document.isEmpty())
@@ -1335,7 +1225,7 @@ err_code_t MozJSScriptEngine::reset(wasm_mozjs_error_t* err) {
     if (!_initialized || !_cx || !_global)
         return SM_E_BAD_STATE;
 
-    bool needsRealmReset = false;
+    bool cannotScrub = false;
     {
         JSAutoRealm ar(_cx, _global);
         ExecutionCheck chk(_cx, err);
@@ -1343,7 +1233,8 @@ err_code_t MozJSScriptEngine::reset(wasm_mozjs_error_t* err) {
         // Delete all own properties of globalThis (including non-enumerable and symbols) not
         // present after init(). _initGlobalNames holds the post-init snapshot. If any property
         // is non-configurable (Object.defineProperty with configurable:false), JS_DeleteProperty
-        // silently fails; we detect that via ObjectOpResult and fall back to resetRealm().
+        // silently fails; we detect that via ObjectOpResult and report SM_E_NOT_SUPPORTED, and
+        // the host replaces the bridge.
         {
             JS::RootedVector<JS::PropertyKey> ids(_cx);
             if (!chk.ok(js::GetPropertyKeys(
@@ -1361,7 +1252,7 @@ err_code_t MozJSScriptEngine::reset(wasm_mozjs_error_t* err) {
                             if (!JS_DeleteProperty(_cx, _global, name.get(), result) ||
                                 !result.ok()) {
                                 JS_ClearPendingException(_cx);
-                                needsRealmReset = true;
+                                cannotScrub = true;
                                 break;
                             }
                         }
@@ -1370,7 +1261,7 @@ err_code_t MozJSScriptEngine::reset(wasm_mozjs_error_t* err) {
                         JS::ObjectOpResult result;
                         if (!JS_DeletePropertyById(_cx, _global, id, result) || !result.ok()) {
                             JS_ClearPendingException(_cx);
-                            needsRealmReset = true;
+                            cannotScrub = true;
                             break;
                         }
                     }
@@ -1379,7 +1270,7 @@ err_code_t MozJSScriptEngine::reset(wasm_mozjs_error_t* err) {
                     JS::ObjectOpResult result;
                     if (!JS_DeletePropertyById(_cx, _global, id, result) || !result.ok()) {
                         JS_ClearPendingException(_cx);
-                        needsRealmReset = true;
+                        cannotScrub = true;
                         break;
                     }
                 }
@@ -1388,10 +1279,10 @@ err_code_t MozJSScriptEngine::reset(wasm_mozjs_error_t* err) {
 
         // Scrub own properties attached to cached function objects in _slots.
         // User code can write properties onto JS functions (e.g. fn.__stash__ = 'secret')
-        // which would otherwise survive reset(). Non-configurable properties (prototype,
-        // length, name, arguments, caller) are intrinsic engine properties — skip them;
-        // never trigger a realm reset from here since _slots must survive reset().
-        if (!needsRealmReset) {
+        // which would otherwise survive reset(). The intrinsic non-configurable properties
+        // (prototype, arguments, caller) cannot be deleted and are skipped; any other property
+        // that cannot be deleted fails the scrub, since the function survives reset().
+        if (!cannotScrub) {
             JS::RootedValue fnVal(_cx);
             JS::RootedObject fnObj(_cx);
             for (auto& slot : _slots) {
@@ -1406,14 +1297,16 @@ err_code_t MozJSScriptEngine::reset(wasm_mozjs_error_t* err) {
                     continue;
                 }
                 JS::RootedId fid(_cx);
-                for (size_t i = 0; i < fnIds.length(); ++i) {
+                for (size_t i = 0; i < fnIds.length() && !cannotScrub; ++i) {
                     fid.set(fnIds[i]);
                     JS::ObjectOpResult result;
                     if (!JS_DeletePropertyById(_cx, fnObj, fid, result) || !result.ok()) {
                         JS_ClearPendingException(_cx);
-                        continue;
+                        cannotScrub = !isIntrinsicFunctionProperty(fid);
                     }
                 }
+                if (cannotScrub)
+                    break;
             }
         }
 
@@ -1421,7 +1314,7 @@ err_code_t MozJSScriptEngine::reset(wasm_mozjs_error_t* err) {
         // Their names survive the deletion pass above (present in _initGlobalNames), but the
         // functions themselves can carry user-set properties. _initFnProps maps each such
         // function name to its init-time properties; only user-added ones are deleted.
-        if (!needsRealmReset) {
+        if (!cannotScrub) {
             JS::RootedValue gval(_cx);
             JS::RootedObject gfnObj(_cx);
             for (const auto& [initName, initProps] : _initFnProps) {
@@ -1456,10 +1349,15 @@ err_code_t MozJSScriptEngine::reset(wasm_mozjs_error_t* err) {
                 }
             }
         }
-    }  // JSAutoRealm ar destroyed here — old child realm exited before resetRealm().
+    }
 
-    if (needsRealmReset)
-        return resetRealm(err);
+    if (cannotScrub) {
+        if (err) {
+            err->code = SM_E_NOT_SUPPORTED;
+            set_string(&err->msg, &err->msg_len, "cannot scrub a non-configurable property");
+        }
+        return SM_E_NOT_SUPPORTED;
+    }
 
     // Compiled JS functions are preserved across resets — bytecodes are independent of
     // user globals, keeping _cachedFunctions valid and avoiding per-document recompilation.

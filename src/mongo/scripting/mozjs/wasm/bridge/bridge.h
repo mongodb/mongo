@@ -23,7 +23,6 @@ struct WasmBridgeStats {
     Atomic<uint64_t> invokeMapCallCount{0};
     Atomic<uint64_t> invokePredicateCallCount{0};
     Atomic<uint64_t> resetEngineCallCount{0};
-    Atomic<uint64_t> resetRealmCallCount{0};
     Atomic<uint64_t> createFunctionCallCount{0};
     Atomic<uint64_t> drainEmitBufferCallCount{0};
     Atomic<uint64_t> setGlobalCallCount{0};
@@ -48,7 +47,6 @@ struct WasmBridgeStats {
         b.append("drainEmitBufferCalls", static_cast<long long>(drainEmitBufferCallCount.load()));
         b.append("setGlobalCalls", static_cast<long long>(setGlobalCallCount.load()));
         b.append("resetEngineCalls", static_cast<long long>(resetEngineCallCount.load()));
-        b.append("resetRealmCalls", static_cast<long long>(resetRealmCallCount.load()));
         b.append("bytesInToWasm", static_cast<long long>(bytesInToWasm.load()));
         b.append("bytesOutFromWasm", static_cast<long long>(bytesOutFromWasm.load()));
         b.append("maxSingleCallBytesIn", static_cast<long long>(maxSingleCallBytesIn.load()));
@@ -112,7 +110,6 @@ public:
 
     explicit MozJSWasmBridge(std::shared_ptr<WasmEngineContext> ctx, Options opts);
 
-    // Tears down the Store/Instance under wasmLifecycleMutex() (see bridge.cpp).
     ~MozJSWasmBridge();
 
     bool initialize();
@@ -168,13 +165,6 @@ public:
     // without destroying the Store or JSContext. Much cheaper than shutdown+initialize.
     void resetEngine();
 
-    // Create a fresh SpiderMonkey Realm (new global object) on the existing JSContext.
-    // InitSelfHostedCode is NOT re-run; only InitRealmStandardClasses runs for the new
-    // global. All cached function handles become invalid after this call.
-    // Slower than resetEngine() (~InitRealmStandardClasses cost) but provides complete
-    // constructor-level isolation: Array, Object, etc. are brand-new each call.
-    void resetRealm();
-
     bool isInitialized() const {
         return _state.load() == State::Initialized;
     }
@@ -211,21 +201,10 @@ public:
         return _storeLimitMB;
     }
 
-    // True iff setupEmit() has been called at least once on this bridge. Each setupEmit
-    // allocates ~117 MB of WASM linear memory that can never be released for the lifetime
-    // of the bridge (WASM linear memory only grows). If
-    // the bridge is parked and reused for another MapReduce request, that second
-    // setupEmit allocates a fresh ~117 MB on top of the now-orphaned old buffer,
-    // and the third allocates more, etc. — quickly exhausting the 1210 MB store
-    // cap and tripping the "cannot leave component instance" trap. Scopes use
-    // this signal at teardown to refuse to park MR-heavy bridges.
-    bool wasEmitConfigured() const {
-        return _stats.setupEmitCallCount.load() > 0;
-    }
 
 private:
-    // Resets the store's epoch deadline to current_epoch+1.  Called at the top of resetEngine()
-    // and resetRealm(): if other threads triggered kills while this bridge was parked, the engine
+    // Resets the store's epoch deadline to current_epoch+1.  Called at the top of resetEngine():
+    // if other threads triggered kills while this bridge was idle, the engine
     // epoch advanced past this store's old deadline and the next WASM call would trap immediately.
     void _refreshEpochDeadline() {
         _store->context().set_epoch_deadline(1);
@@ -290,7 +269,7 @@ private:
     // Set to true by the ResourceLimiter callback when memory.grow is denied.
     // Read in _throwAfterTrap() to classify the resulting unreachable trap as
     // ExceededMemoryLimit without needing string heuristics. Latched by the
-    // callback and cleared on reuse in resetEngine()/resetRealm().
+    // callback and cleared on reuse in resetEngine().
     Atomic<bool> _growDeniedByLimiter{false};
     // Last size (bytes) requested of the limiter callback; logged on a trap so an
     // OOM can be read against _storeLimitMB even without a live memory watermark.
@@ -321,7 +300,6 @@ private:
     boost::optional<wc::Func> _initEngineFunc = boost::none;
     boost::optional<wc::Func> _shutdownEngineFunc = boost::none;
     boost::optional<wc::Func> _resetEngineFunc = boost::none;
-    boost::optional<wc::Func> _resetRealmFunc = boost::none;
     boost::optional<wc::Func> _createFunctionFunc = boost::none;
     boost::optional<wc::Func> _invokeFunctionFunc = boost::none;
     boost::optional<wc::Func> _invokePredicateFunc = boost::none;

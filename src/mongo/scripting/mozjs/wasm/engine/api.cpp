@@ -111,6 +111,13 @@ static bool run_safely(F&& f, exports_mongo_mozjs_mozjs_wasm_mozjs_error_t* err)
 // inputs accumulate until the wasmtime store cap traps with "cannot leave component
 // instance" (a reused bridge leaked ~333 KB of invoke-function args per
 // call until it hit the 1210 MB cap).
+//
+// invokeFunction args and invokePredicate/invokeMap documents are the exception to the
+// usual getOwned() rule: the engine advances its generation counter on the way into and out
+// of each of these invocations, so any lazy BSONHolder proxy created over an argument buffer
+// fails its uassertValid() check on any access after the call returns, before the buffer
+// freed here can be read — no owned copy is needed. Copying each document would also keep
+// the copy alive until the next GC, growing linear memory by the size of the documents scanned.
 struct ArgListGuard {
     api_list_u8_t* list;
     ~ArgListGuard() {
@@ -232,25 +239,7 @@ extern "C" bool exports_mongo_mozjs_mozjs_reset_engine(
             int64_t rc = mongo::mozjs::wasm::g_engine.reset(&e);
             if (rc == mongo::mozjs::wasm::SM_OK) {
                 // reset() (reset-engine) preserves compiled function handles in _slots;
-                // only reset the count when slots are actually cleared (reset-realm or shutdown).
-                if (ret)
-                    *ret = 0;
-                return true;
-            }
-            return return_err(err, &e);
-        },
-        err);
-}
-
-extern "C" bool exports_mongo_mozjs_mozjs_reset_realm(
-    exports_mongo_mozjs_mozjs_ok_t* ret, exports_mongo_mozjs_mozjs_wasm_mozjs_error_t* err) {
-    return run_safely(
-        [&]() -> bool {
-            mongo::mozjs::wasm::wasm_mozjs_error_t e{};
-            int64_t rc = mongo::mozjs::wasm::g_engine.resetRealm(&e);
-            if (rc == mongo::mozjs::wasm::SM_OK) {
-                // All function handles are invalid after a realm reset.
-                g_function_count = 0;
+                // only reset the count when slots are actually cleared (shutdown).
                 if (ret)
                     *ret = 0;
                 return true;
@@ -573,7 +562,7 @@ extern "C" bool exports_mongo_mozjs_mozjs_invoke_predicate(
                 if (!validate_bson(document->ptr, document->len, &e)) {
                     return return_err(err, &e);
                 }
-                docObj = mongo::BSONObj(reinterpret_cast<const char*>(document->ptr)).getOwned();
+                docObj = mongo::BSONObj(reinterpret_cast<const char*>(document->ptr));
             }
 
             bool result = false;
@@ -610,7 +599,7 @@ extern "C" bool exports_mongo_mozjs_mozjs_invoke_map(
                 if (!validate_bson(document->ptr, document->len, &e)) {
                     return return_err(err, &e);
                 }
-                docObj = mongo::BSONObj(reinterpret_cast<const char*>(document->ptr)).getOwned();
+                docObj = mongo::BSONObj(reinterpret_cast<const char*>(document->ptr));
             }
 
             auto rc = static_cast<int64_t>(mongo::mozjs::wasm::g_engine.invokeMap(

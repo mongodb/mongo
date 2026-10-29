@@ -3,6 +3,7 @@ load("//bazel/config:render_template.bzl", "render_template")
 load("//bazel/wasm_rules:embed_binary.bzl", "embed_binary_obj", "embed_binary_rc")
 load("//bazel/wasm_rules:wasm_aot_compile.bzl", "aot_compile_wasm")
 load("//bazel/wasm_rules:wasm_cc_binary.bzl", "wasm_cc_binary")
+load("//bazel/wasm_rules:wasm_wizer.bzl", "wasm_wizer")
 load("//bazel/wasm_rules:wit_bindgen_c.bzl", "wit_bindgen_c")
 
 package(default_visibility = ["//visibility:public"])
@@ -94,6 +95,7 @@ mongo_cc_library(
     srcs = glob(
         ["*.cpp"],
         exclude = [
+            "bridge_snapshot_test.cpp",  # Host-side test, not compiled for WASM
             "status.cpp",  # Included in wasi_sources filegroup
             "wasmtime_engine.cpp",
             "wasmtime_engine_killop_proxy_test.cpp",  # Host-side test, not compiled for WASM
@@ -223,19 +225,32 @@ mongo_cc_unit_test(
 # ---------------------------------------------------------------------------
 # AOT compilation pipeline
 #
-# 1. AOT compile: Use the wasmtime CLI (same version as runtime) to run
-#    "wasmtime compile" on the raw .wasm component, producing .cwasm.
+# 1. Pre-initialize: wasm_wizer snapshots SpiderMonkey startup into the component.
 #
-# 2. aot_compile_mozjs_wasm: Runs the tool at build time on the downloaded
-#    mozjs_wasm_api.wasm, producing mozjs_wasm_api.cwasm.
+# 2. AOT compile: Use the wasmtime CLI (same version as runtime) to run
+#    "wasmtime compile" on the pre-initialized .wasm component, producing .cwasm.
 #
-# 3. embed_mozjs_wasm_obj: Packs the .cwasm into a linkable ELF object via
+# 3. aot_compile_mozjs_wasm: Runs the tool at build time on the pre-initialized
+#    mozjs_wasm_api.initialized.wasm, producing mozjs_wasm_api.cwasm.
+#
+# 4. embed_mozjs_wasm_obj: Packs the .cwasm into a linkable ELF object via
 #    objcopy so it lives in .rodata of the final binary.
 # ---------------------------------------------------------------------------
 
+# Snapshot SpiderMonkey startup into the component so each bridge starts initialized.
+wasm_wizer(
+    name = "wizer_mozjs_wasm",
+    src = ":mozjs_wasm_api",
+    out = "mozjs_wasm_api.initialized.wasm",
+    target_compatible_with = select({
+        "@platforms//cpu:ppc64le": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
 aot_compile_wasm(
     name = "aot_compile_mozjs_wasm",
-    src = ":mozjs_wasm_api",
+    src = ":wizer_mozjs_wasm",
     out = "mozjs_wasm_api.cwasm",
     target_compatible_with = select({
         "@platforms//cpu:ppc64le": ["@platforms//:incompatible"],
@@ -286,6 +301,29 @@ mongo_cc_unit_test(
 )
 
 mongo_cc_unit_test(
+    name = "wasm_bridge_snapshot_test",
+    timeout = "long",
+    srcs = ["bridge_snapshot_test.cpp"],
+    auto_header = False,
+    private_hdrs = [":embedded_wasm_resource.h"],
+    tags = [
+        "mongo_unittest_first_group",
+        "mozjs_wasm_tests",
+    ],
+    target_compatible_with = select({
+        # WASM-designated tests must not run under the legacy MozJS engine build.
+        "//bazel/config:js_engine_use_legacy": ["@platforms//:incompatible"],
+        "@platforms//cpu:ppc64le": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":wasmtime_engine",
+        "//src/mongo:base",
+        "//src/mongo/scripting:scripting_common",
+    ],
+)
+
+mongo_cc_unit_test(
     name = "wasm_scope_test_type_handling",
     size = "large",
     timeout = "long",
@@ -293,7 +331,10 @@ mongo_cc_unit_test(
         "//src/mongo/scripting/mozjs/wasm/scope:scope_test_type_handling.cpp",
     ],
     auto_header = False,
-    private_hdrs = ["//src/mongo/scripting/mozjs/wasm/scope:scope_test_fixture.h"],
+    private_hdrs = [
+        ":embedded_wasm_resource.h",
+        "//src/mongo/scripting/mozjs/wasm/scope:scope_test_fixture.h",
+    ],
     tags = [
         "mongo_unittest_fourth_group",
         "mozjs_wasm_tests",

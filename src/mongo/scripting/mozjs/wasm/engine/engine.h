@@ -277,12 +277,9 @@ public:
 
     /// Reset JS state without destroying the Store or JSContext.
     /// Clears user-defined globals and emit buffer; preserves compiled function handles.
+    /// Returns SM_E_NOT_SUPPORTED if some state cannot be removed (a non-configurable property on
+    /// the global or on a compiled function); the host must then drop the instance.
     err_code_t reset(wasm_mozjs_error_t* err);
-
-    /// Create a fresh Realm (new global) on the existing JSContext, re-running
-    /// InitRealmStandardClasses + type install + freeze but NOT InitSelfHostedCode.
-    /// All cached function handles become invalid; g_function_count must be reset by caller.
-    err_code_t resetRealm(wasm_mozjs_error_t* err);
 
     /// Set up the emit() built-in for mapReduce. Resets the emit buffer.
     err_code_t setupEmit(int64_t byteLimit, bool hasByteLimit, wasm_mozjs_error_t* err);
@@ -344,19 +341,12 @@ private:
     // and the caller should propagate the error.
     err_code_t _setupNewGlobal(ExecutionCheck& chk, wasm_mozjs_error_t* err);
 
-    // Create a lightweight child realm in the same compartment as _parentGlobal.
-    // Cheaper than _setupNewGlobal: skips property snapshot, freeze script, and parse
-    // helper install (parse runs in the parent realm; the helper is copied here).
-    // On success _global is updated to the new child global.
-    // Caller must hold no JSAutoRealm and _parentGlobal must be initialized.
-    err_code_t _setupChildRealm(ExecutionCheck& chk, wasm_mozjs_error_t* err);
-
     // Freeze standard built-ins and MongoDB custom types so user JS mutations do not survive
-    // reset() or leak across realms. Enumerates every own property of _global, freezes each
+    // reset(). Enumerates every own property of _global, freezes each
     // object and walks its full .prototype chain, so all types installed by installTypes()
-    // (plus any future additions) are covered without being named. Shared with both setup
-    // paths. Must run after types.js has attached its prototype extensions and after the
-    // Array helpers are installed. Caller must hold a JSAutoRealm on _global.
+    // (plus any future additions) are covered without being named. Must run after types.js has
+    // attached its prototype extensions and after the Array helpers are installed. Caller must
+    // hold a JSAutoRealm on _global.
     err_code_t _freezeBuiltins(ExecutionCheck& chk, wasm_mozjs_error_t* err);
 
     bool _initialized = false;
@@ -395,14 +385,11 @@ private:
     JSContext* _cx = nullptr;
     JSRuntime* _rt = nullptr;
 
-    // Parent realm: created once in init(), holds frozen built-ins, MongoDB types, Array
-    // helpers, and the parse helper.  Never reset; lives for the lifetime of the JSContext.
-    JS::PersistentRootedObject _parentGlobal;
-
-    // Child realm: lives in the same compartment as _parentGlobal (no CCW overhead).
-    // Holds user functions; replaced cheaply on resetRealm() without re-running
-    // InitSelfHostedCode or the freeze/snapshot scripts.
+    // The global of the single realm user JS runs in.
     JS::PersistentRootedObject _global;
+
+    // __parseJSFunctionOrExpression, kept off the user-visible global.
+    JS::PersistentRootedValue _parseHelper;
 
     std::vector<FunctionSlot> _slots;
     std::unique_ptr<MozJSPrototypeInstaller> _prototypeInstaller;
@@ -417,8 +404,10 @@ private:
     int64_t _emitByteLimit = 16 * 1024 * 1024;  // default 16 MB
 
     // Host-supplied BSON bytes pinned by live BSONHolder proxies since the last GC.
-    // ValueReader wraps argument/global BSON in lazy proxies whose holders keep the
-    // owned buffer alive until the proxy is finalized — which only happens at GC.
+    // ValueReader wraps global BSON in lazy proxies whose holders keep the owned buffer
+    // alive until the proxy is finalized — which only happens at GC. Borrowed invocation
+    // inputs (invokeFunction args, invokePredicate/invokeMap documents) pin nothing, since
+    // their buffers are freed when the call returns, so they are not counted.
     // SpiderMonkey never sees these malloc bytes (no AddAssociatedMemory accounting),
     // so without help the GC feels no pressure and dead proxies pin their buffers
     // indefinitely. In WASM that pinned memory can never be returned to the OS (linear
@@ -426,7 +415,7 @@ private:
     // below. See _notePinnedHostBytes().
     int64_t _pinnedHostBytesSinceGc = 0;
 
-    // Mid-request bound: force a GC once this many argument bytes have been pinned.
+    // Mid-request bound: force a GC once this many host bytes have been pinned.
     // ~32 MB keeps the worst-case dead-proxy backlog under 3% of the 1210 MB store cap
     // while amortising the ~1 ms full-GC cost over ~100 large-document invocations.
     static constexpr int64_t kPinnedBytesGcThreshold = 32 * 1024 * 1024;

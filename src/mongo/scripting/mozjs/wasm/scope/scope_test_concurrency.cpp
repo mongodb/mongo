@@ -28,7 +28,7 @@ using namespace mongo::mozjs;
 // --- Concurrency ---
 
 // N threads each create their own scope from a shared engine and invoke JS concurrently.
-// Each scope is thread-local (no sharing), so this exercises the pool and Engine creation
+// Each scope is thread-local (no sharing), so this exercises bridge and Engine creation
 // under concurrent load without any data races on scope state.
 TEST(WasmtimeScopeConcurrency, ConcurrentIndependentScopes) {
     // 8 threads is enough concurrency to exercise the pool + on-demand Engine creation path
@@ -58,10 +58,9 @@ TEST(WasmtimeScopeConcurrency, ConcurrentIndependentScopes) {
 }
 
 // Many threads create scopes concurrently from the single shared WasmEngineContext — verifies that
-// concurrent Store instantiation from the shared Engine/Component/Linker (serialised under
-// wasmLifecycleMutex()) is race-free. 12 keeps several threads racing while bounding peak memory:
-// each scope holds a ~1.2 GB store, so larger counts swap slower CI hosts into the unit-test
-// timeout.
+// concurrent Store instantiation from the shared Engine/Component/Linker is race-free. 12 keeps
+// several threads racing while bounding peak memory: each scope holds a ~1.2 GB store, so larger
+// counts swap slower CI hosts into the unit-test timeout.
 TEST(WasmtimeScopeConcurrency, ConcurrentSharedContextScopeCreation) {
     constexpr int kThreads = 12;
     WasmtimeScriptEngine engine;
@@ -112,6 +111,48 @@ TEST(WasmtimeScopeConcurrency, ConcurrentResetCycles) {
         t.join();
 
     ASSERT_EQ(successCount.load(), kThreads * kCycles);
+}
+
+// Threads concurrently create, use, and destroy scopes (each with a bridge of its own), including
+// scopes whose JS was killed mid-execution by the JS-fn deadline, so that bridge instantiation,
+// execution, interruption, and store teardown all overlap across threads.
+TEST(WasmtimeScopeConcurrency, ConcurrentBridgeChurn) {
+    constexpr int kThreads = 8;
+    constexpr int kCycles = 10;
+    WasmtimeScriptEngine engine;
+
+    std::vector<std::thread> threads;
+    std::atomic<int> completedCount{0};
+    std::atomic<int> killedCount{0};
+
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&engine, &completedCount, &killedCount] {
+            for (int c = 0; c < kCycles; ++c) {
+                std::unique_ptr<Scope> scope(engine.createScopeForCurrentThread(boost::none));
+                if (c % 2 == 0) {
+                    ScriptingFunction fn = scope->createFunction(
+                        "var a = []; for (var i = 0; i < 10000; i++) a.push({i: i}); "
+                        "return a.length;");
+                    if (scope->invoke(fn, nullptr, nullptr, 5000) == 0 &&
+                        scope->getNumber("__returnValue") == 10000.0) {
+                        completedCount.fetch_add(1, std::memory_order_relaxed);
+                    }
+                } else {
+                    ScriptingFunction fn = scope->createFunction("while (true) {}");
+                    try {
+                        scope->invoke(fn, nullptr, nullptr, 50);
+                    } catch (const DBException&) {
+                        killedCount.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+            }
+        });
+    }
+    for (auto& t : threads)
+        t.join();
+
+    ASSERT_EQ(completedCount.load(), kThreads * kCycles / 2);
+    ASSERT_EQ(killedCount.load(), kThreads * kCycles / 2);
 }
 
 // A killed scope must refuse further invocations with a non-zero return.
@@ -689,6 +730,24 @@ TEST_F(WasmtimeScopeInterruptTranslationTest, PooledScopeReleasedOnExceptionIsUn
 
     // Destroy the pooled scope. Pre-fix it still held the freed opCtx and dereferenced it via
     // engine->unregisterOperation(); post-fix it was unregistered when released to the cache.
+    ScriptEngine::dropScopeCache();
+}
+
+// A scope released to the ScopeCache is reset(), which replaces its bridge. If that fails, the
+// scope must be dropped rather than let the exception escape ~PooledScope(), which would terminate
+// the process (here it is released while unwinding from loadStored(), so the exception would be a
+// second one in flight).
+TEST_F(WasmtimeScopeInterruptTranslationTest, PooledScopeThatFailsToResetIsDropped) {
+    auto client = getService()->makeClient("pooled-scope-reset-failure-test");
+    AlternativeClientRegion acr(client);
+    const auto db = DatabaseName::createDatabaseName_forTest(boost::none, "pooled_scope_test");
+    auto opCtx = cc().makeOperationContext();
+
+    // The first bridge (the new scope's) is created; the one reset() creates for it is not.
+    FailPointEnableBlock fp("wasmScopeFailToCreateBridge", {FailPoint::skip, 1, BSONObj()});
+    ASSERT_THROWS(getGlobalScriptEngine()->getPooledScope(opCtx.get(), db, "pooled_scope_test"),
+                  DBException);
+    fp->waitForTimesEntered(fp.initialTimesEntered() + 1);
     ScriptEngine::dropScopeCache();
 }
 

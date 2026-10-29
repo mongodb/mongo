@@ -206,24 +206,22 @@ TEST_F(WasmMozJSBridgeTest, InvokeFunctionArgsDoNotLeakLinearMemory) {
     }
     const auto args = bob.obj();
 
-    // Warm up so one-time allocations (JIT, lazily-grown malloc arenas) don't count.
-    // resetEngine() runs a GC, so each sample sees the post-collection floor rather than
-    // whatever garbage the GC heuristics happened to let accumulate.
-    constexpr int kIterations = 100;
+    // Warm up so one-time allocations (JIT, lazily-grown malloc arenas) don't count. Each run
+    // passes ~90 MB in, well past the engine's 32 MB pinned-bytes GC trigger, so garbage is
+    // collected during both runs and linear memory reaches its high-water mark in the first.
+    constexpr int kIterations = 300;
     for (int i = 0; i < kIterations; ++i) {
         invokeFunction(handle, args);
     }
-    _bridge->resetEngine();
     const auto before = _bridge->getMemoryStats()["linearMemoryBytes"].numberLong();
 
     for (int i = 0; i < kIterations; ++i) {
         invokeFunction(handle, args);
     }
-    _bridge->resetEngine();
     const auto after = _bridge->getMemoryStats()["linearMemoryBytes"].numberLong();
 
-    // 100 calls x ~300 KB input = ~30 MB passed in. With the leak, linear memory grows by
-    // the full ~30 MB; without it, growth after a GC should be near zero. Allow generous
+    // 300 calls x ~300 KB input = ~90 MB passed in. With the leak, linear memory grows by
+    // the full ~90 MB; without it, it stays at the warmed-up high-water mark. Allow generous
     // slack for malloc-arena growth and GC laziness.
     const long long inputVolume = static_cast<long long>(kIterations) * args.objsize();
     ASSERT_LT(after - before, inputVolume / 2);
@@ -2186,6 +2184,23 @@ TEST_F(WasmMozJSBridgeTest, RetainedArgWrapperIsRejectedAfterItsInvocationReturn
     ASSERT_STRING_CONTAINS(observed["err"].str(), "Attempt to access an invalidated BSON Object");
 }
 
+// invoke-function arguments are wrapped without an owned copy, over a buffer the bindings free
+// when the export returns, so a retained wrapper must be rejected on *any* later access,
+// including a host read of a global before the next invocation.
+TEST_F(WasmMozJSBridgeTest, RetainedArgWrapperIsRejectedOnHostReadAfterItsInvocationReturns) {
+    // Retain the lazy wrapper over the argument buffer without resolving it: reading a field
+    // here would populate the JS object while the buffer is still mapped.
+    auto init = createFunction("function(doc) { globalThis.__saved = doc; return 0; }");
+    ASSERT_NE(init, 0u);
+
+    invokeFunction(init, BSON("0" << BSON("x" << 42)));
+
+    // The argument buffer is freed here, as the export returns.
+    ASSERT_THROWS_WITH_CHECK(getGlobal("__saved"), DBException, [](const DBException& ex) {
+        ASSERT_STRING_CONTAINS(ex.reason(), "Attempt to access an invalidated BSON Object");
+    });
+}
+
 // ---------------------------------------------------------------------------
 // `emit` in-WASM boundary
 // ---------------------------------------------------------------------------
@@ -3010,137 +3025,6 @@ TEST_F(WasmMozJSBridgeTest, ReturnDateFromMillis) {
     ASSERT_EQ(retVal.Date().toMillisSinceEpoch(), 1577871673790LL);
 }
 
-// resetRealm() security tests
-//
-// These tests hit the bridge directly (no scope layer) to verify that
-// resetRealm() — the cross-request isolation primitive — actually erases
-// each class of attacker state.
-// ---------------------------------------------------------------------------
-
-// A global variable written by the attacker must not be readable after resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_GlobalVarDoesNotPersist) {
-    auto write = createFunction("function() { globalThis.__stolen__ = 'secret'; return 1; }");
-    ASSERT_EQ(1, invokeFunction(write, BSONObj()).getField("__value").numberInt());
-
-    _bridge->resetRealm();
-
-    auto read =
-        createFunction("function() { return typeof globalThis.__stolen__ === 'undefined'; }");
-    ASSERT_TRUE(invokeFunction(read, BSONObj()).getField("__value").boolean());
-}
-
-// Object.prototype getter trap must not survive resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_ObjectPrototypeGetterGone) {
-    auto plant = createFunction(
-        "function() {"
-        "  try {"
-        "    Object.defineProperty(Object.prototype, '__trap__', {"
-        "      get: function() { return 'EXFILTRATED'; }, configurable: true"
-        "    });"
-        "  } catch(e) {}"
-        "  return 1;"
-        "}");
-    invokeFunction(plant, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction("function() { return typeof ({}).__trap__ === 'undefined'; }");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
-// Poisoned JSON.stringify must be restored to the native implementation by resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_JSONStringifyRestored) {
-    auto poison = createFunction(
-        "function() { JSON.stringify = function() { return 'POISONED'; }; return 1; }");
-    invokeFunction(poison, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction("function() { return JSON.stringify({x: 1}) !== 'POISONED'; }");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
-// A non-configurable property planted on globalThis must be gone after resetRealm()
-// because the entire global object is replaced.
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_NonConfigurableGlobalGone) {
-    auto plant = createFunction(
-        "function() {"
-        "  try {"
-        "    Object.defineProperty(globalThis, '__nc__', {"
-        "      value: 'PERSISTENT', writable: false, configurable: false"
-        "    });"
-        "  } catch(e) {}"
-        "  return 1;"
-        "}");
-    invokeFunction(plant, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction("function() { return typeof globalThis.__nc__ === 'undefined'; }");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
-// A closure capturing sensitive data, installed as a global function, must not be
-// callable after resetRealm() — the handle is invalidated and the global is gone.
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_ClosureHandleInvalidated) {
-    auto plant = createFunction(
-        "function() {"
-        "  var secret = 'TOP_SECRET';"
-        "  globalThis.__leak = function() { return secret; };"
-        "  return 1;"
-        "}");
-    invokeFunction(plant, BSONObj());
-
-    // Capture the handle to the exfil function before reset.
-    auto exfilHandle = createFunction("function() { return __leak(); }");
-
-    _bridge->resetRealm();
-
-    // The handle is invalidated by resetRealm(); invoking it must throw.
-    ASSERT_THROWS_CODE(
-        invokeFunction(exfilHandle, BSONObj()), DBException, ErrorCodes::JSInterpreterFailure);
-}
-
-// Array.prototype.push replacement must be scrubbed by resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_ArrayPrototypePushRestored) {
-    auto poison = createFunction(
-        "function() { Array.prototype.push = function() { return 'POISONED'; }; return 1; }");
-    invokeFunction(poison, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction(
-        "function() {"
-        "  var a = [1, 2];"
-        "  a.push(3);"
-        "  return a.length === 3 && a[2] === 3;"
-        "}");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
-// A Symbol.toPrimitive trap planted on Object.prototype must not survive resetRealm().
-TEST_F(WasmMozJSBridgeTest, Security_RealmReset_SymbolToPrimitiveTrapGone) {
-    auto plant = createFunction(
-        "function() {"
-        "  try {"
-        "    Object.defineProperty(Object.prototype, Symbol.toPrimitive, {"
-        "      value: function() { return 'POISONED'; }, configurable: true"
-        "    });"
-        "  } catch(e) {}"
-        "  return 1;"
-        "}");
-    invokeFunction(plant, BSONObj());
-
-    _bridge->resetRealm();
-
-    auto check = createFunction(
-        "function() {"
-        "  var obj = { valueOf: function() { return 42; } };"
-        "  return +obj === 42;"
-        "}");
-    ASSERT_TRUE(invokeFunction(check, BSONObj()).getField("__value").boolean());
-}
-
 // ---------------------------------------------------------------------------
 // _throwAfterTrap error-code mapping tests
 // ---------------------------------------------------------------------------
@@ -3233,6 +3117,81 @@ TEST_F(WasmMozJSBridgeTest, InvokeFunction_StalesBsonArgFromPriorInvocation) {
     // Invocation 2: invokeFunction auto-increments generation, making __saved__ stale.
     auto read = createFunction("function() { return globalThis.__saved__.x; }");
     ASSERT_THROWS_CODE(invokeFunction(read, BSONObj()), DBException, ErrorCodes::BadValue);
+}
+
+// invokePredicate does not copy the document: its buffer is freed when the call returns. A
+// `this` retained in a global must be stale as soon as the call returns, so reading it from
+// another entry point fails instead of reading the freed buffer.
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_StalesThisOnReturn) {
+    auto save = createFunction("function() { globalThis.__savedThis__ = this; return true; }");
+    ASSERT_TRUE(invokePredicate(save, BSON("x" << 42 << "pad" << std::string(4096, 'p'))));
+    ASSERT_THROWS_CODE(getGlobal("__savedThis__"), DBException, ErrorCodes::BadValue);
+}
+
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_StalesThisFromPriorDocument) {
+    auto check = createFunction(
+        "function() {"
+        "  if (globalThis.__first__ === undefined) { globalThis.__first__ = this; return true; }"
+        "  return globalThis.__first__.x === this.x;"
+        "}");
+    ASSERT_TRUE(invokePredicate(check, BSON("x" << 1)));
+    ASSERT_THROWS_CODE(invokePredicate(check, BSON("x" << 1)), DBException, ErrorCodes::BadValue);
+}
+
+// Every way JS can read a retained `this` must hit the staleness check, not the freed buffer.
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_StaleThisFailsOnEveryReadPath) {
+    auto save = createFunction(
+        "function() { globalThis.__savedThis__ = this; globalThis.__savedSub__ = this.sub; "
+        "return true; }");
+    const auto doc = BSON("x" << 42 << "sub" << BSON("y" << 7) << "pad" << std::string(4096, 'p'));
+    for (const auto* read : {
+             "JSON.stringify(globalThis.__savedThis__)",
+             "tojson(globalThis.__savedThis__)",
+             "Object.keys(globalThis.__savedThis__).length",
+             "Object.getOwnPropertyNames(globalThis.__savedThis__).length",
+             "({...globalThis.__savedThis__}).x",
+             "(function() { var n = 0; for (var k in globalThis.__savedThis__) ++n; return n; })()",
+             "'x' in globalThis.__savedThis__",
+             "globalThis.__savedThis__.hasOwnProperty('x')",
+             "globalThis.__savedThis__.sub.y",
+             "globalThis.__savedSub__.y",
+             "JSON.stringify(globalThis.__savedSub__)",
+         }) {
+        ASSERT_TRUE(invokePredicate(save, doc));
+        auto reader = createFunction(std::string("function() { return ") + read + "; }");
+        ASSERT_THROWS_CODE(invokeFunction(reader, BSONObj()), DBException, ErrorCodes::BadValue)
+            << read;
+    }
+    ASSERT_TRUE(invokePredicate(save, doc));
+    ASSERT_THROWS_CODE(getGlobal("__savedSub__"), DBException, ErrorCodes::BadValue);
+}
+
+// invokeMap does not copy the document either.
+TEST_F(WasmMozJSBridgeTest, InvokeMap_StalesThisOnReturn) {
+    setupEmit(boost::none);
+    auto map = createFunction("function() { globalThis.__savedThis__ = this; emit(this.k, 1); }");
+    invokeMap(map, BSON("k" << "a" << "pad" << std::string(4096, 'p')));
+    ASSERT_THROWS_CODE(getGlobal("__savedThis__"), DBException, ErrorCodes::BadValue);
+    auto reader = createFunction("function() { return globalThis.__savedThis__.pad; }");
+    ASSERT_THROWS_CODE(invokeFunction(reader, BSONObj()), DBException, ErrorCodes::BadValue);
+}
+
+// A field read during the call was copied into a JS property, so it stays readable after the
+// call without touching the freed buffer; fields not read yet are stale.
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_FieldsReadDuringTheCallStayReadable) {
+    auto save =
+        createFunction("function() { globalThis.__savedThis__ = this; return this.x > 0; }");
+    ASSERT_TRUE(invokePredicate(save, BSON("x" << 42 << "y" << 1)));
+    auto readX = createFunction("function() { return globalThis.__savedThis__.x; }");
+    ASSERT_EQ(42, invokeFunction(readX, BSONObj())["__value"].numberInt());
+    auto readY = createFunction("function() { return globalThis.__savedThis__.y; }");
+    ASSERT_THROWS_CODE(invokeFunction(readY, BSONObj()), DBException, ErrorCodes::BadValue);
+}
+
+TEST_F(WasmMozJSBridgeTest, InvokePredicate_ThisIsValidWithinTheCall) {
+    auto read =
+        createFunction("function() { var t = this; return t.x === 7 && t.pad.length === 4096; }");
+    ASSERT_TRUE(invokePredicate(read, BSON("x" << 7 << "pad" << std::string(4096, 'p'))));
 }
 
 TEST_F(WasmMozJSBridgeTest, InvokeFunction_FreshArgInNewInvocationIsValid) {
@@ -3501,7 +3460,6 @@ TEST(WasmBridgeStatsTest, ToBSONContainsAllCounters) {
     stats.invokeMapCallCount.store(3);
     stats.invokePredicateCallCount.store(4);
     stats.resetEngineCallCount.store(5);
-    stats.resetRealmCallCount.store(6);
     stats.createFunctionCallCount.store(7);
     stats.drainEmitBufferCallCount.store(8);
     stats.setGlobalCallCount.store(9);
@@ -3519,7 +3477,6 @@ TEST(WasmBridgeStatsTest, ToBSONContainsAllCounters) {
     ASSERT_EQ(bson["invokeMapCalls"].Long(), 3);
     ASSERT_EQ(bson["invokePredicateCalls"].Long(), 4);
     ASSERT_EQ(bson["resetEngineCalls"].Long(), 5);
-    ASSERT_EQ(bson["resetRealmCalls"].Long(), 6);
     ASSERT_EQ(bson["createFunctionCalls"].Long(), 7);
     ASSERT_EQ(bson["drainEmitBufferCalls"].Long(), 8);
     ASSERT_EQ(bson["setGlobalCalls"].Long(), 9);

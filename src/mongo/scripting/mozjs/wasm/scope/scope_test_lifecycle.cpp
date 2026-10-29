@@ -105,43 +105,17 @@ TEST(WasmtimeScope, Lifecycle_Reset_ClearsEmitState) {
     ASSERT_EQ(emitted.size(), 0u);  // original callback was not called
 }
 
-// resetRealm() creates a fresh SpiderMonkey Realm, which invalidates every
-// previously-compiled function handle. This is the slow-path semantic that
-// scope->reset() deliberately avoids on the healthy fast path. Exercise it
-// directly against the bridge to lock the invalidation contract in place.
-TEST(WasmtimeBridge, RealmReset_InvalidatesHandles) {
-    WasmtimeScriptEngine engine;
-    auto ctx = engine.getWasmEngineContext();
-    wasm::MozJSWasmBridge::Options opts;
-    opts.linearMemoryLimitMB = static_cast<uint32_t>(gWasmtimeStoreMemoryLimitMB.load());
-    auto bridge = std::make_unique<wasm::MozJSWasmBridge>(ctx, opts);
-    ASSERT_TRUE(bridge->initialize());
-
-    auto handle = bridge->createFunction("function() { return 42; }");
-    ASSERT_NE(0u, handle);
-
-    bridge->resetRealm();
-
-    // The old handle must no longer resolve to a callable function — invokeFunction
-    // throws DBException(JSInterpreterFailure) with "invalid function handle".
-    ASSERT_THROWS_CODE(
-        bridge->invokeFunction(handle, wasm::wasm_helpers::convertBsonToWcVal(BSONObj{})),
-        DBException,
-        ErrorCodes::JSInterpreterFailure);
-
-    bridge->shutdown();
-}
-
-// scope->reset() uses resetEngine() (per-document fast path): compiled function handles
-// survive because _slots are preserved.  The scope is fully usable without recompiling.
-TEST(WasmtimeScope, Lifecycle_Reset_PreservesHandles) {
+// scope->reset() replaces the bridge, so function handles from before it are not valid after it
+// (one may even name another function of the new bridge): createFunction() compiles the code
+// again, in the new bridge.
+TEST(WasmtimeScope, Lifecycle_Reset_RecompilesFunctions) {
     GlobalEngineGuard engineGuard;
     std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
 
-    ScriptingFunction fn = scope->createFunction("return 42;");
+    scope->createFunction("return 42;");
     scope->reset();
 
-    // Handle survives reset() — slots preserved across resetEngine().
+    ScriptingFunction fn = scope->createFunction("return 42;");
     ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
     ASSERT_EQ(42.0, scope->getNumber("__returnValue"));
 }

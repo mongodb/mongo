@@ -7,6 +7,7 @@
  *   requires_fcv_90,
  * ]
  */
+import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {isMozjsWasm} from "jstests/libs/js_engine_util.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 
@@ -173,6 +174,36 @@ describe("globalThis persists across MozJS commands within a query", () => {
             .toArray();
 
         assert.eq(results[0].found, "undefined", results);
+    });
+
+    it("A $where cursor keeps its global state across getMores, and no other query sees it", () => {
+        // A global named for this cursor only: a scope that another query ran in may keep its
+        // globals (a pooled scope's reset() need not clear them), but none of them can be this one.
+        const lastId = "_whereLastId_" + new ObjectId().str;
+        // True only for a document right after the one evaluated last, so the cursor yields all
+        // of them only if each getMore sees the global set while evaluating the previous one.
+        const inOrder =
+            `const expected = globalThis.${lastId} === undefined ? 1 : globalThis.${lastId} + 1;` +
+            `globalThis.${lastId} = this._id;` +
+            `return this._id === expected;`;
+        const sawLastId = `return typeof globalThis.${lastId} !== 'undefined';`;
+
+        // Through mongos, a shard may evaluate more documents than a batch holds, so only the
+        // isolation holds there.
+        const checkOrder = !FixtureHelpers.isMongos(db);
+        // In _id order, which unlike the natural order is the same on every node (a secondary
+        // stores the documents in the order it applies them), while still evaluating the documents
+        // one batch at a time.
+        const cursor = coll.find({$where: inOrder}).hint({_id: 1}).batchSize(1);
+        const ids = [];
+        while (cursor.hasNext()) {
+            ids.push(cursor.next()._id);
+            // Between the cursor's batches.
+            assert.eq(0, coll.find({$where: sawLastId}).itcount(), {ids});
+        }
+        if (checkOrder) {
+            assert.eq([1, 2, 3], ids);
+        }
     });
 });
 

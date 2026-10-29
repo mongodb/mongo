@@ -30,7 +30,6 @@ constexpr std::string_view kMozjsWitInterface = "mongo:mozjs/mozjs";
 constexpr std::string_view kInitEngine = "initialize-engine";
 constexpr std::string_view kShutdownEngine = "shutdown-engine";
 constexpr std::string_view kResetEngine = "reset-engine";
-constexpr std::string_view kResetRealm = "reset-realm";
 constexpr std::string_view kCreateFunction = "create-function";
 constexpr std::string_view kInvokeFunction = "invoke-function";
 constexpr std::string_view kSetGlobal = "set-global";
@@ -46,12 +45,10 @@ constexpr std::string_view kGetMemoryStats = "get-memory-stats";
 constexpr std::string_view kReturnValue = "__returnValue";
 
 namespace {
-// Serialises all wasmtime Engine/Component/Store lifecycle ops (deserialize, instantiate,
-// cold-start initialize/shutdown, and destruction) process-wide. wasmtime does not
-// synchronise these against each other, so running a context/store teardown on one thread
-// while another is mid-deserialize, instantiating, or executing cold-start JIT corrupts
-// shared JIT state and segfaults (SEGV_MAPERR). Steady-state execution
-// (invoke/createFunction/reset*) runs on a fully-built store and is left lock-free.
+// Serialises creating and destroying WasmEngineContexts (deserializing and releasing the shared
+// Engine/Component/Linker) process-wide. Concurrent wasmtime_component_deserialize of the same
+// bytes, or tearing a context down while another is being deserialized, corrupts shared JIT state
+// and segfaults under ASAN.
 std::mutex& wasmLifecycleMutex() {
     static std::mutex m;
     return m;
@@ -100,13 +97,8 @@ WasmEngineContext::~WasmEngineContext() {
 
 MozJSWasmBridge::MozJSWasmBridge(std::shared_ptr<WasmEngineContext> ctx, Options opts)
     : _javascriptProtection(opts.javascriptProtection), _ctx(std::move(ctx)) {
-    // Serialise Store creation + instantiation against all other wasm lifecycle ops.
-    std::lock_guard<std::mutex> lifecycleLock(wasmLifecycleMutex());
-    // If construction fails partway, the Store/Instance must be torn down while we still
-    // hold the lifecycle lock. ~MozJSWasmBridge does not run for a constructor that throws,
-    // so without this the optional members would be destroyed during unwinding *after*
-    // lifecycleLock has already released the mutex — exactly the unsynchronised store
-    // teardown the lock exists to prevent.
+    // If construction fails partway, tear the Instance down before its Store: ~MozJSWasmBridge
+    // does not run for a constructor that throws.
     try {
         _store = wt::Store(*_ctx->_engine);
         _stats.createdAtMonoNanos = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -231,18 +223,12 @@ MozJSWasmBridge::MozJSWasmBridge(std::shared_ptr<WasmEngineContext> ctx, Options
         _getGlobalFunc = _getFunc(kGetGlobal);
         _getReturnValueBsonFunc = _getFunc(kGetReturnValueBson);
 
-        // reset-realm is optional: older pre-built WASM modules may not export it.
-        // Falls back gracefully to reset-engine when absent.
+        // get-memory-stats is optional: older pre-built WASM modules may not export it, and
+        // getMemoryStats() returns an empty object when the module doesn't export it.
         invariant(_instance);
-        _resetRealmFunc = wasm_helpers::getMozjsFuncOptional(
-            *_instance, getContext(), kMozjsWitInterface, kResetRealm);
-
-        // get-memory-stats is optional for the same reason; getMemoryStats() returns an
-        // empty object when the module doesn't export it.
         _getMemoryStatsFunc = wasm_helpers::getMozjsFuncOptional(
             *_instance, getContext(), kMozjsWitInterface, kGetMemoryStats);
     } catch (...) {
-        // Release the partially-built Store/Instance while we still hold lifecycleLock.
         _instance.reset();
         _store.reset();
         throw;
@@ -250,13 +236,8 @@ MozJSWasmBridge::MozJSWasmBridge(std::shared_ptr<WasmEngineContext> ctx, Options
 }
 
 MozJSWasmBridge::~MozJSWasmBridge() {
-    {
-        std::lock_guard<std::mutex> lifecycleLock(wasmLifecycleMutex());
-        _instance.reset();
-        _store.reset();
-    }
-    // Drop the shared context outside the lock: if this is the last reference,
-    // ~WasmEngineContext takes the lock itself (the mutex is non-recursive).
+    _instance.reset();
+    _store.reset();
     _ctx.reset();
 }
 
@@ -345,8 +326,6 @@ inline uint64_t wcValByteSize(const wc::Val& v) {
 }  // namespace
 
 bool MozJSWasmBridge::initialize() {
-    // Cold-start init runs freshly-built JIT; serialise it against lifecycle teardown.
-    std::lock_guard<std::mutex> lifecycleLock(wasmLifecycleMutex());
     wc::Val result(wc::WitResult::ok(std::nullopt));
     LOGV2_DEBUG(11542332,
                 2,
@@ -371,8 +350,6 @@ bool MozJSWasmBridge::initialize() {
 }
 
 void MozJSWasmBridge::shutdown() {
-    // Shutdown runs JIT (shutdown-engine); serialise it against lifecycle teardown.
-    std::lock_guard<std::mutex> lifecycleLock(wasmLifecycleMutex());
     _assertUsable();
     wc::Val result(wc::WitResult::ok(std::nullopt));
     // Full state dump on shutdown to correlate per-bridge counters
@@ -412,30 +389,6 @@ void MozJSWasmBridge::resetEngine() {
     wc::Val result(wc::WitResult::ok(std::nullopt));
     _callFuncNoArgs(*_resetEngineFunc, &result, 1);
     _assertWitResult(result, "Wasm Bridge failed reset-engine");
-}
-
-void MozJSWasmBridge::resetRealm() {
-    _assertUsable();
-    _refreshEpochDeadline();
-    // See resetEngine(): clear the latched memory-grow denial flag on reuse.
-    _growDeniedByLimiter.store(false);
-    _growDeniedDesiredBytes.store(0);
-    if (!_resetRealmFunc) {
-        // Older WASM module without reset-realm: fall back to reset-engine.
-        resetEngine();
-        return;
-    }
-    const uint64_t seq = _stats.resetRealmCallCount.fetchAndAdd(1) + 1;
-    LOGV2_DEBUG(11542375,
-                2,
-                "WASM bridge resetRealm",
-                "seq"_attr = seq,
-                "totalInvokes"_attr = _stats.invokeFunctionCallCount.load() +
-                    _stats.invokeMapCallCount.load() + _stats.invokePredicateCallCount.load(),
-                "bytesInToWasm"_attr = _stats.bytesInToWasm.load());
-    wc::Val result(wc::WitResult::ok(std::nullopt));
-    _callFuncNoArgs(*_resetRealmFunc, &result, 1);
-    _assertWitResult(result, "Wasm Bridge failed reset-realm");
 }
 
 uint64_t MozJSWasmBridge::createFunction(std::string_view source) {

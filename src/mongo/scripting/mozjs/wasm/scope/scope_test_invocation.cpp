@@ -252,64 +252,6 @@ TEST(WasmtimeScope, MapReducePattern_EmitAndDrain) {
     ASSERT_EQ(emitState.emitted[1]["v"].numberInt(), 25);
 }
 
-// A scope that called setupEmit must NOT be parked in the idle pool.
-// WASM linear memory only grows; each setupEmit allocates ~117 MB that is never freed.
-TEST(WasmtimeScope, EmitConfiguredBridge_IsNotParkedOnScopeTeardown) {
-    GlobalEngineGuard engineGuard;
-    auto& engine = engineGuard.engine();
-
-    // Sanity: clean slate.
-    ASSERT_FALSE(WasmtimeScriptEngine::hasIdleBridgeForTest());
-
-    // First scope: do NOT call injectNative. On teardown the bridge SHOULD be
-    // parked (we want the non-emit fast-path to remain intact).
-    {
-        std::unique_ptr<Scope> scope(engine.createScopeForCurrentThread(boost::none));
-        ASSERT(scope);
-        // No setupEmit here.
-        ASSERT_EQ(0, scope->invoke(scope->createFunction("return 1;"), nullptr, nullptr, 0));
-    }
-    ASSERT_TRUE(WasmtimeScriptEngine::hasIdleBridgeForTest())
-        << "Non-emit bridge should still be parked on teardown — parking fast-path "
-           "must not regress.";
-
-    // Second scope: pick up the parked bridge (via createScopeForCurrentThread),
-    // then call setupEmit by registering an emit callback. On teardown the
-    // emit-configured bridge MUST be shut down, not re-parked.
-    std::vector<BSONObj> emitted;
-    {
-        std::unique_ptr<Scope> scope(engine.createScopeForCurrentThread(boost::none));
-        ASSERT(scope);
-        scope->injectNative(
-            "emit",
-            [](const BSONObj& args, void* data) -> BSONObj {
-                static_cast<std::vector<BSONObj>*>(data)->push_back(args.getOwned());
-                return BSONObj();
-            },
-            &emitted);
-
-        ScriptingFunction mapFn = scope->createFunction("function() { emit(1, this.v); }");
-        BSONObj doc = BSON("v" << 42);
-        ASSERT_EQ(0, scope->invoke(mapFn, nullptr, &doc, 0, true));
-        ASSERT_EQ(1u, emitted.size());
-    }
-    ASSERT_FALSE(WasmtimeScriptEngine::hasIdleBridgeForTest())
-        << "Emit-configured bridge MUST NOT be parked — WASM linear memory only "
-           "grows, so reusing it for another MapReduce would accumulate ~117 MB "
-           "of orphaned linear memory per operation and eventually trip the "
-           "CannotLeaveComponent trap (mr_bigobject.js).";
-
-    // A subsequent scope must then run on a freshly instantiated bridge.
-    {
-        std::unique_ptr<Scope> scope(engine.createScopeForCurrentThread(boost::none));
-        ASSERT(scope);
-        ASSERT_EQ(0, scope->invoke(scope->createFunction("return 1;"), nullptr, nullptr, 0));
-    }
-    // After teardown of this third non-emit scope, the bridge IS parked again
-    // (we did not call setupEmit, so the fast path applies).
-    ASSERT_TRUE(WasmtimeScriptEngine::hasIdleBridgeForTest());
-}
-
 // Repeated injectNative("emit") calls must not re-invoke setupEmit.
 // Pre-fix each document allocated ~117 MB of WASM linear memory, exhausting the store.
 TEST(WasmtimeScope, MapReducePattern_RepeatedInjectEmit_DoesNotReallocate) {

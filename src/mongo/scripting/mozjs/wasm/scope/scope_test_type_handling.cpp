@@ -6,6 +6,7 @@
 #include "mongo/scripting/config_engine_wasm_gen.h"
 #include "mongo/scripting/js_regex.h"
 #include "mongo/scripting/mozjs/wasm/bridge/wasm_helpers.h"
+#include "mongo/scripting/mozjs/wasm/embedded_wasm_resource.h"
 #include "mongo/scripting/mozjs/wasm/scope/scope.h"
 #include "mongo/scripting/mozjs/wasm/scope/scope_test_fixture.h"
 #include "mongo/scripting/mozjs/wasm/wasmtime_engine.h"
@@ -154,41 +155,24 @@ TEST(WasmtimeScope, GetNumberLongLong_ReturnsMillisForDateValue) {
     ASSERT_GTE(appended["out"].Date().toMillisSinceEpoch(), 1'000'000'000'000LL);
 }
 
-// Date.now() must remain real after resetRealm() replaces the child SpiderMonkey Realm.
-// The idle-bridge revival path hits resetRealm() on every request.
-TEST(WasmtimeBridge, DateNow_SurvivesRealmReset) {
-    WasmtimeScriptEngine engine;
-    auto ctx = engine.getWasmEngineContext();
+// The snapshot is taken with a fixed build-time wall clock; a bridge restored from it must still
+// read the real one.
+TEST(WasmtimeBridge, DateNow_IsRealOnRestoredBridge) {
+    auto [data, size] = wasm::getEmbeddedWasmResource();
+    WasmtimeScriptEngine::BridgeFactory factory(data, size);
     wasm::MozJSWasmBridge::Options opts;
     opts.linearMemoryLimitMB = static_cast<uint32_t>(gWasmtimeStoreMemoryLimitMB.load());
-    auto bridge = std::make_unique<wasm::MozJSWasmBridge>(ctx, opts);
+    auto bridge = factory.create(opts);
     ASSERT_TRUE(bridge->initialize());
 
+    const auto hostBefore = Date_t::now().toMillisSinceEpoch();
     auto handle = bridge->createFunction("function() { return Date.now(); }");
-    auto result1 =
-        bridge->invokeFunction(handle, wasm::wasm_helpers::convertBsonToWcVal(BSONObj{}));
-    ASSERT_OK(result1.getStatus());
-    const auto t1 = result1.getValue()["__returnValue"].numberLong();
-    ASSERT_GTE(t1, 1'000'000'000'000LL)
-        << "Date.now() returned " << t1 << " before resetRealm — clock wasn't wired at all.";
-
-    // Reset the realm — the failing CI path.
-    bridge->resetRealm();
-
-    // Handle is now invalid; compile a fresh one in the new realm.
-    auto handle2 = bridge->createFunction("function() { return Date.now(); }");
-    auto result2 =
-        bridge->invokeFunction(handle2, wasm::wasm_helpers::convertBsonToWcVal(BSONObj{}));
-    ASSERT_OK(result2.getStatus());
-    const auto t2 = result2.getValue()["__returnValue"].numberLong();
-    ASSERT_GTE(t2, t1) << "Date.now() after resetRealm returned " << t2
-                       << "; expected real wall clock (>= " << t1
-                       << "). resetRealm() is dropping the WASI "
-                          "clock binding when the child realm is "
-                          "rebuilt — this is the hoist_computation "
-                          "regression.";
-
-    bridge->shutdown();
+    auto result = bridge->invokeFunction(handle, wasm::wasm_helpers::convertBsonToWcVal(BSONObj{}));
+    ASSERT_OK(result.getStatus());
+    const auto guest = result.getValue()["__returnValue"].numberLong();
+    const auto hostAfter = Date_t::now().toMillisSinceEpoch();
+    ASSERT_GTE(guest, hostBefore);
+    ASSERT_LTE(guest, hostAfter);
 }
 
 // Companion: two consecutive Date.now() calls must be able to differ, so a

@@ -85,79 +85,33 @@ public:
     // registrations are left intact: a stale unregister must never remove another registrant.
     void unregisterOperation(OperationContext* opCtx, WasmtimeImplScope* scope);
 
-    // Returns the process-wide shared WasmEngineContext, deserializing it once on first use. Every
-    // scope shares the same context; kills stay isolated per Store via each bridge's epoch-deadline
-    // callback, so sharing the engine-wide interrupt-epoch counter is safe (see the _wasmContext
-    // member and getWasmEngineContext()).
-    std::shared_ptr<wasm::WasmEngineContext> getWasmEngineContext() const;
+    // Creates the bridges of this engine's scopes from a shared WasmEngineContext. 'data' must
+    // outlive the factory.
+    class BridgeFactory {
+    public:
+        BridgeFactory(const uint8_t* data, size_t size);
 
-    // Thread-local idle bridge (one per thread). Populated when a healthy scope is destroyed;
-    // consumed by the next createScopeForCurrentThread() on the same thread.
-    struct IdleBridge {
-        std::unique_ptr<wasm::MozJSWasmBridge> bridge;
-        std::shared_ptr<wasm::WasmEngineContext> ctx;
-        // Function-handle cache from the previous scope. resetRealm() invalidates all
-        // compiled function handles on revival, so this cache is cleared on reuse.
-        FunctionCacheMap cachedFunctions;
-        // steady_clock so NTP backward jumps cannot make the bridge appear fresh forever.
-        std::chrono::steady_clock::time_point parkedAt;
-        // Number of times this bridge has been parked (reused). SpiderMonkey's JIT code
-        // and internal caches accumulate with each reuse. Discarding after kMaxBridgeReuseCount
-        // reuses bounds the linear-memory growth over long passthrough runs.
-        uint32_t reuseCount{0};
-        // Linear-memory size (bytes) at the last "linear memory growth" log line for this
-        // bridge. Lets parkBridgeForCurrentThread() log only when memory grew materially
-        // instead of on every park.
-        uint64_t lastLoggedLinearMemoryBytes{0};
+        std::unique_ptr<wasm::MozJSWasmBridge> create(wasm::MozJSWasmBridge::Options opts);
 
-        IdleBridge() = default;
-        IdleBridge(IdleBridge&&) = default;
-        IdleBridge& operator=(IdleBridge&&) = default;
-
-        // On thread exit, all WASM linear memory is freed by wasmtime's Store
-        // destructor when `bridge`'s unique_ptr fires — the in-WASM SpiderMonkey
-        // destructor does not need to run explicitly. Calling bridge->shutdown()
-        // here is unsafe: it would execute JIT code while other threads may be
-        // concurrently destroying their own stores and flushing the shared JIT
-        // icache, which causes use-after-free in the JIT executor on aarch64.
-        ~IdleBridge() = default;
+    private:
+        const std::shared_ptr<wasm::WasmEngineContext> _context;
     };
 
-    static constexpr std::chrono::seconds kMaxBridgeIdleTime{1};
-    // Safety net: discard the idle bridge after this many reuses so that slow accumulation in
-    // WASM linear memory (which never shrinks, even after GC) cannot build up indefinitely in a
-    // long-lived bridge. Steady-state growth per reuse is small now that WIT argument buffers
-    // are freed by the in-WASM bindings (see ArgListGuard in engine/api.cpp); this bound exists
-    // to cap the blast radius of any future leak, not to work around a known one.
-    static constexpr uint32_t kMaxBridgeReuseCount{100};
-
-    void parkBridgeForCurrentThread(std::unique_ptr<wasm::MozJSWasmBridge> bridge,
-                                    std::shared_ptr<wasm::WasmEngineContext> ctx,
-                                    FunctionCacheMap cachedFunctions);
-
-    // Test-only: rewind the current thread's idle bridge park time so expiry tests don't sleep.
-    static void backdateIdleBridgeForTest(Milliseconds age);
-
-    // Test-only: returns true if the current thread's idle bridge slot holds a parked bridge.
-    // Used by regression tests to confirm that an emit-configured bridge is shut down (not
-    // parked) on scope teardown — see WasmtimeImplScope::~WasmtimeImplScope.
-    static bool hasIdleBridgeForTest();
-
 private:
-    // One long-lived WasmEngineContext (Engine + deserialized Component + Linker) shared by every
-    // scope on this engine. A WasmEngineContext is structurally immutable after construction; the
-    // engine's interrupt-epoch counter is shared mutable state, but it is isolated per Store by
-    // each bridge's epoch-deadline callback (see bridge.cpp). The context is explicitly designed to
-    // back many bridges: MozJSWasmBridge instantiates a fresh per-Store Instance from the shared
-    // _component/_linker under wasmLifecycleMutex(). Deserializing the component once — instead of
-    // per scope — eliminates the dominant cold-start cost (~90% of a cold scope creation; the rest
-    // is per-Store instantiation + SpiderMonkey init). It also sidesteps the Wasmtime ASAN
-    // double-free from concurrent wasmtime_component_deserialize of the same bytes, and the
-    // cross-thread destruction hazard, because the context is deserialized exactly once and
-    // destroyed exactly once at engine teardown. Per-scope WASM linear-memory reservation is
-    // unaffected (it belongs to each Store, not the shared context).
-    mutable std::once_flag _wasmContextOnce;
-    mutable std::shared_ptr<wasm::WasmEngineContext> _wasmContext;
+    // Creates the bridges of every scope on this engine from one long-lived WasmEngineContext
+    // (Engine + deserialized Component + Linker), created on the first scope. A WasmEngineContext
+    // is structurally immutable after construction; the engine's interrupt-epoch counter is shared
+    // mutable state, but it is isolated per Store by each bridge's epoch-deadline callback (see
+    // bridge.cpp). The context is explicitly designed to back many bridges: MozJSWasmBridge
+    // instantiates a fresh per-Store Instance from the shared _component/_linker. Deserializing the
+    // component once — instead of per scope — eliminates the dominant cold-start cost (~90% of a
+    // cold scope creation; the rest is per-Store instantiation + SpiderMonkey init). It also
+    // sidesteps the Wasmtime ASAN double-free from concurrent wasmtime_component_deserialize of the
+    // same bytes, and the cross-thread destruction hazard, because the context is deserialized
+    // exactly once and destroyed exactly once at engine teardown. Per-scope WASM linear-memory
+    // reservation is unaffected (it belongs to each Store, not the shared context).
+    std::once_flag _bridgeFactoryOnce;
+    std::shared_ptr<BridgeFactory> _bridgeFactory;
 };
 
 }  // namespace mozjs

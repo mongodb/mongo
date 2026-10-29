@@ -10,3 +10,6 @@ filters:
     approvers:
       - 10gen/query-execution
       - 10gen/server-security
+  - "js_scope_leak_sharded.js":
+    approvers:
+      - 10gen/query-integration-features

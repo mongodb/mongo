@@ -177,9 +177,8 @@ TEST(WasmtimeScope, Security_FrozenConstructors_PreventArrayHelperReplacement) {
     ASSERT_EQ(6.0, scope->getNumber("__returnValue"));
 }
 
-// After resetRealm(), the new Realm has brand-new constructors (different identity).
-// This verifies the realm was actually replaced, not just scrubbed.
-TEST(WasmtimeScope, Security_RealmReset_FreshConstructors) {
+// After reset(), the scope runs on a new bridge, so nothing captured before it is reachable.
+TEST(WasmtimeScope, Security_Reset_CapturedConstructorGone) {
     GlobalEngineGuard engineGuard;
     std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
 
@@ -190,7 +189,7 @@ TEST(WasmtimeScope, Security_RealmReset_FreshConstructors) {
 
     scope->reset();
 
-    // After reset, __savedObj is gone (new Realm) and Object is a new object.
+    // After reset, __savedObj is gone (new bridge).
     ScriptingFunction checkClean =
         scope->createFunction("return typeof globalThis.__savedObj === 'undefined';");
     ScriptingFunction fn2 = scope->createFunction("return 1;");
@@ -199,8 +198,8 @@ TEST(WasmtimeScope, Security_RealmReset_FreshConstructors) {
     ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
-// Array helpers are available on a fresh Realm after resetRealm().
-TEST(WasmtimeScope, Security_RealmReset_ArrayHelpersPresent) {
+// Array helpers are available on the new bridge after reset().
+TEST(WasmtimeScope, Security_Reset_ArrayHelpersPresent) {
     GlobalEngineGuard engineGuard;
     std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
 
@@ -212,152 +211,116 @@ TEST(WasmtimeScope, Security_RealmReset_ArrayHelpersPresent) {
 }
 
 // ---------------------------------------------------------------------------
-// Idle bridge lifecycle
-// ---------------------------------------------------------------------------
-
-// A bridge parked within kMaxBridgeIdleTime is reused by the next createScopeForCurrentThread
-// on the same thread (fast resetRealm path rather than full re-instantiation).
-TEST(WasmtimeScope, IdleBridge_FreshBridgeIsReused) {
-    GlobalEngineGuard engineGuard;
-
-    // Park a bridge.
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    }
-
-    // Immediately create a second scope — bridge should be reused (no full re-init).
-    std::unique_ptr<Scope> scope2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction fn = scope2->createFunction("return 1 + 1;");
-    ASSERT_EQ(0, scope2->invoke(fn, nullptr, nullptr, 0));
-    ASSERT_EQ(2.0, scope2->getNumber("__returnValue"));
-}
-
-// ---------------------------------------------------------------------------
 // Cross-request isolation security tests
 //
 // Each test simulates an attacker-controlled first request attempting to plant
-// state that a subsequent innocent request could observe.  After scope1 goes
-// out of scope the bridge is parked; scope2's construction reuses it via
-// resetRealm(), which must erase all attacker JS state.
+// state that a subsequent request could observe when the scope is reused (as the
+// ScopeCache reuses pooled $where scopes). reset() scrubs the bridge in place
+// (reset-engine), which must remove the attacker's JS state.
 //
 // Pattern:
-//   { scope1 (attacker) → invoke evil JS → destroy } // bridge parked
-//   scope2 (victim) → assert nothing leaked          // bridge reused
+//   scope (attacker) → invoke evil JS → reset()
+//   same scope (victim) → assert nothing leaked
 // ---------------------------------------------------------------------------
-
-// Attacker stashes a secret in globalThis.  The next request must not see it.
-TEST(WasmtimeScope, Security_CrossRequest_GlobalVarDoesNotLeak) {
-    GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn =
-            s->createFunction("globalThis.__secret__ = { token: 'hunter2', uid: 42 }; return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check =
-        s2->createFunction("return typeof globalThis.__secret__ === 'undefined';");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
-}
 
 // Attacker installs a getter trap on Object.prototype that returns a sentinel.
 // After realm reset, the trap must not fire when innocent code accesses properties.
 TEST(WasmtimeScope, Security_CrossRequest_ObjectPrototypeGetterTrap) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction(
-            "try {"
-            "  Object.defineProperty(Object.prototype, '__trap__', {"
-            "    get: function() { return 'EXFILTRATED'; }, configurable: true"
-            "  });"
-            "} catch(e) {}"
-            "return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check = s2->createFunction("return typeof ({}).__trap__ === 'undefined';");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction(
+        "try {"
+        "  Object.defineProperty(Object.prototype, '__trap__', {"
+        "    get: function() { return 'EXFILTRATED'; }, configurable: true"
+        "  });"
+        "} catch(e) {}"
+        "return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction("return typeof ({}).__trap__ === 'undefined';");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // Attacker replaces JSON.stringify to intercept serialized documents.
 // After realm reset, JSON.stringify must behave natively.
 TEST(WasmtimeScope, Security_CrossRequest_JSONStringifyPoisoning) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn =
-            s->createFunction("JSON.stringify = function() { return 'POISONED'; }; return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check = s2->createFunction("return JSON.stringify({x: 1}) !== 'POISONED';");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn =
+        scope->createFunction("JSON.stringify = function() { return 'POISONED'; }; return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check =
+        scope->createFunction("return JSON.stringify({x: 1}) !== 'POISONED';");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // Attacker poisons Array.prototype.push to capture all arrays that get appended to.
 // After realm reset, push must work correctly on fresh arrays.
 TEST(WasmtimeScope, Security_CrossRequest_ArrayPrototypePush) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn =
-            s->createFunction("Array.prototype.push = function() { return 99; }; return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn =
+        scope->createFunction("Array.prototype.push = function() { return 99; }; return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
     ScriptingFunction check =
-        s2->createFunction("var a = [1, 2]; a.push(3); return a.length === 3 && a[2] === 3;");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+        scope->createFunction("var a = [1, 2]; a.push(3); return a.length === 3 && a[2] === 3;");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // Attacker replaces Function.prototype.call to intercept all method calls.
 // After realm reset, Function.prototype.call must be the native implementation.
 TEST(WasmtimeScope, Security_CrossRequest_FunctionPrototypeCallPoisoning) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction(
-            "Function.prototype.call = function() { return 'INTERCEPTED'; }; return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check = s2->createFunction(
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction(
+        "Function.prototype.call = function() { return 'INTERCEPTED'; }; return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction(
         "function add(a, b) { return a + b; }"
         "return add.call(null, 20, 22) === 42;");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // Attacker installs a non-configurable, non-writable property on globalThis
 // — the kind that cannot be deleted.  After realm reset it must be gone.
 TEST(WasmtimeScope, Security_CrossRequest_FrozenBackdoorProperty) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction(
-            "try {"
-            "  Object.defineProperty(globalThis, '__backdoor__', {"
-            "    value: 'PERSISTENT', writable: false, configurable: false, enumerable: false"
-            "  });"
-            "} catch(e) {}"
-            "return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction(
+        "try {"
+        "  Object.defineProperty(globalThis, '__backdoor__', {"
+        "    value: 'PERSISTENT', writable: false, configurable: false, enumerable: false"
+        "  });"
+        "} catch(e) {}"
+        "return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
     ScriptingFunction check =
-        s2->createFunction("return typeof globalThis.__backdoor__ === 'undefined';");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+        scope->createFunction("return typeof globalThis.__backdoor__ === 'undefined';");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // A non-configurable global installed during one invocation must not survive reset() on the
-// same scope. reset() must detect the failed deletion and fall back to resetRealm().
-TEST(WasmtimeScope, Security_Reset_NonConfigurableGlobalFallsBackToRealmReset) {
+// same scope; it cannot be deleted, so this relies on reset() replacing the bridge.
+TEST(WasmtimeScope, Security_Reset_NonConfigurableGlobalGone) {
     GlobalEngineGuard engineGuard;
     std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
 
@@ -370,7 +333,6 @@ TEST(WasmtimeScope, Security_Reset_NonConfigurableGlobalFallsBackToRealmReset) {
         "return 1;");
     ASSERT_EQ(0, scope->invoke(install, nullptr, nullptr, 0));
 
-    // reset() must erase the non-configurable property via a realm reset fallback.
     scope->reset();
 
     ScriptingFunction check =
@@ -379,91 +341,98 @@ TEST(WasmtimeScope, Security_Reset_NonConfigurableGlobalFallsBackToRealmReset) {
     ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
-// A non-configurable property pinned onto a compiled slot function via arguments.callee must
-// not survive reset(). reset() must detect the failed deletion and fall back to resetRealm().
-TEST(WasmtimeScope, Security_Reset_NonConfigurableSlotFnPropertyFallsBackToRealmReset) {
+// A non-configurable property pinned onto a compiled function via arguments.callee cannot be
+// scrubbed, so it must not survive reset(): the same source compiled again after reset() (as a
+// later $where query does, through the scope's compiled-function cache) must not see it.
+TEST(WasmtimeScope, Security_Reset_NonConfigurableFunctionPropertyGone) {
     GlobalEngineGuard engineGuard;
     std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
 
-    ScriptingFunction install = scope->createFunction(
-        "try {"
+    // Returns whether the property was already there, then plants it.
+    constexpr auto kSource =
+        "var had = Object.getOwnPropertyDescriptor(arguments.callee, '__frozen__') !== undefined;"
+        "if (!had) {"
         "  Object.defineProperty(arguments.callee, '__frozen__', {"
-        "    value: 'LEAK', writable: false, configurable: false, enumerable: true"
+        "    value: 'LEAK', writable: false, configurable: false"
         "  });"
-        "} catch(e) {}"
-        "return 1;");
-    ASSERT_EQ(0, scope->invoke(install, nullptr, nullptr, 0));
+        "}"
+        "return had;";
+    ASSERT_EQ(0, scope->invoke(scope->createFunction(kSource), nullptr, nullptr, 0));
+    ASSERT_FALSE(scope->getBoolean("__returnValue"));
 
     scope->reset();
 
-    // The property must be gone — either deleted or the function replaced by resetRealm().
-    ScriptingFunction check =
-        scope->createFunction("return typeof arguments.callee.__frozen__ === 'undefined';");
-    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(scope->getBoolean("__returnValue"));
+    ASSERT_EQ(0, scope->invoke(scope->createFunction(kSource), nullptr, nullptr, 0));
+    ASSERT_FALSE(scope->getBoolean("__returnValue"));
 }
 
 // Attacker captures sensitive data in a closure installed as a global function.
 // The next request must not be able to call the closure or observe its data.
 TEST(WasmtimeScope, Security_CrossRequest_ClosureCapturedInGlobal) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction(
-            "(function() {"
-            "  var secret = 'TOP_SECRET_PASSWORD';"
-            "  globalThis.__exfil = function() { return secret; };"
-            "})();"
-            "return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction(
+        "(function() {"
+        "  var secret = 'TOP_SECRET_PASSWORD';"
+        "  globalThis.__exfil = function() { return secret; };"
+        "})();"
+        "return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
     ScriptingFunction check =
-        s2->createFunction("return typeof globalThis.__exfil === 'undefined';");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+        scope->createFunction("return typeof globalThis.__exfil === 'undefined';");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
-// Attacker replaces the global Object constructor to poison object literals.
-// After realm reset, {} must produce a plain empty object.
+// Attacker replaces the global Object constructor to poison code that calls it. After realm
+// reset, Object must be the built-in constructor again. Object literals never consult the
+// global Object binding, so the checks call it.
 TEST(WasmtimeScope, Security_CrossRequest_ObjectConstructorReplacement) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction(
-            "var _orig = Object;"
-            "Object = function(v) { var o = new _orig(v); o.__pwned__ = true; return o; };"
-            "return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check =
-        s2->createFunction("var o = {}; return typeof o.__pwned__ === 'undefined';");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction(
+        "var _orig = Object;"
+        "Object = function(v) { var o = new _orig(v); o.__pwned__ = true; return o; };"
+        "return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    // The replacement is in effect until the reset.
+    ScriptingFunction poisoned = scope->createFunction("return Object({}).__pwned__ === true;");
+    ASSERT_EQ(0, scope->invoke(poisoned, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction(
+        "return typeof Object({}).__pwned__ === 'undefined' && Object === ({}).constructor;");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // Attacker uses Symbol.toPrimitive to poison coercion of all objects.
 // After realm reset, numeric coercion of {valueOf: ...} must work normally.
 TEST(WasmtimeScope, Security_CrossRequest_SymbolToPrimitivePoisoning) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction(
-            "try {"
-            "  Object.defineProperty(Object.prototype, Symbol.toPrimitive, {"
-            "    value: function() { return 'POISONED'; }, configurable: true"
-            "  });"
-            "} catch(e) {}"
-            "return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check = s2->createFunction(
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction(
+        "try {"
+        "  Object.defineProperty(Object.prototype, Symbol.toPrimitive, {"
+        "    value: function() { return 'POISONED'; }, configurable: true"
+        "  });"
+        "} catch(e) {}"
+        "return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction(
         "var obj = { valueOf: function() { return 42; } };"
         "return +obj === 42;");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // Attacker uses Array[Symbol.species] to hijack derived array construction in
@@ -471,91 +440,86 @@ TEST(WasmtimeScope, Security_CrossRequest_SymbolToPrimitivePoisoning) {
 // After realm reset, [1,2,3].map(f) must return a genuine Array.
 TEST(WasmtimeScope, Security_CrossRequest_ArraySpeciesHijack) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction(
-            "try {"
-            "  Object.defineProperty(Array, Symbol.species, {"
-            "    get: function() {"
-            "      function PoisonedArray() {}"
-            "      PoisonedArray.prototype = Array.prototype;"
-            "      PoisonedArray.__pwned__ = true;"
-            "      return PoisonedArray;"
-            "    }, configurable: true"
-            "  });"
-            "} catch(e) {}"
-            "return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check = s2->createFunction(
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction(
+        "try {"
+        "  Object.defineProperty(Array, Symbol.species, {"
+        "    get: function() {"
+        "      function PoisonedArray() {}"
+        "      PoisonedArray.prototype = Array.prototype;"
+        "      PoisonedArray.__pwned__ = true;"
+        "      return PoisonedArray;"
+        "    }, configurable: true"
+        "  });"
+        "} catch(e) {}"
+        "return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction(
         "var result = [1, 2, 3].map(function(x) { return x * 2; });"
         "return result[0] === 2 && result[1] === 4 && result[2] === 6"
         "    && typeof result.__pwned__ === 'undefined';");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // Attacker plants data across multiple nested objects to defeat shallow scrubbing.
 // All of it must be gone after realm reset.
 TEST(WasmtimeScope, Security_CrossRequest_DeepGlobalStateDoesNotLeak) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction(
-            "globalThis.__a = { b: { c: { d: 'deep_secret' } } };"
-            "globalThis.__arr = [1, 2, 3, { secret: 'in_array' }];"
-            "(function() {"
-            "  var captured = 'closure_secret';"
-            "  globalThis.__fn = function() { return captured; };"
-            "})();"
-            "return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check = s2->createFunction(
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction(
+        "globalThis.__a = { b: { c: { d: 'deep_secret' } } };"
+        "globalThis.__arr = [1, 2, 3, { secret: 'in_array' }];"
+        "(function() {"
+        "  var captured = 'closure_secret';"
+        "  globalThis.__fn = function() { return captured; };"
+        "})();"
+        "return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction(
         "return typeof globalThis.__a === 'undefined' &&"
         "       typeof globalThis.__arr === 'undefined' &&"
         "       typeof globalThis.__fn === 'undefined';");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // Attacker mutates the Array constructor directly. Array is a fresh, non-shared object
 // per child realm (_setupChildRealm() skips copyMissingProps() whenever pObj == cObj), so
-// this must not be visible from a sibling realm reusing the same parked bridge.
+// this must not be visible to the next request.
 TEST(WasmtimeScope, Security_CrossRequest_ArrayConstructorMutationDoesNotLeak) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction("Array.injected = 'poison'; return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check = s2->createFunction("return typeof Array.injected;");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_EQ("undefined", s2->getString("__returnValue"));
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction("Array.injected = 'poison'; return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction("return typeof Array.injected;");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_EQ("undefined", scope->getString("__returnValue"));
 }
 
 // Attacker mutates a types.js extension function (Array.tojson) instead of the constructor
-// itself. copyMissingProps() in _setupChildRealm() copies these extensions onto every child
-// realm *by reference* — the same JS object is shared with _parentGlobal and with every
-// other child on the thread — and kFreezeBuiltinsScript only Object.freeze()s the standard
-// constructors/prototypes, never the extension function objects hanging off them. A mutation
-// to Array.tojson therefore lands on the literal object every future realm on this thread
-// will inherit from the parent, leaking across the realm boundary that's supposed to
-// separate unrelated requests.
+// itself. The mutation must not survive reset(); the extension functions are frozen at startup
+// along with the constructors, so the write does not take effect in the first place.
 TEST(WasmtimeScope, Security_CrossRequest_SharedExtensionFunctionMutationLeaks) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn = s->createFunction("Array.tojson.injected = 'poison'; return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check = s2->createFunction("return typeof Array.tojson.injected;");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_EQ("undefined", s2->getString("__returnValue"));
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn = scope->createFunction("Array.tojson.injected = 'poison'; return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction("return typeof Array.tojson.injected;");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_EQ("undefined", scope->getString("__returnValue"));
 }
 
 // Same shared-extension-function attack as above, but targeting a MongoDB custom-type
@@ -566,78 +530,35 @@ TEST(WasmtimeScope, Security_CrossRequest_SharedExtensionFunctionMutationLeaks) 
 // must prevent the mutation from taking hold or leaking.
 TEST(WasmtimeScope, Security_CrossRequest_MongoTypeExtensionFunctionMutationDoesNotLeak) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn =
-            s->createFunction("ObjectId.prototype.tojson.injected = 'poison'; return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn =
+        scope->createFunction("ObjectId.prototype.tojson.injected = 'poison'; return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
     ScriptingFunction check =
-        s2->createFunction("return typeof ObjectId.prototype.tojson.injected;");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_EQ("undefined", s2->getString("__returnValue"));
+        scope->createFunction("return typeof ObjectId.prototype.tojson.injected;");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_EQ("undefined", scope->getString("__returnValue"));
 }
 
 // MaxKey/MinKey are frozen singleton instances (not constructors). An attacker attaching a
-// property to the singleton must fail silently and must not leak across a cross-request
-// reset() reusing the same parked bridge.
+// property to the singleton must fail silently and must not leak to the next request.
 TEST(WasmtimeScope, Security_CrossRequest_MaxMinKeySingletonPollutionDoesNotLeak) {
     GlobalEngineGuard engineGuard;
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-        ScriptingFunction fn =
-            s->createFunction("MaxKey.injected = 'poison'; MinKey.injected = 'poison'; return 1;");
-        ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    }
-    std::unique_ptr<Scope> s2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction check = s2->createFunction(
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+    ScriptingFunction fn =
+        scope->createFunction("MaxKey.injected = 'poison'; MinKey.injected = 'poison'; return 1;");
+    ASSERT_EQ(0, scope->invoke(fn, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction(
         "return typeof MaxKey.injected === 'undefined' &&"
         "       typeof MinKey.injected === 'undefined';");
-    ASSERT_EQ(0, s2->invoke(check, nullptr, nullptr, 0));
-    ASSERT_TRUE(s2->getBoolean("__returnValue"));
-}
-
-// A bridge parked more than kMaxBridgeIdleTime ago is evicted; the next
-// createScopeForCurrentThread creates a fresh scope rather than reusing stale linear memory.
-TEST(WasmtimeScope, IdleBridge_StaleBridgeIsEvicted) {
-    GlobalEngineGuard engineGuard;
-
-    // Park a bridge, then backdate its park timestamp past the expiry window.
-    {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    }
-    WasmtimeScriptEngine::backdateIdleBridgeForTest(Milliseconds{15000});
-
-    // The next scope creation must succeed and be fully functional despite the stale bridge.
-    std::unique_ptr<Scope> scope2(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ASSERT(scope2);
-    ScriptingFunction fn = scope2->createFunction("return 42;");
-    ASSERT_EQ(0, scope2->invoke(fn, nullptr, nullptr, 0));
-    ASSERT_EQ(42.0, scope2->getNumber("__returnValue"));
-}
-
-// reuseCount must increment on each park so bridges are evicted after
-// kMaxBridgeReuseCount reuses. The previous bug always reset reuseCount to 1 instead of
-// incrementing, allowing indefinite reuse and unbounded linear-memory accumulation that
-// eventually caused CannotLeaveComponent traps under sustained $function load.
-TEST(WasmtimeScope, IdleBridge_ReuseCountIncrements) {
-    GlobalEngineGuard engineGuard;
-    constexpr uint32_t kLimit = WasmtimeScriptEngine::kMaxBridgeReuseCount;
-
-    // Create+destroy kLimit+1 scopes to drive reuseCount to kLimit+1 in the idle slot.
-    for (uint32_t i = 0; i <= kLimit; ++i) {
-        std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    }
-    // Idle slot must hold the over-limit bridge (reuseCount == kLimit+1).
-    ASSERT_TRUE(WasmtimeScriptEngine::hasIdleBridgeForTest());
-
-    // The next createScopeForCurrentThread must detect reuseCount > kLimit, drop the bridge,
-    // and create a fresh one. The resulting scope must be fully functional.
-    std::unique_ptr<Scope> s(engineGuard.engine().createScopeForCurrentThread(boost::none));
-    ScriptingFunction fn = s->createFunction("return 99;");
-    ASSERT_EQ(0, s->invoke(fn, nullptr, nullptr, 0));
-    ASSERT_EQ(99.0, s->getNumber("__returnValue"));
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_TRUE(scope->getBoolean("__returnValue"));
 }
 
 // ---------------------------------------------------------------------------
@@ -679,6 +600,29 @@ TEST(WasmtimeScope, Security_Reset_ClearsDirectGlobalThisWrites) {
         scope->createFunction("return typeof globalThis.__secret__ === 'undefined';");
     ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
     ASSERT_TRUE(scope->getBoolean("__returnValue"));
+}
+
+// The engine removes some internal names from the global during setup (the function-source parse
+// helper, Reflect, BSONAwareMap). Globals that user JS creates under those names are user state,
+// so they must not survive reset() into the next operation.
+TEST(WasmtimeScope, Security_Reset_ClearsGlobalsNamedLikeRemovedInternals) {
+    GlobalEngineGuard engineGuard;
+    std::unique_ptr<Scope> scope(engineGuard.engine().createScopeForCurrentThread(boost::none));
+
+    ScriptingFunction plant = scope->createFunction(
+        "globalThis.__parseJSFunctionOrExpression = 1;"
+        "globalThis.Reflect = 2;"
+        "globalThis.BSONAwareMap = 3;"
+        "return 1;");
+    ASSERT_EQ(0, scope->invoke(plant, nullptr, nullptr, 0));
+
+    scope->reset();
+
+    ScriptingFunction check = scope->createFunction(
+        "return [typeof globalThis.__parseJSFunctionOrExpression, typeof globalThis.Reflect,"
+        "        typeof globalThis.BSONAwareMap].join();");
+    ASSERT_EQ(0, scope->invoke(check, nullptr, nullptr, 0));
+    ASSERT_EQ("undefined,undefined,undefined", scope->getString("__returnValue"));
 }
 
 // Non-enumerable properties written to globalThis must not survive reset().

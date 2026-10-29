@@ -134,6 +134,8 @@ const optionalGlobalVars = [
     // the return value back to the caller. It is not present on the first invocation but may appear
     // on subsequent ones if a Scope is reused.
     "__returnValue",
+    // Debug builds of the WAsm engine install this test-only helper (see engine.cpp).
+    "__hashKeyFingerprintForTest",
 ];
 
 const globalVarsNative = [

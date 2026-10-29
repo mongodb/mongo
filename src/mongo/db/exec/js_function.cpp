@@ -22,23 +22,6 @@
 
 namespace mongo {
 
-namespace {
-std::string getAuthenticatedUserNamesToken(Client* client) {
-    StringBuilder sb;
-
-    auto as = AuthorizationSession::get(client);
-    if (auto name = as->getAuthenticatedUserName()) {
-        // Using a NUL byte which isn't valid in usernames to separate them.
-        if (const auto& tenant = name->tenantId()) {
-            sb << '\0' << tenant->toString();
-        }
-        sb << '\0' << name->getUnambiguousName();
-    }
-
-    return sb.str();
-}
-}  // namespace
-
 JsFunction::JsFunction(OperationContext* opCtx, std::string code, const DatabaseName& dbName) {
     _init(opCtx, std::move(code), dbName);
 }
@@ -62,9 +45,13 @@ void JsFunction::_init(OperationContext* opCtx, std::string code, const Database
     _code = std::move(code);
     _dbName = dbName;
 
-    const auto userToken = getAuthenticatedUserNamesToken(opCtx->getClient());
-    _scope = getGlobalScriptEngine()->getPooledScope(opCtx, _dbName, "where" + userToken);
+    // Every JsFunction gets a new scope of its own, which no other $where (or user) ever uses.
+    opCtx->checkForInterrupt();
+    _scope.reset(getGlobalScriptEngine()->newScope());
+    _scope->registerOperation(opCtx);
     const ScopeGuard guard([&] { _scope->unregisterOperation(); });
+    _scope->setLocalDB(_dbName);
+    _scope->loadStored(opCtx, true);
 
     _func = _scope->createFunction(_code.c_str());
     uassert(6108306, "$where compile error", _func);

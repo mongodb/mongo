@@ -16,6 +16,7 @@
 #include "mongo/scripting/config_engine_wasm_gen.h"
 #include "mongo/scripting/deadline_monitor.h"
 #include "mongo/scripting/mozjs/wasm/wasmtime_engine.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/str.h"
 
 #include <string_view>
@@ -24,27 +25,16 @@
 
 namespace mongo::mozjs {
 
+MONGO_FAIL_POINT_DEFINE(wasmScopeFailToCreateBridge);
+
 const std::string kReturnValueField = "__value";
 constexpr std::string_view kReturnValueGlobal = "__returnValue";
 
-WasmtimeImplScope::WasmtimeImplScope(std::shared_ptr<wasm::WasmEngineContext> wasmEngineCtx,
-                                     boost::optional<int> jsHeapLimitMB)
-    : _wasmEngineCtx(std::move(wasmEngineCtx)), _jsHeapLimitMB(jsHeapLimitMB) {
+WasmtimeImplScope::WasmtimeImplScope(
+    std::shared_ptr<WasmtimeScriptEngine::BridgeFactory> bridgeFactory,
+    boost::optional<int> jsHeapLimitMB)
+    : _bridgeFactory(std::move(bridgeFactory)), _jsHeapLimitMB(jsHeapLimitMB) {
     init(nullptr);
-}
-
-WasmtimeImplScope::WasmtimeImplScope(std::shared_ptr<wasm::WasmEngineContext> wasmEngineCtx,
-                                     boost::optional<int> jsHeapLimitMB,
-                                     std::unique_ptr<wasm::MozJSWasmBridge> idleBridge,
-                                     FunctionCacheMap /*cachedFunctions*/)
-    : _wasmEngineCtx(std::move(wasmEngineCtx)),
-      _jsHeapLimitMB(jsHeapLimitMB),
-      _bridge(std::move(idleBridge)) {
-    // Do NOT pre-populate _cachedFunctions here. init(useNewWasmRealm=true) calls
-    // resetRealm() which invalidates all compiled function handles — any cache stored now
-    // would be cleared by the useNewWasmRealm branch inside init(). Handles from the old
-    // realm are stale after resetRealm() and cannot be reused.
-    init(nullptr, /*useNewWasmRealm=*/true);
 }
 
 WasmtimeImplScope::~WasmtimeImplScope() {
@@ -65,22 +55,6 @@ WasmtimeImplScope::~WasmtimeImplScope() {
                 "emitSetupBytes"_attr = _emitSetupBytes,
                 "invokeCount"_attr = _invokeSeq);
 
-    // Park a healthy bridge for reuse on this thread to avoid the ~30 ms WASM instantiation
-    // + SpiderMonkey init cost on the next request.
-    //
-    // Do NOT park a bridge that has ever called setupEmit. Each setupEmit
-    // allocates ~117 MB of WASM linear memory that cannot be released — WASM linear memory
-    // only grows, and resetRealm() does not return the underlying pages. Reusing a parked
-    // emit-configured bridge would call setupEmit() again, accumulating another ~117 MB.
-    // After enough MapReduce operations on the same thread, cumulative linear memory exceeds
-    // the store cap, causing a CannotLeaveComponent trap. Non-MR bridges still get parked.
-    if (_bridge && _bridge->isHealthy() && !_bridge->wasEmitConfigured()) {
-        if (auto* engine = dynamic_cast<WasmtimeScriptEngine*>(getGlobalScriptEngine())) {
-            engine->parkBridgeForCurrentThread(
-                std::move(_bridge), std::move(_wasmEngineCtx), std::move(_cachedFunctions));
-            return;
-        }
-    }
 
     // Skip shutdown() when kill was pending — increment_epoch() may cause the WIT
     // shutdown call to trap if WASM is mid-execution.
@@ -90,10 +64,10 @@ WasmtimeImplScope::~WasmtimeImplScope() {
 }
 
 void WasmtimeImplScope::reset() {
-    // A live scope always holds its shared engine context: getWasmEngineContext() memoizes and
-    // returns the process-wide context, and it is only cleared when the scope is parked/destroyed.
-    // reset() must never rebuild it (a no-op now that the context is shared).
-    invariant(_wasmEngineCtx);
+    // A live scope always holds its engine's shared bridge factory, created once on the first
+    // scope, and it is only cleared when the scope is parked/destroyed. reset() must never rebuild
+    // it (a no-op now that the factory is shared).
+    invariant(_bridgeFactory);
 
     // Clear the decoration under the Client lock before tearing down _bridge, so a racing
     // interrupt() cannot call kill() on a dangling bridge.
@@ -113,17 +87,16 @@ void WasmtimeImplScope::reset() {
                 "emitSetupBytes"_attr = _emitSetupBytes,
                 "invokeCount"_attr = _invokeSeq);
 
-    if (!bridgeHealthy) {
-        // Skip shutdown() when kill was pending — increment_epoch() may cause the WIT
-        // shutdown call to trap if WASM is mid-execution.
-        if (_bridge && _bridge->isInitialized() && !wasKillPending) {
-            _bridge->shutdown();
-        }
-        _bridge = nullptr;
-        _emitSetupBytes = 0;
-        // Handles from the old bridge are invalid after recreation — must recompile.
-        _cachedFunctions.clear();
+    // Replace the bridge with one created from the snapshot, so that nothing a request did to it
+    // carries over. Skip shutdown() when kill was pending — increment_epoch() may cause the WIT
+    // shutdown call to trap if WASM is mid-execution.
+    if (_bridge && _bridge->isInitialized() && !wasKillPending) {
+        _bridge->shutdown();
     }
+    _bridge = nullptr;
+    _emitSetupBytes = 0;
+    // Handles from the old bridge are invalid after recreation — must recompile.
+    _cachedFunctions.clear();
     init(nullptr);
     _emitCallback = nullptr;
     _emitCallbackData = nullptr;
@@ -131,28 +104,28 @@ void WasmtimeImplScope::reset() {
 }
 
 void WasmtimeImplScope::init(const BSONObj* data) {
-    init(data, /*useNewWasmRealm=*/false);
-}
-
-void WasmtimeImplScope::init(const BSONObj* data, bool useNewWasmRealm) {
     const uint32_t storeLimit = static_cast<uint32_t>(gWasmtimeStoreMemoryLimitMB.load());
     // Use gJSHeapLimitMB as the default heap limit, matching the bridge constructor. Using
     // storeLimit here would cause the fast-path check to always fail (bridge->getHeapLimitMB()
     // returns gJSHeapLimitMB, not storeLimit).
     const uint32_t heapLimit = _jsHeapLimitMB ? static_cast<uint32_t>(*_jsHeapLimitMB)
                                               : static_cast<uint32_t>(gJSHeapLimitMB.load());
-    if (_bridge && _bridge->isHealthy() && _bridge->getStoreLimitMB() == storeLimit &&
-        _bridge->getHeapLimitMB() == heapLimit) {
+    bool reuseBridge = _bridge && _bridge->isHealthy() &&
+        _bridge->getStoreLimitMB() == storeLimit && _bridge->getHeapLimitMB() == heapLimit;
+    if (reuseBridge) {
+        try {
+            _bridge->resetEngine();
+        } catch (const DBException& ex) {
+            // E.g. a non-configurable global the scrub cannot delete: replace the bridge instead.
+            LOGV2_DEBUG(13500305, 2, "WASM scope cannot reset bridge in place", "error"_attr = ex);
+            reuseBridge = false;
+        }
+    }
+    if (reuseBridge) {
         // Conservative: can't observe whether resetEngine() preserves the WASM-side
         // emit buffer, so always invalidate to ensure re-issue on the next injectNative().
         _emitSetupBytes = 0;
         _loadedVersion = 0;
-        if (useNewWasmRealm) {
-            _bridge->resetRealm();
-            _cachedFunctions.clear();
-        } else {
-            _bridge->resetEngine();
-        }
         _storeLinearMemBytes = static_cast<int64_t>(storeLimit) * 1024 * 1024;
         if (data) {
             BSONObjIterator i(*data);
@@ -171,6 +144,8 @@ void WasmtimeImplScope::init(const BSONObj* data, bool useNewWasmRealm) {
         _bridge->shutdown();
     }
     _cachedFunctions.clear();
+    _emitSetupBytes = 0;
+    _loadedVersion = 0;
     wasm::MozJSWasmBridge::Options opts{};
     if (_jsHeapLimitMB) {
         opts.jsHeapLimitMB = static_cast<uint32_t>(*_jsHeapLimitMB);
@@ -178,7 +153,10 @@ void WasmtimeImplScope::init(const BSONObj* data, bool useNewWasmRealm) {
     opts.linearMemoryLimitMB = gWasmtimeStoreMemoryLimitMB.load();
     _storeLinearMemBytes = static_cast<int64_t>(opts.linearMemoryLimitMB) * 1024 * 1024;
     opts.javascriptProtection = gJavascriptProtection.load();
-    _bridge = std::make_unique<wasm::MozJSWasmBridge>(_wasmEngineCtx, opts);
+    uassert(ErrorCodes::JSInterpreterFailure,
+            "wasmScopeFailToCreateBridge fail point is enabled",
+            !MONGO_unlikely(wasmScopeFailToCreateBridge.shouldFail()));
+    _bridge = _bridgeFactory->create(opts);
     bool initialized = _bridge->initialize();
     uassert(ErrorCodes::BadValue, "MozJS WASM bridge failed to initialize", initialized);
 
@@ -205,8 +183,8 @@ bool WasmtimeImplScope::execPredicate(ScriptingFunction func, const BSONObj& doc
 ScriptingFunction WasmtimeImplScope::_createFunction(const char* raw) {
     // Check the per-scope cache first.  Compiled function handles survive resetEngine() (the
     // per-document fast-path reset), so the cache is valid across pool round-trips as long as
-    // no resetRealm() has occurred (_cachedFunctions is cleared there).  Skipping recompilation
-    // eliminates the dominant cost of repeated $where queries on the same scope.
+    // the bridge has not been recreated (_cachedFunctions is cleared there).  Skipping
+    // recompilation eliminates the dominant cost of repeated $where queries on the same scope.
     std::string code(raw);
     auto [it, inserted] = _cachedFunctions.emplace(code, ScriptingFunction{});
     if (!inserted) {

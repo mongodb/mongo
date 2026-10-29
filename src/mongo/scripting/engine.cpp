@@ -455,12 +455,21 @@ public:
             return;  // not saving errored scopes
         }
 
+        try {
+            scope->reset();
+        } catch (const DBException& ex) {
+            // reset() can fail (e.g. a WASM scope cannot create its new bridge). This runs from
+            // ~PooledScope(), so drop the scope rather than let the exception escape.
+            LOGV2_DEBUG(
+                13500309, 2, "Not pooling a JS scope that failed to reset", "error"_attr = ex);
+            return;
+        }
+
         if (_pools.size() >= kMaxPoolSize) {
             // prefer to keep recently-used scopes
             _pools.pop_back();
         }
 
-        scope->reset();
         ScopeAndPool toStore = {scope, poolName};
         _pools.push_front(toStore);
     }
