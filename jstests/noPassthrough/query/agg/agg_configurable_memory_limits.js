@@ -1,4 +1,4 @@
-// Tests that certain aggregation operators have configurable memory limits.
+// Tests configurable aggregation memory limits and $indexOfArray lookup correctness.
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 
 const conn = MongoRunner.runMongod();
@@ -218,4 +218,52 @@ assert.commandWorked(bulk.execute());
     setParam("internalQueryMaxMemoryIntensiveExpressions", originalVal);
 })();
 
+(function testIndexOfArrayLookupHelper() {
+    // This branch always builds a lookup helper for constant arrays; it has no tracker-based
+    // budget or fallback. The $range that supplies the array still obeys its own memory limit.
+    const rangeSize = 10000;
+    const pipeline = [{$project: {idx: {$indexOfArray: [{$range: [0, rangeSize]}, "$_id"]}}}, {$sort: {_id: 1}}];
+    const originalRangeLimit = setParam("internalQueryMaxRangeBytes", 100 * 1024 * 1024);
+    try {
+        assert.eq(
+            Array.from({length: nSetBaseline * 5}, (_, i) => ({_id: i, idx: i})),
+            coll.aggregate(pipeline).toArray(),
+        );
+        setParam("internalQueryMaxRangeBytes", 1024);
+        assert.throwsWithCode(() => coll.aggregate(pipeline).toArray(), ErrorCodes.ExceededMemoryLimit);
+    } finally {
+        setParam("internalQueryMaxRangeBytes", originalRangeLimit);
+    }
+
+    // Keep the search value nonconstant so optimization builds the helper rather than folding
+    // the entire expression. Compare constant-array lookup and document-array linear search
+    // against explicit expected indexes, including duplicate matches and exclusive end bounds.
+    const lookupColl = db.index_of_array_lookup;
+    const array = [4, 2, 4, 1, 4];
+    assert.commandWorked(
+        lookupColl.insert([
+            {_id: 0, array, search: 4, start: 0, end: 5, expected: 0},
+            {_id: 1, array, search: 4, start: 1, end: 5, expected: 2},
+            {_id: 2, array, search: 4, start: 3, end: 5, expected: 4},
+            {_id: 3, array, search: 4, start: 1, end: 2, expected: -1},
+            {_id: 4, array, search: 3, start: 0, end: 5, expected: -1},
+            {_id: 5, array, search: 4, start: 5, end: 5, expected: -1},
+        ]),
+    );
+    const results = lookupColl
+        .aggregate([
+            {
+                $project: {
+                    expected: 1,
+                    indexed: {$indexOfArray: [{$literal: array}, "$search", "$start", "$end"]},
+                    linear: {$indexOfArray: ["$array", "$search", "$start", "$end"]},
+                },
+            },
+        ])
+        .toArray();
+    for (const result of results) {
+        assert.eq(result.expected, result.indexed, tojson(result));
+        assert.eq(result.expected, result.linear, tojson(result));
+    }
+})();
 MongoRunner.stopMongod(conn);

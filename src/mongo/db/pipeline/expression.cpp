@@ -27,24 +27,7 @@
  *    it in the license file.
  */
 
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <tuple>
-#include <utility>
-#include <vector>
-
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/iterator/iterator_facade.hpp>
-#include <boost/none.hpp>
-#include <boost/optional/optional.hpp>
-#include <boost/smart_ptr/intrusive_ptr.hpp>
-#include <fmt/format.h>
-// IWYU pragma: no_include <pstl/glue_algorithm_defs.h>
-// IWYU pragma: no_include "boost/container/detail/std_fwd.hpp"
+#include "mongo/db/pipeline/expression.h"
 
 #include "mongo/base/data_view.h"
 #include "mongo/base/parse_number.h"
@@ -62,7 +45,6 @@
 #include "mongo/db/feature_compatibility_version_documentation.h"
 #include "mongo/db/feature_flag.h"
 #include "mongo/db/field_ref.h"
-#include "mongo/db/pipeline/expression.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/expression_parser_gen.h"
 #include "mongo/db/pipeline/variable_validation.h"
@@ -78,8 +60,30 @@
 #include "mongo/platform/atomic_word.h"
 #include "mongo/stdx/unordered_set.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/str.h"
 #include "mongo/util/string_map.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include <boost/algorithm/string/case_conv.hpp>
+#include <boost/iterator/iterator_facade.hpp>
+#include <boost/none.hpp>
+#include <boost/optional/optional.hpp>
+#include <boost/smart_ptr/intrusive_ptr.hpp>
+#include <fmt/format.h>
+// IWYU pragma: no_include <pstl/glue_algorithm_defs.h>
+// IWYU pragma: no_include "boost/container/detail/std_fwd.hpp"
+
 
 namespace mongo {
 using Parser = Expression::Parser;
@@ -88,6 +92,8 @@ using boost::intrusive_ptr;
 using std::pair;
 using std::string;
 using std::vector;
+
+MONGO_FAIL_POINT_DEFINE(failIfArrayLookupHelperNotConstructed);
 
 Expression::ExpressionVector Expression::cloneChildren() const {
     if (_children.empty()) {
@@ -2239,20 +2245,28 @@ intrusive_ptr<Expression> ExpressionIndexOfArray::optimize() {
     if (optimized.get() != this) {
         return optimized;
     }
-    // If the input array is an ExpressionConstant we can optimize using a unordered_map instead of
-    // an array.
+    // If the input array is an ExpressionConstant we can avoid linear search of the
+    // array for every execution by building a lookup helper with a sorted view over the array.
     if (auto constantArray = dynamic_cast<ExpressionConstant*>(_children[0].get())) {
         const Value valueArray = constantArray->getValue();
         if (valueArray.nullish()) {
             return ExpressionConstant::create(getExpressionContext(), Value(BSONNULL));
+        }
+        if (_lookupHelper) {
+            // We have already constructed a helper for this constant array.
+            return this;
         }
         uassert(50809,
                 str::stream() << "First operand of $indexOfArray must be an array. First "
                               << "argument is of type: " << typeName(valueArray.getType()),
                 valueArray.isArray());
 
-        _parsedIndexMap = exec::expression::arrayToIndexMap(
-            valueArray, getExpressionContext()->getValueComparator());
+        _lookupHelper =
+            exec::expression::makeLookupHelper(valueArray.getArray(),
+                                               getExpressionContext()->getValueComparator(),
+                                               getExpressionContext()->getOperationContext());
+
+        tassert(13093900, "ArrayLookupHelper was not constructed", _lookupHelper);
     }
     return this;
 }
