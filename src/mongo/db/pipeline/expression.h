@@ -2335,6 +2335,12 @@ public:
     }
 };
 
+class ArrayLookupHelper {
+public:
+    using Index = int;
+    [[nodiscard]] virtual Index lookup(const Value& searchKey, int startIndex, int endIndex) = 0;
+    virtual ~ArrayLookupHelper() = default;
+};
 
 class ExpressionIndexOfArray : public ExpressionRangedArity<ExpressionIndexOfArray, 2, 4> {
 public:
@@ -2383,7 +2389,9 @@ protected:
                                            Variables* variables) const;
 
 private:
-    class Optimized;
+    // If the array is const, this helper can map the values in the array to the positions
+    // at which they occur without scanning all elements at runtime.
+    std::unique_ptr<ArrayLookupHelper> _lookupHelper;
 };
 
 

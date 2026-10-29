@@ -690,6 +690,18 @@ mongo_cc_benchmark(
     ],
 )
 
+mongo_cc_benchmark(
+    name = "expression_index_of_array_bm",
+    srcs = ["expression_index_of_array_bm.cpp"],
+    tags = ["query_bm"],
+    deps = [
+        "//src/mongo/db:query_expressions",
+        "//src/mongo/db:service_context_non_d",
+        "//src/mongo/db/pipeline:expression_bm_fixture",
+        "//src/mongo/db/query:query_test_service_context",
+    ],
+)
+
 mongo_cc_library(
     name = "document_sources_idl",
     srcs = [
