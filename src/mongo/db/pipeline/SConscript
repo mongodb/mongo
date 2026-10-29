@@ -805,6 +805,16 @@ env.Benchmark(
 bmEnv = env.Clone()
 bmEnv.InjectThirdParty(libraries=["benchmark"])
 
+env.Benchmark(
+    target="expression_index_of_array_bm",
+    source=["expression_index_of_array_bm.cpp"],
+    LIBDEPS=[
+        "$BUILD_DIR/mongo/db/query/query_test_service_context",
+        "$BUILD_DIR/mongo/db/query_expressions",
+        "expression_bm_fixture",
+    ],
+)
+
 bmEnv.Library(
     target='expression_bm_fixture',
     source=[
