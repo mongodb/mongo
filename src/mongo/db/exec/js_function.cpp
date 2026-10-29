@@ -48,18 +48,30 @@
 namespace mongo {
 
 namespace {
-std::string getAuthenticatedUserNamesToken(Client* client) {
-    StringBuilder sb;
+// The user an operation runs for: the one it impersonates (as on a shard, where every operation a
+// router forwards is authenticated as the internal user), or else the authenticated user.
+boost::optional<UserName> getOperationUser(OperationContext* opCtx) {
+    auto client = opCtx->getClient();
+    if (!AuthorizationSession::exists(client)) {
+        return boost::none;
+    }
+    auto authzSession = AuthorizationSession::get(client);
+    if (auto user = authzSession->getImpersonatedUserName()) {
+        return user;
+    }
+    return authzSession->getAuthenticatedUserName();
+}
 
-    auto as = AuthorizationSession::get(client);
-    if (auto name = as->getAuthenticatedUserName()) {
+// Names the pool of $where scopes of 'user', so that no other user's operation shares them.
+std::string getUserToken(const boost::optional<UserName>& user) {
+    StringBuilder sb;
+    if (user) {
         // Using a NUL byte which isn't valid in usernames to separate them.
-        if (const auto& tenant = name->getTenant()) {
+        if (const auto& tenant = user->getTenant()) {
             sb << '\0' << tenant->toString();
         }
-        sb << '\0' << name->getUnambiguousName();
+        sb << '\0' << user->getUnambiguousName();
     }
-
     return sb.str();
 }
 }  // namespace
@@ -87,8 +99,8 @@ void JsFunction::_init(OperationContext* opCtx, std::string code, const Database
     _code = std::move(code);
     _dbName = dbName;
 
-    const auto userToken = getAuthenticatedUserNamesToken(opCtx->getClient());
-    _scope = getGlobalScriptEngine()->getPooledScope(opCtx, _dbName, "where" + userToken);
+    _scope = getGlobalScriptEngine()->getPooledScope(
+        opCtx, _dbName, "where" + getUserToken(getOperationUser(opCtx)));
     const ScopeGuard guard([&] { _scope->unregisterOperation(); });
 
     _func = _scope->createFunction(_code.c_str());
