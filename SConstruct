@@ -2085,16 +2085,12 @@ detectSystem.Finish()
 
 if env.TargetOSIs('posix'):
     if env.ToolchainIs('gcc', 'clang'):
-        # The ninja dev compile profiles link binaries whose __eh_frame can exceed the
-        # compact unwind encoding limit; ld's performance advisory would fail the link
-        # under -fatal_warnings, so do not treat link warnings as fatal there. (SERVER-135252)
-        darwin_ninja = env.TargetOSIs('darwin') and get_option('ninja') != 'disabled'
         env.Append(
             CCFLAGS_WERROR=["-Werror"],
             CXXFLAGS_WERROR=['-Werror=unused-result'] if env.ToolchainIs('clang') else [],
-            LINKFLAGS_WERROR=([] if darwin_ninja else [
+            LINKFLAGS_WERROR=[
                 '-Wl,-fatal_warnings' if env.TargetOSIs('darwin') else "-Wl,--fatal-warnings"
-            ]),
+            ],
         )
 elif env.TargetOSIs('windows'):
     env.Append(CCFLAGS_WERROR=["/WX"])
@@ -2764,11 +2760,6 @@ elif env.TargetOSIs('freebsd'):
 
 elif env.TargetOSIs('darwin'):
     env.Append(LIBS=["resolv"])
-
-    # libc++ 15 (Xcode 15) no longer provides the C++17-removed std::unary_function and
-    # std::binary_function. Boost 1.79 doesn't detect that, so tell it explicitly to use its
-    # own replacements instead of inheriting from the missing std types.
-    env.Append(CPPDEFINES=["BOOST_NO_CXX98_FUNCTION_BASE"])
 
 elif env.TargetOSIs('openbsd'):
     env.Append(LIBS=["kvm"])
@@ -3768,19 +3759,6 @@ def doConfigure(myenv):
 
         # TODO SERVER-58675 - Remove this suppression after abseil is upgraded
         myenv.AddToCXXFLAGSIfSupported("-Wno-deprecated-builtins")
-
-        # Boost 1.79's MPL computes `static_cast<enum_type>(value - 1)` for the `prior` typedef,
-        # which is out of range for the underlying enum. Clang 15 (Xcode 15) promoted this from a
-        # warning to an error. Fixed in Boost 1.80; suppress on 7.0 since we will not upgrade.
-        myenv.AddToCXXFLAGSIfSupported("-Wno-enum-constexpr-conversion")
-
-        # The newer linker that ships with Xcode 15 (macOS 14) warns "ignoring duplicate
-        # libraries" when the same library is named more than once on the link line and,
-        # combined with -Wl,-fatal_warnings, fails the build. The enterprise SYSLIBDEPS
-        # legitimately named some libraries more than once (e.g. gssapi_krb5 and sasl2).
-        # Suppress that specific warning on macOS only. (SERVER-135252)
-        if env.TargetOSIs('darwin'):
-            myenv.AddToLINKFLAGSIfSupported("-Wl,-no_warn_duplicate_libraries")
 
         # Check if we can set "-Wnon-virtual-dtor" when "-Werror" is set. The only time we can't set it is on
         # clang 3.4, where a class with virtual function(s) and a non-virtual destructor throws a warning when
