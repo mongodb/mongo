@@ -2,6 +2,9 @@
  * Test the basic operation of a `$_internalSearchIdLookup` aggregation stage.
  */
 
+import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
+
 let conn = MongoRunner.runMongod();
 let db = conn.getDB("test");
 const collName = "internal_search_id_lookup";
@@ -132,6 +135,76 @@ for (const viewPipeline of [undefined, [{$merge: {into: {db: "targetdb", coll: "
     );
 }
 assert.eq(0, db.getSiblingDB("targetdb").pwned.find().itcount());
+
+// killOp while the stage holds the per-lookup collection resources: hang the aggregate right
+// after '$_internalSearchIdLookup' acquires them, kill the op while hung, and expect the command
+// to fail cleanly with Interrupted (no crash). 'shouldCheckForInterrupt' is required for the hung
+// op to observe the killOp (the test flakes without it). On the interrupt path the acquired
+// resources must be released exactly as the successful path releases them.
+{
+    const comment = "internal_search_id_lookup_killop_acquire_window";
+    const fp = configureFailPoint(db.getMongo(), "hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup", {
+        shouldCheckForInterrupt: true,
+    });
+    let join;
+    try {
+        join = startParallelShell(
+            funWithArgs(
+                function (dbName, collName, pipeline, comment) {
+                    const connInternal = connect(db.getMongo().uri).getMongo();
+                    assert.commandWorked(
+                        connInternal.getDB("admin").runCommand({
+                            hello: 1,
+                            internalClient: {
+                                minWireVersion: NumberInt(0),
+                                maxWireVersion: NumberInt(7),
+                            },
+                        }),
+                    );
+                    assert.commandFailedWithCode(
+                        connInternal.getDB(dbName).runCommand({
+                            aggregate: collName,
+                            pipeline: pipeline,
+                            cursor: {batchSize: 10},
+                            readConcern: {},
+                            writeConcern: {},
+                            comment,
+                        }),
+                        ErrorCodes.Interrupted,
+                    );
+                },
+                "test",
+                collName,
+                [
+                    {$match: {}},
+                    {$addFields: {idToLookFor: {$toInt: "$_id"}}},
+                    {$project: {"_id": {$multiply: ["$idToLookFor", 2]}}},
+                    {$_internalSearchIdLookup: {}},
+                ],
+                comment,
+            ),
+            conn.port,
+        );
+
+        fp.wait();
+
+        const adminDB = db.getMongo().getDB("admin");
+        const ops = adminDB.aggregate([{$currentOp: {}}, {$match: {"command.comment": comment}}]).toArray();
+        assert.eq(ops.length, 1, {ops});
+        assert.commandWorked(db.killOp(ops[0].opid));
+
+        // Join while the failpoint is still armed so the hung op can only end via the killOp.
+        const joiner = join;
+        join = null;
+        joiner();
+    } finally {
+        fp.off();
+        if (join) {
+            // Release the hung op before joining even if the asserts above fail.
+            join();
+        }
+    }
+}
 
 internalConn.close();
 MongoRunner.stopMongod(conn);

@@ -35,11 +35,13 @@
 #include "mongo/db/pipeline/pipeline_factory.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/fail_point.h"
+#include "mongo/util/scopeguard.h"
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
 namespace mongo {
 MONGO_FAIL_POINT_DEFINE(hangBeforeResultsInInternalSearchIdLookup);
+MONGO_FAIL_POINT_DEFINE(hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup);
 
 boost::intrusive_ptr<exec::agg::Stage> documentSourceInternalSearchIdLookupToStageFn(
     const boost::intrusive_ptr<DocumentSource>& source) {
@@ -147,13 +149,27 @@ GetNextResult InternalSearchIdLookUpStage::doGetNext() {
             // Scope ScopedSetShardRole to ensure it's cleaned up before any future execution.
             {
                 _catalogResourceHandle->acquire(pExpCtx->getOperationContext());
+                ScopeGuard releaseBlock([&] { _catalogResourceHandle->release(); });
+
+                if (MONGO_unlikely(hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup
+                                       .shouldFail())) {
+                    CurOpFailpointHelpers::waitWhileFailPointEnabled(
+                        &hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup,
+                        pExpCtx->getOperationContext(),
+                        "hangAfterAcquiringCollectionResourcesInInternalSearchIdLookup",
+                        []() {
+                            LOGV2(13763700,
+                                  "Hanging aggregation after acquiring collection resources in "
+                                  "'$_internalSearchIdLookup' local read");
+                        });
+                }
+
                 auto collection = _catalogResourceHandle->getCollection();
                 pipeline = pExpCtx->getMongoProcessInterface()
                                ->attachCursorSourceToPipelineForLocalReadWithCatalog(
                                    std::move(pipeline),
                                    MultipleCollectionAccessor{collection},
                                    _catalogResourceHandle);
-                _catalogResourceHandle->release();
             }
 
             auto execPipeline = buildPipeline(pipeline->freeze());
