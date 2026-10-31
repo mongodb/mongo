@@ -141,16 +141,3 @@ configs:
         hidden: true
         validator:
             callback: WiredTigerGlobalOptions::validateWiredTigerConfigString
-
-server_parameters:
-    wiredTigerDisableSecureConfigStringHandling:
-        description: >-
-            When false, WiredTiger configuration strings in create and createIndexes commands, the
-            WiredTiger configString startup options and wiredTigerEngineRuntimeConfig are checked
-            against the key allowlist and supported values. When true, only the checks that predate
-            secure config string handling apply.
-        set_at: [startup, runtime]
-        cpp_vartype: "AtomicWord<bool>"
-        cpp_varname: gWiredTigerDisableSecureConfigStringHandling
-        default: false
-        redact: false
