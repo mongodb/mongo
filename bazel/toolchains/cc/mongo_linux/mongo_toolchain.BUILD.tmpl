@@ -242,3 +242,13 @@ filegroup(
         "{version}/bin/clang-format",
     ],
 )
+
+# Cross links use this branch's native ARM64 LLD, including its shared libraries.
+filegroup(
+    name = "lld_files",
+    srcs = glob([
+        "stow/llvm-{version}/bin/lld",
+        "stow/llvm-{version}/bin/ld.lld",
+        "stow/llvm-{version}/lib/**",
+    ]),
+)

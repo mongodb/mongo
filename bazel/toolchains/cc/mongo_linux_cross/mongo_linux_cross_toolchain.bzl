@@ -1,13 +1,13 @@
-"""GCC s390x toolchains executed on matching RHEL ARM64 hosts."""
+"""GCC IBM target toolchains executed on matching RHEL ARM64 hosts."""
 
 load("//bazel:utils.bzl", "retry_download_and_extract")
-load(":mongo_toolchain_version_v4.bzl", "S390X_GCC_TOOLCHAINS")
+load(":mongo_toolchain_version_v4.bzl", "PPC64LE_GCC_TOOLCHAINS", "S390X_GCC_TOOLCHAINS")
 
 _ENV = "MONGO_LINUX_CROSS_TOOLCHAIN"
 
-def cross_selector(distro):
+def cross_selector(distro, arch = "s390x"):
     """Select only a same-release ARM64 execution toolchain."""
-    return "{}_s390x_on_{}_aarch64".format(distro, distro)
+    return "{}_{}_on_{}_aarch64".format(distro, arch, distro)
 
 def gold_sysroot_script(script):
     """Make sysroot file references readable by v4 gold without changing libraries."""
@@ -17,7 +17,7 @@ def gold_sysroot_script(script):
 
 def _cross_toolchain_impl(ctx):
     selector = ctx.os.environ.get(_ENV, "")
-    if selector != cross_selector(ctx.attr.distro):
+    if selector != cross_selector(ctx.attr.distro, ctx.attr.arch):
         ctx.file("BUILD.bazel", """toolchain(
     name = "mongo_toolchain",
     exec_compatible_with = ["@platforms//:incompatible"],
@@ -28,28 +28,35 @@ def _cross_toolchain_impl(ctx):
 """)
         return
     if ctx.os.name != "linux" or ctx.os.arch not in ["aarch64", "arm64"]:
-        fail("s390x GCC cross compilation requires a Linux ARM64 Bazel host")
+        fail("{} GCC cross compilation requires a Linux ARM64 Bazel host".format(ctx.attr.arch))
 
-    info = S390X_GCC_TOOLCHAINS[ctx.attr.distro]
+    toolchains = PPC64LE_GCC_TOOLCHAINS if ctx.attr.arch == "ppc64le" else S390X_GCC_TOOLCHAINS
+    info = toolchains[ctx.attr.distro]
     retry_download_and_extract(ctx, tries = 5, url = info["url"], sha256 = info["sha"])
     for path in [
-        "stow/gcc-v4/bin/s390x-mongodb-linux-gcc",
-        "stow/gcc-v4/bin/s390x-mongodb-linux-g++",
-        "stow/gcc-v4/bin/ld.gold",
-        "stow/gcc-v4/s390x-mongodb-linux/bin/as",
+        "stow/gcc-v4/bin/{}-mongodb-linux-gcc".format(ctx.attr.arch),
+        "stow/gcc-v4/bin/{}-mongodb-linux-g++".format(ctx.attr.arch),
+        "stow/gcc-v4/{}-mongodb-linux/bin/as".format(ctx.attr.arch),
+        "stow/gcc-v4/bin/ld.gold" if ctx.attr.arch == "s390x" else "stow/llvm-v4/bin/ld.lld",
     ]:
         if not ctx.path(path).exists:
             fail("GCC cross archive is missing {}".format(path))
-    libgcc_script = "stow/gcc-v4/lib/gcc/s390x-mongodb-linux/11.3.0/libgcc_s.so"
-    ctx.file(libgcc_script, gold_sysroot_script(ctx.read(libgcc_script)), executable = False)
-    ctx.symlink(
-        Label("@s390x_cross_sysroot//:sysroot/usr/lib64/libgcc_s.so.1"),
-        "stow/gcc-v4/lib/gcc/s390x-mongodb-linux/11.3.0/libgcc_s.so.1",
-    )
+    if ctx.attr.arch == "s390x":
+        libgcc_script = "stow/gcc-v4/lib/gcc/{}-mongodb-linux/11.3.0/libgcc_s.so".format(ctx.attr.arch)
+        ctx.file(libgcc_script, gold_sysroot_script(ctx.read(libgcc_script)), executable = False)
+        ctx.symlink(
+            Label("@{}_cross_sysroot//:sysroot/usr/lib64/libgcc_s.so.1".format(ctx.attr.arch)),
+            "stow/gcc-v4/lib/gcc/{}-mongodb-linux/11.3.0/libgcc_s.so.1".format(ctx.attr.arch),
+        )
+    if ctx.attr.arch == "ppc64le":
+        native_toolchain = ctx.path(Label("@mongo_toolchain_v4//:BUILD.bazel")).dirname
+        ctx.symlink(native_toolchain.get_child("stow/llvm-v4"), "native-llvm")
     substitutions = {
         "{version}": "v4",
-        "{arch}": "s390x",
-        "{bazel_toolchain_cpu}": "s390x",
+        "{arch}": ctx.attr.arch,
+        "{linker}": "lld" if ctx.attr.arch == "ppc64le" else "gold",
+        "{bazel_toolchain_cpu}": "ppc" if ctx.attr.arch == "ppc64le" else ctx.attr.arch,
+        "{sysroot_repo_name}": ctx.attr.arch + "_cross_sysroot",
         "{distro}": ctx.attr.distro,
         "{toolchain_repo_name}": ctx.name,
     }
@@ -60,6 +67,7 @@ cross_toolchain = repository_rule(
     implementation = _cross_toolchain_impl,
     environ = [_ENV],
     attrs = {
+        "arch": attr.string(default = "s390x", values = ["s390x", "ppc64le"]),
         "distro": attr.string(values = ["rhel8", "rhel9", "rhel10"], mandatory = True),
         "build_tpl": attr.label(default = "//bazel/toolchains/cc/mongo_linux_cross:mongo_toolchain.BUILD.tmpl"),
         "flags_tpl": attr.label(default = "//bazel/toolchains/cc/mongo_linux_cross:mongo_toolchain_flags_v4.bzl"),
@@ -71,4 +79,11 @@ def setup_s390x_cross_toolchains():
     for distro in ["rhel8", "rhel9", "rhel10"]:
         name = "mongo_s390x_cross_toolchain_v4_" + distro
         cross_toolchain(name = name, distro = distro)
+        native.register_toolchains("@" + name + "//:mongo_toolchain")
+
+def setup_ppc64le_cross_toolchains():
+    """Register PPC candidates without changing existing s390x archive pins."""
+    for distro in ["rhel8", "rhel9", "rhel10"]:
+        name = "mongo_ppc64le_cross_toolchain_v4_" + distro
+        cross_toolchain(name = name, distro = distro, arch = "ppc64le")
         native.register_toolchains("@" + name + "//:mongo_toolchain")

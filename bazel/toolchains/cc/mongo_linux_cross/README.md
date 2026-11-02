@@ -1,7 +1,7 @@
-# GCC s390x builds on ARM64
+# GCC IBM builds on ARM64
 
 This adapts SERVER-134377 and SERVER-135110 for v8.0's Bazel 7.5 and GCC 11.3. Builds execute on
-ARM64; tests execute on native s390x hosts.
+ARM64; tests execute on native IBM hosts.
 
 Use a RHEL ARM64 host matching the target release:
 
@@ -14,7 +14,7 @@ be available to extract the pinned s390x image filesystem. The cross archive inc
 libstdc++ and libgcc for the target. The sysroot supplies target glibc, CRT files, OpenSSL and other
 system libraries. Only target directories are added to the cross compiler's header and library
 search paths. Cross-GCC 11.3 and target runtimes come from the newer archive. Linking preserves
-native s390x's GNU gold settings using the archive's ARM64-hosted, multi-target gold 2.37,
+native IBM's GNU gold settings using the archive's ARM64-hosted, multi-target gold 2.37,
 which supports s390x. The linker is declared as an action input and selected with `-fuse-ld=gold`
 and the archive's bin directory. Setup replaces the `libgcc_s.so` script's `=/usr/lib64/libgcc_s.so.1`
 reference with `libgcc_s.so.1` and symlinks that library from the same target sysroot into the GCC
@@ -52,3 +52,22 @@ bazel build //bazel/toolchains/cc/mongo_linux_cross:cross_smoke \
 
 Run native jsCore against the produced archive in CI before enabling the new build hosts for
 releases. Validate all three releases and the shared variants.
+
+## PPC64LE backport
+
+SERVER-136667 / BACKPORT-30149 uses published v4 GCC 11.3 archives from toolchain-builder
+revision `e2986fff994a123f91d3b44dc84c15e1b659504f` (PR 157). PPC links use the
+branch's pinned ARM64-hosted LLD 12.0.1 from `@mongo_toolchain_v4`; s390x pins
+and GNU gold behavior remain unchanged. Use the corresponding RHEL 8, 9 or 10 ARM64 host:
+
+```sh
+bazel build //bazel/toolchains/cc/mongo_linux_cross:ppc64le_cross_smoke \
+  --config=linux-ppc64le-rhel9-cross-gcc-arm64
+bazel build install-dist-test --config=linux-ppc64le-rhel9-cross-gcc-arm64
+```
+
+PPC target libraries and headers use their own pinned sysroot. Compilation preserves
+POWER8 flags. Release archives and packages build on release ARM64 distros; shared
+archives build on regular ARM64 distros. Python environments, server-version recording,
+unit tests, integration tests, dbtests and jsCore remain on native PPC hosts. The smoke
+binary checks little-endian PPC64, 128-byte alignment, threading and AltiVec byte masks.

@@ -14,14 +14,14 @@ load(
     "FEATURES_ATTR_NAMES",
     "get_common_features_attrs")
 
-load("@s390x_cross_sysroot//:sysroot_info.bzl", "SYSROOT_PATH")
+load("@{sysroot_repo_name}//:sysroot_info.bzl", "SYSROOT_PATH")
 
 package(default_visibility = ["//visibility:public"])
 
 # Helper target for the toolchain (see below):
 filegroup(
     name = "all_files",
-    srcs = glob(["**/*"]) + ["@s390x_cross_sysroot//:sysroot_files"],
+    srcs = glob(["**/*"]) + ["@{sysroot_repo_name}//:sysroot_files"] + (["@mongo_toolchain_v4//:lld_files"] if "{arch}" == "ppc64le" else []),
 )
 
 # Export headers used for clang-tidy checks.
@@ -43,12 +43,10 @@ cc_library(
 # referenced by: mongo_toolchain (of type toolchain)
 # referenced by: toolchain_suite (of type cc_toolchain_suite)
 
-# Preserve native s390x's gold linker using v4's ARM64-hosted multi-target gold.
-CHOSEN_LINKER = "gold"
-LINKER_LINKFLAGS = [
-    "-fuse-ld=gold",
-    "-B./external/{toolchain_repo_name}/stow/gcc-v4/bin/",
-]
+# Preserve each target's native linker and its version when moving the build host.
+CHOSEN_LINKER = "{linker}"
+LINKER_BIN_DIR = "external/mongo_toolchain_v4/stow/llvm-v4/bin/" if "{arch}" == "ppc64le" else "./external/{toolchain_repo_name}/stow/gcc-v4/bin/"
+LINKER_LINKFLAGS = ["-fuse-ld={linker}", "-B" + LINKER_BIN_DIR]
 
 LINKSTATIC_ENABLED = select({
     "@//bazel/config:linkstatic_enabled": True,
@@ -102,18 +100,18 @@ mongo_linux_cc_toolchain_config(
         # Note: You might assume that the specification of `compiler_name` (above) would be sufficient to make Bazel
         # use the correct binary. This is incorrect; Bazel appears to unconditionally use the `gcc` tool_path. As a result,
         # we have to conditionally set the value pointed to by `gcc`.
-        "gcc": "stow/gcc-v4/bin/s390x-mongodb-linux-gcc",
-        "g++": "stow/gcc-v4/bin/s390x-mongodb-linux-g++",
-        "cpp": "stow/gcc-v4/bin/s390x-mongodb-linux-cpp",
-        "ar": "stow/gcc-v4/bin/s390x-mongodb-linux-ar",
-        "nm": "stow/gcc-v4/bin/s390x-mongodb-linux-nm",
-        "ld": "stow/gcc-v4/bin/ld.gold",
-        "as": "stow/gcc-v4/bin/s390x-mongodb-linux-as",
+        "gcc": "stow/gcc-v4/bin/{arch}-mongodb-linux-gcc",
+        "g++": "stow/gcc-v4/bin/{arch}-mongodb-linux-g++",
+        "cpp": "stow/gcc-v4/bin/{arch}-mongodb-linux-cpp",
+        "ar": "stow/gcc-v4/bin/{arch}-mongodb-linux-ar",
+        "nm": "stow/gcc-v4/bin/{arch}-mongodb-linux-nm",
+        "ld": "native-llvm/bin/ld.lld" if "{arch}" == "ppc64le" else "stow/gcc-v4/bin/ld.gold",
+        "as": "stow/gcc-v4/bin/{arch}-mongodb-linux-as",
         "dwp": "{version}/bin/dwp",
-        "objcopy": "stow/gcc-v4/bin/s390x-mongodb-linux-objcopy",
-        "objdump": "stow/gcc-v4/bin/s390x-mongodb-linux-objdump",
-        "strip": "stow/gcc-v4/bin/s390x-mongodb-linux-strip",
-        "gcov": "stow/gcc-v4/bin/s390x-mongodb-linux-gcov",
+        "objcopy": "stow/gcc-v4/bin/{arch}-mongodb-linux-objcopy",
+        "objdump": "stow/gcc-v4/bin/{arch}-mongodb-linux-objdump",
+        "strip": "stow/gcc-v4/bin/{arch}-mongodb-linux-strip",
+        "gcov": "stow/gcc-v4/bin/{arch}-mongodb-linux-gcov",
         "llvm-cov": "/bin/false",  # /bin/false = we're not using llvm-cov
     },
     toolchain_identifier = "gcc_toolchain",
@@ -149,7 +147,7 @@ toolchain(
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:{bazel_toolchain_cpu}",
-        "@//bazel/platforms:use_mongo_s390x_cross_toolchain",
+        "@//bazel/platforms:use_mongo_{arch}_cross_toolchain",
         "@//bazel/platforms:{distro}",
     ],
     target_settings = [
