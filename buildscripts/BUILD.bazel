@@ -8,9 +8,17 @@ exports_files([
     "clang_tidy_config_gen.py",
     "jstoh.py",
     "pip_requirements.py",
+    "toolchain_versions.json",
     "symbols.orderfile",
     "symbols-al2023.orderfile",
 ])
+
+py_library(
+    name = "toolchain_versions",
+    srcs = ["toolchain_versions.py"],
+    data = ["toolchain_versions.json"],
+    visibility = ["//visibility:public"],
+)
 
 py_binary(
     name = "msitrim",
@@ -808,6 +816,7 @@ py_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":toolchain_versions",
         "//bazel/wrapper_hook:release_distro",
         dependency(
             "protobuf",

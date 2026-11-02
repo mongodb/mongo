@@ -15,6 +15,7 @@ load(
     "variable_with_value",
 )
 load("@bazel_tools//tools/build_defs/cc:action_names.bzl", "ACTION_NAMES")
+load("//bazel/toolchains/cc:macos_link_flags.bzl", "MACOS_LLD_LINK_FLAGS")
 load(
     "//bazel/toolchains/cc:mongo_custom_features.bzl",
     "get_common_features",
@@ -200,7 +201,7 @@ def _impl(ctx):
         # object files containing them. The GNU ld equivalent is --whole-archive
         # but ld64 mode doesn't support positional wrapping; -all_load is global.
         "-Wl,-all_load",
-    ]
+    ] + MACOS_LLD_LINK_FLAGS
 
     # Feature definitions
     supports_pic_feature = feature(

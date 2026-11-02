@@ -1,3 +1,4 @@
+load("//bazel/toolchains/cc:macos_link_flags.bzl", "MACOS_LLD_LINK_FLAGS")
 load("@bazel_tools//tools/build_defs/cc:action_names.bzl", "ACTION_NAMES")
 load(
     "@bazel_tools//tools/cpp:cc_toolchain_config_lib.bzl",
@@ -112,7 +113,7 @@ def get_apple_features(ctx):
                         flag_group(
                             flags = [
                                 "-lresolv",
-                            ],
+                            ] + MACOS_LLD_LINK_FLAGS,
                         ),
                     ],
                 ),

@@ -8,6 +8,7 @@ py_test(
         "BUILD.tmpl",
         "mongo_apple_llvm_cc_toolchain_config.bzl",
         "mongo_apple_toolchain.bzl",
+        "//bazel/toolchains/cc:libcxx_config.bzl",
     ],
     tags = ["no-remote-exec"],
     target_compatible_with = select({

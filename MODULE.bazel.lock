@@ -525,7 +525,7 @@
     },
     "//bazel/toolchains/cc/mongo_apple:mongo_apple_toolchain.bzl%setup_mongo_apple_toolchain_extension": {
       "general": {
-        "bzlTransitiveDigest": "zF9kDet7XHN5BJyeUqu5+Rn9mIIz8kCbYXwrK+24j98=",
+        "bzlTransitiveDigest": "Zh5bAPLoZ5P/tv4TNUcjRZZvU7H21lhfkx3Wv2N99Vk=",
         "usagesDigest": "5jcfs/9THcpOV6/hUDotupzJpZQonmplpSQs1TbLgaU=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -548,7 +548,7 @@
     },
     "//bazel/toolchains/cc/mongo_apple_cross:mongo_apple_cross_toolchain.bzl%setup_mongo_apple_cross_toolchain_extension": {
       "general": {
-        "bzlTransitiveDigest": "0i1efTsqX+QAW3/VcIkiaihfsl1MV7TqwG6iLosnXGU=",
+        "bzlTransitiveDigest": "irl3Pmhcvp3tlRv8iEximDgvsrOJJ9yaZSGw4PH4Sxk=",
         "usagesDigest": "EVkQddf0MbwFmuJ26u4/NZd4P4Z0AhChzItbpAItozs=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},

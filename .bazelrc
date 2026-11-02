@@ -632,6 +632,7 @@ common:release-binary --stamp
 # Common settings for all types of release builds
 --config=public-release
 common:public-release --config=release-binary
+common:public-release --define=MONGO_PRODUCTION_RELEASE=1
 common:public-release --remote_instance_name=release
 common:public-release --bes_instance_name=release
 common:public-release --remote_upload_local_results=false
