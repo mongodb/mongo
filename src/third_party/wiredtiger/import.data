@@ -2,5 +2,5 @@
     "vendor": "wiredtiger",
     "github": "wiredtiger/wiredtiger",
     "branch": "mongodb-9.0",
-    "commit": "0e87e9f8b7baffe01b2c027ab03983c112e112c7"
+    "commit": "e9ceda4074461f4d9ef9caf81b15c29b8d9c15f8"
 }
