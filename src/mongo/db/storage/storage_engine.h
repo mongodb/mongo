@@ -146,6 +146,20 @@ public:
         }
 
         /**
+         * Rejects collection storage options that users may not set.
+         */
+        virtual Status validateUserCollectionStorageOptions(const BSONObj& options) const {
+            return Status::OK();
+        }
+
+        /**
+         * Rejects index storage options that users may not set.
+         */
+        virtual Status validateUserIndexStorageOptions(const BSONObj& options) const {
+            return Status::OK();
+        }
+
+        /**
          * Validates existing metadata in the data directory against startup options.
          * Returns an error if the storage engine initialization should not proceed
          * due to any inconsistencies between the current startup options and the creation

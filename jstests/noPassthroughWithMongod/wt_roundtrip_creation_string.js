@@ -11,32 +11,60 @@ if (db.serverStatus().storageEngine.name !== 'wiredTiger') {
     return;
 }
 
-var collNamePrefix = 'wt_roundtrip_creation_string';
+try {
+    var collNamePrefix = 'wt_roundtrip_creation_string';
 
-// Drop the collections used by the test to ensure that the create commands don't fail because
-// the collections already exist.
-db[collNamePrefix].source.drop();
-db[collNamePrefix].dest.drop();
+    // Drop the collections used by the test to ensure that the create commands don't fail because
+    // the collections already exist.
+    db[collNamePrefix].source.drop();
+    db[collNamePrefix].dest.drop();
 
-assert.commandWorked(db.createCollection(collNamePrefix + '.source'));
-assert.commandWorked(db[collNamePrefix].source.createIndex({a: 1}, {name: 'a_1'}));
+    assert.commandWorked(db.createCollection(collNamePrefix + '.source'));
+    assert.commandWorked(db[collNamePrefix].source.createIndex({a: 1}, {name: 'a_1'}));
 
-var collStats = db.runCommand({collStats: collNamePrefix + '.source'});
-assert.commandWorked(collStats);
+    var collStats = db.runCommand({collStats: collNamePrefix + '.source'});
+    assert.commandWorked(collStats);
 
-assert.commandWorked(db.runCommand({
-    create: collNamePrefix + '.dest',
-    storageEngine: {wiredTiger: {configString: collStats.wiredTiger.creationString}}
-}),
-                     'unable to create collection using the creation string of another collection');
+    // The creation string includes keys the allowlist rejects, such as key_format and checksum.
+    assert.commandFailedWithCode(db.runCommand({
+        create: collNamePrefix + '.dest',
+        storageEngine: {wiredTiger: {configString: collStats.wiredTiger.creationString}}
+    }),
+                                 ErrorCodes.IllegalOperation);
 
-assert.commandWorked(db.runCommand({
-    createIndexes: collNamePrefix + '.dest',
-    indexes: [{
-        key: {b: 1},
-        name: 'b_1',
-        storageEngine: {wiredTiger: {configString: collStats.indexDetails.a_1.creationString}}
-    }]
-}),
-                     'unable to create index using the creation string of another index');
+    assert.commandWorked(db.createCollection(collNamePrefix + '.dest'));
+    assert.commandFailedWithCode(db.runCommand({
+        createIndexes: collNamePrefix + '.dest',
+        indexes: [{
+            key: {b: 1},
+            name: 'b_1',
+            storageEngine: {wiredTiger: {configString: collStats.indexDetails.a_1.creationString}}
+        }]
+    }),
+                                 ErrorCodes.IllegalOperation);
+    db[collNamePrefix].dest.drop();
+
+    assert.commandWorked(
+        db.adminCommand({setParameter: 1, wiredTigerDisableSecureConfigStringHandling: true}));
+
+    assert.commandWorked(
+        db.runCommand({
+            create: collNamePrefix + '.dest',
+            storageEngine: {wiredTiger: {configString: collStats.wiredTiger.creationString}}
+        }),
+        'unable to create collection using the creation string of another collection');
+
+    assert.commandWorked(db.runCommand({
+        createIndexes: collNamePrefix + '.dest',
+        indexes: [{
+            key: {b: 1},
+            name: 'b_1',
+            storageEngine: {wiredTiger: {configString: collStats.indexDetails.a_1.creationString}}
+        }]
+    }),
+                         'unable to create index using the creation string of another index');
+} finally {
+    assert.commandWorked(
+        db.adminCommand({setParameter: 1, wiredTigerDisableSecureConfigStringHandling: false}));
+}
 })();

@@ -61,6 +61,7 @@
 #include "mongo/db/s/operation_sharding_state.h"
 #include "mongo/db/s/sharding_state.h"
 #include "mongo/db/session/session_catalog_mongod.h"
+#include "mongo/db/storage/storage_engine_init.h"
 #include "mongo/db/storage/two_phase_index_build_knobs_gen.h"
 #include "mongo/db/timeseries/catalog_helper.h"
 #include "mongo/db/timeseries/timeseries_commands_conversion_helper.h"
@@ -129,6 +130,11 @@ std::vector<BSONObj> parseAndValidateIndexSpecs(OperationContext* opCtx,
 
         parsedIndexSpec = index_key_validate::parseAndValidateIndexSpecs(
             opCtx, parsedIndexSpec, true /* checkFCV */);
+        if (auto storageEngine = parsedIndexSpec[IndexDescriptor::kStorageEngineFieldName];
+            storageEngine.type() == BSONType::Object) {
+            uassertStatusOK(
+                validateUserIndexStorageOptions(opCtx->getServiceContext(), storageEngine.Obj()));
+        }
         uassert(ErrorCodes::BadValue,
                 "Can't hide index on system collection",
                 !(ns.isSystem() && !ns.isTimeseriesBucketsCollection()) ||

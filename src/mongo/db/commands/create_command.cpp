@@ -35,10 +35,12 @@
 #include "mongo/db/commands/create_gen.h"
 #include "mongo/db/commands/feature_compatibility_version.h"
 #include "mongo/db/db_raii.h"
+#include "mongo/db/index/index_descriptor.h"
 #include "mongo/db/query/collation/collator_factory_interface.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/s/operation_sharding_state.h"
+#include "mongo/db/storage/storage_engine_init.h"
 #include "mongo/db/storage/storage_parameters_gen.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/db/timeseries/timeseries_options.h"
@@ -48,6 +50,27 @@
 
 namespace mongo {
 namespace {
+
+/**
+ * Rejects 'storageEngine' options in the request that users may not set.
+ */
+void validateUserSuppliedStorageEngineOptions(OperationContext* opCtx, const CreateCommand& cmd) {
+    auto service = opCtx->getServiceContext();
+    if (auto storageEngine = cmd.getStorageEngine()) {
+        uassertStatusOK(validateUserCollectionStorageOptions(service, *storageEngine));
+    }
+    if (auto indexOptionDefaults = cmd.getIndexOptionDefaults()) {
+        if (auto storageEngine = indexOptionDefaults->getStorageEngine()) {
+            uassertStatusOK(validateUserIndexStorageOptions(service, *storageEngine));
+        }
+    }
+    if (auto idIndex = cmd.getIdIndex()) {
+        if (auto storageEngine = (*idIndex)[IndexDescriptor::kStorageEngineFieldName];
+            storageEngine.type() == BSONType::Object) {
+            uassertStatusOK(validateUserIndexStorageOptions(service, storageEngine.Obj()));
+        }
+    }
+}
 
 constexpr auto kCreateCommandHelp =
     "explicitly creates a collection or view\n"
@@ -397,6 +420,8 @@ public:
                         "when the 'clusteredIndex' option is specified",
                         cmd.getTimeseries() || cmd.getClusteredIndex());
             }
+
+            validateUserSuppliedStorageEngineOptions(opCtx, cmd);
 
             // Validate _id index spec and fill in missing fields.
             if (cmd.getIdIndex()) {
