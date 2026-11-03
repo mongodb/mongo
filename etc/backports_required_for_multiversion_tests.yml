@@ -75,6 +75,8 @@ last-patch:
       ticket: SERVER-130498
     - test_file: jstests/fle2/implicit_ecoc_creation.js
       ticket: SERVER-126384
+    - test_file: jstests/noPassthrough/ddl/list_collections_and_indexes_with_write_conflicts.js
+      ticket: SERVER-131540
     - test_file: jstests/noPassthrough/index_builds/index_build_stepup_abandoned_before_writable.js
       ticket: SERVER-136502
     - test_file: jstests/noPassthrough/network/min_wait_streaming_hello_mongos.js
@@ -228,6 +230,8 @@ last-continuous:
       ticket: SERVER-126384
     - test_file: jstests/noPassthrough/ddl/clear_jumbo.js
       ticket: SERVER-125661
+    - test_file: jstests/noPassthrough/ddl/list_collections_and_indexes_with_write_conflicts.js
+      ticket: SERVER-131540
     - test_file: jstests/noPassthrough/index_builds/index_build_stepup_abandoned_before_writable.js
       ticket: SERVER-136502
     - test_file: jstests/noPassthrough/network/min_wait_streaming_hello_mongos.js
@@ -759,6 +763,8 @@ last-lts:
       ticket: SERVER-126384
     - test_file: jstests/noPassthrough/ddl/clear_jumbo.js
       ticket: SERVER-125661
+    - test_file: jstests/noPassthrough/ddl/list_collections_and_indexes_with_write_conflicts.js
+      ticket: SERVER-131540
     - test_file: jstests/noPassthrough/explain_optimization_stats.js
       ticket: SERVER-92476
     - test_file: jstests/noPassthrough/ftdc/ftdc_connection_reuse.js
