@@ -45,6 +45,7 @@
 #include "mongo/db/query/compiler/logical_model/projection/projection.h"
 #include "mongo/db/query/compiler/optimizer/index_bounds_builder/index_bounds_builder.h"
 #include "mongo/db/query/plan_explainer_express.h"
+#include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/query/write_ops/update_request.h"
 #include "mongo/db/record_id.h"
 #include "mongo/db/record_id_helpers.h"
@@ -321,6 +322,10 @@ public:
         _collectionUUID = accessCollection(unwrapCollection(_collection)).uuid();
         _catalogEpoch = CollectionCatalog::get(opCtx)->getEpoch();
 
+        auto& provider = rss::ReplicatedStorageService::get(opCtx).getPersistenceProvider();
+        _reuseCursor = internalQueryReuseCursorForExpressPathUpdates.load() &&
+            provider.supportsCursorReuseForExpressPathQueries();
+
         _stats = stats;
         _stats->setStageName("EXPRESS_IXSCAN"_sd);
         _stats->setIndexName(IndexConstants::kIdIndexName);
@@ -377,9 +382,7 @@ public:
         // in higher variance for YCSB throughput, making it difficult to measure incremental
         // performance improvements. For now, disable cursor reuse to unblock progress on
         // disaggregated storage performance.
-
-        auto& provider = rss::ReplicatedStorageService::get(opCtx).getPersistenceProvider();
-        if (!provider.supportsCursorReuseForExpressPathQueries()) {
+        if (!_reuseCursor) {
             cursor = nullptr;
         }
 
@@ -446,6 +449,7 @@ private:
     const IndexCatalogEntry* _indexCatalogEntry{nullptr};  // Unowned.
     IteratorStats* _stats{nullptr};
     bool _exhausted{false};
+    bool _reuseCursor{false};
 };
 
 /**
