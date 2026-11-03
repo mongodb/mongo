@@ -30,7 +30,10 @@ filegroup(
     name = "evergreen_s390x_cross_test_data",
     srcs = glob(["evergreen_yml_components/tasks/**/*.yml"]) + [
         "evergreen_yml_components/definitions.yml",
+        "evergreen_yml_components/variants/amazon/test_dev_master_branch_only.yml",
         "evergreen_yml_components/variants/ibm/test_release.yml",
+        "//:.bazelrc",
+        "//evergreen:generate_evergreen_bazelrc.sh",
     ],
 )
 

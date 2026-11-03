@@ -242,6 +242,7 @@ mongo_linux_cc_toolchain_config(
     dbg = IS_DEBUG_BUILD,
     linker = CHOSEN_LINKER,
     mold_bin_dir = MOLD_BIN_DIR,
+    mold_library_dir = "external/{toolchain_repo_name}/stow/gcc-v5/lib64/",
     distro = "{distro}",
     cpu = "{bazel_toolchain_cpu}",
     builtin_sysroot = BUILTIN_SYSROOT,

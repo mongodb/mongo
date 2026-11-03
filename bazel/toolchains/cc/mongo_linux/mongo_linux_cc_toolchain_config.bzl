@@ -1168,7 +1168,7 @@ def _impl(ctx):
     # Some of the linux versions are missing libatomic.so.1. When using mold, prefer the copy in the
     # mongo toolchain rather than relying on one being installed on the host.
     mold_linker_env_entries = [
-        env_entry(key = "LD_LIBRARY_PATH", value = "external/mongo_toolchain_v5/stow/gcc-v5/lib64/"),
+        env_entry(key = "LD_LIBRARY_PATH", value = ctx.attr.mold_library_dir),
     ] if ctx.attr.hermetic else []
 
     default_linker_lld_feature = feature(
@@ -2253,6 +2253,7 @@ mongo_linux_cc_toolchain_config = rule(
         "dbg": attr.bool(mandatory = True),
         "linker": attr.string(mandatory = True),
         "mold_bin_dir": attr.string(mandatory = False),
+        "mold_library_dir": attr.string(default = "external/mongo_toolchain_v5/stow/gcc-v5/lib64/"),
         "distro": attr.string(mandatory = False),
         "extra_cflags": attr.string_list(mandatory = False),
         "extra_cxxflags": attr.string_list(mandatory = False),

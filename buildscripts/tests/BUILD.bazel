@@ -20,20 +20,26 @@ py_test(
     ],
     data = ["//etc:evergreen_s390x_cross_test_data"],
     main = "test_evergreen_ppc64le_cross.py",
-    deps = [dependency(
-        "pyyaml",
-        group = "core",
-    )],
+    deps = [
+        "//bazel/wrapper_hook:release_distro",
+        dependency(
+            "pyyaml",
+            group = "core",
+        ),
+    ],
 )
 
 py_test(
     name = "test_evergreen_s390x_cross",
     srcs = ["test_evergreen_s390x_cross.py"],
     data = ["//etc:evergreen_s390x_cross_test_data"],
-    deps = [dependency(
-        "pyyaml",
-        group = "core",
-    )],
+    deps = [
+        "//bazel/wrapper_hook:release_distro",
+        dependency(
+            "pyyaml",
+            group = "core",
+        ),
+    ],
 )
 
 mongo_toolchain_py_cxx_test(

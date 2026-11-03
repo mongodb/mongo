@@ -1,4 +1,4 @@
-load(":mongo_linux_cross_toolchain_test.bzl", "matrix_test", "ppc_lld_link_test")
+load(":mongo_linux_cross_toolchain_test.bzl", "matrix_test", "ppc_lld_link_test", "s390x_mold_link_test")
 load(":target_platform_check.bzl", "ppc64le_target_platform_check", "s390x_rust_toolchain_check", "s390x_target_platform_check")
 
 exports_files(["cross_smoke.cpp"])
@@ -14,6 +14,12 @@ ppc_lld_link_test(
     name = "ppc_cross_lld_link_test",
     tags = ["manual"],
     target_under_test = ":ppc64le_cross_smoke",
+)
+
+s390x_mold_link_test(
+    name = "s390x_cross_mold_link_test",
+    tags = ["manual"],
+    target_under_test = ":cross_smoke",
 )
 
 s390x_target_platform_check(
