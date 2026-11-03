@@ -12,8 +12,13 @@
 
 (function() {
 "use strict";
+// The range deleter is disabled for this test, hence orphans are not cleared up.
+TestData.skipCheckOrphans = true;
+
 const st = new ShardingTest({
     shards: 3,
+    // Disable the range deleter, since it can bump the counter beyond what the test expects
+    rs: {setParameter: {disableResumableRangeDeleter: true}},
 });
 
 const shardKeyPattern = {
