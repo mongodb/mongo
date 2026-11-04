@@ -1,3 +1,4 @@
+load(":archive_name_test.bzl", "archive_name_test_suite")
 load("@poetry//:dependencies.bzl", "dependency")
 load("@rules_pkg//:pkg.bzl", "pkg_tar")
 load("@rules_python//python:defs.bzl", "py_test")
@@ -68,3 +69,5 @@ py_test(
         group = "core",
     )],
 )
+
+archive_name_test_suite(name = "archive_name_test")
