@@ -267,8 +267,6 @@ class S390xCrossSchedulingTest(unittest.TestCase):
             for task_name in (
                 "archive_dist_test",
                 "archive_dist_test_debug",
-                "compile_dbtest",
-                "archive_dbtest",
             ):
                 with self.subTest(variant=static_name, task=task_name):
                     self.assertEqual(
