@@ -26,6 +26,15 @@ Value ExpressionInternalOwningShard::evaluate(const Document& root,
     return exec::expression::evaluate(*this, root, variables, ctx);
 }
 
+boost::intrusive_ptr<Expression> ExpressionInternalOwningShard::parse(
+    ExpressionContext* expCtx, BSONElement expr, const VariablesParseState& vps) {
+    uassert(13693000,
+            str::stream() << opName
+                          << " is not allowed inside collection validators or profile filters",
+            !expCtx->getIsParsingCollectionValidator() && !expCtx->getIsProfileFilter());
+    return ExpressionNaryBase<ExpressionInternalOwningShard>::parse(expCtx, expr, vps);
+}
+
 boost::intrusive_ptr<Expression> ExpressionInternalIndexKey::parse(ExpressionContext* expCtx,
                                                                    BSONElement bsonExpr,
                                                                    const VariablesParseState& vps) {

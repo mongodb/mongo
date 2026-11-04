@@ -350,6 +350,9 @@ public:
      * mongos and is called from a MapReduce command or `forceLoadOfStoredProcedures` is true.
      */
     JsExecution* getJsExecWithScope(bool forceLoadOfStoredProcedures = false) const {
+        tassert(13693001,
+                "Cannot evaluate server-side javascript with a null OperationContext",
+                _params.opCtx);
         uassert(31264,
                 "Cannot run server-side javascript without the javascript engine enabled",
                 getGlobalScriptEngine());
