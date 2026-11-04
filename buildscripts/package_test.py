@@ -27,6 +27,7 @@ from retry.api import retry_call
 from simple_report import Report, Result
 
 from buildscripts.package_test_provenance import (
+    CRYPT_RELEASE_BINARY_NAMES,
     RELEASE_BINARY_NAMES,
     combine_execution_log_validation_summaries,
     create_release_binary_provenance_from_archive_dist_test,
@@ -582,6 +583,7 @@ class Test:
     python_command: str = dataclasses.field(default="", repr=False)
     packages_urls: list[str] = dataclasses.field(default_factory=list)
     package_kind: str = "server"
+    release_binary_hashes: dict[str, str] | None = dataclasses.field(default=None, repr=False)
     packages_paths: list[Path] = dataclasses.field(default_factory=list)
     attempts: int = dataclasses.field(default=0)
 
@@ -755,6 +757,9 @@ def run_test(test: Test, client: DockerClient) -> Result:
             auto_remove=True,
             detach=True,
             volumes=volumes,
+            environment={"MONGO_RELEASE_BINARY_HASHES": json.dumps(test.release_binary_hashes)}
+            if test.release_binary_hashes is not None
+            else {},
         )
         for log in container.logs(stream=True):
             result["log_raw"] += log.decode("UTF-8")
@@ -1064,7 +1069,11 @@ branch_test_parser.add_argument(
 branch_test_parser.add_argument(
     "--release-binary-name",
     type=str,
-    help="Release binary basename to validate in provenance. May be specified more than once.",
+    help=(
+        "Release binary basename to validate in provenance. Overrides the defaults: "
+        "mongod and mongos for server packages, mongo_crypt_v1.so for crypt packages. "
+        "May be specified more than once."
+    ),
     action="append",
     default=None,
 )
@@ -1115,11 +1124,14 @@ if args.command == "branch":
     download_dir = Path(__file__).parent / "downloaded_packages"
     local_packages_path: Optional[Path] = None
     release_binary_provenance: Optional[str] = None
+    release_binary_hashes: dict[str, str] | None = None
     release_execution_logs: list[tuple[str, Path]] = []
     should_validate_provenance = (
         should_validate_package_build_provenance() and not args.skip_release_binary_provenance_check
     )
-    release_binary_names = args.release_binary_name or list(RELEASE_BINARY_NAMES)
+    release_binary_names = args.release_binary_name or list(
+        CRYPT_RELEASE_BINARY_NAMES if args.package_kind == "crypt_v1" else RELEASE_BINARY_NAMES
+    )
     if args.evg_build_id:
         local_packages_path = download_packages_from_build(
             args.evg_build_id, download_dir, args.evg_package_task_name
@@ -1150,7 +1162,7 @@ if args.command == "branch":
             args.evg_binary_provenance_archive_artifact_name,
             download_dir,
         )
-        validate_release_binary_provenance_against_archive(
+        release_binary_hashes = validate_release_binary_provenance_against_archive(
             release_binary_provenance,
             release_binary_archive,
             args.evg_build_id,
@@ -1252,6 +1264,7 @@ if args.command == "branch":
                     version=args.server_version,
                     packages_urls=urls,
                     package_kind=args.package_kind,
+                    release_binary_hashes=release_binary_hashes,
                 )
             )
 
