@@ -187,6 +187,7 @@ mongo_cc_unit_test(
         "mock_server_stream_test.cpp",
         "mock_stub_test.cpp",
         "reactor_test.cpp",
+        "serialization_test.cpp",
         "server_test.cpp",
         "service_test.cpp",
         "//src/mongo/transport:transport_layer_manager_grpc_test.cpp",
