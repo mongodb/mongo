@@ -102,7 +102,8 @@ bool OplogCapMaintainerThread::_deleteExcessDocuments(OperationContext* opCtx) {
         {
             // Oplog state could have changed while yielding. Reacquire global lock
             // and refresh oplog state to ensure we have a valid pointer.
-            AutoGetOplog oplogWrite(opCtx, OplogAccessMode::kWrite);
+            AutoGetOplog oplogWrite(
+                opCtx, OplogAccessMode::kWrite, Date_t::max(), true /* skipRSTL */);
             const auto& oplog = oplogWrite.getCollection();
             if (!oplog) {
                 LOGV2_DEBUG(9064300, 2, "oplog collection does not exist");

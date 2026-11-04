@@ -567,7 +567,10 @@ class AutoGetOplog {
     AutoGetOplog& operator=(const AutoGetOplog&) = delete;
 
 public:
-    AutoGetOplog(OperationContext* opCtx, OplogAccessMode mode, Date_t deadline = Date_t::max());
+    AutoGetOplog(OperationContext* opCtx,
+                 OplogAccessMode mode,
+                 Date_t deadline = Date_t::max(),
+                 bool skipRSTL = false);
 
     /**
      * Return a pointer to the per-service-context LocalOplogInfo.
