@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include "mongo/rpc/message.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/shared_buffer.h"
 
@@ -49,10 +50,24 @@ public:
     static Status Serialize(const mongo::ConstSharedBuffer& source,
                             ByteBuffer* buffer,
                             bool* own_buffer) {
+        *own_buffer = false;
+        const size_t capacity = source.capacity();
+        if (capacity < sizeof(mongo::MSGHEADER::Value)) {
+            return Status(StatusCode::INTERNAL,
+                          "gRPC message buffer is smaller than a message header");
+        }
+        const int32_t declaredLength = mongo::MsgData::ConstView(source.get()).getLen();
+        if (declaredLength < static_cast<int32_t>(sizeof(mongo::MSGHEADER::Value)) ||
+            static_cast<size_t>(declaredLength) > capacity) {
+            return Status(StatusCode::INTERNAL,
+                          "gRPC message length is invalid or exceeds the buffer");
+        }
+        const size_t messageLength = static_cast<size_t>(declaredLength);
+
         // Make a shallow copy of the input buffer to increment its reference count and ensure the
         // data stays alive as long as the slice referencing it does.
         auto copy = std::make_unique<mongo::ConstSharedBuffer>(source);
-        Slice slice{(void*)source.get(), source.capacity(), Destroy, copy.release()};
+        Slice slice{(void*)source.get(), messageLength, Destroy, copy.release()};
         ByteBuffer tmp{&slice, /* n_slices */ 1};
         buffer->Swap(&tmp);
         *own_buffer = true;
