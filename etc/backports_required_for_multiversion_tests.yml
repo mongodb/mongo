@@ -21,6 +21,8 @@
 #
 last-patch:
   all:
+    - test_file: jstests/aggregation/expressions/date_trunc_const_fold.js
+      ticket: SERVER-136889
     - test_file: jstests/aggregation/sources/replaceRoot/replace_root_match_empty_field_name.js
       ticket: SERVER-135492
     - test_file: jstests/auth/apply_ops_rename_drop_target_uuid.js
@@ -134,6 +136,8 @@ last-continuous:
       ticket: SERVER-129103
     - test_file: jstests/aggregation/expressions/convert_bindata_restricted_subtypes.js
       ticket: SERVER-130168
+    - test_file: jstests/aggregation/expressions/date_trunc_const_fold.js
+      ticket: SERVER-136889
     - test_file: jstests/aggregation/expressions/percentile_expression_syntax.js
       ticket: SERVER-129617
     - test_file: jstests/aggregation/expressions/regex_backslash_c.js
@@ -347,6 +351,8 @@ last-lts:
       ticket: SERVER-129103
     - test_file: jstests/aggregation/expressions/convert_bindata_restricted_subtypes.js
       ticket: SERVER-130168
+    - test_file: jstests/aggregation/expressions/date_trunc_const_fold.js
+      ticket: SERVER-136889
     - test_file: jstests/aggregation/expressions/null_chars_string_input.js
       ticket: SERVER-95687
     - test_file: jstests/aggregation/expressions/percentile_expression_syntax.js
