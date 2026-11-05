@@ -42,10 +42,13 @@ SortKeyByteSink::Append(const char *bytes, int32_t n) {
     }
     int32_t length = appended_;
     appended_ += n;
-    if ((buffer_ + length) == bytes) {
+    int32_t available = capacity_ - length;
+    // MONGODB MODIFICATION Fix for SERVER-132620: a GetAppendBuffer() caller writes at most
+    // available bytes. Without the bound, a separate heap buffer that starts exactly at
+    // buffer_ + capacity_ also matches, and its bytes are never copied.
+    if ((buffer_ + length) == bytes && n <= available) {
         return;  // the caller used GetAppendBuffer() and wrote the bytes already
     }
-    int32_t available = capacity_ - length;
     if (n <= available) {
         uprv_memcpy(buffer_ + length, bytes, n);
     } else {
