@@ -60,6 +60,21 @@ assert.commandFailedWithCode(db.runCommand({
     "validator": {$expr: {$_internalJsEmit: {eval: 'function() {}', this: {}}}}
 }),
                              4660801);
+assert.commandFailedWithCode(
+    db.runCommand({
+        "collMod": collName,
+        "validator": {
+            $expr: {
+                $_internalOwningShard: {
+                    ns: collName,
+                    shardVersion: {e: ObjectId(), t: new Timestamp(0, 1), v: new Timestamp(0, 1)},
+                    shardKeyVal: {},
+                },
+            },
+        },
+    }),
+    13693000,
+);
 assert.commandFailed(db.runCommand({"collMod": collName, "validator": {$near: {place: "holder"}}}));
 assert.commandFailed(
     db.runCommand({"collMod": collName, "validator": {$geoNear: {place: "holder"}}}));

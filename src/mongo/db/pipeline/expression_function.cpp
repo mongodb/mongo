@@ -69,8 +69,9 @@ boost::intrusive_ptr<Expression> ExpressionFunction::parse(ExpressionContext* co
                                                            const VariablesParseState& vps) {
 
     uassert(4660800,
-            str::stream() << kExpressionName << " cannot be used inside a validator.",
-            !expCtx->isParsingCollectionValidator);
+            str::stream() << kExpressionName
+                          << " cannot be used inside a validator or profile filter.",
+            !expCtx->isParsingCollectionValidator && !expCtx->isProfileFilter);
 
     uassert(31260,
             str::stream() << kExpressionName

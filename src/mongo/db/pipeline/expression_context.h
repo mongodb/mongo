@@ -381,6 +381,8 @@ public:
      * mongos and is called from a MapReduce command or `forceLoadOfStoredProcedures` is true.
      */
     JsExecution* getJsExecWithScope(bool forceLoadOfStoredProcedures = false) const {
+        tassert(
+            13693001, "Cannot evaluate server-side javascript with a null OperationContext", opCtx);
         uassert(31264,
                 "Cannot run server-side javascript without the javascript engine enabled",
                 getGlobalScriptEngine());
@@ -542,6 +544,10 @@ public:
 
     // True if this ExpressionContext is used to parse a collection validator expression.
     bool isParsingCollectionValidator = false;
+
+    // True if this ExpressionContext belongs to a profile filter. Like a collection validator,
+    // a profile filter outlives the OperationContext it was parsed under.
+    bool isProfileFilter = false;
 
     // Indicates where there is any chance this operation will be profiled. Must be set at
     // construction.

@@ -342,6 +342,15 @@ private:
 
 }  // namespace
 
+boost::intrusive_ptr<Expression> ExpressionInternalOwningShard::parse(
+    ExpressionContext* expCtx, BSONElement expr, const VariablesParseState& vps) {
+    uassert(13693000,
+            str::stream() << opName
+                          << " is not allowed inside collection validators or profile filters",
+            !expCtx->isParsingCollectionValidator && !expCtx->isProfileFilter);
+    return ExpressionNaryBase<ExpressionInternalOwningShard>::parse(expCtx, expr, vps);
+}
+
 Value ExpressionInternalOwningShard::evaluate(const Document& root, Variables* variables) const {
     // TODO SERVER-71519: Add support for handling stale exception from mongos with
     // enableFinerGrainedCatalogCacheRefresh.
@@ -380,6 +389,9 @@ Value ExpressionInternalOwningShard::evaluate(const Document& root, Variables* v
 
     // Get the 'chunkManager' from the catalog cache.
     auto opCtx = expCtx->opCtx;
+    tassert(13693002,
+            "$_internalOwningShard requires an OperationContext to access the catalog cache",
+            opCtx);
     const auto catalogCache = Grid::get(opCtx)->catalogCache();
     uassert(6868602,
             "$_internalOwningShard expression only makes sense in sharded environment",
