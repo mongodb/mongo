@@ -113,3 +113,14 @@ icuEnv.CppUnitTest(
         "collator_interface_mock",
     ],
 )
+
+# Separate binary: the test replaces ICU's allocator, which must happen before ICU is initialized.
+icuEnv.CppUnitTest(
+    target="collator_interface_icu_heap_layout_test",
+    source=[
+        "collator_interface_icu_heap_layout_test.cpp",
+    ],
+    LIBDEPS=[
+        "collator_icu",
+    ],
+)
