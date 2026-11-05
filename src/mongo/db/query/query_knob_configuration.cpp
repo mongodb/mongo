@@ -47,6 +47,7 @@ QueryKnobConfiguration::QueryKnobConfiguration(const query_settings::QuerySettin
 
     _planEvaluationMaxResults = internalQueryPlanEvaluationMaxResults.loadRelaxed();
     _maxScansToExplodeValue = static_cast<size_t>(internalQueryMaxScansToExplode.loadRelaxed());
+    _operationResponseMaxMS = internalOperationResponseMaxMS.loadRelaxed();
 }
 
 QueryFrameworkControlEnum QueryKnobConfiguration::getInternalQueryFrameworkControlForOp() const {
@@ -75,6 +76,10 @@ size_t QueryKnobConfiguration::getPlanEvaluationMaxResultsForOp() const {
 
 size_t QueryKnobConfiguration::getMaxScansToExplodeForOp() const {
     return _maxScansToExplodeValue;
+}
+
+int64_t QueryKnobConfiguration::getOperationResponseMaxMS() const {
+    return _operationResponseMaxMS;
 }
 
 bool QueryKnobConfiguration::canPushDownFullyCompatibleStages() const {

@@ -176,6 +176,8 @@ public:
     BatchedDeleteStats getBatchedDeleteStats() override;
     void markAsKilled(Status killStatus) final;
     void dispose(OperationContext* opCtx) final;
+    void releaseAllAcquiredResources() final;
+    bool enforceResponseDeadline() final;
     void stashResult(const BSONObj& obj) final;
 
     MONGO_COMPILER_ALWAYS_INLINE bool isMarkedAsKilled() const final {
@@ -218,8 +220,65 @@ public:
 
     bool usesCollectionAcquisitions() const final;
 
+    /**
+     * Type of response deadlines, after which the executor should perform a specific task inside a
+     * lengthy getNext() operation. This can be used to interrupt lengthy getNext() operations
+     * without terminating the entire query. Currently only used for change stream queries. This
+     * type of deadline is softer than maxTimeMS, which will terminate the entire query when
+     * reached.
+     */
+    enum class ResponseDeadlineType {
+        // No special deadline for producing the getNext() response. Note that a maxTimeMS deadline
+        // will still be applied.
+        kNone,
+
+        // When set, interrupts the executor inside a lengthy getNext() operation when the deadline
+        // is reached, and returns its current response to the caller. This is used when the query
+        // knob 'operationResponseMaxMS' is set to a value > 0.
+        kInterruptWork,
+
+        // When set, logs an info message about a long-running execution when the deadline is
+        // reached. This is used for change stream queries when the query knob
+        // 'operationResponseMaxMS' is set to a value > 0. Once the message is logged, the
+        // deadline type is changed to kNone to avoid logging the message again for the
+        // same query.
+        kLogInfoMessage,
+    };
+
+    /**
+     * Period of time after which a change stream query will log a warning about a lengthy operation
+     * if the query knob 'operationResponseMaxMS' is set to a value > 0. The log message is
+     * currently only emitted for change stream queries, and at most once per query.
+     */
+    static constexpr auto kLongOperationResponseLogInfoDeadline = Seconds(90);
+
+    /**
+     * Returns the type of the currently installed response deadline for lengthy getNext()
+     * operations.
+     */
+    ResponseDeadlineType getResponseDeadlineType_forTest() const {
+        return _responseDeadlineType;
+    }
+
+    /**
+     * Returns the value of the currently installed response deadline for lengthy getNext()
+     * operations, if any.
+     */
+    boost::optional<Date_t> getResponseDeadlineValue_forTest() const {
+        return _responseDeadlineValue;
+    }
+
 private:
     ExecState _getNextImpl(Snapshotted<Document>* objOut, RecordId* dlOut);
+
+    // Calculates the value for the response deadline to be used. Returns boost::none if no
+    // response deadline is active.
+    boost::optional<Date_t> _calculateResponseDeadlineValue() const;
+
+    // Handles the configured response deadline. Expected '_responseDeadlineType' to be set to a
+    // value other than 'ResponseDeadlineType::kNone'. Can set '_interrupted' to true if the
+    // deadline is reached.
+    void _handleResponseDeadline();
 
     // Helper for handling the NEED_YIELD stage state.
     void _handleNeedYield(size_t& writeConflictsInARow, size_t& tempUnavailErrorsInARow);
@@ -279,6 +338,25 @@ private:
 
     // Whether the executor must return owned BSON.
     bool _mustReturnOwnedBson;
+
+    // If the current operation was "softly" interrupted. Will be set if a configured response
+    // deadline is reached. Cleared upon every 'reattachToOperationContext()' call.
+    bool _interrupted = false;
+
+    // Whether the executor has attempted to do any work since the current request (getMore)
+    // started. Cleared upon every 'reattachToOperationContext()' call, i.e. at the start of each
+    // request. Used to avoid enforcing the response deadline at a batch boundary before the
+    // executor has had a chance to produce a result, which could otherwise make a getMore return
+    // an empty batch (without any progress) when 'operationResponseMaxMS' is very small.
+    bool _didWorkSinceReattach = false;
+
+    // The currently used response deadline type.
+    ResponseDeadlineType _responseDeadlineType = ResponseDeadlineType::kNone;
+
+    // The date/time at which the executor should interrupt its work or log a message about a
+    // lengthy operation ongoing. This currently only has an effect for change stream queries, but
+    // not for other queries.
+    boost::optional<Date_t> _responseDeadlineValue;
 
     // What namespace are we operating over?
     NamespaceString _nss;

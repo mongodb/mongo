@@ -605,6 +605,19 @@ mongo_cc_unit_test(
     ],
 )
 
+mongo_cc_unit_test(
+    name = "plan_executor_impl_response_deadline_test",
+    srcs = [
+        "plan_executor_impl_response_deadline_test.cpp",
+    ],
+    tags = ["mongo_unittest_eighth_group"],
+    deps = [
+        "//src/mongo/db:query_exec",
+        "//src/mongo/db/catalog:catalog_test_fixture",
+        "//src/mongo/db/query:query_test_service_context",
+    ],
+)
+
 mongo_cc_benchmark(
     name = "sbe_expression_bm",
     srcs = [

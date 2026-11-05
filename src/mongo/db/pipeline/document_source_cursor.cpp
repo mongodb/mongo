@@ -185,6 +185,16 @@ void DocumentSourceCursor::loadBatch() {
 
     _exec->restoreState(autoColl ? &autoColl->getCollection() : nullptr);
 
+    // Enforce the configured response deadline at the batch boundary. This source releases and
+    // reacquires storage engine resources between internal batches, which resets the yield timer; a
+    // scan that produces many small batches (e.g. an awaitData change stream whose events are all
+    // rejected downstream) could therefore never yield and never observe the deadline. Checking
+    // here bounds the response even when no yield occurs.
+    if (_exec->enforceResponseDeadline()) {
+        _exec->releaseAllAcquiredResources();
+        return;
+    }
+
     try {
         ON_BLOCK_EXIT([this] { recordPlanSummaryStats(); });
 

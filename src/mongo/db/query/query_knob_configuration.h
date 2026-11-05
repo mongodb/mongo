@@ -59,6 +59,13 @@ public:
     size_t getMaxScansToExplodeForOp() const;
 
     /**
+     * Returns the max amount of time that queries are allowed to spend uninterrupted in an
+     * operation's response. A value of 0 means "unlimited". Currently only meaningful for change
+     * stream queries.
+     */
+    int64_t getOperationResponseMaxMS() const;
+
+    /**
      * Returns whether we can push down fully compatible stages to sbe. This is only true when the
      * query knob is 'trySbeEngine'.
      */
@@ -71,5 +78,6 @@ private:
     bool _sbeDisableGroupPushdownValue;
     bool _sbeDisableLookupPushdownValue;
     bool _sbeDisableTimeSeriesValue;
+    int64_t _operationResponseMaxMS;
 };
 }  // namespace mongo
