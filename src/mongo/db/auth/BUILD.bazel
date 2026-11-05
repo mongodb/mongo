@@ -553,6 +553,22 @@ mongo_cc_unit_test(
     ],
 )
 
+mongo_cc_unit_test(
+    name = "authz_manager_external_state_s_test",
+    srcs = [
+        "//src/mongo/db/auth:authz_manager_external_state_s_test.cpp",
+        # authserver links sasl_options_init, which needs a CoreOptions_Store initializer.
+        "//src/mongo/s:mongos_core_options_stub.cpp",
+    ],
+    tags = [
+        "mongo_unittest_seventh_group",
+    ],
+    deps = [
+        "//src/mongo/db/auth:authserver",
+        "//src/mongo/s:sharding_mongos_test_fixture",
+    ],
+)
+
 render_template(
     name = "builtin_roles_cpp",
     srcs = [
