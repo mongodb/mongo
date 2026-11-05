@@ -125,6 +125,7 @@ Status AuthorizationRouterImpl::getUserDescription(
         RolesInfoCommand rolesInfoCmd{auth::RolesInfoCommandArg{roleNames}};
         rolesInfoCmd.setShowPrivileges(
             auth::ParsedPrivilegeFormat(PrivilegeFormat::kShowAsUserFragment));
+        rolesInfoCmd.setShowAuthenticationRestrictions(true);
 
         const auto& rolesNSS =
             NamespaceString::makeTenantRolesCollection(userRequest.getUserName().tenantId());
@@ -138,10 +139,13 @@ Status AuthorizationRouterImpl::getUserDescription(
         BSONElement userRoles = cmdResult["roles"];
         BSONElement userInheritedRoles = cmdResult["inheritedRoles"];
         BSONElement userInheritedPrivileges = cmdResult["inheritedPrivileges"];
+        BSONElement userInheritedRestrictions = cmdResult["inheritedAuthenticationRestrictions"];
 
+        // A missing restrictions field must not be treated as "no restrictions".
         bool isResponseMalformed = userRoles.eoo() || userInheritedRoles.eoo() ||
-            userInheritedPrivileges.eoo() || !userRoles.isABSONObj() ||
-            !userInheritedRoles.isABSONObj() || !userInheritedPrivileges.isABSONObj();
+            userInheritedPrivileges.eoo() || userInheritedRestrictions.eoo() ||
+            !userRoles.isABSONObj() || !userInheritedRoles.isABSONObj() ||
+            !userInheritedPrivileges.isABSONObj() || !userInheritedRestrictions.isABSONObj();
         uassert(ErrorCodes::UserDataInconsistent,
                 "Received malformed response to rolesInfo request",
                 !isResponseMalformed);
@@ -152,7 +156,9 @@ Status AuthorizationRouterImpl::getUserDescription(
                        << userName.getDB() << "credentials" << BSON("external" << true) << "roles"
                        << BSONArray(cmdResult["roles"].Obj()) << "inheritedRoles"
                        << BSONArray(cmdResult["inheritedRoles"].Obj()) << "inheritedPrivileges"
-                       << BSONArray(cmdResult["inheritedPrivileges"].Obj()));
+                       << BSONArray(cmdResult["inheritedPrivileges"].Obj())
+                       << "inheritedAuthenticationRestrictions"
+                       << BSONArray(cmdResult["inheritedAuthenticationRestrictions"].Obj()));
     }
 
     return Status::OK();

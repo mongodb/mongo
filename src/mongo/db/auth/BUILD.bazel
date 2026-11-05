@@ -750,6 +750,7 @@ mongo_cc_unit_test(
         "authorization_checks_test.cpp",
         "authorization_contract_test.cpp",
         "authorization_manager_test.cpp",
+        "authorization_router_impl_test.cpp",
         "authorization_session_test.cpp",
         "builtin_roles_test.cpp",
         "oauth_discovery_factory_test.cpp",

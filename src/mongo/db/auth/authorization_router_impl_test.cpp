@@ -1,0 +1,157 @@
+// Copyright (c) MongoDB, Inc.
+// SPDX-License-Identifier: SSPL-1.0
+
+#include "mongo/db/auth/authorization_router_impl.h"
+
+#include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/bson/json.h"
+#include "mongo/db/auth/authorization_client_handle.h"
+#include "mongo/db/auth/user.h"
+#include "mongo/db/auth/user_acquisition_stats.h"
+#include "mongo/db/auth/user_document_parser.h"
+#include "mongo/db/client.h"
+#include "mongo/db/service_context_test_fixture.h"
+#include "mongo/unittest/unittest.h"
+
+#include <memory>
+#include <set>
+
+namespace mongo {
+namespace {
+
+// Stands in for the shard or router client handle. Records the last command it was asked to run
+// and answers with a canned reply.
+class AuthorizationClientHandleMock final : public AuthorizationClientHandle {
+public:
+    explicit AuthorizationClientHandleMock(BSONObj* lastCommand, BSONObj* reply)
+        : _lastCommand(lastCommand), _reply(reply) {}
+
+    std::unique_ptr<AuthzSessionExternalState> makeAuthzSessionExternalState(Client*) final {
+        MONGO_UNREACHABLE;
+    }
+
+    void notifyDDLOperation(OperationContext*,
+                            AuthorizationRouter*,
+                            std::string_view,
+                            const NamespaceString&,
+                            const BSONObj&,
+                            const BSONObj*) final {}
+
+protected:
+    StatusWith<BSONObj> runAuthorizationReadCommand(OperationContext*,
+                                                    const DatabaseName&,
+                                                    const BSONObj& command) final {
+        *_lastCommand = command.getOwned();
+        return *_reply;
+    }
+
+private:
+    BSONObj* _lastCommand;
+    BSONObj* _reply;
+};
+
+class AuthorizationRouterImplTest : public ServiceContextTest {
+protected:
+    void setUp() override {
+        ServiceContextTest::setUp();
+        _opCtx = makeOperationContext();
+        _router = std::make_unique<AuthorizationRouterImpl>(
+            getService(), std::make_unique<AuthorizationClientHandleMock>(&_lastCommand, &_reply));
+    }
+
+    // The user fragment that rolesInfo returns for the roles in an X.509 certificate.
+    static BSONObj makeFragment(BSONArray restrictions, bool includeRestrictions = true) {
+        BSONObjBuilder fragment;
+        fragment.append("roles",
+                        BSON_ARRAY(BSON("role" << "role1"
+                                               << "db"
+                                               << "testDB")));
+        fragment.append("inheritedRoles",
+                        BSON_ARRAY(BSON("role" << "role1"
+                                               << "db"
+                                               << "testDB")));
+        fragment.append("inheritedPrivileges", BSONArray());
+        if (includeRestrictions) {
+            fragment.append("inheritedAuthenticationRestrictions", restrictions);
+        }
+        return BSON("userFragment" << fragment.obj());
+    }
+
+    static UserName makeUserName() {
+        return UserName("CN=cert", "$external");
+    }
+
+    StatusWith<BSONObj> getUserDescription() {
+        UserRequestGeneral request(makeUserName(), std::set<RoleName>{RoleName("role1", "testDB")});
+        BSONObj result;
+        auto status = _router->getUserDescription(
+            _opCtx.get(), request, &result, std::make_shared<UserAcquisitionStats>());
+        if (!status.isOK()) {
+            return status;
+        }
+        return result;
+    }
+
+    ServiceContext::UniqueOperationContext _opCtx;
+    std::unique_ptr<AuthorizationRouterImpl> _router;
+    BSONObj _lastCommand;
+    BSONObj _reply;
+};
+
+TEST_F(AuthorizationRouterImplTest, ExternalRolesRequestAuthenticationRestrictions) {
+    _reply = makeFragment(BSONArray());
+    ASSERT_OK(getUserDescription());
+
+    ASSERT_EQ(_lastCommand["rolesInfo"].type(), BSONType::array);
+    ASSERT_TRUE(_lastCommand["showAuthenticationRestrictions"].trueValue()) << _lastCommand;
+}
+
+TEST_F(AuthorizationRouterImplTest, ExternalRolesCarryInheritedAuthenticationRestrictions) {
+    const auto restrictions =
+        BSON_ARRAY(BSON_ARRAY(BSON("clientSource" << BSON_ARRAY("192.0.2.0/24"))));
+    _reply = makeFragment(BSONArray(restrictions));
+
+    auto swDoc = getUserDescription();
+    ASSERT_OK(swDoc);
+    const auto doc = swDoc.getValue();
+
+    ASSERT_EQ(doc["inheritedAuthenticationRestrictions"].type(), BSONType::array);
+    ASSERT_BSONOBJ_EQ(doc["inheritedAuthenticationRestrictions"].Obj(), restrictions);
+}
+
+TEST_F(AuthorizationRouterImplTest, ExternalRolesWithoutRestrictionsHaveEmptyRestrictions) {
+    _reply = makeFragment(BSONArray());
+
+    auto swDoc = getUserDescription();
+    ASSERT_OK(swDoc);
+    ASSERT_EQ(swDoc.getValue()["inheritedAuthenticationRestrictions"].type(), BSONType::array);
+    ASSERT_TRUE(swDoc.getValue()["inheritedAuthenticationRestrictions"].Obj().isEmpty());
+}
+
+TEST_F(AuthorizationRouterImplTest, ExternalRolesFailClosedWhenRestrictionsMissingFromReply) {
+    _reply = makeFragment(BSONArray(), false /* includeRestrictions */);
+
+    auto swDoc = getUserDescription();
+    ASSERT_NOT_OK(swDoc);
+    ASSERT_EQ(swDoc.getStatus().code(), ErrorCodes::UserDataInconsistent);
+}
+
+TEST_F(AuthorizationRouterImplTest, ExternalRolesRestrictionsAreEnforcedOnTheUserObject) {
+    // The unmet range must be what the parsed user ends up with, not an empty restriction set.
+    const auto restrictions =
+        BSON_ARRAY(BSON_ARRAY(BSON("clientSource" << BSON_ARRAY("192.0.2.0/24"))));
+    _reply = makeFragment(BSONArray(restrictions));
+
+    auto swDoc = getUserDescription();
+    ASSERT_OK(swDoc);
+
+    User user(std::make_unique<UserRequestGeneral>(
+        makeUserName(), std::set<RoleName>{RoleName("role1", "testDB")}));
+    V2UserDocumentParser parser;
+    ASSERT_OK(parser.initializeUserFromUserDocument(swDoc.getValue(), &user));
+
+    ASSERT_BSONOBJ_EQ(user.getIndirectRestrictions().toBSON(), restrictions);
+}
+
+}  // namespace
+}  // namespace mongo
