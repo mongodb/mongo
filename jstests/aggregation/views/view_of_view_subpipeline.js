@@ -266,6 +266,102 @@ describe("view-of-view subpipeline resolution", function () {
                 }
             }
         });
+
+        // The cases above put the view-of-view on the OUTER side: the view being queried holds the
+        // $lookup. These put it on the FOREIGN side instead -- the $lookup's 'from' is itself a
+        // view whose definition unions a second view. That reaches a different resolution path.
+        //
+        // Regression test: the $lookup execution-time view binder resolves with bindOnly=true,
+        // because DocumentSourceLookUp has already materialized the foreign view's own stages into
+        // its resolved pipeline. Propagating bindOnly into the nested $unionWith suppressed the
+        // inner view's pipeline there too, so the inner view's stages were dropped and documents
+        // it filters out came back.
+        //
+        // The foreign views used below (viewSkipUnionOuter, viewCountUnionOuter) are the ones
+        // whose nested $unionWith carries a USER subpipeline. A bare {$unionWith: "viewB"} -- as
+        // in viewA/viewC -- is materialized by LiteParsedUnionWith::bindResolvedNamespace instead
+        // of this recursion and was never affected, so viewA would not catch the bug.
+        it("applies the nested view's pipeline in a pipeline $lookup on a view-of-view", function () {
+            // Reading viewSkipUnionOuter directly was always correct, so it is the oracle: the
+            // joined set must match it. Pre-fix, viewSkip's [$skip 1] was dropped inside the
+            // nested $unionWith, so the subpipe side came back with one extra doc.
+            const expected = this.testDB.viewSkipUnionOuter
+                .aggregate([])
+                .toArray()
+                .map((d) => d._id)
+                .sort();
+
+            const result = this.testDB.coll
+                .aggregate([{$lookup: {from: "viewSkipUnionOuter", as: "joined", pipeline: []}}])
+                .toArray();
+
+            assert.eq(result.length, 4, "should return one doc per coll doc");
+            for (const doc of result) {
+                const joinedIds = doc.joined.map((d) => d._id).sort();
+                assert.eq(
+                    joinedIds,
+                    expected,
+                    "joined ids should equal viewSkipUnionOuter read directly -- extra ids mean " +
+                        "viewSkip's [$skip 1] was dropped inside the nested $unionWith",
+                    {expected, joinedIds, doc},
+                );
+            }
+        });
+
+        it("applies the nested view's pipeline in a localField/foreignField $lookup on a view-of-view", function () {
+            // localField/foreignField takes a separate code path from the pipeline form, so it
+            // needs its own case. Joining on 'a': each coll doc matches the foreign docs sharing
+            // its 'a' value, computed from the same direct read used as the oracle above.
+            const foreignDocs = this.testDB.viewSkipUnionOuter.aggregate([]).toArray();
+
+            const result = this.testDB.coll
+                .aggregate([
+                    {
+                        $lookup: {
+                            from: "viewSkipUnionOuter",
+                            localField: "a",
+                            foreignField: "a",
+                            as: "joined",
+                        },
+                    },
+                ])
+                .toArray();
+
+            assert.eq(result.length, 4, "should return one doc per coll doc");
+            for (const doc of result) {
+                const expected = foreignDocs
+                    .filter((d) => d.a === doc.a)
+                    .map((d) => d._id)
+                    .sort();
+                const joinedIds = doc.joined.map((d) => d._id).sort();
+                assert.eq(
+                    joinedIds,
+                    expected,
+                    "joined ids should match the foreign view's docs sharing 'a'",
+                    {expected, joinedIds, doc},
+                );
+            }
+        });
+
+        it("does not double-apply or drop $count for a $lookup on a view-of-view", function () {
+            // A dropped inner view shows up as a changed count rather than extra ids here: with
+            // viewCount's [$match b:true, $count n] intact the union branch reports n: 2.
+            const result = this.testDB.coll
+                .aggregate([{$lookup: {from: "viewCountUnionOuter", as: "joined", pipeline: []}}])
+                .toArray();
+
+            assert.eq(result.length, 4, "should return one doc per coll doc");
+            for (const doc of result) {
+                const fromCountSide = doc.joined.filter((d) => d.n !== undefined);
+                assert.eq(fromCountSide.length, 1, "expected exactly one doc from viewCount side", {
+                    doc,
+                });
+                assert.eq(fromCountSide[0].n, 2, "viewCount should report n: 2", {doc});
+                assert.eq(fromCountSide[0].y, 2, "user-pipeline $set y=$n should produce y: 2", {
+                    doc,
+                });
+            }
+        });
     });
 
     describe("$graphLookup", function () {

@@ -447,10 +447,83 @@ TEST(PipelineResolverTest, InsertTopLevelViewEntryStoresResolvedView) {
     ASSERT_EQ(entry.getResolvedNamespace(), resolvedView.getResolvedNamespace());
 }
 
+TEST(PipelineResolverTest, BindOnlyPrependsViewForNestedSubpipeline) {
+    // Regression test: 'bindOnly' suppresses prepending because the caller already materialized
+    // that pipeline's view prefix. That is only true at the level the binder was invoked on, so it
+    // must not propagate into nested sub-pipelines, which have had nothing materialized.
+    //
+    // Shape: a $lookup subpipeline (entered with bindOnly=true, as the execution-time $lookup
+    // binder does) whose own stages contain a $unionWith on a second view. Before the fix the
+    // nested $unionWith was bound without innerView's pipeline, so innerView's $match was dropped
+    // and documents it filters out were returned.
+    const NamespaceString kBaseColl =
+        NamespaceString::createNamespaceString_forTest("testdb", "baseColl");
+    const NamespaceString kOuterViewNss =
+        NamespaceString::createNamespaceString_forTest("testdb", "outerView");
+    const NamespaceString kOuterBackingNss =
+        NamespaceString::createNamespaceString_forTest("testdb", "outerBacking");
+    const NamespaceString kInnerViewNss =
+        NamespaceString::createNamespaceString_forTest("testdb", "innerView");
+    const NamespaceString kInnerBackingNss =
+        NamespaceString::createNamespaceString_forTest("testdb", "innerBacking");
+
+    ResolvedNamespaceViewOptions opts;
+    opts.involvedNamespaceIsAView = true;
+    opts.shouldParseLpp = true;
+
+    // outerView: {viewOn: "outerBacking", pipeline: [{$unionWith: {coll: "innerView", pipeline:
+    // [{$set: ...}]}}]}. The inner $unionWith carries a user subpipeline, so
+    // LiteParsedUnionWith::needsViewSubpipelineMaterialized() is false and the inner view can only
+    // arrive via this recursion.
+    BSONObj innerUnionStage =
+        BSON("$unionWith" << BSON("coll" << "innerView"
+                                         << "pipeline"
+                                         << BSON_ARRAY(BSON("$set" << BSON("tag" << "in")))));
+    std::vector<BSONObj> outerViewPipeline{innerUnionStage};
+    // innerView: {viewOn: "innerBacking", pipeline: [{$match: {x: 1}}]}
+    std::vector<BSONObj> innerViewPipeline{BSON("$match" << BSON("x" << 1))};
+
+    ResolvedNamespaceMap nsMap;
+    nsMap.emplace(
+        kOuterViewNss,
+        ResolvedNamespace(kOuterViewNss, kOuterBackingNss, outerViewPipeline, BSONObj{}, opts));
+    nsMap.emplace(
+        kInnerViewNss,
+        ResolvedNamespace(kInnerViewNss, kInnerBackingNss, innerViewPipeline, BSONObj{}, opts));
+
+    // The $lookup subpipeline as the execution-time binder sees it: outerView's stages are already
+    // materialized into it (that is what bindOnly asserts), followed by the user's stage.
+    LiteParsedPipeline subLpp(
+        kOuterViewNss,
+        std::vector<BSONObj>{innerUnionStage, BSON("$sort" << BSON("_id" << 1))},
+        true,
+        LiteParserOptions{});
+
+    // bindOnlyStart=1: the one already-materialized view stage.
+    PipelineResolver::resolveInvolvedNamespacesOnLiteParsedPipeline(
+        &subLpp, kOuterViewNss, nsMap, /*bindOnly=*/true, /*bindOnlyStart=*/1);
+
+    // bindOnly still holds at THIS level: outerView's pipeline is not prepended again, so the two
+    // stages we started with are all that remain.
+    ASSERT_EQ(subLpp.getStages().size(), 2U);
+    ASSERT_EQ(subLpp.getStages()[0]->getParseTimeName(), "$unionWith"sv);
+    ASSERT_EQ(subLpp.getStages()[1]->getParseTimeName(), "$sort"sv);
+
+    // But the NESTED $unionWith must have had innerView's pipeline prepended: [{$match: {x: 1}}
+    // (from innerView), {$set: {tag: "in"}} (user's)]. Before the fix this held only the user's
+    // $set, silently dropping innerView's filter.
+    auto subs = subLpp.getStages()[0]->getMutableSubPipelines();
+    ASSERT_TRUE(subs && subs->size() == 1U);
+    const auto& innerStages = (*subs)[0]->getStages();
+    ASSERT_EQ(innerStages.size(), 2U);
+    ASSERT_EQ(innerStages[0]->getParseTimeName(), "$match"sv);
+    ASSERT_EQ(innerStages[1]->getParseTimeName(), "$set"sv);
+}
+
 TEST(PipelineResolverTest, BindOnlyDoesNotInfiniteLoopOnMutualLookupViewCycle) {
     // Same mutual-view cycle shape as DoesNotInfiniteLoopOnMutualGraphLookupViewCycle, but driven
-    // through the bindOnly=true path used by the $lookup execution-time binder. bindOnly toggles
-    // bind-vs-prepend at each level, but the inProgress/taggedViewNss cycle guard in
+    // through the bindOnly=true path used by the $lookup execution-time binder. bindOnly suppresses
+    // the prepend at the top level only, but the inProgress/taggedViewNss cycle guard in
     // resolveSubpipelinesInRange runs identically — this test proves the cycle is still detected.
     //
     // viewB has pipeline [{$lookup: {from: "viewE", ...}}]

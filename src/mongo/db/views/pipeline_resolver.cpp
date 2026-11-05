@@ -388,8 +388,18 @@ bool resolveInvolvedNamespacesImpl(LiteParsedPipeline* lpp,
                 if (isRunningAgainstAView && !inProgress.insert(cycleNss).second) {
                     continue;
                 }
-                bound |= resolveInvolvedNamespacesImpl(
-                    sub.operator->(), subNss, resolvedNamespaces, inProgress, bindOnly, 0);
+                // 'bindOnly' asserts that this pipeline already has its view prefix materialized,
+                // so prepending the view again would double-apply it. That only ever holds at the
+                // level the caller invoked us on: a $lookup subpipeline, whose prefix
+                // DocumentSourceLookUp seeded into 'resolvedPipeline' at construction time.
+                // Nested sub-pipelines have had nothing materialized, so they must still prepend
+                // their own view; propagating 'bindOnly' into them drops it entirely.
+                bound |= resolveInvolvedNamespacesImpl(sub.operator->(),
+                                                       subNss,
+                                                       resolvedNamespaces,
+                                                       inProgress,
+                                                       /*bindOnly=*/false,
+                                                       0);
                 if (isRunningAgainstAView) {
                     inProgress.erase(cycleNss);
                 }
