@@ -12,12 +12,26 @@ cd src
 set -o errexit
 set -o verbose
 
+SYMBOLS_ONLY=false
+REQUIRE_UNITTESTS=false
+SKIP_DEBUGGABILITY_TEST=false
+for arg in "$@"; do
+    case "$arg" in
+    --symbols-only) SYMBOLS_ONLY=true ;;
+    --require-unittests) REQUIRE_UNITTESTS=true ;;
+    --skip-debuggability-test) SKIP_DEBUGGABILITY_TEST=true ;;
+    "") ;;
+    *)
+        echo "Error: unknown crypt test option: $arg"
+        exit 1
+        ;;
+    esac
+done
+
 if [ "$(uname)" != "Linux" ]; then
     echo "Skipping test, this is for linux only"
     exit 0
 fi
-
-BAZEL_BINARY="$(bazel_evergreen_shutils::bazel_get_binary_path)"
 
 EXTRACT_DIR="bazel-bin/install"
 # EXTRACT_DIR is typically a Bazel symlink tree; dereference to the real path up front.
@@ -74,19 +88,36 @@ fi
 
 echo "Mongo Crypt Shared Library exported symbols test succeeded!"
 
+if [[ "$SYMBOLS_ONLY" == true ]]; then
+    echo "Runtime tests run separately on the native target host"
+    exit 0
+fi
+
 #
 # If the shared library version of the unit tests exists, run it,
 # and the verify it can be debugged with gdb
 #
 if [ ! -f "$UNITTEST_PATH" ]; then
+    if [[ "$REQUIRE_UNITTESTS" == true ]]; then
+        echo "Error: can not find required unit test at: $UNITTEST_PATH"
+        exit 1
+    fi
     echo "Skipping Mongo Crypt Shared Library unit test. Test not found at $UNITTEST_PATH"
     exit 0
 fi
 
 echo "Running Mongo Crypt Shared Library unit test"
-$UNITTEST_PATH
+# The test dlopens the library by name. Use the transferred release library even
+# when the test executable was built separately or without a library runpath.
+export LD_LIBRARY_PATH="${EXTRACT_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+"$UNITTEST_PATH"
 echo "Mongo Crypt Shared Library unit test succeeded!"
 
+if [[ "$SKIP_DEBUGGABILITY_TEST" == true ]]; then
+    exit 0
+fi
+
 echo "Running Mongo Crypt Shared Library debuggability test"
+BAZEL_BINARY="$(bazel_evergreen_shutils::bazel_get_binary_path)"
 MONGO_WRAPPER_OUTPUT_ALL=1 "$BAZEL_BINARY" run gdb -- "$UNITTEST_PATH" --batch -ex "source ${EXTRACT_DIR}/crypt_debuggability_test.py"
 echo "Mongo Crypt Shared Library shared library debuggability test succeeded!"
