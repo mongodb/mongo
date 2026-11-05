@@ -49,7 +49,7 @@ MAJOR_VERSION=57
 MINOR_VERSION=1
 VERSION="57.1"
 
-LIB_GIT_REVISION=d2fbfead0830e1119dad0eee49350fc419cf7eb0
+LIB_GIT_REVISION=996645b3e20b74faed2ba34ea593ad682552dfb7
 LIB_GIT_REPO=https://github.com/mongodb-forks/icu.git
 
 ICU_THIRD_PARTY_DIR="$(git rev-parse --show-toplevel)/src/third_party/${NAME}-${VERSION}"
