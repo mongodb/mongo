@@ -107,6 +107,7 @@ QueryKnobConfiguration::QueryKnobConfiguration(const query_settings::QuerySettin
     _enablePathArrayness = internalEnablePathArrayness.loadRelaxed();
     _enablePipelineOptimizationAdditionalTestingRules =
         internalEnablePipelineOptimizationAdditionalTestingRules.loadRelaxed();
+    _operationResponseMaxMS = internalOperationResponseMaxMS.loadRelaxed();
     _internalJoinPlanSamplingSize = internalJoinPlanSamplingSize.loadRelaxed();
     _internalJoinEnumerateCollScanPlans = internalJoinEnumerateCollScanPlans.loadRelaxed();
     _minAllPlansEnumerationSubsetLevel = internalMinAllPlansEnumerationSubsetLevel.loadRelaxed();
@@ -273,6 +274,10 @@ int64_t QueryKnobConfiguration::getMaxGroupAccumulatorsInSbe() const {
 
 bool QueryKnobConfiguration::getEnablePathArrayness() const {
     return _enablePathArrayness;
+}
+
+int64_t QueryKnobConfiguration::getOperationResponseMaxMS() const {
+    return _operationResponseMaxMS;
 }
 
 bool QueryKnobConfiguration::getEnablePipelineOptimizationAdditionalTestingRules() const {
