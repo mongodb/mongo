@@ -125,6 +125,8 @@ function runTest(conn) {
     assert.commandWorked(db.setProfilingLevel(0, {filter: "unset"}));
     assert.eq(0, db.getProfilingLevel());
 
+    // $_internalKeyStringValue, $function, $_internalJsEmit, and $_internalOwningShard dereference
+    // a null OperationContext when evaluated as a profile filter, so they must be rejected at parse time.
     assert.commandFailedWithCode(
         db.runCommand({
             profile: isMongos ? 0 : 1,
@@ -133,6 +135,45 @@ function runTest(conn) {
             },
         }),
         10131412,
+    );
+    assert.commandFailedWithCode(
+        db.runCommand({
+            profile: isMongos ? 0 : 1,
+            filter: {
+                $expr: {
+                    $function: {body: "function() { return true; }", args: [], lang: "js"},
+                },
+            },
+        }),
+        4660800,
+    );
+    assert.commandFailedWithCode(
+        db.runCommand({
+            profile: isMongos ? 0 : 1,
+            filter: {
+                $expr: {$_internalJsEmit: {eval: "function() { return true; }", this: {}}},
+            },
+        }),
+        4660801,
+    );
+    assert.commandFailedWithCode(
+        db.runCommand({
+            profile: isMongos ? 0 : 1,
+            filter: {
+                $expr: {
+                    $_internalOwningShard: {
+                        ns: "test.coll",
+                        shardVersion: {
+                            e: ObjectId(),
+                            t: new Timestamp(0, 1),
+                            v: new Timestamp(0, 1),
+                        },
+                        shardKeyVal: {},
+                    },
+                },
+            },
+        }),
+        13693000,
     );
     assert.eq(0, db.getProfilingLevel());
 

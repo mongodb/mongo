@@ -49,6 +49,10 @@ class ExpressionInternalOwningShard final
 public:
     static constexpr const char* const opName = "$_internalOwningShard";
 
+    static boost::intrusive_ptr<Expression> parse(ExpressionContext* expCtx,
+                                                  BSONElement expr,
+                                                  const VariablesParseState& vps);
+
     ExpressionInternalOwningShard(ExpressionContext* const expCtx)
         : ExpressionFixedArity<ExpressionInternalOwningShard, 1>(expCtx) {
         expCtx->setSbeCompatibility(SbeCompatibility::notCompatible);

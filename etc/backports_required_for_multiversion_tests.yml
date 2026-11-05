@@ -31,6 +31,10 @@ last-patch:
       ticket: SERVER-134872
     - test_file: jstests/replsets/localhostAuthBypass.js
       ticket: SERVER-134872
+    - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
+      ticket: SERVER-136930
+    - test_file: jstests/noPassthrough/query/profile/profile_filter.js
+      ticket: SERVER-136930
     - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
       ticket: SERVER-137004
     - test_file: jstests/sharding/migration_blocking_operation/multi_update_coordinator_state_document_privilege_escalation.js
@@ -275,6 +279,10 @@ last-continuous:
       ticket: SERVER-133600
     - test_file: jstests/fle2/create_encrypted_collection.js
       ticket: SERVER-130498
+    - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
+      ticket: SERVER-136930
+    - test_file: jstests/noPassthrough/query/profile/profile_filter.js
+      ticket: SERVER-136930
     - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
       ticket: SERVER-137004
   suites: null
@@ -1022,6 +1030,10 @@ last-lts:
       ticket: SERVER-133600
     - test_file: jstests/fle2/create_encrypted_collection.js
       ticket: SERVER-130498
+    - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
+      ticket: SERVER-136930
+    - test_file: jstests/noPassthrough/query/profile/profile_filter.js
+      ticket: SERVER-136930
     - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
       ticket: SERVER-137004
   suites: null
