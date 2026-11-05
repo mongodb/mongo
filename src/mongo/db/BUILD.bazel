@@ -1102,6 +1102,7 @@ mongo_cc_library(
         "//src/mongo/db/repl:repl_server_parameters_idl",
         "//src/mongo/db/repl:replica_set_messages",
         "//src/mongo/db/repl:tenant_migration_access_blocker",
+        "//src/mongo/db/s:sharding_initialization_waiter",
         "//src/mongo/db/session:session_catalog_mongod",
         "//src/mongo/db/stats:api_version_metrics",
         "//src/mongo/db/stats:counters",

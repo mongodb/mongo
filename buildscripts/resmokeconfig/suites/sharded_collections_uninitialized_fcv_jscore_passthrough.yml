@@ -119,6 +119,8 @@ selector:
   - cannot_create_unique_index_when_using_hashed_shard_key
   # These tests run many aggregations, and the override slows them down enough to hit the evergreen timeout.
   - query_intensive_pbt
+  # an initial sync node is not a fully initialized shard server
+  - assumes_sharding_initialized
 
 executor:
   config:

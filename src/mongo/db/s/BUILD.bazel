@@ -342,6 +342,19 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "sharding_initialization_waiter",
+    srcs = [
+        "//src/mongo/db/s:sharding_initialization_waiter.cpp",
+    ],
+    deps = [
+        "//src/mongo/db:server_base",
+        "//src/mongo/db:service_context",
+        "//src/mongo/db:vector_clock",
+        "//src/mongo/db/repl:wait_for_majority_service",
+    ],
+)
+
+mongo_cc_library(
     name = "forwardable_operation_metadata",
     srcs = [
         "//src/mongo/db/s:forwardable_operation_metadata.cpp",
