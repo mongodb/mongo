@@ -667,6 +667,32 @@ env.Library(
     ],
 )
 
+env.Library(
+    target='mongos_core_options_stub',
+    source=[
+        'mongos_core_options_stub.cpp',
+    ],
+    LIBDEPS_PRIVATE=[
+        '$BUILD_DIR/mongo/base',
+    ],
+)
+
+# Kept out of s_test, which links authmocks: both register AuthzManagerExternalState::create.
+env.CppUnitTest(
+    target='authz_manager_external_state_s_test',
+    source=[
+        'authz_manager_external_state_s_test.cpp',
+    ],
+    LIBDEPS=[
+        '$BUILD_DIR/mongo/db/auth/authmongos',
+        # authmongos links sasl_options_init, which needs a CoreOptions_Store initializer.
+        'mongos_core_options_stub',
+        'sharding_router_test_fixture',
+        # The config shard attaches the VectorClock config time to every command.
+        'vector_clock_mongos',
+    ],
+)
+
 env.CppUnitTest(
     target='s_test',
     source=[
@@ -701,7 +727,6 @@ env.CppUnitTest(
         'sharding_index_catalog_cache_test.cpp',
         'load_balancer_support_test.cpp',
         'mock_ns_targeter.cpp',
-        'mongos_core_options_stub.cpp',
         'mongos_topology_coordinator_test.cpp',
         'query_analysis_sample_tracker_test.cpp',
         'query_analysis_sampler_test.cpp',
@@ -747,6 +772,7 @@ env.CppUnitTest(
         'commands/cluster_commands_common',
         'coreshard',
         'load_balancer_support',
+        'mongos_core_options_stub',
         'mongos_topology_coordinator',
         'sessions_collection_sharded',
         'sharding_api',

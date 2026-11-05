@@ -172,7 +172,8 @@ Status AuthzManagerExternalStateMongos::getUserDescription(OperationContext* opC
         BSONArray providedRoles = userRolesBuilder.arr();
 
         BSONObj rolesInfoCmd = BSON("rolesInfo" << providedRoles << "showPrivileges"
-                                                << "asUserFragment");
+                                                << "asUserFragment"
+                                                << "showAuthenticationRestrictions" << true);
 
         BSONObjBuilder cmdResultBuilder;
         const bool cmdOk = Grid::get(opCtx)->catalogClient()->runUserManagementReadCommand(
@@ -187,10 +188,13 @@ Status AuthzManagerExternalStateMongos::getUserDescription(OperationContext* opC
         BSONElement userRoles = cmdResult["roles"];
         BSONElement userInheritedRoles = cmdResult["inheritedRoles"];
         BSONElement userInheritedPrivileges = cmdResult["inheritedPrivileges"];
+        BSONElement userInheritedRestrictions = cmdResult["inheritedAuthenticationRestrictions"];
 
+        // A missing restrictions field must not be treated as "no restrictions".
         if (userRoles.eoo() || userInheritedRoles.eoo() || userInheritedPrivileges.eoo() ||
-            !userRoles.isABSONObj() || !userInheritedRoles.isABSONObj() ||
-            !userInheritedPrivileges.isABSONObj()) {
+            userInheritedRestrictions.eoo() || !userRoles.isABSONObj() ||
+            !userInheritedRoles.isABSONObj() || !userInheritedPrivileges.isABSONObj() ||
+            !userInheritedRestrictions.isABSONObj()) {
             return Status(
                 ErrorCodes::UserDataInconsistent,
                 "Received malformed response to request for X509 roles from config server");
@@ -201,7 +205,9 @@ Status AuthzManagerExternalStateMongos::getUserDescription(OperationContext* opC
                        << userName.getDB() << "credentials" << BSON("external" << true) << "roles"
                        << BSONArray(cmdResult["roles"].Obj()) << "inheritedRoles"
                        << BSONArray(cmdResult["inheritedRoles"].Obj()) << "inheritedPrivileges"
-                       << BSONArray(cmdResult["inheritedPrivileges"].Obj()));
+                       << BSONArray(cmdResult["inheritedPrivileges"].Obj())
+                       << "inheritedAuthenticationRestrictions"
+                       << BSONArray(cmdResult["inheritedAuthenticationRestrictions"].Obj()));
         return Status::OK();
     }
 }
