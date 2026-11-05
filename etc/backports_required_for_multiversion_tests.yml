@@ -47,6 +47,10 @@ last-patch:
       ticket: SERVER-134872
     - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
       ticket: SERVER-137004
+    - test_file: jstests/core/doc_validation/doc_validation_invalid_validators.js
+      ticket: SERVER-136930
+    - test_file: jstests/noPassthrough/profile_filter.js
+      ticket: SERVER-136930
   suites: {}
 
 last-continuous:
@@ -1037,6 +1041,10 @@ last-continuous:
     ticket: SERVER-127745
   - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
     ticket: SERVER-137004
+  - test_file: jstests/core/doc_validation/doc_validation_invalid_validators.js
+    ticket: SERVER-136930
+  - test_file: jstests/noPassthrough/profile_filter.js
+    ticket: SERVER-136930
   suites: null
 last-lts:
   all:
@@ -2106,4 +2114,8 @@ last-lts:
     ticket: SERVER-127745
   - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
     ticket: SERVER-137004
+  - test_file: jstests/core/doc_validation/doc_validation_invalid_validators.js
+    ticket: SERVER-136930
+  - test_file: jstests/noPassthrough/profile_filter.js
+    ticket: SERVER-136930
   suites: null
