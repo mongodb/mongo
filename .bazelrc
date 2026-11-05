@@ -491,9 +491,6 @@ try-import %workspace%/.bazelrc.evergreen
 # local default dev settings
 try-import %workspace%/.bazelrc.common_bes
 
-# local default dev settings
-try-import %workspace%/.bazelrc.mongo_variables
-
 # Used for build profiles and any settings a user wants to consistently use
 try-import %workspace%/.bazelrc.local
 
@@ -547,7 +544,6 @@ build:linux-s390x-rhel10-cross-gcc-arm64 --repo_env=MONGO_LINUX_CROSS_TOOLCHAIN=
 build:linux-ppc64le-cross-gcc --compiler_type=gcc
 build:linux-ppc64le-cross-gcc --linker=lld
 build:linux-ppc64le-cross-gcc --mongo_toolchain_version=v4
-build:linux-ppc64le-cross-gcc --define=MONGO_ARCH=ppc64le
 build:linux-ppc64le-cross-gcc --remote_executor=
 build:linux-ppc64le-cross-gcc --strategy=TestRunner=local
 
