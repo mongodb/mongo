@@ -133,6 +133,7 @@ public:
 ShardsvrDropIndexesCommand::Invocation::Response ShardsvrDropIndexesCommand::Invocation::typedRun(
     OperationContext* opCtx) {
     uassertStatusOK(ShardingState::get(opCtx)->canAcceptShardedCommands());
+    opCtx->setAlwaysInterruptAtStepDownOrUp_UNSAFE();
     CommandHelpers::uassertCommandRunWithMajority(Request::kCommandName, opCtx->getWriteConcern());
 
     // Since this operation is not directly writing locally we need to force its db profile level
