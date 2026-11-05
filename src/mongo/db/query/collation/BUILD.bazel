@@ -116,3 +116,17 @@ mongo_cc_unit_test(
         "//src/mongo/transport:transport_layer_common",
     ],
 )
+
+# Separate binary: the test replaces ICU's allocator, which must happen before ICU is initialized.
+mongo_cc_unit_test(
+    name = "collator_interface_icu_heap_layout_test",
+    srcs = ["//src/mongo/db/query/collation:collator_interface_icu_heap_layout_test.cpp"],
+    tags = [
+        "convert_target",
+        "mongo_unittest_eighth_group",
+    ],
+    deps = [
+        "//src/mongo:base",
+        "//src/mongo/db/query/collation:collator_icu",
+    ],
+)
