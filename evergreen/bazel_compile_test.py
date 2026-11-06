@@ -193,7 +193,6 @@ class BazelCompileTest(unittest.TestCase):
                         "compile_and_archive_dist_test_",
                         "compile_test_and_package_",
                         "compile_test_serial_",
-                        "compile_s390x_cross_and_package_",
                     )
                 )
                 or task["name"] == "crypt_create_lib"

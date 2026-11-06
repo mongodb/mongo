@@ -524,6 +524,7 @@ def mongo_cc_library(
         skip_archive = SKIP_ARCHIVE_ENABLED,
         visibility = visibility,
         deps = deps + cc_deps,
+        target_compatible_with = target_compatible_with,
         exec_properties = exec_properties,
         testonly = testonly,
     )
@@ -712,6 +713,7 @@ def _mongo_cc_binary_and_test(
             "//conditions:default": {},
         }) | select({
             "//bazel/config:remote_link_arm_linux_linkstatic": {"cpp_link.Pool": "arm_linker"},
+            "//bazel/config:remote_link_s390x_cross_linkstatic": {"cpp_link.Pool": "arm_linker"},
             "//conditions:default": {},
         }),
         "env": env | SANITIZER_ENV,
@@ -739,6 +741,7 @@ def _mongo_cc_binary_and_test(
             enable_pdb = PDB_GENERATION_ENABLED,
             deps = all_deps,
             visibility = visibility,
+            target_compatible_with = target_compatible_with,
             exec_properties = exec_properties,
         )
     else:
@@ -752,6 +755,7 @@ def _mongo_cc_binary_and_test(
             enable_pdb = PDB_GENERATION_ENABLED,
             deps = all_deps,
             visibility = visibility,
+            target_compatible_with = target_compatible_with,
             exec_properties = exec_properties,
         )
 

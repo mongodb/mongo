@@ -62,6 +62,25 @@ constraint_setting(name = "distro")
     ]
 ]
 
+# RHEL 9 cross GCC needs the _dl_find_object backport in the newer ARM64
+# worker image. Native build tools still compile on rhel9_arm64, preserving
+# the branch's host headers and libraries.
+constraint_setting(name = "mongo_linux_cross_execution")
+
+constraint_value(
+    name = "use_mongo_linux_cross_execution",
+    constraint_setting = ":mongo_linux_cross_execution",
+)
+
+platform(
+    name = "rhel9_arm64_cross",
+    constraint_values = [":use_mongo_linux_cross_execution"],
+    exec_properties = {
+        "container-image": "docker://quay.io/mongodb/bazel-remote-execution@sha256:94db357316d2d3ea32751a197378c7dbbf825f5afd470e46ba27fdd107a5427f",
+    },
+    parents = [":rhel9_arm64"],
+)
+
 constraint_setting(name = "mongo_windows_toolchain_config")
 
 constraint_value(

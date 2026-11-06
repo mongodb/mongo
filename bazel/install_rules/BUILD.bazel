@@ -1,4 +1,8 @@
+load("@poetry//:dependencies.bzl", "dependency")
+load("@rules_pkg//:pkg.bzl", "pkg_tar")
+load("@rules_python//python:defs.bzl", "py_test")
 load(":archive_name_test.bzl", "archive_name_test_suite")
+load(":test_runfiles.bzl", "test_runfiles")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -9,3 +13,61 @@ exports_files([
 ])
 
 archive_name_test_suite(name = "archive_name_test")
+
+# Generated data exercises the same paths as cross-built extension libraries.
+genrule(
+    name = "runtime_fixture_files",
+    testonly = True,
+    outs = [
+        "test_runfiles_data/test_binary",
+        "test_runfiles_data/test_binary_with_debug",
+        "test_runfiles_data/golden.txt",
+        "test_runfiles_data/libextension.so",
+        "test_runfiles_data/libextension.so.sig",
+        "test_runfiles_data/key.asc",
+    ],
+    cmd = "for output in $(OUTS); do echo runtime-fixture > $$output; done",
+)
+
+filegroup(
+    name = "runtime_fixture_binary",
+    testonly = True,
+    srcs = [
+        "test_runfiles_data/libextension.so",
+        "test_runfiles_data/test_binary",
+    ],
+    data = [
+        "test_runfiles_data/golden.txt",
+        "test_runfiles_data/key.asc",
+        "test_runfiles_data/libextension.so.sig",
+        "test_runfiles_data/test_binary_with_debug",
+    ],
+)
+
+test_runfiles(
+    name = "runtime_fixture_runfiles",
+    testonly = True,
+    srcs = [":runtime_fixture_binary"],
+)
+
+pkg_tar(
+    name = "runtime_fixture_archive",
+    testonly = True,
+    srcs = [":runtime_fixture_runfiles"],
+    extension = "tgz",
+    package_dir = "dist-test",
+)
+
+py_test(
+    name = "test_runfiles_test",
+    srcs = ["test_runfiles_test.py"],
+    data = [
+        ":runtime_fixture_archive",
+        "//etc:evergreen_yml_components/definitions.yml",
+        "//evergreen:resmoke_tests_execute.sh",
+    ],
+    deps = [dependency(
+        "pyyaml",
+        group = "core",
+    )],
+)

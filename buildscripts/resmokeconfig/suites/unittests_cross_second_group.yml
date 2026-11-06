@@ -1,0 +1,12 @@
+test_kind: cpp_unit_test
+
+selector:
+  root: bazel-bin/install/install-mongo_unittest_second_group_test_list.txt
+  # Match unit_test_group2's existing exclusion of tests tagged tracing_test.
+  exclude_files:
+    - bazel-bin/install/bin/span_names_test
+    - bazel-bin/install/bin/span_telemetry_context_impl_test
+    - bazel-bin/install/bin/tracer_provider_service_factory_test
+
+executor:
+  config: {}

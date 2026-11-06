@@ -1,6 +1,7 @@
 """Ensure every cross compiler/runtime pair stays on its own RHEL release."""
 
-load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
+load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
+load("@bazel_tools//tools/build_defs/cc:action_names.bzl", "ACTION_NAMES")
 load(":mongo_linux_cross_toolchain.bzl", "cross_selector")
 load(":mongo_toolchain_flags_v5.bzl", "COMMON_BINDIRS")
 load(":mongo_toolchain_version_v5.bzl", "PPC64LE_GCC_TOOLCHAINS", "S390X_GCC_TOOLCHAINS")
@@ -31,3 +32,35 @@ def _matrix_test_impl(ctx):
     return unittest.end(env)
 
 matrix_test = unittest.make(_matrix_test_impl)
+
+def _s390x_mold_link_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    link_actions = [action for action in analysistest.target_actions(env) if action.mnemonic == "CppLink"]
+    asserts.equals(env, 1, len(link_actions))
+    if link_actions:
+        action = link_actions[0]
+        asserts.true(env, "-fuse-ld=mold" in action.argv)
+        inputs = [file.path for file in action.inputs.to_list()]
+        libraries = [
+            path
+            for path in inputs
+            if path.startswith("external/mongo_s390x_cross_toolchain_v5_") and path.endswith("/stow/gcc-v5/lib64/libatomic.so.1")
+        ]
+        asserts.equals(env, 1, len(libraries))
+        toolchain = ctx.attr._cc_toolchain[cc_common.CcToolchainInfo]
+        features = cc_common.configure_features(ctx = ctx, cc_toolchain = toolchain)
+        linker_env = cc_common.get_environment_variables(
+            feature_configuration = features,
+            action_name = ACTION_NAMES.cpp_link_executable,
+            variables = cc_common.empty_variables(),
+        )
+        if libraries:
+            asserts.equals(env, libraries[0].removesuffix("libatomic.so.1"), linker_env.get("LD_LIBRARY_PATH"))
+    return analysistest.end(env)
+
+# Run with a linux-s390x-rhel*-cross-gcc-arm64 configuration.
+s390x_mold_link_test = analysistest.make(
+    _s390x_mold_link_test_impl,
+    attrs = {"_cc_toolchain": attr.label(default = "@bazel_tools//tools/cpp:current_cc_toolchain")},
+    fragments = ["cpp"],
+)

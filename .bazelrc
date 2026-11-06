@@ -679,8 +679,26 @@ try-import %workspace%/.bazelrc.git
 # GCC cross compilation executes compilation, linking and host tools on ARM64.
 # Target tests must be scheduled on native s390x machines.
 build:linux-s390x-cross-gcc --compiler_type=gcc
-build:linux-s390x-cross-gcc --remote_executor=
+build:linux-s390x-cross-gcc --config=remote_link
+# Use ARM64 RBE workers and their cache for non-release builds. Release configs
+# disable the executor and caching, so their link actions use the local strategy.
+build:linux-s390x-cross-gcc --strategy=CppLink=remote,local
+build:linux-s390x-cross-gcc --strategy=CppArchive=remote,local
+build:linux-s390x-cross-gcc --strategy=SolibSymlink=remote,local
+build:linux-s390x-cross-gcc --strategy=ExtractDebugInfo=remote,local
+build:linux-s390x-cross-gcc --strategy=StripDebugInfo=remote,local
+build:linux-s390x-cross-gcc --modify_execution_info=^(CppLink|CppArchive|SolibSymlink|ExtractDebugInfo|StripDebugInfo)$=-no-remote-cache
 build:linux-s390x-cross-gcc --strategy=TestRunner=local
+
+# Keep cross links and debug processing on the ARM64 build host and out of the
+# remote cache, while compilation continues to use RBE and remote cache. Static
+# s390x outputs exceed RBE's per-action output size limits.
+build:linux-cross-gcc-local-link --strategy=CppLink=local
+build:linux-cross-gcc-local-link --strategy=CppArchive=local
+build:linux-cross-gcc-local-link --strategy=SolibSymlink=local
+build:linux-cross-gcc-local-link --strategy=ExtractDebugInfo=local
+build:linux-cross-gcc-local-link --strategy=StripDebugInfo=local
+build:linux-cross-gcc-local-link --modify_execution_info=^(CppLink|CppArchive|SolibSymlink|ExtractDebugInfo|StripDebugInfo)$=+no-remote-cache
 
 build:linux-s390x-rhel8-cross-gcc-arm64 --config=linux-s390x-cross-gcc
 build:linux-s390x-rhel8-cross-gcc-arm64 --platforms=//bazel/platforms:rhel8_s390x_cross
@@ -691,7 +709,7 @@ build:linux-s390x-rhel8-cross-gcc-arm64 --repo_env=MONGO_LINUX_CROSS_TOOLCHAIN=r
 build:linux-s390x-rhel9-cross-gcc-arm64 --config=linux-s390x-cross-gcc
 build:linux-s390x-rhel9-cross-gcc-arm64 --platforms=//bazel/platforms:rhel9_s390x_cross
 build:linux-s390x-rhel9-cross-gcc-arm64 --host_platform=//bazel/platforms:rhel9_arm64
-build:linux-s390x-rhel9-cross-gcc-arm64 --extra_execution_platforms=//bazel/platforms:rhel9_arm64
+build:linux-s390x-rhel9-cross-gcc-arm64 --extra_execution_platforms=//bazel/platforms:rhel9_arm64,//bazel/platforms:rhel9_arm64_cross
 build:linux-s390x-rhel9-cross-gcc-arm64 --repo_env=MONGO_LINUX_CROSS_TOOLCHAIN=rhel9_s390x_on_rhel9_aarch64
 
 build:linux-s390x-rhel10-cross-gcc-arm64 --config=linux-s390x-cross-gcc
@@ -703,7 +721,8 @@ build:linux-s390x-rhel10-cross-gcc-arm64 --repo_env=MONGO_LINUX_CROSS_TOOLCHAIN=
 # GCC cross compilation executes compilation, linking and host tools on ARM64.
 # Target tests must be scheduled on native ppc64le machines.
 build:linux-ppc64le-cross-gcc --compiler_type=gcc
-build:linux-ppc64le-cross-gcc --remote_executor=
+build:linux-ppc64le-cross-gcc --config=remote_link
+build:linux-ppc64le-cross-gcc --config=linux-cross-gcc-local-link
 build:linux-ppc64le-cross-gcc --strategy=TestRunner=local
 
 build:linux-ppc64le-rhel8-cross-gcc-arm64 --config=linux-ppc64le-cross-gcc
@@ -715,7 +734,7 @@ build:linux-ppc64le-rhel8-cross-gcc-arm64 --repo_env=MONGO_LINUX_CROSS_TOOLCHAIN
 build:linux-ppc64le-rhel9-cross-gcc-arm64 --config=linux-ppc64le-cross-gcc
 build:linux-ppc64le-rhel9-cross-gcc-arm64 --platforms=//bazel/platforms:rhel9_ppc64le_cross
 build:linux-ppc64le-rhel9-cross-gcc-arm64 --host_platform=//bazel/platforms:rhel9_arm64
-build:linux-ppc64le-rhel9-cross-gcc-arm64 --extra_execution_platforms=//bazel/platforms:rhel9_arm64
+build:linux-ppc64le-rhel9-cross-gcc-arm64 --extra_execution_platforms=//bazel/platforms:rhel9_arm64,//bazel/platforms:rhel9_arm64_cross
 build:linux-ppc64le-rhel9-cross-gcc-arm64 --repo_env=MONGO_LINUX_CROSS_TOOLCHAIN=rhel9_ppc64le_on_rhel9_aarch64
 
 build:linux-ppc64le-rhel10-cross-gcc-arm64 --config=linux-ppc64le-cross-gcc

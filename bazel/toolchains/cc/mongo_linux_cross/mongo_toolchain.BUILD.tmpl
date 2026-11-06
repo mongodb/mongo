@@ -251,6 +251,7 @@ mongo_linux_cc_toolchain_config(
     compiler = "gcc",
     dbg = IS_DEBUG_BUILD,
     linker = CHOSEN_LINKER,
+    mold_library_dir = "external/{toolchain_repo_name}/stow/gcc-v5/lib64/",
     distro = "{distro}",
     cpu = "{bazel_toolchain_cpu}",
     builtin_sysroot = BUILTIN_SYSROOT,
@@ -327,7 +328,7 @@ toolchain(
         "@platforms//cpu:arm64",
         "@//bazel/platforms:use_mongo_toolchain",
         "@//bazel/platforms:{distro}",
-    ],
+    ] + (["@//bazel/platforms:use_mongo_linux_cross_execution"] if "{distro}" == "rhel9" else []),
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:{bazel_toolchain_cpu}",

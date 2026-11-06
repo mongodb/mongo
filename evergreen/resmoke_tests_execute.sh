@@ -3,6 +3,12 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 
 cd src
 
+if [[ -n "${test_runfiles_dir:-}" ]]; then
+    export RUNFILES_DIR="$PWD/${test_runfiles_dir}"
+    # Match Bazel's test environment so golden dates are independent of the native host.
+    export TZ=UTC
+fi
+
 # Export these before verbose is set to avoid sharing sensitive info.
 export CEDAR_USERNAME=${cedar_user}
 export CEDAR_API_KEY=${cedar_api_key}

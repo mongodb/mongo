@@ -15,15 +15,24 @@ libstdc++ and libgcc for the target. The sysroot supplies target glibc, CRT file
 system libraries. Only target directories are added to the cross compiler's header and library
 search paths. Cross-GCC 14.2 and target runtimes come from the newer archive; linking uses
 LLD 19.1.7 from v8.3's existing ARM64 v5 toolchain. Its linker and shared libraries are declared
-as action inputs. The native ARM64 toolchain also builds tools such as protoc. Compilation and
-linking run on the ARM64 host; remote execution is disabled until RBE workers can consume the new
-GCC archives. The target sysroot is extracted separately; native execution tools keep using the host's headers and libraries.
+as action inputs. The native ARM64 toolchain also builds tools such as protoc. Non-release
+compilation uses RBE and remote caching. PowerPC and static s390x linking run locally on ARM64;
+dynamic s390x linking uses RBE. Release builds retain local ARM64 execution and disabled caching
+through `public-release-local`. The target sysroot is extracted separately; native execution tools
+keep using the host's headers and libraries.
 
-Evergreen applies the cross configuration only on ARM64 hosts. The same variants continue to compile
-and execute unit tests and dbtests with native GCC on the target architecture. The native Python
-environment is uploaded separately so downstream IBM tests never consume the ARM64 Python
-environment. Shared variants use their own archive and environment paths. A native task records the
-cross-built mongod version.
+RHEL 9 cross compilation uses a newer published RHEL 9 ARM64 RBE image whose glibc
+provides the `_dl_find_object@GLIBC_2.35` symbol required by cross GCC. A separate
+execution-platform constraint selects this image only for the cross toolchain;
+native ARM64 tools retain the branch's original RHEL 9 environment. The IBM target
+sysroot and local-link settings remain the same.
+
+Evergreen applies the cross configuration only on ARM64 hosts. s390x and PPC test binaries are
+cross-compiled, archived, and executed on native IBM hosts. A single build task produces eight
+separate unit-test archives, which native workers execute in parallel. Integration suites also run
+as separate native tasks. The native Python environment is uploaded separately so downstream IBM tests never consume
+the ARM64 Python environment. Shared variants use their own archive and environment paths. A native
+task records the cross-built mongod version.
 
 ## Validation and publication
 

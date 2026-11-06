@@ -10,6 +10,7 @@ load("//bazel:mongo_src_rules.bzl", "SANITIZER_DATA", "SANITIZER_ENV")
 load("//bazel:separate_debug.bzl", "TagInfo")
 load("//bazel/install_rules:pretty_printer_tests.bzl", "mongo_pretty_printer_test")
 load("//bazel/install_rules:providers.bzl", "TestBinaryInfo")
+load("//bazel/install_rules:test_runfiles.bzl", "test_runfiles")
 load("//bazel/toolchains/cc:mongo_errors.bzl", "DWP_ERROR_MESSAGE")
 load("//bazel:transitions.bzl", "extensions_transition")
 
@@ -499,6 +500,7 @@ def mongo_install(
         package_extract_name = "dist-test",
         publish_debug_in_stripped = False,
         try_zstd = False,
+        archive_runfiles = False,
         **kwargs):
     """Perform install actions
 
@@ -615,9 +617,19 @@ def mongo_install(
             testonly = testonly,
         )
 
+        archive_srcs = [install_target + "_files", install_target + "_licenses"]
+        if archive_runfiles and install_type != "-debug":
+            test_runfiles(
+                name = install_target + "_runfiles",
+                srcs = modified_srcs,
+                testonly = testonly,
+                target_compatible_with = target_compatible_with,
+            )
+            archive_srcs.append(install_target + "_runfiles")
+
         pkg_zip(
             name = "archive-" + name + install_type + "_zip",
-            srcs = [install_target + "_files", install_target + "_licenses"],
+            srcs = archive_srcs,
             package_dir = package_extract_name,
             package_file_name = name + install_type + ".zip",
             exec_properties = {
@@ -642,7 +654,7 @@ def mongo_install(
         # package up the the install into an archive.
         pkg_tar(
             name = "archive-" + name + install_type + "_tar",
-            srcs = [install_target + "_files", install_target + "_licenses"],
+            srcs = archive_srcs,
             compressor = compressor,
             package_dir = package_extract_name,
             package_file_name = name + install_type + ".tgz",
@@ -664,7 +676,7 @@ def mongo_install(
         if try_zstd:
             pkg_tar(
                 name = "archive-" + name + install_type + "_zst",
-                srcs = [install_target + "_files", install_target + "_licenses"],
+                srcs = archive_srcs,
                 compressor = "@zstd//:bin",
                 package_dir = package_extract_name,
                 package_file_name = name + install_type + ".zst",

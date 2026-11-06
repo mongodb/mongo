@@ -811,6 +811,15 @@ selects.config_setting_group(
     ],
 )
 
+selects.config_setting_group(
+    name = "remote_link_s390x_cross_linkstatic",
+    match_all = [
+        ":remote_link_enabled",
+        ":linkstatic_enabled",
+        "//bazel/platforms:use_mongo_s390x_cross_toolchain",
+    ],
+)
+
 # ==========
 # remote test
 # ==========

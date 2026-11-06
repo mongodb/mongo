@@ -1140,7 +1140,7 @@ def _impl(ctx):
         env_sets = [
             env_set(
                 actions = all_link_actions,
-                env_entries = [env_entry(key = "LD_LIBRARY_PATH", value = "external/mongo_toolchain_v5/stow/gcc-v5/lib64/")],
+                env_entries = [env_entry(key = "LD_LIBRARY_PATH", value = ctx.attr.mold_library_dir)],
             ),
         ],
     )
@@ -2061,6 +2061,7 @@ mongo_linux_cc_toolchain_config = rule(
         "compiler": attr.string(mandatory = True),
         "dbg": attr.bool(mandatory = True),
         "linker": attr.string(mandatory = True),
+        "mold_library_dir": attr.string(default = "external/mongo_toolchain_v5/stow/gcc-v5/lib64/"),
         "distro": attr.string(mandatory = False),
         "extra_cflags": attr.string_list(mandatory = False),
         "extra_cxxflags": attr.string_list(mandatory = False),
