@@ -47,6 +47,8 @@ last-patch:
       ticket: SERVER-130498
     - test_file: jstests/sharding/localhostAuthBypass.js
       ticket: SERVER-134872
+    - test_file: jstests/sharding/resharding_recipient_buildindex_stepup_deadlock.js
+      ticket: SERVER-127745
     - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
       ticket: SERVER-137004
     - test_file: jstests/core/doc_validation/doc_validation_invalid_validators.js
