@@ -14,8 +14,8 @@
 
 namespace mongo::sbe::value {
 
-int getApproximateSize(TypeTags tag, Value val) {
-    int result = sizeof(tag) + sizeof(val);
+size_t getApproximateSize(TypeTags tag, Value val) {
+    size_t result = sizeof(tag) + sizeof(val);
     switch (tag) {
         // These are shallow types.
         case TypeTags::Nothing:

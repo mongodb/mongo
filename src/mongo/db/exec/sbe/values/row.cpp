@@ -681,9 +681,9 @@ RowType RowBase<RowType>::deserializeFromKeyString(const key_string::Value& keyS
 }
 
 template <typename RowType>
-int RowBase<RowType>::memUsageForSorter() const {
+size_t RowBase<RowType>::memUsageForSorter() const {
     const RowType& self = *static_cast<const RowType*>(this);
-    int result = sizeof(MaterializedRow);
+    size_t result = sizeof(MaterializedRow);
 
     for (size_t idx = 0; idx < self.size(); ++idx) {
         auto [tag, val] = self.getViewOfValue(idx);

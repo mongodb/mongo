@@ -282,8 +282,8 @@ public:
         }
         return value::ValueBlock::tryMax();
     }
-    int getApproximateSize() const final {
-        int result = sizeof(*this);
+    size_t getApproximateSize() const final {
+        size_t result = sizeof(*this);
         for (size_t i = 0; i < _vals.size(); ++i) {
             result += sbe::value::getApproximateSize(_tags[i], _vals[i]);
         }

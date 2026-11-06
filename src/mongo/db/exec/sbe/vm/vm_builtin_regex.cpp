@@ -175,7 +175,7 @@ value::TagValueMaybeOwned ByteCode::builtinRegexFindAll(ArityType arity) {
     value::TagValueOwned arr{value::makeNewArray()};
     auto arrayView = value::getArrayView(arr.value());
 
-    int resultSize = 0;
+    size_t resultSize = 0;
     do {
         auto match = pcreNextMatch(pcre, inputString, startBytePos, codePointPos, false);
 

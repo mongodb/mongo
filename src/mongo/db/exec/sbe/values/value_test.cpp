@@ -3,10 +3,13 @@
 
 #include "mongo/db/exec/sbe/values/value.h"
 
+#include "mongo/base/data_type_endian.h"
+#include "mongo/base/data_view.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/sbe/sort_spec.h"
 #include "mongo/db/exec/sbe/values/util.h"
+#include "mongo/db/exec/sbe/values/value_size.h"
 #include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/db/query/stage_builder/sbe/tests/sbe_builder_test_fixture.h"
 #include "mongo/unittest/unittest.h"
@@ -15,6 +18,7 @@
 #include <limits>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 
 
 namespace mongo::sbe {
@@ -597,5 +601,37 @@ TEST(SbeNumericCastTest, TagValueViewOverload) {
     ValueGuard guard{decTag, decVal};
     TagValueView vDec{decTag, decVal};
     ASSERT_EQ(numericCast<Decimal128>(vDec), Decimal128("3.14"));
+}
+
+TEST(SbeValueSizeTest, ApproximateSizeReturnsSizeT) {
+    static_assert(
+        std::is_same_v<decltype(value::getApproximateSize(value::TypeTags::Nothing, 0)), size_t>);
+}
+
+// The size of a bsonObject is read from the length in its 4-byte header, so a header alone is
+// enough to describe a value that is larger than what an int can hold. Only the header is read, so
+// no large allocation is needed.
+TEST(SbeValueSizeTest, ApproximateSizeDoesNotOverflowInt) {
+    const size_t kFixedSize = sizeof(value::TypeTags) + sizeof(value::Value);
+    auto sizeOfBsonObjectWithLength = [](uint32_t length) {
+        char header[sizeof(uint32_t)];
+        DataView(header).write(tagLittleEndian(length));
+        return value::getApproximateSize(value::TypeTags::bsonObject,
+                                         value::bitcastFrom<const char*>(header));
+    };
+
+    // The largest size that fits in an int.
+    const uint32_t kMaxIntLength =
+        static_cast<uint32_t>(std::numeric_limits<int>::max()) - kFixedSize;
+    ASSERT_EQ(sizeOfBsonObjectWithLength(kMaxIntLength),
+              static_cast<size_t>(std::numeric_limits<int>::max()));
+
+    // One byte more used to wrap to a negative int.
+    ASSERT_EQ(sizeOfBsonObjectWithLength(kMaxIntLength + 1),
+              static_cast<size_t>(std::numeric_limits<int>::max()) + 1);
+
+    // A value of about 4GB used to wrap to a negative int as well.
+    constexpr uint32_t kFourGBLength = 0xF0000000u;
+    ASSERT_EQ(sizeOfBsonObjectWithLength(kFourGBLength), kFixedSize + kFourGBLength);
 }
 }  // namespace mongo::sbe

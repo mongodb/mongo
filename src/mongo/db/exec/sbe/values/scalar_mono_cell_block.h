@@ -31,7 +31,7 @@ public:
         return emptyPositionInfo;
     }
 
-    int getApproximateSize() const override {
+    size_t getApproximateSize() const override {
         return sizeof(*this) + _block.getApproximateSize();
     }
 

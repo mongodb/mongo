@@ -193,7 +193,7 @@ public:
         return value::rawToView(_maxVal);
     }
 
-    int getApproximateSize() const final {
+    size_t getApproximateSize() const final {
         return sizeof(*this) + sbe::value::getApproximateSize(_minVal.first, _minVal.second) +
             sbe::value::getApproximateSize(_maxVal.first, _maxVal.second);
     }
@@ -4494,7 +4494,7 @@ public:
         return 0;
     }
 
-    int getApproximateSize() const final {
+    size_t getApproximateSize() const final {
         return sizeof(*this);
     }
 
