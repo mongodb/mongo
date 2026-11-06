@@ -49,17 +49,10 @@ version here, used throughout:
 VERSION=8.3
 ```
 
-### Copybara configuration
+### Copybara cleanup
 
-Run the following automation in the private repo and verify results:
-
-```sh
-sed -i "s/master/v$VERSION/g" buildscripts/copybara/copy.bara.sky buildscripts/copybara/sync_repo_with_copybara.py
-```
-
-In the private repo, `buildscripts/copybara/copy.bara.sky` and
-`buildscripts/copybara/sync_repo_with_copybara.py` should have their `"master"` branch references
-replaced with the new branch name.
+Copybara configuration and synchronization are maintained on master. Remove the Copybara scripts,
+configuration, tests, and Evergreen components when cutting a release branch.
 
 ### Evergreen YAML configurations
 

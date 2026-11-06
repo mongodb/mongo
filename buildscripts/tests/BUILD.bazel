@@ -66,21 +66,6 @@ mongo_toolchain_py_cxx_test(
 )
 
 py_test(
-    name = "test_sync_repo_with_copybara",
-    srcs = [
-        "test_sync_repo_with_copybara.py",
-    ],
-    data = [
-        "//buildscripts/copybara:copybara_config_files",
-        "//etc:evergreen_yml_components/copybara/copybara_gen.yml",
-    ],
-    visibility = ["//visibility:public"],
-    deps = [
-        "//buildscripts/copybara",
-    ],
-)
-
-py_test(
     name = "test_activate_task",
     srcs = ["test_activate_task.py"],
     visibility = ["//visibility:public"],

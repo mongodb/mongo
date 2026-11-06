@@ -327,16 +327,6 @@ class LintRunner:
             return False
         return True
 
-    def check_copybara_generated_evergreen(self, *, fix: bool, dry_run: bool) -> None:
-        print("Checking generated Copybara Evergreen yaml...")
-        if fix and not dry_run:
-            if self.run_bazel("//buildscripts/copybara:generate_evergreen"):
-                print("Generated Copybara Evergreen yaml has been updated")
-            return
-
-        if self.run_bazel("//buildscripts/copybara:generate_evergreen", ["--check"]):
-            print("Generated Copybara Evergreen yaml is up to date")
-
     def lint_resmoke_suite_tests(self, *, fix: bool, dry_run: bool) -> None:
         print("Checking Evergreen/Bazel resmoke tag parity...")
         # Run the resmoke_suite_test tags query here (outside the sub-tool's `bazel run`) to avoid
@@ -702,23 +692,6 @@ def _get_rules_lint_targets_for_changed_files(
     )
 
 
-def _should_check_copybara_generated_evergreen(lint_all: bool, files_to_lint: list[str]) -> bool:
-    """Return whether lint should check the generated Copybara Evergreen YAML."""
-    if lint_all:
-        return True
-
-    copybara_prefixes = (
-        "buildscripts/copybara/",
-        "etc/evergreen_yml_components/copybara/",
-    )
-    copybara_files = {
-        "etc/evergreen.yml",
-    }
-    return any(
-        file in copybara_files or file.startswith(copybara_prefixes) for file in files_to_lint
-    )
-
-
 def _file_defines_resmoke_suite_test(path: str) -> bool:
     """Return whether the given BUILD file references a resmoke_suite_test target."""
     try:
@@ -885,12 +858,6 @@ def run_rules_lint(bazel_bin: str, args: list[str]):
 
     if lint_all or "poetry.lock" in files_to_lint or "pyproject.toml" in files_to_lint:
         lr.run_bazel("//buildscripts:poetry_lock_check")
-
-    if _should_check_copybara_generated_evergreen(lint_all, files_to_lint):
-        lr.check_copybara_generated_evergreen(
-            fix=parsed_args.fix,
-            dry_run=parsed_args.dry_run,
-        )
 
     if lint_all or any(file.endswith(".yml") for file in files_to_lint):
         print("Linting evergreen yaml...")

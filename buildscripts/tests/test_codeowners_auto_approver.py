@@ -63,8 +63,8 @@ class TestCodeownersAutoApprover(unittest.TestCase):
                 with self.subTest(parser=parser_cls.__name__):
                     parser = parser_cls()
                     result = parser.parse(
-                        "buildscripts/copybara",
-                        "buildscripts/copybara/OWNERS.yml",
+                        "buildscripts/example_tools",
+                        "buildscripts/example_tools/OWNERS.yml",
                         deepcopy(self.contents),
                     )
                     self.assertEqual(len(result), 1)
@@ -80,8 +80,8 @@ class TestCodeownersAutoApprover(unittest.TestCase):
                 with self.subTest(parser=parser_cls.__name__):
                     parser = parser_cls()
                     result = parser.parse(
-                        "buildscripts/copybara",
-                        "buildscripts/copybara/OWNERS.yml",
+                        "buildscripts/example_tools",
+                        "buildscripts/example_tools/OWNERS.yml",
                         deepcopy(contents),
                     )
                     self.assertEqual(len(result), 1)

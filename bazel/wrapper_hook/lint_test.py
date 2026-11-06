@@ -404,25 +404,25 @@ class RunRulesLintTest(unittest.TestCase):
 class ExistingPythonFilesTest(unittest.TestCase):
     def test_filters_deleted_python_paths(self):
         files_to_lint = [
-            "buildscripts/sync_repo_with_copybara.py",
-            "buildscripts/copybara/sync_repo_with_copybara.py",
+            "buildscripts/removed_tool.py",
+            "buildscripts/example_tools/example_tool.py",
             "docs/branching/README.md",
         ]
 
         with mock.patch.object(
             lint.os.path,
             "exists",
-            side_effect=lambda path: path == "buildscripts/copybara/sync_repo_with_copybara.py",
+            side_effect=lambda path: path == "buildscripts/example_tools/example_tool.py",
         ):
             self.assertEqual(
                 lint._get_existing_python_files(files_to_lint),
-                ["buildscripts/copybara/sync_repo_with_copybara.py"],
+                ["buildscripts/example_tools/example_tool.py"],
             )
 
     def test_maps_main_repo_source_label_to_workspace_path(self):
         self.assertEqual(
-            lint._source_label_to_workspace_path("//buildscripts/copybara:generate_evergreen.py"),
-            "buildscripts/copybara/generate_evergreen.py",
+            lint._source_label_to_workspace_path("//buildscripts/example_tools:example_tool.py"),
+            "buildscripts/example_tools/example_tool.py",
         )
 
     def test_maps_local_repository_source_label_to_workspace_path(self):
@@ -435,18 +435,18 @@ class ExistingPythonFilesTest(unittest.TestCase):
         self.assertEqual(
             lint._get_rules_lint_source_labels_for_changed_files(
                 [
-                    "buildscripts/copybara/generate_evergreen.py",
+                    "buildscripts/example_tools/example_tool.py",
                     "buildscripts/bazel_rules_mongo/codeowners/parsers/owners_v1.py",
                     "etc/evergreen.yml",
                 ],
                 [
-                    "//buildscripts/copybara:generate_evergreen.py",
+                    "//buildscripts/example_tools:example_tool.py",
                     "@bazel_rules_mongo//codeowners:parsers/owners_v1.py",
                     "//etc:evergreen.yml",
                 ],
             ),
             [
-                "//buildscripts/copybara:generate_evergreen.py",
+                "//buildscripts/example_tools:example_tool.py",
                 "@bazel_rules_mongo//codeowners:parsers/owners_v1.py",
             ],
         )
@@ -464,7 +464,7 @@ class ExistingPythonFilesTest(unittest.TestCase):
                 [
                     "bazel",
                     "query",
-                    'kind(".* rule", same_pkg_direct_rdeps(//buildscripts/copybara:generate_evergreen.py))',
+                    'kind(".* rule", same_pkg_direct_rdeps(//buildscripts/example_tools:example_tool.py))',
                     "--output=label",
                 ],
             )
@@ -475,8 +475,8 @@ class ExistingPythonFilesTest(unittest.TestCase):
                 args,
                 0,
                 stdout=(
-                    "//buildscripts/copybara:generate_evergreen\n"
-                    "//buildscripts/copybara:generate_evergreen_test\n"
+                    "//buildscripts/example_tools:example_tool\n"
+                    "//buildscripts/example_tools:example_tool_test\n"
                 ),
             )
 
@@ -484,11 +484,11 @@ class ExistingPythonFilesTest(unittest.TestCase):
             self.assertEqual(
                 lint._get_rules_lint_targets_for_source_labels(
                     "bazel",
-                    ["//buildscripts/copybara:generate_evergreen.py"],
+                    ["//buildscripts/example_tools:example_tool.py"],
                 ),
                 [
-                    "//buildscripts/copybara:generate_evergreen",
-                    "//buildscripts/copybara:generate_evergreen_test",
+                    "//buildscripts/example_tools:example_tool",
+                    "//buildscripts/example_tools:example_tool_test",
                 ],
             )
 
@@ -496,82 +496,20 @@ class ExistingPythonFilesTest(unittest.TestCase):
         with mock.patch.object(
             lint,
             "_get_rules_lint_targets_for_source_labels",
-            return_value=["//buildscripts/copybara:generate_evergreen"],
+            return_value=["//buildscripts/example_tools:example_tool"],
         ) as mock_get_targets:
             self.assertEqual(
                 lint._get_rules_lint_targets_for_changed_files(
                     "bazel",
-                    ["buildscripts/copybara/generate_evergreen.py"],
-                    ["//buildscripts/copybara:generate_evergreen.py"],
+                    ["buildscripts/example_tools/example_tool.py"],
+                    ["//buildscripts/example_tools:example_tool.py"],
                 ),
-                ["//buildscripts/copybara:generate_evergreen"],
+                ["//buildscripts/example_tools:example_tool"],
             )
 
         mock_get_targets.assert_called_once_with(
             "bazel",
-            ["//buildscripts/copybara:generate_evergreen.py"],
-        )
-
-
-class CopybaraGeneratedEvergreenCheckTest(unittest.TestCase):
-    def test_runs_for_lint_all(self):
-        self.assertTrue(lint._should_check_copybara_generated_evergreen(True, []))
-
-    def test_runs_for_copybara_config_change(self):
-        self.assertTrue(
-            lint._should_check_copybara_generated_evergreen(
-                False,
-                ["buildscripts/copybara/v8_2.sky"],
-            )
-        )
-
-    def test_runs_for_generated_copybara_yaml_change(self):
-        self.assertTrue(
-            lint._should_check_copybara_generated_evergreen(
-                False,
-                ["etc/evergreen_yml_components/copybara/copybara_gen.yml"],
-            )
-        )
-
-    def test_skips_unrelated_files(self):
-        self.assertFalse(
-            lint._should_check_copybara_generated_evergreen(
-                False,
-                ["src/mongo/db/query/query.cpp"],
-            )
-        )
-
-    def test_check_mode_runs_generated_yaml_check(self):
-        runner = lint.LintRunner(keep_going=False, bazel_bin="bazel")
-
-        with mock.patch.object(runner, "run_bazel", return_value=True) as mock_run_bazel:
-            with contextlib.redirect_stdout(io.StringIO()):
-                runner.check_copybara_generated_evergreen(fix=False, dry_run=False)
-
-        mock_run_bazel.assert_called_once_with(
-            "//buildscripts/copybara:generate_evergreen",
-            ["--check"],
-        )
-
-    def test_fix_mode_runs_generated_yaml_writer(self):
-        runner = lint.LintRunner(keep_going=False, bazel_bin="bazel")
-
-        with mock.patch.object(runner, "run_bazel", return_value=True) as mock_run_bazel:
-            with contextlib.redirect_stdout(io.StringIO()):
-                runner.check_copybara_generated_evergreen(fix=True, dry_run=False)
-
-        mock_run_bazel.assert_called_once_with("//buildscripts/copybara:generate_evergreen")
-
-    def test_fix_dry_run_keeps_generated_yaml_check_only(self):
-        runner = lint.LintRunner(keep_going=False, bazel_bin="bazel")
-
-        with mock.patch.object(runner, "run_bazel", return_value=True) as mock_run_bazel:
-            with contextlib.redirect_stdout(io.StringIO()):
-                runner.check_copybara_generated_evergreen(fix=True, dry_run=True)
-
-        mock_run_bazel.assert_called_once_with(
-            "//buildscripts/copybara:generate_evergreen",
-            ["--check"],
+            ["//buildscripts/example_tools:example_tool.py"],
         )
 
 
