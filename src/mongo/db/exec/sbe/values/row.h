@@ -100,7 +100,7 @@ public:
     };
     static RowType deserializeForSorter(BufReader& buf, const SorterDeserializeSettings& settings);
     void serializeForSorter(BufBuilder& buf) const;
-    int memUsageForSorter() const;
+    size_t memUsageForSorter() const;
     auto getOwned() const {
         auto result = *static_cast<const RowType*>(this);
         result.makeOwned();
@@ -423,7 +423,7 @@ private:
 
 typedef RowHasher<MaterializedRow> MaterializedRowHasher;
 
-int getApproximateSize(TypeTags tag, Value val);
+size_t getApproximateSize(TypeTags tag, Value val);
 
 typedef std::conditional<true, int, int> myint;
 

@@ -634,8 +634,8 @@ RowType RowBase<RowType>::deserializeFromKeyString(const KeyString::Value& keySt
     return result;
 }
 
-int getApproximateSize(TypeTags tag, Value val) {
-    int result = sizeof(tag) + sizeof(val);
+size_t getApproximateSize(TypeTags tag, Value val) {
+    size_t result = sizeof(tag) + sizeof(val);
     switch (tag) {
         // These are shallow types.
         case TypeTags::Nothing:
@@ -774,9 +774,9 @@ int getApproximateSize(TypeTags tag, Value val) {
 }
 
 template <typename RowType>
-int RowBase<RowType>::memUsageForSorter() const {
+size_t RowBase<RowType>::memUsageForSorter() const {
     const RowType& self = *static_cast<const RowType*>(this);
-    int result = sizeof(MaterializedRow);
+    size_t result = sizeof(MaterializedRow);
 
     for (size_t idx = 0; idx < self.size(); ++idx) {
         auto [tag, val] = self.getViewOfValue(idx);

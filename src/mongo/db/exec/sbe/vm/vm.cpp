@@ -2567,7 +2567,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAddToArrayCapped
     invariant(arr->size() == static_cast<size_t>(AggArrayWithSize::kLast));
 
     // Check that the accumulated size of the array doesn't exceed the limit.
-    int elemSize = value::getApproximateSize(tagNewElem, valNewElem);
+    const auto elemSize = static_cast<int64_t>(value::getApproximateSize(tagNewElem, valNewElem));
     auto [tagAccSize, valAccSize] =
         arr->getAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues));
     invariant(tagAccSize == value::TypeTags::NumberInt64);
@@ -4060,9 +4060,10 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggConcatArraysC
         tassert(7039517, "expected 64-bit int", tagNewSize == value::TypeTags::NumberInt64);
         const int64_t currentSize = value::bitcastTo<int64_t>(valAccSize);
         const int64_t newSize = value::bitcastTo<int64_t>(valNewSize);
-        const int64_t totalSize = currentSize + newSize;
 
-        if (totalSize >= static_cast<int64_t>(sizeCap)) {
+        // Compare against the remaining capacity so that the sum itself cannot overflow.
+        const int64_t cap = static_cast<int64_t>(sizeCap);
+        if (currentSize >= cap || newSize >= cap - currentSize) {
             uasserted(ErrorCodes::ExceededMemoryLimit,
                       str::stream() << "Used too much memory for a single array. Memory limit: "
                                     << sizeCap << ". Concatentating array of " << arr->size()
@@ -4073,7 +4074,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggConcatArraysC
         // We are still under the size limit. Set the new total size in the accumulator.
         arr->setAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues),
                    value::TypeTags::NumberInt64,
-                   value::bitcastFrom<int64_t>(totalSize));
+                   value::bitcastFrom<int64_t>(currentSize + newSize));
     }
 
     auto [tagAccArr, valAccArr] = arr->getAt(static_cast<size_t>(AggArrayWithSize::kValues));
@@ -4571,21 +4572,17 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::aggSetUnionCappedImpl(
     tassert(
         7039525, "expected value of type 'ArraySet'", tagNewValSet == value::TypeTags::ArraySet);
 
-
     value::arrayForEach<true>(
         tagNewValSet, valNewValSet, [&](value::TypeTags elTag, value::Value elVal) {
-            int elemSize = value::getApproximateSize(elTag, elVal);
             bool inserted = accArrSet->push_back(elTag, elVal);
 
             if (inserted) {
-                currentSize += elemSize;
-                if (currentSize >= static_cast<int64_t>(sizeCap)) {
-                    uasserted(ErrorCodes::ExceededMemoryLimit,
-                              str::stream()
-                                  << "Used too much memory for a single array. Memory limit: "
-                                  << sizeCap << ". Current set has " << accArrSet->size()
-                                  << " elements and is " << currentSize << " bytes.");
-                }
+                currentSize += value::getApproximateSize(elTag, elVal);
+                uassert(ErrorCodes::ExceededMemoryLimit,
+                        str::stream() << "Used too much memory for a single array. Memory limit: "
+                                      << sizeCap << ". Current set has " << accArrSet->size()
+                                      << " elements and is " << currentSize << " bytes.",
+                        currentSize < static_cast<int64_t>(sizeCap));
             }
         });
 
@@ -4980,7 +4977,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinRegexFindAll(Ari
     value::ValueGuard arrGuard{arrTag, arrVal};
     auto arrayView = value::getArrayView(arrVal);
 
-    int resultSize = 0;
+    int64_t resultSize = 0;
     do {
         auto [_, matchTag, matchVal] =
             pcreNextMatch(pcre, inputString, startBytePos, codePointPos, false);
@@ -4993,7 +4990,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinRegexFindAll(Ari
             return {false, value::TypeTags::Nothing, 0};
         }
 
-        resultSize += getApproximateSize(matchTag, matchVal);
+        resultSize += static_cast<int64_t>(getApproximateSize(matchTag, matchVal));
         uassert(5126606,
                 "$regexFindAll: the size of buffer to store output exceeded the 64MB limit",
                 resultSize <= mongo::BufferMaxSize);
