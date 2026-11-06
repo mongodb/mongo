@@ -141,7 +141,7 @@ struct CellBlock {
      */
     virtual const std::vector<int32_t>& filterPositionInfo() = 0;
 
-    virtual int getApproximateSize() const = 0;
+    virtual size_t getApproximateSize() const = 0;
 };
 
 /*
@@ -156,9 +156,8 @@ struct MaterializedCellBlock : public CellBlock {
         return _filterPosInfo;
     }
 
-    int getApproximateSize() const override {
-        int result = sizeof(*this);
-        result += static_cast<int>(_filterPosInfo.capacity() * sizeof(int32_t));
+    size_t getApproximateSize() const override {
+        size_t result = sizeof(*this) + _filterPosInfo.capacity() * sizeof(int32_t);
         if (_deblocked) {
             result += _deblocked->getApproximateSize();
         }

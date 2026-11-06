@@ -28,19 +28,24 @@
  */
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <ostream>
+#include <string>
 #include <utility>
 
+#include "mongo/base/error_codes.h"
 #include "mongo/base/string_data.h"
 #include "mongo/db/exec/sbe/sbe_unittest.h"
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/exec/sbe/values/value_printer.h"
+#include "mongo/db/exec/sbe/values/value_size.h"
 #include "mongo/db/exec/sbe/vm/label.h"
 #include "mongo/db/exec/sbe/vm/vm.h"
 #include "mongo/db/exec/sbe/vm/vm_printer.h"
 #include "mongo/unittest/framework.h"
 #include "mongo/unittest/golden_test.h"
+#include "mongo/util/assert_util.h"
 
 namespace mongo::sbe {
 
@@ -997,5 +1002,198 @@ TEST_F(SBECodeFragmentTest, LabelJumpNotNothing) {
     }
 }
 
+namespace {
+using vm::AggMultiElems;
+
+// Builds the accumulator state array that 'updateAndCheckMemUsage()' updates in place. Only the
+// memory usage and memory limit slots are meaningful, the others are placeholders.
+value::Array makeAggMultiState(int32_t memUsage, int32_t memLimit) {
+    value::Array state;
+    for (size_t i = 0; i < static_cast<size_t>(AggMultiElems::kSizeOfArray); ++i) {
+        state.push_back(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(0));
+    }
+    state.setAt(static_cast<size_t>(AggMultiElems::kMemUsage),
+                value::TypeTags::NumberInt32,
+                value::bitcastFrom<int32_t>(memUsage));
+    state.setAt(static_cast<size_t>(AggMultiElems::kMemLimit),
+                value::TypeTags::NumberInt32,
+                value::bitcastFrom<int32_t>(memLimit));
+    return state;
+}
+
+int32_t storedMemUsage(const value::Array& state) {
+    auto [tag, val] = state.getAt(static_cast<size_t>(AggMultiElems::kMemUsage));
+    ASSERT(tag == value::TypeTags::NumberInt32);
+    return value::bitcastTo<int32_t>(val);
+}
+}  // namespace
+
+// The delta is an int64_t and may not be representable as an int32_t. Narrowing it would wrap it to
+// a small or negative number that passes the limit check.
+TEST(UpdateAndCheckMemUsageTest, DeltaAboveInt32MaxExceedsLimit) {
+    constexpr int32_t kLimit = std::numeric_limits<int32_t>::max();
+    constexpr int32_t kInitialUsage = 7;
+    auto state = makeAggMultiState(kInitialUsage, kLimit);
+
+    // Just above INT32_MAX: narrowed to 32 bits this is INT32_MIN.
+    const int64_t justAboveInt32Max = int64_t{std::numeric_limits<int32_t>::max()} + 1;
+    ASSERT_THROWS_CODE(vm::updateAndCheckMemUsage(&state, kInitialUsage, justAboveInt32Max, kLimit),
+                       DBException,
+                       ErrorCodes::ExceededMemoryLimit);
+    ASSERT_EQ(storedMemUsage(state), kInitialUsage);
+
+    // Narrowed to 32 bits this is 10, which is far below the limit.
+    const int64_t wrapsToSmall = (int64_t{1} << 32) + 10;
+    ASSERT_THROWS_CODE(vm::updateAndCheckMemUsage(&state, kInitialUsage, wrapsToSmall, kLimit),
+                       DBException,
+                       ErrorCodes::ExceededMemoryLimit);
+    ASSERT_EQ(storedMemUsage(state), kInitialUsage);
+}
+
+// Both operands fit in an int32_t but their sum does not, so the addition itself has to be done in
+// 64 bits.
+TEST(UpdateAndCheckMemUsageTest, SumAboveInt32MaxExceedsLimit) {
+    constexpr int32_t kLimit = std::numeric_limits<int32_t>::max();
+    constexpr int32_t kInitialUsage = std::numeric_limits<int32_t>::max() - 10;
+    auto state = makeAggMultiState(kInitialUsage, kLimit);
+
+    // In 32-bit arithmetic this wraps to a negative number.
+    ASSERT_THROWS_CODE(vm::updateAndCheckMemUsage(&state, kInitialUsage, 100, kLimit),
+                       DBException,
+                       ErrorCodes::ExceededMemoryLimit);
+    ASSERT_EQ(storedMemUsage(state), kInitialUsage);
+
+    // A sum that stays below the limit is stored and returned unchanged.
+    const int32_t updated = vm::updateAndCheckMemUsage(&state, kInitialUsage, 5, kLimit);
+    ASSERT_EQ(updated, kInitialUsage + 5);
+    ASSERT_EQ(storedMemUsage(state), kInitialUsage + 5);
+}
+
+// Replacing an element reports a negative delta, which has to lower the stored usage.
+TEST(UpdateAndCheckMemUsageTest, NegativeDeltaLowersUsage) {
+    constexpr int32_t kLimit = 10'000;
+    auto state = makeAggMultiState(1'000, kLimit);
+
+    const int32_t updated = vm::updateAndCheckMemUsage(&state, 1'000, -400, kLimit);
+    ASSERT_EQ(updated, 600);
+    ASSERT_EQ(storedMemUsage(state), 600);
+}
+
+// A negative delta that brings a usage near INT32_MAX back down must not be rejected by the limit
+// check or corrupted on the way in.
+TEST(UpdateAndCheckMemUsageTest, NegativeDeltaFromLargeUsage) {
+    constexpr int32_t kLimit = std::numeric_limits<int32_t>::max();
+    constexpr int32_t kInitialUsage = std::numeric_limits<int32_t>::max() - 1;
+    auto state = makeAggMultiState(kInitialUsage, kLimit);
+
+    const int32_t updated = vm::updateAndCheckMemUsage(&state, kInitialUsage, -1'000, kLimit);
+    ASSERT_EQ(updated, kInitialUsage - 1'000);
+    ASSERT_EQ(storedMemUsage(state), kInitialUsage - 1'000);
+}
+
+namespace {
+// Owns a value and releases it on destruction. Unlike 'ValueGuard' it can be re-pointed at a new
+// value.
+class OwnedValue {
+public:
+    explicit OwnedValue(std::pair<value::TypeTags, value::Value> tv) : _tv(tv) {}
+    OwnedValue(const OwnedValue&) = delete;
+    OwnedValue& operator=(const OwnedValue&) = delete;
+    ~OwnedValue() {
+        value::releaseValue(_tv.first, _tv.second);
+    }
+
+    void reset(std::pair<value::TypeTags, value::Value> tv) {
+        value::releaseValue(_tv.first, _tv.second);
+        _tv = tv;
+    }
+
+    std::pair<value::TypeTags, value::Value> get() const {
+        return _tv;
+    }
+
+private:
+    std::pair<value::TypeTags, value::Value> _tv;
+};
+
+// Runs 'builtin' on a copy of 'state' with 'key' and 'output' as its arguments, the way the
+// compiler lays out the arguments of an aggregate builtin. The caller owns the returned state.
+std::pair<value::TypeTags, value::Value> runRemovableTopNBuiltin(
+    vm::Builtin builtin,
+    std::pair<value::TypeTags, value::Value> state,
+    std::pair<value::TypeTags, value::Value> key,
+    std::pair<value::TypeTags, value::Value> output) {
+    vm::CodeFragment code;
+    code.appendConstVal(output.first, output.second);
+    code.appendConstVal(key.first, key.second);
+    code.appendConstVal(state.first, state.second);
+    code.appendFunction(builtin, 3);
+
+    vm::ByteCode interpreter;
+    auto [owned, tag, val] = interpreter.run(&code);
+    ASSERT(owned);
+    return {tag, val};
+}
+}  // namespace
+
+// The multimap removes the first-inserted entry among those with an equivalent key, which is not
+// necessarily the one whose output is on the stack. The memory released has to be the size of the
+// entry that was actually removed, i.e. the one that was charged when it was added.
+TEST(RemovableTopNRemoveTest, ReleasesMemoryOfRemovedEntryNotOfStackOutput) {
+    using AccElems = vm::AggAccumulatorNElems;
+
+    // Create the accumulator state: [multiMap, n, memUsage, memLimit].
+    vm::CodeFragment initCode;
+    initCode.appendConstVal(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1 << 20));
+    initCode.appendConstVal(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(10));
+    initCode.appendFunction(vm::Builtin::aggRemovableTopNInit, 2);
+    vm::ByteCode interpreter;
+    auto [initOwned, initTag, initVal] = interpreter.run(&initCode);
+    ASSERT(initOwned);
+    OwnedValue state{{initTag, initVal}};
+
+    const std::pair<value::TypeTags, value::Value> key{value::TypeTags::NumberInt32,
+                                                       value::bitcastFrom<int32_t>(1)};
+    // Neither string fits in a small string, so their sizes depend on their lengths.
+    const std::string bigOutputStr(1000, 'a');
+    const std::string smallOutputStr(20, 'b');
+    OwnedValue bigOutput{value::makeNewString(bigOutputStr)};
+    OwnedValue smallOutput{value::makeNewString(smallOutputStr)};
+
+    const auto keySize = value::getApproximateSize(key.first, key.second);
+    const auto bigSize = value::getApproximateSize(bigOutput.get().first, bigOutput.get().second);
+    const auto smallSize =
+        value::getApproximateSize(smallOutput.get().first, smallOutput.get().second);
+    ASSERT_GT(bigSize, smallSize);
+
+    auto memUsageOf = [](const OwnedValue& accumulator) {
+        auto [tag, val] = value::getArrayView(accumulator.get().second)
+                              ->getAt(static_cast<size_t>(AccElems::kMemUsage));
+        ASSERT(tag == value::TypeTags::NumberInt32);
+        return static_cast<size_t>(value::bitcastTo<int32_t>(val));
+    };
+
+    // Add two entries with the same key. The big one is inserted first.
+    for (const auto* output : {&bigOutput, &smallOutput}) {
+        state.reset(runRemovableTopNBuiltin(
+            vm::Builtin::aggRemovableTopNAdd, state.get(), key, output->get()));
+    }
+    ASSERT_EQ(memUsageOf(state), 2 * keySize + bigSize + smallSize);
+
+    // Remove, passing the small output. The multimap removes the first-inserted entry, the big one.
+    state.reset(runRemovableTopNBuiltin(
+        vm::Builtin::aggRemovableTopNRemove, state.get(), key, smallOutput.get()));
+
+    // Only the small entry is left, and the memory usage is that of the small entry.
+    auto [mapTag, mapVal] =
+        value::getArrayView(state.get().second)->getAt(static_cast<size_t>(AccElems::kValues));
+    ASSERT(mapTag == value::TypeTags::MultiMap);
+    auto* multiMap = value::getMultiMapView(mapVal);
+    ASSERT_EQ(multiMap->size(), 1u);
+    const auto& remaining = multiMap->values().begin()->second;
+    ASSERT_EQ(value::getStringView(remaining.first, remaining.second), smallOutputStr);
+
+    ASSERT_EQ(memUsageOf(state), keySize + smallSize);
+}
 
 }  // namespace mongo::sbe

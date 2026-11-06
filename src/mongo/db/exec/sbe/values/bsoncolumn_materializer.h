@@ -363,8 +363,8 @@ public:
         return std::make_unique<ElementStorageValueBlock>(_storage, _tags, _vals);
     }
 
-    int getApproximateSize() const final {
-        int result =
+    size_t getApproximateSize() const final {
+        size_t result =
             sizeof(*this) + _tags.capacity() * sizeof(TypeTags) + _vals.capacity() * sizeof(Value);
         if (_storage) {
             result += _storage->totalBlocksMemory() + sizeof(mongo::bsoncolumn::ElementStorage);

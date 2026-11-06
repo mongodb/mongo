@@ -65,7 +65,7 @@ public:
         return _version;
     }
 
-    int getSerializedSize() const {
+    size_t getSerializedSize() const {
         return sizeof(_version) + _key.size() + _typeBits.size();
     }
 

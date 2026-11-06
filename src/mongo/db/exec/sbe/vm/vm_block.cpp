@@ -689,20 +689,20 @@ size_t homogeneousTopBottomHelper(bool isAscending,
     return bestIdx;
 }
 
-int memAdded(std::pair<value::TypeTags, value::Value> key,
-             std::pair<value::TypeTags, value::Value> output) {
-    return value::getApproximateSize(key.first, key.second) +
-        value::getApproximateSize(output.first, output.second);
+int64_t memAdded(std::pair<value::TypeTags, value::Value> key,
+                 std::pair<value::TypeTags, value::Value> output) {
+    return static_cast<int64_t>(value::getApproximateSize(key.first, key.second)) +
+        static_cast<int64_t>(value::getApproximateSize(output.first, output.second));
 }
 
 template <typename Comp>
-int addNewPair(value::Array* mergeArr,
-               value::TypeTags keyTag,
-               value::Value keyVal,
-               value::TypeTags outTag,
-               value::Value outVal,
-               const PairKeyComp<Comp>& keyLess) {
-    int memDelta = memAdded(std::pair{keyTag, keyVal}, std::pair{outTag, outVal});
+int64_t addNewPair(value::Array* mergeArr,
+                   value::TypeTags keyTag,
+                   value::Value keyVal,
+                   value::TypeTags outTag,
+                   value::Value outVal,
+                   const PairKeyComp<Comp>& keyLess) {
+    int64_t memDelta = memAdded(std::pair{keyTag, keyVal}, std::pair{outTag, outVal});
 
     auto [pairArrTag, pairArrVal] = value::makeNewArray();
     value::ValueGuard pairArrGuard{pairArrTag, pairArrVal};
@@ -727,18 +727,19 @@ int addNewPair(value::Array* mergeArr,
 }
 
 template <typename Comp>
-int updateWorstPair(value::Array* mergeArr,
-                    value::Array* worst,
-                    value::TypeTags newKeyTag,
-                    value::Value newKeyVal,
-                    value::TypeTags newOutTag,
-                    value::Value newOutVal,
-                    const PairKeyComp<Comp>& keyLess) {
+int64_t updateWorstPair(value::Array* mergeArr,
+                        value::Array* worst,
+                        value::TypeTags newKeyTag,
+                        value::Value newKeyVal,
+                        value::TypeTags newOutTag,
+                        value::Value newOutVal,
+                        const PairKeyComp<Comp>& keyLess) {
     auto& mergeHeap = mergeArr->values();
     std::pop_heap(mergeHeap.begin(), mergeHeap.end(), keyLess);
 
-    int memDelta = -memAdded(worst->getAt(0), worst->getAt(1)) +
-        memAdded(std::pair{newKeyTag, newKeyVal}, std::pair{newOutTag, newOutVal});
+    int64_t memDelta = -static_cast<int64_t>(memAdded(worst->getAt(0), worst->getAt(1))) +
+        static_cast<int64_t>(
+            memAdded(std::pair{newKeyTag, newKeyVal}, std::pair{newOutTag, newOutVal}));
 
     // Update the sort key. It is owned by the input sort key block so we will need to make a copy.
     auto [newKeyCpyTag, newKeyCpyVal] = value::copyValue(newKeyTag, newKeyVal);
@@ -838,7 +839,7 @@ bool tryArgMinMaxFastPath(TopBottomSense sense,
                 if (mergeArr->size() < maxSize) {
                     auto [bestOutTag, bestOutVal] = valBlock->at(*bestIdx);
 
-                    int memDelta =
+                    int64_t memDelta =
                         addNewPair(mergeArr, bestTag, bestVal, bestOutTag, bestOutVal, keyLess);
                     memUsage = updateAndCheckMemUsage(state, memUsage, memDelta, memLimit);
 
@@ -853,7 +854,7 @@ bool tryArgMinMaxFastPath(TopBottomSense sense,
                     if (less(std::pair{bestTag, bestVal}, worstKey)) {
                         auto [bestOutTag, bestOutVal] = valBlock->at(*bestIdx);
 
-                        int memDelta = updateWorstPair(
+                        int64_t memDelta = updateWorstPair(
                             mergeArr, worstArr, bestTag, bestVal, bestOutTag, bestOutVal, keyLess);
                         memUsage = updateAndCheckMemUsage(state, memUsage, memDelta, memLimit);
                     }
@@ -915,12 +916,12 @@ void combineBlockNativeAggTopBottomN(const ByteCode::MultiAccState& stateTuple,
             }
             invariant(outIdx < deblocked->count());
 
-            int memDelta = addNewPair(mergeArr,
-                                      newSortKeyTag,
-                                      newSortKeyVal,
-                                      deblocked->tags()[outIdx],
-                                      deblocked->vals()[outIdx],
-                                      keyLess);
+            int64_t memDelta = addNewPair(mergeArr,
+                                          newSortKeyTag,
+                                          newSortKeyVal,
+                                          deblocked->tags()[outIdx],
+                                          deblocked->vals()[outIdx],
+                                          keyLess);
             memUsage = updateAndCheckMemUsage(state, memUsage, memDelta, memLimit);
         } else {
             tassert(8794901,
@@ -936,13 +937,13 @@ void combineBlockNativeAggTopBottomN(const ByteCode::MultiAccState& stateTuple,
                 }
                 invariant(outIdx < deblocked->count());
 
-                int memDelta = updateWorstPair(mergeArr,
-                                               worstArr,
-                                               newSortKeyTag,
-                                               newSortKeyVal,
-                                               deblocked->tags()[outIdx],
-                                               deblocked->vals()[outIdx],
-                                               keyLess);
+                int64_t memDelta = updateWorstPair(mergeArr,
+                                                   worstArr,
+                                                   newSortKeyTag,
+                                                   newSortKeyVal,
+                                                   deblocked->tags()[outIdx],
+                                                   deblocked->vals()[outIdx],
+                                                   keyLess);
                 memUsage = updateAndCheckMemUsage(state, memUsage, memDelta, memLimit);
             }
         }

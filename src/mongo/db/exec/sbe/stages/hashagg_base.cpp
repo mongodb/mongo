@@ -225,7 +225,7 @@ void HashAggBaseStage<Derived>::checkMemoryUsageAndSpillIfNecessary(MemoryCheckD
         return;
     }
 
-    const long estimatedRowSize =
+    const long long estimatedRowSize =
         _htIt->first.memUsageForSorter() + _htIt->second.memUsageForSorter();
     const long long estimatedTotalSize = _ht->size() * estimatedRowSize;
 

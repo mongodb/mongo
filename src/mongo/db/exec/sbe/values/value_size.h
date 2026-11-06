@@ -33,6 +33,6 @@
 
 namespace mongo::sbe::value {
 
-int getApproximateSize(TypeTags tag, Value val);
+size_t getApproximateSize(TypeTags tag, Value val);
 
 }  // namespace mongo::sbe::value

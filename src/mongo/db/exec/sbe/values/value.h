@@ -1254,6 +1254,9 @@ private:
  */
 class MultiMap {
 public:
+    using Map =
+        std::multimap<std::pair<TypeTags, Value>, std::pair<TypeTags, Value>, ValueCompare<true>>;
+
     MultiMap(const CollatorInterface* collator = nullptr) : _values(ValueCompare<true>(collator)) {}
 
     MultiMap(const MultiMap& other) : _values(ValueCompare<true>(other.getCollator())) {
@@ -1291,16 +1294,36 @@ public:
     // Remove the entry corresponding to the provided key. In case of multiple equivalent keys, the
     // first entry in the order of insertion will be removed
     bool remove(std::pair<TypeTags, Value> key) {
-        if (key.first != TypeTags::Nothing) {
-            if (auto it = _values.find(key); it != _values.end()) {
-                it = _values.lower_bound(key);
-                value::releaseValue(it->first.first, it->first.second);
-                value::releaseValue(it->second.first, it->second.second);
-                _values.erase(it);
-                return true;
-            }
+        if (auto it = findFirst(key); it != end()) {
+            erase(it);
+            return true;
         }
         return false;
+    }
+
+    // Returns an iterator to the first entry, in the order of insertion, whose key is equivalent to
+    // 'key', or end() if there is none. 'Nothing' is never a key, so it never matches.
+    Map::iterator findFirst(std::pair<TypeTags, Value> key) {
+        if (key.first == TypeTags::Nothing) {
+            return _values.end();
+        }
+        auto it = _values.lower_bound(key);
+        if (it == _values.end() || _values.key_comp()(key, it->first)) {
+            return _values.end();
+        }
+        return it;
+    }
+
+    Map::iterator end() noexcept {
+        return _values.end();
+    }
+
+    // Removes the entry that 'it' points to and releases its key and value. 'it' must be a valid,
+    // dereferenceable iterator into this map.
+    void erase(Map::iterator it) {
+        value::releaseValue(it->first.first, it->first.second);
+        value::releaseValue(it->second.first, it->second.second);
+        _values.erase(it);
     }
 
     auto size() const noexcept {
@@ -1320,8 +1343,7 @@ public:
     }
 
 private:
-    std::multimap<std::pair<TypeTags, Value>, std::pair<TypeTags, Value>, ValueCompare<true>>
-        _values;
+    Map _values;
 };
 
 /**

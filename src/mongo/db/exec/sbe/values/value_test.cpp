@@ -27,18 +27,30 @@
  *    it in the license file.
  */
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <string>
 #include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 #include <absl/container/node_hash_map.h>
 
+#include "mongo/base/data_type_endian.h"
+#include "mongo/base/data_view.h"
 #include "mongo/bson/bsonmisc.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/sbe/sort_spec.h"
 #include "mongo/db/exec/sbe/values/util.h"
 #include "mongo/db/exec/sbe/values/value.h"
+#include "mongo/db/exec/sbe/values/value_size.h"
 #include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/db/query/sbe_stage_builder_test_fixture.h"
 #include "mongo/unittest/assert.h"
@@ -533,4 +545,115 @@ TEST_F(SbeValueTest, SortSpecCompareInvalid) {
     ASSERT_EQ(cmpTag, value::TypeTags::Nothing);
     ASSERT_EQ(cmpVal, 0);
 }
+
+TEST(SbeValueSizeTest, ApproximateSizeReturnsSizeT) {
+    static_assert(
+        std::is_same_v<decltype(value::getApproximateSize(value::TypeTags::Nothing, 0)), size_t>);
+}
+
+// The size of a bsonObject is read from the length in its 4-byte header, so a header alone is
+// enough to describe a value that is larger than what an int can hold. Only the header is read, so
+// no large allocation is needed.
+TEST(SbeValueSizeTest, ApproximateSizeDoesNotOverflowInt) {
+    const size_t kFixedSize = sizeof(value::TypeTags) + sizeof(value::Value);
+    auto sizeOfBsonObjectWithLength = [](uint32_t length) {
+        char header[sizeof(uint32_t)];
+        DataView(header).write(tagLittleEndian(length));
+        return value::getApproximateSize(value::TypeTags::bsonObject,
+                                         value::bitcastFrom<const char*>(header));
+    };
+
+    // The largest size that fits in an int.
+    const uint32_t kMaxIntLength =
+        static_cast<uint32_t>(std::numeric_limits<int>::max()) - kFixedSize;
+    ASSERT_EQ(sizeOfBsonObjectWithLength(kMaxIntLength),
+              static_cast<size_t>(std::numeric_limits<int>::max()));
+
+    // One byte more used to wrap to a negative int.
+    ASSERT_EQ(sizeOfBsonObjectWithLength(kMaxIntLength + 1),
+              static_cast<size_t>(std::numeric_limits<int>::max()) + 1);
+
+    // A value of about 4GB used to wrap to a negative int as well.
+    constexpr uint32_t kFourGBLength = 0xF0000000u;
+    ASSERT_EQ(sizeOfBsonObjectWithLength(kFourGBLength), kFixedSize + kFourGBLength);
+}
+
+namespace {
+// Collects the string outputs of 'map' in iteration order.
+std::vector<std::string> multiMapOutputs(const value::MultiMap& map) {
+    std::vector<std::string> outputs;
+    for (const auto& entry : map.values()) {
+        outputs.emplace_back(value::getStringView(entry.second.first, entry.second.second));
+    }
+    return outputs;
+}
+
+// Strings longer than a small string, so that they are heap allocated and a missing release would
+// be reported by a leak checker.
+value::MultiMap makeMultiMapWithEqualKeys() {
+    value::MultiMap map;
+    auto insert = [&](int32_t key, std::string output) {
+        map.insert({value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(key)},
+                   value::makeNewString(output));
+    };
+    insert(1, "first-output-for-key-1");
+    insert(1, "second-output-for-key-1");
+    insert(2, "output-for-key-2");
+    return map;
+}
+}  // namespace
+
+TEST(SbeMultiMapTest, FindFirstReturnsTheFirstInsertedEntryWithTheKey) {
+    auto map = makeMultiMapWithEqualKeys();
+
+    auto it = map.findFirst({value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1)});
+    ASSERT(it != map.end());
+    ASSERT_EQ(value::getStringView(it->second.first, it->second.second), "first-output-for-key-1");
+
+    // A key without an entry and 'Nothing' do not match, including a key that sorts between two
+    // existing keys.
+    ASSERT(map.findFirst({value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(3)}) ==
+           map.end());
+    ASSERT(map.findFirst({value::TypeTags::Nothing, 0}) == map.end());
+    ASSERT(map.findFirst({value::TypeTags::NumberDouble, value::bitcastFrom<double>(1.5)}) ==
+           map.end());
+}
+
+// 'erase()' removes exactly the entry it is given, even when other entries have an equivalent key.
+TEST(SbeMultiMapTest, EraseRemovesTheGivenEntry) {
+    auto map = makeMultiMapWithEqualKeys();
+    ASSERT_EQ(map.size(), 3u);
+
+    const std::pair<value::TypeTags, value::Value> key1{value::TypeTags::NumberInt32,
+                                                        value::bitcastFrom<int32_t>(1)};
+    // The second of the two entries with key 1, in insertion order.
+    auto it = std::next(map.findFirst(key1));
+    ASSERT_EQ(value::getStringView(it->second.first, it->second.second), "second-output-for-key-1");
+
+    map.erase(it);
+
+    ASSERT_EQ(map.size(), 2u);
+    ASSERT_EQ(multiMapOutputs(map),
+              (std::vector<std::string>{"first-output-for-key-1", "output-for-key-2"}));
+}
+
+// 'remove()' removes the first-inserted entry among those with an equivalent key.
+TEST(SbeMultiMapTest, RemoveRemovesTheFirstInsertedEntryWithTheKey) {
+    auto map = makeMultiMapWithEqualKeys();
+
+    const std::pair<value::TypeTags, value::Value> key1{value::TypeTags::NumberInt32,
+                                                        value::bitcastFrom<int32_t>(1)};
+    ASSERT_TRUE(map.remove(key1));
+    ASSERT_EQ(multiMapOutputs(map),
+              (std::vector<std::string>{"second-output-for-key-1", "output-for-key-2"}));
+
+    ASSERT_TRUE(map.remove(key1));
+    ASSERT_EQ(multiMapOutputs(map), (std::vector<std::string>{"output-for-key-2"}));
+
+    // There is no entry left with this key, and 'Nothing' is never a key.
+    ASSERT_FALSE(map.remove(key1));
+    ASSERT_FALSE(map.remove({value::TypeTags::Nothing, 0}));
+    ASSERT_EQ(map.size(), 1u);
+}
+
 }  // namespace mongo::sbe

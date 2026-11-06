@@ -116,7 +116,7 @@ public:
     static void deserializeForSorterIntoRow(BufReader&, const SorterDeserializeSettings&, RowType&);
     static RowType deserializeForSorter(BufReader& buf, const SorterDeserializeSettings&);
     void serializeForSorter(BufBuilder& buf) const;
-    int memUsageForSorter() const;
+    size_t memUsageForSorter() const;
     auto getOwned() const {
         auto result = *static_cast<const RowType*>(this);
         result.makeOwned();

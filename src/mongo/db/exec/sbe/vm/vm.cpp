@@ -2746,7 +2746,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAddToArrayCapped
     invariant(arr->size() == static_cast<size_t>(AggArrayWithSize::kLast));
 
     // Check that the accumulated size of the array doesn't exceed the limit.
-    int elemSize = value::getApproximateSize(tagNewElem, valNewElem);
+    const auto elemSize = static_cast<int64_t>(value::getApproximateSize(tagNewElem, valNewElem));
     auto [tagAccSize, valAccSize] =
         arr->getAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues));
     invariant(tagAccSize == value::TypeTags::NumberInt64);
@@ -4211,9 +4211,10 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggConcatArraysC
         tassert(7039517, "expected 64-bit int", tagNewSize == value::TypeTags::NumberInt64);
         const int64_t currentSize = value::bitcastTo<int64_t>(valAccSize);
         const int64_t newSize = value::bitcastTo<int64_t>(valNewSize);
-        const int64_t totalSize = currentSize + newSize;
 
-        if (totalSize >= static_cast<int64_t>(sizeCap)) {
+        // Compare against the remaining capacity so that the sum itself cannot overflow.
+        const int64_t cap = static_cast<int64_t>(sizeCap);
+        if (currentSize >= cap || newSize >= cap - currentSize) {
             uasserted(ErrorCodes::ExceededMemoryLimit,
                       str::stream() << "Used too much memory for a single array. Memory limit: "
                                     << sizeCap << ". Concatentating array of " << arr->size()
@@ -4224,7 +4225,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggConcatArraysC
         // We are still under the size limit. Set the new total size in the accumulator.
         arr->setAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues),
                    value::TypeTags::NumberInt64,
-                   value::bitcastFrom<int64_t>(totalSize));
+                   value::bitcastFrom<int64_t>(currentSize + newSize));
     }
 
     auto [tagAccArr, valAccArr] = arr->getAt(static_cast<size_t>(AggArrayWithSize::kValues));
@@ -4761,21 +4762,17 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::aggSetUnionCappedImpl(
     tassert(
         7039525, "expected value of type 'ArraySet'", tagNewValSet == value::TypeTags::ArraySet);
 
-
     value::arrayForEach<true>(
         tagNewValSet, valNewValSet, [&](value::TypeTags elTag, value::Value elVal) {
-            int elemSize = value::getApproximateSize(elTag, elVal);
             bool inserted = accArrSet->push_back(elTag, elVal);
 
             if (inserted) {
-                currentSize += elemSize;
-                if (currentSize >= static_cast<int64_t>(sizeCap)) {
-                    uasserted(ErrorCodes::ExceededMemoryLimit,
-                              str::stream()
-                                  << "Used too much memory for a single array. Memory limit: "
-                                  << sizeCap << ". Current set has " << accArrSet->size()
-                                  << " elements and is " << currentSize << " bytes.");
-                }
+                currentSize += value::getApproximateSize(elTag, elVal);
+                uassert(ErrorCodes::ExceededMemoryLimit,
+                        str::stream() << "Used too much memory for a single array. Memory limit: "
+                                      << sizeCap << ". Current set has " << accArrSet->size()
+                                      << " elements and is " << currentSize << " bytes.",
+                        currentSize < static_cast<int64_t>(sizeCap));
             }
         });
 
@@ -5274,7 +5271,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinRegexFindAll(Ari
     value::ValueGuard arrGuard{arrTag, arrVal};
     auto arrayView = value::getArrayView(arrVal);
 
-    int resultSize = 0;
+    int64_t resultSize = 0;
     do {
         auto [_, matchTag, matchVal] =
             pcreNextMatch(pcre, inputString, startBytePos, codePointPos, false);
@@ -5287,7 +5284,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinRegexFindAll(Ari
             return {false, value::TypeTags::Nothing, 0};
         }
 
-        resultSize += getApproximateSize(matchTag, matchVal);
+        resultSize += static_cast<int64_t>(getApproximateSize(matchTag, matchVal));
         uassert(5126606,
                 "$regexFindAll: the size of buffer to store output exceeded the 64MB limit",
                 resultSize <= mongo::BufferMaxSize);
@@ -6302,16 +6299,18 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggFirstNNeedsMo
 }
 
 int32_t updateAndCheckMemUsage(
-    value::Array* state, int32_t memUsage, int32_t memAdded, int32_t memLimit, size_t idx) {
-    memUsage += memAdded;
+    value::Array* state, int32_t memUsage, int64_t memAdded, int32_t memLimit, size_t idx) {
+    const int64_t newUsage = memUsage + memAdded;
     uassert(ErrorCodes::ExceededMemoryLimit,
             str::stream()
                 << "Accumulator used too much memory and spilling to disk cannot reduce memory "
                    "consumption any further. Memory limit: "
                 << memLimit << " bytes",
-            memUsage < memLimit);
-    state->setAt(idx, value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(memUsage));
-    return memUsage;
+            newUsage < memLimit);
+    state->setAt(idx,
+                 value::TypeTags::NumberInt32,
+                 value::bitcastFrom<int32_t>(static_cast<int32_t>(newUsage)));
+    return static_cast<int32_t>(newUsage);
 }
 
 size_t updateStartIdx(value::Array* state, size_t startIdx, size_t arrSize) {
@@ -6428,7 +6427,8 @@ std::pair<size_t, int32_t> aggLastN(value::Array* state,
         invariant(array->size() == maxSize);
         guard.reset();
         auto [oldFieldTag, oldFieldVal] = array->swapAt(startIdx, fieldTag, fieldVal);
-        memUsage -= value::getApproximateSize(oldFieldTag, oldFieldVal);
+        // The element's memory usage was already counted in memUsage, so it fits in int32_t.
+        memUsage -= static_cast<int32_t>(value::getApproximateSize(oldFieldTag, oldFieldVal));
         value::releaseValue(oldFieldTag, oldFieldVal);
         startIdx = updateStartIdx(state, startIdx, maxSize);
     }
@@ -6587,11 +6587,12 @@ int32_t aggTopBottomNAdd(value::Array* state,
             auto [valueTag, valueVal] = args.getOwnedValue();
             value::ValueGuard valueGuard{valueTag, valueVal};
 
-            memUsage = updateAndCheckMemUsage(state,
-                                              memUsage,
-                                              -memAdded(worst->getAt(0), worst->getAt(1)) +
-                                                  memAdded({keyTag, keyVal}, {valueTag, valueVal}),
-                                              memLimit);
+            memUsage = updateAndCheckMemUsage(
+                state,
+                memUsage,
+                -static_cast<int64_t>(memAdded(worst->getAt(0), worst->getAt(1))) +
+                    static_cast<int64_t>(memAdded({keyTag, keyVal}, {valueTag, valueVal})),
+                memLimit);
 
             std::pop_heap(heap.begin(), heap.end(), keyLess);
 
@@ -6931,12 +6932,12 @@ int32_t aggMinMaxN(value::Array* state,
 
         auto heapRoot = heap.front();
         if (comp({fieldTag, fieldVal}, heapRoot)) {
-            memUsage =
-                updateAndCheckMemUsage(state,
-                                       memUsage,
-                                       -value::getApproximateSize(heapRoot.first, heapRoot.second) +
-                                           value::getApproximateSize(fieldTag, fieldVal),
-                                       memLimit);
+            memUsage = updateAndCheckMemUsage(
+                state,
+                memUsage,
+                -static_cast<int64_t>(value::getApproximateSize(heapRoot.first, heapRoot.second)) +
+                    static_cast<int64_t>(value::getApproximateSize(fieldTag, fieldVal)),
+                memLimit);
             std::pop_heap(heap.begin(), heap.end(), comp);
             guard.reset();
             array->setAt(maxSize - 1, fieldTag, fieldVal);
@@ -9126,7 +9127,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggRemovableAddT
     auto [stateArr, accMultiSet, accMultiSetSize] = addToSetState(stateTag, stateVal);
 
     // Check the size of the accumulator will not exceed the cap.
-    int32_t newElSize = value::getApproximateSize(newElTag, newElVal);
+    const auto newElSize = static_cast<int64_t>(value::getApproximateSize(newElTag, newElVal));
     if (accMultiSetSize + newElSize >= capSize) {
         auto elsNum = accMultiSet->size();
         auto setTotalSize = accMultiSetSize;
@@ -9141,7 +9142,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggRemovableAddT
     // Update the state.
     stateArr->setAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues),
                     value::TypeTags::NumberInt32,
-                    value::bitcastFrom<int32_t>(accMultiSetSize + newElSize));
+                    value::bitcastFrom<int32_t>(static_cast<int32_t>(accMultiSetSize + newElSize)));
     accMultiSet->push_back(newElTag, newElVal);
     newElGuard.reset();
     stateGuard.reset();
@@ -9157,11 +9158,11 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggRemovableAddT
 
     auto [stateArr, accMultiSet, accMultiSetSize] = addToSetState(stateTag, stateVal);
 
-    int32_t elSize = value::getApproximateSize(elTag, elVal);
+    const auto elSize = static_cast<int64_t>(value::getApproximateSize(elTag, elVal));
     invariant(elSize <= accMultiSetSize);
     stateArr->setAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues),
                     value::TypeTags::NumberInt32,
-                    value::bitcastFrom<int32_t>(accMultiSetSize - elSize));
+                    value::bitcastFrom<int32_t>(static_cast<int32_t>(accMultiSetSize - elSize)));
 
     accMultiSet->remove(elTag, elVal);
     stateGuard.reset();
@@ -9292,7 +9293,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggRemovableMinM
             accMultiSetTag == value::TypeTags::ArrayMultiSet);
     auto accMultiSet = value::getArrayMultiSetView(accMultiSetVal);
 
-    int32_t newElSize = value::getApproximateSize(newElTag, newElVal);
+    const auto newElSize = static_cast<int64_t>(value::getApproximateSize(newElTag, newElVal));
 
     updateAndCheckMemUsage(stateArr,
                            memUsage,
@@ -9325,13 +9326,13 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggRemovableMinM
             accMultiSetTag == value::TypeTags::ArrayMultiSet);
     auto accMultiSet = value::getArrayMultiSetView(accMultiSetVal);
 
-    int32_t elSize = value::getApproximateSize(elTag, elVal);
+    const auto elSize = static_cast<int64_t>(value::getApproximateSize(elTag, elVal));
     invariant(elSize <= memUsage);
 
     // remove element
     stateArr->setAt(static_cast<size_t>(AggAccumulatorNElems::kMemUsage),
                     value::TypeTags::NumberInt32,
-                    value::bitcastFrom<int32_t>(memUsage - elSize));
+                    value::bitcastFrom<int32_t>(static_cast<int32_t>(memUsage - elSize)));
     tassert(8178116, "Element was not removed", accMultiSet->remove(elTag, elVal));
 
     stateGuard.reset();
@@ -9440,13 +9441,18 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinAggRemovableTopB
     auto multiMap = value::getMultiMapView(multiMapVal);
 
     auto [keyOwned, keyTag, keyVal] = getFromStack(1);
-    auto [outputOwned, outputTag, outputVal] = getFromStack(2);
 
-    auto removed = multiMap->remove({keyTag, keyVal});
-    tassert(8155707, "Failed to remove element from map", removed);
+    // Remove the first entry in insertion order among those with an equivalent key.
+    auto it = multiMap->findFirst({keyTag, keyVal});
+    tassert(8155707, "Failed to remove element from map", it != multiMap->end());
 
-    auto elemSize =
-        value::getApproximateSize(keyTag, keyVal) + value::getApproximateSize(outputTag, outputVal);
+    // The element's memory usage was already counted in memUsage, so it fits in int32_t.
+    const int32_t elemSize =
+        static_cast<int32_t>(value::getApproximateSize(it->first.first, it->first.second) +
+                             value::getApproximateSize(it->second.first, it->second.second));
+
+    // Erase the entry that was just sized, so that the size and the removal are for the same entry.
+    multiMap->erase(it);
     memSize -= elemSize;
     state->setAt(static_cast<size_t>(AggAccumulatorNElems::kMemUsage),
                  value::TypeTags::NumberInt32,
