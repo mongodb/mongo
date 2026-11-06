@@ -1373,35 +1373,65 @@ vm::CodeFragment EFunction::compileDirect(CompileCtx& ctx) const {
         } else if (_name == "dateTrunc" && _nodes[2]->as<EConstant>() &&
                    _nodes[3]->as<EConstant>() && _nodes[4]->as<EConstant>() &&
                    _nodes[5]->as<EConstant>()) {
-            // The validation for the arguments has been omitted here because the constants
-            // have already been validated in the stage builder.
+            // Skip the runtime builtin's validation only when we know the values to be valid.
+            // Values are already validated in the stage builder, but they might come from constant
+            // folding as well.
             auto [timezoneDBTag, timezoneDBVal] =
                 ctx.getRuntimeEnvAccessor(_nodes[0]->as<EVariable>()->getSlotId())
                     ->getViewOfValue();
+            auto [unitTag, unitVal] = _nodes[2]->as<EConstant>()->getConstant();
+            auto [binSizeTag, binSizeValue] = _nodes[3]->as<EConstant>()->getConstant();
+            auto [timezoneTag, timezoneVal] = _nodes[4]->as<EConstant>()->getConstant();
+
             auto timezoneDB = value::getTimeZoneDBView(timezoneDBVal);
 
-            auto [unitTag, unitVal] = _nodes[2]->as<EConstant>()->getConstant();
-            auto unitString = value::getStringView(unitTag, unitVal);
-            auto unit = parseTimeUnit(unitString);
-
-            auto [binSizeTag, binSizeValue] = _nodes[3]->as<EConstant>()->getConstant();
-            auto [binSizeLongOwn, binSizeLongTag, binSizeLongValue] =
-                genericNumConvert(binSizeTag, binSizeValue, value::TypeTags::NumberInt64);
-            auto binSize = value::bitcastTo<int64_t>(binSizeLongValue);
-
-            auto [timezoneTag, timezoneVal] = _nodes[4]->as<EConstant>()->getConstant();
-            auto timezone = vm::getTimezone(timezoneTag, timezoneVal, timezoneDB);
-
-            DayOfWeek startOfWeek{kStartOfWeekDefault};
-            if (unit == TimeUnit::week) {
-                auto [startOfWeekTag, startOfWeekVal] = _nodes[5]->as<EConstant>()->getConstant();
-                auto startOfWeekString = value::getStringView(startOfWeekTag, startOfWeekVal);
-                startOfWeek = parseDayOfWeek(startOfWeekString);
+            boost::optional<TimeUnit> unit;
+            if (value::isString(unitTag)) {
+                auto unitString = value::getStringView(unitTag, unitVal);
+                if (isValidTimeUnit(unitString)) {
+                    unit = parseTimeUnit(unitString);
+                }
             }
 
-            code.append(_nodes[1]->compileDirect(ctx));
-            code.appendDateTrunc(unit, binSize, timezone, startOfWeek);
-            return code;
+            boost::optional<int64_t> binSize;
+            if (value::isNumber(binSizeTag)) {
+                auto [binSizeLongOwn, binSizeLongTag, binSizeLongValue] =
+                    genericNumConvert(binSizeTag, binSizeValue, value::TypeTags::NumberInt64);
+                if (binSizeLongTag != value::TypeTags::Nothing) {
+                    const auto binSizeInt64 = value::bitcastTo<int64_t>(binSizeLongValue);
+                    if (binSizeInt64 > 0) {
+                        binSize = binSizeInt64;
+                    }
+                }
+            }
+
+            boost::optional<TimeZone> timezone;
+            if (vm::isValidTimezone(timezoneTag, timezoneVal, timezoneDB)) {
+                timezone = vm::getTimezone(timezoneTag, timezoneVal, timezoneDB);
+            }
+
+            boost::optional<DayOfWeek> startOfWeek;
+            if (unit) {
+                if (*unit == TimeUnit::week) {
+                    auto [startOfWeekTag, startOfWeekVal] =
+                        _nodes[5]->as<EConstant>()->getConstant();
+                    if (value::isString(startOfWeekTag)) {
+                        auto startOfWeekString =
+                            value::getStringView(startOfWeekTag, startOfWeekVal);
+                        if (isValidDayOfWeek(startOfWeekString)) {
+                            startOfWeek = parseDayOfWeek(startOfWeekString);
+                        }
+                    }
+                } else {
+                    startOfWeek = kStartOfWeekDefault;
+                }
+            }
+
+            if (unit && binSize && timezone && startOfWeek) {
+                code.append(_nodes[1]->compileDirect(ctx));
+                code.appendDateTrunc(*unit, *binSize, *timezone, *startOfWeek);
+                return code;
+            }
         }
 
         for (size_t idx = arity; idx-- > 0;) {

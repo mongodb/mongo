@@ -21,6 +21,8 @@
 #
 last-patch:
   all:
+    - test_file: jstests/aggregation/expressions/date_trunc_const_fold.js
+      ticket: SERVER-136889
     - test_file: jstests/core/query/boolean_simplifier_tautology.js
       ticket: SERVER-131802
     - test_file: jstests/core/query/bson_size_limit_agg.js
@@ -45,6 +47,8 @@ last-patch:
 
 last-continuous:
   all:
+    - test_file: jstests/aggregation/expressions/date_trunc_const_fold.js
+      ticket: SERVER-136889
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-131412
     - test_file: jstests/noPassthrough/query/profile/profile_filter.js
@@ -288,6 +292,8 @@ last-continuous:
   suites: null
 last-lts:
   all:
+    - test_file: jstests/aggregation/expressions/date_trunc_const_fold.js
+      ticket: SERVER-136889
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-131412
     - test_file: jstests/noPassthrough/query/profile/profile_filter.js
