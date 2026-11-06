@@ -614,7 +614,7 @@ void HybridHashJoin::buildHashTableFromInMemPartitions() {
  */
 int HybridHashJoin::selectVictimPartition() const {
     int bestIdx = kNumPartitions;
-    int32_t maxSize = 0;
+    int64_t maxSize = 0;
     for (size_t pIdx = 0; pIdx < kNumPartitions; ++pIdx) {
         if (!_isSpilled[pIdx]) {
             auto partitionSize = _partitionMemUsage[pIdx];

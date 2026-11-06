@@ -213,8 +213,8 @@ public:
         return _decompressedBlock.get();
     }
 
-    int getApproximateSize() const final {
-        int result = sizeof(*this);
+    size_t getApproximateSize() const final {
+        size_t result = sizeof(*this);
         if (_block.owned()) {
             result += sbe::value::getApproximateSize(_block.tag(), _block.value());
         }
@@ -293,9 +293,8 @@ public:
         return _positionInfo;
     }
 
-    int getApproximateSize() const override {
-        int result = sizeof(*this);
-        result += static_cast<int>(_positionInfo.capacity() * sizeof(int32_t));
+    size_t getApproximateSize() const override {
+        size_t result = sizeof(*this) + _positionInfo.capacity() * sizeof(int32_t);
         if (_ownedTsBlock) {
             result += _ownedTsBlock->getApproximateSize();
         }

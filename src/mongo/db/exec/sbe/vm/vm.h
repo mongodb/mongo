@@ -180,7 +180,7 @@ extern const value::ColumnOpInstanceWithParams<value::ColumnOpType::kNoFlags, Ge
 
 int32_t updateAndCheckMemUsage(value::Array* state,
                                int32_t memUsage,
-                               int32_t memAdded,
+                               int64_t memAdded,
                                int32_t memLimit,
                                size_t idx = static_cast<size_t>(AggMultiElems::kMemUsage));
 

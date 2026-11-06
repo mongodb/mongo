@@ -921,8 +921,7 @@ value::TagValueMaybeOwned ByteCode::setUnionAccumImpl(value::TagValueOwned accum
                     return;
                 }
 
-                int elemSize = value::getApproximateSize(tagNewElem, valNewElem);
-                currentSize += elemSize;
+                currentSize += value::getApproximateSize(tagNewElem, valNewElem);
                 uassert(ErrorCodes::ExceededMemoryLimit,
                         str::stream() << "Used too much memory for a single array. Memory limit: "
                                       << sizeCap << ". Current set has " << accSet->size()
@@ -994,16 +993,18 @@ ByteCode::MultiAccState ByteCode::getMultiAccState(value::TypeTags stateTag,
 }
 
 int32_t updateAndCheckMemUsage(
-    value::Array* state, int32_t memUsage, int32_t memAdded, int32_t memLimit, size_t idx) {
-    memUsage += memAdded;
+    value::Array* state, int32_t memUsage, int64_t memAdded, int32_t memLimit, size_t idx) {
+    const int64_t newUsage = memUsage + memAdded;
     uassert(ErrorCodes::ExceededMemoryLimit,
             str::stream()
                 << "Accumulator used too much memory and spilling to disk cannot reduce memory "
                    "consumption any further. Memory limit: "
                 << memLimit << " bytes",
-            memUsage < memLimit);
-    state->setAt(idx, value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(memUsage));
-    return memUsage;
+            newUsage < memLimit);
+    state->setAt(idx,
+                 value::TypeTags::NumberInt32,
+                 value::bitcastFrom<int32_t>(static_cast<int32_t>(newUsage)));
+    return static_cast<int32_t>(newUsage);
 }
 
 template <TopBottomSense Sense>
@@ -1054,11 +1055,12 @@ int32_t ByteCode::aggTopBottomNAdd(value::Array* state,
             value::TagValueOwned key = args.getOwnedKey();
             value::TagValueOwned value = args.getOwnedValue();
 
-            memUsage = updateAndCheckMemUsage(state,
-                                              memUsage,
-                                              -memAdded(worst->getAt(0), worst->getAt(1)) +
-                                                  memAdded(key.view(), value.view()),
-                                              memLimit);
+            memUsage = updateAndCheckMemUsage(
+                state,
+                memUsage,
+                -static_cast<int64_t>(memAdded(worst->getAt(0), worst->getAt(1))) +
+                    static_cast<int64_t>(memAdded(key.view(), value.view())),
+                memLimit);
 
             std::pop_heap(heap.begin(), heap.end(), keyLess);
 

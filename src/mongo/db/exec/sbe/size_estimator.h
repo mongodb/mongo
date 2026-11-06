@@ -79,8 +79,8 @@ inline size_t estimate(const std::unique_ptr<EExpression>& expr) {
 }
 
 inline size_t estimate(value::TypeTags tag, value::Value val) {
-    size_t size = value::getApproximateSize(tag, val);
-    return std::max(static_cast<size_t>(0), size - sizeof(tag) - sizeof(val));
+    // getApproximateSize() always includes sizeof(tag) + sizeof(val).
+    return value::getApproximateSize(tag, val) - sizeof(tag) - sizeof(val);
 }
 
 inline size_t estimate(const std::string& str) {

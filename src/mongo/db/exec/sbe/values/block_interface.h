@@ -353,7 +353,7 @@ struct ValueBlock {
         return boost::none;
     }
 
-    virtual int getApproximateSize() const = 0;
+    virtual size_t getApproximateSize() const = 0;
 
 protected:
     virtual DeblockedTagVals deblock(boost::optional<DeblockedTagValStorage>& storage) = 0;
@@ -483,7 +483,7 @@ public:
         return {_tag, _val};
     }
 
-    int getApproximateSize() const final {
+    size_t getApproximateSize() const final {
         return sbe::value::getApproximateSize(_tag, _val);
     }
 
@@ -567,8 +567,8 @@ public:
 
     std::unique_ptr<ValueBlock> map(const ColumnOp& op) override;
 
-    int getApproximateSize() const final {
-        int result = sizeof(*this);
+    size_t getApproximateSize() const final {
+        size_t result = sizeof(*this);
         for (size_t i = 0; i < _vals.size(); ++i) {
             result += sbe::value::getApproximateSize(_tags[i], _vals[i]);
         }
@@ -794,13 +794,13 @@ public:
         return _vals;
     }
 
-    int getApproximateSize() const final {
-        const int bitsetHeapBytes = static_cast<int>(_presentBitset.num_blocks() *
-                                                     sizeof(HomogeneousBlockBitset::block_type));
+    size_t getApproximateSize() const final {
+        const size_t bitsetHeapBytes =
+            _presentBitset.num_blocks() * sizeof(HomogeneousBlockBitset::block_type);
         if constexpr (isShallowType(TypeTag)) {
             return sizeof(Value) * _vals.capacity() + bitsetHeapBytes + sizeof(*this);
         } else {
-            int result = sizeof(*this) + bitsetHeapBytes;
+            size_t result = sizeof(*this) + bitsetHeapBytes;
             for (size_t i = 0; i < _vals.size(); ++i) {
                 if (_presentBitset.at(i)) {
                     result += sbe::value::getApproximateSize(TypeTag, _vals[i]);

@@ -1499,7 +1499,8 @@ TEST_F(BoundedSorterTest, CompoundSpill) {
 TEST_F(BoundedSorterTest, LargeSpill) {
     static const Key kKey = 1;
     static constexpr uint64_t kMemoryLimit = 4 * sorter::kSortedFileBufferSize;
-    static const int kPerEntryMemUsage = kKey.memUsageForSorter() + Doc{kKey}.memUsageForSorter();
+    static const size_t kPerEntryMemUsage =
+        kKey.memUsageForSorter() + Doc{kKey}.memUsageForSorter();
     static size_t kDocCountToCauseSpilling = (kMemoryLimit / kPerEntryMemUsage) + 1;
 
     unittest::TempDir spillDir = makeSpillDir();

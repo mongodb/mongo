@@ -191,7 +191,8 @@ value::TagValueMaybeOwned ByteCode::builtinAddToArrayCappedImpl(
             "Expected integer value for array size",
             tagAccArraySize == value::TypeTags::NumberInt64);
     int64_t currentSize = value::bitcastTo<int64_t>(valAccArraySize);
-    int newElemSize = value::getApproximateSize(newElem.tag(), newElem.value());
+    int64_t newElemSize =
+        static_cast<int64_t>(value::getApproximateSize(newElem.tag(), newElem.value()));
     int64_t newSize = currentSize + newElemSize;
 
     // Check that array with the new element will not exceed the limit.

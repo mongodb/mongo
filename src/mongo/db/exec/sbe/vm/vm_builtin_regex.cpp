@@ -206,7 +206,7 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::builtinRegexFindAll(Ari
     value::ValueGuard arrGuard{arrTag, arrVal};
     auto arrayView = value::getArrayView(arrVal);
 
-    int resultSize = 0;
+    size_t resultSize = 0;
     do {
         auto [_, matchTag, matchVal] =
             pcreNextMatch(pcre, inputString, startBytePos, codePointPos, false);

@@ -299,7 +299,7 @@ private:
 
     // Partition metadata. Uses Struct-of-Array pattern for better cache efficiency
     std::vector<BuildBuffer> _partitionBuffers;
-    std::vector<int32_t> _partitionMemUsage;
+    std::vector<int64_t> _partitionMemUsage;
     std::vector<bool> _isSpilled;
     std::vector<std::unique_ptr<SpilledPartition>> _partitionSpills;
 

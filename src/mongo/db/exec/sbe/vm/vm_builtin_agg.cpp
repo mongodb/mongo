@@ -138,7 +138,6 @@ value::TagValueMaybeOwned ByteCode::concatArraysAccumImpl(
     auto accSize = accumulatorState->getAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues));
     tassert(7039516, "expected 64-bit int", accSize.tag == value::TypeTags::NumberInt64);
     const int64_t currentSize = value::bitcastTo<int64_t>(accSize.value);
-    const int64_t updatedSize = currentSize + newArrayElementsSize;
 
     uassert(ErrorCodes::ExceededMemoryLimit,
             str::stream() << "Used too much memory for a single array. Memory limit: " << sizeCap
@@ -149,7 +148,8 @@ value::TagValueMaybeOwned ByteCode::concatArraysAccumImpl(
                                                         newArrayElements.value())
                                   : 0)
                           << " elements and " << newArrayElementsSize << " bytes.",
-            updatedSize < sizeCap);
+            currentSize < sizeCap && newArrayElementsSize < sizeCap - currentSize);
+    const int64_t updatedSize = currentSize + newArrayElementsSize;
 
     // We are still under the size limit. Set the new total size in the accumulator.
     accumulatorState->setAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues),
@@ -471,7 +471,9 @@ std::pair<size_t, int32_t> aggLastN(value::Array* state,
     } else {
         invariant(array->size() == maxSize);
         auto oldField = array->swapAt(startIdx, std::move(field));
-        memUsage -= value::getApproximateSize(oldField.tag(), oldField.value());
+        // oldField is already in the array so its size fits in an int32_t.
+        memUsage -=
+            static_cast<int32_t>(value::getApproximateSize(oldField.tag(), oldField.value()));
         startIdx = updateStartIdx(state, startIdx, maxSize);
     }
     memUsage = updateAndCheckMemUsage(
@@ -880,12 +882,12 @@ int32_t aggMinMaxN(value::Array* state,
 
         auto heapRoot = heap.front();
         if (comp(field.raw(), heapRoot)) {
-            memUsage =
-                updateAndCheckMemUsage(state,
-                                       memUsage,
-                                       -value::getApproximateSize(heapRoot.first, heapRoot.second) +
-                                           value::getApproximateSize(field.tag(), field.value()),
-                                       memLimit);
+            memUsage = updateAndCheckMemUsage(
+                state,
+                memUsage,
+                -static_cast<int64_t>(value::getApproximateSize(heapRoot.first, heapRoot.second)) +
+                    static_cast<int64_t>(value::getApproximateSize(field.tag(), field.value())),
+                memLimit);
             std::pop_heap(heap.begin(), heap.end(), comp);
             array->setAt(maxSize - 1, std::move(field));
             std::push_heap(heap.begin(), heap.end(), comp);
@@ -2462,8 +2464,9 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableConcatArraysAdd(ArityType
         [&accArr = accArr, &accArrSize = accArrSize, capSize](value::TypeTags elemTag,
                                                               value::Value elemVal) {
             // Check that the size of the accumulator will not exceed the cap.
-            auto elemSize = value::getApproximateSize(elemTag, elemVal);
-            if (accArrSize + elemSize >= capSize) {
+            int64_t elemSize = static_cast<int64_t>(value::getApproximateSize(elemTag, elemVal));
+            int64_t newAccArrSize = accArrSize + elemSize;
+            if (newAccArrSize >= capSize) {
                 uasserted(ErrorCodes::ExceededMemoryLimit,
                           str::stream() << "Used too much memory for the $concatArrays operator in "
                                            "$setWindowFields. Memory limit: "
@@ -2474,7 +2477,7 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableConcatArraysAdd(ArityType
             }
             // Update the state
             arrayQueuePush(accArr, elemTag, elemVal);
-            accArrSize += elemSize;
+            accArrSize = static_cast<int32_t>(newAccArrSize);
         });
     // Update the window field with the new total size.
     stateArr->setAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues),
@@ -2513,8 +2516,10 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableConcatArraysRemove(ArityT
         [&accArr = accArr, &accArrSize = accArrSize](value::TypeTags elemBeingRemovedTag,
                                                      value::Value elemBeingRemovedVal) {
             value::TagValueOwned elemBeingRemoved(elemBeingRemovedTag, elemBeingRemovedVal);
-            auto elemSize =
-                value::getApproximateSize(elemBeingRemoved.tag(), elemBeingRemoved.value());
+            // This element was accepted under the 32-bit size cap when it was added, so its size
+            // fits in an int32_t.
+            int32_t elemSize = static_cast<int32_t>(
+                value::getApproximateSize(elemBeingRemoved.tag(), elemBeingRemoved.value()));
             tassert(11093708,
                     "Size of element is larger than size of accumulator array",
                     elemSize <= accArrSize);
@@ -3064,14 +3069,14 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableAddToSetAdd(ArityType ari
         setOperatorCommonState(state.tag(), state.value());
 
     // Check the size of the accumulator will not exceed the cap.
-    int32_t newElSize = value::getApproximateSize(newEl.tag(), newEl.value());
-    if (accMultiSetSize + newElSize >= capSize) {
+    int64_t newElSize = static_cast<int64_t>(value::getApproximateSize(newEl.tag(), newEl.value()));
+    int64_t newAccMultiSetSize = accMultiSetSize + newElSize;
+    if (newAccMultiSetSize >= capSize) {
         auto elsNum = accMultiSet->size();
-        auto setTotalSize = accMultiSetSize;
         uasserted(ErrorCodes::ExceededMemoryLimit,
                   str::stream() << "Used too much memory for a single set. Memory limit: "
                                 << capSize << " bytes. The set contains " << elsNum
-                                << " elements and is of size " << setTotalSize
+                                << " elements and is of size " << accMultiSetSize
                                 << " bytes. The element being added has size " << newElSize
                                 << " bytes.");
     }
@@ -3079,7 +3084,7 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableAddToSetAdd(ArityType ari
     // Update the state.
     stateArr->setAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues),
                     value::TypeTags::NumberInt32,
-                    value::bitcastFrom<int32_t>(accMultiSetSize + newElSize));
+                    value::bitcastFrom<int32_t>(static_cast<int32_t>(newAccMultiSetSize)));
     auto [newElTag, newElVal] = newEl.releaseToRaw();
     accMultiSet->push_back(newElTag, newElVal);
     return state;
@@ -3091,7 +3096,9 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableAddToSetRemove(ArityType 
     auto [stateArr, accMultiSet, accMultiSetSize] =
         setOperatorCommonState(state.tag(), state.value());
 
-    int32_t elSize = value::getApproximateSize(el.tag(), el.value());
+    // This element was accepted under the 32-bit size cap when it was added, so its size fits in an
+    // int32_t.
+    int32_t elSize = static_cast<int32_t>(value::getApproximateSize(el.tag(), el.value()));
     tassert(11093710,
             "Size of element is larger than size of accumulator multiset",
             elSize <= accMultiSetSize);
@@ -3152,8 +3159,9 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableSetUnionAdd(ArityType ari
         [&accMultiSet = accMultiSet, &accMultiSetSize = accMultiSetSize, capSize](
             value::TypeTags elemTag, value::Value elemVal) {
             // Check that the size of the accumulator will not exceed the cap.
-            auto elemSize = value::getApproximateSize(elemTag, elemVal);
-            if (accMultiSetSize + elemSize >= capSize) {
+            int64_t elemSize = static_cast<int64_t>(value::getApproximateSize(elemTag, elemVal));
+            int64_t newAccMultiSetSize = accMultiSetSize + elemSize;
+            if (newAccMultiSetSize >= capSize) {
                 uasserted(ErrorCodes::ExceededMemoryLimit,
                           str::stream()
                               << "Used too much memory for the $setUnion operator in "
@@ -3166,7 +3174,7 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableSetUnionAdd(ArityType ari
 
             // Update the state
             accMultiSet->push_back(elemTag, elemVal);
-            accMultiSetSize += elemSize;
+            accMultiSetSize = static_cast<int32_t>(newAccMultiSetSize);
         });
 
     // Update the window field with the new total size.
@@ -3208,7 +3216,10 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableSetUnionRemove(ArityType 
         [&accMultiSet = accMultiSet, &accMultiSetSize = accMultiSetSize](
             value::TypeTags elemBeingRemovedTag, value::Value elemBeingRemovedVal) {
             value::ValueGuard removedGuard{elemBeingRemovedTag, elemBeingRemovedVal};
-            auto elemSize = value::getApproximateSize(elemBeingRemovedTag, elemBeingRemovedVal);
+            // This element was accepted under the 32-bit size cap when it was added, so its size
+            // fits in an int32_t.
+            int32_t elemSize = static_cast<int32_t>(
+                value::getApproximateSize(elemBeingRemovedTag, elemBeingRemovedVal));
             tassert(11093711,
                     "Size of element is larger than size of accumulator multiset",
                     elemSize <= accMultiSetSize);
@@ -3327,7 +3338,8 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableMinMaxNAdd(ArityType arit
             accMultiSetTag == value::TypeTags::ArrayMultiSet);
     auto accMultiSet = value::getArrayMultiSetView(accMultiSetVal);
 
-    int32_t newElSize = value::getApproximateSize(newEl.tag(), newEl.value());
+    // 'updateAndCheckMemUsage' takes a 64-bit size, so don't truncate it.
+    int64_t newElSize = static_cast<int64_t>(value::getApproximateSize(newEl.tag(), newEl.value()));
 
     updateAndCheckMemUsage(stateArr,
                            memUsage,
@@ -3357,7 +3369,9 @@ value::TagValueMaybeOwned ByteCode::builtinAggRemovableMinMaxNRemove(ArityType a
             accMultiSetTag == value::TypeTags::ArrayMultiSet);
     auto accMultiSet = value::getArrayMultiSetView(accMultiSetVal);
 
-    int32_t elSize = value::getApproximateSize(el.tag, el.value);
+    // This element was accepted under the 32-bit memory limit when it was added, so its size fits
+    // in an int32_t.
+    int32_t elSize = static_cast<int32_t>(value::getApproximateSize(el.tag, el.value));
     tassert(11093712, "Size of element is larger than used memory", elSize <= memUsage);
 
     // remove element
