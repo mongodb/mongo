@@ -25,6 +25,8 @@ last-patch:
     # old binary lacks the fix. These drop off by themselves once a v8.0 patch release
     # contains the same entry -- the exclusion is computed by diffing this file against
     # the old binary's copy of it.
+    - test_file: jstests/aggregation/expressions/date_trunc_const_fold.js
+      ticket: SERVER-136889
     - test_file: jstests/core/query/boolean_simplifier_tautology.js
       ticket: SERVER-131802
     - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
@@ -55,6 +57,8 @@ last-patch:
 
 last-continuous:
   all:
+  - test_file: jstests/aggregation/expressions/date_trunc_const_fold.js
+    ticket: SERVER-136889
   - test_file: jstests/aggregation/expressions/regex_backslash_c.js
     ticket: SERVER-127985
   - test_file: jstests/noPassthrough/regex_utf8_boundary_flag_disabled.js
@@ -1048,6 +1052,8 @@ last-continuous:
   suites: null
 last-lts:
   all:
+  - test_file: jstests/aggregation/expressions/date_trunc_const_fold.js
+    ticket: SERVER-136889
   - test_file: jstests/aggregation/expressions/regex_backslash_c.js
     ticket: SERVER-127985
   - test_file: jstests/noPassthrough/regex_utf8_boundary_flag_disabled.js
