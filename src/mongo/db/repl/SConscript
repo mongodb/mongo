@@ -1895,6 +1895,18 @@ if wiredtiger:
         ],
     )
 
+env.CppUnitTest(
+    target='replication_info_test',
+    source=[
+        'replication_info_test.cpp',
+    ],
+    LIBDEPS=[
+        '$BUILD_DIR/mongo/db/auth/authmocks',
+        '$BUILD_DIR/mongo/db/service_context_d_test_fixture',
+        'replication_info',
+    ],
+)
+
 # The following two tests appear to clash when combined with the above list.
 
 env.CppUnitTest(

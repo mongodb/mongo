@@ -32,6 +32,7 @@
 
 #include "mongo/base/counter.h"
 #include "mongo/base/string_data.h"
+#include "mongo/bson/mutable/document.h"
 #include "mongo/bson/util/bson_extract.h"
 #include "mongo/client/dbclient_connection.h"
 #include "mongo/db/audit.h"
@@ -315,6 +316,11 @@ public:
 
     const std::set<std::string>& apiVersions() const override {
         return kApiVersions1;
+    }
+
+    std::set<StringData> sensitiveFieldNames() const final {
+        // Redaction only matches top-level fields, so the whole sub-document must be declared.
+        return {"speculativeAuthenticate"};
     }
 
     bool requiresAuth() const final {
@@ -621,11 +627,16 @@ private:
     // Fail point for Hello command, it blocks until disabled. Supported arguments:
     //   internalClient:  enabled only for internal clients
     //   notInternalClient: enabled only for non-internal clients
-    static void _handleHelloFailPoint(const BSONObj& args,
-                                      OperationContext* opCtx,
-                                      const BSONObj& cmdObj) {
+    void _handleHelloFailPoint(const BSONObj& args,
+                               OperationContext* opCtx,
+                               const BSONObj& cmdObj) const {
+        // Log a redacted copy so the fail point does not bypass sensitiveFieldNames().
+        mutablebson::Document cmdDoc(cmdObj, mutablebson::Document::kInPlaceDisabled);
+        snipForLogging(&cmdDoc);
+        const auto cmdToLog = cmdDoc.getObject();
         if (args.hasElement("internalClient") && !cmdObj.hasElement("internalClient")) {
-            LOGV2(5648901, "Fail point Hello is disabled for external client", "cmd"_attr = cmdObj);
+            LOGV2(
+                5648901, "Fail point Hello is disabled for external client", "cmd"_attr = cmdToLog);
             return;  // Filtered out not internal client.
         }
         if (args.hasElement("notInternalClient") && cmdObj.hasElement("internalClient")) {
@@ -636,7 +647,7 @@ private:
             Milliseconds delay{args["delayMillis"].safeNumberLong()};
             LOGV2(6724102,
                   "Fail point delays Hello processing",
-                  "cmd"_attr = cmdObj,
+                  "cmd"_attr = cmdToLog,
                   "client"_attr = opCtx->getClient()->clientAddress(true),
                   "desc"_attr = opCtx->getClient()->desc(),
                   "delay"_attr = delay);
@@ -646,7 +657,7 @@ private:
         // Default action is sleep.
         LOGV2(5648903,
               "Fail point blocks Hello response until removed",
-              "cmd"_attr = cmdObj,
+              "cmd"_attr = cmdToLog,
               "client"_attr = opCtx->getClient()->clientAddress(true),
               "desc"_attr = opCtx->getClient()->desc());
         waitInHello.pauseWhileSet(opCtx);
