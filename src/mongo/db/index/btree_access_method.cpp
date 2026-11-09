@@ -7,6 +7,7 @@
 #include "mongo/db/index/expression_keys_private.h"
 #include "mongo/db/shard_role/shard_catalog/index_catalog_entry.h"
 #include "mongo/db/shard_role/shard_catalog/index_descriptor.h"
+#include "mongo/db/storage/storage_parameters_gen.h"
 
 #include <utility>
 #include <vector>
@@ -55,11 +56,18 @@ void BtreeAccessMethod::doGetKeys(OperationContext* opCtx,
                                   KeyStringSet* keys,
                                   KeyStringSet* multikeyMetadataKeys,
                                   MultikeyPaths* multikeyPaths,
+                                  size_t maxKeyBytes,
                                   const boost::optional<RecordId>& id) const {
     const auto skipMultikey =
         context == GetKeysContext::kValidatingKeys && !entry->isMultikey(opCtx, collection);
-    _keyGenerator->getKeys(
-        pooledBufferBuilder, obj, skipMultikey, keys, multikeyPaths, entry->getCollator(), id);
+    _keyGenerator->getKeys(pooledBufferBuilder,
+                           obj,
+                           skipMultikey,
+                           keys,
+                           multikeyPaths,
+                           maxKeyBytes,
+                           entry->getCollator(),
+                           id);
 }
 
 }  // namespace mongo

@@ -13,6 +13,9 @@ filters:
   - "index_constants.h":
     approvers:
       - 10gen/server-index-builds
+  - "index_key_byte_limit.h":
+    approvers:
+      - 10gen/server-index-builds
   - "key_gen_bm.cpp":
     approvers:
       - 10gen/query-execution-write-exec

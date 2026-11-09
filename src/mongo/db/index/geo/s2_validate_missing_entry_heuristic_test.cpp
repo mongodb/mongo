@@ -40,6 +40,7 @@ KeyStringSet buildS2KeySetForSpecVersion(const BSONObj& infoObj,
                              key_string::Version::kLatestVersion,
                              SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
                              Ordering::make(BSONObj()),
+                             /*maxKeyBytes=*/0,
                              boost::none);
     return keys;
 }

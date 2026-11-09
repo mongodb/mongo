@@ -71,10 +71,20 @@ bool keysetsEqual(const KeyStringSet& expectedKeys, const KeyStringSet& actualKe
     return true;
 }
 
+// Returns the number of bytes that the key generator charges against its byte limit for 'keys'.
+size_t totalKeyBytes(const KeyStringSet& keys) {
+    size_t total = 0;
+    for (const auto& key : keys) {
+        total += key.getSize() - 1;
+    }
+    return total;
+}
+
 bool testKeygen(const BSONObj& kp,
                 const BSONObj& obj,
                 const KeyStringSet& expectedKeys,
                 const MultikeyPaths& expectedMultikeyPaths,
+                size_t maxKeyBytes,
                 bool sparse = false,
                 const CollatorInterface* collator = nullptr,
                 bool runWithoutSkipMultiKey = false) {
@@ -105,7 +115,8 @@ bool testKeygen(const BSONObj& kp,
         SharedBufferFragmentBuilder allocator(BufBuilder::kDefaultInitSizeBytes);
         KeyStringSet actualKeys;
         MultikeyPaths actualMultikeyPaths;
-        keyGen->getKeys(allocator, obj, skipMultikey, &actualKeys, &actualMultikeyPaths, collator);
+        keyGen->getKeys(
+            allocator, obj, skipMultikey, &actualKeys, &actualMultikeyPaths, maxKeyBytes, collator);
 
         //
         // Check that the results match the expected result.
@@ -153,6 +164,10 @@ bool testKeygen(const BSONObj& kp,
 // Unit tests
 //
 
+const size_t byteLimitDisabled = 0;
+const size_t byteLimitDoesNotApply = 1;
+const size_t byteLimitDefault = 1024;
+
 
 TEST(BtreeKeyGeneratorTest, GetIdKeyFromObject) {
     BSONObj keyPattern = fromjson("{_id: 1}");
@@ -161,7 +176,8 @@ TEST(BtreeKeyGeneratorTest, GetIdKeyFromObject) {
         key_string::Version::kLatestVersion, fromjson("{'': 'foo'}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDoesNotApply));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromObjectSimple) {
@@ -171,7 +187,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromObjectSimple) {
         key_string::Version::kLatestVersion, fromjson("{'': 5}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromObjectDotted) {
@@ -181,7 +198,47 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromObjectDotted) {
         key_string::Version::kLatestVersion, fromjson("{'': 4}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
+}
+
+TEST(BtreeKeyGeneratorTest, GetKeysFromObjectDottedExceedsByteLimit) {
+    BSONObj keyPattern = fromjson("{'a.b': 1}");
+    BSONObj genKeysFrom = fromjson("{a: {b: 4}, c: 'foo'}");
+    key_string::HeapBuilder keyString(
+        key_string::Version::kLatestVersion, fromjson("{'': 4}"), Ordering::make(BSONObj()));
+    KeyStringSet expectedKeys{keyString.release()};
+    MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
+    const size_t keyBytes = totalKeyBytes(expectedKeys);
+
+    // A limit equal to the size of the key is not exceeded.
+    EXPECT_TRUE(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, keyBytes));
+
+    // A limit of zero disables the check.
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDisabled));
+
+    // One byte short of the key size is exceeded. 'testKeygen' runs the non-multikey fast path
+    // (_getKeysWithoutArray) first for a non-multikey result like this one.
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, keyBytes - 1);
+        },
+        testing::Throws<DBException>(unittest::match::CodeIs(ErrorCodes::CannotBuildIndexKeys)));
+
+    // The same limit is also enforced by the fully general path (_getKeysWithArray).
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern,
+                       genKeysFrom,
+                       expectedKeys,
+                       expectedMultikeyPaths,
+                       keyBytes - 1,
+                       false,    // sparse
+                       nullptr,  // collator
+                       true /* runWithoutSkipMultiKey */);
+        },
+        testing::Throws<DBException>(unittest::match::CodeIs(ErrorCodes::CannotBuildIndexKeys)));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArraySimple) {
@@ -195,7 +252,49 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArraySimple) {
         key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
+}
+
+
+TEST(BtreeKeyGeneratorTest, GetKeysFromArraySimpleExceedsByteLimit) {
+    BSONObj keyPattern = fromjson("{a: 1}");
+    BSONObj genKeysFrom = fromjson("{a: [1, 2, 3]}");
+    key_string::HeapBuilder keyString1(
+        key_string::Version::kLatestVersion, fromjson("{'': 1}"), Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString2(
+        key_string::Version::kLatestVersion, fromjson("{'': 2}"), Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString3(
+        key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
+    KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
+    MultikeyPaths expectedMultikeyPaths{{0U}};
+    const size_t totalBytes = totalKeyBytes(expectedKeys);
+    const size_t singleKeyBytes = expectedKeys.begin()->getSize();
+
+    // A limit equal to the total size of all of the keys is not exceeded.
+    EXPECT_TRUE(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, totalBytes));
+
+    // A limit of zero disables the check.
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDisabled));
+
+    // One byte short of the total is exceeded by the last key.
+    EXPECT_THAT(
+        [&] {
+            testKeygen(
+                keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, totalBytes - 1);
+        },
+        testing::Throws<DBException>(unittest::match::CodeIs(ErrorCodes::CannotBuildIndexKeys)));
+
+    // The limit applies to the sum across keys, not to each key on its own: a limit that fits any
+    // one key is still exceeded once the second key is generated.
+    EXPECT_THAT(
+        [&] {
+            testKeygen(
+                keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, singleKeyBytes);
+        },
+        testing::Throws<DBException>(unittest::match::CodeIs(ErrorCodes::CannotBuildIndexKeys)));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArrayWithIdenticalValues) {
@@ -205,7 +304,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArrayWithIdenticalValues) {
         key_string::Version::kLatestVersion, fromjson("{'': 0}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArrayWithEquivalentValues) {
@@ -215,7 +315,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArrayWithEquivalentValues) {
         key_string::Version::kLatestVersion, fromjson("{'': 0}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArrayFirstElement) {
@@ -229,7 +330,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArrayFirstElement) {
         key_string::Version::kLatestVersion, fromjson("{'': 3, '': 2}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArraySecondElement) {
@@ -243,7 +345,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArraySecondElement) {
         key_string::Version::kLatestVersion, fromjson("{'': 5, '': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromSecondLevelArray) {
@@ -257,7 +360,60 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromSecondLevelArray) {
         key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
+}
+
+TEST(BtreeKeyGeneratorTest, GetKeysFromSecondLevelArrayExceedsByteLimit) {
+    BSONObj keyPattern = fromjson("{'a.b': 1}");
+    BSONObj genKeysFrom = fromjson("{a: {b: [1, 2, 3]}}");
+    key_string::HeapBuilder keyString1(
+        key_string::Version::kLatestVersion, fromjson("{'': 1}"), Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString2(
+        key_string::Version::kLatestVersion, fromjson("{'': 2}"), Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString3(
+        key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
+    KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
+    MultikeyPaths expectedMultikeyPaths{{1U}};
+    const size_t totalBytes = totalKeyBytes(expectedKeys);
+
+    EXPECT_TRUE(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, totalBytes));
+    EXPECT_THAT(
+        [&] {
+            testKeygen(
+                keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, totalBytes - 1);
+        },
+        testing::Throws<DBException>(unittest::match::CodeIs(ErrorCodes::CannotBuildIndexKeys)));
+}
+
+// Arrays within the elements of an array are expanded by recursive calls, which share one running
+// total of the key bytes. The limit must be enforced against that total, including in the
+// innermost call.
+TEST(BtreeKeyGeneratorTest, GetKeysFromNestedArraysExceedsByteLimit) {
+    BSONObj keyPattern = fromjson("{'a.b': 1}");
+    BSONObj genKeysFrom = fromjson("{a: [{b: [1, 2]}, {b: [3, 4]}]}");
+    key_string::HeapBuilder keyString1(
+        key_string::Version::kLatestVersion, fromjson("{'': 1}"), Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString2(
+        key_string::Version::kLatestVersion, fromjson("{'': 2}"), Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString3(
+        key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString4(
+        key_string::Version::kLatestVersion, fromjson("{'': 4}"), Ordering::make(BSONObj()));
+    KeyStringSet expectedKeys{
+        keyString1.release(), keyString2.release(), keyString3.release(), keyString4.release()};
+    MultikeyPaths expectedMultikeyPaths{{0U, 1U}};
+    const size_t totalBytes = totalKeyBytes(expectedKeys);
+
+    EXPECT_TRUE(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, totalBytes));
+    EXPECT_THAT(
+        [&] {
+            testKeygen(
+                keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, totalBytes - 1);
+        },
+        testing::Throws<DBException>(unittest::match::CodeIs(ErrorCodes::CannotBuildIndexKeys)));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromParallelArraysBasic) {
@@ -265,14 +421,19 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromParallelArraysBasic) {
     BSONObj genKeysFrom = fromjson("{a: [1, 2, 3], b: [1, 2, 3]}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths(keyPattern.nFields());
-    ASSERT_THROWS(testKeygen(keyPattern,
-                             genKeysFrom,
-                             expectedKeys,
-                             expectedMultikeyPaths,
-                             false,    // sparse
-                             nullptr,  // collator
-                             true),    // runWithoutSkipMultiKey
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern,
+                       genKeysFrom,
+                       expectedKeys,
+                       expectedMultikeyPaths,
+                       byteLimitDoesNotApply,
+                       false,    // sparse
+                       nullptr,  // collator
+                       true /* runWithoutSkipMultiKey */);
+        },
+        testing::Throws<AssertionException>(
+            unittest::match::CodeIs(ErrorCodes::CannotIndexParallelArrays)));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArraySubobjectBasic) {
@@ -286,7 +447,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArraySubobjectBasic) {
         key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromSubobjectWithArrayOfSubobjects) {
@@ -298,7 +460,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromSubobjectWithArrayOfSubobjects) {
         key_string::Version::kLatestVersion, fromjson("{'': 2}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release()};
     MultikeyPaths expectedMultikeyPaths{{1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysArraySubobjectCompoundIndex) {
@@ -315,7 +478,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysArraySubobjectCompoundIndex) {
                                        Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysArraySubobjectSingleMissing) {
@@ -332,7 +496,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysArraySubobjectSingleMissing) {
     KeyStringSet expectedKeys{
         keyString1.release(), keyString2.release(), keyString3.release(), keyString4.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArraySubobjectMissing) {
@@ -342,7 +507,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArraySubobjectMissing) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysMissingField) {
@@ -352,7 +518,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysMissingField) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysSubobjectMissing) {
@@ -362,7 +529,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysSubobjectMissing) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromCompound) {
@@ -373,7 +541,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromCompound) {
                                       Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}, MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromCompoundMissing) {
@@ -384,7 +553,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromCompoundMissing) {
                                       Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}, MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArraySubelementComplex) {
@@ -395,7 +565,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArraySubelementComplex) {
     KeyStringSet expectedKeys{keyString.release()};
     // Both the 'a' and 'a.b' arrays contain a single element, so they are considered multikey.
     MultikeyPaths expectedMultikeyPaths{{0U, 1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromParallelArraysComplex) {
@@ -403,14 +574,19 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromParallelArraysComplex) {
     BSONObj genKeysFrom = fromjson("{a:[{b:[1],c:[2]}]}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths(keyPattern.nFields());
-    ASSERT_THROWS(testKeygen(keyPattern,
-                             genKeysFrom,
-                             expectedKeys,
-                             expectedMultikeyPaths,
-                             false,    // sparse
-                             nullptr,  // collator
-                             true),    // runWithoutSkipMultiKey
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern,
+                       genKeysFrom,
+                       expectedKeys,
+                       expectedMultikeyPaths,
+                       byteLimitDoesNotApply,
+                       false,    // sparse
+                       nullptr,  // collator
+                       true /* runWithoutSkipMultiKey */);
+        },
+        testing::Throws<AssertionException>(
+            unittest::match::CodeIs(ErrorCodes::CannotIndexParallelArrays)));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysAlternateMissing) {
@@ -424,7 +600,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysAlternateMissing) {
                                        Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromMultiComplex) {
@@ -438,7 +615,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromMultiComplex) {
         key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U, 1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArrayOfSubobjectsWithArrayValues) {
@@ -452,7 +630,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArrayOfSubobjectsWithArrayValues) {
         key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U, 1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArrayOfSubobjectsWithNonDistinctArrayValues) {
@@ -466,7 +645,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArrayOfSubobjectsWithNonDistinctArrayValu
         key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U, 1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysArrayEmpty) {
@@ -483,23 +663,27 @@ TEST(BtreeKeyGeneratorTest, GetKeysArrayEmpty) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.getValueCopy(), keyString2.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a: [1]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString1.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a: []}");
     expectedKeys.clear();
     expectedKeys.insert(keyString3.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a: null}");
     expectedKeys.clear();
     expectedKeys.insert(keyString4.release());
     expectedMultikeyPaths[0].clear();
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromDoubleArray) {
@@ -511,7 +695,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromDoubleArray) {
         key_string::Version::kLatestVersion, fromjson("{'': 2, '': 2}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromDoubleEmptyArray) {
@@ -522,7 +707,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromDoubleEmptyArray) {
                                       Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromMultiEmptyArray) {
@@ -537,17 +723,24 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromMultiEmptyArray) {
                                        Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.getValueCopy(), keyString2.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a: 1, b: [1]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString1.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDefault,
+                      byteLimitDoesNotApply));
 
     genKeysFrom = fromjson("{a: 1, b: []}");
     expectedKeys.clear();
     expectedKeys.insert(keyString3.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromNestedEmptyArray) {
@@ -557,7 +750,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromNestedEmptyArray) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromMultiNestedEmptyArray) {
@@ -568,7 +762,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromMultiNestedEmptyArray) {
                                       Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromUnevenNestedEmptyArray) {
@@ -585,18 +780,21 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromUnevenNestedEmptyArray) {
                                        Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[{b: 1}]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString2.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[{b: []}]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString3.release());
     expectedMultikeyPaths[1].insert(1U);
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromReverseUnevenNestedEmptyArray) {
@@ -607,7 +805,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromReverseUnevenNestedEmptyArray) {
                                       Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, SparseReverseUnevenNestedEmptyArray) {
@@ -619,7 +818,8 @@ TEST(BtreeKeyGeneratorTest, SparseReverseUnevenNestedEmptyArray) {
                                       Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault, sparse));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromSparseEmptyArray) {
@@ -628,14 +828,29 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromSparseEmptyArray) {
     BSONObj genKeysFrom = fromjson("{a:1}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      sparse));
 
     genKeysFrom = fromjson("{a:[]}");
     expectedMultikeyPaths[0].insert(0U);
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      sparse));
 
     genKeysFrom = fromjson("{a:[{c:1}]}");
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      sparse));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromSparseEmptyArraySecond) {
@@ -644,14 +859,29 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromSparseEmptyArraySecond) {
     BSONObj genKeysFrom = fromjson("{a:1}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}, MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      sparse));
 
     genKeysFrom = fromjson("{a:[]}");
     expectedMultikeyPaths[1].insert(0U);
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      sparse));
 
     genKeysFrom = fromjson("{a:[{c:1}]}");
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      sparse));
 }
 
 TEST(BtreeKeyGeneratorTest, SparseNonObjectMissingNestedField) {
@@ -662,15 +892,26 @@ TEST(BtreeKeyGeneratorTest, SparseNonObjectMissingNestedField) {
         key_string::Version::kLatestVersion, fromjson("{'': 1}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      sparse));
 
     genKeysFrom = fromjson("{a:[1]}");
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      sparse));
 
     genKeysFrom = fromjson("{a:[1,{b:1}]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, sparse));
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault, sparse));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromIndexedArrayIndex) {
@@ -685,36 +926,49 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromIndexedArrayIndex) {
                                        Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.getValueCopy()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[[1]]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString2.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[[]]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString3.getValueCopy());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[[]]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString3.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:{'0':1}}");
     expectedKeys.clear();
     expectedKeys.insert(keyString1.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[{'0':1}]}");
     expectedKeys.clear();
-    ASSERT_THROWS(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths),
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(
+                keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault);
+        },
+        testing::Throws<AssertionException>(unittest::match::CodeIs(16746)));
 
     genKeysFrom = fromjson("{a:[1,{'0':2}]}");
-    ASSERT_THROWS(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths),
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(
+                keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault);
+        },
+        testing::Throws<AssertionException>(unittest::match::CodeIs(16746)));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromDoubleIndexedArrayIndex) {
@@ -729,12 +983,14 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromDoubleIndexedArrayIndex) {
                                        Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[[]]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString2.getValueCopy());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[]}");
     expectedKeys.clear();
@@ -743,13 +999,15 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromDoubleIndexedArrayIndex) {
     // path element, since the 0th array index does not exist. Therefore, path component "a" is
     // considered multikey.
     expectedMultikeyPaths = {{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[[[]]]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString3.release());
     expectedMultikeyPaths = {MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromObjectWithinArray) {
@@ -764,17 +1022,20 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromObjectWithinArray) {
                                        Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.getValueCopy()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[{b:[1]}]}");
     expectedMultikeyPaths = {{2U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[{b:[[1]]}]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString2.getValueCopy());
     expectedMultikeyPaths = {{2U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[[{b:1}]]}");
     expectedKeys.clear();
@@ -782,23 +1043,27 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromObjectWithinArray) {
     // Path component "0" refers to an array which is subsequently expanded, so it is considered
     // multikey.
     expectedMultikeyPaths = {{1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[[{b:[1]}]]}");
     expectedMultikeyPaths = {{1U, 2U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[[{b:[[1]]}]]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString2.release());
     expectedMultikeyPaths = {{1U, 2U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a:[[{b:[]}]]}");
     expectedKeys.clear();
     expectedKeys.insert(keyString3.release());
     expectedMultikeyPaths = {{1U, 2U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysPositionalElementIsExpandedArray) {
@@ -810,7 +1075,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysPositionalElementIsExpandedArray) {
         key_string::Version::kLatestVersion, fromjson("{'': 2}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release()};
     MultikeyPaths expectedMultikeyPaths{{1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysTrailingPositionalElementIsSingletonArray) {
@@ -820,7 +1086,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysTrailingPositionalElementIsSingletonArray) {
         key_string::Version::kLatestVersion, fromjson("{'': [3]}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysTrailingPositionalElementIsEmptyArray) {
@@ -831,7 +1098,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysTrailingPositionalElementIsEmptyArray) {
                                       Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysManyPositionalElementsComplex) {
@@ -842,7 +1110,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysManyPositionalElementsComplex) {
                                       Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{3U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFromArrayWithinObjectWithinArray) {
@@ -852,7 +1121,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFromArrayWithinObjectWithinArray) {
         key_string::Version::kLatestVersion, fromjson("{'': 1}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, ParallelArraysInNestedObjects) {
@@ -860,14 +1130,19 @@ TEST(BtreeKeyGeneratorTest, ParallelArraysInNestedObjects) {
     BSONObj genKeysFrom = fromjson("{a:{a:[1]}, b:{a:[1]}}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths(keyPattern.nFields());
-    ASSERT_THROWS(testKeygen(keyPattern,
-                             genKeysFrom,
-                             expectedKeys,
-                             expectedMultikeyPaths,
-                             false,    // sparse
-                             nullptr,  // collator
-                             true),    // runWithoutSkipMultiKey
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern,
+                       genKeysFrom,
+                       expectedKeys,
+                       expectedMultikeyPaths,
+                       byteLimitDoesNotApply,
+                       false,    // sparse
+                       nullptr,  // collator
+                       true /* runWithoutSkipMultiKey */);
+        },
+        testing::Throws<AssertionException>(
+            unittest::match::CodeIs(ErrorCodes::CannotIndexParallelArrays)));
 }
 
 TEST(BtreeKeyGeneratorTest, ParallelArraysUneven) {
@@ -875,14 +1150,19 @@ TEST(BtreeKeyGeneratorTest, ParallelArraysUneven) {
     BSONObj genKeysFrom = fromjson("{b:{a:[1]}, a:[1,2]}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths(keyPattern.nFields());
-    ASSERT_THROWS(testKeygen(keyPattern,
-                             genKeysFrom,
-                             expectedKeys,
-                             expectedMultikeyPaths,
-                             false,    // sparse
-                             nullptr,  // collator
-                             true),    // runWithoutSkipMultiKey
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern,
+                       genKeysFrom,
+                       expectedKeys,
+                       expectedMultikeyPaths,
+                       byteLimitDoesNotApply,
+                       false,    // sparse
+                       nullptr,  // collator
+                       true /* runWithoutSkipMultiKey */);
+        },
+        testing::Throws<AssertionException>(
+            unittest::match::CodeIs(ErrorCodes::CannotIndexParallelArrays)));
 }
 
 TEST(BtreeKeyGeneratorTest, MultipleArraysNotParallel) {
@@ -896,7 +1176,8 @@ TEST(BtreeKeyGeneratorTest, MultipleArraysNotParallel) {
         key_string::Version::kLatestVersion, fromjson("{'': 4}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U, 2U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, MultipleArraysNotParallelCompound) {
@@ -911,7 +1192,8 @@ TEST(BtreeKeyGeneratorTest, MultipleArraysNotParallelCompound) {
         key_string::Version::kLatestVersion, fromjson("{'': 4, '': 5}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U, 2U}, {0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysComplexNestedArrays) {
@@ -938,7 +1220,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysComplexNestedArrays) {
                               keyString4.release(),
                               keyString5.release()};
     MultikeyPaths expectedMultikeyPaths{{0U, 1U, 2U}, {0U}, {0U, 1U}, {0U, 1U, 2U}, {0U, 1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 // Descriptive test. Should future index versions recursively index nested arrays?
@@ -949,7 +1232,8 @@ TEST(BtreeKeyGeneratorTest, GetKeys2DArray) {
         key_string::Version::kLatestVersion, fromjson("{'': [2]}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 // Descriptive test. Should parallel indexed arrays be allowed? If not, should empty
@@ -959,14 +1243,19 @@ TEST(BtreeKeyGeneratorTest, GetKeysParallelEmptyArrays) {
     BSONObj genKeysFrom = fromjson("{a: [], b: []}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths(keyPattern.nFields());
-    ASSERT_THROWS(testKeygen(keyPattern,
-                             genKeysFrom,
-                             expectedKeys,
-                             expectedMultikeyPaths,
-                             false,    // sparse
-                             nullptr,  // collator
-                             true),    // runWithoutSkipMultiKey
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern,
+                       genKeysFrom,
+                       expectedKeys,
+                       expectedMultikeyPaths,
+                       byteLimitDoesNotApply,
+                       false,    // sparse
+                       nullptr,  // collator
+                       true /* runWithoutSkipMultiKey */);
+        },
+        testing::Throws<AssertionException>(
+            unittest::match::CodeIs(ErrorCodes::CannotIndexParallelArrays)));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysParallelArraysOneArrayEmpty) {
@@ -974,14 +1263,19 @@ TEST(BtreeKeyGeneratorTest, GetKeysParallelArraysOneArrayEmpty) {
     BSONObj genKeysFrom = fromjson("{a: [], b: [1, 2, 3]}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths(keyPattern.nFields());
-    ASSERT_THROWS(testKeygen(keyPattern,
-                             genKeysFrom,
-                             expectedKeys,
-                             expectedMultikeyPaths,
-                             false,    // sparse
-                             nullptr,  // collator
-                             true),    // runWithoutSkipMultiKey
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern,
+                       genKeysFrom,
+                       expectedKeys,
+                       expectedMultikeyPaths,
+                       byteLimitDoesNotApply,
+                       false,    // sparse
+                       nullptr,  // collator
+                       true /* runWithoutSkipMultiKey */);
+        },
+        testing::Throws<AssertionException>(
+            unittest::match::CodeIs(ErrorCodes::CannotIndexParallelArrays)));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysParallelArraysOneArrayEmptyNested) {
@@ -989,14 +1283,19 @@ TEST(BtreeKeyGeneratorTest, GetKeysParallelArraysOneArrayEmptyNested) {
     BSONObj genKeysFrom = fromjson("{a: [{b: [{c: [1, 2, 3], d: []}]}]}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths(keyPattern.nFields());
-    ASSERT_THROWS(testKeygen(keyPattern,
-                             genKeysFrom,
-                             expectedKeys,
-                             expectedMultikeyPaths,
-                             false,    // sparse
-                             nullptr,  // collator
-                             true),    // runWithoutSkipMultiKey
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern,
+                       genKeysFrom,
+                       expectedKeys,
+                       expectedMultikeyPaths,
+                       byteLimitDoesNotApply,
+                       false,    // sparse
+                       nullptr,  // collator
+                       true /* runWithoutSkipMultiKey */);
+        },
+        testing::Throws<AssertionException>(
+            unittest::match::CodeIs(ErrorCodes::CannotIndexParallelArrays)));
 }
 
 // Descriptive test. The semantics for key generation are odd for positional key patterns.
@@ -1007,7 +1306,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysPositionalKeyPatternMissingElement) {
         key_string::Version::kLatestVersion, fromjson("{'': 5}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 // Descriptive test. The semantics for key generation are odd for positional key patterns.
@@ -1018,7 +1318,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysPositionalKeyPatternNestedArray) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDoesNotApply));
 }
 
 // Descriptive test. The semantics for key generation are odd for positional key patterns.
@@ -1030,7 +1331,24 @@ TEST(BtreeKeyGeneratorTest, GetKeysPositionalKeyPatternNestedArray2) {
                                       Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
+}
+
+TEST(BtreeKeyGeneratorTest, GetKeysPositionalKeyPatternNestedArray2ByteLimited) {
+    BSONObj keyPattern = fromjson("{'a.2': 1}");
+    BSONObj genKeysFrom = fromjson("{a: [[1, 2, 5], [3, 4, 6], [0, 1, 2]]}");
+    key_string::HeapBuilder keyString(key_string::Version::kLatestVersion,
+                                      fromjson("{'': [0, 1, 2]}"),
+                                      Ordering::make(BSONObj()));
+    KeyStringSet expectedKeys{keyString.release()};
+    MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
+    EXPECT_THAT(
+        [&] {
+            testKeygen(
+                keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, /*maxKeyBytes=*/50);
+        },
+        testing::Throws<DBException>(unittest::match::CodeIs(ErrorCodes::CannotBuildIndexKeys)));
 }
 
 // Descriptive test. The semantics for key generation are odd for positional key patterns.
@@ -1041,7 +1359,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysPositionalKeyPatternNestedArray3) {
         key_string::Version::kLatestVersion, fromjson("{'': 5}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 // Descriptive test. The semantics for key generation are odd for positional key patterns.
@@ -1052,7 +1371,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysPositionalKeyPatternNestedArray4) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U, 1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDoesNotApply));
 }
 
 // Descriptive test. The semantics for key generation are odd for positional key patterns.
@@ -1065,7 +1385,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysPositionalKeyPatternNestedArray5) {
         key_string::Version::kLatestVersion, fromjson("{'': 6}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetNullKeyNestedArray) {
@@ -1075,7 +1396,8 @@ TEST(BtreeKeyGeneratorTest, GetNullKeyNestedArray) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDoesNotApply));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysUnevenNestedArrays) {
@@ -1096,7 +1418,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysUnevenNestedArrays) {
     KeyStringSet expectedKeys{
         keyString1.release(), keyString2.release(), keyString3.release(), keyString4.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U, 1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 // Descriptive test. Should we define better semantics for future index versions in the case of
@@ -1108,7 +1431,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysRepeatedFieldName) {
         key_string::Version::kLatestVersion, fromjson("{'': 2}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 // Descriptive test. Future index versions may want different or at least more consistent
@@ -1122,7 +1446,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysEmptyPathPiece) {
         key_string::Version::kLatestVersion, fromjson("{'': 2}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release()};
     MultikeyPaths expectedMultikeyPaths{{1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 // Descriptive test. Future index versions may want different or at least more consistent
@@ -1136,12 +1461,14 @@ TEST(BtreeKeyGeneratorTest, GetKeysLastPathPieceEmpty) {
         key_string::Version::kLatestVersion, fromjson("{'': {'': 2}}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 
     genKeysFrom = fromjson("{a: {'': 2}}");
     expectedKeys.clear();
     expectedKeys.insert(keyString2.release());
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFirstPathPieceEmpty) {
@@ -1151,7 +1478,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFirstPathPieceEmpty) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDoesNotApply));
 }
 
 TEST(BtreeKeyGeneratorTest, GetKeysFirstPathPieceEmpty2) {
@@ -1165,7 +1493,8 @@ TEST(BtreeKeyGeneratorTest, GetKeysFirstPathPieceEmpty2) {
         key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{0U, 1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, PositionalKeyPatternParallelArrays) {
@@ -1173,8 +1502,16 @@ TEST(BtreeKeyGeneratorTest, PositionalKeyPatternParallelArrays) {
     BSONObj genKeysFrom = fromjson("{a: [1], b: [2]}");
     KeyStringSet expectedKeys;
     MultikeyPaths expectedMultikeyPaths(keyPattern.nFields());
-    ASSERT_THROWS(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths),
-                  AssertionException);
+    EXPECT_THAT(
+        [&] {
+            testKeygen(keyPattern,
+                       genKeysFrom,
+                       expectedKeys,
+                       expectedMultikeyPaths,
+                       byteLimitDoesNotApply);
+        },
+        testing::Throws<AssertionException>(
+            unittest::match::CodeIs(ErrorCodes::CannotIndexParallelArrays)));
 }
 
 TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_b_Extracts_b_ElementInsideSingleton2DArray) {
@@ -1184,7 +1521,8 @@ TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_b_Extracts_b_ElementInsideSingleton2D
         key_string::Version::kLatestVersion, fromjson("{'': 1}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{1U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_0_b_Extracts_b_ElementInsideSingleton2DArray) {
@@ -1194,7 +1532,8 @@ TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_0_b_Extracts_b_ElementInsideSingleton
         key_string::Version::kLatestVersion, fromjson("{'': 1}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest,
@@ -1209,7 +1548,8 @@ TEST(BtreeKeyGeneratorTest,
         key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{3U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_0_b_Extracts_b_ElementInsideSingleton3DArray) {
@@ -1219,7 +1559,8 @@ TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_0_b_Extracts_b_ElementInsideSingleton
         key_string::Version::kLatestVersion, fromjson("{'': 1}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{2U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_0_b_ExtractsEach_b_ElementInside3DArray) {
@@ -1233,7 +1574,8 @@ TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_0_b_ExtractsEach_b_ElementInside3DArr
         key_string::Version::kLatestVersion, fromjson("{'': 3}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     MultikeyPaths expectedMultikeyPaths{{2U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_0_b_ExtractsNullFrom4DArray) {
@@ -1243,7 +1585,8 @@ TEST(BtreeKeyGeneratorTest, KeyPattern_a_0_0_b_ExtractsNullFrom4DArray) {
         key_string::Version::kLatestVersion, fromjson("{'': null}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{2U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(testKeygen(
+        keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDoesNotApply));
 }
 
 TEST(BtreeKeyGeneratorTest, PositionalKeyPatternNestedArrays5) {
@@ -1253,7 +1596,8 @@ TEST(BtreeKeyGeneratorTest, PositionalKeyPatternNestedArrays5) {
         key_string::Version::kLatestVersion, fromjson("{'': 2}"), Ordering::make(BSONObj()));
     KeyStringSet expectedKeys{keyString.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 // Descriptive test.
@@ -1275,7 +1619,34 @@ TEST(BtreeKeyGeneratorTest, PositionalKeyPatternNestedArrays6) {
     KeyStringSet expectedKeys{
         keyString1.release(), keyString2.release(), keyString3.release(), keyString4.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U, 1U}, {2U}, {0U}, MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
+}
+
+TEST(BtreeKeyGeneratorTest, PositionalKeyPatternNestedArrays6ByteLimited) {
+    BSONObj keyPattern = fromjson("{'a': 1, 'a.b': 1, 'a.0.b':1, 'a.b.0': 1, 'a.0.b.0': 1}");
+    BSONObj genKeysFrom = fromjson("{a: [{b: [1,2]}, {b: 3}]}");
+    key_string::HeapBuilder keyString1(key_string::Version::kLatestVersion,
+                                       fromjson("{'': {b:3}, '': 3, '': 1, '': null, '': 1}"),
+                                       Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString2(key_string::Version::kLatestVersion,
+                                       fromjson("{'': {b:3}, '': 3, '': 2, '': null, '': 1}"),
+                                       Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString3(key_string::Version::kLatestVersion,
+                                       fromjson("{'': {b:[1,2]}, '': 1, '': 1, '': 1, '': 1}"),
+                                       Ordering::make(BSONObj()));
+    key_string::HeapBuilder keyString4(key_string::Version::kLatestVersion,
+                                       fromjson("{'': {b:[1,2]}, '': 2, '': 2, '': 1, '': 1}"),
+                                       Ordering::make(BSONObj()));
+    KeyStringSet expectedKeys{
+        keyString1.release(), keyString2.release(), keyString3.release(), keyString4.release()};
+    MultikeyPaths expectedMultikeyPaths{{0U}, {0U, 1U}, {2U}, {0U}, MultikeyComponents{}};
+    EXPECT_THAT(
+        [&] {
+            testKeygen(
+                keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, /*maxKeyBytes=*/50);
+        },
+        testing::Throws<DBException>(unittest::match::CodeIs(ErrorCodes::CannotBuildIndexKeys)));
 }
 
 // Descriptive test.
@@ -1299,7 +1670,8 @@ TEST(BtreeKeyGeneratorTest, PositionalKeyPatternNestedArrays7) {
     KeyStringSet expectedKeys{
         keyString1.release(), keyString2.release(), keyString3.release(), keyString4.release()};
     MultikeyPaths expectedMultikeyPaths{{0U}, {0U, 1U}, {2U}, {0U}, MultikeyComponents{}};
-    ASSERT(testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths));
+    ASSERT(
+        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, byteLimitDefault));
 }
 
 TEST(BtreeKeyGeneratorTest, GetCollationAwareIdKeyFromObject) {
@@ -1310,8 +1682,13 @@ TEST(BtreeKeyGeneratorTest, GetCollationAwareIdKeyFromObject) {
     KeyStringSet expectedKeys{keyString.release()};
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(
-        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, false, &collator));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      false,
+                      &collator));
 }
 
 TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromObjectSimple) {
@@ -1322,8 +1699,13 @@ TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromObjectSimple) {
     KeyStringSet expectedKeys{keyString.release()};
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(
-        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, false, &collator));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDefault,
+                      false,
+                      &collator));
 }
 
 TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromObjectDotted) {
@@ -1334,8 +1716,13 @@ TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromObjectDotted) {
     KeyStringSet expectedKeys{keyString.release()};
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(
-        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, false, &collator));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDefault,
+                      false,
+                      &collator));
 }
 
 TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromArraySimple) {
@@ -1350,8 +1737,13 @@ TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromArraySimple) {
     KeyStringSet expectedKeys{keyString1.release(), keyString2.release(), keyString3.release()};
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
     MultikeyPaths expectedMultikeyPaths{{0U}};
-    ASSERT(
-        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, false, &collator));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDefault,
+                      false,
+                      &collator));
 }
 
 TEST(BtreeKeyGeneratorTest, CollatorDoesNotAffectNonStringIdKey) {
@@ -1362,8 +1754,13 @@ TEST(BtreeKeyGeneratorTest, CollatorDoesNotAffectNonStringIdKey) {
     KeyStringSet expectedKeys{keyString.release()};
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(
-        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, false, &collator));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDoesNotApply,
+                      false,
+                      &collator));
 }
 
 TEST(BtreeKeyGeneratorTest, CollatorDoesNotAffectNonStringKeys) {
@@ -1374,8 +1771,13 @@ TEST(BtreeKeyGeneratorTest, CollatorDoesNotAffectNonStringKeys) {
     KeyStringSet expectedKeys{keyString.release()};
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(
-        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, false, &collator));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDefault,
+                      false,
+                      &collator));
 }
 
 TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromNestedObject) {
@@ -1387,8 +1789,13 @@ TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromNestedObject) {
     KeyStringSet expectedKeys{keyString.release()};
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(
-        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, false, &collator));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDefault,
+                      false,
+                      &collator));
 }
 
 TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromNestedArray) {
@@ -1400,8 +1807,13 @@ TEST(BtreeKeyGeneratorTest, GetCollationAwareKeysFromNestedArray) {
     KeyStringSet expectedKeys{keyString.release()};
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
     MultikeyPaths expectedMultikeyPaths{MultikeyComponents{}};
-    ASSERT(
-        testKeygen(keyPattern, genKeysFrom, expectedKeys, expectedMultikeyPaths, false, &collator));
+    ASSERT(testKeygen(keyPattern,
+                      genKeysFrom,
+                      expectedKeys,
+                      expectedMultikeyPaths,
+                      byteLimitDefault,
+                      false,
+                      &collator));
 }
 
 }  // namespace

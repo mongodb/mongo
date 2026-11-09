@@ -43,6 +43,7 @@ void HashAccessMethod::doGetKeys(OperationContext* opCtx,
                                  KeyStringSet* keys,
                                  KeyStringSet* multikeyMetadataKeys,
                                  MultikeyPaths* multikeyPaths,
+                                 size_t maxKeyBytes,
                                  const boost::optional<RecordId>& id) const {
     ExpressionKeysPrivate::getHashKeys(pooledBufferBuilder,
                                        obj,

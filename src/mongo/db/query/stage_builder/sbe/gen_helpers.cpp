@@ -256,6 +256,7 @@ bool indexKeyConsistencyCheckCallback(OperationContext* opCtx,
                          keys.get(),
                          multikeyMetadataKeys,
                          multikeyPaths,
+                         /*maxKeyBytes=*/0,
                          nextRecord.id);
 
             return keys->count(keyString->getValueCopy());

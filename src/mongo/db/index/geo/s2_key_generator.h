@@ -25,5 +25,6 @@ void getS2Keys(SharedBufferFragmentBuilder& pooledBufferBuilder,
                key_string::Version keyStringVersion,
                SortedDataIndexAccessMethod::GetKeysContext context,
                Ordering ordering,
+               size_t maxKeyBytes,
                const boost::optional<RecordId>& id = boost::none);
 }  // namespace mongo::index2dsphere

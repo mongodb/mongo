@@ -54,6 +54,9 @@ public:
      * element with the prefixes of the indexed field that would cause this index to be multikey as
      * a result of inserting 'keys'.
      *
+     * The generator also accepts a per-document byte limit for index keys, which, if exceeded, will
+     * throw with ErrorCodes::CannotBuildIndexKeys. A value of 0 disables this limit.
+     *
      * If the caller is certain that the current index is not multikey, and the insertion of 'obj'
      * will not turn the index into a multikey, then the 'skipMultikey' parameter can be set to
      * 'true' to be able to use an optimized algorithm for the index key generation. Otherwise,
@@ -69,6 +72,7 @@ public:
                  bool skipMultikey,
                  KeyStringSet* keys,
                  MultikeyPaths* multikeyPaths,
+                 size_t maxKeyBytes,
                  const CollatorInterface* collator = nullptr,
                  const boost::optional<RecordId>& id = boost::none) const;
 
@@ -149,6 +153,8 @@ private:
                            SharedBufferFragmentBuilder& pooledBufferBuilder,
                            const BSONObj& obj,
                            KeyStringSet::sequence_type* keys,
+                           size_t& cumulativeKeyBytes,
+                           size_t maxKeyBytes,
                            unsigned numNotFound,
                            const std::vector<PositionalPathInfo>& positionalInfo,
                            MultikeyPaths* multikeyPaths,
@@ -161,6 +167,8 @@ private:
      */
     void _getKeysWithoutArray(SharedBufferFragmentBuilder& pooledBufferBuilder,
                               const BSONObj& obj,
+                              size_t& cumulativeKeyBytes,
+                              size_t maxKeyBytes,
                               const CollatorInterface* collator,
                               const boost::optional<RecordId>& id,
                               KeyStringSet* keys) const;
@@ -217,6 +225,8 @@ private:
                              SharedBufferFragmentBuilder& pooledBufferBuilder,
                              const BSONElement& arrEntry,
                              KeyStringSet::sequence_type* keys,
+                             size_t& cumulativeKeyBytes,
+                             size_t maxKeyBytes,
                              unsigned numNotFound,
                              const BSONElement& arrObjElt,
                              const std::set<size_t>& arrIdxs,

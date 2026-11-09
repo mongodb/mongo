@@ -679,6 +679,7 @@ Status DbCheckHasher::validateMissingKeys(OperationContext* opCtx,
                      &keyStrings,
                      &multikeyMetadataKeys,
                      &multikeyPaths,
+                     /*maxKeyBytes=*/0,
                      (isUnique ? boost::none : boost::optional<RecordId>(currentRecordId)));
 
         auto cursor =

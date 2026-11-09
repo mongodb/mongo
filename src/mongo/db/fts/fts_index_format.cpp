@@ -9,6 +9,7 @@
 #include "mongo/bson/bsonelement.h"
 #include "mongo/bson/bsonelement_comparator_interface.h"
 #include "mongo/db/fts/fts_spec.h"
+#include "mongo/db/index/index_key_byte_limit.h"
 #include "mongo/db/index/multikey_paths.h"
 #include "mongo/db/query/bson/multikey_dotted_path_support.h"
 #include "mongo/util/assert_util.h"
@@ -182,6 +183,7 @@ void FTSIndexFormat::_getKeysImpl(SharedBufferFragmentBuilder& pooledBufferBuild
                                   KeyStringSet* keys,
                                   key_string::Version keyStringVersion,
                                   Ordering ordering,
+                                  size_t maxKeyBytes,
                                   const boost::optional<RecordId>& id,
                                   ExtractorFunction extractFn) {
     vector<BSONElement> extrasBefore;
@@ -202,6 +204,7 @@ void FTSIndexFormat::_getKeysImpl(SharedBufferFragmentBuilder& pooledBufferBuild
     TermFrequencyMap term_freqs;
     spec.scoreDocument(obj, &term_freqs);
 
+    size_t cumulativeKeyBytes = 0;
     auto sequence = keys->extract_sequence();
     for (TermFrequencyMap::const_iterator i = term_freqs.begin(); i != term_freqs.end(); ++i) {
         const string& term = i->first;
@@ -220,6 +223,8 @@ void FTSIndexFormat::_getKeysImpl(SharedBufferFragmentBuilder& pooledBufferBuild
             keyString.appendRecordId(*id);
         }
 
+        cumulativeKeyBytes += keyString.getSize();
+        index_key_limits::assertKeyBytesWithinLimit(cumulativeKeyBytes, maxKeyBytes);
         sequence.push_back(keyString.release());
     }
     keys->adopt_sequence(std::move(sequence));
@@ -231,6 +236,7 @@ void FTSIndexFormat::getKeys(SharedBufferFragmentBuilder& pooledBufferBuilder,
                              KeyStringSet* keys,
                              key_string::Version keyStringVersion,
                              Ordering ordering,
+                             size_t maxKeyBytes,
                              const boost::optional<RecordId>& id) {
     // Use current extraction that traverses nested objects for dotted paths.
     _getKeysImpl(pooledBufferBuilder,
@@ -239,6 +245,7 @@ void FTSIndexFormat::getKeys(SharedBufferFragmentBuilder& pooledBufferBuilder,
                  keys,
                  keyStringVersion,
                  ordering,
+                 maxKeyBytes,
                  id,
                  extractNonFTSKeyElement);
 }
@@ -258,6 +265,7 @@ void FTSIndexFormat::getKeysLegacy_forValidationOnly(
                  keys,
                  keyStringVersion,
                  ordering,
+                 /*maxKeyBytes=*/0,
                  id,
                  extractNonFTSKeyElementLegacy);
 }

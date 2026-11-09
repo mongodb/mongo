@@ -48,7 +48,7 @@ void BM_KeyGenBasic(benchmark::State& state, bool skipMultikey) {
     MultikeyPaths multikeyPaths;
 
     for (auto _ : state) {
-        generator.getKeys(allocator, obj, skipMultikey, &keys, &multikeyPaths);
+        generator.getKeys(allocator, obj, skipMultikey, &keys, &multikeyPaths, /*maxKeyBytes=*/0);
         benchmark::ClobberMemory();
         keys.clear();
         multikeyPaths.clear();
@@ -78,7 +78,7 @@ void BM_KeyGenArray(benchmark::State& state, int32_t elements) {
     MultikeyPaths multikeyPaths;
 
     for (auto _ : state) {
-        generator.getKeys(allocator, obj, false, &keys, &multikeyPaths);
+        generator.getKeys(allocator, obj, false, &keys, &multikeyPaths, /*maxKeyBytes=*/0);
         benchmark::ClobberMemory();
         keys.clear();
         multikeyPaths.clear();
@@ -106,7 +106,7 @@ void BM_KeyGenArrayZero(benchmark::State& state, int32_t elements) {
     MultikeyPaths multikeyPaths;
 
     for (auto _ : state) {
-        generator.getKeys(allocator, obj, false, &keys, &multikeyPaths);
+        generator.getKeys(allocator, obj, false, &keys, &multikeyPaths, /*maxKeyBytes=*/0);
         benchmark::ClobberMemory();
         keys.clear();
         multikeyPaths.clear();
@@ -139,7 +139,7 @@ void BM_KeyGenArrayOfArray(benchmark::State& state, int32_t elements) {
     MultikeyPaths multikeyPaths;
 
     for (auto _ : state) {
-        generator.getKeys(allocator, obj, false, &keys, &multikeyPaths);
+        generator.getKeys(allocator, obj, false, &keys, &multikeyPaths, /*maxKeyBytes=*/0);
         benchmark::ClobberMemory();
         keys.clear();
         multikeyPaths.clear();
