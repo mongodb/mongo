@@ -41,6 +41,7 @@
 #include "mongo/bson/util/bson_extract.h"
 #include "mongo/crypto/hash_block.h"
 #include "mongo/crypto/sha1_block.h"
+#include "mongo/db/auth/action_type.h"
 #include "mongo/db/auth/authorization_manager.h"
 #include "mongo/db/auth/authorization_session.h"
 #include "mongo/db/client.h"
@@ -378,6 +379,18 @@ bool VectorClock::gossipOut(OperationContext* opCtx,
     return clusterTimeWasOutput;
 }
 
+namespace {
+// The hello internalClient claim is unauthenticated. Only trust it for unsigned components when
+// the connection also holds ActionType::internal on the cluster (e.g. __system).
+bool isAuthorizedInternalClient(Client* client) {
+    if (!client->isInternalClient()) {
+        return false;
+    }
+    return AuthorizationSession::get(client)->isAuthorizedForClusterAction(ActionType::internal,
+                                                                           boost::none);
+}
+}  // namespace
+
 void VectorClock::gossipIn(OperationContext* opCtx,
                            const GossipedVectorClockComponents& timepoints,
                            bool couldBeUnauthenticated,
@@ -390,7 +403,7 @@ void VectorClock::gossipIn(OperationContext* opCtx,
     if (opCtx) {
         if (const auto client = opCtx->getClient()) {
             if (client->session() && !(client->getTags() & Client::kPending)) {
-                isInternal = client->isInternalClient();
+                isInternal = isAuthorizedInternalClient(client);
             }
         }
     }

@@ -838,6 +838,7 @@ const ActionSet kClusterActionsQuickList({
     ActionType::advanceClusterTime,
     ActionType::bypassDefaultMaxTimeMS,
     ActionType::bypassWriteBlockingMode,
+    ActionType::internal,
     ActionType::useTenant,
 });
 }  // namespace
