@@ -14,6 +14,7 @@
 #include "mongo/db/global_catalog/type_collection.h"
 #include "mongo/db/index_builds/index_builds_coordinator.h"
 #include "mongo/db/index_builds/index_builds_manager.h"
+#include "mongo/db/repl/always_allow_non_local_writes.h"
 #include "mongo/db/repl/read_concern_level.h"
 #include "mongo/db/router_role/cluster_commands_helpers.h"
 #include "mongo/db/shard_role/ddl/list_databases_gen.h"
@@ -196,11 +197,15 @@ Status createIndexOnCollection(OperationContext* opCtx,
             // a sharded cluster, so we do not expect to see data in the collection.
             // Therefore, it is ok to log this index build.
             const auto& indexSpec = indexSpecs[0];
+            bool isOnStepUpComplete =
+                !repl::ReplicationCoordinator::get(opCtx)->canAcceptNonLocalWrites() &&
+                repl::alwaysAllowNonLocalWrites(opCtx);
             LOGV2(5173300,
                   "Creating index on sharding collection with existing data",
                   logAttrs(ns),
                   "uuid"_attr = acquisition.uuid(),
-                  "index"_attr = indexSpec);
+                  "index"_attr = indexSpec,
+                  "isOnStepUpComplete"_attr = isOnStepUpComplete);
             auto indexConstraints = IndexBuildsManager::IndexConstraints::kEnforce;
             IndexBuildsCoordinator::get(opCtx)->createIndex(
                 opCtx, acquisition.uuid(), indexSpec, indexConstraints, fromMigrate);
