@@ -1221,7 +1221,7 @@ void ClientCommand::_execute() {
         ParseAndRunCommand runner(_rec, &_errorBuilder);
         runner.run();
         auto* cmd = _rec->getCommand();
-        if (cmd && !cmd->sensitiveFieldNames().empty()) {
+        if (cmd && cmd->containsSensitiveFields(_rec->getRequest())) {
             // This request contains some sensitive fields.
             // Do not include it in a traffic recording to avoid leaking information.
             StashedRequest::get(_rec->getOpCtx()).clear();

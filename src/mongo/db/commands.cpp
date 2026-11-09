@@ -1109,6 +1109,15 @@ void Command::snipForLogging(mutablebson::Document* cmdObj) const {
     }
 }
 
+bool Command::containsSensitiveFields(const OpMsgRequest& request) const {
+    for (auto&& fieldName : sensitiveFieldNames()) {
+        if (request.body.hasField(fieldName) || request.getSequence(fieldName)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 BSONObj snipCommandForLogging(const Command* command, const BSONObj& cmdObj) {
     mutablebson::Document cmdToLog(cmdObj, mutablebson::Document::kInPlaceDisabled);
     command->snipForLogging(&cmdToLog);

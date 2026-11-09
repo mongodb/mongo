@@ -95,6 +95,11 @@ public:
         return kApiVersions1;
     }
 
+    std::set<std::string_view> sensitiveFieldNames() const final {
+        // Redaction only matches top-level fields, so the whole sub-document must be declared.
+        return {"speculativeAuthenticate"};
+    }
+
     bool supportsWriteConcern(const BSONObj& cmd) const final {
         return false;
     }

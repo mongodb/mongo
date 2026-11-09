@@ -348,6 +348,11 @@ public:
         return kApiVersions1;
     }
 
+    std::set<std::string_view> sensitiveFieldNames() const final {
+        // Redaction only matches top-level fields, so the whole sub-document must be declared.
+        return {"speculativeAuthenticate"};
+    }
+
     bool requiresAuth() const final {
         return false;
     }
@@ -681,11 +686,14 @@ private:
     // Fail point for Hello command, it blocks until disabled. Supported arguments:
     //   internalClient:  enabled only for internal clients
     //   notInternalClient: enabled only for non-internal clients
-    static void _handleHelloFailPoint(const BSONObj& args,
-                                      OperationContext* opCtx,
-                                      const BSONObj& cmdObj) {
+    void _handleHelloFailPoint(const BSONObj& args,
+                               OperationContext* opCtx,
+                               const BSONObj& cmdObj) const {
+        // Log a redacted copy so the fail point does not bypass sensitiveFieldNames().
+        const auto cmdToLog = snipCommandForLogging(this, cmdObj);
         if (args.hasElement("internalClient") && !cmdObj.hasElement("internalClient")) {
-            LOGV2(5648901, "Fail point Hello is disabled for external client", "cmd"_attr = cmdObj);
+            LOGV2(
+                5648901, "Fail point Hello is disabled for external client", "cmd"_attr = cmdToLog);
             return;  // Filtered out not internal client.
         }
         if (args.hasElement("notInternalClient") && cmdObj.hasElement("internalClient")) {
@@ -696,7 +704,7 @@ private:
             Milliseconds delay{args["delayMillis"].safeNumberLong()};
             LOGV2(6724102,
                   "Fail point delays Hello processing",
-                  "cmd"_attr = cmdObj,
+                  "cmd"_attr = cmdToLog,
                   "client"_attr = opCtx->getClient()->clientAddress(true),
                   "desc"_attr = opCtx->getClient()->desc(),
                   "delay"_attr = delay);
@@ -706,7 +714,7 @@ private:
         // Default action is sleep.
         LOGV2(5648903,
               "Fail point blocks Hello response until removed",
-              "cmd"_attr = cmdObj,
+              "cmd"_attr = cmdToLog,
               "client"_attr = opCtx->getClient()->clientAddress(true),
               "desc"_attr = opCtx->getClient()->desc());
         shardWaitInHello.pauseWhileSet(opCtx);
