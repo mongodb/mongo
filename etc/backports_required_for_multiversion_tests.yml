@@ -127,6 +127,10 @@ last-patch:
       ticket: SERVER-130823
     - test_file: jstests/sharding/query/graph_lookup/graph_lookup_spill_on_merging_shard.js
       ticket: SERVER-130431
+    - test_file: jstests/sharding/resharding_require_explicit_commit.js
+      ticket: SERVER-138288
+    - test_file: jstests/sharding/resharding_require_explicit_commit_runtime_disable.js
+      ticket: SERVER-138288
     - test_file: jstests/sharding/timeseries/timeseries_bucket_untracked_premature_optimization.js
       ticket: SERVER-126814
     - test_file: jstests/sharding/txn_prepared_participant_unauthorized_commit_abort.js
@@ -336,6 +340,10 @@ last-continuous:
       ticket: SERVER-133282
     - test_file: jstests/sharding/reshard_collection_validation_size_estimation_timeout.js
       ticket: SERVER-133988
+    - test_file: jstests/sharding/resharding_require_explicit_commit.js
+      ticket: SERVER-138288
+    - test_file: jstests/sharding/resharding_require_explicit_commit_runtime_disable.js
+      ticket: SERVER-138288
     - test_file: jstests/sharding/safe_secondary_reads_single_migration_suspend_range_deletion.js
       ticket: SERVER-127620
     - test_file: jstests/sharding/timeseries/timeseries_bucket_untracked_premature_optimization.js
@@ -1113,6 +1121,10 @@ last-lts:
       ticket: SERVER-114005
     - test_file: jstests/sharding/resharding_oplog_fetcher_repl_lag.js
       ticket: SERVER-103554
+    - test_file: jstests/sharding/resharding_require_explicit_commit.js
+      ticket: SERVER-138288
+    - test_file: jstests/sharding/resharding_require_explicit_commit_runtime_disable.js
+      ticket: SERVER-138288
     - test_file: jstests/sharding/resharding_skip_cloning_and_applying.js
       ticket: SERVER-111929
     - test_file: jstests/sharding/resharding_timeseries/move_timeseries.js
