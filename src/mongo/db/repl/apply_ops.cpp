@@ -171,6 +171,36 @@ void checkAuthForUUIDTargetedCommand(OperationContext* opCtx, const OplogEntry& 
             isAuthorizedForUUIDTargetedCommand(authSession, cmdType, *nssFromUUID));
 }
 
+void checkRenameDropTargetUUID(OperationContext* opCtx, const OplogEntry& entry) {
+    if (entry.getCommandType() != OplogEntry::CommandType::kRenameCollection) {
+        return;
+    }
+    const auto& cmd = entry.getObject();
+    const auto dropTargetElt = cmd["dropTarget"];
+    // A boolean 'dropTarget' only ever affects the collection at 'to', which the renameCollection
+    // authorization check run on this op already requires 'dropCollection' on. Only a UUID can
+    // name a different collection, so that is the only case left to check.
+    if (dropTargetElt.type() != BSONType::binData) {
+        return;
+    }
+
+    const auto uuidToDrop = uassertStatusOK(UUID::parse(dropTargetElt));
+    // A superuser applyOps batch skips the per-op renameCollection parse that would validate 'to'.
+    const auto toElt = cmd["to"];
+    uassert(ErrorCodes::TypeMismatch,
+            "renameCollection 'to' must be a string",
+            toElt.type() == BSONType::string);
+    const auto targetNss = NamespaceStringUtil::deserialize(
+        entry.getTid(), toElt.valueStringData(), SerializationContext::stateDefault());
+    const auto nssFromUUID = CollectionCatalog::get(opCtx)->lookupNSSByUUID(opCtx, uuidToDrop);
+    uassert(ErrorCodes::InvalidOptions,
+            fmt::format("renameCollection dropTarget UUID '{}' does not name the rename target "
+                        "'{}'",
+                        uuidToDrop.toString(),
+                        targetNss.toStringForErrorMsg()),
+            !nssFromUUID || *nssFromUUID == targetNss);
+}
+
 }  // namespace detail
 
 namespace {
@@ -287,6 +317,7 @@ Status _applyOps(OperationContext* opCtx,
                             }
 
                             detail::checkAuthForUUIDTargetedCommand(opCtx, entry);
+                            detail::checkRenameDropTargetUUID(opCtx, entry);
                             uassertStatusOK(applyCommand_inlock(
                                 opCtx, ApplierOperation{&entry}, oplogApplicationMode));
                             return Status::OK();

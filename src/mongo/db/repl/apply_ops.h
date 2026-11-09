@@ -96,6 +96,15 @@ bool isAuthorizedForUUIDTargetedCommand(AuthorizationSession* authSession,
  * Exposed for unit testing; not intended for use outside apply_ops.cpp.
  */
 void checkAuthForUUIDTargetedCommand(OperationContext* opCtx, const OplogEntry& entry);
+
+/**
+ * For a renameCollection op ('entry') applied through the applyOps command with a UUID
+ * 'dropTarget', throws ErrorCodes::InvalidOptions if the UUID resolves to a collection other than
+ * 'to', matching the renameCollection command, which may only drop the collection at 'to'.
+ *
+ * Exposed for unit testing; not intended for use outside apply_ops.cpp.
+ */
+void checkRenameDropTargetUUID(OperationContext* opCtx, const OplogEntry& entry);
 }  // namespace detail
 }  // namespace repl
 }  // namespace MONGO_MOD_PUB mongo

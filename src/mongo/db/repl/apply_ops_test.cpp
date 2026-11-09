@@ -974,6 +974,68 @@ TEST_F(ApplyOpsUUIDAuthTest, CheckAuthSucceedsWhenAuthorizedForResolvedCollectio
     ASSERT_DOES_NOT_THROW(detail::checkAuthForUUIDTargetedCommand(opCtx(), entry));
 }
 
+// ---- checkRenameDropTargetUUID ----
+
+TEST_F(ApplyOpsUUIDAuthTest, CheckDropTargetIgnoresNonUUIDDropTarget) {
+    auto entry = makeCommandOplogEntry(UUID::gen(),
+                                       BSON("renameCollection" << "testdb.src" << "to"
+                                                               << "testdb.other"
+                                                               << "dropTarget" << true));
+    ASSERT_DOES_NOT_THROW(detail::checkRenameDropTargetUUID(opCtx(), entry));
+}
+
+TEST_F(ApplyOpsUUIDAuthTest, CheckDropTargetAllowsUUIDMatchingTarget) {
+    auto entry =
+        makeCommandOplogEntry(UUID::gen(),
+                              BSON("renameCollection" << "testdb.src" << "to" << _nss.ns_forTest()
+                                                      << "dropTarget" << _collUUID));
+    ASSERT_DOES_NOT_THROW(detail::checkRenameDropTargetUUID(opCtx(), entry));
+}
+
+TEST_F(ApplyOpsUUIDAuthTest, CheckDropTargetAllowsUUIDMatchingNothing) {
+    auto entry =
+        makeCommandOplogEntry(UUID::gen(),
+                              BSON("renameCollection" << "testdb.src" << "to" << "testdb.other"
+                                                      << "dropTarget" << UUID::gen()));
+    ASSERT_DOES_NOT_THROW(detail::checkRenameDropTargetUUID(opCtx(), entry));
+}
+
+TEST_F(ApplyOpsUUIDAuthTest, CheckDropTargetThrowsWhenUUIDMatchesAnotherCollection) {
+    auto entry =
+        makeCommandOplogEntry(UUID::gen(),
+                              BSON("renameCollection" << "testdb.src" << "to" << "testdb.other"
+                                                      << "dropTarget" << _collUUID));
+    ASSERT_THROWS_CODE(
+        detail::checkRenameDropTargetUUID(opCtx(), entry), DBException, ErrorCodes::InvalidOptions);
+}
+
+TEST_F(ApplyOpsUUIDAuthTest, CheckDropTargetThrowsEvenForAnyActionOnAnyResource) {
+    _authzSession->assumePrivilegesForDB(
+        Privilege(ResourcePattern::forAnyResource(boost::none), ActionType::anyAction),
+        _nss.dbName());
+    auto entry =
+        makeCommandOplogEntry(UUID::gen(),
+                              BSON("renameCollection" << "testdb.src" << "to" << "testdb.other"
+                                                      << "dropTarget" << _collUUID));
+    ASSERT_THROWS_CODE(
+        detail::checkRenameDropTargetUUID(opCtx(), entry), DBException, ErrorCodes::InvalidOptions);
+}
+
+TEST_F(ApplyOpsUUIDAuthTest, CheckDropTargetThrowsWhenTargetIsNotAString) {
+    auto entry = makeCommandOplogEntry(
+        UUID::gen(),
+        BSON("renameCollection" << "testdb.src" << "to" << 0 << "dropTarget" << _collUUID));
+    ASSERT_THROWS_CODE(
+        detail::checkRenameDropTargetUUID(opCtx(), entry), DBException, ErrorCodes::TypeMismatch);
+}
+
+TEST_F(ApplyOpsUUIDAuthTest, CheckDropTargetThrowsWhenTargetIsMissing) {
+    auto entry = makeCommandOplogEntry(
+        UUID::gen(), BSON("renameCollection" << "testdb.src" << "dropTarget" << _collUUID));
+    ASSERT_THROWS_CODE(
+        detail::checkRenameDropTargetUUID(opCtx(), entry), DBException, ErrorCodes::TypeMismatch);
+}
+
 }  // namespace
 }  // namespace repl
 }  // namespace mongo
