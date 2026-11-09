@@ -64,6 +64,7 @@ void TwoDAccessMethod::doGetKeys(OperationContext* opCtx,
                                  KeyStringSet* keys,
                                  KeyStringSet* multikeyMetadataKeys,
                                  MultikeyPaths* multikeyPaths,
+                                 size_t maxKeyBytes,
                                  const boost::optional<RecordId>& id) const {
     ExpressionKeysPrivate::get2DKeys(pooledBufferBuilder,
                                      obj,
@@ -71,6 +72,7 @@ void TwoDAccessMethod::doGetKeys(OperationContext* opCtx,
                                      keys,
                                      getSortedDataInterface()->getKeyStringVersion(),
                                      getSortedDataInterface()->getOrdering(),
+                                     maxKeyBytes,
                                      id);
 }
 

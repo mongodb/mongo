@@ -81,11 +81,18 @@ void BtreeAccessMethod::doGetKeys(OperationContext* opCtx,
                                   KeyStringSet* keys,
                                   KeyStringSet* multikeyMetadataKeys,
                                   MultikeyPaths* multikeyPaths,
+                                  size_t maxKeyBytes,
                                   const boost::optional<RecordId>& id) const {
     const auto skipMultikey =
         context == GetKeysContext::kValidatingKeys && !entry->isMultikey(opCtx, collection);
-    _keyGenerator->getKeys(
-        pooledBufferBuilder, obj, skipMultikey, keys, multikeyPaths, entry->getCollator(), id);
+    _keyGenerator->getKeys(pooledBufferBuilder,
+                           obj,
+                           skipMultikey,
+                           keys,
+                           multikeyPaths,
+                           maxKeyBytes,
+                           entry->getCollator(),
+                           id);
 }
 
 }  // namespace mongo

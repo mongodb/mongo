@@ -34,6 +34,10 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <vector>
+
+#include <boost/container/flat_set.hpp>
+#include <boost/container/vector.hpp>
 
 #include "mongo/base/string_data.h"
 #include "mongo/bson/bsonelement.h"
@@ -107,6 +111,85 @@ key_string::Value make2DKey(const TwoDIndexingParams& params,
     return keyString.release();
 }
 
+// Returns the number of bytes that the key generator charges against its byte limit for 'keys'.
+size_t totalKeyBytes(const KeyStringSet& keys) {
+    size_t total = 0;
+    for (const auto& key : keys) {
+        total += key.getSize() - 1;
+    }
+    return total;
+}
+
+KeyStringSet get2DKeysWithByteLimit(SharedBufferFragmentBuilder& allocator,
+                                    const BSONObj& obj,
+                                    const BSONObj& infoObj,
+                                    size_t maxKeyBytes) {
+    TwoDIndexingParams params;
+    ExpressionParams::parseTwoDParams(infoObj, &params);
+    KeyStringSet keys;
+    ExpressionKeysPrivate::get2DKeys(allocator,
+                                     obj,
+                                     params,
+                                     &keys,
+                                     key_string::Version::kLatestVersion,
+                                     Ordering::make(BSONObj()),
+                                     maxKeyBytes);
+    return keys;
+}
+
+struct TwoDKeyGeneratorByteLimitTest : public unittest::Test {
+    SharedBufferFragmentBuilder allocator{key_string::HeapBuilder::kHeapAllocatorDefaultBytes};
+
+    void testBoundariesOfByteLimit(const BSONObj& obj, const BSONObj& infoObj) {
+        // A limit of zero disables the check.
+        const auto keys = get2DKeysWithByteLimit(allocator, obj, infoObj, /*maxKeyBytes=*/0);
+        ASSERT_GT(keys.size(), 1U);
+
+        const size_t totalBytes = totalKeyBytes(keys);
+        const size_t singleKeyBytes = keys.begin()->getSize() - 1;
+
+        // A limit equal to the total size of all of the keys is not exceeded.
+        ASSERT_EQ(keys.size(), get2DKeysWithByteLimit(allocator, obj, infoObj, totalBytes).size());
+
+        // One byte short of the total is exceeded by the last key.
+        ASSERT_THROWS_CODE(get2DKeysWithByteLimit(allocator, obj, infoObj, totalBytes - 1),
+                           DBException,
+                           ErrorCodes::CannotBuildIndexKeys);
+
+        // The limit applies to the sum across keys, not to each key on its own: a limit that fits
+        // one key is still exceeded once the second key is generated.
+        ASSERT_THROWS_CODE(get2DKeysWithByteLimit(allocator, obj, infoObj, singleKeyBytes),
+                           DBException,
+                           ErrorCodes::CannotBuildIndexKeys);
+    }
+};
+
+TEST_F(TwoDKeyGeneratorByteLimitTest, TrailingField) {
+    testBoundariesOfByteLimit(
+        BSON("a" << BSON_ARRAY(BSON_ARRAY(0 << 0) << BSON_ARRAY(1 << 1) << BSON_ARRAY(2 << 2))
+                 << "b" << std::string(1000, 'x')),
+        fromjson("{key: {a: '2d', b: 1}}"));
+}
+
+TEST_F(TwoDKeyGeneratorByteLimitTest, MultiValuedTrailingField) {
+    // A trailing field with several values is encoded as an array in every key.
+    testBoundariesOfByteLimit(BSON("a"
+                                   << BSON_ARRAY(BSON_ARRAY(0 << 0) << BSON_ARRAY(1 << 1)) << "b"
+                                   << BSON_ARRAY(std::string(1000, 'x') << std::string(1000, 'y')
+                                                                        << std::string(1000, 'z'))),
+                              fromjson("{key: {a: '2d', b: 1}}"));
+}
+
+TEST_F(TwoDKeyGeneratorByteLimitTest, LocationsAcrossArrayOfSubdocumentsAreCountedTogether) {
+    // Each subdocument contributes its own location, so the keys come from separate elements
+    // of the set of locations. The limit is per document, so it applies to their total.
+    testBoundariesOfByteLimit(BSON("a" << BSON_ARRAY(BSON("loc" << BSON_ARRAY(0 << 0))
+                                                     << BSON("loc" << BSON_ARRAY(1 << 1))
+                                                     << BSON("loc" << BSON_ARRAY(2 << 2)))
+                                       << "b" << std::string(1000, 'x')),
+                              fromjson("{key: {'a.loc': '2d', b: 1}}"));
+}
+
 struct TwoDKeyGeneratorTest : public unittest::Test {
     SharedBufferFragmentBuilder allocator{key_string::HeapBuilder::kHeapAllocatorDefaultBytes};
 };
@@ -122,7 +205,8 @@ TEST_F(TwoDKeyGeneratorTest, TrailingField) {
                                      params,
                                      &actualKeys,
                                      key_string::Version::kLatestVersion,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyStringSet expectedKeys;
     BSONObj trailingFields = BSON("" << 5);
@@ -142,7 +226,8 @@ TEST_F(TwoDKeyGeneratorTest, ArrayTrailingField) {
                                      params,
                                      &actualKeys,
                                      key_string::Version::kLatestVersion,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyStringSet expectedKeys;
     BSONObj trailingFields = BSON("" << BSON_ARRAY(5 << 6));
@@ -162,13 +247,67 @@ TEST_F(TwoDKeyGeneratorTest, ArrayOfObjectsTrailingField) {
                                      params,
                                      &actualKeys,
                                      key_string::Version::kLatestVersion,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyStringSet expectedKeys;
     BSONObj trailingFields = BSON("" << BSON_ARRAY(5 << 6));
     expectedKeys.insert(make2DKey(params, 0, 0, trailingFields.firstElement()));
 
     ASSERT(assertKeysetsEqual(expectedKeys, actualKeys));
+}
+
+// Each location in a location array generates its own key, and every key re-encodes the trailing
+// fields. This test validates that the key generation byte limit is enforced.
+TEST_F(TwoDKeyGeneratorTest, TrailingFieldRepeatedInEveryKeyExceedsByteLimit) {
+    const size_t bigBytes = 64 * 1024;
+    const size_t numLocations = 100;
+    const size_t maxKeyBytes = 100 * 1024;
+
+    BSONArrayBuilder locations;
+    for (size_t i = 0; i < numLocations; ++i) {
+        locations.append(BSON_ARRAY(static_cast<int>(i) << static_cast<int>(i)));
+    }
+    BSONObj obj = BSON("a" << locations.arr() << "b" << std::string(bigBytes, 'x'));
+    BSONObj infoObj = fromjson("{key: {a: '2d', b: 1}}");
+    TwoDIndexingParams params;
+    ExpressionParams::parseTwoDParams(infoObj, &params);
+
+    KeyStringSet keys;
+    ASSERT_THROWS_CODE(ExpressionKeysPrivate::get2DKeys(allocator,
+                                                        obj,
+                                                        params,
+                                                        &keys,
+                                                        key_string::Version::kLatestVersion,
+                                                        Ordering::make(BSONObj()),
+                                                        maxKeyBytes),
+                       DBException,
+                       ErrorCodes::CannotBuildIndexKeys);
+}
+
+TEST_F(TwoDKeyGeneratorTest, SingleLocationTrailingFieldByteLimit) {
+    BSONObj obj = BSON("a" << BSON_ARRAY(0 << 0) << "b" << std::string(1000, 'x'));
+    BSONObj infoObj = fromjson("{key: {a: '2d', b: 1}}");
+
+    const auto keys = get2DKeysWithByteLimit(allocator, obj, infoObj, /*maxKeyBytes=*/0);
+    ASSERT_EQ(1U, keys.size());
+    const size_t keyBytes = totalKeyBytes(keys);
+
+    ASSERT_EQ(1U, get2DKeysWithByteLimit(allocator, obj, infoObj, keyBytes).size());
+    ASSERT_THROWS_CODE(get2DKeysWithByteLimit(allocator, obj, infoObj, keyBytes - 1),
+                       DBException,
+                       ErrorCodes::CannotBuildIndexKeys);
+}
+
+TEST_F(TwoDKeyGeneratorTest, SmallKeysDoNotExceedByteLimit) {
+    BSONArrayBuilder locations;
+    for (int i = 0; i < 500; ++i) {
+        locations.append(BSON_ARRAY(i % 90 << i / 90));
+    }
+    BSONObj obj = BSON("a" << locations.arr() << "b" << 1);
+    const auto keys =
+        get2DKeysWithByteLimit(allocator, obj, fromjson("{key: {a: '2d', b: 1}}"), 1024 * 1024);
+    ASSERT_GT(keys.size(), 0U);
 }
 
 }  // namespace

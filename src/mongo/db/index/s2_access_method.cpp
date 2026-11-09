@@ -175,6 +175,7 @@ void S2AccessMethod::doGetKeys(OperationContext* opCtx,
                                KeyStringSet* keys,
                                KeyStringSet* multikeyMetadataKeys,
                                MultikeyPaths* multikeyPaths,
+                               size_t maxKeyBytes,
                                const boost::optional<RecordId>& id) const {
     ExpressionKeysPrivate::getS2Keys(pooledBufferBuilder,
                                      obj,
@@ -185,6 +186,7 @@ void S2AccessMethod::doGetKeys(OperationContext* opCtx,
                                      getSortedDataInterface()->getKeyStringVersion(),
                                      context,
                                      getSortedDataInterface()->getOrdering(),
+                                     maxKeyBytes,
                                      id);
 }
 

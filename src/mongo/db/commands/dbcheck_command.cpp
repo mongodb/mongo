@@ -1656,6 +1656,7 @@ void DbChecker::_reverseLookup(OperationContext* opCtx,
                  &foundKeys,
                  &multikeyMetadataKeys,
                  &multikeyPaths,
+                 /*maxKeyBytes=*/0,
                  recordId);
 
     if (foundKeys.contains(keyStringWithRecordId)) {

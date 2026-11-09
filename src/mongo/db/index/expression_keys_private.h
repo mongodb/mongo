@@ -85,6 +85,7 @@ public:
                           KeyStringSet* keys,
                           key_string::Version keyStringVersion,
                           Ordering ordering,
+                          size_t maxKeyBytes,
                           const boost::optional<RecordId>& id = boost::none);
 
     //
@@ -97,6 +98,7 @@ public:
                            KeyStringSet* keys,
                            key_string::Version keyStringVersion,
                            Ordering ordering,
+                           size_t maxKeyBytes,
                            const boost::optional<RecordId>& id = boost::none);
 
     //
@@ -141,6 +143,7 @@ public:
                           key_string::Version keyStringVersion,
                           SortedDataIndexAccessMethod::GetKeysContext context,
                           Ordering ordering,
+                          size_t maxKeyBytes,
                           const boost::optional<RecordId>& id = boost::none);
 };
 

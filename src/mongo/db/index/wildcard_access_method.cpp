@@ -67,8 +67,9 @@ void WildcardAccessMethod::doGetKeys(OperationContext* opCtx,
                                      KeyStringSet* keys,
                                      KeyStringSet* multikeyMetadataKeys,
                                      MultikeyPaths* multikeyPaths,
+                                     size_t maxKeyBytes,
                                      const boost::optional<RecordId>& id) const {
-    _keyGen.generateKeys(pooledBufferBuilder, obj, keys, multikeyMetadataKeys, id);
+    _keyGen.generateKeys(pooledBufferBuilder, obj, keys, multikeyMetadataKeys, maxKeyBytes, id);
 }
 
 Ordering WildcardAccessMethod::makeOrdering(const BSONObj& pattern) {

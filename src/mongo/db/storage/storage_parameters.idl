@@ -96,6 +96,16 @@ server_parameters:
             gte: 200
         redact: false
 
+    indexMaxSizeGeneratedKeysPerDocumentKB:
+        description: "Maximum size of index keys a single document is allowed to generate.  A value of zero will disable the limit."
+        set_at: [startup, runtime]
+        cpp_vartype: Atomic<int32_t>
+        cpp_varname: gIndexMaxSizeGeneratedKeysPerDocumentKB
+        default: 524288 # 512 MB
+        validator:
+            gte: 0
+        redact: false
+
     storageGlobalParams.directoryperdb:
         description: 'Read-only view of directory per db config parameter'
         set_at: 'readonly'

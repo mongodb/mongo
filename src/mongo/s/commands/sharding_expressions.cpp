@@ -194,6 +194,7 @@ private:
                                    skipMultikey,
                                    keyStrings,
                                    &multikeyPaths,
+                                   /*maxKeyBytes=*/0,
                                    _collatorInterface.get(),
                                    recordId);
     }
@@ -239,6 +240,7 @@ private:
                                          keyStrings,
                                          _keyStringVersion,
                                          _ordering,
+                                         /*maxKeyBytes=*/0,
                                          recordId);
     }
 
@@ -264,6 +266,7 @@ private:
                                          _keyStringVersion,
                                          SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
                                          _ordering,
+                                         /*maxKeyBytes=*/0,
                                          recordId);
     }
 
@@ -281,6 +284,7 @@ private:
                                           keyStrings,
                                           _keyStringVersion,
                                           _ordering,
+                                          /*maxKeyBytes=*/0,
                                           recordId);
     }
 
@@ -298,8 +302,12 @@ private:
         const boost::optional<RecordId> recordId = boost::none;
         SharedBufferFragmentBuilder pooledBufferBuilder(BufBuilder::kDefaultInitSizeBytes);
 
-        wildcardKeyGenerator.generateKeys(
-            pooledBufferBuilder, _docObj, keyStrings, multikeyMetadataKeys, recordId);
+        wildcardKeyGenerator.generateKeys(pooledBufferBuilder,
+                                          _docObj,
+                                          keyStrings,
+                                          multikeyMetadataKeys,
+                                          /*maxKeyBytes=*/0,
+                                          recordId);
     }
 
     /**

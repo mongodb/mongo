@@ -95,6 +95,7 @@ public:
                       BSONObj inputDoc,
                       KeyStringSet* keys,
                       KeyStringSet* multikeyPaths,
+                      size_t maxKeyBytes,
                       const boost::optional<RecordId>& id = boost::none) const;
 
 private:
