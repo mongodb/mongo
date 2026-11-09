@@ -231,6 +231,8 @@ const deserializeFailTests = [
     {$numberLong: "bad"},
     {$numberLong: "--1"},
     {$numberLong: "Infinity"},
+    // BSONColumn values cannot be constructed through $deserializeEJSON.
+    {$binary: {base64: "CQDoAwAAAAAAAAA=", subType: "07"}},
 ];
 
 describe("$deserializeEJSON", () => {
