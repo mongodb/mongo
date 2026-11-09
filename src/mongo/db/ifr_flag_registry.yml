@@ -39,6 +39,7 @@ rollout:
   featureFlagSbeTransformStages: {}
 
 release:
+  featureFlagChangeStreamReaderV2: {}
   featureFlagCostBasedRanker: {}
   featureFlagExtensionsInsideHybridSearch: {}
   featureFlagExtractFieldPathsSbeStage: {}
