@@ -124,6 +124,27 @@ void failIfRejectedBySettings(const boost::intrusive_ptr<ExpressionContext>& exp
     }
 }
 
+/**
+ * Returns true if 'expCtx' represents a whole-cluster change stream. Such a stream runs on the
+ * internal 'admin' database (admin.$cmd.aggregate) but is a legitimate, user-facing query shape,
+ * and is therefore eligible for query settings.
+ *
+ * The 'allChangesForCluster' flag alone is not sufficient: a $changeStream may only be opened as a
+ * whole-cluster stream on the 'admin' database with {aggregate: 1} (see
+ * DocumentSourceChangeStream::assertIsLegalSpecification). That check is not run when a
+ * representative query is merely parsed for 'setQuerySettings', so the namespace must be verified
+ * here as well. Otherwise a client could set 'allChangesForCluster' on an arbitrary namespace and
+ * bypass the internal-database and system-collection query settings restrictions.
+ */
+bool isAllChangesForClusterChangeStream(const boost::intrusive_ptr<ExpressionContext>& expCtx) {
+    const auto& spec = expCtx->getChangeStreamSpec();
+    if (!spec || !spec->getAllChangesForCluster().value_or(false)) {
+        return false;
+    }
+    const auto& nss = expCtx->getNamespaceString();
+    return nss.isAdminDB() && nss.isCollectionlessAggregateNS();
+}
+
 /*
  * Creates the corresponding RepresentativeQueryInfo for Find query representatives.
  */
@@ -174,6 +195,7 @@ RepresentativeQueryInfo createRepresentativeInfoFind(OperationContext* opCtx,
             isIdHackEligibleQueryWithoutCollator(*parsedFindCommand->findCommandRequest),
         .systemStage = {/* no unsupported agg stages */},
         .isRawDataQuery = parsedFindCommand->findCommandRequest->getRawData().value_or(false),
+        .isAllChangesForClusterChangeStream = false,
     };
 }
 
@@ -223,6 +245,7 @@ RepresentativeQueryInfo createRepresentativeInfoDistinct(
         .systemStage = {/* no unsupported agg stages */},
         .isRawDataQuery =
             parsedDistinctCommand->distinctCommandRequest->getRawData().value_or(false),
+        .isAllChangesForClusterChangeStream = false,
     };
 }
 
@@ -276,6 +299,7 @@ RepresentativeQueryInfo createRepresentativeInfoAgg(OperationContext* opCtx,
         .isIdHackQuery = false,
         .systemStage = getStageExemptedFromRejection(aggregateCommandRequest.getPipeline()),
         .isRawDataQuery = aggregateCommandRequest.getRawData().value_or(false),
+        .isAllChangesForClusterChangeStream = isAllChangesForClusterChangeStream(expCtx),
     };
 }
 
@@ -1050,9 +1074,13 @@ bool QuerySettingsService::isEligbleForQuerySettings(
         return false;
     }
 
-    // Query settings can not be set on internal dbs or system collections in user dbs.
+    // Query settings can not be set on internal dbs or system collections in user dbs. The one
+    // exception is a whole-cluster change stream, which runs on the internal 'admin' database
+    // (admin.$cmd.aggregate) but is a legitimate, user-facing query shape.
     if (nss.isOnInternalDb() || nss.isSystem()) {
-        return false;
+        if (!isAllChangesForClusterChangeStream(expCtx)) {
+            return false;
+        }
     }
 
     return true;
@@ -1239,13 +1267,17 @@ void QuerySettingsService::validateQueryCompatibleWithAnyQuerySettings(
     if (MONGO_unlikely(allowAllSetQuerySettings.shouldFail())) {
         return;
     }
+    // A whole-cluster change stream runs on the internal 'admin' database but is a legitimate,
+    // user-facing query shape, so it is allowed despite the internal-database checks.
     uassert(8584900,
             "setQuerySettings command cannot be used on internal databases",
-            !representativeQueryInfo.namespaceString.isOnInternalDb());
+            !representativeQueryInfo.namespaceString.isOnInternalDb() ||
+                representativeQueryInfo.isAllChangesForClusterChangeStream);
 
     uassert(8584901,
             "setQuerySettings command cannot be used on system collections",
-            !representativeQueryInfo.namespaceString.isSystem());
+            !representativeQueryInfo.namespaceString.isSystem() ||
+                representativeQueryInfo.isAllChangesForClusterChangeStream);
 
     uassert(1064380,
             "setQuerySetting command cannot be used with rawData enabled",

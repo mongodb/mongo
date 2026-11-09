@@ -42,7 +42,12 @@
  */
 import {after, afterEach, before, beforeEach, describe, it} from "jstests/libs/mochalite.js";
 import {configureFailPointForAllShardsAndMongos} from "jstests/libs/fail_point_util.js";
-import {ChangeStreamTest, getClusterTime} from "jstests/libs/query/change_stream_util.js";
+import {
+    advanceClusterTime,
+    ChangeStreamTest,
+    getClusterTime,
+    getNextClusterTime,
+} from "jstests/libs/query/change_stream_util.js";
 import {DiscoverTopology, Topology} from "jstests/libs/discover_topology.js";
 import {checkLog} from "src/mongo/shell/check_log.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
@@ -241,6 +246,11 @@ describe("change stream oplog scan PBRT updates via operationResponseMaxMS", () 
 
         // Record the cluster time before creating the collection. The change stream will start
         // at T0, so the oplog scan covers the createCollection entry and all subsequent inserts.
+        // Advance the cluster time first: otherwise 'getClusterTime' can return the timestamp of a
+        // preceding operation (e.g. a 'dropDatabase' from the suite's per-test cleanup), and the
+        // stream, which includes the entry at its start time, would observe that event and
+        // invalidate immediately.
+        advanceClusterTime(db);
         startTime = getClusterTime(db);
 
         assert.commandWorked(db.createCollection(collName));

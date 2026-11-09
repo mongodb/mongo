@@ -83,7 +83,8 @@ boost::optional<query_shape::QueryShapeHash> computeQueryShapeHash(
     OperationContext* opCtx,
     const query_shape::DeferredQueryShape& deferredShape,
     const NamespaceString& nss,
-    bool skipInternalClientCheck) {
+    bool skipInternalClientCheck,
+    bool isAllChangesForClusterChangeStream) {
     // QueryShapeHash is not computed for:
     // - internal clients, i.e. queries coming from mongos
     // and
@@ -93,8 +94,10 @@ boost::optional<query_shape::QueryShapeHash> computeQueryShapeHash(
         return boost::none;
     }
 
-    // QueryShapeHash is not computed for internal dbs or system collections in user dbs.
-    if (nss.isOnInternalDb() || nss.isSystem()) {
+    // QueryShapeHash is not computed for internal dbs or system collections in user dbs. The one
+    // exception is a whole-cluster change stream, which runs on the internal 'admin' database
+    // (admin.$cmd.aggregate) but is a legitimate, user-facing query shape.
+    if ((nss.isOnInternalDb() || nss.isSystem()) && !isAllChangesForClusterChangeStream) {
         return boost::none;
     }
 
@@ -122,8 +125,15 @@ boost::optional<query_shape::QueryShapeHash> computeQueryShapeHash(
         return boost::none;
     }
 
-    return computeQueryShapeHash(
-        expCtx->getOperationContext(), deferredShape, nss, skipInternalClientCheck);
+    const auto& spec = expCtx->getChangeStreamSpec();
+    const bool isAllChangesForClusterChangeStream =
+        spec && spec->getAllChangesForCluster().value_or(false);
+
+    return computeQueryShapeHash(expCtx->getOperationContext(),
+                                 deferredShape,
+                                 nss,
+                                 skipInternalClientCheck,
+                                 isAllChangesForClusterChangeStream);
 }
 
 }  // namespace mongo::shape_helpers
