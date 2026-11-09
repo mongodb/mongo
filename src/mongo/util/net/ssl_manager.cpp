@@ -490,18 +490,24 @@ boost::optional<std::string> x509ShortNameToOid(const std::string& name) {
     // big the buffer should be, but the man page gives 80 as a good guess for buffer size.
     constexpr auto kDefaultBufferSize = 80;
     std::vector<char> buffer(kDefaultBufferSize);
-    size_t realSize = OBJ_obj2txt(buffer.data(), buffer.size(), obj.get(), 1);
+    int realSize = OBJ_obj2txt(buffer.data(), buffer.size(), obj.get(), 1);
 
-    // Resize the buffer down or up to the real size.
-    buffer.resize(realSize);
-
-    // If the real size is greater than the default buffer size we picked, then just call
-    // OBJ_obj2txt again now that the buffer is correctly sized.
-    if (realSize > kDefaultBufferSize) {
-        OBJ_obj2txt(buffer.data(), buffer.size(), obj.get(), 1);
+    // OBJ_obj2txt returns a negative value if it cannot render the OID (e.g. it is too long), and 0
+    // for objects that have no OID (e.g. "KxRSA").
+    if (realSize <= 0) {
+        return boost::none;
     }
 
-    return std::string(buffer.data(), buffer.size());
+    // If the text (plus its NUL terminator) didn't fit in the default buffer, then call
+    // OBJ_obj2txt again with a correctly sized buffer.
+    if (static_cast<size_t>(realSize) >= buffer.size()) {
+        buffer.resize(realSize + 1);
+        if (OBJ_obj2txt(buffer.data(), buffer.size(), obj.get(), 1) != realSize) {
+            return boost::none;
+        }
+    }
+
+    return std::string(buffer.data(), realSize);
 }
 #else
 // On Apple/Windows we have to provide our own mapping.

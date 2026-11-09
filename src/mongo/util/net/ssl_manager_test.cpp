@@ -28,6 +28,8 @@
 #if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_OPENSSL
 #include "mongo/util/net/dh_openssl.h"
 #include "mongo/util/net/ssl/context_openssl.hpp"
+
+#include <openssl/objects.h>
 #endif
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kTest
@@ -680,6 +682,95 @@ TEST(SSLManager, BadDNParsing) {
         ASSERT_NOT_OK(swDN.getStatus());
     }
 }
+
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_OPENSSL
+// Returns `prefix` followed by `arcs` repetitions of ".1".
+std::string makeNumericOid(size_t arcs, std::string prefix = "1.2") {
+    for (size_t i = 0; i < arcs; ++i) {
+        prefix += ".1";
+    }
+    return prefix;
+}
+
+// Asserts that `oid` converts to itself and that the DN "<oid>=x" parses to that one attribute.
+void assertOidDNParses(const std::string& oid) {
+    ASSERT_EQ(x509ShortNameToOid(oid), oid);
+
+    auto swDN = parseDN(oid + "=x");
+    ASSERT_OK(swDN.getStatus());
+    ASSERT_EQ(flattenX509Name(swDN.getValue()), FlattenedX509Name({{oid, "x"}}));
+}
+
+TEST(SSLManager, OverlongOidDNParsing) {
+    const auto oid = makeNumericOid(600);
+
+    // OpenSSL can parse this OID, but libcrypto refuses to render OIDs this long back to text.
+    // RHEL 8's OpenSSL lacks that limit and renders it in full, so check which behavior this
+    // libcrypto has.
+    std::unique_ptr<ASN1_OBJECT, decltype(&ASN1_OBJECT_free)> obj(OBJ_txt2obj(oid.c_str(), 1),
+                                                                  ASN1_OBJECT_free);
+    ASSERT(obj);
+    std::vector<char> buffer(80);
+    const int textSize = OBJ_obj2txt(buffer.data(), buffer.size(), obj.get(), 1);
+    LOGV2(13858000, "Testing overlong OID", "renderable"_attr = textSize >= 0);
+
+    if (textSize < 0) {
+        ASSERT_FALSE(x509ShortNameToOid(oid));
+        ASSERT_EQ(parseDN(oid + "=x").getStatus(), ErrorCodes::BadValue);
+    } else {
+        ASSERT_EQ(static_cast<size_t>(textSize), oid.size());
+        assertOidDNParses(oid);
+    }
+}
+
+TEST(SSLManager, LongOidDNParsing) {
+    // 290 arcs encode to 291 DER bytes, under OpenSSL's 586-byte render limit, so every libcrypto
+    // renders this OID.
+    const auto oid = makeNumericOid(290);
+    ASSERT_GT(oid.size(), 80U);
+    assertOidDNParses(oid);
+}
+
+TEST(SSLManager, BufferBoundaryOidDNParsing) {
+    // x509ShortNameToOid first renders into an 80-byte buffer, which holds at most 79 characters
+    // plus the NUL terminator, so cover OIDs of 79, 80 and 81 characters.
+    const std::vector<std::pair<std::string, size_t>> tests = {
+        {makeNumericOid(38), 79}, {makeNumericOid(38, "1.22"), 80}, {makeNumericOid(39), 81}};
+    for (const auto& [oid, size] : tests) {
+        ASSERT_EQ(oid.size(), size);
+        assertOidDNParses(oid);
+    }
+}
+
+TEST(SSLManager, SiblingLongOidDNParsing) {
+    // OIDs that don't fit in the initial 80-byte buffer must keep their last digit, or DNs whose
+    // OIDs differ only in that digit would match each other.
+    const std::vector<std::pair<std::string, std::string>> tests = {
+        {makeNumericOid(37, "1.22") + ".2", makeNumericOid(37, "1.22") + ".3"},
+        {makeNumericOid(47) + ".5", makeNumericOid(47) + ".6"},
+    };
+    for (const auto& [oid, sibling] : tests) {
+        ASSERT_GE(oid.size(), 80U);
+        ASSERT_EQ(x509ShortNameToOid(oid), oid);
+        ASSERT_EQ(x509ShortNameToOid(sibling), sibling);
+
+        auto swDN = parseDN(oid + "=x");
+        auto swSiblingDN = parseDN(sibling + "=x");
+        ASSERT_OK(swDN.getStatus());
+        ASSERT_OK(swSiblingDN.getStatus());
+        ASSERT_FALSE(swDN.getValue().contains(swSiblingDN.getValue()));
+    }
+}
+
+TEST(SSLManager, OidlessNameDNParsing) {
+    // OpenSSL knows some short names, such as KxRSA, for objects that have no OID. They render as
+    // empty text, so they must be rejected like any other unknown attribute.
+    for (const std::string name : {"KxRSA", "MD5-SHA1"}) {
+        ASSERT_FALSE(x509ShortNameToOid(name));
+        ASSERT_EQ(parseDN(name + "=x").getStatus(), ErrorCodes::BadValue);
+    }
+}
+#endif  // MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_OPENSSL
 
 TEST(SSLManager, RotateCertificatesFromFile) {
     SSLParams params;
