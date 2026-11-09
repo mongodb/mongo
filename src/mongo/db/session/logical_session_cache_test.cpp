@@ -10,6 +10,7 @@
 #include "mongo/db/admission/execution_control/execution_admission_context.h"
 #include "mongo/db/auth/authorization_manager.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/server_parameter.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/service_liaison_mock.h"
@@ -238,6 +239,85 @@ TEST_F(LogicalSessionCacheTest, EndSessions) {
     ASSERT_THROWS_CODE(cache()->endSessions({lsids[3]}), DBException, ErrorCodes::InvalidOptions);
 
     cache()->endSessions({lsids[0], lsids[1]});
+}
+
+// The set of sessions waiting to be ended is bounded by maxSessions, within one call.
+TEST_F(LogicalSessionCacheTest, EndSessionsBoundedByMaxSessions) {
+    unittest::ServerParameterGuard maxSessionsController{"maxSessions", 3};
+
+    LogicalSessionIdSet removed;
+    sessions()->setRemoveHook([&](const LogicalSessionIdSet& lsids) { removed = lsids; });
+
+    LogicalSessionIdSet lsids;
+    for (int i = 0; i < 5; ++i) {
+        lsids.insert(makeLogicalSessionIdForTest());
+    }
+    cache()->endSessions(lsids);
+
+    ASSERT_OK(cache()->refreshNow(opCtx()));
+    ASSERT_EQ(3UL, removed.size());
+    ASSERT_EQ(3, cache()->getStats().getLastSessionsCollectionJobEntriesEnded());
+}
+
+// Ending sessions past the bound, across calls, drops the extra sessions instead of throwing.
+TEST_F(LogicalSessionCacheTest, EndSessionsBeyondMaxSessionsDoesNotThrow) {
+    unittest::ServerParameterGuard maxSessionsController{"maxSessions", 3};
+
+    LogicalSessionIdSet removed;
+    sessions()->setRemoveHook([&](const LogicalSessionIdSet& lsids) { removed = lsids; });
+
+    const auto lsid0 = makeLogicalSessionIdForTest();
+    const auto lsid1 = makeLogicalSessionIdForTest();
+    cache()->endSessions({lsid0, lsid1});
+    ASSERT_DOES_NOT_THROW(
+        cache()->endSessions({makeLogicalSessionIdForTest(), makeLogicalSessionIdForTest()}));
+
+    // Ending a session that is already waiting to be ended is still a no-op once the bound is hit.
+    ASSERT_DOES_NOT_THROW(cache()->endSessions({lsid0}));
+
+    ASSERT_OK(cache()->refreshNow(opCtx()));
+    ASSERT_EQ(3UL, removed.size());
+    ASSERT(removed.contains(lsid0));
+    ASSERT(removed.contains(lsid1));
+}
+
+// Sessions restored after a failed refresh still respect the bound.
+TEST_F(LogicalSessionCacheTest, EndSessionsBoundedAfterFailedRefresh) {
+    unittest::ServerParameterGuard maxSessionsController{"maxSessions", 3};
+
+    LogicalSessionIdSet firstBatch;
+    for (int i = 0; i < 3; ++i) {
+        firstBatch.insert(makeLogicalSessionIdForTest());
+    }
+    cache()->endSessions(firstBatch);
+
+    // While the refresh is removing the first batch, more sessions are ended. When the removal
+    // fails, the first batch is merged back with them.
+    sessions()->setRemoveHook([&](const LogicalSessionIdSet&) {
+        LogicalSessionIdSet secondBatch;
+        for (int i = 0; i < 3; ++i) {
+            secondBatch.insert(makeLogicalSessionIdForTest());
+        }
+        cache()->endSessions(secondBatch);
+        uasserted(ErrorCodes::WriteConcernTimeout, "Simulated removal failure");
+    });
+    ASSERT_NOT_OK(cache()->refreshNow(opCtx()));
+
+    LogicalSessionIdSet removed;
+    sessions()->setRemoveHook([&](const LogicalSessionIdSet& lsids) { removed = lsids; });
+    ASSERT_OK(cache()->refreshNow(opCtx()));
+    ASSERT_EQ(3UL, removed.size());
+}
+
+// A negative maxSessions would disable both caps, so it is rejected.
+TEST_F(LogicalSessionCacheTest, MaxSessionsRejectsNegativeValues) {
+    unittest::ServerParameterGuard maxSessionsController{"maxSessions", 3};
+    auto* param = ServerParameterSet::getNodeParameterSet()->get("maxSessions");
+
+    ASSERT_NOT_OK(param->setFromString("-1", boost::none));
+    ASSERT_EQ(3, maxSessions);
+    ASSERT_OK(param->setFromString("0", boost::none));
+    ASSERT_EQ(0, maxSessions);
 }
 
 // Test the peekCached method.

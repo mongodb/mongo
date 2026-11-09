@@ -93,6 +93,12 @@ private:
 
     Status _addToCacheIfNotFull(WithLock, LogicalSessionRecord record);
 
+    /**
+     * Adds 'sessions' to the set of sessions waiting to be ended, up to 'maxSessions' entries.
+     * Sessions beyond that are dropped; they still expire through the sessions collection TTL.
+     */
+    void _addToEndingSessionsIfNotFull(WithLock, const LogicalSessionIdSet& sessions);
+
     const std::unique_ptr<ServiceLiaison> _service;
     const std::shared_ptr<SessionsCollection> _sessionsColl;
     const ReapSessionsOlderThanFn _reapSessionsOlderThanFn;
