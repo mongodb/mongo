@@ -45,6 +45,8 @@ last-patch:
       ticket: SERVER-133600
     - test_file: jstests/sharding/resharding_recipient_buildindex_stepup_deadlock.js
       ticket: SERVER-127745
+    - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
+      ticket: SERVER-121207
   suites: null
 
 last-continuous:
@@ -293,6 +295,8 @@ last-continuous:
       ticket: SERVER-136930
     - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
       ticket: SERVER-137004
+    - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
+      ticket: SERVER-121207
   suites: null
 last-lts:
   all:
@@ -1048,4 +1052,6 @@ last-lts:
       ticket: SERVER-136930
     - test_file: jstests/core/query/json_schema/encrypt_keyid_long_pointer.js
       ticket: SERVER-137004
+    - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
+      ticket: SERVER-121207
   suites: null
