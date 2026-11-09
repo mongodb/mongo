@@ -40,7 +40,7 @@ structs:
                 query_shape: literal
             count:
                 description: Adds the total number of documents in the collection to the return document.
-                type: object
+                type: object_owned
                 validator:
                     callback: validateObjectIsEmpty
                 optional: true
@@ -49,7 +49,7 @@ structs:
                 query_shape: parameter
             queryExecStats:
                 description: Adds query execution statistics to the return document.
-                type: object
+                type: object_owned
                 validator:
                     callback: validateObjectIsEmpty
                 optional: true
@@ -65,7 +65,7 @@ structs:
                 query_shape: parameter
             operationStats:
                 description: Adds operationStats to $collStats output.
-                type: object
+                type: object_owned
                 optional: true
                 query_shape: literal
             targetAllNodes:

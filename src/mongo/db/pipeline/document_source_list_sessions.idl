@@ -40,6 +40,6 @@ structs:
                 query_shape: literal
             $_internalPredicate:
                 cpp_name: predicate
-                type: object
+                type: object_owned
                 optional: true
                 query_shape: literal # This is a MatchExpression predicate and could be shape-ified rather than completely abstracted.
