@@ -448,5 +448,12 @@ TEST(SerializeExtendedJsonUtilsTest, DeserializeThrowsOnMissingValues) {
     ASSERT_THROWS_CODE(deserializeFromExtendedJson(Value()), DBException, ErrorCodes::BadValue);
 }
 
+TEST(SerializeExtendedJsonUtilsTest, DeserializeRejectsBsonColumn) {
+    auto input =
+        Value(BSON("$binary" << BSON("base64" << "CQDoAwAAAAAAAAA=" << "subType" << "07")));
+    ASSERT_THROWS_CODE(
+        deserializeFromExtendedJson(input), DBException, ErrorCodes::ConversionFailure);
+}
+
 }  // namespace
 }  // namespace mongo::exec::expression::serialize_ejson_utils

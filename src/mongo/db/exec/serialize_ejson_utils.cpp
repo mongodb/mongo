@@ -444,6 +444,9 @@ Value parseBinary(const Value& value) {
     uassert(ErrorCodes::ConversionFailure, kSubTypeMsg, subTypeStr.size() == 2);
     auto subType = rethrowWithErrorCode<ErrorCodes::ConversionFailure>(
         [&subTypeStr] { return BinDataType(hexblob::decodePair(subTypeStr)); }, kSubTypeMsg);
+    uassert(ErrorCodes::ConversionFailure,
+            "BinData subtype Column (7) is not allowed",
+            subType != BinDataType::Column);
 
     static constexpr auto kBase64Msg = "$binary.base64 must be a valid base64 encoded string";
     std::string binData = rethrowWithErrorCode<ErrorCodes::ConversionFailure>(

@@ -59,6 +59,8 @@ last-continuous:
       ticket: SERVER-131412
     - test_file: jstests/aggregation/expressions/regex_backslash_c.js
       ticket: SERVER-127985
+    - test_file: jstests/aggregation/expressions/serialize_ejson.js
+      ticket: BACKPORT-30811
     - test_file: jstests/replsets/arbiter_afterClusterTime_read_concern.js
       ticket: SERVER-130759
     - test_file: jstests/auth/apply_ops_rename_drop_target_uuid.js
@@ -308,6 +310,8 @@ last-lts:
       ticket: SERVER-131412
     - test_file: jstests/noPassthrough/query/profile/profile_filter.js
       ticket: SERVER-131412
+    - test_file: jstests/aggregation/expressions/serialize_ejson.js
+      ticket: BACKPORT-30811
     - test_file: jstests/replsets/arbiter_afterClusterTime_read_concern.js
       ticket: SERVER-130759
     - test_file: jstests/auth/apply_ops_rename_drop_target_uuid.js

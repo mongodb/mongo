@@ -216,7 +216,14 @@ const deserializeSuccessTests = [
     },
 ];
 
-const deserializeFailTests = [{$numberLong: 1}, {$numberLong: "bad"}, {$numberLong: "--1"}, {$numberLong: "Infinity"}];
+const deserializeFailTests = [
+    {$numberLong: 1},
+    {$numberLong: "bad"},
+    {$numberLong: "--1"},
+    {$numberLong: "Infinity"},
+    // BSONColumn values cannot be constructed through $deserializeEJSON.
+    {$binary: {base64: "CQDoAwAAAAAAAAA=", subType: "07"}},
+];
 
 describe("$deserializeEJSON", () => {
     it("works with various inputs", () => {
