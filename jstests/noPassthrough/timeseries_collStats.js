@@ -212,11 +212,12 @@ checkCollStats();
 // Assumes each bucket has a limit of 1000 measurements. We change the order twice of fields in the
 // subobj we are storing. Should be 2 'numSubObjCompressionRestart' if bucket compression is
 // enabled.
-docs = Array(500).fill({[timeFieldName]: ISODate(), [metaFieldName]: {a: 37}, x: {'a': 1, 'b': 1}});
-docs = docs.concat(
-    Array(1).fill({[timeFieldName]: ISODate(), [metaFieldName]: {a: 37}, x: {'b': 1, 'a': 1}}));
-docs = docs.concat(
-    Array(500).fill({[timeFieldName]: ISODate(), [metaFieldName]: {a: 37}, x: {'a': 1, 'b': 1}}));
+const subObjOrderTime = ISODate().getTime();
+const subObjDoc = (offsetMs, x) =>
+    ({[timeFieldName]: new Date(subObjOrderTime + offsetMs), [metaFieldName]: {a: 37}, x: x});
+docs = Array(500).fill(subObjDoc(0, {'a': 1, 'b': 1}));
+docs = docs.concat(Array(1).fill(subObjDoc(1, {'b': 1, 'a': 1})));
+docs = docs.concat(Array(500).fill(subObjDoc(2, {'a': 1, 'b': 1})));
 assert.commandWorked(coll.insert(docs, {ordered: false}));
 expectedStats.bucketCount += 2;
 expectedStats.numBucketInserts += 2;

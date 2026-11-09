@@ -7,6 +7,11 @@
  *
  * Just verify that we can startup when we select a valid cert,
  * and fail when we do not.
+ *
+ * @tags: [
+ *   # Needs the jstests certs in the macOS 15 hosts' keychain. (DEVPROD-45695)
+ *   incompatible_with_macos,
+ * ]
  */
 
 load('jstests/ssl/libs/ssl_helpers.js');
