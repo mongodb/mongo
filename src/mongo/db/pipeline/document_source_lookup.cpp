@@ -1434,6 +1434,7 @@ boost::intrusive_ptr<DocumentSource> DocumentSourceLookUp::createFromBson(
     std::vector<BSONObj> pipeline;
     bool hasPipeline = false;
     bool hasLet = false;
+    bool hasFrom = false;
 
     for (auto&& argument : elem.Obj()) {
         const auto argName = argument.fieldNameStringData();
@@ -1456,8 +1457,10 @@ boost::intrusive_ptr<DocumentSource> DocumentSourceLookUp::createFromBson(
         }
 
         if (argName == kFromField) {
+            uassert(136872, "Only one 'from' argument is allowed for $lookup", !hasFrom);
             fromNs = parseLookupFromAndResolveNamespace(
                 argument, pExpCtx->ns.dbName(), pExpCtx->getAllowGenericForeignDbLookup());
+            hasFrom = true;
             continue;
         }
 
