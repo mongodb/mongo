@@ -48,5 +48,6 @@ void get2DKeys(SharedBufferFragmentBuilder& pooledBufferBuilder,
                KeyStringSet* keys,
                key_string::Version keyStringVersion,
                Ordering ordering,
+               size_t maxKeyBytes,
                const boost::optional<RecordId>& id = boost::none);
 }  // namespace mongo::index2d

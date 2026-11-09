@@ -229,6 +229,19 @@ MultikeyPaths createMultikeyPaths(const std::vector<MultikeyPath>& multikeyPaths
 
     return multikeyPaths;
 }
+
+size_t maxIndexKeyBytes(InsertDeleteOptions::ConstraintEnforcementMode mode,
+                        SortedDataIndexAccessMethod::GetKeysContext context) {
+    // Index key byte limits should only be used when adding keys to the index.
+    invariant(context == SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys);
+
+    // Only enforce the key byte limit when constraints are not relaxed (i.e. during an index build
+    // in Recovery/InitialSync or index maintenance during steady state replication on secondaries.
+    return mode != InsertDeleteOptions::ConstraintEnforcementMode::kRelaxConstraints
+        ? static_cast<size_t>(gIndexMaxSizeGeneratedKeysPerDocumentKB.load()) * 1024
+        : 0;
+}
+
 }  // namespace
 
 auto& insertFailedDueToDuplicateKeyError =
@@ -271,6 +284,7 @@ Status SortedDataIndexAccessMethod::insert(OperationContext* opCtx,
                 keys.get(),
                 multikeyMetadataKeys.get(),
                 multikeyPaths.get(),
+                maxIndexKeyBytes(options.getKeysMode, GetKeysContext::kAddingKeys),
                 bsonRecord.id);
 
         Status status = _indexKeysOrWriteToSideTable(opCtx,
@@ -316,6 +330,7 @@ void SortedDataIndexAccessMethod::remove(OperationContext* opCtx,
             keys.get(),
             nullptr,
             nullptr,
+            /*maxKeyBytes=*/0,
             loc);
 
     _unindexKeysOrWriteToSideTable(
@@ -604,6 +619,7 @@ RecordId SortedDataIndexAccessMethod::findSingle(OperationContext* opCtx,
                     keys.get(),
                     multikeyMetadataKeys,
                     multikeyPaths,
+                    0 /* maxKeyBytes */,
                     boost::none /* loc */);
             invariant(keys->size() == 1);
             const key_string::Value& actualKey = *keys->begin();
@@ -725,6 +741,7 @@ void SortedDataIndexAccessMethod::prepareUpdate(OperationContext* opCtx,
                 &ticket->oldKeys,
                 nullptr,
                 nullptr,
+                /*maxKeyBytes=*/0,
                 record);
     }
 
@@ -739,6 +756,7 @@ void SortedDataIndexAccessMethod::prepareUpdate(OperationContext* opCtx,
                 &ticket->newKeys,
                 &ticket->newMultikeyMetadataKeys,
                 &ticket->newMultikeyPaths,
+                maxIndexKeyBytes(options.getKeysMode, GetKeysContext::kAddingKeys),
                 record);
     }
 
@@ -1170,6 +1188,8 @@ Status BulkBuilderImpl::insert(OperationContext* opCtx,
                       keys.get(),
                       &multikeyMetadataKeys,
                       multikeyPaths.get(),
+                      maxIndexKeyBytes(options.getKeysMode,
+                                       SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys),
                       loc,
                       onSuppressedError,
                       shouldRelaxConstraints);
@@ -1475,6 +1495,7 @@ void SortedDataIndexAccessMethod::getKeys(
     KeyStringSet* keys,
     KeyStringSet* multikeyMetadataKeys,
     MultikeyPaths* multikeyPaths,
+    size_t maxKeyBytes,
     const boost::optional<RecordId>& id,
     const OnSuppressedErrorFn& onSuppressedErrorFn,
     const ShouldRelaxConstraintsFn& shouldRelaxConstraints) const {
@@ -1498,6 +1519,7 @@ void SortedDataIndexAccessMethod::getKeys(
                   keys,
                   multikeyMetadataKeys,
                   multikeyPaths,
+                  maxKeyBytes,
                   id);
     } catch (const AssertionException& ex) {
         // Suppress all indexing errors when mode is kRelaxConstraints.

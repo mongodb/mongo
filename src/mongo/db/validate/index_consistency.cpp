@@ -877,6 +877,7 @@ void KeyStringIndexConsistency::traverseRecord(OperationContext* opCtx,
                      documentKeySet.get(),
                      multikeyMetadataKeys.get(),
                      documentMultikeyPaths.get(),
+                     /*maxKeyBytes=*/0,
                      recordId);
     } catch (const AssertionException& ex) {
         LOGV2(8411400,

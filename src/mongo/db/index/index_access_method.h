@@ -426,6 +426,9 @@ public:
      * keys are not associated with the document itself, but instead represent multi-key path
      * information that must be stored in a reserved keyspace within the index.
      *
+     * Throws ErrorCodes::CannotBuildIndexKeys if maxKeyBytes is non-zero and the amount of memory
+     * used to generate keys for 'obj' exceeds it.
+     *
      * If any key generation errors which should be suppressed due to the provided GetKeysMode are
      * encountered, 'onSuppressedErrorFn' is called if provided. The 'onSuppressedErrorFn'
      * return value indicates whether the error should finally suppressed. If not provided, it is as
@@ -441,6 +444,7 @@ public:
                  KeyStringSet* keys,
                  KeyStringSet* multikeyMetadataKeys,
                  MultikeyPaths* multikeyPaths,
+                 size_t maxKeyBytes,
                  const boost::optional<RecordId>& id,
                  const OnSuppressedErrorFn& onSuppressedError = nullptr,
                  const ShouldRelaxConstraintsFn& shouldRelaxConstraints = nullptr) const;
@@ -716,6 +720,9 @@ private:
      * BSONObjSet with any multikey metadata keys generated while processing the document. These
      * keys are not associated with the document itself, but instead represent multi-key path
      * information that must be stored in a reserved keyspace within the index.
+     *
+     * Throws ErrorCodes::CannotBuildIndexKeys if maxKeyBytes is non-zero and the amount of memory
+     * used to generate keys for 'obj' exceeds it.
      */
     virtual void doGetKeys(OperationContext* opCtx,
                            const CollectionPtr& collection,
@@ -726,6 +733,7 @@ private:
                            KeyStringSet* keys,
                            KeyStringSet* multikeyMetadataKeys,
                            MultikeyPaths* multikeyPaths,
+                           size_t maxKeyBytes,
                            const boost::optional<RecordId>& id) const = 0;
 
     /**

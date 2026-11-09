@@ -219,6 +219,7 @@ KeyStringSet S2AccessMethod::generateKeysForValidation(const BSONObj& indexSpec,
                              keyStringVersion,
                              SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
                              ordering,
+                             /*maxKeyBytes=*/0,
                              recordId);
 
     return keys;
@@ -306,6 +307,7 @@ void S2AccessMethod::doGetKeys(OperationContext* opCtx,
                                KeyStringSet* keys,
                                KeyStringSet* multikeyMetadataKeys,
                                MultikeyPaths* multikeyPaths,
+                               size_t maxKeyBytes,
                                const boost::optional<RecordId>& id) const {
     index2dsphere::getS2Keys(pooledBufferBuilder,
                              obj,
@@ -316,6 +318,7 @@ void S2AccessMethod::doGetKeys(OperationContext* opCtx,
                              getSortedDataInterface()->getKeyStringVersion(),
                              context,
                              getSortedDataInterface()->getOrdering(),
+                             maxKeyBytes,
                              id);
 }
 

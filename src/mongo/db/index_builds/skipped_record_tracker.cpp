@@ -188,6 +188,9 @@ Status SkippedRecordTracker::retrySkippedRecords(OperationContext* opCtx,
         progress.get(lk)->hit();
     };
 
+    const auto maxIndexKeyBytes =
+        static_cast<size_t>(gIndexMaxSizeGeneratedKeysPerDocumentKB.load()) * 1024;
+
     SharedBufferFragmentBuilder pooledBuilder(key_string::HeapBuilder::kHeapAllocatorDefaultBytes);
     auto& containerPool = PreallocatedContainerPool::get(opCtx);
 
@@ -234,6 +237,7 @@ Status SkippedRecordTracker::retrySkippedRecords(OperationContext* opCtx,
                              keys.get(),
                              multikeyMetadataKeys.get(),
                              multikeyPaths.get(),
+                             maxIndexKeyBytes,
                              skippedRecordId);
 
                 if (keyGenerationOnly) {

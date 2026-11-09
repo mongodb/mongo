@@ -117,9 +117,10 @@ void ExpressionKeysPrivate::getFTSKeys(SharedBufferFragmentBuilder& pooledBuffer
                                        KeyStringSet* keys,
                                        key_string::Version keyStringVersion,
                                        Ordering ordering,
+                                       size_t maxKeyBytes,
                                        const boost::optional<RecordId>& id) {
     fts::FTSIndexFormat::getKeys(
-        pooledBufferBuilder, ftsSpec, obj, keys, keyStringVersion, ordering, id);
+        pooledBufferBuilder, ftsSpec, obj, keys, keyStringVersion, ordering, maxKeyBytes, id);
 }
 
 // static

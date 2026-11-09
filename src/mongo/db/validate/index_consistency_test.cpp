@@ -89,6 +89,7 @@ void clearIndexOfEntriesFoundInCollection(OperationContext* opCtx,
                      &keys,
                      nullptr,
                      nullptr,
+                     0 /* maxKeyBytes */,
                      record->id);
         ASSERT_OK(iam->removeKeys(opCtx,
                                   *shard_role_details::getRecoveryUnit(opCtx),

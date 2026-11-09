@@ -137,7 +137,7 @@ TEST(KeyGeneratorGoldenTest, BtreeKeys) {
         SharedBufferFragmentBuilder allocator(BufBuilder::kDefaultInitSizeBytes);
         KeyStringSet keys;
         MultikeyPaths multikeyPaths;
-        keyGen->getKeys(allocator, inputDoc, false, &keys, &multikeyPaths);
+        keyGen->getKeys(allocator, inputDoc, false, &keys, &multikeyPaths, /*maxKeyBytes=*/0);
 
         printTestCase(os, label, inputDoc, keyPattern, keys, Ordering::make(BSONObj()));
     };
@@ -227,7 +227,8 @@ TEST(KeyGeneratorGoldenTest, TwoDKeys) {
                                params,
                                &keys,
                                key_string::Version::kLatestVersion,
-                               Ordering::make(BSONObj()));
+                               Ordering::make(BSONObj()),
+                               /*maxKeyBytes=*/0);
 
             BSONObj keyPattern = infoObj["key"].Obj();
             printTestCase(os, label, inputDoc, keyPattern, keys, Ordering::make(BSONObj()));
@@ -307,7 +308,8 @@ TEST(KeyGeneratorGoldenTest, S2Keys) {
                                  &multikeyPaths,
                                  key_string::Version::kLatestVersion,
                                  SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                 Ordering::make(BSONObj()));
+                                 Ordering::make(BSONObj()),
+                                 /*maxKeyBytes=*/0);
 
         printTestCase(os, label, inputDoc, keyPattern, keys, Ordering::make(BSONObj()));
     };
@@ -495,7 +497,8 @@ TEST(KeyGeneratorGoldenTest, S2KeysCoverings) {
                                  &multikeyPaths,
                                  key_string::Version::kLatestVersion,
                                  SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                 Ordering::make(BSONObj()));
+                                 Ordering::make(BSONObj()),
+                                 /*maxKeyBytes=*/0);
 
         ASSERT_GTE(keys.size(), minExpectedKeys)
             << label << ": expected at least " << minExpectedKeys << " keys, got " << keys.size();
@@ -673,7 +676,7 @@ TEST(KeyGeneratorGoldenTest, WildcardKeys) {
         SharedBufferFragmentBuilder allocator(BufBuilder::kDefaultInitSizeBytes);
         KeyStringSet keys;
         KeyStringSet multikeyPaths;
-        keyGen.generateKeys(allocator, inputDoc, &keys, &multikeyPaths);
+        keyGen.generateKeys(allocator, inputDoc, &keys, &multikeyPaths, /*maxKeyBytes=*/0);
 
         printTestCase(os, label, inputDoc, keyPattern, keys, Ordering::make(BSONObj()));
 
@@ -800,7 +803,8 @@ TEST(KeyGeneratorGoldenTest, TextKeys) {
                                               spec,
                                               &keys,
                                               key_string::Version::kLatestVersion,
-                                              Ordering::make(BSONObj()));
+                                              Ordering::make(BSONObj()),
+                                              /*maxKeyBytes=*/0);
 
             os << "--- " << label << " ---\n";
             os << "Input: " << inputDoc.jsonString(JsonStringFormat::LegacyStrict) << "\n";

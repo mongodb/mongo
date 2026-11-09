@@ -36,6 +36,7 @@
 #include "mongo/db/exec/projection_executor.h"
 #include "mongo/db/exec/projection_executor_builder.h"
 #include "mongo/db/field_ref.h"
+#include "mongo/db/index/index_key_byte_limit.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
@@ -121,7 +122,8 @@ public:
                              KeyStringSet::sequence_type* keys,
                              KeyStringSet::sequence_type* multikeyPaths,
                              const std::vector<BSONElement>& preElems,
-                             const std::vector<BSONElement>& postElems)
+                             const std::vector<BSONElement>& postElems,
+                             size_t maxKeyBytes)
         : _keyStringVersion(keyStringVersion),
           _ordering(ordering),
           _collator(collator),
@@ -131,7 +133,9 @@ public:
           _keys(keys),
           _multikeyPaths(multikeyPaths),
           _preElems(preElems),
-          _postElems(postElems) {}
+          _postElems(postElems),
+          _maxKeyBytes(maxKeyBytes),
+          _cumulativeKeyBytes(0) {}
 
     // Traverses every path of the post-projection document, adding keys to the set as it goes.
     void traverseWildcard(BSONObj obj, bool objIsArray, FieldRef* path);
@@ -159,6 +163,8 @@ private:
     KeyStringSet::sequence_type* _multikeyPaths;
     const std::vector<BSONElement>& _preElems;
     const std::vector<BSONElement>& _postElems;
+    const size_t _maxKeyBytes;
+    size_t _cumulativeKeyBytes;
 };
 
 void SingleDocumentKeyEncoder::traverseWildcard(BSONObj obj, bool objIsArray, FieldRef* path) {
@@ -224,6 +230,8 @@ void SingleDocumentKeyEncoder::_addKey(BSONElement elem, const FieldRef& fullPat
     if (_id) {
         keyString.appendRecordId(*_id);
     }
+    _cumulativeKeyBytes += keyString.getSize();
+    index_key_limits::assertKeyBytesWithinLimit(_cumulativeKeyBytes, _maxKeyBytes);
     _keys->push_back(keyString.release());
 }
 
@@ -362,6 +370,7 @@ void WildcardKeyGenerator::generateKeys(SharedBufferFragmentBuilder& pooledBuffe
                                         BSONObj inputDoc,
                                         KeyStringSet* keys,
                                         KeyStringSet* multikeyPaths,
+                                        size_t maxKeyBytes,
                                         const boost::optional<RecordId>& id) const {
     tassert(6868511,
             "To add multi keys to 'multikeyPaths', the key format 'rsKeyFormat' must be provided "
@@ -398,7 +407,8 @@ void WildcardKeyGenerator::generateKeys(SharedBufferFragmentBuilder& pooledBuffe
                                         &keysSequence,
                                         multikeyPaths ? &multikeyPathsSequence : nullptr,
                                         preElems,
-                                        postElems};
+                                        postElems,
+                                        maxKeyBytes};
 
     keyEncoder.traverseWildcard(
         _proj.exec()->applyTransformation(Document{inputDoc}).toBson(), false, &rootPath);

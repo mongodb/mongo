@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 #include <boost/optional/optional.hpp>
 
@@ -95,6 +96,108 @@ bool assertKeysetsEqual(const KeyStringSet& expectedKeys, const KeyStringSet& ac
     return true;
 }
 
+// Returns the number of bytes that the key generator charges against its byte limit for 'keys'.
+size_t totalKeyBytes(const KeyStringSet& keys) {
+    size_t total = 0;
+    for (const auto& key : keys) {
+        total += key.getSize() - 1;
+    }
+    return total;
+}
+
+KeyStringSet generateKeysWithByteLimit(SharedBufferFragmentBuilder& allocator,
+                                       const WildcardKeyGenerator& keyGen,
+                                       const BSONObj& inputDoc,
+                                       size_t maxKeyBytes) {
+    auto keys = makeKeySet();
+    auto multikeyMetadataKeys = makeKeySet();
+    keyGen.generateKeys(allocator, inputDoc, &keys, &multikeyMetadataKeys, maxKeyBytes);
+    return keys;
+}
+
+// Returns an object with 'numLeaves' fields, each of which generates its own wildcard key.
+BSONObj makeLeaves(size_t numLeaves) {
+    BSONObjBuilder leaves;
+    for (size_t i = 0; i < numLeaves; ++i) {
+        leaves.append("f" + std::to_string(i), static_cast<int>(i));
+    }
+    return leaves.obj();
+}
+
+// A document that generates more than one key, used to check the boundaries of the byte limit.
+struct MultiKeyByteLimitCase {
+    std::string name;
+    BSONObj keyPattern;
+    BSONObj inputDoc;
+};
+
+struct WildcardKeyGeneratorByteLimitTest : public testing::TestWithParam<MultiKeyByteLimitCase> {
+    SharedBufferFragmentBuilder allocator{key_string::HeapBuilder::kHeapAllocatorDefaultBytes};
+};
+
+std::vector<MultiKeyByteLimitCase> multiKeyByteLimitCases() {
+    return {
+        {"RegularPrefixField",
+         fromjson("{a: 1, 'sub.$**': 1}"),
+         BSON("a" << std::string(1000, 'x') << "sub" << makeLeaves(4))},
+        {"RegularSuffixField",
+         fromjson("{'sub.$**': 1, a: 1}"),
+         BSON("a" << std::string(1000, 'x') << "sub" << makeLeaves(4))},
+        {"RegularPrefixAndSuffixFields",
+         fromjson("{a: 1, 'sub.$**': 1, b: 1}"),
+         BSON("a" << std::string(1000, 'x') << "b" << std::string(1000, 'y') << "sub"
+                  << makeLeaves(4))},
+        // The keys come from leaves at different depths, including the elements of an array. The
+        // limit is per document, so it applies to their total.
+        {"LeavesInNestedObjectsAndArraysAreCountedTogether",
+         fromjson("{a: 1, 'sub.$**': 1}"),
+         BSON("a" << std::string(1000, 'x') << "sub"
+                  << BSON("x" << BSON("y" << 1 << "z" << 2) << "arr" << BSON_ARRAY(1 << 2 << 3)))},
+    };
+}
+
+INSTANTIATE_TEST_SUITE_P(MultiKeyDocuments,
+                         WildcardKeyGeneratorByteLimitTest,
+                         testing::ValuesIn(multiKeyByteLimitCases()),
+                         [](const testing::TestParamInfo<MultiKeyByteLimitCase>& info) {
+                             return info.param.name;
+                         });
+
+TEST_P(WildcardKeyGeneratorByteLimitTest, BoundariesOfByteLimit) {
+    const auto& inputDoc = GetParam().inputDoc;
+    WildcardKeyGenerator keyGen{GetParam().keyPattern,
+                                {},
+                                nullptr,
+                                key_string::Version::kLatestVersion,
+                                Ordering::make(BSONObj()),
+                                KeyFormat::Long};
+
+    // A limit of zero disables the check.
+    const auto keys = generateKeysWithByteLimit(allocator, keyGen, inputDoc, /*maxKeyBytes=*/0);
+    ASSERT_GT(keys.size(), 1U);
+
+    const size_t totalBytes = totalKeyBytes(keys);
+    size_t largestKeyBytes = 0;
+    for (const auto& key : keys) {
+        largestKeyBytes = std::max<size_t>(largestKeyBytes, key.getSize() - 1);
+    }
+
+    // A limit equal to the total size of all of the keys is not exceeded.
+    EXPECT_EQ(keys.size(),
+              generateKeysWithByteLimit(allocator, keyGen, inputDoc, totalBytes).size());
+
+    // One byte short of the total is exceeded by the last key.
+    ASSERT_THROWS_CODE(generateKeysWithByteLimit(allocator, keyGen, inputDoc, totalBytes - 1),
+                       DBException,
+                       ErrorCodes::CannotBuildIndexKeys);
+
+    // The limit applies to the sum across keys, not to each key on its own: a limit that fits the
+    // largest key is still exceeded once the other keys are generated.
+    ASSERT_THROWS_CODE(generateKeysWithByteLimit(allocator, keyGen, inputDoc, largestKeyBytes),
+                       DBException,
+                       ErrorCodes::CannotBuildIndexKeys);
+}
+
 struct WildcardKeyGeneratorTest : public unittest::Test {
     SharedBufferFragmentBuilder allocator{key_string::HeapBuilder::kHeapAllocatorDefaultBytes};
     KeyFormat rsKeyFormat = KeyFormat::Long;
@@ -117,7 +220,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ExtractTopLevelKey) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -139,7 +242,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ExtractKeysFromNestedObject) {
 
     KeyStringSet outputKeys;
     KeyStringSet multikeyMetadataKeys;
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -159,7 +262,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ShouldIndexEmptyObject) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -188,7 +291,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ShouldIndexNonNestedEmptyArrayAsUnd
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -216,7 +319,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ExtractMultikeyPath) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -244,7 +347,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ExtractMultikeyPathsKeyFormatString
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -272,7 +375,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ExtractMultikeyPathAndDedupKeys) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -301,7 +404,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ExtractZeroElementMultikeyPath) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -339,7 +442,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ExtractNestedMultikeyPaths) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -384,7 +487,7 @@ TEST_F(WildcardKeyGeneratorFullDocumentTest, ExtractMixedPathTypesAndAllSubpaths
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -418,7 +521,7 @@ TEST_F(WildcardKeyGeneratorSingleSubtreeTest, ExtractSubtreeWithSinglePathCompon
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -449,7 +552,7 @@ TEST_F(WildcardKeyGeneratorSingleSubtreeTest, ExtractSubtreeWithMultiplePathComp
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -478,7 +581,7 @@ TEST_F(WildcardKeyGeneratorSingleSubtreeTest, ExtractMultikeySubtree) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -509,7 +612,7 @@ TEST_F(WildcardKeyGeneratorSingleSubtreeTest, ExtractNestedMultikeySubtree) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -543,7 +646,7 @@ TEST_F(WildcardKeyGeneratorInclusionTest, InclusionProjectionSingleSubtree) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -574,7 +677,7 @@ TEST_F(WildcardKeyGeneratorInclusionTest, InclusionProjectionNestedSubtree) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -603,7 +706,7 @@ TEST_F(WildcardKeyGeneratorInclusionTest, InclusionProjectionMultikeySubtree) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -632,7 +735,7 @@ TEST_F(WildcardKeyGeneratorInclusionTest, InclusionProjectionNestedMultikeySubtr
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -664,7 +767,7 @@ TEST_F(WildcardKeyGeneratorInclusionTest, InclusionProjectionMultipleSubtrees) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -703,7 +806,7 @@ TEST_F(WildcardKeyGeneratorExclusionTest, ExclusionProjectionSingleSubtree) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -740,7 +843,7 @@ TEST_F(WildcardKeyGeneratorExclusionTest, ExclusionProjectionNestedSubtree) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -778,7 +881,7 @@ TEST_F(WildcardKeyGeneratorExclusionTest, ExclusionProjectionMultikeySubtree) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -819,7 +922,7 @@ TEST_F(WildcardKeyGeneratorExclusionTest, ExclusionProjectionNestedMultikeySubtr
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -857,7 +960,7 @@ TEST_F(WildcardKeyGeneratorExclusionTest, ExclusionProjectionMultipleSubtrees) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -891,7 +994,7 @@ TEST_F(WildcardKeyGeneratorIdTest, ExcludeIdFieldIfProjectionIsEmpty) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -920,7 +1023,7 @@ TEST_F(WildcardKeyGeneratorIdTest, ExcludeIdFieldForSingleSubtreeKeyPattern) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -944,7 +1047,7 @@ TEST_F(WildcardKeyGeneratorIdTest, PermitIdFieldAsSingleSubtreeKeyPattern) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -967,7 +1070,7 @@ TEST_F(WildcardKeyGeneratorIdTest, PermitIdSubfieldAsSingleSubtreeKeyPattern) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -996,7 +1099,7 @@ TEST_F(WildcardKeyGeneratorIdTest, ExcludeIdFieldByDefaultForInclusionProjection
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1019,7 +1122,7 @@ TEST_F(WildcardKeyGeneratorIdTest, PermitIdSubfieldInclusionInExplicitProjection
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1043,7 +1146,7 @@ TEST_F(WildcardKeyGeneratorIdTest, ExcludeIdFieldByDefaultForExclusionProjection
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1075,7 +1178,7 @@ TEST_F(WildcardKeyGeneratorIdTest, PermitIdSubfieldExclusionInExplicitProjection
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1106,7 +1209,7 @@ TEST_F(WildcardKeyGeneratorIdTest, IncludeIdFieldIfExplicitlySpecifiedInProjecti
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1135,7 +1238,7 @@ TEST_F(WildcardKeyGeneratorIdTest, ExcludeIdFieldIfExplicitlySpecifiedInProjecti
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1161,7 +1264,7 @@ TEST_F(WildcardKeyGeneratorIdTest, IncludeIdFieldIfExplicitlySpecifiedInExclusio
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1217,7 +1320,7 @@ TEST_F(WildcardKeyGeneratorCollationTest, CollationMixedPathAndKeyTypes) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1249,7 +1352,7 @@ TEST_F(WildcardKeyGeneratorDottedFieldsTest, DoNotIndexDottedFields) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1271,7 +1374,7 @@ TEST_F(WildcardKeyGeneratorDottedFieldsTest, DoNotIndexDottedFieldsWithSimilarSu
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1296,7 +1399,7 @@ TEST_F(WildcardKeyGeneratorCompoundTest, ExtractTopLevelKeyCompound) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1318,7 +1421,7 @@ TEST_F(WildcardKeyGeneratorCompoundTest, ExtractKeysFromNestedObjectCompound) {
 
     KeyStringSet outputKeys;
     KeyStringSet multikeyMetadataKeys;
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1339,7 +1442,7 @@ TEST_F(WildcardKeyGeneratorCompoundTest, MiddleWildcardComponentCompound) {
 
     KeyStringSet outputKeys;
     KeyStringSet multikeyMetadataKeys;
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1361,7 +1464,7 @@ TEST_F(WildcardKeyGeneratorCompoundTest, IndexSubTreeCompound) {
 
     KeyStringSet outputKeys;
     KeyStringSet multikeyMetadataKeys;
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1382,7 +1485,7 @@ TEST_F(WildcardKeyGeneratorCompoundTest, CompoundWildcardIndexShouldBeSparse) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1411,7 +1514,7 @@ TEST_F(WildcardKeyGeneratorCompoundTest, CanGenerateKeysForMultikeyFieldCompound
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys);
+    keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0);
 
     ASSERT(assertKeysetsEqual(expectedKeys, outputKeys));
     ASSERT(assertKeysetsEqual(expectedMultikeyPaths, multikeyMetadataKeys));
@@ -1428,9 +1531,50 @@ TEST_F(WildcardKeyGeneratorCompoundTest, CannotCompoundWithMultikeyField) {
 
     auto outputKeys = makeKeySet();
     auto multikeyMetadataKeys = makeKeySet();
-    ASSERT_THROWS_CODE(keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys),
-                       DBException,
-                       7246301);
+    ASSERT_THROWS_CODE(
+        keyGen.generateKeys(
+            allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, /*maxKeyBytes=*/0),
+        DBException,
+        7246301);
+}
+
+// A key is generated for every leaf covered by the wildcard component, and every key re-encodes the
+// regular fields of a compound wildcard index. This test validates that the key generation byte
+// limit is enforced.
+TEST_F(WildcardKeyGeneratorCompoundTest, RegularFieldRepeatedInEveryKeyExceedsByteLimit) {
+    const size_t bigBytes = 64 * 1024;
+    const size_t numLeaves = 100;
+    const size_t maxKeyBytes = 100 * 1024;
+
+    WildcardKeyGenerator keyGen{fromjson("{a: 1, 'sub.$**': 1}"),
+                                {},
+                                nullptr,
+                                key_string::Version::kLatestVersion,
+                                Ordering::make(BSONObj()),
+                                rsKeyFormat};
+
+    auto inputDoc = BSON("a" << std::string(bigBytes, 'x') << "sub" << makeLeaves(numLeaves));
+
+    auto outputKeys = makeKeySet();
+    auto multikeyMetadataKeys = makeKeySet();
+    ASSERT_THROWS_CODE(
+        keyGen.generateKeys(allocator, inputDoc, &outputKeys, &multikeyMetadataKeys, maxKeyBytes),
+        DBException,
+        ErrorCodes::CannotBuildIndexKeys);
+}
+
+TEST_F(WildcardKeyGeneratorCompoundTest, ManyLeavesWithoutLargeFieldsDoNotExceedByteLimit) {
+    WildcardKeyGenerator keyGen{fromjson("{a: 1, 'sub.$**': 1}"),
+                                {},
+                                nullptr,
+                                key_string::Version::kLatestVersion,
+                                Ordering::make(BSONObj()),
+                                rsKeyFormat};
+
+    // The keys are small, so a realistic limit is not exceeded however many leaves there are.
+    const auto keys = generateKeysWithByteLimit(
+        allocator, keyGen, BSON("a" << 1 << "sub" << makeLeaves(500)), 1024 * 1024);
+    EXPECT_GT(keys.size(), 0U);
 }
 
 }  // namespace

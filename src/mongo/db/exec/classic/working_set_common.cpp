@@ -203,6 +203,7 @@ bool WorkingSetCommon::fetch(OperationContext* opCtx,
                          keys.get(),
                          multikeyMetadataKeys,
                          multikeyPaths,
+                         /*maxKeyBytes=*/0,
                          member->recordId);
             key_string::HeapBuilder keyString(iam->getSortedDataInterface()->getKeyStringVersion(),
                                               memberKey.keyData,
