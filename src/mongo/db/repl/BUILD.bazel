@@ -1766,6 +1766,19 @@ mongo_cc_unit_test(
 )
 
 mongo_cc_unit_test(
+    name = "replication_info_test",
+    srcs = [
+        "replication_info_test.cpp",
+    ],
+    tags = ["mongo_unittest_seventh_group"],
+    deps = [
+        ":replication_info",
+        "//src/mongo/db:service_context_d_test_fixture",
+        "//src/mongo/db:shard_role_api",
+    ],
+)
+
+mongo_cc_unit_test(
     name = "db_repl_misc_test",
     srcs = [
         "abstract_async_component_test.cpp",

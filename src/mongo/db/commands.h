@@ -601,6 +601,14 @@ public:
     virtual void snipForLogging(mutablebson::Document* cmdObj) const;
 
     /**
+     * Returns true if 'request' actually carries a field named in sensitiveFieldNames(), either as
+     * a top-level body field or as a document sequence. Unlike checking that sensitiveFieldNames()
+     * is non-empty, this does not flag commands that merely may carry sensitive data (e.g. hello
+     * without speculativeAuthenticate).
+     */
+    bool containsSensitiveFields(const OpMsgRequest& request) const;
+
+    /**
      * Return true if this Command type is eligible for diagnostic printing when the command
      * unexpectedly fails due to a tassert, invariant, or signal such as segfault.
      */

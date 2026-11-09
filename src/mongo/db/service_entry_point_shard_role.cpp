@@ -2520,7 +2520,7 @@ Future<DbResponse> ServiceEntryPointShardRole::handleRequest(OperationContext* o
     try {
         auto response = hr.runOperation();
         auto* cmd = hr.executionContext.getCommand();
-        if (cmd && !cmd->sensitiveFieldNames().empty()) {
+        if (cmd && cmd->containsSensitiveFields(hr.executionContext.getRequest())) {
             // This request contains some sensitive fields.
             // Do not include it in a traffic recording to avoid leaking information.
             StashedRequest::get(opCtx).clear();
