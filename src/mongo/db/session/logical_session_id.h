@@ -100,22 +100,16 @@ LogicalSessionId makeLogicalSessionIdWithTxnUUIDForTest(
 
 LogicalSessionRecord makeLogicalSessionRecordForTest();
 
-struct LogicalSessionIdHash {
-    std::size_t operator()(const LogicalSessionId& lsid) const {
-        // Due to internal sessions having the same _id, we want to hash by its txnUUID and
-        // txnNumber to discourage hash key collision.
-        if (auto txnUUID = lsid.getTxnUUID()) {
-            auto hash = _hasher(*txnUUID);
-            if (lsid.getTxnNumber()) {
-                boost::hash_combine(hash, *lsid.getTxnNumber());
-            }
-            return hash;
-        }
-        return _hasher(lsid.getId());
-    }
+/**
+ * Hashes all 16 bytes of a UUID that is part of a session id. Uses HMAC-SHA256 with a key chosen
+ * randomly at process startup: values are stable within a process but change on restart, so never
+ * persist them. Use this, not UUID::Hash, for session ids.
+ */
+std::size_t hashSessionUUID(const UUID& uuid);
 
-private:
-    UUID::Hash _hasher;
+/** Hashes every field that operator== compares, so distinct session ids rarely collide. */
+struct LogicalSessionIdHash {
+    std::size_t operator()(const LogicalSessionId& lsid) const;
 };
 
 struct LogicalSessionRecordHash {

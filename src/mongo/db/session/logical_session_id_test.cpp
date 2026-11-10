@@ -65,6 +65,9 @@
 #include "mongo/db/session/logical_session_cache.h"
 #include "mongo/db/session/logical_session_cache_impl.h"
 #include "mongo/db/session/logical_session_id.h"
+
+#include "mongo/base/data_type_endian.h"
+#include "mongo/base/data_view.h"
 #include "mongo/db/session/logical_session_id_gen.h"
 #include "mongo/db/session/logical_session_id_helpers.h"
 #include "mongo/db/session/sessions_collection.h"
@@ -72,6 +75,7 @@
 #include "mongo/db/tenant_id.h"
 #include "mongo/platform/atomic_word.h"
 #include "mongo/rpc/op_msg.h"
+#include "mongo/stdx/thread.h"
 #include "mongo/transport/mock_session.h"
 #include "mongo/transport/session.h"
 #include "mongo/transport/transport_layer_mock.h"
@@ -641,6 +645,127 @@ TEST_F(LogicalSessionIdTest, ConstructorFromClientWithTooLongName) {
     req.setId(id);
 
     ASSERT_THROWS(makeLogicalSessionId(req, _opCtx.get()), AssertionException);
+}
+
+
+// Returns a random UUID whose first four bytes are overwritten with 'prefix'.
+UUID makeUUIDWithPrefix(uint32_t prefix) {
+    auto bytes = UUID::gen().data();
+    DataView(reinterpret_cast<char*>(bytes.data())).write<BigEndian<uint32_t>>(prefix);
+    return UUID::fromCDR(bytes);
+}
+
+LogicalSessionId makeLsidWithId(const UUID& id, const SHA256Block& uid) {
+    LogicalSessionId lsid;
+    lsid.setId(id);
+    lsid.setUid(uid);
+    return lsid;
+}
+
+TEST(LogicalSessionIdHashTest, HashUsesWholeSessionId) {
+    constexpr int kNumIds = 1000;
+    const auto uid = SHA256Block::computeHash({});
+    LogicalSessionIdHash hasher;
+
+    std::set<size_t> sharedPrefixHashes;
+    std::set<size_t> randomHashes;
+    for (int i = 0; i < kNumIds; ++i) {
+        sharedPrefixHashes.insert(hasher(makeLsidWithId(makeUUIDWithPrefix(0x12345678), uid)));
+        randomHashes.insert(hasher(makeLsidWithId(UUID::gen(), uid)));
+    }
+
+    ASSERT_GTE(sharedPrefixHashes.size(), size_t{990});
+    ASSERT_GTE(randomHashes.size(), size_t{990});
+}
+
+TEST(LogicalSessionIdHashTest, ChildSessionHashUsesWholeTxnUUID) {
+    constexpr int kNumIds = 1000;
+    const auto parentLsid = makeLogicalSessionIdForTest();
+    LogicalSessionIdHash hasher;
+
+    std::set<size_t> hashes;
+    for (int i = 0; i < kNumIds; ++i) {
+        auto lsid = parentLsid;
+        lsid.setTxnUUID(makeUUIDWithPrefix(0x12345678));
+        hashes.insert(hasher(lsid));
+    }
+
+    ASSERT_GTE(hashes.size(), size_t{990});
+}
+
+// Child session ids that share a txnUUID must hash differently when their id differs.
+TEST(LogicalSessionIdHashTest, ChildSessionHashUsesId) {
+    constexpr int kNumIds = 1000;
+    const auto uid = SHA256Block::computeHash({});
+    const auto txnUUID = UUID::gen();
+    LogicalSessionIdHash hasher;
+
+    std::set<size_t> hashes;
+    for (int i = 0; i < kNumIds; ++i) {
+        auto lsid = makeLsidWithId(UUID::gen(), uid);
+        lsid.setTxnUUID(txnUUID);
+        hashes.insert(hasher(lsid));
+    }
+
+    ASSERT_GTE(hashes.size(), size_t{990});
+}
+
+TEST(LogicalSessionIdHashTest, HashUsesUid) {
+    constexpr int kNumIds = 1000;
+    const auto id = UUID::gen();
+    LogicalSessionIdHash hasher;
+
+    std::set<size_t> hashes;
+    for (int i = 0; i < kNumIds; ++i) {
+        const std::string user = "user" + std::to_string(i);
+        hashes.insert(hasher(makeLsidWithId(
+            id, SHA256Block::computeHash({ConstDataRange(user.data(), user.size())}))));
+    }
+
+    ASSERT_GTE(hashes.size(), size_t{990});
+}
+
+TEST(LogicalSessionIdHashTest, HashIsConsistentAndRespectsUid) {
+    const auto id = UUID::gen();
+    const auto lsid = makeLsidWithId(id, SHA256Block::computeHash({}));
+    LogicalSessionIdHash hasher;
+    ASSERT_EQ(hasher(lsid), hasher(lsid));
+    ASSERT_EQ(hasher(lsid), hasher(makeLsidWithId(id, SHA256Block::computeHash({}))));
+
+    const std::string otherUser = "other";
+    const auto otherUid =
+        SHA256Block::computeHash({ConstDataRange(otherUser.data(), otherUser.size())});
+    const auto otherLsid = makeLsidWithId(id, otherUid);
+    ASSERT_NE(lsid, otherLsid);
+
+    LogicalSessionIdMap<int> map;
+    map.emplace(lsid, 1);
+    map.emplace(otherLsid, 2);
+    ASSERT_EQ(map.size(), 2U);
+    ASSERT_EQ(map.at(lsid), 1);
+    ASSERT_EQ(map.at(otherLsid), 2);
+}
+
+// Each thread hashes with its own HMAC context, and all threads must agree.
+TEST(LogicalSessionIdHashTest, HashIsConsistentAcrossThreads) {
+    const auto lsid = makeLogicalSessionIdForTest();
+    const auto expected = LogicalSessionIdHash{}(lsid);
+
+    std::vector<size_t> results(8);
+    std::vector<stdx::thread> threads;
+    for (auto& result : results) {
+        threads.emplace_back([&] {
+            for (int i = 0; i < 100; ++i) {
+                result = LogicalSessionIdHash{}(lsid);
+            }
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    for (auto result : results) {
+        ASSERT_EQ(result, expected);
+    }
 }
 
 }  // namespace

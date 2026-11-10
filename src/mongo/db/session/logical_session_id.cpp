@@ -29,11 +29,78 @@
 
 #include "mongo/db/session/logical_session_id.h"
 
+#include "mongo/base/data_view.h"
+#include "mongo/crypto/sha256_block.h"
+#include "mongo/platform/random.h"
+
+#include <array>
+#include <cstring>
+
 #include <boost/cstdint.hpp>
 #include <boost/move/utility_core.hpp>
 #include <boost/optional/optional.hpp>
 
 namespace mongo {
+namespace {
+
+std::size_t keyedHash(const void* data, size_t len) {
+    static const auto kKey = [] {
+        std::array<uint8_t, 32> key;
+        SecureRandom().fill(key.data(), key.size());
+        return key;
+    }();
+
+    // Reuse one HMAC context per thread: setting one up costs about a quarter of each call.
+    static thread_local HmacContext ctx;
+    SHA256Block mac;
+    SHA256Block::computeHmacWithCtx(&ctx,
+                                    kKey.data(),
+                                    kKey.size(),
+                                    {ConstDataRange(static_cast<const char*>(data), len)},
+                                    &mac);
+    return ConstDataView(reinterpret_cast<const char*>(mac.data())).read<uint64_t>();
+}
+
+}  // namespace
+
+std::size_t hashSessionUUID(const UUID& uuid) {
+    const auto bytes = uuid.data();
+    return keyedHash(bytes.data(), bytes.size());
+}
+
+std::size_t LogicalSessionIdHash::operator()(const LogicalSessionId& lsid) const {
+    // Layout: id, uid, txnNumber flag and value, txnUUID flag and value. The flags keep an absent
+    // field distinct from a present field whose bytes are all zero.
+    constexpr size_t kUUIDLen = UUID::kNumBytes;
+    constexpr size_t kUidLen = SHA256Block::kHashLength;
+    std::array<uint8_t, kUUIDLen + kUidLen + 1 + sizeof(int64_t) + 1 + kUUIDLen> buf{};
+    auto* p = buf.data();
+
+    const auto id = lsid.getId().data();
+    std::memcpy(p, id.data(), kUUIDLen);
+    p += kUUIDLen;
+
+    std::memcpy(p, lsid.getUid().data(), kUidLen);
+    p += kUidLen;
+
+    const auto txnNumber = lsid.getTxnNumber();
+    *p++ = txnNumber.has_value();
+    if (txnNumber) {
+        const int64_t txnNumberValue = *txnNumber;
+        std::memcpy(p, &txnNumberValue, sizeof(txnNumberValue));
+    }
+    p += sizeof(int64_t);
+
+    const auto& txnUUID = lsid.getTxnUUID();
+    *p++ = txnUUID.has_value();
+    if (txnUUID) {
+        const auto txnUUIDBytes = txnUUID->data();
+        std::memcpy(p, txnUUIDBytes.data(), kUUIDLen);
+    }
+
+    return keyedHash(buf.data(), buf.size());
+}
+
 
 LogicalSessionId makeLogicalSessionIdForTest() {
     LogicalSessionId lsid;
