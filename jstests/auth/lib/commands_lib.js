@@ -8326,25 +8326,25 @@ export const authCommandsLib = {
             testcases: [
                 {
                     runOnDb: adminDbName,
-                    roles: roles_clusterManager,
+                    roles: {root: 1, __system: 1},
                     privileges: [
-                        {resource: {db: "test", collection: "x"}, actions: ["splitVector"]},
+                        {resource: {db: "test", collection: "x"}, actions: ["find", "splitVector"]},
                     ],
                     expectFail: true,
                 },
                 {
                     runOnDb: firstDbName,
-                    roles: roles_clusterManager,
+                    roles: {root: 1, __system: 1},
                     privileges: [
-                        {resource: {db: "test", collection: "x"}, actions: ["splitVector"]},
+                        {resource: {db: "test", collection: "x"}, actions: ["find", "splitVector"]},
                     ],
                     expectFail: true,
                 },
                 {
                     runOnDb: secondDbName,
-                    roles: roles_clusterManager,
+                    roles: {root: 1, __system: 1},
                     privileges: [
-                        {resource: {db: "test", collection: "x"}, actions: ["splitVector"]},
+                        {resource: {db: "test", collection: "x"}, actions: ["find", "splitVector"]},
                     ],
                     expectFail: true,
                 },

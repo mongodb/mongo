@@ -55,14 +55,18 @@ function runTest(conn, hmacKeyConn = conn) {
     );
     assert(adminDb.logout());
 
-    // Set up a user with the 'analyzeShardKey' privilege against ns0.
+    // Set up a user with the 'analyzeShardKey' and 'find' privileges against ns0. The command
+    // returns stored key values, so it requires 'find' in addition to 'analyzeShardKey'.
     assert(adminDb.auth("super", "super"));
     assert.commandWorked(
         adminDb.runCommand({
             createRole: "role_ns0_priv",
             roles: [],
             privileges: [
-                {resource: {db: dbName, collection: collName0}, actions: ["analyzeShardKey"]},
+                {
+                    resource: {db: dbName, collection: collName0},
+                    actions: ["analyzeShardKey", "find"],
+                },
             ],
         }),
     );
@@ -84,13 +88,17 @@ function runTest(conn, hmacKeyConn = conn) {
     );
     assert(adminDb.logout());
 
-    // Set up a user with the 'clusterManager' role.
+    // Set up a user with the 'clusterManager' role. 'clusterManager' grants 'analyzeShardKey' but
+    // no read privileges, so it must be paired with a read role.
     assert(adminDb.auth("super", "super"));
     assert.commandWorked(
         adminDb.runCommand({
             createUser: "user_cluster_mgr",
             pwd: "pwd",
-            roles: [{role: "clusterManager", db: "admin"}],
+            roles: [
+                {role: "clusterManager", db: "admin"},
+                {role: "readAnyDatabase", db: "admin"},
+            ],
         }),
     );
     assert(adminDb.logout());
@@ -101,13 +109,16 @@ function runTest(conn, hmacKeyConn = conn) {
     assert.commandWorked(adminDb.runCommand({"analyzeShardKey": ns1, key: {_id: 1}}));
     assert(adminDb.logout());
 
-    // Set up a user with the 'enableSharding' role.
+    // Set up a user with the 'enableSharding' role, likewise paired with a read role.
     assert(adminDb.auth("super", "super"));
     assert.commandWorked(
         adminDb.runCommand({
             createUser: "user_enable_sharding",
             pwd: "pwd",
-            roles: [{role: "enableSharding", db: "admin"}],
+            roles: [
+                {role: "enableSharding", db: "admin"},
+                {role: "readAnyDatabase", db: "admin"},
+            ],
         }),
     );
     assert(adminDb.logout());
