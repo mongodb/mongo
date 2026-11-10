@@ -170,6 +170,9 @@ StorageEngineImpl::StorageEngineImpl(OperationContext* opCtx,
     invariant(!shard_role_details::getLocker(opCtx)->isLocked() ||
               shard_role_details::getLocker(opCtx)->isW());
     Lock::GlobalWrite globalLk(opCtx);
+    // Reset catalog history before loading a new storage engine, including FCBIS storage changes.
+    CollectionCatalog::write(opCtx,
+                             [](CollectionCatalog& catalog) { catalog.resetCatalogIdTracker(); });
     loadCatalog(opCtx,
                 _engine->getRecoveryTimestamp(),
                 _options.lockFileCreatedByUncleanShutdown ? LastShutdownState::kUnclean

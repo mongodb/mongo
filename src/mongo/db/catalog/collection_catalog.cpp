@@ -2691,4 +2691,7 @@ BatchedCollectionCatalogWriter::~BatchedCollectionCatalogWriter() {
     batchedCatalogClonedCollections.clear();
 }
 
+void CollectionCatalog::resetCatalogIdTracker() {
+    _catalogIdTracker = HistoricalCatalogIdTracker();
+}
 }  // namespace mongo

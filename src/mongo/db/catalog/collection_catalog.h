@@ -715,6 +715,10 @@ public:
     const HistoricalCatalogIdTracker& catalogIdTracker() const;
     HistoricalCatalogIdTracker& catalogIdTracker();
 
+    /** Resets the HistoricalCatalogIdTracker to prevent catalog history from leaking across storage
+     * changes. */
+    void resetCatalogIdTracker();
+
     class BatchedCollectionWrite;
 
 private:

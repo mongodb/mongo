@@ -51,6 +51,7 @@
 #include "mongo/bson/bsonelement.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/timestamp.h"
+#include "mongo/db/catalog/collection_catalog.h"
 #include "mongo/db/catalog/index_builds.h"
 #include "mongo/db/catalog_raii.h"
 #include "mongo/db/client.h"
@@ -787,6 +788,41 @@ TEST_F(TimestampKVEngineTest, TimestampAdvancesOnNotification) {
     }
 
     _storageEngine->getTimestampMonitor()->clearListeners();
+}
+
+class RecoveryTimestampMockKVEngine final : public DevNullKVEngine {
+public:
+    boost::optional<Timestamp> getRecoveryTimestamp() const override {
+        return Timestamp(10, 10);
+    }
+};
+
+TEST_F(ServiceContextTest, NewStorageEngineResetsCatalogIdTracker) {
+    auto opCtx = makeOperationContext();
+    const auto staleNs = NamespaceString::createNamespaceString_forTest("db.stale");
+    const auto missingNs = NamespaceString::createNamespaceString_forTest("db.missing");
+
+    // Simulate tracker state left by a previous storage engine without a recovery timestamp.
+    {
+        Lock::GlobalWrite globalLk(opCtx.get());
+        CollectionCatalog::write(opCtx.get(), [&](CollectionCatalog& catalog) {
+            catalog.catalogIdTracker().rollback(Timestamp::min());
+            catalog.catalogIdTracker().recordExistingAtTime(
+                staleNs, UUID::gen(), RecordId{1}, Timestamp(5, 5));
+        });
+    }
+
+    auto storageEngine = std::make_unique<StorageEngineImpl>(
+        opCtx.get(), std::make_unique<RecoveryTimestampMockKVEngine>(), StorageEngineOptions{});
+
+    // Before the new recovery timestamp, existence is unknown and needs a durable catalog scan.
+    using Existence = HistoricalCatalogIdTracker::LookupResult::Existence;
+    const auto& tracker = CollectionCatalog::get(opCtx.get())->catalogIdTracker();
+    ASSERT_EQ(Existence::kUnknown, tracker.lookup(staleNs, Timestamp(5, 5)).result);
+    ASSERT_EQ(Existence::kUnknown, tracker.lookup(missingNs, Timestamp(9, 9)).result);
+    ASSERT_EQ(Existence::kNotExists, tracker.lookup(missingNs, Timestamp(10, 10)).result);
+
+    storageEngine->cleanShutdown(getServiceContext(), /*memLeakAllowed=*/true);
 }
 
 TEST_F(StorageEngineTestNotEphemeral, UseAlternateStorageLocation) {
