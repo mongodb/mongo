@@ -6974,24 +6974,30 @@ export const authCommandsLib = {
           command: {splitVector: "test.x"},
           testcases: [
               {
-                runOnDb: adminDbName,
-                roles: roles_clusterManager,
-                privileges: [{resource: {db: "test", collection: "x"}, actions: ["splitVector"]}],
-                expectFail: true
+                  runOnDb: adminDbName,
+                  roles: {root: 1, __system: 1},
+                  privileges: [
+                      {resource: {db: "test", collection: "x"}, actions: ["find", "splitVector"]},
+                  ],
+                  expectFail: true,
               },
               {
-                runOnDb: firstDbName,
-                roles: roles_clusterManager,
-                privileges: [{resource: {db: "test", collection: "x"}, actions: ["splitVector"]}],
-                expectFail: true
+                  runOnDb: firstDbName,
+                  roles: {root: 1, __system: 1},
+                  privileges: [
+                      {resource: {db: "test", collection: "x"}, actions: ["find", "splitVector"]},
+                  ],
+                  expectFail: true,
               },
               {
-                runOnDb: secondDbName,
-                roles: roles_clusterManager,
-                privileges: [{resource: {db: "test", collection: "x"}, actions: ["splitVector"]}],
-                expectFail: true
-              }
-          ]
+                  runOnDb: secondDbName,
+                  roles: {root: 1, __system: 1},
+                  privileges: [
+                      {resource: {db: "test", collection: "x"}, actions: ["find", "splitVector"]},
+                  ],
+                  expectFail: true,
+              },
+            ],
         },
         {
           // Test that clusterMonitor has permission to run $queryStats without transformation
