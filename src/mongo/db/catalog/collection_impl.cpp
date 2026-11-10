@@ -113,11 +113,12 @@
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kStorage
 
 namespace mongo {
+// This fail point allows collections to be given malformed validators. With parseValidator: true,
+// the collection stores the parse error and rejects writes instead of bypassing the parser.
+MONGO_FAIL_POINT_DEFINE(allowSettingMalformedCollectionValidators);
+
 namespace {
 
-// This fail point allows collections to be given malformed validator. A malformed validator
-// will not (and cannot) be enforced but it will be persisted.
-MONGO_FAIL_POINT_DEFINE(allowSettingMalformedCollectionValidators);
 MONGO_FAIL_POINT_DEFINE(timeseriesBucketingParametersChangedInputValue);
 MONGO_FAIL_POINT_DEFINE(skipCappedDeletes);
 // Simulate the behavior of mixed-schema flag of MongoDB versions without SERVER-91195:
@@ -729,7 +730,8 @@ Collection::Validator CollectionImpl::parseValidator(
     MatchExpressionParser::AllowedFeatureSet allowedFeatures,
     boost::optional<multiversion::FeatureCompatibilityVersion> maxFeatureCompatibilityVersion)
     const {
-    if (MONGO_unlikely(allowSettingMalformedCollectionValidators.shouldFail())) {
+    if (MONGO_unlikely(allowSettingMalformedCollectionValidators.shouldFail(
+            [](const BSONObj& data) { return !data.getBoolField("parseValidator"); }))) {
         return {validator, nullptr, nullptr};
     }
 
@@ -1307,7 +1309,18 @@ Status CollectionImpl::setValidationLevel(OperationContext* opCtx, ValidationLev
 
     _validator = parseValidator(opCtx, _validator.validatorDoc, allowedFeatures);
     if (!_validator.isOK()) {
-        return _validator.getStatus();
+        // Do not enforce an OK result during oplog application: as at startup, the
+        // validator may have been well formed on the version that wrote it. Keeping it
+        // rejects writes to the collection (fail closed) rather than allowing them
+        // unvalidated (SERVER-134863).
+        if (opCtx->isEnforcingConstraints()) {
+            return _validator.getStatus();
+        }
+        LOGV2_WARNING(13486300,
+                      "Re-parsing of a malformed collection validator failed during oplog "
+                      "application, keeping it",
+                      logAttrs(ns()),
+                      "validatorStatus"_attr = _validator.getStatus());
     }
 
     _writeMetadata(opCtx, [&](BSONCollectionCatalogEntry::MetaData& md) {
@@ -1338,7 +1351,18 @@ Status CollectionImpl::setValidationAction(OperationContext* opCtx,
 
     _validator = parseValidator(opCtx, _validator.validatorDoc, allowedFeatures);
     if (!_validator.isOK()) {
-        return _validator.getStatus();
+        // Do not enforce an OK result during oplog application: as at startup, the
+        // validator may have been well formed on the version that wrote it. Keeping it
+        // rejects writes to the collection (fail closed) rather than allowing them
+        // unvalidated (SERVER-134863).
+        if (opCtx->isEnforcingConstraints()) {
+            return _validator.getStatus();
+        }
+        LOGV2_WARNING(13486304,
+                      "Re-parsing of a malformed collection validator failed during oplog "
+                      "application, keeping it",
+                      logAttrs(ns()),
+                      "validatorStatus"_attr = _validator.getStatus());
     }
 
     _writeMetadata(opCtx, [&](BSONCollectionCatalogEntry::MetaData& md) {

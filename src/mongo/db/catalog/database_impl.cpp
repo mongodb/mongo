@@ -51,6 +51,7 @@
 #include "mongo/db/basic_types_gen.h"
 #include "mongo/db/catalog/collection_catalog.h"
 #include "mongo/db/catalog/collection_catalog_helper.h"
+#include "mongo/db/catalog/collection_impl.h"
 #include "mongo/db/catalog/collection_options.h"
 #include "mongo/db/catalog/collection_options_gen.h"
 #include "mongo/db/catalog/drop_collection.h"
@@ -1000,7 +1001,18 @@ Status DatabaseImpl::userCreateNS(OperationContext* opCtx,
         // We check the status of the parse to see if there are any banned features, but we don't
         // actually need the result for now.
         if (!statusWithMatcher.isOK()) {
-            return statusWithMatcher.getStatus();
+            // Do not enforce an OK result during oplog application: as at startup, the
+            // validator may have been well formed on the version that wrote it. Keeping it
+            // rejects writes to the collection (fail closed) rather than allowing them
+            // unvalidated (SERVER-134863).
+            if (opCtx->isEnforcingConstraints() &&
+                !MONGO_unlikely(allowSettingMalformedCollectionValidators.shouldFail())) {
+                return statusWithMatcher.getStatus();
+            }
+            LOGV2_WARNING(13486302,
+                          "Creating collection with a malformed collection validator",
+                          logAttrs(nss),
+                          "validatorStatus"_attr = statusWithMatcher.getStatus());
         }
 
         hangAfterParsingValidator.pauseWhileSet();

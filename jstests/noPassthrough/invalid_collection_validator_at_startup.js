@@ -5,6 +5,8 @@
  * We restart mongod during the test and expect it to have the same data after restarting.
  * @tags: [requires_persistence]
  */
+import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+
 const testName = "invalid_collection_validator_at_startup";
 const dbpath = MongoRunner.dataPath + testName;
 const collName = "collectionWithMalformedValidator";
@@ -40,6 +42,9 @@ const collName = "collectionWithMalformedValidator";
     const cmdRes = assert.commandWorked(testDB.adminCommand({getLog: "startupWarnings"}));
     assert(/has malformed validator/.test(cmdRes.log));
 
+    assert.docEq(testDB.getCollectionInfos({name: collName})[0].options.validator,
+                 {email: {$regex: "^*"}});
+
     // Be sure that inserting to the collection with the malformed validator fails.
     assert.commandFailedWithCode(testDB[collName].insert({email: "hello world"}), 51091);
 
@@ -48,4 +53,35 @@ const collName = "collectionWithMalformedValidator";
     assert.eq(testDB.someOtherCollection.find().itcount(), 1);
 
     MongoRunner.stopMongod(conn);
+})();
+// Exercise startup recovery in a replica set as well as on a standalone.
+const malformedValidator = {email: {$regex: "^*"}};
+const kValidatorParseErrorCode = 51091;
+const document = {email: "x@example.com"};
+
+(function testCollectionWithMalformedValidatorRejectsWrites() {
+    const rst = new ReplSetTest({nodes: 1});
+    rst.startSet();
+    rst.initiate();
+
+    // Bypass the create command's validation check while letting CollectionImpl parse and
+    // retain the error, as a secondary applying the oplog would.
+    const failPoint = configureFailPoint(
+        rst.getPrimary(), "allowSettingMalformedCollectionValidators", {parseValidator: true});
+    assert.commandWorked(
+        rst.getPrimary().getDB(jsTestName()).createCollection("coll", {validator: malformedValidator}));
+    failPoint.off();
+
+
+    jsTestLog("starts up with a persisted malformed validator and still rejects writes");
+    // The failpoint is off, so startup must parse the validator stored on disk.
+    rst.restart(0);
+    const db = rst.getPrimary().getDB(jsTestName());
+    const cmdRes = assert.commandWorked(db.adminCommand({getLog: "startupWarnings"}));
+    assert(/has malformed validator/.test(cmdRes.log));
+    assert.docEq(malformedValidator, db.getCollectionInfos({name: "coll"})[0].options.validator);
+    assert.commandFailedWithCode(db.coll.insert(document), kValidatorParseErrorCode);
+    assert.commandWorked(db.unrelated.insert(document));
+
+    rst.stopSet();
 })();
