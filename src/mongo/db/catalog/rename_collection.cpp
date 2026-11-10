@@ -70,6 +70,7 @@ namespace mongo {
 namespace {
 
 MONGO_FAIL_POINT_DEFINE(writeConflictInRenameCollCopyToTmp);
+MONGO_FAIL_POINT_DEFINE(hangRenameCollectionAcrossDatabasesBeforeFinalize);
 MONGO_FAIL_POINT_DEFINE(failRenameAfterFinalizeButBeforeSourceDrop);
 MONGO_FAIL_POINT_DEFINE(failRenameAfterFinalizeAndAfterSourceDrop);
 
@@ -503,12 +504,12 @@ Status renameCollectionAcrossDatabases(OperationContext* opCtx,
 
     boost::optional<Lock::DBLock> sourceDbLock;
     boost::optional<Lock::CollectionLock> sourceCollLock;
-    if (!opCtx->lockState()->isCollectionLockedForMode(source, MODE_S)) {
+    if (!opCtx->lockState()->isCollectionLockedForMode(source, MODE_X)) {
         // Lock the DB using MODE_IX to ensure we have the global lock in that mode, as to prevent
         // upgrade from MODE_IS to MODE_IX, which caused deadlock on systems not supporting Database
         // locking and should be avoided in general.
         sourceDbLock.emplace(opCtx, source.dbName(), MODE_IX);
-        sourceCollLock.emplace(opCtx, source, MODE_S);
+        sourceCollLock.emplace(opCtx, source, MODE_X);
     }
 
     boost::optional<Lock::DBLock> targetDBLock;
@@ -687,20 +688,53 @@ Status renameCollectionAcrossDatabases(OperationContext* opCtx,
         }
     }
 
+    // Lock the temporary and target collection in MODE_X. Since we still hold DB X lock, the lock
+    // ordering is irrelevant (we can't deadlock since no other thread can compete for those locks).
+    AutoGetCollection autoTmpColl(opCtx, tmpCollUUID, MODE_X);
+    if (!autoTmpColl) {
+        return Status(ErrorCodes::NamespaceNotFound,
+                      str::stream() << "Temporary collection '" << tmpName
+                                    << "' was removed while renaming collection across DBs");
+    }
+
+    Lock::CollectionLock targetCollLock(opCtx, target, MODE_X);
+
+    // Copy over all the data from source collection to temporary collection. For this we can
+    // drop the exclusive database lock on the target and just keep the locks on the temporary
+    // and destination collections.
+    if (targetDBLock) {
+        opCtx->lockState()->downgrade(ResourceId(RESOURCE_DATABASE, target.dbName()), MODE_IX);
+
+        tassert(10142800,
+                "Target database should not be exclusively locked after the downgrade",
+                !opCtx->lockState()->isDbLockedForMode(target.dbName(), MODE_X));
+    }
+
+    tassert(10142801,
+            "Unexpected locks held during rename collection across databases",
+            // On v7.0, during the applyOps path:
+            // * `renameCollectionForApplyOps` locks the source coll. via AutoGetCollectionForRead.
+            //   This locks the source DB in MODE_IS, the source collection in MODE_IS,
+            //   and also sets `shouldConflictWithSecondaryBatchApplication == false`.
+            // * Afterwards, `lockState()->isCollectionLockedForMode(source, MODE_X)` returns true,
+            //   due to the `!shouldConflictWithSecondaryBatchApplication()` check on
+            //   `isCollectionLockedForMode`.
+            // Therefore:
+            // * At the top of this method, we do _not_ lock the collection in MODE_X.
+            // * The DB and collection are still just locked in MODE_IS.
+            // This is still safe because `renameCollectionForApplyOps` always runs without
+            // concurrent writers: either through the applyOps command, which holds a global MODE_X
+            // lock, or through oplog application, which processes the rename in its own batch.
+            // However, we need to relax the DB mode check to MODE_IS, as it would otherwise fail.
+            // TODO(SERVER-80428): Change this check from MODE_IS to MODE_IX
+            opCtx->lockState()->isDbLockedForMode(source.dbName(), MODE_IS) &&
+                opCtx->lockState()->isCollectionLockedForMode(source, MODE_X) &&
+                opCtx->lockState()->isDbLockedForMode(target.dbName(), MODE_IX) &&
+                opCtx->lockState()->isCollectionLockedForMode(tmpName, MODE_X) &&
+                opCtx->lockState()->isCollectionLockedForMode(target, MODE_X));
+
     {
         statsTracker.reset();
-
-        // Copy over all the data from source collection to temporary collection. For this we can
-        // drop the exclusive database lock on the target and grab an intent lock on the temporary
-        // collection.
-        targetDBLock.reset();
-
-        AutoGetCollection autoTmpColl(opCtx, tmpCollUUID, MODE_IX);
-        if (!autoTmpColl) {
-            return Status(ErrorCodes::NamespaceNotFound,
-                          str::stream() << "Temporary collection '" << tmpName
-                                        << "' was removed while renaming collection across DBs");
-        }
 
         auto replCoord = repl::ReplicationCoordinator::get(opCtx);
         auto isOplogDisabledForTmpColl = replCoord->isOplogDisabledFor(opCtx, tmpName);
@@ -788,8 +822,12 @@ Status renameCollectionAcrossDatabases(OperationContext* opCtx,
                 return status;
         }
     }
-    sourceCollLock.reset();
-    sourceDbLock.reset();
+
+    hangRenameCollectionAcrossDatabasesBeforeFinalize.pauseWhileSet(opCtx);
+
+    // The functions below expect to work over the latest state of the collections,
+    // so abandon any snapshot that we may have acquired during the data copy.
+    opCtx->recoveryUnit()->abandonSnapshot();
 
     // Getting here means we successfully built the target copy. We now do the final
     // in-place rename and remove the source collection.
@@ -971,14 +1009,16 @@ Status renameCollection(OperationContext* opCtx,
     }
 
     StringData dropTargetMsg = options.dropTarget ? "yes"_sd : "no"_sd;
+    bool sameDB = source.db() == target.db();
     LOGV2(20400,
           "renameCollectionForCommand: rename {source} to {target}{dropTargetMsg}",
           "renameCollectionForCommand",
           "sourceNamespace"_attr = source,
           "targetNamespace"_attr = target,
-          "dropTarget"_attr = dropTargetMsg);
+          "dropTarget"_attr = dropTargetMsg,
+          "sameDB"_attr = sameDB);
 
-    if (source.db() == target.db())
+    if (sameDB)
         return renameCollectionWithinDB(opCtx, source, target, options);
     else {
         return renameCollectionAcrossDatabases(opCtx, source, target, options);
