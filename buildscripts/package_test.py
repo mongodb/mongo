@@ -26,6 +26,7 @@ from docker.models.images import Image
 from simple_report import Report, Result
 
 from buildscripts.resmokelib.utils import evergreen_conn
+from buildscripts.package_test_provenance import validate_package_build_provenance
 
 root = logging.getLogger()
 root.setLevel(logging.DEBUG)
@@ -267,6 +268,7 @@ class Test:
     packages_urls: List[str] = dataclasses.field(default_factory=list)
     packages_paths: List[Path] = dataclasses.field(default_factory=list)
     attempts: int = dataclasses.field(default=0)
+    release_binary_hashes: Optional[Dict[str, str]] = None
 
     def __post_init__(self) -> None:
         assert OS_DOCKER_LOOKUP[self.os_name] is not None
@@ -437,6 +439,8 @@ def run_test(test: Test, client: DockerClient) -> Tuple[Test, Result]:
             detach=True,
             volumes=volumes,
             user="root",
+            environment={"MONGO_RELEASE_BINARY_HASHES": json.dumps(test.release_binary_hashes)}
+            if test.release_binary_hashes is not None else {},
         )
         for log in container.logs(stream=True):
             result["log_raw"] += log.decode('UTF-8')
@@ -607,8 +611,12 @@ if args.command == "branch":
     # If evg-build-id is provided, download the packages locally using the Evergreen API
     # This is required for private artifacts which need authenticated access
     local_packages_path: Optional[Path] = None
+    release_binary_hashes: Optional[Dict[str, str]] = None
     if args.evg_build_id:
         download_dir_inner = Path(__file__).parent / "downloaded_packages"
+        release_binary_hashes = validate_package_build_provenance(
+            evergreen_conn.get_evergreen_api(), args.evg_build_id, download_dir_inner,
+            Path(__file__).resolve().parents[1] / "mongo-binaries.tgz")
         local_packages_path = download_packages_from_build(args.evg_build_id, download_dir_inner)
 
     for test_pair in args.test:
@@ -647,7 +655,7 @@ if args.command == "branch":
 
         tests.append(
             Test(os_name=test_os, edition=args.edition, version=args.server_version,
-                 packages_urls=urls))
+                 packages_urls=urls, release_binary_hashes=release_binary_hashes))
 
 # If os is None we only want to do the tests specified in the arguments
 if args.command == "release":

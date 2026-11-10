@@ -21,6 +21,8 @@ import traceback
 from logging.handlers import WatchedFileHandler
 from typing import Dict, List, Optional, Tuple, Union
 
+from package_test_installed_provenance import validate_installed_release_binaries
+
 root = logging.getLogger()
 root.setLevel(logging.DEBUG)
 
@@ -522,6 +524,9 @@ elif zypper_proc.returncode == 0:
 else:
     logging.error("Found no supported package manager...Failing Test\n")
     sys.exit(1)
+
+if 'MONGO_RELEASE_BINARY_HASHES' in os.environ:
+    validate_installed_release_binaries(json.loads(os.environ['MONGO_RELEASE_BINARY_HASHES']))
 
 test_args = get_test_args(package_manager, package_files)
 logging.info("Test Args:\n%s", json.dumps(test_args, sort_keys=True, indent=4))

@@ -53,7 +53,12 @@ fi
 # SCons multiple times on the same machine by allowing SCons
 # to assume that implicit dependencies are cacheable across
 # runs.
-if [ "${is_patch}" = "true" ] || [ -z "${push_bucket}" ] || [ "${compiling_for_test}" = "true" ]; then
+RELEASE_LOCAL_BUILD=false
+if [[ -n "${push_bucket:-}" && ("${is_patch:-}" != "true" || "${is_release:-false}" != "false") ]]; then
+  # Test-only compiles in a release task group can also supply objects to packaging.
+  RELEASE_LOCAL_BUILD=true
+fi
+if [[ "$RELEASE_LOCAL_BUILD" != "true" || "${compiling_for_test:-}" == "true" ]]; then
   extra_args="$extra_args --implicit-cache --build-fast-and-loose=on"
 else
   extra_args="$extra_args --release"
@@ -67,10 +72,38 @@ if [ "${generating_for_ninja}" = "true" ] && [ "Windows_NT" = "$OS" ]; then
 fi
 activate_venv
 
+# A later compile in the same task must not overwrite the primary release invocation.
+# Clear its previous artifacts when beginning the primary archive build.
+PROVENANCE_BUILD_INVOCATION_FILE=""
+PROVENANCE_BINARY_ARCHIVE=""
+PROVENANCE_BINARY_ARGS=()
+case "${task_name:-}:${targets:-}" in
+package:*archive-dist*)
+  PROVENANCE_BUILD_INVOCATION_FILE=".scons_provenance_build_invocation"
+  PROVENANCE_BINARY_ARCHIVE="mongodb-dist.${ext:-tgz}"
+  ;;
+archive_dist_test:*archive-dist-test*)
+  PROVENANCE_BUILD_INVOCATION_FILE=".scons_provenance_build_invocation"
+  PROVENANCE_BINARY_ARCHIVE="mongodb-binaries.${ext:-tgz}"
+  ;;
+crypt_create_lib:*archive-mongo-crypt-dev*)
+  PROVENANCE_BUILD_INVOCATION_FILE=".scons_crypt_build_invocation"
+  PROVENANCE_BINARY_ARCHIVE="mongo-crypt-dev.${ext:-tgz}"
+  PROVENANCE_BINARY_ARGS=(--binary-name mongo_crypt_v1.so)
+  ;;
+esac
+if [[ -n "$PROVENANCE_BUILD_INVOCATION_FILE" ]]; then
+  rm -f "$PROVENANCE_BUILD_INVOCATION_FILE" "$PROVENANCE_BUILD_INVOCATION_FILE.metadata.json" release_binary_provenance.json
+fi
+
 # if build_patch_id is passed, try to download binaries from specified
 # evergreen patch.
 # This is purposfully before the venv setup so we do not touch the venv deps
 build_patch_id="${build_patch_id:-${reuse_compile_from}}"
+# Reused artifacts do not carry this task's primary build command or metadata.
+if [[ "$RELEASE_LOCAL_BUILD" == "true" ]]; then
+  build_patch_id=""
+fi
 if [ -n "${build_patch_id}" ]; then
   echo "build_patch_id detected, trying to skip task"
   if [ "${task_name}" = "compile_dist_test" ] || [ "${task_name}" = "compile_dist_test_half" ]; then
@@ -156,13 +189,37 @@ fi
 # genuine build error is deterministic and will still fail the task once the
 # retries are exhausted. Relax errexit so a failed attempt doesn't abort the
 # script before we can retry; capture the status and restore errexit afterward.
+# Resolve the same shell arguments for capture and execution, including quoted paths.
+eval "SCONS_BUILD_ARGS=(./buildscripts/scons.py ${compile_flags} ${task_compile_flags} ${task_compile_flags_extra} ${scons_cache_args} $extra_args ${targets} MONGO_VERSION=${version} ${patch_compile_flags})"
+CREATE_RELEASE_PROVENANCE=false
+if [[ "$RELEASE_LOCAL_BUILD" == "true" && -n "$PROVENANCE_BUILD_INVOCATION_FILE" && "${compiling_for_test:-}" != "true" ]]; then
+  for arg in "${SCONS_BUILD_ARGS[@]}"; do
+    if [[ "$arg" == "--release" ]]; then
+      CREATE_RELEASE_PROVENANCE=true
+    fi
+  done
+fi
+if [[ "$RELEASE_LOCAL_BUILD" == "true" ]]; then
+  # SCons excludes compiler wrappers from build signatures. Disable them before any
+  # objects are built, including preparatory and test-only compiles sharing this tree.
+  SCONS_BUILD_ARGS+=(--cache-disable CCACHE= ICECC=)
+  # Resolve the prefix once and use the same environment for capture and execution.
+  eval "SCONS_COMPILE_ENV=(\"SCONSFLAGS=\${SCONSFLAGS:-}\" ${compile_env})"
+  $python -m buildscripts.package_test_provenance validate-local -- env "${SCONS_COMPILE_ENV[@]}" "$python" "${SCONS_BUILD_ARGS[@]}" || exit $?
+fi
+if [[ "$CREATE_RELEASE_PROVENANCE" == "true" ]]; then
+  export build_id build_variant execution revision task_id task_name distro_id
+  export is_patch is_release push_bucket compiling_for_test
+  $python -m buildscripts.package_test_provenance capture --output "$PROVENANCE_BUILD_INVOCATION_FILE" -- env "${SCONS_COMPILE_ENV[@]}" "$python" "${SCONS_BUILD_ARGS[@]}" || exit $?
+fi
 set +o errexit
 exit_status=1
 for i in {1..3}; do
-  eval ${compile_env} $python ./buildscripts/scons.py \
-    ${compile_flags} ${task_compile_flags} ${task_compile_flags_extra} \
-    ${scons_cache_args} $extra_args \
-    ${targets} MONGO_VERSION=${version} ${patch_compile_flags} | tee scons_stdout.log
+  if [[ "$RELEASE_LOCAL_BUILD" == "true" ]]; then
+    env "${SCONS_COMPILE_ENV[@]}" "$python" "${SCONS_BUILD_ARGS[@]}" | tee scons_stdout.log
+  else
+    eval ${compile_env} '$python "${SCONS_BUILD_ARGS[@]}"' | tee scons_stdout.log
+  fi
   exit_status=$?
   if [[ $exit_status -eq 0 ]]; then
     break
@@ -175,6 +232,13 @@ for i in {1..3}; do
   fi
 done
 set -o errexit
+
+if [[ $exit_status -eq 0 && "$CREATE_RELEASE_PROVENANCE" == "true" ]]; then
+  $python -m buildscripts.package_test_provenance create \
+    --build-command-file "$PROVENANCE_BUILD_INVOCATION_FILE" \
+    --dist-archive "$PROVENANCE_BINARY_ARCHIVE" \
+    "${PROVENANCE_BINARY_ARGS[@]}" --output release_binary_provenance.json
+fi
 
 # If compile fails we do not run any tests
 if [[ $exit_status -ne 0 ]]; then
