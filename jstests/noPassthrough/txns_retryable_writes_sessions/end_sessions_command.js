@@ -79,3 +79,38 @@ assert.commandWorked(res, "failed to refresh");
 }
 
 MongoRunner.stopMongod(conn);
+
+// The number of sessions waiting to be ended is bounded by maxSessions. Sessions beyond the bound
+// are not ended by the next refresh; they expire through the sessions collection TTL instead.
+{
+    const maxSessions = 3;
+    conn = MongoRunner.runMongod({setParameter: {maxSessions}});
+    admin = conn.getDB("admin");
+    config = conn.getDB("config");
+
+    const sessionIds = [];
+    for (let i = 0; i < 2 * maxSessions; i++) {
+        sessionIds.push(assert.commandWorked(admin.runCommand(startSession)).id);
+        // Flush after each session so the active cache never exceeds maxSessions.
+        assert.commandWorked(admin.runCommand(refresh));
+    }
+    assert.eq(config.system.sessions.count(), 2 * maxSessions);
+
+    assert.commandWorked(admin.runCommand({endSessions: sessionIds}));
+    assert.commandWorked(admin.runCommand(refresh));
+    assert.eq(config.system.sessions.count(), maxSessions, "only maxSessions sessions should have been ended");
+
+    // The next window accepts the sessions that were not ended.
+    const remainingIds = config.system.sessions
+        .find()
+        .toArray()
+        .map((doc) => ({id: doc._id.id}));
+    assert.commandWorked(admin.runCommand({endSessions: remainingIds}));
+    assert.commandWorked(admin.runCommand(refresh));
+    assert.eq(config.system.sessions.count(), 0);
+
+    MongoRunner.stopMongod(conn);
+}
+
+// A negative maxSessions would disable the bound, so the server refuses to start with one.
+assert.throws(() => MongoRunner.runMongod({setParameter: {maxSessions: -1}}));
