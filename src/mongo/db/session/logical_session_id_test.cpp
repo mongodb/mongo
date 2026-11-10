@@ -4,6 +4,8 @@
 #include "mongo/db/session/logical_session_id.h"
 
 #include "mongo/base/data_range.h"
+#include "mongo/base/data_type_endian.h"
+#include "mongo/base/data_view.h"
 #include "mongo/base/error_codes.h"
 #include "mongo/bson/bsonmisc.h"
 #include "mongo/bson/bsonobj.h"
@@ -59,6 +61,7 @@
 #include <utility>
 #include <vector>
 
+#include <absl/container/internal/hashtable_debug.h>
 #include <boost/move/utility_core.hpp>
 #include <boost/none.hpp>
 #include <boost/optional.hpp>
@@ -627,6 +630,128 @@ TEST_F(LogicalSessionIdTest, ConstructorFromClientWithTooLongName) {
     req.setId(id);
 
     ASSERT_THROWS(makeLogicalSessionId(req, _opCtx.get()), AssertionException);
+}
+
+// Returns a random UUID whose first four bytes are overwritten with 'prefix'.
+UUID makeUUIDWithPrefix(uint32_t prefix) {
+    auto bytes = UUID::gen().data();
+    DataView(reinterpret_cast<char*>(bytes.data())).write<BigEndian<uint32_t>>(prefix);
+    return UUID::fromCDR(bytes);
+}
+
+LogicalSessionId makeLsidWithId(const UUID& id, const SHA256Block& uid) {
+    LogicalSessionId lsid;
+    lsid.setId(id);
+    lsid.setUid(uid);
+    return lsid;
+}
+
+TEST(LogicalSessionIdHashTest, HashUsesWholeSessionId) {
+    constexpr int kNumIds = 1000;
+    const auto uid = SHA256Block::computeHash({});
+    LogicalSessionIdHash hasher;
+
+    std::set<size_t> sharedPrefixHashes;
+    std::set<size_t> randomHashes;
+    for (int i = 0; i < kNumIds; ++i) {
+        sharedPrefixHashes.insert(hasher(makeLsidWithId(makeUUIDWithPrefix(0x12345678), uid)));
+        randomHashes.insert(hasher(makeLsidWithId(UUID::gen(), uid)));
+    }
+
+    ASSERT_GTE(sharedPrefixHashes.size(), size_t{990});
+    ASSERT_GTE(randomHashes.size(), size_t{990});
+}
+
+TEST(LogicalSessionIdHashTest, ChildSessionHashUsesWholeTxnUUID) {
+    constexpr int kNumIds = 1000;
+    const auto parentLsid = makeLogicalSessionIdForTest();
+    LogicalSessionIdHash hasher;
+
+    std::set<size_t> hashes;
+    for (int i = 0; i < kNumIds; ++i) {
+        auto lsid = parentLsid;
+        lsid.setTxnUUID(makeUUIDWithPrefix(0x12345678));
+        hashes.insert(hasher(lsid));
+    }
+
+    ASSERT_GTE(hashes.size(), size_t{990});
+}
+
+// Child session ids that share a txnUUID must hash differently when their id differs.
+TEST(LogicalSessionIdHashTest, ChildSessionHashUsesId) {
+    constexpr int kNumIds = 1000;
+    const auto uid = SHA256Block::computeHash({});
+    const auto txnUUID = UUID::gen();
+    LogicalSessionIdHash hasher;
+
+    std::set<size_t> hashes;
+    for (int i = 0; i < kNumIds; ++i) {
+        auto lsid = makeLsidWithId(UUID::gen(), uid);
+        lsid.setTxnUUID(txnUUID);
+        hashes.insert(hasher(lsid));
+    }
+
+    ASSERT_GTE(hashes.size(), size_t{990});
+}
+
+TEST(LogicalSessionIdHashTest, HashUsesUid) {
+    constexpr int kNumIds = 1000;
+    const auto id = UUID::gen();
+    LogicalSessionIdHash hasher;
+
+    std::set<size_t> hashes;
+    for (int i = 0; i < kNumIds; ++i) {
+        const std::string user = "user" + std::to_string(i);
+        hashes.insert(hasher(makeLsidWithId(
+            id, SHA256Block::computeHash({ConstDataRange(user.data(), user.size())}))));
+    }
+
+    ASSERT_GTE(hashes.size(), size_t{990});
+}
+
+// Lookups in a LogicalSessionIdMap must probe about as much for ids sharing a prefix as for random
+// ids.
+TEST(LogicalSessionIdHashTest, SharedPrefixIdsDoNotLengthenLookups) {
+    constexpr int kNumIds = 10000;
+    const auto uid = SHA256Block::computeHash({});
+
+    auto meanProbes = [&](auto makeId) {
+        LogicalSessionIdMap<int> map;
+        for (int i = 0; i < kNumIds; ++i) {
+            map.emplace(makeLsidWithId(makeId(), uid), i);
+        }
+        ASSERT_EQ(map.size(), size_t(kNumIds));
+        return absl::container_internal::GetHashtableDebugProbeSummary(map).mean;
+    };
+
+    const double randomMean = meanProbes([] { return UUID::gen(); });
+    const double sharedPrefixMean = meanProbes([] { return makeUUIDWithPrefix(0x12345678); });
+
+    // Random keys average well under one probe in an abseil table. Colliding keys average about
+    // kNumIds / 2 probes, three orders of magnitude above this bound.
+    ASSERT_LT(randomMean, 2.0);
+    ASSERT_LT(sharedPrefixMean, 2.0);
+}
+
+TEST(LogicalSessionIdHashTest, HashIsConsistentAndRespectsUid) {
+    const auto id = UUID::gen();
+    const auto lsid = makeLsidWithId(id, SHA256Block::computeHash({}));
+    LogicalSessionIdHash hasher;
+    ASSERT_EQ(hasher(lsid), hasher(lsid));
+    ASSERT_EQ(hasher(lsid), hasher(makeLsidWithId(id, SHA256Block::computeHash({}))));
+
+    const std::string otherUser = "other";
+    const auto otherUid =
+        SHA256Block::computeHash({ConstDataRange(otherUser.data(), otherUser.size())});
+    const auto otherLsid = makeLsidWithId(id, otherUid);
+    ASSERT_NE(lsid, otherLsid);
+
+    LogicalSessionIdMap<int> map;
+    map.emplace(lsid, 1);
+    map.emplace(otherLsid, 2);
+    ASSERT_EQ(map.size(), 2U);
+    ASSERT_EQ(map.at(lsid), 1);
+    ASSERT_EQ(map.at(otherLsid), 2);
 }
 
 }  // namespace

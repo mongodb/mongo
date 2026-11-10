@@ -463,7 +463,7 @@ bool SessionCatalog::getDisallowNewTransactions() {
 SessionCatalog::Partition& SessionCatalog::_partitionFor(const LogicalSessionId& lsid) {
     // Hash only the 'id' component, which parent and child sessions share, so a whole session
     // family maps to one partition without materializing the parent lsid.
-    return _partitions[UUID::Hash{}(lsid.getId()) % _partitions.size()];
+    return _partitions[hashSessionUUID(lsid.getId()) % _partitions.size()];
 }
 
 SessionCatalog::Partition::Locked SessionCatalog::_lockPartition(const LogicalSessionId& lsid) {
