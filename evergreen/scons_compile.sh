@@ -132,6 +132,18 @@ fi
 
 set -o pipefail
 
+# Only the cross compile task group sets this expansion. Other tasks in the
+# s390x variant continue to compile and execute on native s390x hosts.
+if [[ "${s390x_cross_compile:-false}" == "true" ]]; then
+  export MONGO_S390X_CROSS_ROOT="${workdir}/s390x-cross-${s390x_cross_distro}"
+  $python buildscripts/s390x_cross_toolchain.py \
+    --distro "${s390x_cross_distro}" --root "$MONGO_S390X_CROSS_ROOT"
+  compile_flags="${compile_flags/--variables-files=etc\/scons\/mongodbtoolchain_stable_gcc.vars/--variables-files=etc\/scons\/mongodbtoolchain_v4_s390x_cross.vars}"
+  # The target is big endian; configure checks must never use the ARM64 host
+  # byte order. Python code generation continues to use the host interpreter.
+  extra_args="$extra_args -j$(nproc) TARGET_ARCH=s390x HOST_ARCH=aarch64 --endian=big --toolchain-root=$MONGO_S390X_CROSS_ROOT/stow/gcc-v4"
+fi
+
 # Bind mount a new tmp directory to the real /tmp to circumvent "out of disk space" errors on ARM LTO compiles
 # the /tmp directory is limited to 32 GB while the home directory has 500 GB
 if [[ ${compile_flags} == *"--lto"* ]]; then

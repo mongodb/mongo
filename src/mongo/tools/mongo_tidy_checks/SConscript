@@ -36,6 +36,8 @@ env['CXX'] = [f'{base_toolchain_bin}/g++']
 env['SHCXX'] = [f'{base_toolchain_bin}/g++']
 env['LINK'] = [f'{base_toolchain_bin}/g++']
 env['SHLINK'] = [f'{base_toolchain_bin}/g++']
+# These tools run on the build host, so debug splitting must also use host binutils.
+env['OBJCOPY'] = str(base_toolchain_bin / 'objcopy')
 env['CPPPATH'] = [str(tidy_include)]
 env['LIBPATH'] = []
 env['CCFLAGS'] = [

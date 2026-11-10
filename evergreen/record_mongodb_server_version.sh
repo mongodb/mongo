@@ -11,4 +11,8 @@ if [ -n "${build_patch_id}" ]; then
   exit 0
 fi
 
+if [[ "${s390x_cross_compile:-false}" == "true" ]]; then
+  exit 0
+fi
+
 "$1" --version > "$2"
