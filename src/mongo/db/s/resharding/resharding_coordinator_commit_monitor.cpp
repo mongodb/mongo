@@ -266,8 +266,20 @@ ExecutorFuture<void> CoordinatorCommitMonitor::_makeFuture(Milliseconds delayBet
             _metrics->setCoordinatorLowEstimateRemainingTimeMillis(clampIfMax(remainingTimes.min));
 
             // Check if all recipient shards are within the commit threshold.
-            if (remainingTimes.max <= threshold)
-                return ExecutorFuture<void>(_executor);
+            if (remainingTimes.max <= threshold) {
+                if (!gReshardingRequireExplicitCommit.load())
+                    return ExecutorFuture<void>(_executor);
+
+                // The user must explicitly run commitReshardCollection to engage the critical
+                // section. Keep polling so the remaining time metrics stay up to date and so that
+                // the monitor can resume its normal behavior if the parameter is turned off.
+                LOGV2_DEBUG(13828800,
+                            kDiagnosticLogLevel,
+                            "Recipients are within the commit threshold but not engaging the "
+                            "critical section because reshardingRequireExplicitCommit is enabled",
+                            logAttrs(_ns));
+                return _makeFuture(_maxDelayBetweenQueries);
+            }
 
             // The following ensures that the monitor would never sleep for more than a predefined
             // maximum delay between querying recipient shards. Thus, it can handle very large,

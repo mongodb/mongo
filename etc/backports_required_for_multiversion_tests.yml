@@ -57,6 +57,10 @@ last-patch:
       ticket: SERVER-136930
     - test_file: jstests/noPassthrough/profile_filter.js
       ticket: SERVER-136930
+    - test_file: jstests/sharding/resharding_require_explicit_commit.js
+      ticket: SERVER-138288
+    - test_file: jstests/sharding/resharding_require_explicit_commit_runtime_disable.js
+      ticket: SERVER-138288
   suites: {}
 
 last-continuous:
@@ -1057,6 +1061,10 @@ last-continuous:
     ticket: SERVER-136930
   - test_file: jstests/noPassthrough/profile_filter.js
     ticket: SERVER-136930
+  - test_file: jstests/sharding/resharding_require_explicit_commit.js
+    ticket: SERVER-138288
+  - test_file: jstests/sharding/resharding_require_explicit_commit_runtime_disable.js
+    ticket: SERVER-138288
   suites: null
 last-lts:
   all:
@@ -2136,4 +2144,8 @@ last-lts:
     ticket: SERVER-136930
   - test_file: jstests/noPassthrough/profile_filter.js
     ticket: SERVER-136930
+  - test_file: jstests/sharding/resharding_require_explicit_commit.js
+    ticket: SERVER-138288
+  - test_file: jstests/sharding/resharding_require_explicit_commit_runtime_disable.js
+    ticket: SERVER-138288
   suites: null
