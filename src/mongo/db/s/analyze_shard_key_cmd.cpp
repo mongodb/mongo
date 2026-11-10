@@ -28,6 +28,7 @@
  */
 
 #include "mongo/base/error_codes.h"
+#include "mongo/db/auth/action_set.h"
 #include "mongo/db/auth/action_type.h"
 #include "mongo/db/auth/authorization_session.h"
 #include "mongo/db/auth/resource_pattern.h"
@@ -175,8 +176,10 @@ public:
             uassert(ErrorCodes::Unauthorized,
                     "Unauthorized",
                     AuthorizationSession::get(opCtx->getClient())
-                        ->isAuthorizedForActionsOnResource(ResourcePattern::forExactNamespace(ns()),
-                                                           ActionType::analyzeShardKey));
+                        ->isAuthorizedForActionsOnResource(
+                            ResourcePattern::forExactNamespace(ns()),
+                            // The reply embeds stored key values, so reading them requires 'find'.
+                            ActionSet{ActionType::find, ActionType::analyzeShardKey}));
         }
     };
 
