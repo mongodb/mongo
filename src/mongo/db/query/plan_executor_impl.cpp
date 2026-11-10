@@ -108,8 +108,13 @@ PlanExecutorImpl::PlanExecutorImpl(OperationContext* opCtx,
       // so the value is cached and reused rather than re-read on every reattach (see header).
       _operationResponseMaxMS(QueryKnobConfiguration::get(opCtx).getOperationResponseMaxMS()),
       _responseDeadlineType([&]() -> ResponseDeadlineType {
-          // Determine response deadline type for change stream queries.
-          if (_expCtx && _expCtx->getChangeStreamSpec().has_value()) {
+          // Determine response deadline type for change stream queries. Only the resumable
+          // oplog scan is eligible for a synthetic early EOF. Derived contexts, such as the one
+          // used by the internal 'fullDocument: "updateLookup"' query, also inherit
+          // 'changeStreamSpec' in their copied expression context but are not tailable, and
+          // interrupting them early would silently drop a matching document.
+          if (_expCtx && _expCtx->getChangeStreamSpec().has_value() &&
+              _expCtx->isTailableAwaitData()) {
               if (_operationResponseMaxMS > 0) {
                   // Use the response deadline to periodically interrupt the executor after a
                   // user-configurable time period of performing work. This allows us to return
@@ -293,8 +298,42 @@ void PlanExecutorImpl::reattachToOperationContext(OperationContext* opCtx) {
     // the same plan executor instance can be used to service multiple getMore requests.
     _responseDeadlineValue = _calculateResponseDeadlineValue();
     _interrupted = false;
+    _didWorkSinceReattach = false;
 
     _currentState = kSaved;
+}
+
+void PlanExecutorImpl::releaseAllAcquiredResources() {
+    // This detaches and reattaches to the same operation context in order to release storage
+    // engine resources. Unlike reattaching at the start of a new getMore, this does not mark the
+    // end of a request, so the response deadline and its fired state must be preserved across it.
+    // Otherwise a lengthy request could repeatedly restart its deadline on every internal batch -
+    // for example when a downstream filter rejects change events and the scan keeps filling batches
+    // without ever reaching the oplog tail - and neither the configured interruption nor the
+    // diagnostic message would ever fire.
+    const auto responseDeadlineValue = _responseDeadlineValue;
+    const bool interrupted = _interrupted;
+    const bool didWorkSinceReattach = _didWorkSinceReattach;
+    PlanExecutor::releaseAllAcquiredResources();
+    _responseDeadlineValue = responseDeadlineValue;
+    _interrupted = interrupted;
+    _didWorkSinceReattach = didWorkSinceReattach;
+}
+
+bool PlanExecutorImpl::enforceResponseDeadline() {
+    // Do not enforce the deadline at a batch boundary until the executor has attempted to do work
+    // in the current request (getMore). Otherwise a very small 'operationResponseMaxMS' could fire
+    // before the $cursor stage has produced any result, making the getMore return an empty batch
+    // without ever attempting to scan for a matching document. Enforcing the deadline only after
+    // the first work attempt guarantees that every request tries to make progress.
+    if (!_didWorkSinceReattach) {
+        return false;
+    }
+
+    if (_responseDeadlineType != ResponseDeadlineType::kNone) {
+        _handleResponseDeadline();
+    }
+    return _interrupted;
 }
 
 namespace {
@@ -428,7 +467,11 @@ PlanExecutor::ExecState PlanExecutorImpl::_getNextImpl(Document* objOut, RecordI
     const auto afterSnapshotAndLocksRelinquishedCb = [&]() {
         doWaitDuringYield();
 
-        if (_responseDeadlineType != ResponseDeadlineType::kNone) {
+        // Defer soft interruption until the scan has attempted at least one unit of work in this
+        // request. Setup, lock acquisition, or scheduling can consume the entire response budget
+        // before the first '_root->work()' call; without this guard the first yield would return an
+        // empty batch (with an unchanged PBRT) without ever attempting to scan.
+        if (_didWorkSinceReattach && _responseDeadlineType != ResponseDeadlineType::kNone) {
             // May set '_interrupted' to true if the response deadline is reached.
             _handleResponseDeadline();
         }
@@ -445,13 +488,22 @@ PlanExecutor::ExecState PlanExecutorImpl::_getNextImpl(Document* objOut, RecordI
                                                            afterSnapshotAndLocksRelinquishedCb,
                                                            RestoreContext::RestoreType::kYield,
                                                            _afterSnapshotAbandonFn));
-            if (_interrupted) {
-                return PlanExecutor::IS_EOF;
-            }
+        }
+
+        // Honor a soft interruption even when no yield is due. 'enforceResponseDeadline()' may have
+        // fired between getNext() calls (for example at a batch boundary), and the executor must
+        // then return EOF rather than resume scanning.
+        if (_interrupted) {
+            return PlanExecutor::IS_EOF;
         }
 
         WorkingSetID id = WorkingSet::INVALID_ID;
         PlanStage::StageState code = _root->work(&id);
+
+        // Record that the current request has attempted to produce a result. Deferring this until
+        // after the first work call prevents a yield that fires during setup (before any scan work)
+        // from softly interrupting the request before it can make progress.
+        _didWorkSinceReattach = true;
 
         if (code != PlanStage::NEED_YIELD) {
             // A successful work() step (or NEED_TIME / IS_EOF) ends any WCE streak. release()
@@ -598,11 +650,11 @@ void PlanExecutorImpl::_handleResponseDeadline() {
         LOGV2_DEBUG(10290001,
                     longCollectionScanLogSeveritySuppressor().toInt(),
                     "Long-running collection scan detected for query. This message will only be "
-                    "logged once per query. Set the value of the 'operationResponseMaxMS' "
+                    "logged once per query. Set the value of the 'internalOperationResponseMaxMS' "
                     "server parameter to periodically return updates from long-running operations "
                     "and prevent timeouts. See the documentation for more details: "
                     "https://docs.mongodb.com/manual/reference/parameters/"
-                    "#param.operationResponseMaxMS");
+                    "#mongodb-parameter-param.internalOperationResponseMaxMS");
     }
 }
 
@@ -687,8 +739,17 @@ bool PlanExecutorImpl::_handleEOFAndExit(PlanStage::StageState code,
         return true;
     }
 
-    insert_listener::waitForInserts(_opCtx, _yieldPolicy.get(), notifier);
-    return false;
+    insert_listener::waitForInserts(
+        _opCtx, _yieldPolicy.get(), notifier, [this]() -> boost::optional<Date_t> {
+            if (_responseDeadlineType != ResponseDeadlineType::kNone) {
+                _handleResponseDeadline();
+            }
+            return _responseDeadlineValue;
+        });
+
+    // The response deadline may have been reached while waiting for inserts. In that case the
+    // executor has been marked as interrupted and the current response should be returned.
+    return _interrupted;
 }
 
 size_t PlanExecutorImpl::getNextBatch(size_t batchSize, AppendBSONObjFn append) {
@@ -732,6 +793,11 @@ size_t PlanExecutorImpl::getNextBatch(size_t batchSize, AppendBSONObjFn append) 
         _checkIfMustYield(whileYieldingFn);
 
         PlanStage::StageState code = _root->work(&id);
+
+        // Record that the current request has attempted to produce a result. Deferring this until
+        // after the first work call prevents a batch-boundary check from enforcing the deadline
+        // before the executor has had a chance to make progress.
+        _didWorkSinceReattach = true;
 
         if (code != PlanStage::NEED_YIELD) {
             // A successful work() step (or NEED_TIME / IS_EOF) ends any WCE streak. release()
