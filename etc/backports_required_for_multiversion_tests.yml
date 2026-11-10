@@ -725,6 +725,8 @@ last-continuous:
     ticket: SERVER-130498
   - test_file: jstests/sharding/localhostAuthBypass.js
     ticket: SERVER-134872
+  - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
+    ticket: SERVER-121207
   - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
     ticket: SERVER-137004
   - test_file: jstests/core/doc_validation/doc_validation_invalid_validators.js
@@ -1510,6 +1512,8 @@ last-lts:
     ticket: SERVER-130498
   - test_file: jstests/sharding/localhostAuthBypass.js
     ticket: SERVER-134872
+  - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
+    ticket: SERVER-121207
   - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
     ticket: SERVER-137004
   - test_file: jstests/core/doc_validation/doc_validation_invalid_validators.js
