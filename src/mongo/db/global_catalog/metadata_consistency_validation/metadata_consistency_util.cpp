@@ -34,6 +34,7 @@
 #include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/s/range_deletion_util.h"
 #include "mongo/db/scoped_read_concern.h"
+#include "mongo/db/server_feature_flags_gen.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_catalog/collection_critical_section_document_gen.h"
@@ -242,6 +243,25 @@ void _checkBucketCollectionInconsistencies(
             MalformedTimeseriesBucketsCollectionDetails{
                 nss, std::move(inconsistency.issue), std::move(inconsistency.options)}));
     }
+}
+
+/*
+ * Reports the collection if it is a legacy (viewful) timeseries buckets collection. Does nothing if
+ * `localColl` is null.
+ */
+void _checkLegacyTimeseriesCollection(const Collection* localColl,
+                                      const ShardId& shardId,
+                                      std::vector<MetadataInconsistencyItem>& inconsistencies) {
+    // Viewless timeseries collections never use a system.buckets namespace, so a buckets namespace
+    // with timeseries options is a legacy (viewful) timeseries collection.
+    if (!localColl || !localColl->ns().isTimeseriesBucketsCollection() ||
+        !localColl->isTimeseriesCollection()) {
+        return;
+    }
+
+    inconsistencies.emplace_back(
+        makeInconsistency(MetadataInconsistencyTypeEnum::kLegacyTimeseriesCollectionsPresent,
+                          LegacyTimeseriesCollectionDetails{localColl->ns(), shardId}));
 }
 
 std::vector<ChunkType> getChunksFromGlobalCatalog(OperationContext* opCtx,
@@ -3205,6 +3225,50 @@ std::vector<MetadataInconsistencyItem> checkShardCatalogCollectionsConsistentWit
     return result.value_or(std::vector<MetadataInconsistencyItem>{});
 }
 
+std::vector<MetadataInconsistencyItem> checkLegacyTimeseriesCollections(
+    OperationContext* opCtx,
+    const NamespaceString& nss,
+    const ShardId& shardId,
+    const std::shared_ptr<const CollectionCatalog>& localCatalogSnapshot,
+    const std::vector<CollectionPtr>& localCatalogCollections,
+    RSNodeMode rsMode) {
+    // Secondaries' results are appended to the primary's, so only check on the primary to avoid
+    // reporting the same collection once per node.
+    if (rsMode != RSNodeMode::kPrimary) {
+        return {};
+    }
+
+    // Symmetric FCV can expose the target FCV before timeseries conversion finishes. Check the
+    // durable FCV document, and discard the results if an FCV transition races with the scan.
+    auto result = tryCheckUnderStableFCV(opCtx, [&](ServerGlobalParams::FCVSnapshot fcvSnapshot) {
+        std::vector<MetadataInconsistencyItem> inconsistencies;
+        // This checks the catalog against the stable, durable FCV rather than the operation's FCV.
+        // Legacy timeseries collections are still valid when the viewless feature is disabled.
+        if (!gFeatureFlagCreateViewlessTimeseriesCollections.isEnabledOnVersion(
+                fcvSnapshot.getVersion())) {
+            return inconsistencies;
+        }
+
+        for (const auto& localColl : localCatalogCollections) {
+            _checkLegacyTimeseriesCollection(localColl.get(), shardId, inconsistencies);
+        }
+
+        // A collection-level check on a legacy timeseries view finds no local collection, so look
+        // up its buckets collection explicitly.
+        if (getCommandLevel(nss) == MetadataConsistencyCommandLevelEnum::kCollectionLevel &&
+            !nss.isTimeseriesBucketsCollection()) {
+            _checkLegacyTimeseriesCollection(localCatalogSnapshot->lookupCollectionByNamespace(
+                                                 opCtx, nss.makeTimeseriesBucketsNamespace()),
+                                             shardId,
+                                             inconsistencies);
+        }
+
+        return inconsistencies;
+    });
+
+    return result.value_or(std::vector<MetadataInconsistencyItem>{});
+}
+
 std::pair<std::vector<MetadataInconsistencyItem>, boost::optional<Timestamp>>
 runCheckMetadataConsistencyOnParticipant(OperationContext* opCtx,
                                          const NamespaceString& nss,
@@ -3297,6 +3361,12 @@ runCheckMetadataConsistencyOnParticipant(OperationContext* opCtx,
                                                               strictChunkChecksThreshold,
                                                               rsMode,
                                                               collectionsUnderCs);
+
+    auto legacyTimeseriesInconsistencies = checkLegacyTimeseriesCollections(
+        opCtx, nss, shardId, collCatalogSnapshot, localCatalogCollections, rsMode);
+    inconsistencies.insert(inconsistencies.end(),
+                           std::make_move_iterator(legacyTimeseriesInconsistencies.begin()),
+                           std::make_move_iterator(legacyTimeseriesInconsistencies.end()));
 
     // If this is the primary shard of the db coordinate index check across shards
     if (shardId == currentPrimaryShardId) {
