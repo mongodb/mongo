@@ -199,6 +199,12 @@ public:
         return _entireOpTimer.millis();
     }
 
+    void logTerminationIfCompleted(const Status& abortReason) const {
+        if (_coordinator && _coordinator->isCompleted()) {
+            _coordinator->logTermination(abortReason);
+        }
+    }
+
 private:
     // Used to track the current state of the source manager. See the methods above, which have
     // comments explaining the various state transitions.

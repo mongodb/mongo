@@ -606,6 +606,9 @@ void recoverMigrationCoordinations(OperationContext* opCtx,
                 coordinator.setShardKeyPattern(
                     rangedeletionutil::getShardKeyPatternFromRangeDeletionTask(opCtx, doc.getId()));
                 coordinator.completeMigration(opCtx);
+                coordinator.logTermination(
+                    Status(ErrorCodes::RetriableRemoteCommandFailure,
+                           "Migration aborted during recovery after a primary failover"));
                 return true;
             }
 
@@ -684,6 +687,9 @@ void recoverMigrationCoordinations(OperationContext* opCtx,
                 rangedeletionutil::deleteRangeDeletionTaskLocally(
                     opCtx, doc.getCollectionUuid(), doc.getRange());
                 coordinator.forgetMigration(opCtx);
+                coordinator.logTermination(
+                    Status(ErrorCodes::NamespaceNotFound,
+                           "Collection dropped or recreated during migration recovery"));
                 setFilteringMetadata();
                 return true;
             }
@@ -704,6 +710,9 @@ void recoverMigrationCoordinations(OperationContext* opCtx,
 
             coordinator.setShardKeyPattern(KeyPattern(currentMetadata.getKeyPattern()));
             coordinator.completeMigration(opCtx);
+            coordinator.logTermination(
+                Status(ErrorCodes::RetriableRemoteCommandFailure,
+                       "Migration aborted during recovery after a primary failover"));
             setFilteringMetadata();
             return true;
         });

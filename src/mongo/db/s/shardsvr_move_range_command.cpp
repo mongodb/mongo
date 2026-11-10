@@ -263,11 +263,17 @@ public:
             MigrationSourceManager migrationSourceManager(
                 opCtx, std::move(request), std::move(writeConcern), donorConnStr, recipientHost);
 
-            migrationSourceManager.startClone();
-            migrationSourceManager.awaitToCatchUp();
-            migrationSourceManager.enterCriticalSection();
-            migrationSourceManager.commitChunkOnRecipient();
-            migrationSourceManager.commitChunkMetadataOnConfig();
+            try {
+                migrationSourceManager.startClone();
+                migrationSourceManager.awaitToCatchUp();
+                migrationSourceManager.enterCriticalSection();
+                migrationSourceManager.commitChunkOnRecipient();
+                migrationSourceManager.commitChunkMetadataOnConfig();
+            } catch (const DBException& ex) {
+                migrationSourceManager.logTerminationIfCompleted(ex.toStatus());
+                throw;
+            }
+            migrationSourceManager.logTerminationIfCompleted(Status::OK());
 
             long long docsCloned =
                 ShardingStatistics::get(opCtx).countDocsClonedOnDonor.load() - totalDocsCloned;

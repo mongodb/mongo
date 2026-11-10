@@ -214,8 +214,25 @@ boost::optional<SharedSemiFuture<void>> MigrationCoordinator::completeMigration(
     }
 
     forgetMigration(opCtx);
+    _completed = true;
 
     return cleanupCompleteFuture;
+}
+
+void MigrationCoordinator::logTermination(const Status& abortReason) const {
+    const bool committed = _migrationInfo.getDecision() == DecisionEnum::kCommitted;
+    BSONObjBuilder infoBuilder;
+    infoBuilder.append("status", committed ? "success" : "failed");
+    if (!committed) {
+        infoBuilder.append("errorCode", ErrorCodes::errorString(abortReason.code()));
+    }
+    LOGV2(12960100,
+          "Migration coordinator terminated",
+          logAttrs(_migrationInfo.getNss()),
+          "migrationId"_attr = _migrationInfo.getId(),
+          "fromShard"_attr = _migrationInfo.getDonorShardId(),
+          "toShard"_attr = _migrationInfo.getRecipientShardId(),
+          "info"_attr = infoBuilder.obj());
 }
 
 SharedSemiFuture<void> MigrationCoordinator::_commitMigrationOnDonorAndRecipient(

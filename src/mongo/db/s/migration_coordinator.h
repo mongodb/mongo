@@ -122,6 +122,12 @@ public:
      */
     void launchReleaseRecipientCriticalSection(OperationContext* opCtx);
 
+    bool isCompleted() const {
+        return _completed;
+    }
+
+    void logTermination(const Status& abortReason) const;
+
 private:
     /**
      * Deletes the range deletion task from the recipient node and marks the range deletion task on
@@ -145,6 +151,7 @@ private:
     MigrationCoordinatorDocument _migrationInfo;
     boost::optional<KeyPattern> _shardKeyPattern;
     bool _waitForDelete = false;
+    bool _completed = false;
     boost::optional<ExecutorFuture<void>> _releaseRecipientCriticalSectionFuture;
 };
 
