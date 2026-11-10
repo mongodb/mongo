@@ -158,11 +158,8 @@ public:
                    BSONObjBuilder* outMessage,
                    bool forceInternal = false) const;
 
-    /**
-     * Read the necessary fields from inMessage in order to update the current time, based on this
-     * message received from another node, taking into account if the gossiping is from an internal
-     * or external client (based on the session tags).
-     */
+    /** Reads clock fields from inMessage; inbound sessions need an internal-client tag and internal
+     * authorization for unsigned components. Trusted replies use defaultClientSessionTags. */
     void gossipIn(OperationContext* opCtx,
                   const BSONObj& inMessage,
                   bool couldBeUnauthenticated,

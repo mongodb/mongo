@@ -32,7 +32,9 @@
 #include "mongo/db/vector_clock.h"
 
 #include "mongo/bson/util/bson_extract.h"
+#include "mongo/db/auth/action_type.h"
 #include "mongo/db/auth/authorization_session.h"
+#include "mongo/db/auth/resource_pattern.h"
 #include "mongo/db/logical_time_validator.h"
 #include "mongo/db/vector_clock_document_gen.h"
 #include "mongo/db/vector_clock_gen.h"
@@ -338,6 +340,14 @@ void VectorClock::gossipIn(OperationContext* opCtx,
         const auto session = opCtx->getClient()->session();
         if (session && !(session->getTags() & transport::Session::kPending)) {
             clientSessionTags = session->getTags();
+            // The hello internalClient claim is unauthenticated; require internal authorization for
+            // unsigned components.
+            if ((clientSessionTags & transport::Session::kInternalClient) &&
+                !AuthorizationSession::get(opCtx->getClient())
+                     ->isAuthorizedForActionsOnResource(ResourcePattern::forClusterResource(),
+                                                        ActionType::internal)) {
+                clientSessionTags &= ~transport::Session::kInternalClient;
+            }
         }
     }
 

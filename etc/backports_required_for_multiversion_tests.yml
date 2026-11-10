@@ -731,6 +731,8 @@ last-continuous:
     ticket: SERVER-136930
   - test_file: jstests/noPassthrough/profile_filter.js
     ticket: SERVER-136930
+  - test_file: jstests/sharding/vector_clock_unauthenticated_internal_client.js
+    ticket: SERVER-138683
   suites: null
 last-lts:
   all:
@@ -1514,4 +1516,6 @@ last-lts:
     ticket: SERVER-136930
   - test_file: jstests/noPassthrough/profile_filter.js
     ticket: SERVER-136930
+  - test_file: jstests/sharding/vector_clock_unauthenticated_internal_client.js
+    ticket: SERVER-138683
   suites: null
