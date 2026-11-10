@@ -1044,8 +1044,9 @@ Status WiredTigerKVEngine::beginBackup(OperationContext* opCtx) {
 }
 
 void WiredTigerKVEngine::endBackup(OperationContext* opCtx) {
+    // There could be a race with clean shutdown which unconditionally closes all the sessions.
+    WiredTigerSessionCache::BlockShutdown blockShutdown(_sessionCache.get());
     if (_sessionCache->isShuttingDown()) {
-        // There could be a race with clean shutdown which unconditionally closes all the sessions.
         _backupSession->_session = nullptr;  // Prevent calling _session->close() in destructor.
     }
     _backupSession.reset();
@@ -1373,6 +1374,11 @@ WiredTigerKVEngine::beginNonBlockingBackup(OperationContext* opCtx,
 void WiredTigerKVEngine::endNonBlockingBackup(OperationContext* opCtx) {
     stdx::lock_guard<Latch> backupCursorLk(_wtBackup.wtBackupCursorMutex);
     stdx::lock_guard<Latch> backupDupCursorLk(_wtBackup.wtBackupDupCursorMutex);
+    // There could be a race with clean shutdown which unconditionally closes all the sessions.
+    WiredTigerSessionCache::BlockShutdown blockShutdown(_sessionCache.get());
+    if (_sessionCache->isShuttingDown()) {
+        _backupSession->_session = nullptr;  // Prevent calling _session->close() in destructor.
+    }
     _backupSession.reset();
     {
         // Oplog truncation thread can now remove the pinned oplog.
