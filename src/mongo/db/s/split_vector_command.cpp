@@ -75,7 +75,8 @@ public:
         if (!AuthorizationSession::get(opCtx->getClient())
                  ->isAuthorizedForActionsOnResource(
                      ResourcePattern::forExactNamespace(parseNs(dbName, cmdObj)),
-                     ActionType::splitVector)) {
+                     // The reply embeds stored key values, so reading them requires 'find' too.
+                     ActionSet{ActionType::find, ActionType::splitVector})) {
             return Status(ErrorCodes::Unauthorized, "Unauthorized");
         }
         return Status::OK();

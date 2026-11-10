@@ -177,8 +177,10 @@ public:
             uassert(ErrorCodes::Unauthorized,
                     "Unauthorized",
                     AuthorizationSession::get(opCtx->getClient())
-                        ->isAuthorizedForActionsOnResource(ResourcePattern::forExactNamespace(ns()),
-                                                           ActionType::analyzeShardKey));
+                        ->isAuthorizedForActionsOnResource(
+                            ResourcePattern::forExactNamespace(ns()),
+                            // The reply embeds stored key values, so reading them requires 'find'.
+                            ActionSet{ActionType::find, ActionType::analyzeShardKey}));
         }
     };
 
