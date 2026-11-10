@@ -1411,6 +1411,7 @@ mongo_cc_library(
         "//src/mongo/util:fail_point",
         "//src/mongo/util:pcre_wrapper",
         "//src/mongo/util/net:hostandport_impl",
+        "//src/third_party/siphash",
     ],
 )
 
@@ -3226,6 +3227,7 @@ mongo_cc_unit_test(
         "//src/mongo/util:clock_source_mock",
         "//src/mongo/util:periodic_runner_factory",
         "//src/third_party/asio",
+        "@com_google_absl//absl/container:hashtable_debug",
     ],
 )
 
