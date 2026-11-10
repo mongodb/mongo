@@ -3,7 +3,10 @@ load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["generate_evergreen_bazelrc.sh"])
+exports_files([
+    "generate_evergreen_bazelrc.sh",
+    "package_test_cleanup.sh",
+])
 
 py_binary(
     name = "validate_compile_commands",
@@ -670,4 +673,10 @@ py_binary(
         "//buildscripts/s3_binary:download",
         "//buildscripts/util",
     ],
+)
+
+sh_test(
+    name = "package_test_cleanup_test",
+    srcs = ["package_test_cleanup_test.sh"],
+    data = [":package_test_cleanup.sh"],
 )

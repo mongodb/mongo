@@ -954,3 +954,19 @@ py_library(
         ),
     ],
 )
+
+py_library(
+    name = "package_test_container",
+    srcs = ["package_test_container.py"],
+    visibility = ["//visibility:public"],
+    deps = [dependency(
+        "docker",
+        group = "testing",
+    )],
+)
+
+py_library(
+    name = "prepare_podman_for_package_tests",
+    srcs = ["prepare_podman_for_package_tests.py"],
+    visibility = ["//visibility:public"],
+)
