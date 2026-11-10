@@ -95,7 +95,7 @@ where the config file is:
 }
 ```
 
-If you are developing mongor, then you might want to run the tests. In order to do so. From within the mongor folder `<mongo_folder>/src/mongo/replay` just run `bazel build mongor-test`.
+If you are developing mongor, then you might want to run the tests. In order to do so, undo the test disablement by removing `target_compatible_with` from the bazel BUILD file. Then from within the mongor folder `<mongo_folder>/src/mongo/replay` just run `bazel build mongor-test`.
 There are several suites that can be used. To list all the suites `mongor-test --list`.
 
 ### Replaying stats
