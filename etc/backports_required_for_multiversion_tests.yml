@@ -51,6 +51,8 @@ last-patch:
       ticket: SERVER-138288
     - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
       ticket: SERVER-121207
+    - test_file: jstests/core/timeseries/write/timeseries_empty_metafield_write.js
+      ticket: SERVER-134555
   suites: null
 
 last-continuous:
@@ -309,6 +311,8 @@ last-continuous:
       ticket: SERVER-138288
     - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
       ticket: SERVER-121207
+    - test_file: jstests/core/timeseries/write/timeseries_empty_metafield_write.js
+      ticket: SERVER-134555
   suites: null
 last-lts:
   all:
@@ -1074,4 +1078,6 @@ last-lts:
       ticket: SERVER-138288
     - test_file: jstests/core/query/elemmatch/elemmatch_empty_path.js
       ticket: SERVER-121207
+    - test_file: jstests/core/timeseries/write/timeseries_empty_metafield_write.js
+      ticket: SERVER-134555
   suites: null
