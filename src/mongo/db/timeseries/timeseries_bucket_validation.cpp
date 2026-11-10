@@ -361,6 +361,7 @@ void _validateCompressedTimeField(boost::intrusive_ptr<BSONElementStorage>& allo
  */
 void _validateUncompressedBucketData(const TimeseriesOptions& timeseriesOptions,
                                      const CollatorInterface* collator,
+                                     BSONElement controlCount,
                                      const StringDataMap<BSONElement>& dataFields,
                                      const StringDataMap<BSONElement>& controlMinFields,
                                      const StringDataMap<BSONElement>& controlMaxFields,
@@ -382,6 +383,13 @@ void _validateUncompressedBucketData(const TimeseriesOptions& timeseriesOptions,
             fmt::format("Field '{}' is missing from control.max", timeseriesOptions.getTimeField()),
             it != controlMaxFields.end());
     BSONElement max = it->second;
+
+    // Uncompressed v1 buckets are never written with a 'control.count' by the server, so its
+    // presence implies a direct user write. Reject it regardless of value. This check is cheap and
+    // guards consumers that trust the count, so it runs even when critical-only is set.
+    uassert(ErrorCodes::BadValue,
+            "Unexpected 'control.count' in an uncompressed (version 1) bucket",
+            controlCount.eoo());
 
     // Disable remaining validation if critical-only is set.
     if (criticalValidationOnly) {
@@ -611,6 +619,7 @@ void validateBucketData(const TimeseriesOptions& timeseriesOptions,
     if (bucketVersion == timeseries::kTimeseriesControlUncompressedVersion) {
         _validateUncompressedBucketData(timeseriesOptions,
                                         collator,
+                                        controlCount,
                                         dataFields,
                                         controlMinFields,
                                         controlMaxFields,

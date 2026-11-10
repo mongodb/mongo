@@ -43,7 +43,6 @@ function makeBucketDoc(minDate) {
             version: NumberInt(1),
             min: {timestamp: minDate},
             max: {timestamp: minDate},
-            count: NumberInt(1),
         },
         meta: {sensorId: 1},
         data: {timestamp: {0: minDate}},
