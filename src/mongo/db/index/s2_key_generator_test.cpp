@@ -107,6 +107,119 @@ void assertMultikeyPathsEqual(const MultikeyPaths& expectedMultikeyPaths,
     }
 }
 
+// Returns the number of bytes that the key generator charges against its byte limit for 'keys'.
+size_t totalKeyBytes(const KeyStringSet& keys) {
+    size_t total = 0;
+    for (const auto& key : keys) {
+        total += key.getSize() - 1;
+    }
+    return total;
+}
+
+KeyStringSet getS2KeysWithByteLimit(SharedBufferFragmentBuilder& allocator,
+                                    const BSONObj& obj,
+                                    const BSONObj& keyPattern,
+                                    size_t maxKeyBytes) {
+    BSONObj infoObj = BSON("key" << keyPattern << "2dsphereIndexVersion" << 3);
+    S2IndexingParams params;
+    ExpressionParams::initialize2dsphereParams(infoObj, nullptr, &params);
+
+    KeyStringSet keys;
+    ExpressionKeysPrivate::getS2Keys(allocator,
+                                     obj,
+                                     keyPattern,
+                                     params,
+                                     &keys,
+                                     /*multikeyPaths=*/nullptr,
+                                     KeyString::Version::kLatestVersion,
+                                     SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
+                                     Ordering::make(BSONObj()),
+                                     maxKeyBytes);
+    return keys;
+}
+
+BSONObj makePoint(int x, int y) {
+    return BSON("type"
+                << "Point"
+                << "coordinates" << BSON_ARRAY(x << y));
+}
+
+// A polygon whose covering has several cells, so it generates more than one key by itself.
+BSONObj makePolygon() {
+    return fromjson(
+        "{type: 'Polygon', coordinates: [[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]]}");
+}
+
+BSONArray makeIntArray(size_t length) {
+    BSONArrayBuilder arr;
+    for (size_t i = 0; i < length; ++i) {
+        arr.append(static_cast<int>(i));
+    }
+    return arr.arr();
+}
+
+struct S2KeyGeneratorByteLimitTest : public unittest::Test {
+    SharedBufferFragmentBuilder allocator{KeyString::HeapBuilder::kHeapAllocatorDefaultBytes};
+
+    void testBoundariesOfByteLimit(const BSONObj& obj, const BSONObj& keyPattern) {
+        // A limit of zero disables the check.
+        const auto keys = getS2KeysWithByteLimit(allocator, obj, keyPattern, /*maxKeyBytes=*/0);
+        ASSERT_GT(keys.size(), 1U);
+
+        const size_t totalBytes = totalKeyBytes(keys);
+        size_t largestKeyBytes = 0;
+        for (const auto& key : keys) {
+            largestKeyBytes = std::max<size_t>(largestKeyBytes, key.getSize() - 1);
+        }
+
+        // A limit equal to the total size of all of the keys is not exceeded.
+        ASSERT_EQ(keys.size(),
+                  getS2KeysWithByteLimit(allocator, obj, keyPattern, totalBytes).size());
+
+        // One byte short of the total is exceeded by the last key.
+        ASSERT_THROWS_CODE(getS2KeysWithByteLimit(allocator, obj, keyPattern, totalBytes - 1),
+                           DBException,
+                           ErrorCodes::CannotBuildIndexKeys);
+
+        // The limit applies to the sum across keys, not to each key on its own: a limit that fits
+        // the largest key is still exceeded once the other keys are generated.
+        ASSERT_THROWS_CODE(getS2KeysWithByteLimit(allocator, obj, keyPattern, largestKeyBytes),
+                           DBException,
+                           ErrorCodes::CannotBuildIndexKeys);
+    }
+};
+
+TEST_F(S2KeyGeneratorByteLimitTest, ArrayFieldAfterNonGeoField) {
+    // The cartesian product of a geo field, a large scalar and an array field.
+    testBoundariesOfByteLimit(BSON("loc" << makePoint(0, 0) << "big" << std::string(1000, 'x')
+                                         << "arr" << makeIntArray(4)),
+                              fromjson("{loc: '2dsphere', big: 1, arr: 1}"));
+}
+
+TEST_F(S2KeyGeneratorByteLimitTest, NonGeoPrefixField) {
+    // Each cell of the covering becomes a key, and each key re-encodes the field before the geo
+    // field.
+    testBoundariesOfByteLimit(BSON("loc" << makePolygon() << "big" << std::string(1000, 'x')),
+                              fromjson("{big: 1, loc: '2dsphere'}"));
+}
+
+TEST_F(S2KeyGeneratorByteLimitTest, NonGeoSuffixField) {
+    // Each cell of the covering becomes a key, and each key re-encodes the field after the geo
+    // field.
+    testBoundariesOfByteLimit(BSON("loc" << makePolygon() << "big" << std::string(1000, 'x')),
+                              fromjson("{loc: '2dsphere', big: 1}"));
+}
+
+TEST_F(S2KeyGeneratorByteLimitTest, GeoElementsInArrayOfSubdocumentsAreCountedTogether) {
+    // Each subdocument contributes its own geo element, so the keys come from several elements
+    // of the field. The limit is per document, so it applies to their total.
+    testBoundariesOfByteLimit(
+        BSON("a" << BSON_ARRAY(BSON("geo" << makePoint(0, 0))
+                               << BSON("geo" << makePoint(3, 3)) << BSON("geo" << makePoint(6, 6)))
+                 << "big" << std::string(1000, 'x')),
+        fromjson("{'a.geo': '2dsphere', big: 1}"));
+}
+
 struct S2KeyGeneratorTest : public unittest::Test {
     SharedBufferFragmentBuilder allocator{KeyString::HeapBuilder::kHeapAllocatorDefaultBytes};
 
@@ -139,7 +252,8 @@ struct S2KeyGeneratorTest : public unittest::Test {
                                          multikeyPaths,
                                          KeyString::Version::kLatestVersion,
                                          SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                         Ordering::make(BSONObj()));
+                                         Ordering::make(BSONObj()),
+                                         /*maxKeyBytes=*/0);
 
         ASSERT_EQUALS(1U, keys.size());
         auto key = KeyString::toBson(*keys.begin(), Ordering::make(BSONObj()));
@@ -168,7 +282,8 @@ TEST_F(S2KeyGeneratorTest, GetS2KeysFromSubobjectWithArrayOfGeoAndNonGeoSubobjec
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString1(KeyString::Version::kLatestVersion,
                                       BSON("" << 1 << "" << getCellID(0, 0)),
@@ -210,7 +325,8 @@ TEST_F(S2KeyGeneratorTest, GetS2KeysFromArrayOfNonGeoSubobjectsWithArrayValues) 
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString1(KeyString::Version::kLatestVersion,
                                       BSON("" << 1 << "" << getCellID(0, 0)),
@@ -246,7 +362,8 @@ TEST_F(S2KeyGeneratorTest, GetS2KeysFromMultiPointInGeoField) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     const bool multiPoint = true;
     KeyString::HeapBuilder keyString1(KeyString::Version::kLatestVersion,
@@ -282,7 +399,8 @@ TEST_F(S2KeyGeneratorTest, CollationAppliedToNonGeoStringFieldAfterGeoField) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON("" << getCellID(0, 0) << ""
@@ -313,7 +431,8 @@ TEST_F(S2KeyGeneratorTest, CollationAppliedToNonGeoStringFieldBeforeGeoField) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON(""
@@ -345,7 +464,8 @@ TEST_F(S2KeyGeneratorTest, CollationAppliedToAllNonGeoStringFields) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON(""
@@ -379,7 +499,8 @@ TEST_F(S2KeyGeneratorTest, CollationAppliedToNonGeoStringFieldWithMultiplePathCo
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON("" << getCellID(0, 0) << ""
@@ -410,7 +531,8 @@ TEST_F(S2KeyGeneratorTest, CollationAppliedToStringsInArray) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString1(KeyString::Version::kLatestVersion,
                                       BSON("" << getCellID(0, 0) << ""
@@ -445,7 +567,8 @@ TEST_F(S2KeyGeneratorTest, CollationAppliedToStringsInAllArrays) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString1(KeyString::Version::kLatestVersion,
                                       BSON("" << getCellID(0, 0) << ""
@@ -496,7 +619,8 @@ TEST_F(S2KeyGeneratorTest, CollationDoesNotAffectNonStringFields) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON("" << getCellID(0, 0) << "" << 5),
@@ -526,7 +650,8 @@ TEST_F(S2KeyGeneratorTest, CollationAppliedToStringsInNestedObjects) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON("" << getCellID(0, 0) << ""
@@ -558,7 +683,8 @@ TEST_F(S2KeyGeneratorTest, NoCollation) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON("" << getCellID(0, 0) << ""
@@ -589,7 +715,8 @@ TEST_F(S2KeyGeneratorTest, EmptyArrayForLeadingFieldIsConsideredMultikey) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON("" << BSONUndefined << "" << getCellID(0, 0)),
@@ -618,7 +745,8 @@ TEST_F(S2KeyGeneratorTest, EmptyArrayForTrailingFieldIsConsideredMultikey) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON("" << getCellID(0, 0) << "" << BSONUndefined),
@@ -647,7 +775,8 @@ TEST_F(S2KeyGeneratorTest, SingleElementTrailingArrayIsConsideredMultikey) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON("" << 99 << "" << getCellID(0, 0)),
@@ -676,7 +805,8 @@ TEST_F(S2KeyGeneratorTest, MidPathSingleElementArrayIsConsideredMultikey) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     KeyString::HeapBuilder keyString(KeyString::Version::kLatestVersion,
                                      BSON("" << 99 << "" << getCellID(0, 0)),
@@ -740,7 +870,8 @@ TEST_F(S2KeyGeneratorTest, StrictWindingPolygonInGeometryCollectionRejectsGracef
                                          &multikeyPaths,
                                          KeyString::Version::kLatestVersion,
                                          SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                         Ordering::make(BSONObj())),
+                                         Ordering::make(BSONObj()),
+                                         /*maxKeyBytes=*/0),
         DBException,
         16755);
 }

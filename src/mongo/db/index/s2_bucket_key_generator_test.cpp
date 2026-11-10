@@ -155,7 +155,8 @@ TEST_F(S2BucketKeyGeneratorTest, GetS2BucketKeys) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     PointSet set{{0, 0}, {3, 3}};
     verifySetIsCoveredByKeys(actualKeys, set);
@@ -184,7 +185,8 @@ TEST_F(S2BucketKeyGeneratorTest, GetS2BucketKeysSubField) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     PointSet set{{0, 0}, {3, 3}};
     verifySetIsCoveredByKeys(actualKeys, set);
@@ -213,7 +215,8 @@ TEST_F(S2BucketKeyGeneratorTest, GetS2BucketKeysDeepSubField) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     PointSet set{{0, 0}, {3, 3}};
     verifySetIsCoveredByKeys(actualKeys, set);
@@ -247,7 +250,8 @@ TEST_F(S2BucketKeyGeneratorTest, GetS2BucketKeysSubFieldSomeMissing) {
                                      &actualMultikeyPaths,
                                      KeyString::Version::kLatestVersion,
                                      SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                     Ordering::make(BSONObj()));
+                                     Ordering::make(BSONObj()),
+                                     /*maxKeyBytes=*/0);
 
     PointSet set{{0, 0}, {3, 3}, {5, 5}};
     verifySetIsCoveredByKeys(actualKeys, set);
@@ -323,7 +327,8 @@ TEST_F(S2BucketKeyGeneratorTest, LogsGeoKeysForCoherentAndMixedCompressionBucket
                                          &multikeyPaths,
                                          KeyString::Version::kLatestVersion,
                                          SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys,
-                                         Ordering::make(BSONObj()));
+                                         Ordering::make(BSONObj()),
+                                         /*maxKeyBytes=*/0);
         return keys;
     };
 

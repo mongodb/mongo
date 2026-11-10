@@ -45,6 +45,7 @@
 #include "mongo/db/geo/geometry_container.h"
 #include "mongo/db/geo/geoparser.h"
 #include "mongo/db/index/2d_common.h"
+#include "mongo/db/index/index_key_byte_limit.h"
 #include "mongo/db/index/s2_common.h"
 #include "mongo/db/index_names.h"
 #include "mongo/db/query/collation/collation_index_key.h"
@@ -117,6 +118,22 @@ Status S2GetKeysForElement(const BSONElement& element,
     return Status::OK();
 }
 
+/**
+ * Adds the sizes of the keys in 'out' from index 'firstNewKey' onward to 'cumulativeKeyBytes',
+ * and throws if the total exceeds 'maxKeyBytes'. 'cumulativeKeyBytes' is the total size of the
+ * keys generated for the field that is currently being appended, which is a lower bound on the
+ * size of the final keys because each key only grows as later fields are appended.
+ */
+void accountForNewKeys(const std::vector<KeyString::HeapBuilder>& out,
+                       size_t firstNewKey,
+                       size_t maxKeyBytes,
+                       size_t& cumulativeKeyBytes) {
+    for (size_t i = firstNewKey; i < out.size(); ++i) {
+        cumulativeKeyBytes += out[i].getSize();
+    }
+    index_key_limits::assertKeyBytesWithinLimit(cumulativeKeyBytes, maxKeyBytes);
+}
+
 /*
  * We take the cartesian product of all keys when appending.
  */
@@ -126,6 +143,8 @@ void appendToS2Keys(const std::vector<KeyString::HeapBuilder>& existingKeys,
                     SortedDataIndexAccessMethod::GetKeysContext context,
                     Ordering ordering,
                     size_t maxKeys,
+                    size_t maxKeyBytes,
+                    size_t& cumulativeKeyBytes,
                     const std::function<void(KeyString::HeapBuilder&)>& fn) {
     if (context == SortedDataIndexAccessMethod::GetKeysContext::kAddingKeys &&
         existingKeys.size() + out->size() > maxKeys) {
@@ -139,6 +158,7 @@ void appendToS2Keys(const std::vector<KeyString::HeapBuilder>& existingKeys,
          */
         out->emplace_back(keyStringVersion, ordering);
         fn(out->back());
+        accountForNewKeys(*out, out->size() - 1, maxKeyBytes, cumulativeKeyBytes);
     }
     for (const auto& ks : existingKeys) {
         /*
@@ -146,6 +166,7 @@ void appendToS2Keys(const std::vector<KeyString::HeapBuilder>& existingKeys,
          */
         out->emplace_back(ks);
         fn(out->back());
+        accountForNewKeys(*out, out->size() - 1, maxKeyBytes, cumulativeKeyBytes);
     }
 }
 
@@ -163,7 +184,9 @@ bool getS2GeoKeys(const BSONObj& document,
                   KeyString::Version keyStringVersion,
                   SortedDataIndexAccessMethod::GetKeysContext context,
                   Ordering ordering,
-                  size_t maxKeys) {
+                  size_t maxKeys,
+                  size_t maxKeyBytes,
+                  size_t& cumulativeKeyBytes) {
     bool everGeneratedMultipleCells = false;
     for (BSONElementSet::iterator i = elements.begin(); i != elements.end(); ++i) {
         vector<S2CellId> cells;
@@ -186,8 +209,10 @@ bool getS2GeoKeys(const BSONObj& document,
         }
 
         for (vector<S2CellId>::const_iterator it = cells.begin(); it != cells.end(); ++it) {
+            const size_t firstNewKey = out->size();
             S2CellIdToIndexKeyStringAppend(
                 *it, params.indexVersion, keysToAdd, out, keyStringVersion, ordering);
+            accountForNewKeys(*out, firstNewKey, maxKeyBytes, cumulativeKeyBytes);
         }
 
         everGeneratedMultipleCells = everGeneratedMultipleCells || cells.size() > 1;
@@ -200,6 +225,8 @@ bool getS2GeoKeys(const BSONObj& document,
                        context,
                        ordering,
                        maxKeys,
+                       maxKeyBytes,
+                       cumulativeKeyBytes,
                        [](KeyString::HeapBuilder& ks) { ks.appendNull(); });
     }
     return everGeneratedMultipleCells;
@@ -219,7 +246,9 @@ bool getS2BucketGeoKeys(const BSONObj& document,
                         KeyString::Version keyStringVersion,
                         SortedDataIndexAccessMethod::GetKeysContext context,
                         Ordering ordering,
-                        size_t maxKeys) {
+                        size_t maxKeys,
+                        size_t maxKeyBytes,
+                        size_t& cumulativeKeyBytes) {
     bool generatedMultipleCells = false;
     if (!elements.empty()) {
         /**
@@ -280,8 +309,10 @@ bool getS2BucketGeoKeys(const BSONObj& document,
         }
 
         for (vector<S2CellId>::const_iterator it = cells.begin(); it != cells.end(); ++it) {
+            const size_t firstNewKey = out->size();
             S2CellIdToIndexKeyStringAppend(
                 *it, params.indexVersion, keysToAdd, out, keyStringVersion, ordering);
+            accountForNewKeys(*out, firstNewKey, maxKeyBytes, cumulativeKeyBytes);
         }
 
         generatedMultipleCells = cells.size() > 1;
@@ -294,6 +325,8 @@ bool getS2BucketGeoKeys(const BSONObj& document,
                        context,
                        ordering,
                        maxKeys,
+                       maxKeyBytes,
+                       cumulativeKeyBytes,
                        [](KeyString::HeapBuilder& ks) { ks.appendNull(); });
     }
     return generatedMultipleCells;
@@ -310,7 +343,9 @@ void getS2LiteralKeysArray(const BSONObj& obj,
                            KeyString::Version keyStringVersion,
                            SortedDataIndexAccessMethod::GetKeysContext context,
                            Ordering ordering,
-                           size_t maxKeys) {
+                           size_t maxKeys,
+                           size_t maxKeyBytes,
+                           size_t& cumulativeKeyBytes) {
     BSONObjIterator objIt(obj);
     if (!objIt.more()) {
         // Empty arrays are indexed as undefined.
@@ -320,6 +355,8 @@ void getS2LiteralKeysArray(const BSONObj& obj,
                        context,
                        ordering,
                        maxKeys,
+                       maxKeyBytes,
+                       cumulativeKeyBytes,
                        [](KeyString::HeapBuilder& ks) { ks.appendUndefined(); });
     } else {
         // Non-empty arrays are exploded.
@@ -331,6 +368,8 @@ void getS2LiteralKeysArray(const BSONObj& obj,
                            context,
                            ordering,
                            maxKeys,
+                           maxKeyBytes,
+                           cumulativeKeyBytes,
                            [&](KeyString::HeapBuilder& ks) {
                                if (collator) {
                                    ks.appendBSONElement(elem, [&](StringData stringData) {
@@ -357,10 +396,20 @@ bool getS2OneLiteralKey(const BSONElement& elt,
                         KeyString::Version keyStringVersion,
                         SortedDataIndexAccessMethod::GetKeysContext context,
                         Ordering ordering,
-                        size_t maxKeys) {
+                        size_t maxKeys,
+                        size_t maxKeyBytes,
+                        size_t& cumulativeKeyBytes) {
     if (Array == elt.type()) {
-        getS2LiteralKeysArray(
-            elt.Obj(), collator, keysToAdd, out, keyStringVersion, context, ordering, maxKeys);
+        getS2LiteralKeysArray(elt.Obj(),
+                              collator,
+                              keysToAdd,
+                              out,
+                              keyStringVersion,
+                              context,
+                              ordering,
+                              maxKeys,
+                              maxKeyBytes,
+                              cumulativeKeyBytes);
         return true;
     } else {
         // One thing, not an array, index as-is.
@@ -370,6 +419,8 @@ bool getS2OneLiteralKey(const BSONElement& elt,
                        context,
                        ordering,
                        maxKeys,
+                       maxKeyBytes,
+                       cumulativeKeyBytes,
                        [&](KeyString::HeapBuilder& ks) {
                            if (collator) {
                                ks.appendBSONElement(elt, [&](StringData stringData) {
@@ -397,7 +448,9 @@ bool getS2LiteralKeys(const BSONElementSet& elements,
                       KeyString::Version keyStringVersion,
                       SortedDataIndexAccessMethod::GetKeysContext context,
                       Ordering ordering,
-                      size_t maxKeys) {
+                      size_t maxKeys,
+                      size_t maxKeyBytes,
+                      size_t& cumulativeKeyBytes) {
     bool foundIndexedArrayValue = false;
     if (0 == elements.size()) {
         // Missing fields are indexed as null.
@@ -407,11 +460,21 @@ bool getS2LiteralKeys(const BSONElementSet& elements,
                        context,
                        ordering,
                        maxKeys,
+                       maxKeyBytes,
+                       cumulativeKeyBytes,
                        [](KeyString::HeapBuilder& ks) { ks.appendNull(); });
     } else {
         for (BSONElementSet::iterator i = elements.begin(); i != elements.end(); ++i) {
-            const bool thisElemIsArray = getS2OneLiteralKey(
-                *i, collator, keysToAdd, out, keyStringVersion, context, ordering, maxKeys);
+            const bool thisElemIsArray = getS2OneLiteralKey(*i,
+                                                            collator,
+                                                            keysToAdd,
+                                                            out,
+                                                            keyStringVersion,
+                                                            context,
+                                                            ordering,
+                                                            maxKeys,
+                                                            maxKeyBytes,
+                                                            cumulativeKeyBytes);
             foundIndexedArrayValue = foundIndexedArrayValue || thisElemIsArray;
         }
     }
@@ -486,6 +549,7 @@ void ExpressionKeysPrivate::get2DKeys(SharedBufferFragmentBuilder& pooledBufferB
                                       KeyStringSet* keys,
                                       KeyString::Version keyStringVersion,
                                       Ordering ordering,
+                                      size_t maxKeyBytes,
                                       const boost::optional<RecordId>& id) {
     BSONElementMultiSet bSet;
 
@@ -497,6 +561,7 @@ void ExpressionKeysPrivate::get2DKeys(SharedBufferFragmentBuilder& pooledBufferB
         return;
 
     auto keysSequence = keys->extract_sequence();
+    size_t cumulativeKeyBytes = 0;
     for (BSONElementMultiSet::iterator setI = bSet.begin(); setI != bSet.end(); ++setI) {
         BSONElement geo = *setI;
 
@@ -563,6 +628,8 @@ void ExpressionKeysPrivate::get2DKeys(SharedBufferFragmentBuilder& pooledBufferB
             if (id) {
                 keyString.appendRecordId(*id);
             }
+            cumulativeKeyBytes += keyString.getSize();
+            index_key_limits::assertKeyBytesWithinLimit(cumulativeKeyBytes, maxKeyBytes);
             keysSequence.push_back(keyString.release());
             if (singleElement)
                 break;
@@ -578,9 +645,10 @@ void ExpressionKeysPrivate::getFTSKeys(SharedBufferFragmentBuilder& pooledBuffer
                                        KeyStringSet* keys,
                                        KeyString::Version keyStringVersion,
                                        Ordering ordering,
+                                       size_t maxKeyBytes,
                                        const boost::optional<RecordId>& id) {
     fts::FTSIndexFormat::getKeys(
-        pooledBufferBuilder, ftsSpec, obj, keys, keyStringVersion, ordering, id);
+        pooledBufferBuilder, ftsSpec, obj, keys, keyStringVersion, ordering, maxKeyBytes, id);
 }
 
 // static
@@ -669,6 +737,7 @@ void ExpressionKeysPrivate::getS2Keys(SharedBufferFragmentBuilder& pooledBufferB
                                       KeyString::Version keyStringVersion,
                                       SortedDataIndexAccessMethod::GetKeysContext context,
                                       Ordering ordering,
+                                      size_t maxKeyBytes,
                                       const boost::optional<RecordId>& id) {
     std::vector<KeyString::HeapBuilder> keysToAdd;
 
@@ -704,6 +773,8 @@ void ExpressionKeysPrivate::getS2Keys(SharedBufferFragmentBuilder& pooledBufferB
             //       multiple cells for its covering.
             bool lastPathComponentCausesIndexToBeMultikey;
             std::vector<KeyString::HeapBuilder> updatedKeysToAdd;
+            // The total size of the keys generated for this field. See accountForNewKeys(..).
+            size_t fieldKeyBytes = 0;
 
             if (IndexNames::GEO_2DSPHERE_BUCKET == keyElem.str()) {
                 auto elementStorage =
@@ -739,7 +810,9 @@ void ExpressionKeysPrivate::getS2Keys(SharedBufferFragmentBuilder& pooledBufferB
                                                                               keyStringVersion,
                                                                               context,
                                                                               ordering,
-                                                                              maxNumKeys);
+                                                                              maxNumKeys,
+                                                                              maxKeyBytes,
+                                                                              fieldKeyBytes);
             } else {
                 dps::extractAllElementsAlongPath(obj,
                                                  keyElem.fieldName(),
@@ -783,7 +856,9 @@ void ExpressionKeysPrivate::getS2Keys(SharedBufferFragmentBuilder& pooledBufferB
                                                                             keyStringVersion,
                                                                             context,
                                                                             ordering,
-                                                                            maxNumKeys);
+                                                                            maxNumKeys,
+                                                                            maxKeyBytes,
+                                                                            fieldKeyBytes);
                 } else {
                     lastPathComponentCausesIndexToBeMultikey = getS2LiteralKeys(fieldElements,
                                                                                 params.collator,
@@ -792,7 +867,9 @@ void ExpressionKeysPrivate::getS2Keys(SharedBufferFragmentBuilder& pooledBufferB
                                                                                 keyStringVersion,
                                                                                 context,
                                                                                 ordering,
-                                                                                maxNumKeys);
+                                                                                maxNumKeys,
+                                                                                maxKeyBytes,
+                                                                                fieldKeyBytes);
                 }
             }
 
@@ -836,10 +913,13 @@ void ExpressionKeysPrivate::getS2Keys(SharedBufferFragmentBuilder& pooledBufferB
 
     invariant(keys->empty());
     auto keysSequence = keys->extract_sequence();
+    size_t cumulativeKeyBytes = 0;
     for (auto& ks : keysToAdd) {
         if (id) {
             ks.appendRecordId(*id);
         }
+        cumulativeKeyBytes += ks.getSize();
+        index_key_limits::assertKeyBytesWithinLimit(cumulativeKeyBytes, maxKeyBytes);
         keysSequence.push_back(ks.release());
     }
     keys->adopt_sequence(std::move(keysSequence));

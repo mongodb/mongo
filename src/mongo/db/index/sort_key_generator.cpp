@@ -124,7 +124,8 @@ KeyString::Value SortKeyGenerator::computeSortKeyString(const BSONObj& obj) {
     SharedBufferFragmentBuilder allocator(KeyString::HeapBuilder::kHeapAllocatorDefaultBytes);
     const bool skipMultikey = false;
     MultikeyPaths* multikeyPaths = nullptr;
-    _indexKeyGen->getKeys(allocator, obj, skipMultikey, &keySet, multikeyPaths, _collator);
+    _indexKeyGen->getKeys(
+        allocator, obj, skipMultikey, &keySet, multikeyPaths, /*maxKeyBytes=*/0, _collator);
 
     // When 'isSparse' is false, BtreeKeyGenerator::getKeys() is guaranteed to insert at least
     // one key into 'keySet', so this assertion should always be true.
@@ -215,7 +216,8 @@ StatusWith<BSONObj> SortKeyGenerator::computeSortKeyFromDocumentWithoutMetadata(
         // multikey when getting the index keys for sorting.
         MultikeyPaths* multikeyPaths = nullptr;
         const auto skipMultikey = false;
-        _indexKeyGen->getKeys(allocator, obj, skipMultikey, &keys, multikeyPaths, _collator);
+        _indexKeyGen->getKeys(
+            allocator, obj, skipMultikey, &keys, multikeyPaths, /*maxKeyBytes=*/0, _collator);
     } catch (const AssertionException& e) {
         // Probably a parallel array.
         if (ErrorCodes::CannotIndexParallelArrays == e.code()) {

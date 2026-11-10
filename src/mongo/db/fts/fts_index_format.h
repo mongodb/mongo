@@ -51,6 +51,7 @@ public:
                         KeyStringSet* keys,
                         KeyString::Version keyStringVersion,
                         Ordering ordering,
+                        size_t maxKeyBytes,
                         const boost::optional<RecordId>& id = boost::none);
 
     /**

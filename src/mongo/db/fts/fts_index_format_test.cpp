@@ -30,7 +30,13 @@
 
 #include "mongo/platform/basic.h"
 
+#include <algorithm>
+#include <fmt/format.h>
+#include <memory>
 #include <set>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "mongo/bson/json.h"
 #include "mongo/bson/simple_bsonobj_comparator.h"
@@ -49,6 +55,86 @@ namespace fts {
 using std::string;
 using unittest::assertGet;
 
+namespace {
+
+// Returns the number of bytes that the key generator charges against its byte limit for 'keys'.
+size_t totalKeyBytes(const KeyStringSet& keys) {
+    size_t total = 0;
+    for (const auto& key : keys) {
+        total += key.getSize() - 1;
+    }
+    return total;
+}
+
+KeyStringSet getKeysWithByteLimit(const FTSSpec& spec, const BSONObj& obj, size_t maxKeyBytes) {
+    SharedBufferFragmentBuilder allocator(BufBuilder::kDefaultInitSizeBytes);
+    KeyStringSet keys;
+    FTSIndexFormat::getKeys(allocator,
+                            spec,
+                            obj,
+                            &keys,
+                            KeyString::Version::kLatestVersion,
+                            Ordering::make(BSONObj()),
+                            maxKeyBytes);
+    return keys;
+}
+
+struct TwoDKeyGeneratorByteLimitTest : public unittest::Test {
+    void testBoundariesOfByteLimit(const BSONObj& keyPattern, const BSONObj& obj) {
+        FTSSpec spec(assertGet(FTSSpec::fixSpec(BSON("key" << keyPattern))));
+
+        // A limit of zero disables the check.
+        const auto keys = getKeysWithByteLimit(spec, obj, /*maxKeyBytes=*/0);
+        ASSERT_GT(keys.size(), 1U);
+
+        const size_t totalBytes = totalKeyBytes(keys);
+        size_t largestKeyBytes = 0;
+        for (const auto& key : keys) {
+            largestKeyBytes = std::max<size_t>(largestKeyBytes, key.getSize() - 1);
+        }
+
+        // A limit equal to the total size of all of the keys is not exceeded.
+        ASSERT_EQ(keys.size(), getKeysWithByteLimit(spec, obj, totalBytes).size());
+
+        // One byte short of the total is exceeded by the last key.
+        ASSERT_THROWS_CODE(getKeysWithByteLimit(spec, obj, totalBytes - 1),
+                           DBException,
+                           ErrorCodes::CannotBuildIndexKeys);
+
+        // The limit applies to the sum across keys, not to each key on its own: a limit that
+        // fits the largest key is still exceeded once the other keys are generated.
+        ASSERT_THROWS_CODE(getKeysWithByteLimit(spec, obj, largestKeyBytes),
+                           DBException,
+                           ErrorCodes::CannotBuildIndexKeys);
+    }
+};
+
+TEST_F(TwoDKeyGeneratorByteLimitTest, NonTextPrefixField) {
+    testBoundariesOfByteLimit(BSON("x" << 1 << "data"
+                                       << "text"),
+                              BSON("x" << std::string(1000, 'x') << "data"
+                                       << "alpha beta gamma delta"));
+}
+
+TEST_F(TwoDKeyGeneratorByteLimitTest, NonTextSuffixField) {
+    testBoundariesOfByteLimit(BSON("data"
+                                   << "text"
+                                   << "x" << 1),
+                              BSON("x" << std::string(1000, 'x') << "data"
+                                       << "alpha beta gamma delta"));
+}
+
+TEST_F(TwoDKeyGeneratorByteLimitTest, NonTextPrefixAndSuffixFields) {
+    testBoundariesOfByteLimit(BSON("x" << 1 << "data"
+                                       << "text"
+                                       << "y" << 1),
+                              BSON("x" << std::string(1000, 'x') << "y" << std::string(1000, 'y')
+                                       << "data"
+                                       << "alpha beta gamma delta"));
+}
+
+}  // namespace
+
 TEST(FTSIndexFormat, Simple1) {
     FTSSpec spec(assertGet(FTSSpec::fixSpec(BSON("key" << BSON("data"
                                                                << "text")))));
@@ -60,7 +146,8 @@ TEST(FTSIndexFormat, Simple1) {
                                  << "cat sat"),
                             &keys,
                             KeyString::Version::kLatestVersion,
-                            Ordering::make(BSONObj()));
+                            Ordering::make(BSONObj()),
+                            /*maxKeyBytes=*/0);
 
     ASSERT_EQUALS(2U, keys.size());
     for (auto& keyString : keys) {
@@ -83,7 +170,8 @@ TEST(FTSIndexFormat, ExtraBack1) {
                                  << "x" << 5),
                             &keys,
                             KeyString::Version::kLatestVersion,
-                            Ordering::make(BSONObj()));
+                            Ordering::make(BSONObj()),
+                            /*maxKeyBytes=*/0);
 
     ASSERT_EQUALS(1U, keys.size());
     auto key = KeyString::toBson(*keys.begin(), Ordering::make(BSONObj()));
@@ -106,7 +194,8 @@ TEST(FTSIndexFormat, ExtraFront1) {
                                  << "x" << 5),
                             &keys,
                             KeyString::Version::kLatestVersion,
-                            Ordering::make(BSONObj()));
+                            Ordering::make(BSONObj()),
+                            /*maxKeyBytes=*/0);
 
     ASSERT_EQUALS(1U, keys.size());
     auto key = KeyString::toBson(*keys.begin(), Ordering::make(BSONObj()));
@@ -128,7 +217,8 @@ TEST(FTSIndexFormat, StopWords1) {
                                  << "computer"),
                             &keys1,
                             KeyString::Version::kLatestVersion,
-                            Ordering::make(BSONObj()));
+                            Ordering::make(BSONObj()),
+                            /*maxKeyBytes=*/0);
     ASSERT_EQUALS(1U, keys1.size());
 
     KeyStringSet keys2;
@@ -138,7 +228,8 @@ TEST(FTSIndexFormat, StopWords1) {
                                  << "any computer"),
                             &keys2,
                             KeyString::Version::kLatestVersion,
-                            Ordering::make(BSONObj()));
+                            Ordering::make(BSONObj()),
+                            /*maxKeyBytes=*/0);
     ASSERT_EQUALS(1U, keys2.size());
 }
 
@@ -188,7 +279,8 @@ TEST(FTSIndexFormat, LongWordsTextIndexVersion1) {
                             BSON("data" << text),
                             &keys,
                             KeyString::Version::kLatestVersion,
-                            Ordering::make(BSONObj()));
+                            Ordering::make(BSONObj()),
+                            /*maxKeyBytes=*/0);
 
     // Hard-coded expected computed keys for future-proofing.
     std::set<string> expectedKeys;
@@ -225,7 +317,8 @@ TEST(FTSIndexFormat, LongWordTextIndexVersion2) {
                             BSON("data" << text),
                             &keys,
                             KeyString::Version::kLatestVersion,
-                            Ordering::make(BSONObj()));
+                            Ordering::make(BSONObj()),
+                            /*maxKeyBytes=*/0);
 
     // Hard-coded expected computed keys for future-proofing.
     std::set<string> expectedKeys;
@@ -262,19 +355,24 @@ TEST(FTSIndexFormat, LongWordTextIndexVersion3) {
                             BSON("data" << text),
                             &keys,
                             KeyString::Version::kLatestVersion,
-                            Ordering::make(BSONObj()));
+                            Ordering::make(BSONObj()),
+                            /*maxKeyBytes=*/0);
 
     // Hard-coded expected computed keys for future-proofing.
     std::set<string> expectedKeys;
     // cat
     expectedKeys.insert(
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "aaaa"
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "aaaa"
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa256a476d3197f1d31d1834fe91b9ef46");
     // sat
     expectedKeys.insert(
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "aaaa"
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "aaaa"
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab8c685737a761255443de66dae5d7d0a");
 
     assertEqualsIndexKeys(expectedKeys, keys);
@@ -291,7 +389,8 @@ TEST(FTSIndexFormat, GetKeysWithLeadingEmptyArrayThrows) {
                                                objToIndex,
                                                &keys,
                                                KeyString::Version::kLatestVersion,
-                                               Ordering::make(BSONObj())),
+                                               Ordering::make(BSONObj()),
+                                               /*maxKeyBytes=*/0),
                        AssertionException,
                        ErrorCodes::CannotBuildIndexKeys);
 }
@@ -307,7 +406,8 @@ TEST(FTSIndexFormat, GetKeysWithTrailingEmptyArrayThrows) {
                                                objToIndex,
                                                &keys,
                                                KeyString::Version::kLatestVersion,
-                                               Ordering::make(BSONObj())),
+                                               Ordering::make(BSONObj()),
+                                               /*maxKeyBytes=*/0),
                        AssertionException,
                        ErrorCodes::CannotBuildIndexKeys);
 }
@@ -323,7 +423,8 @@ TEST(FTSIndexFormat, GetKeysWithLeadingSingleElementArrayThrows) {
                                                objToIndex,
                                                &keys,
                                                KeyString::Version::kLatestVersion,
-                                               Ordering::make(BSONObj())),
+                                               Ordering::make(BSONObj()),
+                                               /*maxKeyBytes=*/0),
                        AssertionException,
                        ErrorCodes::CannotBuildIndexKeys);
 }
@@ -339,7 +440,8 @@ TEST(FTSIndexFormat, GetKeysWithTrailingSingleElementArrayThrows) {
                                                objToIndex,
                                                &keys,
                                                KeyString::Version::kLatestVersion,
-                                               Ordering::make(BSONObj())),
+                                               Ordering::make(BSONObj()),
+                                               /*maxKeyBytes=*/0),
                        AssertionException,
                        ErrorCodes::CannotBuildIndexKeys);
 }
@@ -355,7 +457,8 @@ TEST(FTSIndexFormat, GetKeysWithMultiElementArrayThrows) {
                                                objToIndex,
                                                &keys,
                                                KeyString::Version::kLatestVersion,
-                                               Ordering::make(BSONObj())),
+                                               Ordering::make(BSONObj()),
+                                               /*maxKeyBytes=*/0),
                        AssertionException,
                        ErrorCodes::CannotBuildIndexKeys);
 }
@@ -371,7 +474,8 @@ TEST(FTSIndexFormat, GetKeysWithPositionalPathAllowed) {
                             objToIndex,
                             &keys,
                             KeyString::Version::kLatestVersion,
-                            Ordering::make(BSONObj()));
+                            Ordering::make(BSONObj()),
+                            /*maxKeyBytes=*/0);
     ASSERT_EQ(2U, keys.size());
 
     {
@@ -391,5 +495,50 @@ TEST(FTSIndexFormat, GetKeysWithPositionalPathAllowed) {
         ASSERT_BSONELT_EQ(it.next(), fromjson("{'': 'foo'}").firstElement());
     }
 }
+
+// One key is generated per unique term, and every key re-encodes the non-text fields of the
+// index. This validates that the key generation byte limit is enforced.
+TEST(FTSIndexFormat, NonTextFieldRepeatedInEveryKeyExceedsByteLimit) {
+    const size_t bigBytes = 64 * 1024;
+    const size_t numTerms = 100;
+    const size_t maxKeyBytes = 100 * 1024;
+
+    FTSSpec spec(assertGet(FTSSpec::fixSpec(BSON("key" << BSON("x" << 1 << "data"
+                                                                   << "text")))));
+
+    std::string text;
+    for (size_t i = 0; i < numTerms; ++i) {
+        text += "term" + std::to_string(i) + " ";
+    }
+
+    SharedBufferFragmentBuilder allocator(BufBuilder::kDefaultInitSizeBytes);
+    KeyStringSet keys;
+    ASSERT_THROWS_CODE(
+        FTSIndexFormat::getKeys(allocator,
+                                spec,
+                                BSON("x" << std::string(bigBytes, 'x') << "data" << text),
+                                &keys,
+                                KeyString::Version::kLatestVersion,
+                                Ordering::make(BSONObj()),
+                                maxKeyBytes),
+        DBException,
+        ErrorCodes::CannotBuildIndexKeys);
+}
+
+TEST(FTSIndexFormat, ManyTermsWithoutLargeFieldsDoNotExceedByteLimit) {
+    const size_t numTerms = 500;
+    FTSSpec spec(assertGet(FTSSpec::fixSpec(BSON("key" << BSON("x" << 1 << "data"
+                                                                   << "text")))));
+
+    std::string text;
+    for (size_t i = 0; i < numTerms; ++i) {
+        text += "term" + std::to_string(i) + " ";
+    }
+
+    // The keys are small, so a realistic limit is not exceeded however many terms there are.
+    const auto keys = getKeysWithByteLimit(spec, BSON("x" << 1 << "data" << text), 1024 * 1024);
+    ASSERT_GT(keys.size(), 0U);
+}
+
 }  // namespace fts
 }  // namespace mongo

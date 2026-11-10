@@ -36,6 +36,7 @@
 #include "mongo/db/index/index_access_method.h"
 #include "mongo/db/multi_key_path_tracker.h"
 #include "mongo/db/storage/execution_context.h"
+#include "mongo/db/storage/storage_parameters_gen.h"
 #include "mongo/logv2/log.h"
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kIndex
@@ -148,6 +149,9 @@ Status SkippedRecordTracker::retrySkippedRecords(OperationContext* opCtx,
         progress.get(lk)->hit();
     };
 
+    const auto maxIndexKeyBytes =
+        static_cast<size_t>(gIndexMaxSizeGeneratedKeysPerDocumentKB.load()) * 1024;
+
     SharedBufferFragmentBuilder pooledBuilder(KeyString::HeapBuilder::kHeapAllocatorDefaultBytes);
     auto& executionCtx = StorageExecutionContext::get(opCtx);
 
@@ -195,6 +199,7 @@ Status SkippedRecordTracker::retrySkippedRecords(OperationContext* opCtx,
                              keys.get(),
                              multikeyMetadataKeys.get(),
                              multikeyPaths.get(),
+                             maxIndexKeyBytes,
                              skippedRecordId);
 
                 if (keyGenerationOnly) {
