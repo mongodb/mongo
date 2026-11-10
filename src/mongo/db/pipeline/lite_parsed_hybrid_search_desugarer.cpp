@@ -138,7 +138,10 @@ size_t rankFusionStageExpander(LiteParsedPipeline* pipeline,
         // past it.
         return index + 1;
     }
-    const NamespaceString& nss = pipeline->getOriginalParseNss();
+    // Desugar against the namespace the user wrote the stage on, not the resolved namespace, since
+    // desugaring happens before view resolution.
+    const NamespaceString nss =
+        pipeline->getUserParseNss().value_or(pipeline->getOriginalParseNss());
     std::string_view userCollName = nss.coll();
     auto desugared = desugarRankFusion(*rankFusionStage, nss, userCollName);
     return pipeline->replaceStageWith(index, std::move(desugared));
@@ -233,7 +236,8 @@ size_t scoreFusionStageExpander(LiteParsedPipeline* pipeline,
         // past it.
         return index + 1;
     }
-    const NamespaceString& nss = pipeline->getOriginalParseNss();
+    const NamespaceString nss =
+        pipeline->getUserParseNss().value_or(pipeline->getOriginalParseNss());
     std::string_view userCollName = nss.coll();
     auto desugared = desugarScoreFusion(*scoreFusionStage, nss, userCollName);
     return pipeline->replaceStageWith(index, std::move(desugared));

@@ -407,6 +407,7 @@ std::unique_ptr<mongo::Pipeline> LookUpStage::buildPipelineFromViewDefinition(
     }
 
     _fromExpCtx->addResolvedNamespaces(liteParsedPipeline.getInvolvedNamespaces());
+    _fromExpCtx->addResolvedNamespaces({resolvedNs});
 
     // Parse the new pipeline and prepare it again. We must resolve the view before entering
     // 'finalizeAndMaybePreparePipelineForExecution', since that function requires accessing

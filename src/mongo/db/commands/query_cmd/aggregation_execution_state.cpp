@@ -979,6 +979,15 @@ boost::intrusive_ptr<ExpressionContext> AggCatalogState::createExpressionContext
     // proactive kickback path already resolved involved namespaces earlier in _runAggregate(), we
     // reuse that result rather than re-walking the catalog.
     ResolvedNamespaceMap resolvedNamespaces = getResolvedInvolvedNamespaces(_aggExState.getOpCtx());
+    if (_aggExState.isView() && !resolvedNamespaces.contains(_aggExState.getOriginalNss())) {
+        // Insert the top level view for subpipelines reparsed from BSON like $facet.
+        auto resolvedNsForEntry = _aggExState.getResolvedNamespace();
+        resolvedNsForEntry.setCollUUID(getUUID());
+        PipelineResolver::insertTopLevelViewEntry(resolvedNamespaces,
+                                                  _aggExState.getOriginalNss(),
+                                                  std::move(resolvedNsForEntry),
+                                                  getIfrContext());
+    }
     auto requiresExtendedRange = requiresExtendedRangeSupportForTimeseries(resolvedNamespaces);
 
     const auto& mainNss = _aggExState.hasChangeStream() ? _aggExState.getOriginalNss()

@@ -12,7 +12,9 @@
 #include "mongo/db/exec/document_value/value.h"
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
 #include "mongo/db/pipeline/document_source_lookup_test_util.h"
+#include "mongo/db/pipeline/document_source_union_with.h"
 #include "mongo/db/pipeline/expression.h"
+#include "mongo/db/pipeline/pipeline_factory.h"
 #include "mongo/db/query/allowed_contexts.h"
 #include "mongo/db/topology/sharding_state.h"
 #include "mongo/unittest/server_parameter_guard.h"
@@ -22,6 +24,7 @@
 #include <deque>
 #include <limits>
 #include <list>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -484,6 +487,108 @@ TEST_F(LookupStageTest, ExplainOutputOmitsExpressionEvaluationPeakMemoryBytesWhe
 
     auto explain = stage->getExplainOutput();
     ASSERT(explain.getNestedField("expressionEvaluationPeakMemoryBytes").missing());
+}
+// A hybrid search subpipeline ($rankFusion, multi-input) in a $lookup on a view desugars into
+// $unionWith branches. Those branches must see the view's stages; if they scan the backing
+// collection directly, the view's filter is silently dropped from the lookup results.
+TEST_F(LookupStageTest, HybridSubpipelineOnViewStitchesViewIntoUnionWithBranches) {
+    auto expCtx = getExpCtx();
+    auto viewNss = NamespaceString::createNamespaceString_forTest("test", "view");
+    auto backingNss = NamespaceString::createNamespaceString_forTest("test", "backing");
+    ResolvedNamespaceViewOptions viewOpts;
+    viewOpts.involvedNamespaceIsAView = true;
+    ResolvedNamespaceMap nsMap;
+    nsMap.emplace(viewNss,
+                  ResolvedNamespace(viewNss,
+                                    backingNss,
+                                    std::vector<BSONObj>{BSON("$match" << BSON("a" << 1))},
+                                    BSONObj{},
+                                    viewOpts));
+    expCtx->setResolvedNamespaces(std::move(nsMap));
+
+    // Backing collection documents: {_id: 1, a: 2} fails the view's $match and must never appear
+    // in the lookup output.
+    std::deque<DocumentSource::GetNextResult> foreignDocs{Document{{"_id", 0}, {"a", 1}},
+                                                          Document{{"_id", 1}, {"a", 2}},
+                                                          Document{{"_id", 2}, {"a", 1}}};
+    expCtx->setMongoProcessInterface(
+        std::make_shared<DocumentSourceLookupMockMongoInterface>(std::move(foreignDocs)));
+
+    const auto rankFusion =
+        BSON("$rankFusion" << BSON(
+                 "input" << BSON("pipelines"
+                                 << BSON("p1" << BSON_ARRAY(BSON("$sort" << BSON("a" << 1))) << "p2"
+                                              << BSON_ARRAY(BSON("$sort" << BSON("a" << -1)))))));
+    const auto lookupSpec = BSON("$lookup" << BSON("from" << viewNss.coll() << "localField" << "k"
+                                                          << "foreignField" << "a" << "as" << "r"
+                                                          << "pipeline" << BSON_ARRAY(rankFusion)));
+    auto lookup = makeLookUpFromBson(lookupSpec.firstElement(), expCtx);
+    auto mockLocalStage = exec::agg::MockStage::createForTest({Document{{"k", 1}}}, expCtx);
+    auto lookupStage = exec::agg::buildStageAndStitch(lookup, mockLocalStage);
+
+    auto next = lookupStage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    const auto results = next.releaseDocument().getField("r").getArray();
+    std::set<int> ids;
+    for (const auto& doc : results) {
+        ids.insert(doc.getDocument().toBson().getField("_id").numberInt());
+    }
+    ASSERT_EQUALS(ids, (std::set<int>{0, 2}));
+
+    ASSERT_TRUE(lookupStage->getNext().isEOF());
+}
+
+// $unionWith can end up with a 'coll' that never entered the resolved-namespaces map (e.g. the
+// backing collection of a view after a $lookup view kickback). Cloning such a stage must not
+// require the namespace to be resolved.
+TEST_F(LookupStageTest, CloneUnionWithOverUnresolvedNamespaceDoesNotAssert) {
+    auto expCtx = getExpCtx();
+    auto backingNss = NamespaceString::createNamespaceString_forTest("test", "backing");
+    // Intentionally leave 'backingNss' out of the resolved-namespaces map.
+    expCtx->setResolvedNamespaces(ResolvedNamespaceMap{});
+
+    auto pipeline = pipeline_factory::makePipeline(
+        std::vector<BSONObj>{BSON("$unionWith" << BSON("coll" << backingNss.coll()))},
+        expCtx,
+        pipeline_factory::kOptionsMinimal);
+
+    auto cloned = pipeline->clone(expCtx);
+    ASSERT_TRUE(cloned);
+}
+
+// Cloning a $unionWith over a view when the clone's expCtx has the view resolved must keep the
+// sub-pipeline targeting the view's backing collection. When the view is missing from the map, the
+// clone cannot re-resolve it, so it falls back to the view namespace instead of asserting; the
+// post-kickback contexts that reach this path register the backing namespace before execution.
+TEST_F(LookupStageTest, CloneUnionWithOverViewMissingFromMap) {
+    auto expCtx = getExpCtx();
+    auto viewNss = NamespaceString::createNamespaceString_forTest("test", "view");
+    auto backingNss = NamespaceString::createNamespaceString_forTest("test", "backing");
+
+    ResolvedNamespaceMap nsMap;
+    nsMap.emplace(viewNss,
+                  ResolvedNamespace::makeForView(
+                      viewNss, backingNss, std::vector<BSONObj>{BSON("$skip" << 1)}));
+    expCtx->setResolvedNamespaces(std::move(nsMap));
+
+    auto pipeline = pipeline_factory::makePipeline(
+        std::vector<BSONObj>{BSON("$unionWith" << BSON("coll" << viewNss.coll()))},
+        expCtx,
+        pipeline_factory::kOptionsMinimal);
+
+    auto* original = dynamic_cast<DocumentSourceUnionWith*>(pipeline->getSources().front().get());
+    ASSERT(original);
+    ASSERT_EQ(original->getSubpipelineExpCtx()->getNamespaceString(), backingNss);
+
+    // Simulate a clone whose expCtx never saw the view.
+    expCtx->setResolvedNamespaces(ResolvedNamespaceMap{});
+    auto cloned = pipeline->clone(expCtx);
+
+    auto* clonedUnion = dynamic_cast<DocumentSourceUnionWith*>(cloned->getSources().front().get());
+    ASSERT(clonedUnion);
+    // The view cannot be re-resolved during a clone, so the fallback keeps the view namespace
+    // rather than asserting; execution-time registration covers the real paths that get here.
+    ASSERT_EQ(clonedUnion->getSubpipelineExpCtx()->getNamespaceString(), viewNss);
 }
 }  // namespace
 }  // namespace mongo

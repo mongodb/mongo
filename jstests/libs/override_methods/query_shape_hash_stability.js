@@ -113,6 +113,10 @@ export function assertQueryShapeHashStability(conn, dbName, explainCmd) {
             ErrorCodes.CommandOnShardedViewNotSupportedOnMongod,
             ErrorCodes.NamespaceNotFound,
             ErrorCodes.InvalidLength, // Can happen on bulk write commands with >1 write
+            // Direct-to-shard explains carry no IFR metadata, so last-lts-introduced flags default
+            // to false (old-sender defaulting) and lf/ff + $rankFusion rejects here even though
+            // it works via mongos.
+            12982600,
         ];
         if (expectedErrorCodes.includes(ex.code)) {
             return;
