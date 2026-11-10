@@ -58,6 +58,9 @@
 namespace mongo {
 
 MONGO_FAIL_POINT_DEFINE(collModBeforeConfigServerUpdate);
+MONGO_FAIL_POINT_DEFINE(throwErrorDuringBlockShardsPhase);
+MONGO_FAIL_POINT_DEFINE(throwErrorDuringConfigUpdatePhase);
+MONGO_FAIL_POINT_DEFINE(throwErrorDuringUpdateShardsPhase);
 
 namespace {
 
@@ -297,7 +300,7 @@ ExecutorFuture<void> CollModCoordinator::_runImpl(
 
                 _saveShardingInfoOnCoordinatorIfNecessary(opCtx);
 
-                if (_collInfo->isSharded && hasTimeSeriesBucketingUpdate(_request)) {
+                if (_isShardedTimeseriesUpdate()) {
                     if (_isPre61Compatible()) {
                         auto newDoc = _doc;
                         newDoc.setMigrationsAlreadyBlockedForBucketNss(true);
@@ -314,6 +317,9 @@ ExecutorFuture<void> CollModCoordinator::_runImpl(
                     sharding_ddl_util::sendAuthenticatedCommandToShards(
                         opCtx, nss().db(), cmdObj, shards, **executor, true /* throwOnError */);
                 }
+                uassert(ErrorCodes::BadValue,
+                        "Failing collmod during BlockShards phase due to failpoint",
+                        !throwErrorDuringBlockShardsPhase.shouldFail());
             }))
         .then(_buildPhaseHandler(
             Phase::kUpdateConfig,
@@ -327,11 +333,14 @@ ExecutorFuture<void> CollModCoordinator::_runImpl(
                 _saveCollectionInfoOnCoordinatorIfNecessary(opCtx);
                 _saveShardingInfoOnCoordinatorIfNecessary(opCtx);
 
-                if (_collInfo->isSharded && _collInfo->timeSeriesOptions &&
-                    hasTimeSeriesBucketingUpdate(_request)) {
+                if (_isShardedTimeseriesUpdate()) {
                     ConfigsvrCollMod request(_collInfo->nsForTargeting, _request);
                     const auto cmdObj =
                         CommandHelpers::appendMajorityWriteConcern(request.toBSON({}));
+
+                    uassert(ErrorCodes::BadValue,
+                            "Failing collmod during UpdateConfig phase due to failpoint",
+                            !throwErrorDuringConfigUpdatePhase.shouldFail());
 
                     const auto& configShard = Grid::get(opCtx)->shardRegistry()->getConfigShard();
                     uassertStatusOK(Shard::CommandResponse::getEffectiveStatus(
@@ -353,94 +362,87 @@ ExecutorFuture<void> CollModCoordinator::_runImpl(
                 _saveShardingInfoOnCoordinatorIfNecessary(opCtx);
 
                 if (_collInfo->isSharded) {
-                    try {
-                        if (!_firstExecution) {
-                            bool allowMigrations = sharding_ddl_util::checkAllowMigrations(
-                                opCtx, _collInfo->nsForTargeting);
-                            if (_result.is_initialized() && allowMigrations) {
-                                // The command finished and we have the response. Return it.
-                                return;
-                            } else if (allowMigrations) {
-                                // Previous run on a different node completed, but we lost the
-                                // result in the stepdown. Restart from stage in which we disallow
-                                // migrations.
-                                auto newPhase = _isPre61Compatible() ? Phase::kBlockShards
-                                                                     : Phase::kFreezeMigrations;
-                                _enterPhase(newPhase);
-                                uasserted(ErrorCodes::Interrupted,
-                                          "Retriable error to move to previous stage");
-                            }
+                    if (!_firstExecution) {
+                        bool allowMigrations = sharding_ddl_util::checkAllowMigrations(
+                            opCtx, _collInfo->nsForTargeting);
+                        if (_result.is_initialized() && allowMigrations) {
+                            // The command finished and we have the response. Return it.
+                            return;
+                        } else if (allowMigrations) {
+                            // Previous run on a different node completed, but we lost the
+                            // result in the stepdown. Restart from stage in which we disallow
+                            // migrations.
+                            auto newPhase = _isPre61Compatible() ? Phase::kBlockShards
+                                                                 : Phase::kFreezeMigrations;
+                            _enterPhase(newPhase);
+                            uasserted(ErrorCodes::Interrupted,
+                                      "Retriable error to move to previous stage");
                         }
-
-                        ShardsvrCollModParticipant request(originalNss(), _request);
-                        bool needsUnblock =
-                            _collInfo->timeSeriesOptions && hasTimeSeriesBucketingUpdate(_request);
-                        request.setNeedsUnblock(needsUnblock);
-
-                        // If trying to convert an index to unique, executes a dryRun first to find
-                        // any duplicates without actually changing the indexes to avoid
-                        // inconsistent index specs on different shards. Example:
-                        //   Shard0: {_id: 0, a: 1}
-                        //   Shard1: {_id: 1, a: 2}, {_id: 2, a: 2}
-                        //   When trying to convert index {a: 1} to unique, the dry run will return
-                        //   the duplicate errors to the user without converting the indexes.
-                        if (isCollModIndexUniqueConversion(_request)) {
-                            // The 'dryRun' option only works with 'unique' index option. We need to
-                            // strip out other incompatible options.
-                            auto dryRunRequest = ShardsvrCollModParticipant{
-                                originalNss(), makeCollModDryRunRequest(_request)};
-                            std::vector<ShardId> shards = _shardingInfo->participantsOwningChunks;
-                            if (_shardingInfo->isPrimaryOwningChunks) {
-                                shards.push_back(_shardingInfo->primaryShard);
-                            }
-                            sharding_ddl_util::sendAuthenticatedCommandToShards(
-                                opCtx,
-                                nss().db(),
-                                CommandHelpers::appendMajorityWriteConcern(
-                                    dryRunRequest.toBSON({})),
-                                shards,
-                                **executor);
-                        }
-
-                        std::vector<AsyncRequestsSender::Response> responses;
-
-                        // In the case of the participants, we are broadcasting the collMod to all
-                        // the shards. On one hand, if the shard contains chunks for the
-                        // collections, we parse all the responses. On the other hand, if the shard
-                        // does not contain chunks, we make a best effort to not process the
-                        // returned responses or throw any errors.
-
-                        auto primaryResponse = _sendCollModToPrimaryShard(opCtx, request, executor);
-                        if (_shardingInfo->isPrimaryOwningChunks) {
-                            responses.insert(responses.end(),
-                                             std::make_move_iterator(primaryResponse.begin()),
-                                             std::make_move_iterator(primaryResponse.end()));
-                        }
-
-                        auto participantsResponses =
-                            _sendCollModToParticipantShards(opCtx, request, executor);
-                        responses.insert(responses.end(),
-                                         std::make_move_iterator(participantsResponses.begin()),
-                                         std::make_move_iterator(participantsResponses.end()));
-
-
-                        BSONObjBuilder builder;
-                        std::string errmsg;
-                        auto ok =
-                            appendRawResponses(opCtx, &errmsg, &builder, responses).responseOK;
-                        if (!errmsg.empty()) {
-                            CommandHelpers::appendSimpleCommandStatus(builder, ok, errmsg);
-                        }
-                        _result = builder.obj();
-                        sharding_ddl_util::resumeMigrations(
-                            opCtx, _collInfo->nsForTargeting, _doc.getCollUUID());
-                    } catch (DBException& ex) {
-                        if (!_isRetriableErrorForDDLCoordinator(ex.toStatus())) {
-                            sharding_ddl_util::resumeMigrations(
-                                opCtx, _collInfo->nsForTargeting, _doc.getCollUUID());
-                        }
-                        throw;
                     }
+
+                    uassert(ErrorCodes::BadValue,
+                            "Failing collmod during UpdateShards phase due to failpoint",
+                            !throwErrorDuringUpdateShardsPhase.shouldFail());
+
+                    ShardsvrCollModParticipant request(originalNss(), _request);
+                    bool needsUnblock = _isShardedTimeseriesUpdate();
+                    request.setNeedsUnblock(needsUnblock);
+
+                    // If trying to convert an index to unique, executes a dryRun first to find
+                    // any duplicates without actually changing the indexes to avoid
+                    // inconsistent index specs on different shards. Example:
+                    //   Shard0: {_id: 0, a: 1}
+                    //   Shard1: {_id: 1, a: 2}, {_id: 2, a: 2}
+                    //   When trying to convert index {a: 1} to unique, the dry run will return
+                    //   the duplicate errors to the user without converting the indexes.
+                    if (isCollModIndexUniqueConversion(_request)) {
+                        // The 'dryRun' option only works with 'unique' index option. We need to
+                        // strip out other incompatible options.
+                        auto dryRunRequest = ShardsvrCollModParticipant{
+                            originalNss(), makeCollModDryRunRequest(_request)};
+                        std::vector<ShardId> shards = _shardingInfo->participantsOwningChunks;
+                        if (_shardingInfo->isPrimaryOwningChunks) {
+                            shards.push_back(_shardingInfo->primaryShard);
+                        }
+                        sharding_ddl_util::sendAuthenticatedCommandToShards(
+                            opCtx,
+                            nss().db(),
+                            CommandHelpers::appendMajorityWriteConcern(dryRunRequest.toBSON({})),
+                            shards,
+                            **executor);
+                    }
+
+                    std::vector<AsyncRequestsSender::Response> responses;
+
+                    // In the case of the participants, we are broadcasting the collMod to all
+                    // the shards. On one hand, if the shard contains chunks for the
+                    // collections, we parse all the responses. On the other hand, if the shard
+                    // does not contain chunks, we make a best effort to not process the
+                    // returned responses or throw any errors.
+
+                    auto primaryResponse = _sendCollModToPrimaryShard(opCtx, request, executor);
+                    if (_shardingInfo->isPrimaryOwningChunks) {
+                        responses.insert(responses.end(),
+                                         std::make_move_iterator(primaryResponse.begin()),
+                                         std::make_move_iterator(primaryResponse.end()));
+                    }
+
+                    auto participantsResponses =
+                        _sendCollModToParticipantShards(opCtx, request, executor);
+                    responses.insert(responses.end(),
+                                     std::make_move_iterator(participantsResponses.begin()),
+                                     std::make_move_iterator(participantsResponses.end()));
+
+
+                    BSONObjBuilder builder;
+                    std::string errmsg;
+                    auto ok = appendRawResponses(opCtx, &errmsg, &builder, responses).responseOK;
+                    if (!errmsg.empty()) {
+                        CommandHelpers::appendSimpleCommandStatus(builder, ok, errmsg);
+                    }
+                    _result = builder.obj();
+                    sharding_ddl_util::resumeMigrations(
+                        opCtx, _collInfo->nsForTargeting, _doc.getCollUUID());
                 } else {
                     CollMod cmd(originalNss());
                     cmd.setCollModRequest(_request);
@@ -461,7 +463,7 @@ ExecutorFuture<void> CollModCoordinator::_runImpl(
                     _result = builder.obj();
                 }
             }))
-        .onError([this, anchor = shared_from_this()](const Status& status) {
+        .onError([this, executor = executor, anchor = shared_from_this()](const Status& status) {
             if (!status.isA<ErrorCategory::NotPrimaryError>() &&
                 !status.isA<ErrorCategory::ShutdownError>()) {
                 LOGV2_ERROR(5757002,
@@ -469,8 +471,90 @@ ExecutorFuture<void> CollModCoordinator::_runImpl(
                             logAttrs(nss()),
                             "error"_attr = redact(status));
             }
+
+            // For sharded timeseries updates, we cannot clean up and give up after we reach the
+            // kUpdateConfig phase because that would leave us with potential inconsistencies
+            // between the global, shard authoritative, and shard local metadata. If we hit an error
+            // prior to setting the collection information locally, we can't tell for sure if this
+            // is the case or not, so we err on the side of caution and force a retry.
+            bool mustMakeProgressForTimeseriesUpdate = _doc.getPhase() >= Phase::kUpdateConfig &&
+                (!_collInfo || _isShardedTimeseriesUpdate());
+            if (_doc.getPhase() >= Phase::kFreezeMigrations &&
+                !_isRetriableErrorForDDLCoordinator(status) &&
+                !mustMakeProgressForTimeseriesUpdate) {
+                const auto opCtxHolder = cc().makeOperationContext();
+                auto* opCtx = opCtxHolder.get();
+                getForwardableOpMetadata().setOn(opCtx);
+
+                triggerCleanup(opCtx, status);
+                MONGO_UNREACHABLE_TASSERT(12592101);
+            }
+
             return status;
         });
+}
+
+bool CollModCoordinator::_isShardedTimeseriesUpdate() const {
+    return _collInfo->isSharded && _collInfo->timeSeriesOptions &&
+        hasTimeSeriesBucketingUpdate(_request);
+}
+
+ExecutorFuture<void> CollModCoordinator::_cleanupOnAbort(
+    std::shared_ptr<executor::ScopedTaskExecutor> executor,
+    const CancellationToken& token,
+    const Status& status) noexcept {
+    return ExecutorFuture<void>(**executor)
+        .then([this, token, executor = executor, status, anchor = shared_from_this()] {
+            const auto opCtxHolder = cc().makeOperationContext();
+            auto* opCtx = opCtxHolder.get();
+            getForwardableOpMetadata().setOn(opCtx);
+
+            _saveCollectionInfoOnCoordinatorIfNecessary(opCtx);
+
+            if (!_collInfo->isSharded) {
+                return;
+            }
+
+            bool allowMigrations =
+                sharding_ddl_util::checkAllowMigrations(opCtx, _collInfo->nsForTargeting);
+
+            // If we already re-enabled migrations, then we have completed the cleanup and can
+            // return early.
+            if (allowMigrations) {
+                return;
+            }
+
+            if (_doc.getPhase() >= Phase::kBlockShards && _isShardedTimeseriesUpdate()) {
+                // We need the sharding info to know which shards to unblock. Because migrations are
+                // still disabled, the set of shards should be stable.
+                _saveShardingInfoOnCoordinatorIfNecessary(opCtx);
+
+                ShardsvrParticipantBlock unblockCRUDOperationsRequest(_collInfo->nsForTargeting);
+                unblockCRUDOperationsRequest.setBlockType(CriticalSectionBlockTypeEnum::kUnblock);
+
+                const auto cmdObj = CommandHelpers::appendMajorityWriteConcern(
+                    unblockCRUDOperationsRequest.toBSON({}));
+                std::vector<ShardId> shards = _shardingInfo->participantsOwningChunks;
+                if (_shardingInfo->isPrimaryOwningChunks) {
+                    shards.push_back(_shardingInfo->primaryShard);
+                }
+                sharding_ddl_util::sendAuthenticatedCommandToShards(
+                    opCtx, nss().db(), cmdObj, shards, **executor);
+            }
+
+            if (_collInfo->isSharded) {
+                sharding_ddl_util::resumeMigrations(
+                    opCtx, _collInfo->nsForTargeting, _doc.getCollUUID());
+            }
+        });
+}
+
+bool CollModCoordinator::_mustAlwaysMakeProgress() {
+    // Once migrations are blocked, the coordinator must always make forward progress
+    // so cleanup (unblock migrations and release critical section) cannot be skipped.
+    // _mustAlwaysMakeProgress() returning true ensures that even if triggerCleanup() fails
+    // transiently, the base class retries _runImpl and calls triggerCleanup again.
+    return _doc.getPhase() >= Phase::kFreezeMigrations;
 }
 
 }  // namespace mongo
