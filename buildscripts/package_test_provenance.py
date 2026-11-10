@@ -346,6 +346,7 @@ def hash_release_binaries_in_directory(
         binary_name = release_binary_name_from_path(binary_path.name, binary_names)
         if binary_name is None:
             continue
+        _ensure_release_binary_is_unique(binary_name, str(binary_path), hashes)
         hashes[binary_name] = {
             "path": str(binary_path),
             "sha256": hash_file(binary_path),
@@ -374,6 +375,7 @@ def hash_release_binaries_in_archive(
                 binary_name = release_binary_name_from_path(member.filename, binary_names)
                 if binary_name is None:
                     continue
+                _ensure_release_binary_is_unique(binary_name, member.filename, hashes)
                 digest = hashlib.sha256()
                 with archive.open(member) as extracted:
                     for chunk in iter(lambda: extracted.read(1024 * 1024), b""):
@@ -391,6 +393,7 @@ def hash_release_binaries_in_archive(
             binary_name = release_binary_name_from_path(member.name, binary_names)
             if binary_name is None:
                 continue
+            _ensure_release_binary_is_unique(binary_name, member.name, hashes)
             extracted = tar.extractfile(member)
             if extracted is None:
                 continue
@@ -406,6 +409,17 @@ def hash_release_binaries_in_archive(
             }
 
     return _ensure_release_binary_hashes_complete(archive_path, hashes, binary_names)
+
+
+def _ensure_release_binary_is_unique(
+    binary_name: str, path: str, hashes: dict[str, dict[str, str]]
+) -> None:
+    """Reject multiple files matching the same selected release binary."""
+
+    if binary_name in hashes:
+        raise RuntimeError(
+            f"Duplicate release binary {binary_name}: {hashes[binary_name]['path']} and {path}"
+        )
 
 
 def _ensure_release_binary_hashes_complete(
@@ -492,13 +506,18 @@ def validate_release_binary_provenance_against_archive(
     archive_path: Path,
     expected_build_id: str | None = None,
     binary_names: Iterable[str] = RELEASE_BINARY_NAMES,
-) -> None:
-    """Validate command provenance and hashes for release binaries in an archive."""
+) -> dict[str, str]:
+    """Validate archive provenance and return verified hashes keyed by actual archive filenames."""
 
     actual_binaries = hash_release_binaries_in_archive(archive_path, binary_names)
     validate_release_binary_provenance_hashes(
         provenance_text, actual_binaries, expected_build_id, binary_names
     )
+    # Selection is case-insensitive, but Linux packages must install the archive's exact filenames.
+    return {
+        binary["path"].replace("\\", "/").rsplit("/", 1)[-1]: binary["sha256"]
+        for binary in actual_binaries.values()
+    }
 
 
 def validate_release_binary_provenance_hashes(

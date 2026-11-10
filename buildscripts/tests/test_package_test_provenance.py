@@ -1,9 +1,12 @@
+import ast
+import io
 import json
 import os
 import tarfile
 import tempfile
 import types
 import unittest
+import warnings
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -68,6 +71,268 @@ def compact_log_with_spawns(*spawns: tuple[str, bool]) -> bytes:
 
 
 class PackageTestProvenanceTest(unittest.TestCase):
+    def test_branch_defaults_validate_the_package_binaries_and_preserve_overrides(self):
+        source = workspace_file_path("buildscripts/package_test.py").read_text()
+        selection = next(
+            node.value
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "release_binary_names"
+                for target in node.targets
+            )
+        )
+        for package_kind, override, names in (
+            ("server", None, ("mongod", "mongos")),
+            ("crypt_v1", None, ("mongo_crypt_v1.so",)),
+            ("server", ["mongod"], ("mongod",)),
+            ("crypt_v1", ["CustomCrypt.so"], ("CustomCrypt.so",)),
+        ):
+            with (
+                self.subTest(package_kind=package_kind, override=override),
+                tempfile.TemporaryDirectory() as temp_dir,
+            ):
+                selected_names = eval(
+                    compile(ast.Expression(selection), "package_test.py", "eval"),
+                    {
+                        "args": types.SimpleNamespace(
+                            package_kind=package_kind, release_binary_name=override
+                        ),
+                        "RELEASE_BINARY_NAMES": under_test.RELEASE_BINARY_NAMES,
+                        "CRYPT_RELEASE_BINARY_NAMES": under_test.CRYPT_RELEASE_BINARY_NAMES,
+                    },
+                )
+                root = Path(temp_dir)
+                archive = root / "release.tgz"
+                binaries = {}
+                with tarfile.open(archive, "w:gz") as output:
+                    for name in names:
+                        binary = root / name
+                        binary.write_bytes((name + " release binary").encode())
+                        output.add(binary, arcname="release/" + name)
+                        binaries[name] = {"sha256": under_test.hash_file(binary)}
+                provenance = {
+                    "distro_id": "release-build-host",
+                    "build_command": f"bazel build archive-dist-stripped {release_local_suffix()}",
+                    "binaries": binaries,
+                }
+                hashes = under_test.validate_release_binary_provenance_against_archive(
+                    json.dumps(provenance), archive, binary_names=selected_names
+                )
+                self.assertEqual({name: binaries[name]["sha256"] for name in names}, hashes)
+                for name in names:
+                    with self.subTest(missing_provenance_binary=name):
+                        incomplete = {
+                            **provenance,
+                            "binaries": {
+                                key: value for key, value in binaries.items() if key != name
+                            },
+                        }
+                        with self.assertRaisesRegex(ValueError, "missing binary: " + name):
+                            under_test.validate_release_binary_provenance_against_archive(
+                                json.dumps(incomplete), archive, binary_names=selected_names
+                            )
+
+    def test_archive_validation_returns_verified_hashes_for_installed_packages(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            archive = root / "release.tgz"
+            binaries = {}
+            with tarfile.open(archive, "w:gz") as output:
+                for name in under_test.RELEASE_BINARY_NAMES:
+                    binary = root / name
+                    binary.write_bytes((name + " release binary").encode())
+                    output.add(binary, arcname="release/bin/" + name)
+                    binaries[name] = {"sha256": under_test.hash_file(binary)}
+            provenance = json.dumps(
+                {
+                    "distro_id": "release-build-host",
+                    "build_id": "build_id",
+                    "build_command": f"bazel build archive-dist-stripped {release_local_suffix()}",
+                    "binaries": binaries,
+                }
+            )
+            self.assertEqual(
+                {name: binary["sha256"] for name, binary in binaries.items()},
+                under_test.validate_release_binary_provenance_against_archive(
+                    provenance, archive, "build_id"
+                ),
+            )
+            binaries["mongos"]["sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "hash mismatch for mongos"):
+                under_test.validate_release_binary_provenance_against_archive(
+                    json.dumps({**json.loads(provenance), "binaries": binaries}),
+                    archive,
+                    "build_id",
+                )
+
+    def test_archive_validation_preserves_filenames_for_case_insensitive_selections(self):
+        for filename in ("mongod", "mongos", "mongo_crypt_v1.so", "CustomBinary"):
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                binary = root / filename
+                binary.write_bytes(b"release binary")
+                archive = root / "release.tgz"
+                with tarfile.open(archive, "w:gz") as output:
+                    output.add(binary, arcname="release/bin/" + filename)
+                selected_name = filename.swapcase()
+                provenance = json.dumps(
+                    {
+                        "distro_id": "release-build-host",
+                        "build_command": f"bazel build archive-dist-stripped {release_local_suffix()}",
+                        "binaries": {selected_name: {"sha256": under_test.hash_file(binary)}},
+                    }
+                )
+                self.assertEqual(
+                    {filename: under_test.hash_file(binary)},
+                    under_test.validate_release_binary_provenance_against_archive(
+                        provenance, archive, binary_names=(selected_name,)
+                    ),
+                )
+
+    def test_archive_hashing_rejects_duplicate_selected_binaries(self):
+        for name in ("mongod", "mongo_crypt_v1.so"):
+            first_path = "release/bin/" + name
+            alias = name + ".exe" if name == "mongod" else "mongo_crypt_v1.dll"
+            for second_path in (
+                first_path,
+                "other/bin/" + name,
+                "release/bin/" + name.swapcase(),
+                "release/bin/" + alias,
+            ):
+                for archive_kind in ("tar", "zip"):
+                    with (
+                        self.subTest(name=name, second_path=second_path, kind=archive_kind),
+                        tempfile.TemporaryDirectory() as temp_dir,
+                    ):
+                        archive_path = Path(temp_dir) / ("release." + archive_kind)
+                        members = ((first_path, b"first binary"), (second_path, b"second binary"))
+                        if archive_kind == "zip":
+                            with (
+                                warnings.catch_warnings(),
+                                zipfile.ZipFile(archive_path, "w") as output,
+                            ):
+                                warnings.filterwarnings("ignore", message="Duplicate name:")
+                                for path, contents in members:
+                                    output.writestr(path, contents)
+                        else:
+                            with tarfile.open(archive_path, "w") as output:
+                                for path, contents in members:
+                                    member = tarfile.TarInfo(path)
+                                    member.size = len(contents)
+                                    output.addfile(member, io.BytesIO(contents))
+                        with self.assertRaisesRegex(RuntimeError, "Duplicate release binary"):
+                            under_test.hash_release_binaries_in_archive(archive_path, (name,))
+
+    def test_directory_hashing_rejects_duplicate_selected_binaries(self):
+        # Keep case-distinct paths independent of the test host's filesystem semantics.
+        binary_dir = mock.MagicMock(spec=Path)
+        entries = []
+        for name in ("mongod", "MongoD"):
+            entry = mock.Mock(spec=Path)
+            entry.name = name
+            entry.is_file.return_value = True
+            entries.append(entry)
+        binary_dir.iterdir.return_value = entries
+        with (
+            mock.patch.object(under_test, "hash_file", return_value="0" * 64),
+            self.assertRaisesRegex(RuntimeError, "Duplicate release binary"),
+        ):
+            under_test.hash_release_binaries_in_directory(binary_dir, ("mongod",))
+
+    def test_package_container_receives_release_hashes_only_when_provenance_was_validated(self):
+        # Import the container runner without the script's network requests and argument parsing.
+        source = workspace_file_path("buildscripts/package_test.py").read_text()
+        runner = next(
+            node
+            for node in ast.parse(source).body
+            if isinstance(node, ast.FunctionDef) and node.name == "run_test"
+        )
+        namespace = {
+            "__file__": str(workspace_file_path("buildscripts/package_test.py")),
+            "os": os,
+            "Path": Path,
+            "json": json,
+            "time": mock.Mock(time=mock.Mock(return_value=0)),
+            "uuid": mock.Mock(uuid4=mock.Mock(return_value=types.SimpleNamespace(hex="test"))),
+            "logging": mock.Mock(),
+            "Test": object,
+            "DockerClient": object,
+            "Result": dict,
+            "urlparse": mock.Mock(),
+            "RHEL7_OS_NAMES": (),
+            "build_os_setup_commands": mock.Mock(return_value=[]),
+            "build_python_setup_commands": mock.Mock(return_value=[]),
+            "build_package_test_internal_args": mock.Mock(return_value=[]),
+            "join_commands": lambda commands, sep=" && ": sep.join(commands),
+            "args": types.SimpleNamespace(skip_system_library_check=False),
+            "get_image": mock.Mock(return_value="image"),
+        }
+        exec(
+            compile(ast.Module(body=[runner], type_ignores=[]), "package_test.py", "exec"),
+            namespace,
+        )
+        client = mock.Mock()
+        client.containers.run.return_value.logs.return_value = []
+        client.containers.run.return_value.wait.return_value = {"StatusCode": 1}
+        test = types.SimpleNamespace(
+            name=lambda: "provenance",
+            version="9.1",
+            os_name="ubuntu2204",
+            edition="org",
+            update_command="update",
+            install_command="install {}",
+            base_packages=[],
+            python_command="python3",
+            packages_urls=[],
+            package_kind="server",
+        )
+        for package_kind, hashes in (
+            ("server", None),
+            ("server", {"mongod": "0" * 64, "mongos": "1" * 64}),
+            ("crypt_v1", None),
+            ("crypt_v1", {"mongo_crypt_v1.so": "2" * 64}),
+        ):
+            with (
+                self.subTest(package_kind=package_kind, hashes=hashes),
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch("os.makedirs"),
+            ):
+                test.release_binary_hashes = hashes
+                test.package_kind = package_kind
+                namespace["run_test"](test, client)
+                expected = (
+                    {} if hashes is None else {"MONGO_RELEASE_BINARY_HASHES": json.dumps(hashes)}
+                )
+                self.assertEqual(expected, client.containers.run.call_args.kwargs["environment"])
+                self.assertIn(
+                    "--package-kind " + package_kind,
+                    client.containers.run.call_args.kwargs["command"],
+                )
+
+    def test_branch_package_tests_keep_verified_crypt_hashes(self):
+        source = workspace_file_path("buildscripts/package_test.py").read_text()
+        construction = next(
+            node
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "Test"
+            and any(keyword.arg == "release_binary_hashes" for keyword in node.keywords)
+        )
+        hashes = {"mongo_crypt_v1.so": "2" * 64}
+        namespace = {
+            "Test": types.SimpleNamespace,
+            "args": types.SimpleNamespace(
+                edition="enterprise", server_version="9.1", package_kind="crypt_v1"
+            ),
+            "test_os": "ubuntu2204",
+            "urls": ["crypt.pkg"],
+            "release_binary_hashes": hashes,
+        }
+        test = eval(compile(ast.Expression(construction), "package_test.py", "eval"), namespace)
+        self.assertEqual(hashes, test.release_binary_hashes)
+
     def test_archive_fallback_checks_captured_distro_against_task(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

@@ -1,6 +1,7 @@
 # This script needs to be compatible with odler versions of python since it runs on older versions of OSs when testing packaging
 # For example ubuntu 1604 uses python3.5
 
+import hashlib
 import json
 import logging
 import os
@@ -43,6 +44,31 @@ test_args = {}  # type: TestArgs
 SERVER_PACKAGE_RE = re.compile(r"^mongodb-(?:org|enterprise)(?:-unstable)?(?:-server)?$")
 CRYPT_V1_PACKAGE_RE = re.compile(r"^mongodb-enterprise(?:-unstable)?-crypt-v1$")
 _LOGGING_CONFIGURED = False
+
+
+def validate_installed_release_binaries(
+    expected_hashes: Dict[str, str], binary_dir: pathlib.Path = pathlib.Path("/usr/bin")
+) -> None:
+    """Require each installed filename and hash to match the validated release archive."""
+    if not expected_hashes:
+        raise ValueError("Installed package provenance must contain at least one binary hash")
+    for name, expected_hash in expected_hashes.items():
+        binary_path = binary_dir / name
+        digest = hashlib.sha256()
+        with binary_path.open("rb") as binary:
+            for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+                digest.update(chunk)
+        actual_hash = digest.hexdigest()
+        if actual_hash != expected_hash:
+            raise ValueError(
+                "Installed release binary hash mismatch for {}: {} != {}".format(
+                    name, actual_hash, expected_hash
+                )
+            )
+    logging.info(
+        "Installed binaries match the validated release binary provenance: %s",
+        ", ".join(sorted(expected_hashes)),
+    )
 
 
 def configure_logging(log_path: str) -> None:
@@ -296,12 +322,20 @@ def parse_ulimits(pid: int) -> Dict[str, Tuple[int, int, Optional[str]]]:
     return result
 
 
+def get_package_library_dir(package_manager: str) -> str:
+    """Return the library install directory used by the package manager."""
+    if package_manager in ("yum", "zypper"):
+        return run_and_log("rpm --eval '%{_libdir}'").stdout.decode("utf-8").strip()
+    return "/usr/lib"
+
+
 def get_test_args(package_manager: str, package_files: List[str]) -> TestArgs:
     # Set up data for later tests
     test_args = {}  # type: TestArgs
 
     test_args["package_manager"] = package_manager
     test_args["package_files"] = package_files
+    test_args["lib_dir"] = get_package_library_dir(package_manager)
 
     os_name, os_version_major, os_version_minor = get_os_release()
     test_args["os_name"] = os_name
@@ -325,13 +359,11 @@ def get_test_args(package_manager: str, package_files: List[str]) -> TestArgs:
         test_args["mongo_home_dir"] = "/var/lib/mongo"
         test_args["mongo_work_dir"] = "/var/lib/mongo"
         test_args["mongo_user_shell"] = "/bin/false"
-        test_args["lib_dir"] = run_and_log("rpm --eval '%{_libdir}'").stdout.decode("utf-8").strip()
     else:
         test_args["mongo_username"] = "mongodb"
         test_args["mongo_groupname"] = "mongodb"
         test_args["mongo_home_dir"] = "/home/mongodb"
         test_args["mongo_work_dir"] = "/var/lib/mongodb"
-        test_args["lib_dir"] = "/usr/lib"
 
         if (os_name == "debian" and os_version_major >= 10) or (
             os_name == "ubuntu" and os_version_major >= 18
@@ -584,15 +616,36 @@ def test_uninstall_is_complete(test_args: TestArgs):
             raise RuntimeError("Failed to uninstall cleanly, found: {}".format(path))
 
 
+def parse_package_test_arguments(package_args: List[str]) -> Tuple[List[str], str]:
+    """Parse the package kind and URLs after the log path."""
+    package_kind = "server"
+    if "--package-kind" in package_args:
+        kind_index = package_args.index("--package-kind")
+        if kind_index + 1 >= len(package_args):
+            raise ValueError("Missing value for --package-kind (expected one of: server, crypt_v1)")
+        package_kind = package_args[kind_index + 1]
+        if package_kind not in ("server", "crypt_v1"):
+            raise ValueError("Unsupported package kind: {}".format(package_kind))
+        package_args = package_args[:kind_index] + package_args[kind_index + 2 :]
+    return package_args, package_kind
+
+
 def main() -> int:
     global test_args
 
     if len(sys.argv) < 3:
-        print("Usage: {} <log-path> <package-url> [package-url ...]".format(sys.argv[0]))
+        print(
+            "Usage: {} <log-path> [--package-kind <server|crypt_v1>] "
+            "<package-url> [package-url ...]".format(sys.argv[0])
+        )
         return 1
 
     configure_logging(sys.argv[1])
-    package_urls = sys.argv[2:]
+    try:
+        package_urls, expected_package_kind = parse_package_test_arguments(sys.argv[2:])
+    except ValueError as exc:
+        logging.error(str(exc))
+        return 1
 
     if len(package_urls) == 0:
         logging.error("No packages to test... Failing test")
@@ -618,9 +671,25 @@ def main() -> int:
         logging.error("Found no supported package manager...Failing Test\n")
         return 1
 
+    if "MONGO_RELEASE_BINARY_HASHES" in os.environ:
+        expected_hashes = json.loads(os.environ["MONGO_RELEASE_BINARY_HASHES"])
+        if expected_package_kind == "crypt_v1":
+            validate_installed_release_binaries(
+                expected_hashes, pathlib.Path(get_package_library_dir(package_manager))
+            )
+        else:
+            validate_installed_release_binaries(expected_hashes)
+
     test_args = get_test_args(package_manager, package_files)
     logging.info("Test Args:\n%s", json.dumps(test_args, sort_keys=True, indent=4))
     logging.info("Detected package kind: %s", test_args["package_kind"])
+    if test_args["package_kind"] != expected_package_kind:
+        logging.error(
+            "Expected %s packages, but detected %s packages",
+            expected_package_kind,
+            test_args["package_kind"],
+        )
+        return 1
 
     if test_args["package_kind"] == "server":
         setup(test_args)
