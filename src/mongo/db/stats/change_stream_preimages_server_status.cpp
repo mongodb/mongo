@@ -94,8 +94,22 @@ void appendPreImagesCollectionStats(OperationContext* opCtx, BSONObjBuilder* res
         return;
     }
 
-    result->append("storageSize", preImagesColl->getRecordStore()->storageSize(opCtx));
-    result->append("freeStorageSize", preImagesColl->getRecordStore()->freeStorageSize(opCtx));
+    // Catch exceptions when querying the record store, and turn them into a 0 result value.
+    // Exceptions such as "Exceeded configured WiredTiger session_max" are expected here.
+    result->append("storageSize", [&] {
+        try {
+            return preImagesColl->getRecordStore()->storageSize(opCtx);
+        } catch (const DBException&) {
+            return int64_t{0};
+        }
+    }());
+    result->append("freeStorageSize", [&] {
+        try {
+            return preImagesColl->getRecordStore()->freeStorageSize(opCtx);
+        } catch (const DBException&) {
+            return int64_t{0};
+        }
+    }());
 }
 }  // namespace
 
