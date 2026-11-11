@@ -598,6 +598,14 @@ ValidationOptions parseValidateOptions(OperationContext* opCtx,
                                 << " and { full: true } is not supported.");
     }
 
+    // collHash parameter.
+    const bool collHash = cmdObj["collHash"].trueValue();
+    if (collHash && fullValidate) {
+        uasserted(ErrorCodes::InvalidOptions,
+                  "Running the validate command with { full: true } and { collHash: true } is not "
+                  "supported");
+    }
+
     const bool enforceFastCount = cmdObj["enforceFastCount"].trueValue();
     const bool enforceFastSize = cmdObj["enforceFastSize"].trueValue();
 
@@ -669,6 +677,12 @@ ValidationOptions parseValidateOptions(OperationContext* opCtx,
                   str::stream() << "Overriding the verify configuration is only supported with "
                                    "full validation set.");
     }
+    if (rawConfigOverride && collHash && (enforceFastCount || enforceFastSize)) {
+        uasserted(
+            ErrorCodes::InvalidOptions,
+            "Running the validate command with { collHash: true } and { enforceFastCount: true } "
+            "or { enforceFastSize: true } does not support overriding the verify configuration.");
+    }
 
     // Background validation uses point-in-time catalog lookups. This requires an instance of
     // the collection at the checkpoint timestamp. Because timestamps aren't used in standalone
@@ -687,9 +701,6 @@ ValidationOptions parseValidateOptions(OperationContext* opCtx,
                   str::stream() << "Running the validate command with { background: true } "
                                 << "is not supported on unreplicated collections");
     }
-
-    // collHash parameter.
-    const bool collHash = cmdObj["collHash"].trueValue();
 
     // hashPrefixes parameter.
     const auto rawHashPrefixes = cmdObj["hashPrefixes"];

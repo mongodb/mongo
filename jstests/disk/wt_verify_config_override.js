@@ -51,6 +51,30 @@ clearRawMongoProgramOutput();
 // Here's a real one.
 assert.commandWorked(coll.validate({full: true, wiredtigerVerifyConfigurationOverride: "dump_tree_shape"}));
 
+// Mixing full: true and collHash: true is not allowed.
+assert.commandFailedWithCode(
+    coll.validate({
+        full: true,
+        collHash: true,
+    }),
+    ErrorCodes.InvalidOptions,
+);
+
+assert.commandFailedWithCode(
+    coll.validate({
+        full: true,
+        collHash: true,
+        wiredtigerVerifyConfigurationOverride: "dump_tree_shape",
+    }),
+    ErrorCodes.InvalidOptions,
+);
+
+// Rejected at option parsing, before reaching the storage engine.
+assert.commandFailedWithCode(
+    coll.validate({collHash: true, wiredtigerVerifyConfigurationOverride: "dump_tree_shape"}),
+    ErrorCodes.InvalidOptions,
+);
+
 // Check for the kinds of additional logs that are printed when "dump_tree_shape" is in the config.
 const waitForLogsTimeoutMs = 10 * 1000;
 assert.soon(
