@@ -27,6 +27,8 @@ last-patch:
       ticket: SERVER-131802
     - test_file: jstests/core/query/bson_size_limit_agg.js
       ticket: SERVER-130677
+    - test_file: jstests/core/timeseries/ddl/timeseries_create_simple_collation.js
+      ticket: SERVER-138665
     - test_file: jstests/fle2/create_encrypted_collection.js
       ticket: SERVER-130498
     - test_file: jstests/sharding/localhostAuthBypass.js
@@ -63,6 +65,8 @@ last-continuous:
       ticket: SERVER-136889
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-131412
+    - test_file: jstests/core/timeseries/ddl/timeseries_create_simple_collation.js
+      ticket: SERVER-138665
     - test_file: jstests/noPassthrough/query/profile/profile_filter.js
       ticket: SERVER-131412
     - test_file: jstests/aggregation/expressions/regex_backslash_c.js
@@ -324,6 +328,8 @@ last-lts:
       ticket: SERVER-136889
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-131412
+    - test_file: jstests/core/timeseries/ddl/timeseries_create_simple_collation.js
+      ticket: SERVER-138665
     - test_file: jstests/noPassthrough/query/profile/profile_filter.js
       ticket: SERVER-131412
     - test_file: jstests/aggregation/expressions/serialize_ejson.js
