@@ -657,18 +657,6 @@ type = "url"
 url = "https://mdb-build-public.s3.amazonaws.com/cryptography_wheels/cryptography-44.0.2-cp37-abi3-manylinux_2_28_s390x.whl"
 
 [[package]]
-name = "curatorbin"
-version = "1.2.3"
-description = "install curator through pip and run it through python"
-optional = false
-python-versions = "*"
-groups = ["testing"]
-files = [
-    {file = "curatorbin-1.2.3-py3-none-any.whl", hash = "sha256:1a38633de786c630490db7391eb9f2710d66cd9faeabc8d32b048a3b3bce3bb8"},
-    {file = "curatorbin-1.2.3.tar.gz", hash = "sha256:f0b88cfa28ab7d719b5dedbe9876944af5605a321b990c95eb33fffea5e4086c"},
-]
-
-[[package]]
 name = "cxxfilt"
 version = "0.3.0"
 description = "Python interface to c++filt / abi::__cxa_demangle"
@@ -4775,4 +4763,4 @@ oldcrypt = []
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10,<4.0"
-content-hash = "fb309c49ae93580dc597eb592955d79f75859c6c5c0e7277fb3b6004cd7c88a9"
+content-hash = "16c267b5bb12b9a4f4f9be42c16e89e93156c983dff132b34abe9cc42e36ae40"
