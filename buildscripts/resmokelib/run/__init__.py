@@ -11,7 +11,6 @@ import textwrap
 import time
 import shutil
 
-import curatorbin
 import pkg_resources
 import psutil
 
