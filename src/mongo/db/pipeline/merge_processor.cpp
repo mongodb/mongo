@@ -625,7 +625,7 @@ void MergeProcessor::flush(const NamespaceString& outputNs,
 
 BSONObj MergeProcessor::_extractMergeOnFieldsFromDoc(
     const Document& doc, const std::set<FieldPath>& mergeOnFields) const {
-    MutableDocument result;
+    BSONObjBuilder result;
     for (const auto& field : mergeOnFields) {
         Value value{doc};
         for (size_t i = 0; i < field.getPathLength(); ++i) {
@@ -644,13 +644,26 @@ BSONObj MergeProcessor::_extractMergeOnFieldsFromDoc(
                             "undefined if supporting index is sparse",
                             field.fullPath()),
                 _allowMergeOnNullishValues || !value.nullish());
+        // The value comes from an input document and must never be interpreted as a query
+        // predicate. The query parser reads a regular expression as a pattern and an object whose
+        // first field name starts with '$', such as {$gte: MinKey}, as operators, so those values
+        // are compared through an explicit $eq. Any other value already forms a literal equality
+        // and is left as is.
+        const bool operatorShaped = value.isObject() && [&] {
+            auto it = value.getDocument().fieldIterator();
+            return it.more() && it.next().first.starts_with('$');
+        }();
         if (value.nullish()) {
-            result.addField(field.fullPath(), Value(BSONNULL));
+            result.appendNull(field.fullPath());
+        } else if (operatorShaped || value.getType() == BSONType::regEx) {
+            BSONObjBuilder equality(result.subobjStart(field.fullPath()));
+            equality << "$eq" << value;
+            equality.doneFast();
         } else {
-            result.addField(field.fullPath(), std::move(value));
+            result << field.fullPath() << value;
         }
     }
-    return result.freeze().toBson();
+    return result.obj();
 }
 
 bool MergeProcessor::shouldFlush(size_t currentBatchSize) {
