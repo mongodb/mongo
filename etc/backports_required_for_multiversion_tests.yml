@@ -1065,6 +1065,8 @@ last-continuous:
     ticket: SERVER-138288
   - test_file: jstests/sharding/resharding_require_explicit_commit_runtime_disable.js
     ticket: SERVER-138288
+  - test_file: jstests/core/timeseries/timeseries_empty_metafield_write.js
+    ticket: SERVER-134555
   suites: null
 last-lts:
   all:
@@ -2148,4 +2150,6 @@ last-lts:
     ticket: SERVER-138288
   - test_file: jstests/sharding/resharding_require_explicit_commit_runtime_disable.js
     ticket: SERVER-138288
+  - test_file: jstests/core/timeseries/timeseries_empty_metafield_write.js
+    ticket: SERVER-134555
   suites: null
