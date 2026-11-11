@@ -751,19 +751,6 @@ filters = ["markdown"]
 markdown = ["markdown"]
 
 [[package]]
-name = "curatorbin"
-version = "1.2.4"
-description = "install curator through pip and run it through python"
-optional = false
-python-versions = "*"
-groups = ["testing"]
-markers = "platform_machine != \"s390x\" and platform_machine != \"ppc64le\" or platform_machine == \"s390x\" or platform_machine == \"ppc64le\""
-files = [
-    {file = "curatorbin-1.2.4-py3-none-any.whl", hash = "sha256:7ca800232d98ef52931b2a864c46e7f4325cf028be21703a771ef350dc513465"},
-    {file = "curatorbin-1.2.4.tar.gz", hash = "sha256:2516fc98a1e1942c6bf7a11ed3b0c9c10154417f9cbb5432421183290c41d457"},
-]
-
-[[package]]
 name = "cxxfilt"
 version = "0.3.0"
 description = "Python interface to c++filt / abi::__cxa_demangle"
@@ -5892,4 +5879,4 @@ libdeps = ["cxxfilt", "eventlet", "flask", "flask-cors", "gevent", "lxml", "prog
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.13,<4.0"
-content-hash = "d5a3dd70aa8dd6f0553c3c556ca6124d87dee817d7b9f16a6ec3fa7588321831"
+content-hash = "674bd7f660053c28e58fb3a8f2e3fe21fb867d406df1567499595d8b07ade1aa"

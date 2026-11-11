@@ -166,7 +166,6 @@ cryptography = [
 
 [tool.poetry.group.testing.dependencies]
 bazel-runfiles = "^1.8.3"
-curatorbin = "^1.2.4"
 PyKMIP = {git = "https://github.com/mongodb-forks/PyKMIP.git", rev = "c48cb01635819e478b573e3245ef840a11d78865"}
 kafka-python = "^2.0.2"
 avro-python3 = "^1.10.2"
