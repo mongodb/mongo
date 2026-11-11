@@ -359,7 +359,9 @@ public:
     DocumentInsertionNode() : InternalNode(0) {};
 
     Node* addChild(StringData fieldName, std::unique_ptr<Node> node) override {
-        invariant(node->type() == NodeType::kInsert || node->type() == NodeType::kDocumentInsert);
+        uassert(13688700,
+                "DocumentInsertionNode child must be an insert or document insert node",
+                node->type() == NodeType::kInsert || node->type() == NodeType::kDocumentInsert);
 
         auto* nodePtr = node.get();
         auto result = children.insert({std::string{fieldName}, std::move(node)});
@@ -405,7 +407,7 @@ public:
                                  StringData(ItoA(idx)).size() /* Count the number of digits */,
                              node.get());
         auto itr = children.insert({idx, std::move(node)});
-        invariant(itr.second);
+        uassert(13688701, "Conflict in update", itr.second);
         return itr.first->second.get();
     }
 
