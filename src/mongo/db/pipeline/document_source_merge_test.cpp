@@ -13,6 +13,7 @@
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/pipeline/serverless_aggregation_context_fixture.h"
 #include "mongo/db/query/query_shape/serialization_options.h"
+#include "mongo/db/query/query_utils.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -1164,6 +1165,38 @@ TEST_F(DocumentSourceMergeTest, AllowInsertWithUpdateBackupStrategiesSameModesAn
         const auto& descriptorTrue = mapTrue.at(mode);
         ASSERT_EQ(descriptorFalse.actions, descriptorTrue.actions);
     }
+}
+
+TEST_F(DocumentSourceMergeTest, OnFieldsFilterComparesValuesLiterally) {
+    auto spec = BSON("$merge" << BSON("into" << "target_collection"
+                                             << "on" << BSON_ARRAY("_id" << "a")));
+    auto mergeStage = createMergeStage(spec);
+    auto filterFor = [&](const std::set<FieldPath>& onFields, const BSONObj& doc) {
+        return std::get<0>(mergeStage->getMergeProcessor()->makeBatchObject(
+            Document(doc), onFields, onFields.count("_id") == 1));
+    };
+    const std::set<FieldPath> onId{"_id"};
+    const std::set<FieldPath> onA{"a"};
+
+    // Values the query parser already reads literally are left as is, including objects whose first
+    // field name does not start with '$', such as a compound _id produced by $group.
+    ASSERT_BSONOBJ_EQ(filterFor(onId, BSON("_id" << 1)), BSON("_id" << 1));
+    ASSERT_TRUE(isSimpleIdQuery(filterFor(onId, BSON("_id" << 1))));
+    ASSERT_BSONOBJ_EQ(filterFor(onId, fromjson("{_id: {a: 1, b: 2}}")),
+                      fromjson("{_id: {a: 1, b: 2}}"));
+    ASSERT_TRUE(isSimpleIdQuery(filterFor(onId, fromjson("{_id: {a: 1, b: 2}}"))));
+    ASSERT_BSONOBJ_EQ(filterFor(onA, BSON("_id" << 0 << "a" << "str")), BSON("a" << "str"));
+    ASSERT_BSONOBJ_EQ(filterFor(onA, BSON("_id" << 0)), BSON("a" << BSONNULL));
+    ASSERT_BSONOBJ_EQ(filterFor(onA, fromjson("{_id: 0, a: {}}")), fromjson("{a: {}}"));
+    ASSERT_BSONOBJ_EQ(filterFor(onA, fromjson("{_id: 0, a: {b: {$gt: 1}}}")),
+                      fromjson("{a: {b: {$gt: 1}}}"));
+
+    // Objects that would be read as operators and regular expressions are wrapped in an explicit
+    // $eq so they are compared literally.
+    ASSERT_BSONOBJ_EQ(filterFor(onA, fromjson("{_id: 0, a: {$gte: {$minKey: 1}}}")),
+                      fromjson("{a: {$eq: {$gte: {$minKey: 1}}}}"));
+    ASSERT_BSONOBJ_EQ(filterFor(onA, BSON("_id" << 0 << "a" << BSONRegEx("^str$"))),
+                      BSON("a" << BSON("$eq" << BSONRegEx("^str$"))));
 }
 
 }  // namespace
