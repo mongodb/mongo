@@ -184,7 +184,7 @@ BatchTransform makeUpdateTransform(const std::string& updateOp) {
  */
 BSONObj extractMergeOnFieldsFromDoc(const Document& doc, const std::set<FieldPath>& mergeOnFields) {
     using namespace fmt::literals;
-    MutableDocument result;
+    BSONObjBuilder result;
     for (const auto& field : mergeOnFields) {
         auto value = doc.getNestedField(field);
         uassert(51185,
@@ -195,9 +195,25 @@ BSONObj extractMergeOnFieldsFromDoc(const Document& doc, const std::set<FieldPat
             "$merge write error: 'on' field '{}' cannot be missing, null, undefined or an array"_format(
                 field.fullPath()),
             !value.nullish());
-        result.addField(field.fullPath(), std::move(value));
+        // The value comes from an input document and must never be interpreted as a query
+        // predicate. The query parser reads a regular expression as a pattern and an object whose
+        // first field name starts with '$', such as {$gte: MinKey}, as operators, so those values
+        // are compared through an explicit $eq. Any other value already forms a literal equality
+        // and is left as is, so that a filter on _id keeps its update fast paths (IDHACK and
+        // Express), which require {_id: <value>}.
+        const bool operatorShaped = value.getType() == BSONType::Object && [&] {
+            auto it = value.getDocument().fieldIterator();
+            return it.more() && it.next().first.startsWith("$");
+        }();
+        if (operatorShaped || value.getType() == BSONType::RegEx) {
+            BSONObjBuilder equality(result.subobjStart(field.fullPath()));
+            equality << "$eq" << value;
+            equality.doneFast();
+        } else {
+            result << field.fullPath() << value;
+        }
     }
-    return result.freeze().toBson();
+    return result.obj();
 }
 
 }  // namespace
