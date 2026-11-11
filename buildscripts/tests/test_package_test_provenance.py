@@ -72,6 +72,39 @@ def compact_log_with_spawns(*spawns: tuple[str, bool]) -> bytes:
 
 
 class PackageTestProvenanceTest(unittest.TestCase):
+    def test_archive_validation_returns_verified_hashes_for_installed_packages(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            archive = root / "release.tgz"
+            binaries = {}
+            with tarfile.open(archive, "w:gz") as output:
+                for name in under_test.RELEASE_BINARY_NAMES:
+                    binary = root / name
+                    binary.write_bytes((name + " release binary").encode())
+                    output.add(binary, arcname="release/bin/" + name)
+                    binaries[name] = {"sha256": under_test.hash_file(binary)}
+            provenance = json.dumps(
+                {
+                    "distro_id": "release-build-host",
+                    "build_id": "build_id",
+                    "build_command": f"bazel build archive-dist-stripped {release_local_suffix()}",
+                    "binaries": binaries,
+                }
+            )
+            self.assertEqual(
+                {name: binary["sha256"] for name, binary in binaries.items()},
+                under_test.validate_release_binary_provenance_against_archive(
+                    provenance, archive, "build_id"
+                ),
+            )
+            binaries["mongos"]["sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "hash mismatch for mongos"):
+                under_test.validate_release_binary_provenance_against_archive(
+                    json.dumps({**json.loads(provenance), "binaries": binaries}),
+                    archive,
+                    "build_id",
+                )
+
     def test_archive_fallback_checks_captured_distro_against_task(self) -> None:
         compile_tasks = yaml.safe_load(
             workspace_file_path("etc/evergreen_yml_components/tasks/compile_tasks.yml").read_text()

@@ -87,3 +87,15 @@ py_test(
         ),
     ],
 )
+
+py_test(
+    name = "test_package_test_installed_provenance",
+    size = "small",
+    srcs = ["test_package_test_installed_provenance.py"],
+    data = [
+        "//buildscripts:package_test.py",
+        "//buildscripts:package_test_internal.py",
+    ],
+    visibility = ["//visibility:public"],
+    deps = ["//buildscripts:package_test_installed_provenance"],
+)

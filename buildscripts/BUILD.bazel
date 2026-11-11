@@ -309,3 +309,17 @@ py_library(
         ],
     }),
 )
+
+py_library(
+    name = "package_test_installed_provenance",
+    srcs = ["package_test_installed_provenance.py"],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [
+        "package_test.py",
+        "package_test_internal.py",
+    ],
+    visibility = ["//buildscripts/tests:__pkg__"],
+)
