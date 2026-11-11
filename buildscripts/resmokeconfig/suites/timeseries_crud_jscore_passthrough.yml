@@ -52,6 +52,7 @@ selector:
   - jstests/core/write/find_and_modify/find_and_modify_empty_update.js
   - jstests/core/write/find_and_modify/find_and_modify_invalid_query_params.js
   - jstests/core/write/find_and_modify/find_and_modify_server7660.js
+  - jstests/core/write/update/update_positional_child_with_conflict.js
   # updateOne sort.
   - jstests/core/write/update/updateOne_sort.js
   # Uses updateOne with a sort, and $planCacheStats must be the first pipeline stage.
