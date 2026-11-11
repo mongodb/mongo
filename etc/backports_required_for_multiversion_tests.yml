@@ -71,6 +71,8 @@ last-patch:
       ticket: SERVER-131326
     - test_file: jstests/core/query/query_settings/query_settings_raw_data.js
       ticket: SERVER-112940
+    - test_file: jstests/core/query/update/update_positional_child_with_conflict.js
+      ticket: SERVER-136887
     - test_file: jstests/core/query/where/where_system_js.js
       ticket: SERVER-130167
     - test_file: jstests/core/timeseries/ddl/reindex_timeseries.js
@@ -238,6 +240,8 @@ last-continuous:
       ticket: SERVER-130247
     - test_file: jstests/core/query/sparse_index_supports_ne_null.js
       ticket: SERVER-125555
+    - test_file: jstests/core/query/update/update_positional_child_with_conflict.js
+      ticket: SERVER-136887
     - test_file: jstests/core/query/where/where_system_js.js
       ticket: SERVER-130167
     - test_file: jstests/core/timeseries/ddl/reindex_timeseries.js
@@ -709,6 +713,8 @@ last-lts:
       ticket: SERVER-29449
     - test_file: jstests/core/query/sparse_index_supports_ne_null.js
       ticket: SERVER-125555
+    - test_file: jstests/core/query/update/update_positional_child_with_conflict.js
+      ticket: SERVER-136887
     - test_file: jstests/core/query/update/update_set_unset.js
       ticket: SERVER-103960
     - test_file: jstests/core/query/where/where_system_js.js

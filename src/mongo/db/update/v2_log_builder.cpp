@@ -77,9 +77,11 @@ void V2LogBuilder::addNodeAtPathHelper(const RuntimeUpdatePath& path,
                                        diff_tree::Node* root,
                                        std::unique_ptr<diff_tree::Node> nodeToAdd,
                                        boost::optional<size_t> idxOfFirstNewComponent) {
-    invariant(root->type() == diff_tree::NodeType::kArray ||
-              root->type() == diff_tree::NodeType::kDocumentSubDiff ||
-              root->type() == diff_tree::NodeType::kDocumentInsert);
+    uassert(13688702,
+            "Conflict in node type",
+            root->type() == diff_tree::NodeType::kArray ||
+                root->type() == diff_tree::NodeType::kDocumentSubDiff ||
+                root->type() == diff_tree::NodeType::kDocumentInsert);
 
     // If our path is a.b.c.d and the first new component is "b" then we are dealing with a
     // newly created path for components b, c and d.
