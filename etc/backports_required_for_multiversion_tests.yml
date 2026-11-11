@@ -77,6 +77,8 @@ last-patch:
       ticket: SERVER-130167
     - test_file: jstests/core/timeseries/ddl/reindex_timeseries.js
       ticket: SERVER-127051
+    - test_file: jstests/core/timeseries/ddl/timeseries_create_simple_collation.js
+      ticket: SERVER-138665
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield.js
       ticket: SERVER-121084
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield_subfield.js
@@ -246,6 +248,8 @@ last-continuous:
       ticket: SERVER-130167
     - test_file: jstests/core/timeseries/ddl/reindex_timeseries.js
       ticket: SERVER-127051
+    - test_file: jstests/core/timeseries/ddl/timeseries_create_simple_collation.js
+      ticket: SERVER-138665
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield.js
       ticket: SERVER-121084
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield_subfield.js
@@ -731,6 +735,8 @@ last-lts:
       ticket: SERVER_89698
     - test_file: jstests/core/timeseries/ddl/timeseries_collmod_timeseries_options.js
       ticket: SERVER-108801
+    - test_file: jstests/core/timeseries/ddl/timeseries_create_simple_collation.js
+      ticket: SERVER-138665
     - test_file: jstests/core/timeseries/ddl/timeseries_drop_legacy.js
       ticket: SERVER-94829
     - test_file: jstests/core/timeseries/ddl/timeseries_index_partial.js
