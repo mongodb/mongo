@@ -154,6 +154,12 @@ void schemaValidationFailed(CollectionValidation::ValidateState* state,
 // Checks that 'control.count' matches the actual number of measurements in a closed bucket.
 Status _validateTimeseriesCount(const BSONObj& control, int bucketCount, int version) {
     if (version == 1) {
+        // Uncompressed v1 buckets are never written with a 'control.count' by the server, so its
+        // presence (with any value) implies a direct user write. Reject any count as invalid.
+        if (control.hasField(timeseries::kBucketControlCountFieldName)) {
+            return Status(ErrorCodes::BadValue,
+                          "Unexpected 'control.count' in an uncompressed (version 1) bucket");
+        }
         return Status::OK();
     }
     long long controlCount;

@@ -267,6 +267,11 @@ void validateBucketData(const TimeseriesOptions& timeseriesOptions,
     };
 
     if (bucketVersion == timeseries::kTimeseriesControlUncompressedVersion) {
+        // Uncompressed v1 buckets are never written with a 'control.count' by the server, so its
+        // presence implies a direct user write. Reject it regardless of value.
+        uassert(ErrorCodes::BadValue,
+                "Unexpected 'control.count' in an uncompressed (version 1) bucket",
+                controlCount.eoo());
         _validateUncompressedBucketData(
             timeseriesOptions, collator, dataFields, controlMinFields, controlMaxFields);
     } else {

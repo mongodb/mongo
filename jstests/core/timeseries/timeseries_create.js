@@ -260,8 +260,7 @@ testTimeseriesNamespaceExists((testDB, collName) => {
                 "_id": ObjectId("65f9972047423af45aeafc67"),
                 "a": 1
             },
-            max: {time: timestamp, "_id": ObjectId("65f9972047423af45aeafc67"), "a": 1},
-            count: 1
+            max: {time: timestamp, "_id": ObjectId("65f9972047423af45aeafc67"), "a": 1}
         },
         data: {
             "time": {"0": timestamp},
