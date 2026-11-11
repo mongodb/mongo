@@ -244,7 +244,8 @@ testTimeseriesNamespaceExists((testDB, collName) => {
                 "a": 1
             },
             max: {time: timestamp, "_id": ObjectId("65f9972047423af45aeafc67"), "a": 1},
-            count: 1
+            // Only compressed buckets carry 'control.count'; it is rejected on uncompressed (v1).
+            ...(useCompressedBuckets ? {count: 1} : {}),
         },
         data: {
             "time": useCompressedBuckets ? BinData(7, "CQAAVfZWjgEAAAA=") : {"0": timestamp},
