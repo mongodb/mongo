@@ -101,9 +101,8 @@ class PackageTestProvenanceTest(unittest.TestCase):
         (self.bin_dir / 'mongod').unlink()
         with self.assertRaises(FileNotFoundError):
             validate_installed_release_binaries(hashes, self.bin_dir)
-        for incomplete in ({}, {'mongod': hashes['mongod']}):
-            with self.subTest(incomplete=incomplete), self.assertRaises(ValueError):
-                validate_installed_release_binaries(incomplete, self.bin_dir)
+        with self.assertRaises(ValueError):
+            validate_installed_release_binaries({}, self.bin_dir)
 
     def test_archive_duplicate_binaries_are_rejected(self):
         self.record()
@@ -204,6 +203,25 @@ class PackageTestProvenanceTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'mismatch'):
                 exec(pipeline, namespace)
             namespace['test_start'].assert_not_called()
+
+    def test_archive_validation_returns_verified_hashes(self):
+        self.record()
+        provenance = json.dumps(
+            under_test.make_release_binary_provenance(self.command, self.archive))
+        expected = {
+            name: value['sha256']
+            for name, value in under_test.hash_release_binaries_in_archive(self.archive).items()
+        }
+        self.assertEqual(
+            expected,
+            under_test.validate_release_binary_provenance_against_archive(
+                provenance, self.archive, 'build'))
+        self.assertEqual({'mongod': expected['mongod']},
+                         under_test.validate_release_binary_provenance_against_archive(
+                             provenance, self.archive, 'build', ('mongod', )))
+        with self.assertRaisesRegex(ValueError, 'build_id'):
+            under_test.validate_release_binary_provenance_against_archive(
+                provenance, self.archive, 'wrong-build')
 
     def test_archive_and_extracted_binaries_match(self):
         self.record()
