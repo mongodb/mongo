@@ -4,6 +4,9 @@ import subprocess
 
 import SCons
 
+# Keep SCons' Popen-compatible helper for the version probe's streamed output.
+# pylint: disable=protected-access
+
 # Helper functions for generic toolchain things go here
 
 
@@ -13,9 +16,10 @@ def get_toolchain_ver(env, tool):
     verstr = "version unknown"
     proc = None
     if env.ToolchainIs('clang', 'gcc'):
-        proc = SCons.Action._subproc(env, env.subst("${%s} --version" % tool),
-                                     stdout=subprocess.PIPE, stderr='devnull', stdin='devnull',
-                                     universal_newlines=True, error='raise', shell=True)
+        command = [str(arg) for arg in env.subst_list("${%s} --version" % tool)[0]]
+        proc = SCons.Action._subproc(env, command, stdout=subprocess.PIPE, stderr='devnull',
+                                     stdin='devnull', universal_newlines=True, error='raise',
+                                     shell=False)
         verstr = proc.stdout.readline()
 
     elif env.ToolchainIs('msvc') and env.TargetOSIs('windows'):
