@@ -142,9 +142,9 @@ poetry(
     wheel_only_packages = ["cryptography"],
 )
 
-load("@aspect_rules_js//js:toolchains.bzl", "DEFAULT_NODE_VERSION", "rules_js_register_toolchains")
+load("@aspect_rules_js//js:toolchains.bzl", "rules_js_register_toolchains")
 
-rules_js_register_toolchains(node_version = DEFAULT_NODE_VERSION)
+rules_js_register_toolchains(node_version = "22.23.4")
 
 load("@aspect_rules_js//npm:repositories.bzl", "npm_translate_lock")
 
