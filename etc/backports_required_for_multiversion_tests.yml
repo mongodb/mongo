@@ -1057,6 +1057,10 @@ last-continuous:
     ticket: SERVER-121207
   - test_file: jstests/sharding/resharding_recipient_buildindex_stepup_deadlock.js
     ticket: SERVER-127745
+  - test_file: jstests/core/index/wildcard/compound_wildcard_index_residual.js
+    ticket: SERVER-83322
+  - test_file: jstests/core/index/wildcard/wildcard_index_basic_index_bounds.js
+    ticket: SERVER-83322
   - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
     ticket: SERVER-137004
   - test_file: jstests/sharding/vector_clock_unauthenticated_internal_client.js
@@ -2144,6 +2148,10 @@ last-lts:
     ticket: SERVER-121207
   - test_file: jstests/sharding/resharding_recipient_buildindex_stepup_deadlock.js
     ticket: SERVER-127745
+  - test_file: jstests/core/index/wildcard/compound_wildcard_index_residual.js
+    ticket: SERVER-83322
+  - test_file: jstests/core/index/wildcard/wildcard_index_basic_index_bounds.js
+    ticket: SERVER-83322
   - test_file: jstests/core/json_schema/encrypt_keyid_long_pointer.js
     ticket: SERVER-137004
   - test_file: jstests/sharding/vector_clock_unauthenticated_internal_client.js
