@@ -13,6 +13,12 @@ py_test(
 )
 
 py_test(
+    name = "test_crypt_run_tests",
+    srcs = ["test_crypt_run_tests.py"],
+    data = ["//evergreen:crypt_run_tests.sh"],
+)
+
+py_test(
     name = "test_evergreen_ppc64le_cross",
     srcs = [
         "test_evergreen_ppc64le_cross.py",

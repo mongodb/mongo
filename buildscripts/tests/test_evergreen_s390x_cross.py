@@ -563,7 +563,12 @@ class S390xCrossSchedulingTest(unittest.TestCase):
                     build_distro = (
                         self.ARM_DISTROS[variant_name]
                         if task_name
-                        in {"compile_mongor", "crypt_create_lib", "stitch_support_create_lib"}
+                        in {
+                            "compile_mongor",
+                            "crypt_create_lib",
+                            "crypt_lib_package",
+                            "stitch_support_create_lib",
+                        }
                         else large_distro
                     )
                     expected_distro = (
@@ -572,6 +577,43 @@ class S390xCrossSchedulingTest(unittest.TestCase):
                         else build_distro
                     )
                     self.assertEqual([expected_distro], entry.get("distros", variant["run_on"]))
+
+    def test_crypt_release_artifacts_are_validated_on_native_hosts(self) -> None:
+        consumer = self.tasks["cross_crypt_run_tests"]
+        producer = self.tasks["cross_archive_crypt_tests"]
+        for task in (consumer, producer):
+            for command in task["commands"]:
+                if function_name := command.get("func"):
+                    self.assertTrue(function_name in self.functions, function_name)
+        self.assertIn({"name": "crypt_create_lib"}, consumer["depends_on"])
+        self.assertIn({"name": producer["name"]}, consumer["depends_on"])
+        self.assertFalse(any(c.get("func") == "bazel compile" for c in consumer["commands"]))
+        fetch = next(c for c in consumer["commands"] if c.get("command") == "s3.get")
+        release_upload = next(
+            c
+            for c in self.tasks["crypt_create_lib"]["commands"]
+            if c.get("command") == "s3.put"
+            and c["params"].get("display_name") == "Mongo crypt Library"
+        )
+        self.assertEqual(release_upload["params"]["remote_file"], fetch["params"]["remote_file"])
+        compile_vars = next(
+            c["vars"] for c in producer["commands"] if c.get("func") == "bazel compile"
+        )
+        self.assertTrue(compile_vars["compiling_for_test"])
+        self.assertIn("--config=evg_crypt_test", compile_vars["bazel_args"])
+        run = next(c for c in consumer["commands"] if c.get("type") == "test")
+        self.assertIn("--require-unittests", run["params"]["args"])
+        for variant_name, native_distro in self.STATIC_VARIANTS.items():
+            variant = self.variants[variant_name]
+            entries = {entry["name"]: entry for entry in variant["tasks"]}
+            with self.subTest(variant=variant_name):
+                self.assertEqual("--symbols-only", variant["expansions"]["crypt_run_tests_flags"])
+                self.assertEqual([native_distro], entries[consumer["name"]]["distros"])
+                self.assertEqual(
+                    [self.ARM_DISTROS[variant_name]], entries[producer["name"]]["distros"]
+                )
+                for task_name in ("crypt_push", "save_waterfall_artifacts_crypt_shared"):
+                    self.assertIn({"name": consumer["name"]}, entries[task_name]["depends_on"])
 
     def test_static_variants_retain_native_integration_coverage(self) -> None:
         expected = {"cross_" + suite for suite in self.INTEGRATION_SUITES}
@@ -635,6 +677,7 @@ class S390xCrossSchedulingTest(unittest.TestCase):
                 for task_name in (
                     "cross_archive_integration_tests",
                     "cross_archive_stitch_support_tests",
+                    "cross_archive_crypt_tests",
                     "cross_archive_unittests",
                 ):
                     with self.subTest(variant=variant_name, task=task_name):
