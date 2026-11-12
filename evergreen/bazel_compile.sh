@@ -142,7 +142,13 @@ BASE_FLAGS+=" ${bazel_compile_flags:-} ${task_compile_flags:-} ${patch_compile_f
 RELEASE_EXECUTION_LOG_FLAGS=""
 RELEASE_LOCAL_SAFETY_FLAGS=""
 SHOULD_ENFORCE_RELEASE_LOCAL_BUILD=false
-if [[ "${is_patch:-}" != "true" || "${is_release:-false}" != "false" ]]; then
+# SERVER-138608: release-mode developer patches in these projects retain configured
+# remote execution/cache settings. Every non-patch build keeps release-local enforcement.
+if [[ "${is_patch:-}" != "true" ||
+    ("${is_release:-false}" != "false" &&
+    "${project:-}" != "mongodb-mongo-master-nightly" &&
+    "${project:-}" != "mongodb-mongo-v9.0" &&
+    "${project:-}" != "mongodb-mongo-v9.0-staging") ]]; then
     SHOULD_ENFORCE_RELEASE_LOCAL_BUILD=true
 fi
 echo "Release-local build enforcement: ${SHOULD_ENFORCE_RELEASE_LOCAL_BUILD} (is_patch=${is_patch:-}, is_release=${is_release:-false})"

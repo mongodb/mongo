@@ -1,5 +1,6 @@
 import ast
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -192,6 +193,90 @@ assert result['status'] == 'fail'
 
 
 class PackageTestProvenanceTest(unittest.TestCase):
+    def test_release_provenance_eligibility_across_projects(self) -> None:
+        source = workspace_file_path("buildscripts/package_test.py").read_text()
+        validation_function = next(
+            node
+            for node in ast.parse(source).body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "should_validate_package_build_provenance"
+        )
+        namespace = {
+            "os": os,
+            "logging": logging,
+            "should_require_release_binary_provenance": under_test.should_require_release_binary_provenance,
+        }
+        exec(
+            compile(
+                ast.Module(body=[validation_function], type_ignores=[]), "package_test.py", "exec"
+            ),
+            namespace,
+        )
+        for project, exempt in (
+            ("mongodb-mongo-master-nightly", True),
+            ("mongodb-mongo-v9.0", True),
+            ("mongodb-mongo-v9.0-staging", True),
+            ("mongodb-mongo-v8.3", False),
+            ("mongodb-mongo-v9.0-other", False),
+            ("mongo-release", False),
+        ):
+            for is_patch, is_release in (
+                ("true", "true"),
+                ("true", "false"),
+                ("false", "false"),
+                ("false", "true"),
+            ):
+                for task in ("archive_dist_test", "package", "crypt_create_lib"):
+                    required = is_patch != "true" or (is_release != "false" and not exempt)
+                    creates = required and (task != "package" or project == "mongo-release")
+                    with (
+                        self.subTest(
+                            project=project, is_patch=is_patch, is_release=is_release, task=task
+                        ),
+                        mock.patch.dict(
+                            os.environ,
+                            {
+                                "project": project,
+                                "is_patch": is_patch,
+                                "is_release": is_release,
+                                "task_name": task,
+                            },
+                        ),
+                    ):
+                        self.assertEqual(
+                            required, namespace["should_validate_package_build_provenance"]()
+                        )
+                        self.assertEqual(
+                            creates, under_test.should_create_release_binary_provenance()
+                        )
+
+    def test_release_branch_patch_skips_local_execution_provenance(self) -> None:
+        for project in ("mongodb-mongo-v9.0", "mongodb-mongo-v9.0-staging"):
+            for task in ("archive_dist_test", "crypt_create_lib"):
+                with (
+                    self.subTest(project=project, task=task),
+                    tempfile.TemporaryDirectory() as temp_dir,
+                    mock.patch.dict(
+                        os.environ,
+                        {
+                            "project": project,
+                            "is_patch": "true",
+                            "is_release": "true",
+                            "task_name": task,
+                        },
+                    ),
+                ):
+                    root = Path(temp_dir)
+                    output_file = root / "release_binary_provenance.json"
+                    output_file.write_text("stale provenance")
+                    under_test.create_provenance_file(
+                        root / "missing-command",
+                        root / "missing-archive",
+                        output_file,
+                        root / "missing-execution-log",
+                    )
+                    self.assertFalse(output_file.exists())
+
     def test_toolchain_provenance_checks_recorded_versions(self) -> None:
         toolchain = {
             "target_os": "linux",

@@ -23,6 +23,8 @@ class BazelCompileTest(unittest.TestCase):
         *,
         distro: str | None,
         expected_capture: bool = True,
+        expected_release_log: str | None = None,
+        expected_remote: bool | None = None,
         windows: bool = WINDOWS,
         **expansions: str,
     ) -> tuple[subprocess.CompletedProcess, str]:
@@ -43,6 +45,7 @@ class BazelCompileTest(unittest.TestCase):
                     "bazel_evergreen_shutils::ensure_server_and_print_pid() { :; }\n"
                     "bazel_evergreen_shutils::bazel_get_binary_path() { echo fake-bazel; }\n"
                     "bazel_evergreen_shutils::retry_bazel_cmd() {\n"
+                    '  printf "%s\\n" "$*" >> commands.log\n'
                     '  case "$*" in\n'
                     "    *//bazel/config:toolchain_provenance*)\n"
                     "      echo capture >> build.log\n"
@@ -84,15 +87,87 @@ class BazelCompileTest(unittest.TestCase):
             )
             log = src / "build.log"
             if result.returncode == 0:
-                captured_distro = src / ".bazel_provenance_build_invocation.distro_id"
-                self.assertEqual(f"{distro}\n", captured_distro.read_text())
+                invocation_name = (
+                    ".bazel_crypt_build_invocation"
+                    if env["task_name"] == "crypt_create_lib"
+                    else ".bazel_provenance_build_invocation"
+                )
+                captured_distro = src / f"{invocation_name}.distro_id"
+                if env["task_name"] != "package" or env["project"].startswith("mongo-release"):
+                    self.assertEqual(f"{distro}\n", captured_distro.read_text())
+                else:
+                    self.assertFalse(captured_distro.exists())
                 capture_path = src / ".bazel_toolchain_provenance.json"
                 self.assertEqual(expected_capture, capture_path.exists())
                 if expected_capture:
                     self.assertEqual(
                         {"compiler_version": "19.1.7"}, json.loads(capture_path.read_text())
                     )
+                if expected_release_log is not None:
+                    invocation = (src / ".bazel_build_invocation").read_text()
+                    if expected_release_log:
+                        self.assertIn(
+                            f"--execution_log_compact_file={expected_release_log}", invocation
+                        )
+                    else:
+                        self.assertNotIn("--execution_log_compact_file=", invocation)
+                if expected_remote is not None:
+                    commands = (src / "commands.log").read_text().splitlines()
+                    self.assertEqual(1 if windows else 2, len(commands))
+                    for command in commands:
+                        options = command.split()
+                        self.assertIn("--remote_executor=grpcs://remote.example.invalid", options)
+                        for local_option in (
+                            "--remote_executor=",
+                            "--noremote_accept_cached",
+                            "--remote_upload_local_results=false",
+                            "--modify_execution_info=.*=+no-cache",
+                        ):
+                            self.assertEqual(not expected_remote, local_option in options, command)
             return result, log.read_text() if log.exists() else ""
+
+    def test_release_patch_execution_policy_across_projects(self) -> None:
+        for project, exempt in (
+            ("mongodb-mongo-master-nightly", True),
+            ("mongodb-mongo-v9.0", True),
+            ("mongodb-mongo-v9.0-staging", True),
+            ("mongodb-mongo-v8.3", False),
+            ("mongodb-mongo-v9.0-other", False),
+            ("mongo-release", False),
+        ):
+            for is_patch, is_release in (
+                ("true", "true"),
+                ("true", "false"),
+                ("false", "false"),
+                ("false", "true"),
+            ):
+                for task in ("archive_dist_test", "package", "crypt_create_lib"):
+                    remote = is_patch == "true" and (is_release == "false" or exempt)
+                    execution_log = ""
+                    if not remote:
+                        if task == "crypt_create_lib" or (
+                            task == "package" and project == "mongo-release"
+                        ):
+                            execution_log = "release_execution_log.binpb.zst"
+                        elif task == "archive_dist_test" and project != "mongo-release":
+                            execution_log = ".bazel_release_execution_log.binpb.zst"
+                    with self.subTest(
+                        project=project, is_patch=is_patch, is_release=is_release, task=task
+                    ):
+                        result, log = self.run_compile(
+                            distro="release-build-host",
+                            expected_release_log=execution_log,
+                            expected_remote=remote,
+                            project=project,
+                            task_name=task,
+                            is_patch=is_patch,
+                            is_release=is_release,
+                            evergreen_remote_exec="on",
+                            MONGO_VERSION_OVERRIDE="9.0.0",
+                            bazel_args="--remote_executor=grpcs://remote.example.invalid",
+                        )
+                        self.assertEqual(0, result.returncode, result.stderr)
+                        self.assertEqual(self.successful_build_log, log)
 
     def test_release_profiles_fail_before_build_on_regular_or_missing_distro(self) -> None:
         for profile in ("public-release", "public-release-local", "public-release-rbe", "publish"):

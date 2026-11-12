@@ -532,6 +532,24 @@ def make_release_binary_provenance(
     return provenance
 
 
+def should_require_release_binary_provenance() -> bool:
+    """Return whether this build must provide local release binary provenance.
+
+    SERVER-138608 permits remote execution for release-mode developer patches in
+    the projects below, so those patches skip provenance that requires proof of
+    local execution without remote action-cache reuse. Non-patch builds always
+    require provenance, regardless of project or is_release.
+    """
+
+    if os.environ.get("is_patch") != "true":
+        return True
+    return os.environ.get("is_release", "false") != "false" and os.environ.get("project") not in (
+        "mongodb-mongo-master-nightly",
+        "mongodb-mongo-v9.0",
+        "mongodb-mongo-v9.0-staging",
+    )
+
+
 def should_create_release_binary_provenance() -> bool:
     """Return whether this task should create release binary provenance."""
 
@@ -549,11 +567,12 @@ def release_binary_provenance_skip_reason() -> str | None:
             f"(project={os.environ.get('project', '')})"
         )
 
-    if os.environ.get("is_patch") == "true" and os.environ.get("is_release", "false") == "false":
+    if not should_require_release_binary_provenance():
         return (
-            "ordinary patch build "
+            "patch build "
             f"(is_patch={os.environ.get('is_patch')}, "
-            f"is_release={os.environ.get('is_release', 'false')})"
+            f"is_release={os.environ.get('is_release', 'false')}, "
+            f"project={os.environ.get('project', '')})"
         )
 
     return None
