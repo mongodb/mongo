@@ -188,8 +188,7 @@ int32_t computeDamageOnObject(const BSONObj& preImageRoot,
                               BufBuilder* bufBuilder,
                               size_t offsetRoot,
                               bool mustCheckExistenceForInsertOperations) {
-    const DocumentDiffTables tables =
-        buildObjDiffTables(reader, mustCheckExistenceForInsertOperations);
+    DocumentDiffTables tables = buildObjDiffTables(reader, mustCheckExistenceForInsertOperations);
     int32_t diffSize = 0;
     // Reserves four bytes for the total size. Stores the offset instead of the actual pointer in
     // case the buffer grows and invalidates the pointer. Will update the value at the end.
@@ -236,6 +235,11 @@ int32_t computeDamageOnObject(const BSONObj& preImageRoot,
             // Field is not modified.
             continue;
         }
+
+        // The diff names a field once. Apply that entry to the first stored element with the
+        // name, then drop it so later elements with the same name stay as they are.
+        auto modification = std::move(it->second);
+        tables.fieldMap.erase(it);
 
         visit(OverloadedVisitor{
                   [&](Delete) {
@@ -285,7 +289,7 @@ int32_t computeDamageOnObject(const BSONObj& preImageRoot,
                                                            mustCheckExistenceForInsertOperations);
                       }
                   }},
-              it->second);
+              modification);
     }
 
     for (auto&& elt : tables.fieldsToInsert) {
@@ -482,7 +486,7 @@ public:
                            BSONObjBuilder* builder) {
         // First build some tables so we can quickly apply the diff. We shouldn't need to examine
         // the diff again once this is done.
-        const DocumentDiffTables tables =
+        DocumentDiffTables tables =
             buildObjDiffTables(reader, _mustCheckExistenceForInsertOperations);
 
         if (!_mustCheckExistenceForInsertOperations && tables.insertOnly) {
@@ -506,6 +510,11 @@ public:
                 continue;
             }
             FieldRef::FieldRefTempAppend tempAppend(*path, elt.fieldNameStringData());
+
+            // The diff names a field once. Apply that entry to the first stored element with the
+            // name, then drop it so later elements with the same name are copied unchanged.
+            auto modification = std::move(it->second);
+            tables.fieldMap.erase(it);
 
             visit(
                 OverloadedVisitor{
@@ -586,7 +595,7 @@ public:
                         // field cannot appear in both the sub-diff and insert section.
                     },
                 },
-                it->second);
+                modification);
         }
 
         // Whether we have already determined whether indexes are affected for the base path; that
