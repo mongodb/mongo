@@ -40,9 +40,10 @@ class EvergreenS390xCrossTest(unittest.TestCase):
                 tasks = {task["name"]: task for task in variant["tasks"]}
                 cross = tasks["compile_s390x_cross_and_package_TG"]
                 distro = variant["expansions"]["s390x_cross_distro"]
-                self.assertEqual(
-                    cross["distros"],
-                    [f"release-{'rhel82' if distro == 'rhel8' else 'rhel90'}-arm64-large"])
+                self.assertEqual(cross["distros"], [
+                    "release-rhel8.8-arm64-r8g-4xlarge"
+                    if distro == "rhel8" else "release-rhel90-arm64-large"
+                ])
                 self.assertIn({"name": "archive_s390x_native_venv"}, cross["depends_on"])
                 for dependency in self.tasks["compile_dist_test"]["depends_on"]:
                     self.assertIn(dependency, cross["depends_on"])
