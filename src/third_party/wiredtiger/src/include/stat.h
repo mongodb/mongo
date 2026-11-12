@@ -435,6 +435,7 @@ struct __wt_connection_stats {
     int64_t block_remap_file_resize;
     int64_t block_remap_file_write;
     int64_t block_first_srch_walk_time;
+    int64_t eviction_interupted_by_app;
     int64_t cache_eviction_app_time;
     int64_t cache_eviction_app_threads_fill_ratio_lt_25;
     int64_t cache_eviction_app_threads_fill_ratio_25_50;
@@ -1034,8 +1035,12 @@ struct __wt_connection_stats {
     int64_t thread_read_active;
     int64_t thread_write_active;
     int64_t application_cache_ops;
+    int64_t application_cache_interruptible_ops;
+    int64_t application_cache_uninterruptible_ops;
     int64_t application_evict_snapshot_refreshed;
     int64_t application_cache_time;
+    int64_t application_cache_interruptible_time;
+    int64_t application_cache_uninterruptible_time;
     int64_t txn_release_blocked;
     int64_t conn_close_blocked_lsm;
     int64_t dhandle_lock_blocked;
@@ -1469,6 +1474,8 @@ struct __wt_session_stats {
     int64_t write_time;
     int64_t lock_schema_wait;
     int64_t cache_time;
+    int64_t cache_time_interruptible;
+    int64_t cache_time_mandatory;
 };
 
 /* Statistics section: END */

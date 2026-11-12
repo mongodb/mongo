@@ -856,6 +856,7 @@ idx
 ie
 iface
 ifdef's
+iff
 iiSii
 iiiS
 iiii
@@ -881,6 +882,7 @@ inmem
 inmemory
 inserters
 instantiation
+interruptible
 intl
 intnum
 intpack
