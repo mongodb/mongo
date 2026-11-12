@@ -57,4 +57,14 @@ struct DamageEvent {
 
 using DamageVector = std::vector<DamageEvent>;
 
+/**
+ * Applies 'damages' to the bytes of 'oldRecord' and returns the resulting record.
+ * 'targetOffset' is an offset in that result. The unchanged bytes before each event are copied
+ * from 'oldRecord'; the replacement bytes are copied from 'damageSource'.
+ */
+std::vector<char> applyDamageVector(const char* oldRecord,
+                                    int oldSize,
+                                    const char* damageSource,
+                                    const DamageVector& damages);
+
 }  // namespace MONGO_MOD_PUBLIC mongo

@@ -41,7 +41,6 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
-#include <numeric>
 #include <utility>
 
 #include <boost/move/utility_core.hpp>
@@ -426,43 +425,11 @@ StatusWith<RecordData> EphemeralForTestRecordStore::_updateWithDamages(
     stdx::lock_guard<stdx::recursive_mutex> lock(_data->mutex);
 
     EphemeralForTestRecord* oldRecord = recordFor(lock, loc);
-    const int len = std::accumulate(
-        damages.begin(), damages.end(), oldRecord->size, [](int bytes, const auto& damage) {
-            return bytes + damage.sourceSize - damage.targetSize;
-        });
-
-    EphemeralForTestRecord newRecord(len);
-
     ru.registerChange(std::make_unique<RemoveChange>(_data, loc, *oldRecord));
 
-    char* root = newRecord.data.get();
-    char* old = oldRecord->data.get();
-    DamageVector::const_iterator where = damages.begin();
-    const DamageVector::const_iterator end = damages.end();
-    // Since the 'targetOffset' is referring to the location in the new record, we need to subtract
-    // the accumulated change of size by the damages to get the offset in the old record.
-    int diffSize = 0;
-    int curSize = 0;
-    int oldOffset = 0;
-    for (; where != end; ++where) {
-        // First copies all bytes before the damage from the old record.
-        // Bytes between the current location in the oldRecord and the start of the damage.
-        auto oldSize = (where->targetOffset - diffSize) - oldOffset;
-        std::memcpy(root + curSize, old + oldOffset, oldSize);
-
-        // Then copies from the damage source according to the damage event info.
-        const char* sourcePtr = damageSource + where->sourceOffset;
-        char* targetPtr = root + where->targetOffset;
-        std::memcpy(targetPtr, sourcePtr, where->sourceSize);
-
-        // Moves after the current damaged area in the old record. Updates the size difference due
-        // to the current damage. Increases the current size in the new record.
-        oldOffset = where->targetOffset - diffSize + where->targetSize;
-        diffSize += where->sourceSize - where->targetSize;
-        curSize += oldSize + where->sourceSize;
-    }
-    // Copies the rest of the old record.
-    std::memcpy(root + curSize, old + oldOffset, oldRecord->size - oldOffset);
+    auto applied = applyDamageVector(oldRecord->data.get(), oldRecord->size, damageSource, damages);
+    EphemeralForTestRecord newRecord(static_cast<int>(applied.size()));
+    std::memcpy(newRecord.data.get(), applied.data(), applied.size());
 
     *oldRecord = newRecord;
 
