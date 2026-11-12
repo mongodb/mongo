@@ -13,7 +13,7 @@ class Ppc64leCrossSchedulingTest(cross_tests.S390xCrossSchedulingTest):
         "enterprise-rhel-10-ppc64le": "rhel10-power-large",
     }
     ARM_DISTROS = {
-        "enterprise-rhel-81-ppc64le": "rhel8.8-arm64-m8g-4xlarge",
+        "enterprise-rhel-81-ppc64le": "rhel8.8-arm64-r8g-4xlarge",
         "enterprise-rhel-9-ppc64le": "rhel93-arm64-m8g-4xlarge",
         "enterprise-rhel-10-ppc64le": "rhel10.0-arm64-large",
     }

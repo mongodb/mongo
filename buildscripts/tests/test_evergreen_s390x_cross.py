@@ -21,7 +21,7 @@ STATIC_VARIANTS = {
     "enterprise-rhel-10-s390x": "rhel10-zseries-large",
 }
 ARM_DISTROS = {
-    "enterprise-rhel-83-s390x": "rhel8.8-arm64-m8g-4xlarge",
+    "enterprise-rhel-83-s390x": "rhel8.8-arm64-r8g-4xlarge",
     "enterprise-rhel-9-s390x": "rhel93-arm64-m8g-4xlarge",
     "enterprise-rhel-10-s390x": "rhel10.0-arm64-large",
 }
