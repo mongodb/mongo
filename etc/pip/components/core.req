@@ -2,7 +2,7 @@
 psutil <= 5.8.0
 pymongo == 4.3.3
 PyYAML == 5.3.1 # Pinned due to SERVER-79126 and linked BF
-types-PyYAML == 6.0.12.20261103  # Pinned exactly: 6.0.12.20261111 typed yaml.compose() and broke mypy on buildscripts/idl
+types-PyYAML == 6.0.12.20250915  # Last Python 3.9-compatible release; newer stubs also break IDL mypy (SERVER-139185).
 requests >= 2.0.0, <= 2.26.0
 tenacity >= 5  # Used by buildscripts/mongosymb.py; was a transitive dep of evergreen.py <=3.4.4, dropped in 3.11.3
 typing-extensions >= 3.7.4
