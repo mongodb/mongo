@@ -48,6 +48,7 @@
 #include "mongo/shell/shell_utils_launcher.h"
 #include "mongo/util/errno_util.h"
 #include "mongo/util/file.h"
+#include "mongo/util/hex.h"
 #include "mongo/util/md5.hpp"
 #include "mongo/util/net/socket_utils.h"
 #include "mongo/util/password.h"
@@ -522,6 +523,19 @@ BSONObj dumpBSONAsHex(const BSONObj& a, void* data) {
     return BSON("" << bson_bin_util::toHex(a));
 }
 
+/**
+ * Convert a hex string encoded BSON into its BSONObj form.
+ */
+BSONObj hexToBSON(const BSONObj& a, void*) {
+    uassert(9174600,
+            "hexToBSON takes one argument: a hex string",
+            a.nFields() == 1 && a.firstElement().type() == String);
+
+    BufBuilder bb;
+    hexblob::decode(a.firstElement().String(), &bb);
+    return BSON("" << BSONObj(bb.release()));
+}
+
 // The name of the file to dump is provided as a string in the first
 // field of the 'a' object. Other arguments in the BSONObj are
 // ignored. The void* argument is unused.
@@ -629,6 +643,7 @@ void installShellUtilsExtended(Scope& scope) {
     scope.injectNative("getFileMode", getFileMode);
     scope.injectNative("decompressBSONColumn", decompressBSONColumn);
     scope.injectNative("dumpBSONAsHex", dumpBSONAsHex);
+    scope.injectNative("hexToBSON", hexToBSON);
     scope.injectNative("_copyFileRange", copyFileRange);
     scope.injectNative("_readDumpFile", readDumpFile);
     scope.injectNative("_getEnv", shellGetEnv);

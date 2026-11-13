@@ -30,8 +30,14 @@
 
 #include "mongo/platform/basic.h"
 
+#include <algorithm>
+#include <memory>
+#include <utility>
+
 #include "mongo/bson/json.h"
+#include "mongo/bson/mutable/damage_vector.h"
 #include "mongo/db/update/document_diff_applier.h"
+#include "mongo/db/update/document_diff_calculator.h"
 #include "mongo/db/update/document_diff_serialization.h"
 #include "mongo/db/update/document_diff_test_helpers.h"
 #include "mongo/logv2/log.h"
@@ -56,6 +62,29 @@ void checkDiff(const BSONObj& preImage, const BSONObj& expectedPost, const Diff&
     BSONObj postImageAgain = applyDiffTestHelper(postImage, diff);
     ASSERT_BSONOBJ_BINARY_EQ(postImageAgain, expectedPost);
 }
+
+/**
+ * Applies a damage vector with the storage engine's userspace loop.
+ */
+BSONObj applyDamages(const BSONObj& preImage, const DamagesOutput& damagesOutput) {
+    auto applied = applyDamageVector(preImage.objdata(),
+                                     preImage.objsize(),
+                                     damagesOutput.damageSource.get(),
+                                     damagesOutput.damages);
+    return BSONObj(applied.data()).getOwned();
+}
+
+/**
+ * Builds the oplog diff from 'preImage' and 'postImage' the way the primary does, then applies it
+ * the way the secondary does. Both the rebuilt document and the in-place damages must match
+ * 'postImage' byte for byte.
+ */
+Diff generatedOplogDiff(const BSONObj& preImage, const BSONObj& postImage) {
+    const auto diff = computeOplogDiff(preImage, postImage, 0);
+    ASSERT(diff);
+    return *diff;
+}
+
 
 TEST(DiffApplierTest, DeleteSimple) {
     const BSONObj preImage(BSON("f1" << 1 << "foo" << 2 << "f2" << 3));
@@ -352,6 +381,89 @@ TEST(DiffApplierTest, UpdateArrayOfObjectsWithUpdateOperationNonContiguous) {
     // Case where pre image 'arr' field is a scalar. Again, we set it to null.
     preImage = fromjson("{dummyA: 1, arr: 1, dummyB: 1}");
     checkDiff(preImage, fromjson("{dummyA: 1, arr: null, dummyB: 1}"), diff);
+}
+
+// The diff comes from the oplog calculator. checkDiff rebuilds the document with applyDiff.
+// computeDamages applies that same diff as byte edits and must produce the same post image.
+TEST(DiffApplierTest, CalculatedUpdateDiffRoundTripsFirstDuplicateOnly) {
+    BSONObjBuilder pre;
+    pre.append("a", 1);
+    pre.append("a", 2);
+    pre.append("b", 3);
+    BSONObjBuilder post;
+    post.append("a", "longer");
+    post.append("a", 2);
+    post.append("b", 3);
+    const BSONObj preImage = pre.obj();
+    const BSONObj postImage = post.obj();
+
+    const Diff diff = generatedOplogDiff(preImage, postImage);
+    // The calculator names "a" once. Applying that entry changes the first stored "a".
+    const BSONObj storage(BSON("v"
+                               << "longer"));
+    diff_tree::DocumentSubDiffNode expectedDiff;
+    expectedDiff.addUpdate("a", storage["v"]);
+    ASSERT_BSONOBJ_BINARY_EQ(diff, expectedDiff.serialize());
+
+    checkDiff(preImage, postImage, diff);
+
+    // computeDamages is a separate application of this diff. The byte edits must match checkDiff.
+    const auto damages = computeDamages(preImage, diff, true);
+    ASSERT_TRUE(std::any_of(
+        damages.damages.begin(), damages.damages.end(), [](const mutablebson::DamageEvent& damage) {
+            return damage.sourceSize != damage.targetSize;
+        }));
+    ASSERT_BSONOBJ_BINARY_EQ(applyDamages(preImage, damages), postImage);
+}
+
+// The diff comes from the oplog calculator. checkDiff rebuilds the document with applyDiff.
+// computeDamages applies that same diff as byte edits and must produce the same post image.
+TEST(DiffApplierTest, CalculatedDeleteDiffLeavesDuplicateFields) {
+    BSONObjBuilder pre;
+    pre.append("a", 1);
+    pre.append("a", 2);
+    pre.append("b", 3);
+    BSONObjBuilder post;
+    post.append("a", 1);
+    post.append("a", 2);
+    const BSONObj preImage = pre.obj();
+    const BSONObj postImage = post.obj();
+
+    const Diff diff = generatedOplogDiff(preImage, postImage);
+    checkDiff(preImage, postImage, diff);
+
+    // computeDamages is a separate application of this diff. The byte edits must match checkDiff.
+    ASSERT_BSONOBJ_BINARY_EQ(applyDamages(preImage, computeDamages(preImage, diff, true)),
+                             postImage);
+}
+
+// The diff is built by hand because the oplog calculator cannot express it. $unset logs
+// {d: {a: false}} through V2LogBuilder::logDeletedField. For {a: 1, a: 2, b: 3} becoming
+// {a: 2, b: 3}, computeDocDiff records an update of "a" to 2 and a delete of "a".
+// DocumentSubDiffNode::addChild throws 7693400 because those two entries share one field map, so
+// generatedOplogDiff throws instead of returning a diff. One application removes the first
+// "a" and leaves the second. A second application would remove the remaining "a".
+TEST(DiffApplierTest, HandBuiltDeleteRemovesFirstDuplicateField) {
+    BSONObjBuilder pre;
+    pre.append("a", 1);
+    pre.append("a", 2);
+    pre.append("b", 3);
+    const BSONObj preImage = pre.obj();
+
+    diff_tree::DocumentSubDiffNode diffNode;
+    diffNode.addDelete("a");
+    const Diff diff = diffNode.serialize();
+
+    BSONObjBuilder expected;
+    expected.append("a", 2);
+    expected.append("b", 3);
+    const BSONObj expectedPost = expected.obj();
+
+    ASSERT_BSONOBJ_BINARY_EQ(applyDiffTestHelper(preImage, diff), expectedPost);
+
+    // computeDamages is a separate application of this diff. The byte edits must match applyDiff.
+    ASSERT_BSONOBJ_BINARY_EQ(applyDamages(preImage, computeDamages(preImage, diff, true)),
+                             expectedPost);
 }
 
 TEST(DiffApplierTest, DiffWithDuplicateFields) {

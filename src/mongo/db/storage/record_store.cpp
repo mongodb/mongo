@@ -29,6 +29,10 @@
 
 #include "mongo/platform/basic.h"
 
+#include <cstring>
+#include <numeric>
+#include <vector>
+
 #include "mongo/db/operation_context.h"
 #include "mongo/db/storage/record_store.h"
 #include "mongo/db/storage/storage_options.h"
@@ -169,6 +173,40 @@ void CappedInsertNotifier::kill() {
 bool CappedInsertNotifier::isDead() {
     stdx::lock_guard<Latch> lk(_mutex);
     return _dead;
+}
+
+std::vector<char> applyDamageVector(const char* oldRecord,
+                                    int oldSize,
+                                    const char* damageSource,
+                                    const mutablebson::DamageVector& damages) {
+    const int len = std::accumulate(damages.begin(),
+                                    damages.end(),
+                                    oldSize,
+                                    [](int bytes, const mutablebson::DamageEvent& damage) {
+                                        return bytes + static_cast<int>(damage.sourceSize) -
+                                            static_cast<int>(damage.targetSize);
+                                    });
+
+    std::vector<char> out(static_cast<size_t>(len));
+    // 'targetOffset' is a location in the new record. Subtract the accumulated size change to
+    // find the corresponding offset in the old record.
+    int diffSize = 0;
+    int curSize = 0;
+    int oldOffset = 0;
+    for (const auto& damage : damages) {
+        const int unchanged = static_cast<int>(damage.targetOffset) - diffSize - oldOffset;
+        std::memcpy(out.data() + curSize, oldRecord + oldOffset, static_cast<size_t>(unchanged));
+        std::memcpy(out.data() + damage.targetOffset,
+                    damageSource + damage.sourceOffset,
+                    damage.sourceSize);
+        oldOffset =
+            static_cast<int>(damage.targetOffset) - diffSize + static_cast<int>(damage.targetSize);
+        diffSize += static_cast<int>(damage.sourceSize) - static_cast<int>(damage.targetSize);
+        curSize += unchanged + static_cast<int>(damage.sourceSize);
+    }
+    std::memcpy(
+        out.data() + curSize, oldRecord + oldOffset, static_cast<size_t>(oldSize - oldOffset));
+    return out;
 }
 
 }  // namespace mongo
