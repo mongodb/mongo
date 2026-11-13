@@ -3339,6 +3339,11 @@ void IndexBuildsCoordinator::_insertSortedKeysIntoIndexForResume(
     ScopedAdmissionPriority<ExecutionAdmissionContext> priority(opCtx,
                                                                 AdmissionContext::Priority::kLow);
     {
+        ScopeGuard resetReadSourceOnExit([opCtx] {
+            shard_role_details::getRecoveryUnit(opCtx)->setTimestampReadSource(
+                RecoveryUnit::ReadSource::kNoTimestamp);
+        });
+
         const NamespaceStringOrUUID dbAndUUID(replState->dbName, replState->collectionUUID);
         AutoGetCollection collLock(opCtx, dbAndUUID, MODE_IX);
 
