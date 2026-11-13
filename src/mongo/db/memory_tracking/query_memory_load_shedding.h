@@ -71,7 +71,8 @@ namespace mongo {
                                                                    PseudoRandom& prng);
 
 /**
- * Appends the load-shedding metrics to 'b'. No-op when disabled.
+ * Appends the load-shedding metrics to 'b'. No-op if the process does not support shedding.
+ * More details are included if load shedding is currently active.
  */
 void appendQueryMemoryLoadSheddingStats(ServiceContext* serviceContext, BSONObjBuilder& b);
 

@@ -210,6 +210,8 @@ public:
     // Query Execution Team Metrics
     static constexpr MetricName kQueryMemoryLoadSheddingOperationsShed =
         MetricNameMaker::make("mongodb.serverStatus.queryMemory.loadShedding.operationsShed");
+    static constexpr MetricName kQueryMemoryLoadSheddingBytesShed =
+        MetricNameMaker::make("mongodb.serverStatus.queryMemory.loadShedding.bytesShed");
     static constexpr MetricName kChangeStreamCursorsTotalOpened =
         MetricNameMaker::make("mongodb.serverStatus.metrics.changeStreams.cursor.totalOpened");
     static constexpr MetricName kChangeStreamCursorsLifespan =
