@@ -34,7 +34,7 @@ a notice will be included in
 | [gperftools]                                         | BSD-3-Clause                      | 2.9.1                                    |                      | ✗                               |
 | [gRPC (C++)]                                         | Apache-2.0                        | 1.46.6                                   |                      | ✗                               |
 | [ICU4C - International Components for Unicode C/C++] | Unicode-3.0                       | 57.1                                     | ✗                    | ✗                               |
-| [immer]                                              | BSL-1.0                           | 0b3aaf699b9d6f2e89f8e2b6d1221c307e02bda3 |                      | ✗                               |
+| [immer]                                              | BSL-1.0                           | 0.8.0                                    |                      | ✗                               |
 | [Intel® Decimal Floating-Point Math Library]         | BSD-3-Clause                      | 2.0.1                                    |                      | ✗                               |
 | [JSON Schema Store]                                  | Apache-2.0                        | 6847cfc3a17a04a7664474212db50c627e1e3408 |                      |                                 |
 | [JSON-Schema-Test-Suite]                             | MIT                               | 728066f9c5c258ba3b1804a22a5b998f2ec77ec0 |                      |                                 |
@@ -54,7 +54,7 @@ a notice will be included in
 | [SafeInt]                                            | MIT                               | 3.0.26                                   |                      | ✗                               |
 | [SCons - a Software Construction tool]               | MIT                               | 4.9.1                                    |                      |                                 |
 | [snappy]                                             | BSD-3-Clause                      | 1.1.7                                    | ✗                    | ✗                               |
-| [Snowball Stemming Algorithms (libstemmer)]          | BSD-3-Clause                      | 1.0.0                                    | ✗                    | ✗                               |
+| [Snowball Stemming Algorithms (libstemmer)]          | BSD-3-Clause                      | 1a76afa5b90c94034630951a84f79d5ccbf3c881 | ✗                    | ✗                               |
 | [timelib]                                            | MIT                               | 2026.02                                  |                      | ✗                               |
 | [Unicode Character Database]                         | Unicode-DFS-2016                  | 8.0.0                                    | ✗                    | ✗                               |
 | [valgrind.h]                                         | BSD-4-Clause                      | 3.17.0                                   |                      | ✗                               |
