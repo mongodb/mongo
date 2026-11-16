@@ -149,43 +149,6 @@ OS X
 
 Install Xcode 13.0 or newer.
 
-The macOS build profiles and Evergreen builds use Clang 12.0.1, matching Linux
-toolchain v4, and a separately pinned LLD 19.1.7 linker on both x86_64 and arm64.
-The archives are selected by host architecture. The installed developer tools
-supply the macOS SDK and Apple-specific utilities; the build profiles do not select an Xcode version.
-
-The first SCons invocation downloads and extracts the checksum-verified compiler
-and linker archives under `build/llvm-macos/`; later invocations reuse complete
-installations. No Homebrew LLVM or LLD is required. Set `LLVM_PATH` to override
-the compiler installation containing `bin/clang` and `bin/clang++`. Set `LLD_PATH`
-to override the linker installation containing `bin/ld64.lld`. A compiler override
-still uses the pinned LLD unless a linker override is also supplied.
-
-The linker is reused from the same LLVM 19.1.7 archives consumed by newer release
-branches; Clang and compiler resources still come from the LLVM 12.0.1 archive.
-The installer creates a `ld64.lld.darwinnew` wrapper for Clang 12's driver. It
-selects modern Mach-O platform arguments and dispatches to LLD 19's `ld64.lld`.
-LLD 19 supports ARM64 and newer SDK text-stub formats, including TBD v5. Changing
-the installed SDK still requires compatibility validation. LTO uses the selected
-linker's LLVM optimizer, which is newer than Clang 12's compiler optimizer.
-The LLVM profiles supply the deployment-version macro expected by newer SDK
-availability headers when the compiler only defines its macOS-specific equivalent.
-
-SCons identifies the selected LLD flavor so Clang emits the corresponding platform
-flags. It enables `-bind_at_load` only when the selected linker supports it.
-LLD 19 does not implement this option. SCons warns when eager binding is
-unavailable; missing function symbols in dependent libraries may then be detected
-when called rather than at program startup.
-The minimal archives include builtins and profiling runtimes. For sanitizer
-builds, use Xcode or an `LLVM_PATH` installation containing the needed runtimes.
-
-The toolchain can also be selected explicitly with
-`--variables-files=etc/scons/llvm_macosx.vars` for x86_64 or
-`--variables-files=etc/scons/llvm_macosx_arm.vars` for arm64. To use the Xcode
-compiler, select the corresponding `xcode_macosx.vars` or `xcode_macosx_arm.vars`
-file instead. Command-line `CC`, `CXX`, and compiler/linker flag settings retain
-their normal SCons precedence.
-
 FreeBSD
 --------------
 

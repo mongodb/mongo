@@ -822,7 +822,7 @@ def to_boolean(s):
 
 
 # Setup the command-line variables
-def variable_shlex_converter(val, env):
+def variable_shlex_converter(val):
     # If the argument is something other than a string, propagate
     # it literally.
     if not isinstance(val, str):
@@ -830,8 +830,7 @@ def variable_shlex_converter(val, env):
     parse_mode = get_option('variable-parse-mode')
     if parse_mode == 'auto':
         parse_mode = 'other' if mongo_platform.is_running_os('windows') else 'posix'
-    # Substitute strings here so Variables.Update does not flatten literal argument lists.
-    return shlex.split(env.subst(val), posix=(parse_mode == 'posix'))
+    return shlex.split(val, posix=(parse_mode == 'posix'))
 
 
 # Setup the command-line variables
@@ -961,7 +960,6 @@ env_vars.Add(
     'ARFLAGS',
     help='Sets flags for the archiver',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
@@ -993,28 +991,24 @@ env_vars.Add(
     'CCFLAGS',
     help='Sets flags for the C and C++ compiler',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'ASFLAGS',
     help='Sets assembler specific flags',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'CFLAGS',
     help='Sets flags for the C compiler',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'CPPDEFINES',
     help='Sets pre-processor definitions for C and C++',
     converter=variable_shlex_converter,
-    subst=False,
     default=[],
 )
 
@@ -1022,7 +1016,6 @@ env_vars.Add(
     'CPPPATH',
     help='Adds paths to the preprocessor search path',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
@@ -1034,7 +1027,6 @@ env_vars.Add(
     'CXXFLAGS',
     help='Sets flags for the C++ compiler',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
@@ -1125,14 +1117,12 @@ env_vars.Add(
     'FRAMEWORKPATH',
     help='Adds paths to the linker search path for darwin frameworks',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'FRAMEWORKS',
     help='Adds extra darwin frameworks to link against',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
@@ -1184,32 +1174,23 @@ env_vars.Add(
     'LIBPATH',
     help='Adds paths to the linker search path',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'LIBS',
     help='Adds extra libraries to link against',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'LINKFLAGS',
     help='Sets flags for the linker',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'LLVM_SYMBOLIZER',
     help='Name of or path to the LLVM symbolizer',
-)
-
-env_vars.Add(
-    'MACOS_LLVM_LINKER',
-    help='Linker flavor selected by the macOS LLVM variables file',
-    default='',
 )
 
 env_vars.Add(
@@ -1411,28 +1392,24 @@ env_vars.Add(
     'RPATH',
     help='Set the RPATH for dynamic libraries and executables',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'SHCCFLAGS',
     help='Sets flags for the C and C++ compiler when building shared libraries',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'SHCFLAGS',
     help='Sets flags for the C compiler when building shared libraries',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
     'SHCXXFLAGS',
     help='Sets flags for the C++ compiler when building shared libraries',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
@@ -1444,7 +1421,6 @@ env_vars.Add(
     'SHLINKFLAGS',
     help='Sets flags for the linker when building shared libraries',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
@@ -1452,7 +1428,6 @@ env_vars.Add(
     help=
     'Adds additional flags for shared links without overwriting tool configured SHLINKFLAGS values',
     converter=variable_shlex_converter,
-    subst=False,
 )
 
 env_vars.Add(
@@ -2962,7 +2937,7 @@ elif env.TargetOSIs('windows'):
     # If the user set a /DEBUG flag explicitly, don't add
     # another. Otherwise use the standard /DEBUG flag, since we always
     # want PDBs.
-    if not any(str(flag).startswith('/DEBUG') for flag in env['LINKFLAGS']):
+    if not any(flag.startswith('/DEBUG') for flag in env['LINKFLAGS']):
         env.Append(LINKFLAGS=["/DEBUG"])
 
     # /MD:  use the multithreaded, DLL version of the run-time library (MSVCRT.lib/MSVCR###.DLL)
@@ -3181,9 +3156,10 @@ if env.TargetOSIs('posix'):
     # SERVER-9761: Ensure early detection of missing symbols in dependent
     # libraries at program startup. For non-release dynamic builds we disable
     # this behavior in the interest of improved mongod startup times.
-    if (has_option('release')
-            or get_option('link-model') != 'dynamic') and not env.TargetOSIs('macOS'):
-        env.Append(LINKFLAGS=["-Wl,-z,now"])
+    if has_option('release') or get_option('link-model') != 'dynamic':
+        env.Append(LINKFLAGS=[
+            "-Wl,-bind_at_load" if env.TargetOSIs('macOS') else "-Wl,-z,now",
+        ], )
 
     # We need to use rdynamic for backtraces with glibc unless we have libunwind.
     nordyn = (env.TargetOSIs('darwin') or use_libunwind)
@@ -3191,9 +3167,7 @@ if env.TargetOSIs('posix'):
     # And of course only do rdyn if the experimenter asked for it.
     nordyn &= ("nordyn" in selected_experimental_optimizations)
 
-    # macOS dead stripping must retain entry points that are loaded by name.
-    # Honor library EXPORT_SYMBOLS declarations even without the nordyn option.
-    if nordyn or env.TargetOSIs('darwin'):
+    if nordyn:
 
         def export_symbol_generator(source, target, env, for_signature):
             symbols = copy.copy(env.get('EXPORT_SYMBOLS', []))
@@ -3209,8 +3183,7 @@ if env.TargetOSIs('posix'):
         # don't. Hacky but it works to jam that distinction into the
         # flag itself, since it already differs on darwin.
         if env.TargetOSIs('darwin'):
-            # -u retains these symbols without restricting the other exports.
-            env['EXPORT_SYMBOL_FLAG'] = "-exported_symbol,_" if nordyn else "-u,_"
+            env['EXPORT_SYMBOL_FLAG'] = "-exported_symbol,_"
         else:
             env['EXPORT_SYMBOL_FLAG'] = "--export-dynamic-symbol,"
 
@@ -3311,8 +3284,8 @@ if not env.TargetOSIs('windows', 'macOS') and (env.ToolchainIs('GCC', 'clang')):
         search_variables = ['CCFLAGS', 'CFLAGS', 'CXXFLAGS']
         for targeting_flag, targeting_flag_value in default_targeting_flags.items():
             if not any(
-                    str(flag_value).startswith(targeting_flag)
-                    for search_variable in search_variables for flag_value in env[search_variable]):
+                    flag_value.startswith(targeting_flag) for search_variable in search_variables
+                    for flag_value in env[search_variable]):
                 env.Append(CCFLAGS=[f'{targeting_flag}{targeting_flag_value}'])
 
 # Needed for auth tests since key files are stored in git with mode 644.
@@ -3643,30 +3616,13 @@ def doConfigure(myenv):
         # This tells clang/gcc to use the gold linker if it is available - we prefer the gold linker
         # because it is much faster. Don't use it if the user has already configured another linker
         # selection manually.
-        if any(str(flag).startswith('-fuse-ld=') for flag in env['LINKFLAGS']):
+        if any(flag.startswith('-fuse-ld=') for flag in env['LINKFLAGS']):
             myenv.FatalError(
                 f"Use the '--linker' option instead of modifying the LINKFLAGS directly.")
 
         linker_ld = get_option('linker')
         if linker_ld == 'auto':
-            if env.TargetOSIs('darwin', 'macOS'):
-                configured_linker = env.get('MACOS_LLVM_LINKER')
-                # Clang 12 needs the new Mach-O flavor to emit -platform_version.
-                # The macOS profile supplies the packaged LLD directory through -B.
-                if configured_linker:
-                    if not myenv.AddToLINKFLAGSIfSupported('-fuse-ld=' + configured_linker):
-                        myenv.FatalError(
-                            "The configured macOS LLVM linker is not supported with the current compiler configuration."
-                        )
-                elif any(
-                        str(flag).startswith('--ld-path=')
-                        and os.path.basename(str(flag).split('=', 1)[1]) == 'ld64.lld'
-                        for flag in env['LINKFLAGS']):
-                    if not myenv.AddToLINKFLAGSIfSupported('-fuse-ld=lld'):
-                        myenv.FatalError(
-                            "The configured ld64.lld linker is not supported with the current compiler configuration."
-                        )
-            else:
+            if not env.TargetOSIs('darwin', 'macOS'):
                 if not myenv.AddToLINKFLAGSIfSupported('-fuse-ld=lld'):
                     myenv.FatalError(
                         f"The recommended linker 'lld' is not supported with the current compiler configuration, you can try the 'gold' linker with '--linker=gold'."
@@ -3710,20 +3666,6 @@ def doConfigure(myenv):
         )
 
     detectCompiler.Finish()
-
-    # ld64.lld does not implement -bind_at_load. Probe it only after the basic
-    # link check so unsupported optional binding flags cannot block configuration.
-    if myenv.TargetOSIs('macOS') and (has_option('release')
-                                      or get_option('link-model') != 'dynamic'):
-        # Ninja disables fatal linker warnings for normal builds. Always enable them
-        # for this probe so LLD's warning about an unimplemented option rejects it.
-        binding_env = myenv.Clone(LINKFLAGS_WERROR=['-Wl,-fatal_warnings'])
-        if binding_env.CheckLINKFLAGSSupported('-Wl,-bind_at_load'):
-            myenv.AppendUnique(LINKFLAGS=['-Wl,-bind_at_load'])
-        else:
-            print("WARNING: The selected macOS linker does not support -bind_at_load. "
-                  "Missing function symbols in dependent libraries may be detected when called "
-                  "rather than at program startup.")
 
     if myenv.ToolchainIs('clang', 'gcc'):
         # This warning was added in g++-4.8.
