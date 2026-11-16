@@ -229,6 +229,8 @@ private:
     void _txnClose(bool commit);
     void _txnOpen();
 
+    void _resetPerTransactionState();
+
     /**
      * Forces a checkpoint on table create if the failpoint forceCheckpointOnTableCreate is
      * enabled. This is used to reproduce excess-table-in-checkpoint inconsistencies for testing.

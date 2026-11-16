@@ -7,6 +7,7 @@
 #include "mongo/base/parse_number.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/util/builder_fwd.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/storage/exceptions.h"
@@ -26,6 +27,7 @@
 #include "mongo/util/testing_proctor.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <string>
 
 #include <wiredtiger.h>
@@ -75,6 +77,11 @@ void handleWriteContextForDebugging(WiredTigerRecoveryUnit& ru, Timestamp& ts) {
 }  // namespace
 
 Atomic<std::int64_t> snapshotTooOldErrorCount{0};
+
+// Number of transactions rejected with TransactionTooLarge because their WiredTiger log record
+// exceeds the 4GB single-record limit.
+auto& txnLogRecordTooLargeCount =
+    *MetricBuilder<Counter64>("storage.transactionLogRecordTooLargeErrors");
 
 WiredTigerRecoveryUnit::WiredTigerRecoveryUnit(WiredTigerConnection* sc)
     : WiredTigerRecoveryUnit(sc, sc->getKVEngine()->getOplogManager()) {}
@@ -466,6 +473,23 @@ void WiredTigerRecoveryUnit::_txnClose(bool commit) {
         }
         _isTimestamped = false;
     }
+    // EFBIG means the commit log record exceeded WT's 4GB limit, and WT has already rolled back
+    // and released the transaction. Leave the active state (staying in the unit of work if we
+    // were in one, since doAbandonSnapshot can also reach here) so the later abort does not roll
+    // back the released session, and report a user error instead of crashing.
+    if (commit && wtRet == EFBIG) {
+        txnLogRecordTooLargeCount.increment();
+        _resetPerTransactionState();
+        _setState(_inUnitOfWork() ? State::kInactiveInUnitOfWork : State::kInactive);
+        auto gle = _session->getLastError();
+        uasserted(ErrorCodes::TransactionTooLarge,
+                  str::stream() << "Transaction too large to commit: the transaction's commit log "
+                                   "record exceeds the maximum size supported "
+                                   "by the storage engine"
+                                << (gle.err_msg && gle.err_msg[0] != '\0'
+                                        ? fmt::format(": {}", gle.err_msg)
+                                        : ""));
+    }
     invariantWTOK(wtRet, *_session);
 
     invariant(!_lastTimestampSet || _commitTimestamp.isNull(),
@@ -474,11 +498,23 @@ void WiredTigerRecoveryUnit::_txnClose(bool commit) {
                             << _lastTimestampSet->toString()
                             << ". _commitTimestamp: " << _commitTimestamp.toString());
 
+    _resetPerTransactionState();
+}
+
+void WiredTigerRecoveryUnit::_resetPerTransactionState() {
     // We reset the _lastTimestampSet between transactions. Since it is legal for one
     // transaction on a RecoveryUnit to call setTimestamp() and another to call
     // setCommitTimestamp().
     _lastTimestampSet = boost::none;
-    _multiTimestampConstraintTracker = {};
+    // Reset the tracker field by field instead of assigning a fresh instance: on GCC debug
+    // builds the move assignment inlines abseil's InlinedVector storage copy, which trips a
+    // warning that is promoted to an error.
+    _multiTimestampConstraintTracker.isTxnModified = false;
+    _multiTimestampConstraintTracker.txnHasNonTimestampedWrite = false;
+    _multiTimestampConstraintTracker.ignoreAllMultiTimestampConstraints = false;
+    while (!_multiTimestampConstraintTracker.timestampOrder.empty()) {
+        _multiTimestampConstraintTracker.timestampOrder.pop();
+    }
     _prepareTimestamp = Timestamp();
     _durableTimestamp = Timestamp();
     _rollbackTimestamp = Timestamp();
