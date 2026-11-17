@@ -1586,6 +1586,27 @@ TEST_F(TransactionCoordinatorTest,
     ASSERT_GT(countBSONFormatLogLinesIsSubset(BSON("id" << 12111100)), 0);
 }
 
+TEST_F(TransactionCoordinatorTest, CanceledBeforeCommitStartIsNotLoggedAsUnexpectedError) {
+    startCapturingLogMessages();
+
+    // Create the coordinator and cancel it before two-phase commit ever started, e.g. when the
+    // transaction is committed through the optimized single-shard commit path.
+    auto aws = std::make_unique<txn::AsyncWorkScheduler>(getServiceContext());
+    auto coordinator = std::make_shared<TransactionCoordinator>(
+        operationContext(), _lsid, _txnNumberAndRetryCounter, std::move(aws), Date_t::max());
+    coordinator->start(operationContext());
+
+    coordinator->cancelIfCommitNotYetStarted();
+    executor::NetworkInterfaceMock::InNetworkGuard(network())->runReadyNetworkOperations();
+    ASSERT_THROWS_CODE(
+        coordinator->onCompletion().get(), DBException, ErrorCodes::TransactionCoordinatorCanceled);
+    coordinator->shutdown();
+    executor::NetworkInterfaceMock::InNetworkGuard(network())->runReadyNetworkOperations();
+
+    stopCapturingLogMessages();
+    ASSERT_EQ(countBSONFormatLogLinesIsSubset(BSON("id" << 12111100)), 0);
+}
+
 class TransactionCoordinatorMetricsTest : public TransactionCoordinatorTestBase {
 protected:
     TransactionCoordinatorMetricsTest()
