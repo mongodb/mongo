@@ -74,7 +74,7 @@ reshardThread.start();
 jsTest.log("Waiting for the commit monitor to find the recipients within the commit threshold");
 // This log line is emitted every time the commit monitor finds all recipients within the commit
 // threshold but declines to engage the critical section.
-checkLog.containsJson(configPrimary, 11370190);
+checkLog.containsJson(configPrimary, 13828800);
 
 // The recipients are ready, but the coordinator must stay in the applying state.
 assert.eq("applying", getCoordinatorDoc().state);
