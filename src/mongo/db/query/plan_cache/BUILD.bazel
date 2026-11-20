@@ -40,6 +40,7 @@ mongo_cc_library(
     deps = [
         "query_plan_cache",
         "//src/mongo:base",
+        "//src/mongo/db:api_parameters",
         "//src/mongo/db:service_context",
         "//src/mongo/db/query:canonical_query_base",
         "//src/mongo/db/query:collection_query_info",

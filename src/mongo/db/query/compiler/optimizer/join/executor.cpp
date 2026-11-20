@@ -830,7 +830,8 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
         // cache is enabled.
         const JoinPlanCacheKey joinPlanCacheKey = cacheMiss
             ? cacheMiss->key
-            : makeJoinPlanCacheKey(model.getGraph(),
+            : makeJoinPlanCacheKey(opCtx,
+                                   model.getGraph(),
                                    model.getResolvedPaths(),
                                    graphOnlyMca,
                                    expCtx->getQuerySettings());

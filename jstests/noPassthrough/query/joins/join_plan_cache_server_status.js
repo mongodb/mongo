@@ -115,6 +115,38 @@ describe("join plan cache serverStatus metrics", function () {
         });
     });
 
+    for (const [first, second] of [
+        [false, true],
+        [true, false],
+    ]) {
+        it(`apiStrict: ${second} does not reuse an apiStrict: ${first} entry`, function () {
+            const run = (apiStrict) => {
+                const res = assert.commandWorked(
+                    this.db.runCommand({
+                        aggregate: this.baseColl.getName(),
+                        pipeline: this.pipeline,
+                        cursor: {},
+                        apiVersion: "1",
+                        apiStrict,
+                    }),
+                );
+                assert.eq(res.cursor.firstBatch.length, 8);
+            };
+            const expectStats = (apiStrict, expectedHits, expectedMisses) =>
+                assertJoinPlanCacheStats({
+                    db: this.db,
+                    fn: () => run(apiStrict),
+                    expectedHits,
+                    expectedMisses,
+                });
+
+            expectStats(first, 0, 1);
+            expectStats(first, 1, 0);
+            expectStats(second, 0, 1);
+            expectStats(second, 1, 0);
+        });
+    }
+
     it("plan cache disabled doesn't increment hits or misses", function () {
         // Disable the join plan cache.
         assert.commandWorked(

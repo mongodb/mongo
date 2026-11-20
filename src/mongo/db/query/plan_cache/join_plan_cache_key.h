@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "mongo/db/operation_context.h"
 #include "mongo/db/query/compiler/optimizer/join/join_graph.h"
 #include "mongo/db/query/compiler/optimizer/join/logical_defs.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
@@ -83,8 +84,11 @@ private:
  *
  * 'querySettings' is stored in the key; see JoinPlanCacheKey for how it affects hashing and
  * equality.
+ *
+ * 'opCtx' must be non-null; it supplies the operation's apiStrict setting for the key header.
  */
-JoinPlanCacheKey makeJoinPlanCacheKey(const join_ordering::JoinGraph& graph,
+JoinPlanCacheKey makeJoinPlanCacheKey(OperationContext* opCtx,
+                                      const join_ordering::JoinGraph& graph,
                                       const std::vector<join_ordering::ResolvedPath>& resolvedPaths,
                                       const MultipleCollectionAccessor& collections,
                                       const query_settings::QuerySettings& querySettings);

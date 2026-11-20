@@ -4,6 +4,7 @@
 #include "mongo/db/query/plan_cache/join_plan_cache_key.h"
 
 #include "mongo/bson/util/builder.h"
+#include "mongo/db/api_parameters.h"
 #include "mongo/db/namespace_string_util.h"
 #include "mongo/db/query/canonical_query_encoder.h"
 #include "mongo/db/query/collection_query_info.h"
@@ -28,12 +29,16 @@ JoinPlanCacheKey::JoinPlanCacheKey(std::string shape, query_settings::QuerySetti
     _keySizeInBytes = sizeof(*this) + _shape.size() + _querySettings.toBSON().objsize();
 }
 
-JoinPlanCacheKey makeJoinPlanCacheKey(const join_ordering::JoinGraph& graph,
+JoinPlanCacheKey makeJoinPlanCacheKey(OperationContext* opCtx,
+                                      const join_ordering::JoinGraph& graph,
                                       const std::vector<join_ordering::ResolvedPath>& resolvedPaths,
                                       const MultipleCollectionAccessor& collections,
                                       const query_settings::QuerySettings& querySettings) {
     StringBuilder sb;
-    sb << "n=" << graph.numNodes() << ";e=" << graph.numEdges() << '\n';
+    // apiStrict hides sparse and text indexes from the planner (see fillOutIndexEntries).
+    const bool apiStrict = APIParameters::get(opCtx).getAPIStrict().value_or(false);
+    sb << "n=" << graph.numNodes() << ";e=" << graph.numEdges() << ";s=" << (apiStrict ? 't' : 'f')
+       << '\n';
 
     // Node section: emit nodes in ascending nodeId order.
     for (size_t i = 0; i < graph.numNodes(); ++i) {

@@ -4,6 +4,7 @@
 #include "mongo/db/query/plan_cache/join_plan_cache_key.h"
 
 #include "mongo/bson/json.h"
+#include "mongo/db/api_parameters.h"
 #include "mongo/db/index_builds/index_builds_coordinator.h"
 #include "mongo/db/index_builds/index_builds_manager.h"
 #include "mongo/db/query/compiler/optimizer/join/agg_join_model.h"
@@ -107,8 +108,11 @@ protected:
         for (size_t i = 0; i < g.numNodes(); ++i) {
             namespaces.push_back(g.getNode(static_cast<NodeId>(i)).collectionName);
         }
-        return makeJoinPlanCacheKey(
-            g, rps, multipleCollectionAccessor(operationContext(), namespaces), qs);
+        return makeJoinPlanCacheKey(operationContext(),
+                                    g,
+                                    rps,
+                                    multipleCollectionAccessor(operationContext(), namespaces),
+                                    qs);
     }
 
     // Builds a JoinPlanCacheKey for the default two-node graph (empty filters, Eq predicate on
@@ -399,6 +403,15 @@ TEST_F(JoinPlanCacheKeyTest, QueryFrameworkChangesKeyAndHash) {
     ASSERT_NE(classicKey.hash(), sbeKey.hash());
 }
 
+TEST_F(JoinPlanCacheKeyTest, ApiStrictChangesKeyAndHash) {
+    APIParameters::get(operationContext()).setAPIStrict(false);
+    JoinPlanCacheKey nonStrictKey = makeKeyWithSettings();
+    APIParameters::get(operationContext()).setAPIStrict(true);
+    JoinPlanCacheKey strictKey = makeKeyWithSettings();
+    ASSERT_NE(nonStrictKey, strictKey);
+    ASSERT_NE(nonStrictKey.hash(), strictKey.hash());
+}
+
 TEST_F(JoinPlanCacheKeyTest, RejectChangesKeyAndHash) {
     query_settings::QuerySettings rejectFalse, rejectTrue;
     rejectFalse.setReject(false);
@@ -629,7 +642,8 @@ TEST_F(JoinPlanCacheKeyAggModelTest, DifferentSyntacticJoinOrderResultsInDiffere
         for (size_t i = 0; i < graph.numNodes(); ++i) {
             namespaces.push_back(graph.getNode(static_cast<NodeId>(i)).collectionName);
         }
-        return makeJoinPlanCacheKey(graph,
+        return makeJoinPlanCacheKey(operationContext(),
+                                    graph,
                                     resolvedPaths,
                                     multipleCollectionAccessor(operationContext(), namespaces),
                                     query_settings::QuerySettings{});

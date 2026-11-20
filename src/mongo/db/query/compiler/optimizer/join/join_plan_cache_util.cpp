@@ -193,7 +193,7 @@ JoinPlanCacheLookupResult lookupInJoinPlanCache(
     const AvailableIndexes& perCollIdxs,
     const query_settings::QuerySettings& querySettings) {
     auto cacheKey = makeJoinPlanCacheKey(
-        model.getGraph(), model.getResolvedPaths(), graphOnlyMca, querySettings);
+        opCtx, model.getGraph(), model.getResolvedPaths(), graphOnlyMca, querySettings);
     if (auto entry = lookupValidEntry(opCtx, cacheKey, graphOnlyMca, model, perCollIdxs)) {
         return JoinPlanCacheHit{.key = std::move(cacheKey), .entry = std::move(entry)};
     }
