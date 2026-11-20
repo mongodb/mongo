@@ -28,6 +28,9 @@ struct BSONArray;
  *
  * No type checking is performed on the access methods and it is the callers responsibility to
  * interpret the value as the correct type.
+ *
+ * This type is fundamentally unsafe to use as it contains no type information.
+ * Type checking must be done externally by the user.
  */
 class [[MONGO_MOD_NEEDS_REPLACEMENT]] BSONElementValue {
 public:
