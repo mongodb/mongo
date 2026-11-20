@@ -7,9 +7,14 @@
  * ]
  */
 
-import {joinOptUsed} from "jstests/libs/query/join_utils.js";
+import {joinOptUsed, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
-let conn = MongoRunner.runMongod({setParameter: {featureFlagPathArrayness: true}});
+let conn = MongoRunner.runMongod({
+    setParameter: {
+        featureFlagPathArrayness: true,
+        featureFlagQueryTypeInference: true,
+    },
+});
 
 const db = conn.getDB("test");
 
@@ -24,15 +29,13 @@ for (let i = 0; i < 10; i++) {
 }
 assert.commandWorked(coll1.insertMany(docs));
 assert.commandWorked(coll1.createIndexes([{a: 1}, {b: 1}]));
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(coll1.createIndex({dummy: 1, a: 1, b: 1, c: 1}));
+setNonArrayValidator(coll1, ["a", "b", "c"]);
 
 for (let i = 10; i < 100; i++) {
     docs.push({_id: i, a: 1, b: i, c: i});
 }
 assert.commandWorked(coll2.insertMany(docs));
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(coll2.createIndex({dummy: 1, a: 1, b: 1, c: 1}));
+setNonArrayValidator(coll2, ["a", "b", "c"]);
 
 const pipeline = [
     {

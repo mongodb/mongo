@@ -56,8 +56,8 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
         assert.commandWorked(db.foreign.insertMany(docs));
         assert.commandWorked(db.base.insertMany([{a: 1}, {a: 2}, {a: 3}]));
 
-        // Keeps path 'a' known non-array after a_1 is dropped, so the yield-restore arrayness
-        // check does not kill the query mid-planning.
+        // Keep index-derived path arrayness for 'a' after a_1 is dropped, so the yield-restore
+        // arrayness check does not kill the query mid-planning.
         assert.commandWorked(db.foreign.createIndex({dummy: 1, a: 1}));
     }
 

@@ -7,11 +7,12 @@
  *   requires_sbe,
  * ]
  */
-import {joinOptUsed} from "jstests/libs/query/join_utils.js";
+import {joinOptUsed, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 const conn = MongoRunner.runMongod({
     setParameter: {
         featureFlagPathArrayness: true,
+        featureFlagQueryTypeInference: true,
         internalEnableJoinOptimization: true,
         internalEnablePathArrayness: true,
     },
@@ -39,9 +40,8 @@ assert.commandWorked(
     ]),
 );
 
-// Indexes for multikeyness info for path arrayness.
-assert.commandWorked(local.createIndex({dummy: 1, a: 1, b: 1}));
-assert.commandWorked(foreign.createIndex({dummy: 1, a: 1, c: 1}));
+setNonArrayValidator(local, ["a", "b"]);
+setNonArrayValidator(foreign, ["a", "c"]);
 
 const pipeline = [
     {$lookup: {from: foreign.getName(), localField: "a", foreignField: "a", as: "joined"}},

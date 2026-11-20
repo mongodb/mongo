@@ -8,13 +8,17 @@
  * ]
  */
 import {assertArrayEq} from "jstests/aggregation/extras/utils.js";
-import {joinOptUsed} from "jstests/libs/query/join_utils.js";
+import {joinOptUsed, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
 const rst = new ReplSetTest({
     nodes: 1,
     nodeOptions: {
-        setParameter: {featureFlagPathArrayness: true, internalEnableJoinOptimization: true},
+        setParameter: {
+            featureFlagPathArrayness: true,
+            featureFlagQueryTypeInference: true,
+            internalEnableJoinOptimization: true,
+        },
     },
 });
 rst.startSet();
@@ -33,8 +37,7 @@ assert.commandWorked(
     ]),
 );
 
-// Provide multikeyness info for path arrayness.
-assert.commandWorked(regular.createIndex({dummy: 1, a: 1, b: 1}));
+setNonArrayValidator(regular, ["a", "b"]);
 
 function assertJoinOptNotUsed(coll, pipeline, msg) {
     const explain = coll.explain().aggregate(pipeline);

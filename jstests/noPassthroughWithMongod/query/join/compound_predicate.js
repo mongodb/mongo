@@ -7,8 +7,13 @@
  * ]
  */
 
-import {runTestWithUnorderedComparison} from "jstests/libs/query/join_utils.js";
+import {
+    enableQueryTypeInference,
+    runTestWithUnorderedComparison,
+    setNonArrayValidator,
+} from "jstests/libs/query/join_utils.js";
 
+const restoreQueryTypeInference = enableQueryTypeInference(db);
 try {
     const baseColl = db[jsTestName()];
     const foreignColl1 = db[jsTestName() + "_a"];
@@ -24,8 +29,7 @@ try {
             {a: 2, b: 2, d: 2},
         ]),
     );
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(baseColl.createIndex({dummy: 1, a: 1, b: 1, d: 1}));
+    setNonArrayValidator(baseColl, ["a", "b", "d"]);
 
     assert.commandWorked(
         foreignColl1.insertMany([
@@ -35,8 +39,7 @@ try {
             {a: 2, c: "qux", d: 2},
         ]),
     );
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(foreignColl1.createIndex({dummy: 1, a: 1, c: 1, d: 1}));
+    setNonArrayValidator(foreignColl1, ["a", "c", "d"]);
 
     runTestWithUnorderedComparison({
         db,
@@ -132,5 +135,11 @@ try {
         expectedNumJoinStages: 1,
     });
 } finally {
-    assert.commandWorked(db.adminCommand({setParameter: 1, internalEnableJoinOptimization: false}));
+    try {
+        assert.commandWorked(
+            db.adminCommand({setParameter: 1, internalEnableJoinOptimization: false}),
+        );
+    } finally {
+        restoreQueryTypeInference();
+    }
 }

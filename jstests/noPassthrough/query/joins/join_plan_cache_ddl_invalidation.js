@@ -15,7 +15,11 @@
 
 import {after, before, beforeEach, describe, it} from "jstests/libs/mochalite.js";
 import {getAllPlanStages, getWinningPlanFromExplain} from "jstests/libs/query/analyze_plan.js";
-import {assertAllJoinsUseMethod, joinPlanCacheStatsDelta} from "jstests/libs/query/join_utils.js";
+import {
+    assertAllJoinsUseMethod,
+    joinPlanCacheStatsDelta,
+    setNonArrayValidator,
+} from "jstests/libs/query/join_utils.js";
 
 describe("join plan cache DDL invalidation", function () {
     // Test-wide, created once in before(): the mongod stays up for the whole test.
@@ -30,6 +34,7 @@ describe("join plan cache DDL invalidation", function () {
     before(function () {
         conn = MongoRunner.runMongod({
             setParameter: {
+                featureFlagQueryTypeInference: true,
                 internalEnableJoinOptimization: true,
                 internalEnableJoinPlanCache: true,
             },
@@ -55,8 +60,7 @@ describe("join plan cache DDL invalidation", function () {
                 {a: 2, c: "qux", d: 2},
             ]),
         );
-        // Index for multikeyness info for path arrayness.
-        assert.commandWorked(foreignColl.createIndex({dummy: 1, a: 1, c: 1, d: 1}));
+        setNonArrayValidator(foreignColl, ["a", "c", "d"]);
     }
 
     // (Re)creates the shared base + foreign collections in a known clean state and rebuilds the
@@ -73,8 +77,7 @@ describe("join plan cache DDL invalidation", function () {
                 {a: 2, b: 2, d: 2},
             ]),
         );
-        // Index for multikeyness info for path arrayness.
-        assert.commandWorked(baseColl.createIndex({dummy: 1, a: 1, b: 1, d: 1}));
+        setNonArrayValidator(baseColl, ["a", "b", "d"]);
 
         createForeignColl();
 

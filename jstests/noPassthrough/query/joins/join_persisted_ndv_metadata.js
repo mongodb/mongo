@@ -11,13 +11,18 @@
  */
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {getQueryPlanner} from "jstests/libs/query/analyze_plan.js";
-import {assertAllJoinsUseMethod, joinTestWrapper} from "jstests/libs/query/join_utils.js";
+import {
+    assertAllJoinsUseMethod,
+    joinTestWrapper,
+    setNonArrayValidator,
+} from "jstests/libs/query/join_utils.js";
 
 describe("persistedNdv in join explain", function () {
     before(function () {
         this.conn = MongoRunner.runMongod({
             setParameter: {
                 featureFlagPersistentStats: true,
+                featureFlagQueryTypeInference: true,
                 internalQueryEnablePersistentNDVStats: true,
             },
         });
@@ -35,9 +40,8 @@ describe("persistedNdv in join explain", function () {
         assert.commandWorked(
             this.products.insertMany(Array.from({length: 10}, (_, i) => ({_id: i, sku: i % 5}))),
         );
-        // Dummy indexes to provide path arrayness info required by the join optimizer.
-        assert.commandWorked(this.orders.createIndex({dummy: 1, productId: 1}));
-        assert.commandWorked(this.products.createIndex({dummy: 1, sku: 1}));
+        setNonArrayValidator(this.orders, ["productId"]);
+        setNonArrayValidator(this.products, ["sku"]);
 
         this.pipeline = [
             {
@@ -122,8 +126,8 @@ describe("persistedNdv in join explain", function () {
                 Array.from({length: 20}, (_, i) => ({_id: i, sku: i % 5, region: i % 2})),
             ),
         );
-        assert.commandWorked(orders.createIndex({dummy: 1, productId: 1, region: 1}));
-        assert.commandWorked(products.createIndex({dummy: 1, sku: 1, region: 1}));
+        setNonArrayValidator(orders, ["productId", "region"]);
+        setNonArrayValidator(products, ["sku", "region"]);
 
         // Deliberately unsorted key order; the persisted statistic is canonically sorted.
         assert.commandWorked(
@@ -255,8 +259,8 @@ describe("persistedNdv in join explain", function () {
                 Array.from({length: 20}, (_, i) => ({_id: i, sku: i % 5, region: i % 2})),
             ),
         );
-        assert.commandWorked(orders.createIndex({dummy: 1, productId: 1, region: 1}));
-        assert.commandWorked(products.createIndex({dummy: 1, sku: 1, region: 1}));
+        setNonArrayValidator(orders, ["productId", "region"]);
+        setNonArrayValidator(products, ["sku", "region"]);
 
         assert.commandWorked(
             this.db.runCommand({

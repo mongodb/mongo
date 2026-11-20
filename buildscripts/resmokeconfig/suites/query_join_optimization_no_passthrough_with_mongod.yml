@@ -28,6 +28,7 @@ executor:
         internalEnableJoinOptimization: true
         # Path arrayness is required for join optimization.
         featureFlagPathArrayness: true
+        featureFlagQueryTypeInference: true
         # Join optimization needs samplingCE for cardinality estimation
         featureFlagCostBasedRanker: true
         internalQuerySamplingBySequentialScan: true

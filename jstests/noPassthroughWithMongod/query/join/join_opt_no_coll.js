@@ -6,6 +6,9 @@
 // ]
 //
 
+import {enableQueryTypeInference, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
+
+const restoreQueryTypeInference = enableQueryTypeInference(db);
 try {
     assert.commandWorked(db.adminCommand({setParameter: 1, internalEnableJoinOptimization: true}));
     assert.commandWorked(
@@ -35,21 +38,24 @@ try {
     // Create the base coll.
     const doc = {a: 1, b: 1};
     assert.commandWorked(baseColl.insertOne(doc));
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(baseColl.createIndex({dummy: 1, a: 1, b: 1}));
+    setNonArrayValidator(baseColl, ["a", "b"]);
     assertNDocsReturned(0);
 
     // Create the second coll.
     assert.commandWorked(coll1.insertOne(doc));
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(coll1.createIndex({dummy: 1, a: 1, b: 1}));
+    setNonArrayValidator(coll1, ["a", "b"]);
     assertNDocsReturned(0);
 
     // Create the last coll- now this should return one doc.
     assert.commandWorked(coll2.insertOne(doc));
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(coll2.createIndex({dummy: 1, a: 1, b: 1}));
+    setNonArrayValidator(coll2, ["a", "b"]);
     assertNDocsReturned(1);
 } finally {
-    assert.commandWorked(db.adminCommand({setParameter: 1, internalEnableJoinOptimization: false}));
+    try {
+        assert.commandWorked(
+            db.adminCommand({setParameter: 1, internalEnableJoinOptimization: false}),
+        );
+    } finally {
+        restoreQueryTypeInference();
+    }
 }

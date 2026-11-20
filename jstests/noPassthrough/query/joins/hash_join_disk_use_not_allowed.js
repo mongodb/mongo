@@ -10,7 +10,7 @@
  * ]
  */
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
-import {assertAllJoinsUseMethod} from "jstests/libs/query/join_utils.js";
+import {assertAllJoinsUseMethod, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 describe("$lookup hash join honors allowDiskUse", function () {
     let conn;
@@ -21,7 +21,12 @@ describe("$lookup hash join honors allowDiskUse", function () {
     ];
 
     before(function () {
-        conn = MongoRunner.runMongod({setParameter: {featureFlagPathArrayness: true}});
+        conn = MongoRunner.runMongod({
+            setParameter: {
+                featureFlagPathArrayness: true,
+                featureFlagQueryTypeInference: true,
+            },
+        });
         const db = conn.getDB(jsTestName());
         localColl = db.local;
         const foreignColl = db.foreign;
@@ -40,9 +45,8 @@ describe("$lookup hash join honors allowDiskUse", function () {
                 {_id: 2, b: 3, payload: "z".repeat(64)},
             ]),
         );
-        // Indexes provide multikeyness info for path arrayness, matching other join tests.
-        assert.commandWorked(localColl.createIndex({dummy: 1, a: 1}));
-        assert.commandWorked(foreignColl.createIndex({dummy: 1, b: 1}));
+        setNonArrayValidator(localColl, ["a"]);
+        setNonArrayValidator(foreignColl, ["b"]);
 
         // Force the join optimizer to use a hash join, and set a tiny spill threshold so that
         // building the hash table over the foreign side must spill.

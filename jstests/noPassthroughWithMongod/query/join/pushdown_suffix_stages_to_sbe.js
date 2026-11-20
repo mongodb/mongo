@@ -13,7 +13,11 @@ import {
     getWinningPlanFromExplain,
     getAllPlanStages,
 } from "jstests/libs/query/analyze_plan.js";
-import {joinOptUsed} from "jstests/libs/query/join_utils.js";
+import {
+    enableQueryTypeInference,
+    joinOptUsed,
+    setNonArrayValidator,
+} from "jstests/libs/query/join_utils.js";
 import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
 
 const base = db[jsTestName() + "_base"];
@@ -54,10 +58,9 @@ function resetData() {
     assert.commandWorked(collA.createIndex({a: 1}));
     assert.commandWorked(collB.createIndex({b: 1}));
 
-    // Path-arrayness metadata indexes.
-    assert.commandWorked(base.createIndex({dummy: 1, a: 1, b: 1, x: 1}));
-    assert.commandWorked(collA.createIndex({dummy: 1, a: 1, tag: 1}));
-    assert.commandWorked(collB.createIndex({dummy: 1, b: 1, rank: 1}));
+    setNonArrayValidator(base, ["a", "b", "x"]);
+    setNonArrayValidator(collA, ["a", "tag"]);
+    setNonArrayValidator(collB, ["b", "rank"]);
 }
 
 function setJoinOpt(enabled) {
@@ -108,6 +111,7 @@ function runAndCompare({pipeline, suffixStagesPushedDown = []}) {
 const originalQFC = assert.commandWorked(
     db.adminCommand({getParameter: 1, internalQueryFrameworkControl: 1}),
 );
+const restoreQueryTypeInference = enableQueryTypeInference(db);
 
 try {
     resetData();
@@ -151,10 +155,14 @@ try {
         suffixStagesPushedDown: ["$skip", "$project", "$set", "$group"],
     });
 } finally {
-    assert.commandWorked(
-        db.adminCommand({
-            setParameter: 1,
-            internalQueryFrameworkControl: originalQFC.internalQueryFrameworkControl,
-        }),
-    );
+    try {
+        assert.commandWorked(
+            db.adminCommand({
+                setParameter: 1,
+                internalQueryFrameworkControl: originalQFC.internalQueryFrameworkControl,
+            }),
+        );
+    } finally {
+        restoreQueryTypeInference();
+    }
 }

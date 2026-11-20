@@ -12,6 +12,7 @@
  */
 
 import {assertArrayEq} from "jstests/aggregation/extras/utils.js";
+import {setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 import {afterEach, beforeEach, describe, it} from "jstests/libs/mochalite.js";
 
 describe("join plan cache suffix pushdown", function () {
@@ -55,6 +56,7 @@ describe("join plan cache suffix pushdown", function () {
     beforeEach(function () {
         this.conn = MongoRunner.runMongod({
             setParameter: {
+                featureFlagQueryTypeInference: true,
                 internalEnableJoinOptimization: true,
                 internalEnableJoinPlanCache: true,
             },
@@ -82,9 +84,8 @@ describe("join plan cache suffix pushdown", function () {
         // Join indexes.
         assert.commandWorked(this.base.createIndex({a: 1}));
         assert.commandWorked(this.foreign.createIndex({a: 1}));
-        // Path-arrayness metadata indexes.
-        assert.commandWorked(this.base.createIndex({dummy: 1, a: 1, b: 1}));
-        assert.commandWorked(this.foreign.createIndex({dummy: 1, a: 1, tag: 1}));
+        setNonArrayValidator(this.base, ["a", "b"]);
+        setNonArrayValidator(this.foreign, ["a", "tag"]);
 
         this.joinPrefix = [
             {$match: {a: {$gt: 0}}},

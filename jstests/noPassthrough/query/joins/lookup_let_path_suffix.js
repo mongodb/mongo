@@ -10,9 +10,17 @@
  * ]
  */
 
-import {runTestWithUnorderedComparison} from "jstests/libs/query/join_utils.js";
+import {
+    runTestWithUnorderedComparison,
+    setNonArrayValidator,
+} from "jstests/libs/query/join_utils.js";
 
-const conn = MongoRunner.runMongod({setParameter: {featureFlagPathArrayness: true}});
+const conn = MongoRunner.runMongod({
+    setParameter: {
+        featureFlagPathArrayness: true,
+        featureFlagQueryTypeInference: true,
+    },
+});
 const db = conn.getDB(jsTestName());
 
 const baseColl = db[jsTestName()];
@@ -29,9 +37,7 @@ assert.commandWorked(
         {obj: {a: 2, d: 2}},
     ]),
 );
-// Indexes provide multikeyness/path arrayness info for the resolved local paths 'obj.a' and
-// 'obj.d'. Without these the join optimizer would bail out and the bug would not be hit.
-assert.commandWorked(baseColl.createIndex({dummy: 1, "obj.a": 1, "obj.d": 1}));
+setNonArrayValidator(baseColl, ["obj.a", "obj.d"]);
 
 assert.commandWorked(
     foreignColl.insertMany([
@@ -41,7 +47,7 @@ assert.commandWorked(
         {a: 2, c: "qux", d: 2},
     ]),
 );
-assert.commandWorked(foreignColl.createIndex({dummy: 1, a: 1, c: 1, d: 1}));
+setNonArrayValidator(foreignColl, ["a", "c", "d"]);
 
 // Variable reference on the right operand: 'foreign.a == $$x.a' must resolve to
 // 'foreign.a == base.obj.a'.

@@ -8,7 +8,11 @@
  */
 import {linebreak, section, subSection, codeOneLine} from "jstests/libs/query/pretty_md.js";
 import {prettyPrintWinningPlan} from "jstests/query_golden/libs/pretty_plan.js";
-import {joinTestWrapper, runPipelineAndGetPlanSummary} from "jstests/libs/query/join_utils.js";
+import {
+    joinTestWrapper,
+    runPipelineAndGetPlanSummary,
+    setNonArrayValidator,
+} from "jstests/libs/query/join_utils.js";
 
 const coll = db[jsTestName() + "_base"];
 coll.drop();
@@ -21,8 +25,7 @@ assert.commandWorked(
         {base: 3, a: 2, b: 3},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(coll.createIndex({dummy: 1, base: -1, a: 1, b: 1}));
+setNonArrayValidator(coll, ["base", "a", "b"]);
 
 const a = db[jsTestName() + "_a"];
 a.drop();
@@ -34,8 +37,7 @@ assert.commandWorked(
         {base: 28, a: -4, b: -1},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(a.createIndex({dummy: 1, base: -1, a: 1, b: 1}));
+setNonArrayValidator(a, ["base", "a", "b"]);
 
 const b = db[jsTestName() + "_b"];
 b.drop();
@@ -48,8 +50,7 @@ assert.commandWorked(
         {base: 25, a: 3, b: 1},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(b.createIndex({dummy: 1, base: -1, a: 1, b: 1}));
+setNonArrayValidator(b, ["base", "a", "b"]);
 
 function runSingleTest(subtitle, pipeline, seen = undefined) {
     const {results, planSummary} = runPipelineAndGetPlanSummary(coll, pipeline);

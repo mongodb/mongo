@@ -12,11 +12,15 @@ import {
     getQueryPlanner,
     getRejectedPlans,
 } from "jstests/libs/query/analyze_plan.js";
-import {plannerStageIsJoinOptNode} from "jstests/libs/query/join_utils.js";
+import {plannerStageIsJoinOptNode, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 
 let conn = MongoRunner.runMongod({
-    setParameter: {featureFlagPathArrayness: true, featureFlagPersistentStats: true},
+    setParameter: {
+        featureFlagPathArrayness: true,
+        featureFlagPersistentStats: true,
+        featureFlagQueryTypeInference: true,
+    },
 });
 
 const db = conn.getDB("test");
@@ -44,10 +48,9 @@ assert.commandWorked(coll1.insertMany(docs));
 assert.commandWorked(coll2.insertMany(docs));
 assert.commandWorked(coll3.insertMany(docs));
 assert.commandWorked(coll3.createIndex({d: 1}));
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(coll1.createIndex({dummy: 1, a: 1, b: 1, c: 1, d: 1}));
-assert.commandWorked(coll2.createIndex({dummy: 1, a: 1, b: 1, c: 1, d: 1}));
-assert.commandWorked(coll3.createIndex({dummy: 1, a: 1, b: 1, c: 1, d: 1}));
+for (const coll of [coll1, coll2, coll3]) {
+    setNonArrayValidator(coll, ["a", "b", "c", "d"]);
+}
 
 function validateJoinCostComponents(
     explain,
@@ -445,8 +448,7 @@ runTest(pipeline, true /* expectRejected */);
     assert.commandWorked(
         bigColl.insertMany(Array.from({length: 3000}, (_, i) => ({_id: i, a: i, pad: pad}))),
     );
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(bigColl.createIndex({dummy: 1, a: 1}));
+    setNonArrayValidator(bigColl, ["a"]);
     assert.commandWorked(db.adminCommand({fsync: 1}));
 
     const explain = explainWithDetailedJoinExplain(coll1, [

@@ -8,6 +8,7 @@
 
 import {checkJoinOptimizationStatus} from "jstests/libs/query/sbe_util.js";
 import {checkPauseAfterPopulate} from "jstests/libs/query_optimization/pause_after_populate.js";
+import {setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 const joinOptimizationStatus = checkJoinOptimizationStatus(typeof db === "undefined" ? null : db);
 if (!joinOptimizationStatus) {
@@ -42,14 +43,12 @@ function populate() {
     db.many_rows.createIndex({c_idx: 1});
     db.many_rows.createIndex({d_idx: 1});
     db.many_rows.createIndex({n_idx: 1});
-    // Not used in planning, but needed for multikeyness info.
-    db.many_rows.createIndex({dummy: 1, i_noidx: -1, missing_field: 1});
+    setNonArrayValidator(db.many_rows, ["i_noidx", "missing_field"]);
 
     // An empty collection
     db.no_rows.drop();
     db.no_rows.createIndex({i_idx: 1});
-    // Not used in planning, but needed for multikeyness info.
-    db.no_rows.createIndex({dummy: 1, i_idx_offset: -1});
+    setNonArrayValidator(db.no_rows, ["i_idx_offset"]);
 
     // Collection with a single row
     db.one_row.drop();

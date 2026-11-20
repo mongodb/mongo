@@ -12,6 +12,7 @@
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {dropSamplesColl} from "jstests/libs/query/persistent_samples_utils.js";
 import {getPersistentNDVMetrics} from "jstests/libs/query/planning_metrics_utils.js";
+import {setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 describe("join optimization serverStatus metrics", function () {
     const kCounters = [
@@ -93,6 +94,7 @@ describe("join optimization serverStatus metrics", function () {
     before(function () {
         this.conn = MongoRunner.runMongod({
             setParameter: {
+                featureFlagQueryTypeInference: true,
                 internalEnableJoinOptimization: true,
                 internalEnableJoinPlanCache: false,
                 // Required for join optimization to load a persisted sample rather than always
@@ -195,8 +197,7 @@ describe("join optimization serverStatus metrics", function () {
             assert.commandWorked(
                 products.insertMany(Array.from({length: 10}, (_, i) => ({_id: i, sku: i % 5}))),
             );
-            // A dummy index provides the path arrayness info the join optimizer requires.
-            assert.commandWorked(products.createIndex({dummy: 1, sku: 1}));
+            setNonArrayValidator(products, ["sku"]);
             return products;
         };
 

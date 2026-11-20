@@ -9,8 +9,14 @@
 
 import {assertArrayEq} from "jstests/aggregation/extras/utils.js";
 import {getPlanStages, getWinningPlanFromExplain} from "jstests/libs/query/analyze_plan.js";
+import {setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
-const conn = MongoRunner.runMongod({setParameter: {featureFlagPathArrayness: true}});
+const conn = MongoRunner.runMongod({
+    setParameter: {
+        featureFlagPathArrayness: true,
+        featureFlagQueryTypeInference: true,
+    },
+});
 const db = conn.getDB(`${jsTestName()}_db`);
 
 const docs = [
@@ -49,8 +55,7 @@ const coll = db[collName];
 
 coll.drop();
 assert.commandWorked(coll.insertMany(docs));
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(coll.createIndex({dummy: 1, a: 1, b: 1}));
+setNonArrayValidator(coll, ["a", "b"]);
 
 const pipeline = [];
 let prevCollName = null;
@@ -59,8 +64,7 @@ for (let i = 0; i < numberOfJoins; ++i) {
     const coll = db[from];
     coll.drop();
     assert.commandWorked(coll.insertMany(docs));
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(coll.createIndex({dummy: 1, a: 1, b: 1}));
+    setNonArrayValidator(coll, ["a", "b"]);
 
     const localField = prevCollName == null ? "a" : `${prevCollName}.a`;
     const foreignField = "b";

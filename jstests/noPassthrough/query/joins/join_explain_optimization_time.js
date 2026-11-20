@@ -13,12 +13,18 @@
 
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {getQueryPlanner} from "jstests/libs/query/analyze_plan.js";
+import {setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 import {describe, it, before, after} from "jstests/libs/mochalite.js";
 
 const kSleepMs = 500;
 
 describe("optimizationTimeMillis with join optimization", function () {
-    const conn = MongoRunner.runMongod({setParameter: {featureFlagPathArrayness: true}});
+    const conn = MongoRunner.runMongod({
+        setParameter: {
+            featureFlagPathArrayness: true,
+            featureFlagQueryTypeInference: true,
+        },
+    });
     assert.neq(conn, null, "mongod failed to start up");
 
     // Enable join optimization.
@@ -54,9 +60,8 @@ describe("optimizationTimeMillis with join optimization", function () {
             ]),
         );
 
-        // Create dummy indexes to provide PathArrayness information.
-        assert.commandWorked(coll.createIndex({dummy: 1, a: 1}));
-        assert.commandWorked(foreignColl.createIndex({dummy: 1, a: 1}));
+        setNonArrayValidator(coll, ["a"]);
+        setNonArrayValidator(foreignColl, ["a"]);
     });
 
     after(function () {

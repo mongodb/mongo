@@ -13,13 +13,14 @@
 import {assertArrayEq} from "jstests/aggregation/extras/utils.js";
 import {getLatestProfilerEntry} from "jstests/libs/profiler.js";
 import {after, before, beforeEach, describe, it} from "jstests/libs/mochalite.js";
-import {assertAllJoinsUseMethod} from "jstests/libs/query/join_utils.js";
+import {assertAllJoinsUseMethod, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 import {runWithKnobs} from "jstests/libs/query/knob_utils.js";
 
 // Shared by every describe below: one mongod, the base/foreign collections, and the join pipeline.
 before(function () {
     this.conn = MongoRunner.runMongod({
         setParameter: {
+            featureFlagQueryTypeInference: true,
             internalEnableJoinOptimization: true,
             internalEnableJoinPlanCache: true,
         },
@@ -38,8 +39,8 @@ before(function () {
     }
     assert.commandWorked(this.baseColl.insertMany(baseDocs));
     assert.commandWorked(this.foreignColl.insertMany(foreignDocs));
-    assert.commandWorked(this.baseColl.createIndex({dummy: 1, a: 1, b: 1}));
-    assert.commandWorked(this.foreignColl.createIndex({dummy: 1, b: 1, c: 1}));
+    setNonArrayValidator(this.baseColl, ["a", "b"]);
+    setNonArrayValidator(this.foreignColl, ["b", "c"]);
 
     this.pipeline = [
         {$match: {a: {$gt: 90}}},

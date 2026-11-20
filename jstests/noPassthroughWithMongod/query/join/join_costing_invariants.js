@@ -5,10 +5,11 @@
 //   requires_fcv_90
 // ]
 
-import {describe, it} from "jstests/libs/mochalite.js";
+import {after, before, describe, it} from "jstests/libs/mochalite.js";
 
 import {checkJoinOptimizationStatus} from "jstests/libs/query/sbe_util.js";
 import {checkPauseAfterPopulate} from "jstests/libs/query_optimization/pause_after_populate.js";
+import {enableQueryTypeInference, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 const joinOptimizationStatus = checkJoinOptimizationStatus(typeof db === "undefined" ? null : db);
 if (!joinOptimizationStatus) {
@@ -35,19 +36,16 @@ function populate() {
     db.many_rows.createIndex({i_idx: 1});
     db.many_rows.createIndex({c_idx: 1});
     db.many_rows.createIndex({d_idx: 1});
-    // Add index for multikeyness info for path arrayness.
-    db.many_rows.createIndex({dummy: 1, a: 1, i_idx: 1, i_noidx: 1, c_idx: 1, d_idx: 1});
+    setNonArrayValidator(db.many_rows, ["a", "i_idx", "i_noidx", "c_idx", "d_idx"]);
 
     // An empty collection
     db.no_rows.createIndex({i_idx: 1});
-    // Add index for multikeyness info for path arrayness.
-    db.no_rows.createIndex({dummy: 1, a: 1, i_idx: 1});
+    setNonArrayValidator(db.no_rows, ["a", "i_idx"]);
 
     // Collection with a single row
     db.one_row.insert({i_idx: 1});
     db.one_row.createIndex({i_idx: 1});
-    // Add index for multikeyness info for path arrayness.
-    db.one_row.createIndex({dummy: 1, a: 1, i_idx: 1});
+    setNonArrayValidator(db.one_row, ["a", "i_idx"]);
 }
 
 function getValueByPath(obj, path) {
@@ -140,8 +138,17 @@ function assertCostsAlmostZero(commands, path, threshold = 0.1) {
     }
 }
 
-populate();
-checkPauseAfterPopulate();
+let restoreQueryTypeInference;
+before(() => {
+    restoreQueryTypeInference = enableQueryTypeInference(db);
+    populate();
+    checkPauseAfterPopulate();
+});
+after(() => {
+    if (restoreQueryTypeInference) {
+        restoreQueryTypeInference();
+    }
+});
 
 describe("Costing of individual inputs to a join", () => {
     it("Empty inputs should have near-zero costs", () => {

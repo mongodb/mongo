@@ -12,7 +12,7 @@ import {
     getQueryPlanner,
     getWinningPlanFromExplain,
 } from "jstests/libs/query/analyze_plan.js";
-import {plannerStageIsJoinOptNode} from "jstests/libs/query/join_utils.js";
+import {plannerStageIsJoinOptNode, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 import {QuerySettingsUtils} from "jstests/libs/query/query_settings_utils.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {after, afterEach, before, describe, it} from "jstests/libs/mochalite.js";
@@ -27,7 +27,12 @@ describe("enableDetailedJoinExplain", function () {
         // setQuerySettings is not supported on a standalone mongod.
         rst = new ReplSetTest({
             nodes: 1,
-            nodeOptions: {setParameter: {internalEnableJoinOptimization: true}},
+            nodeOptions: {
+                setParameter: {
+                    featureFlagQueryTypeInference: true,
+                    internalEnableJoinOptimization: true,
+                },
+            },
         });
         rst.startSet();
         rst.initiate();
@@ -46,8 +51,7 @@ describe("enableDetailedJoinExplain", function () {
         const docs = Array.from({length: 100}, (_, i) => ({_id: i, a: i}));
         for (const c of [coll, foreign]) {
             assert.commandWorked(c.insertMany(docs));
-            // Provides the path arrayness info the join optimizer requires.
-            assert.commandWorked(c.createIndex({dummy: 1, a: 1}));
+            setNonArrayValidator(c, ["a"]);
         }
         pipeline = [
             {$lookup: {from: foreign.getName(), localField: "a", foreignField: "a", as: "f"}},

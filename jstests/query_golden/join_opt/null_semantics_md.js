@@ -9,7 +9,7 @@
 import {normalizeArray} from "jstests/libs/query_optimization/golden_test.js";
 import {code, section, subSection} from "jstests/libs/query/pretty_md.js";
 import {runJoinTestAndCompare} from "jstests/query_golden/libs/join_opt.js";
-import {joinOptUsed, joinTestWrapper} from "jstests/libs/query/join_utils.js";
+import {joinOptUsed, joinTestWrapper, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 const testDocs = [
     {_id: 0},
@@ -23,20 +23,17 @@ const testDocs = [
 const coll = db[jsTestName()];
 coll.drop();
 assert.commandWorked(coll.insertMany(testDocs));
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(coll.createIndex({dummy: 1, "key.foo": 1}));
+setNonArrayValidator(coll, ["key.foo"]);
 
 const otherColl = db[jsTestName() + "_other"];
 otherColl.drop();
 assert.commandWorked(otherColl.insertMany(testDocs));
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(otherColl.createIndex({dummy: 1, "key.foo": 1}));
+setNonArrayValidator(otherColl, ["key.foo"]);
 
 const thirdColl = db[jsTestName() + "_third"];
 thirdColl.drop();
 assert.commandWorked(thirdColl.insertMany(testDocs));
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(thirdColl.createIndex({dummy: 1, "foo": 1, "key.foo": 1}));
+setNonArrayValidator(thirdColl, ["foo", "key.foo"]);
 
 const testCases = [
     {
@@ -240,14 +237,12 @@ joinTestWrapper(db, () => {
     const fourthColl = db[jsTestName() + "_fourth"];
     fourthColl.drop();
     assert.commandWorked(fourthColl.insertMany(testDocs));
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(fourthColl.createIndex({dummy: 1, "key.foo": 1}));
+    setNonArrayValidator(fourthColl, ["key.foo"]);
 
     const fifthColl = db[jsTestName() + "_fifth"];
     fifthColl.drop();
     assert.commandWorked(fifthColl.insertMany(testDocs));
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(fifthColl.createIndex({dummy: 1, "key.foo": 1}));
+    setNonArrayValidator(fifthColl, ["key.foo"]);
 
     section("Large implicit cycle (5 nodes)");
     /**

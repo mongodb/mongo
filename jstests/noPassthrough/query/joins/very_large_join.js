@@ -6,6 +6,8 @@
  * ]
  */
 
+import {setNonArrayValidator} from "jstests/libs/query/join_utils.js";
+
 const kMaxNodesInJoin = 64;
 const numberOfJoins = kMaxNodesInJoin + 10;
 
@@ -21,6 +23,7 @@ const config = {
         internalRandomJoinOrderSeed: 42,
         internalMaxNodesInJoinGraph: kMaxNodesInJoin,
         featureFlagPathArrayness: true,
+        featureFlagQueryTypeInference: true,
     },
 };
 
@@ -30,8 +33,7 @@ const db = conn.getDB(jsTestName());
 
 db.coll.drop();
 assert.commandWorked(db.coll.insertMany(docs));
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(db.coll.createIndex({dummy: 1, a: 1, b: 1}));
+setNonArrayValidator(db.coll, ["a", "b"]);
 
 const pipeline = [];
 let prevCollName = null;
@@ -40,8 +42,7 @@ for (let i = 0; i < numberOfJoins; ++i) {
     const coll = db[from];
     coll.drop();
     assert.commandWorked(coll.insertMany(docs));
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(coll.createIndex({dummy: 1, a: 1, b: 1}));
+    setNonArrayValidator(coll, ["a", "b"]);
 
     const localField = prevCollName == null ? "a" : `${prevCollName}.a`;
     const foreignField = "b";

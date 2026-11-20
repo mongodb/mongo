@@ -28,5 +28,6 @@ executor:
         internalEnableJoinPlanCache: true
         featureFlagCostBasedRanker: true
         featureFlagPathArrayness: true
+        featureFlagQueryTypeInference: true
         featureFlagPersistentStats: true
         internalQuerySamplingByStrides: true

@@ -9,7 +9,7 @@
 import {code, section, subSection} from "jstests/libs/query/pretty_md.js";
 import {runJoinTestAndCompare} from "jstests/query_golden/libs/join_opt.js";
 import {normalizeArray} from "jstests/libs/query_optimization/golden_test.js";
-import {joinTestWrapper, joinOptUsed} from "jstests/libs/query/join_utils.js";
+import {joinTestWrapper, joinOptUsed, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 const coll = db[jsTestName()];
 coll.drop();
@@ -22,8 +22,7 @@ assert.commandWorked(
         {_id: 4, b: "bar"},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(coll.createIndex({dummy: 1, a: -1, b: 1}));
+setNonArrayValidator(coll, ["a", "b"]);
 
 const foreignColl1 = db[jsTestName() + "_foreign1"];
 foreignColl1.drop();
@@ -37,8 +36,7 @@ assert.commandWorked(
         {_id: 4, c: "x", d: 5},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(foreignColl1.createIndex({dummy: 1, a: -1, b: 1, c: -1, d: 1}));
+setNonArrayValidator(foreignColl1, ["a", "b", "c", "d"]);
 
 const foreignColl2 = db[jsTestName() + "_foreign2"];
 foreignColl2.drop();
@@ -49,8 +47,7 @@ assert.commandWorked(
         {_id: 2, b: "baz", d: 7},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(foreignColl2.createIndex({dummy: 1, a: -1, b: 1, d: 1}));
+setNonArrayValidator(foreignColl2, ["a", "b", "d"]);
 
 function runBasicJoinTest(pipeline) {
     subSection("No join opt");
@@ -290,8 +287,7 @@ joinTestWrapper(db, () => {
             {_id: 2, a: 2, c: "x", d: 3},
         ]),
     );
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(foreignColl3.createIndex({dummy: -1, a: -1, c: -1, d: -1}));
+    setNonArrayValidator(foreignColl3, ["a", "c", "d"]);
 
     section("Basic example with referencing field from previous lookup");
     runBasicJoinTest([

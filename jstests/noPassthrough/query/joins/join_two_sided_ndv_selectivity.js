@@ -9,7 +9,7 @@
  * ]
  */
 import {getAllPlanStages, getWinningPlanFromExplain} from "jstests/libs/query/analyze_plan.js";
-import {joinOptUsed} from "jstests/libs/query/join_utils.js";
+import {joinOptUsed, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 
 // 'source' is how the NDV of join key "k" is obtained: "sampling", "hll" (persisted NDV
@@ -19,8 +19,7 @@ function makeColl(db, name, source, {numDocs, ndv = numDocs}) {
     assert.commandWorked(
         coll.insertMany(Array.from({length: numDocs}, (_, i) => ({_id: i, k: i % ndv}))),
     );
-    // Non-unique indexes provide the path arrayness info the join optimizer requires.
-    assert.commandWorked(coll.createIndex({dummy: 1, k: 1}));
+    setNonArrayValidator(coll, ["k"]);
     if (source === "unique") {
         assert.commandWorked(coll.createIndex({k: 1}, {unique: true}));
     } else if (source === "hll") {
@@ -80,6 +79,7 @@ describe("two-sided join NDV estimation", function () {
         conn = MongoRunner.runMongod({
             setParameter: {
                 featureFlagPersistentStats: true,
+                featureFlagQueryTypeInference: true,
                 internalQueryEnablePersistentNDVStats: true,
                 internalEnableJoinOptimization: true,
             },

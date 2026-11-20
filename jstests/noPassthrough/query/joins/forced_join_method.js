@@ -9,9 +9,14 @@
  * ]
  */
 
-import {assertAllJoinsUseMethod} from "jstests/libs/query/join_utils.js";
+import {assertAllJoinsUseMethod, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
-const conn = MongoRunner.runMongod({setParameter: {featureFlagPathArrayness: true}});
+const conn = MongoRunner.runMongod({
+    setParameter: {
+        featureFlagPathArrayness: true,
+        featureFlagQueryTypeInference: true,
+    },
+});
 const db = conn.getDB(jsTestName());
 
 const coll = db[jsTestName()];
@@ -29,8 +34,7 @@ assert.commandWorked(
         {_id: 2, a: 2, b: "foo"},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(coll.createIndex({dummy: 1, a: 1, b: 1}));
+setNonArrayValidator(coll, ["a", "b"]);
 
 assert.commandWorked(
     foreign1.insertMany([
@@ -38,8 +42,7 @@ assert.commandWorked(
         {_id: 1, a: 2, c: "y"},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(foreign1.createIndex({dummy: 1, a: 1, c: 1}));
+setNonArrayValidator(foreign1, ["a", "c"]);
 
 assert.commandWorked(
     foreign2.insertMany([
@@ -47,8 +50,7 @@ assert.commandWorked(
         {_id: 1, b: "bar", d: 20},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(foreign2.createIndex({dummy: 1, b: 1, d: 1}));
+setNonArrayValidator(foreign2, ["b", "d"]);
 
 assert.commandWorked(db.adminCommand({setParameter: 1, internalEnableJoinOptimization: true}));
 

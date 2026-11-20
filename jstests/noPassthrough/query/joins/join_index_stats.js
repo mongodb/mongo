@@ -16,7 +16,12 @@ function getUsageCount(indexName, collection) {
     }
     return res[0].accesses.ops;
 }
-let conn = MongoRunner.runMongod({setParameter: {featureFlagPathArrayness: true}});
+let conn = MongoRunner.runMongod({
+    setParameter: {
+        featureFlagPathArrayness: true,
+        featureFlagQueryTypeInference: true,
+    },
+});
 
 const db = conn.getDB("test");
 
@@ -39,7 +44,8 @@ function dropAndRecreateColls() {
 
     assert.commandWorked(coll1.createIndex({a: 1}));
     assert.commandWorked(coll2.createIndex({b: 1}));
-    // Add index for multikeyness info for path arrayness.
+    // These indexes are retained because their presence affects the index usage and collection
+    // scan statistics asserted by this test.
     assert.commandWorked(coll1.createIndex({dummy: 1, a: 1, b: 1, c: 1}));
     assert.commandWorked(coll2.createIndex({dummy: 1, a: 1, b: 1, c: 1}));
     assert.commandWorked(coll3.createIndex({dummy: 1, a: 1, b: 1, c: 1}));

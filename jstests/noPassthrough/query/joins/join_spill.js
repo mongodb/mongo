@@ -14,6 +14,7 @@ import {
     getExecutionStages,
     getPlanStages,
 } from "jstests/libs/query/analyze_plan.js";
+import {setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 function getHashJoinStages(explain) {
     const execStages = getExecutionStages(explain);
@@ -79,7 +80,11 @@ function verifySpillingStats(hashJoinStages, shouldSpill) {
 }
 
 const conn = MongoRunner.runMongod({
-    setParameter: {allowDiskUseByDefault: true, featureFlagPathArrayness: true},
+    setParameter: {
+        allowDiskUseByDefault: true,
+        featureFlagPathArrayness: true,
+        featureFlagQueryTypeInference: true,
+    },
 });
 const db = conn.getDB(jsTestName());
 
@@ -95,8 +100,7 @@ function dropAndInsertData(coll, numDocs) {
         docs.push({_id: i, a: i, b: i, data: "x".repeat(100)});
     }
     assert.commandWorked(coll.insertMany(docs));
-    // Add index for multikeyness info for path arrayness.
-    assert.commandWorked(coll.createIndex({dummy: 1, a: 1, b: 1, data: 1}));
+    setNonArrayValidator(coll, ["a", "b"]);
 }
 
 dropAndInsertData(coll1, 100);

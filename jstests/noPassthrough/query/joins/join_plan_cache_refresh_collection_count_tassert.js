@@ -18,12 +18,13 @@
  */
 
 import {afterEach, beforeEach, describe, it} from "jstests/libs/mochalite.js";
-import {assertJoinPlanCacheStats} from "jstests/libs/query/join_utils.js";
+import {assertJoinPlanCacheStats, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 describe("join plan cache refresh collection count tassert", function () {
     beforeEach(function () {
         this.conn = MongoRunner.runMongod({
             setParameter: {
+                featureFlagQueryTypeInference: true,
                 internalEnableJoinOptimization: true,
                 internalEnableJoinPlanCache: true,
             },
@@ -37,10 +38,10 @@ describe("join plan cache refresh collection count tassert", function () {
         this.extra = db[jsTestName() + "_extra"];
 
         assert.commandWorked(this.base.insertMany([{a: 1}, {a: 1}, {a: 2}, {a: 2}]));
-        assert.commandWorked(this.base.createIndex({dummy: 1, a: 1}));
+        setNonArrayValidator(this.base, ["a"]);
 
         assert.commandWorked(this.foreign.insertMany([{a: 1}, {a: 1}, {a: 2}, {a: 2}]));
-        assert.commandWorked(this.foreign.createIndex({dummy: 1, a: 1}));
+        setNonArrayValidator(this.foreign, ["a"]);
 
         assert.commandWorked(this.extra.insertMany([{a: 1}, {a: 2}]));
         // No index on 'extra' so a join on extra is not join eligible.

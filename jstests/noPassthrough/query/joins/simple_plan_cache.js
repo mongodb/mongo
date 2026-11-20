@@ -9,12 +9,13 @@
  */
 
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
-import {assertJoinPlanCacheStats} from "jstests/libs/query/join_utils.js";
+import {assertJoinPlanCacheStats, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 describe("join plan cache", function () {
     before(function () {
         this.conn = MongoRunner.runMongod({
             setParameter: {
+                featureFlagQueryTypeInference: true,
                 internalEnableJoinOptimization: true,
                 internalEnableJoinPlanCache: true,
             },
@@ -35,8 +36,7 @@ describe("join plan cache", function () {
                 {a: 2, b: 2, d: 2},
             ]),
         );
-        // Add index for multikeyness info for path arrayness.
-        assert.commandWorked(this.baseColl.createIndex({dummy: 1, a: 1, b: 1, d: 1}));
+        setNonArrayValidator(this.baseColl, ["a", "b", "d"]);
 
         assert.commandWorked(
             this.foreignColl.insertMany([
@@ -46,8 +46,7 @@ describe("join plan cache", function () {
                 {a: 2, c: "qux", d: 2},
             ]),
         );
-        // Add index for multikeyness info for path arrayness.
-        assert.commandWorked(this.foreignColl.createIndex({dummy: 1, a: 1, c: 1, d: 1}));
+        setNonArrayValidator(this.foreignColl, ["a", "c", "d"]);
 
         this.pipeline = [
             {

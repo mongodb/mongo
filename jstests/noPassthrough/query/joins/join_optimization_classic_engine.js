@@ -6,9 +6,14 @@
  *   requires_fcv_90,
  * ]
  */
-import {joinOptUsed} from "jstests/libs/query/join_utils.js";
+import {joinOptUsed, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
-let conn = MongoRunner.runMongod({setParameter: {featureFlagPathArrayness: true}});
+let conn = MongoRunner.runMongod({
+    setParameter: {
+        featureFlagPathArrayness: true,
+        featureFlagQueryTypeInference: true,
+    },
+});
 const db = conn.getDB("test");
 const coll = db[jsTestName()];
 coll.drop();
@@ -20,8 +25,7 @@ assert.commandWorked(
         {_id: 2, a: 2, b: "bar"},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(coll.createIndex({dummy: 1, a: 1, b: 1}));
+setNonArrayValidator(coll, ["a", "b"]);
 
 const foreignColl1 = db[jsTestName() + "_foreign1"];
 foreignColl1.drop();
@@ -32,8 +36,7 @@ assert.commandWorked(
         {_id: 2, a: 2, c: "x", d: 3},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(foreignColl1.createIndex({dummy: 1, a: 1, c: 1, d: 1}));
+setNonArrayValidator(foreignColl1, ["a", "c", "d"]);
 
 const foreignColl2 = db[jsTestName() + "_foreign2"];
 foreignColl2.drop();
@@ -43,8 +46,7 @@ assert.commandWorked(
         {_id: 1, b: "bar", d: 6},
     ]),
 );
-// Add index for multikeyness info for path arrayness.
-assert.commandWorked(foreignColl2.createIndex({dummy: 1, b: 1, d: 1}));
+setNonArrayValidator(foreignColl2, ["b", "d"]);
 
 let pipeline = [
     {$lookup: {from: foreignColl1.getName(), as: "x", localField: "a", foreignField: "a"}},
