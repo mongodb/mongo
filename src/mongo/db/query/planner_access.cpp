@@ -322,6 +322,7 @@ void QueryPlannerAccess::handleRIDRangeMinMax(const CanonicalQuery& query,
         bool atLeastOneConjunctCompatibleCollation = false;
         bool allExact = true;
         std::vector<RecordIdRangeList> conjunctRangeLists;
+        conjunctRangeLists.reserve(andMatchPtr->numChildren());
         for (size_t index = 0; index < andMatchPtr->numChildren(); index++) {
             const MatchExpression* branch = andMatchPtr->getChild(index);
             RecordIdRangeList childRangeList;
@@ -355,6 +356,7 @@ void QueryPlannerAccess::handleRIDRangeMinMax(const CanonicalQuery& query,
     const OrMatchExpression* orMatchPtr = dynamic_cast<const OrMatchExpression*>(conjunct);
     if (orMatchPtr != nullptr) {
         std::vector<RecordIdRangeList> branchLists;
+        branchLists.reserve(orMatchPtr->numChildren());
         bool allBranchesCompatible = true;
         bool allExact = true;
         for (size_t i = 0; i < orMatchPtr->numChildren(); i++) {
@@ -399,6 +401,7 @@ void QueryPlannerAccess::handleRIDRangeMinMax(const CanonicalQuery& query,
         // Build one point range per equality value and union them. This allows the execution
         // engine to seek between disjoint intervals rather than scanning the entire min–max span.
         std::vector<RecordIdRange> ranges;
+        ranges.reserve(inMatch->getEqualities().size());
         bool allEltsCollationCompatible = true;
         for (const BSONElement& element : inMatch->getEqualities()) {
             RecordIdRange r;
@@ -517,8 +520,12 @@ void QueryPlannerAccess::handleRIDRangeMinMax(const CanonicalQuery& query,
     }
     // Intersect the loose, type-wide RecordIdRange obtained above for non-internal expr comparisons
     // (if any) with the point ranges obtained for comparisons with compatible collations.
-    outRangeList = RecordIdRangeList::intersect(
-        {std::move(outRangeList), RecordIdRangeList(std::move(recordRange))});
+    // Using an initializer list copies data, so avoid that.
+    std::vector<RecordIdRangeList> constraints;
+    constraints.reserve(2);
+    constraints.push_back(std::move(outRangeList));
+    constraints.emplace_back(std::move(recordRange));
+    outRangeList = RecordIdRangeList::intersect(std::move(constraints));
     if (visitor) {
         visitor(conjunct, outRangeList);
     }
@@ -761,11 +768,13 @@ std::unique_ptr<QuerySolutionNode> QueryPlannerAccess::makeCollectionScan(
                 clustered_util::getClusterKeyFieldName(params.clusteredInfo->getIndexSpec());
 
             RecordIdRangeList filterRangeList;
+            bool filterRangeExact = false;
             bool compatibleCollation = handleRIDRangeScan(csn->filter.get(),
                                                           queryCollator,
                                                           collCollator,
                                                           clusterKeyFieldName,
-                                                          filterRangeList);
+                                                          filterRangeList,
+                                                          &filterRangeExact);
             csn->hasCompatibleCollation |= compatibleCollation;
 
             // Derive min/max bounds from explicit min()/max() cursor args.
@@ -773,15 +782,24 @@ std::unique_ptr<QuerySolutionNode> QueryPlannerAccess::makeCollectionScan(
             handleRIDRangeMinMax(query, csn->direction, queryCollator, collCollator, minMaxRange);
 
             // Intersect: pre-existing rangeList, filter-derived ranges, and explicit min/max
-            // bounds.
-            csn->rangeList =
-                RecordIdRangeList::intersect({RecordIdRangeList(std::move(minMaxRange)),
-                                              std::move(csn->rangeList),
-                                              std::move(filterRangeList)});
+            // bounds. Using an initializer list copies data, so avoid that.
+            std::vector<RecordIdRangeList> constraints;
+            constraints.reserve(3);
+            constraints.emplace_back(std::move(minMaxRange));
+            constraints.push_back(std::move(csn->rangeList));
+            constraints.push_back(std::move(filterRangeList));
+            csn->rangeList = RecordIdRangeList::intersect(std::move(constraints));
 
             if (canSimplifyFilter) {
-                simplifyFilter(
-                    csn->filter, csn->rangeList, queryCollator, collCollator, clusterKeyFieldName);
+                if (filterRangeExact) {
+                    csn->filter = std::make_unique<AndMatchExpression>();
+                } else {
+                    simplifyFilter(csn->filter,
+                                   csn->rangeList,
+                                   queryCollator,
+                                   collCollator,
+                                   clusterKeyFieldName);
+                }
             }
         } else {
             ClusteredCollectionScanPlanner::buildLegacyBounds(

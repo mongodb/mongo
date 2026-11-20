@@ -247,6 +247,11 @@ TEST(IntersectRangeListsTest, IntersectWithUnbounded_IsIdentity) {
     assertRange(result.getRanges()[0], 2, true, 6, true);
 }
 
+TEST(IntersectRangeListsTest, AllUnboundedOperandsRemainUnbounded) {
+    const auto result = RecordIdRangeList::intersect(std::vector<RecordIdRangeList>(3));
+    ASSERT_TRUE(result.isUnbounded());
+}
+
 TEST(IntersectRangeListsTest, IntersectWithEmpty_ReturnsEmpty) {
     // [2, 6] ∩ ∅ = ∅
     RecordIdRangeList a{makeRange(2, true, 6, true)};

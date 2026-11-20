@@ -223,7 +223,8 @@ RecordIdRangeList RecordIdRangeList::makeUnion(std::vector<RecordIdRange> ranges
     std::sort(ranges.begin(), ranges.end(), rangeStartsBefore);
 
     // Sweep and merge overlapping/adjacent ranges.
-    result._ranges.push_back(ranges[0]);
+    result._ranges.reserve(ranges.size());
+    result._ranges.push_back(std::move(ranges[0]));
     for (size_t i = 1; i < ranges.size(); ++i) {
         if (shouldMerge(result._ranges.back(), ranges[i])) {
             result._ranges.back() = mergeRanges(result._ranges.back(), ranges[i]);
@@ -248,6 +249,9 @@ RecordIdRangeList RecordIdRangeList::unite(std::vector<RecordIdRangeList> lists)
 }
 
 RecordIdRangeList RecordIdRangeList::intersect(std::vector<RecordIdRangeList> lists) {
+    // Unbounded operands cannot narrow the result, and removing them
+    // helps the early returns below.
+    std::erase_if(lists, [](const auto& list) { return list.isUnbounded(); });
     if (lists.empty()) {
         return RecordIdRangeList{};  // identity: intersection of no constraints = all records (∀)
     }
@@ -302,12 +306,12 @@ RecordIdRangeList RecordIdRangeList::intersect(std::vector<RecordIdRangeList> li
     // Loop to discover and yield the intersections.
     while (true) {
         // Highest start
-        const auto loRange = getRange(lo);
+        const auto& loRange = getRange(lo);
 
         // Lowest end
         const auto hi = heap.front();
         const auto [hiListIdx, hiRangeIdx] = hi;
-        const auto hiRange = getRange(hi);
+        const auto& hiRange = getRange(hi);
         if (!endsBeforeStarts(hiRange, loRange)) {
             // All current ranges share the interval [lo.start, hi.end]; emit the intersection.
             RecordIdRange intersection;
@@ -315,7 +319,7 @@ RecordIdRangeList RecordIdRangeList::intersect(std::vector<RecordIdRangeList> li
                                         hiRange.getMax(),
                                         loRange.isMinInclusive(),
                                         hiRange.isMaxInclusive());
-            result._ranges.push_back(intersection);
+            result._ranges.push_back(std::move(intersection));
         }
 
         // Find the first range from this range list that does not end before `lo` starts.

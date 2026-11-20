@@ -28,13 +28,13 @@ namespace mongo {
 
 MultiRangeClusteredScan::MultiRangeClusteredScan(ExpressionContext* expCtx,
                                                  CollectionAcquisition collection,
-                                                 const MultiRangeClusteredScanParams& params,
+                                                 MultiRangeClusteredScanParams params,
                                                  WorkingSet* workingSet,
                                                  const MatchExpression* filter)
     : RequiresCollectionStage("CLUSTERED_IXSCAN", expCtx, collection),
       _workingSet(workingSet),
       _filter((filter && !filter->isTriviallyTrue()) ? filter : nullptr),
-      _params(params) {
+      _params(std::move(params)) {
     const auto& collPtr = collection.getCollectionPtr();
     tassert(12591200,
             "MultiRangeClusteredScan requires a clustered collection",
@@ -42,20 +42,19 @@ MultiRangeClusteredScan::MultiRangeClusteredScan(ExpressionContext* expCtx,
     tassert(
         12591201, "MultiRangeClusteredScan cannot be used on the oplog", !collPtr->ns().isOplog());
 
-    _specificStats.direction = params.direction;
-    _specificStats.rangeList = params.rangeList;
+    _specificStats.direction = _params.direction;
 
     // Initialize range index: forward scans start at index 0, backward at the last range.
-    if (!params.rangeList.isEmpty()) {
-        _currentRangeIdx = (params.direction == CollectionScanParams::FORWARD)
+    if (!_params.rangeList.isEmpty()) {
+        _currentRangeIdx = (_params.direction == CollectionScanParams::FORWARD)
             ? 0
-            : params.rangeList.getRanges().size() - 1;
+            : _params.rangeList.getRanges().size() - 1;
     }
 
     LOGV2_DEBUG(12591203,
                 5,
                 "MultiRangeClusteredScan bounds",
-                "rangeList"_attr = BSONArray(redact(params.rangeList.toBSONArray())));
+                "rangeList"_attr = BSONArray(redact(_params.rangeList.toBSONArray())));
 }
 
 PlanStage::StageState MultiRangeClusteredScan::doWork(WorkingSetID* out) {
@@ -213,7 +212,10 @@ std::unique_ptr<PlanStageStats> MultiRangeClusteredScan::getStats() {
         _commonStats.filter = _filter->serialize();
     }
     auto ret = std::make_unique<PlanStageStats>(_commonStats, STAGE_COLLSCAN);
-    ret->specific = std::make_unique<CollectionScanStats>(_specificStats);
+    auto specific = std::make_unique<CollectionScanStats>(_specificStats);
+    // Only materialize rangeList for getStats() (explain/profiler), since it can be large.
+    specific->rangeList = _params.rangeList;
+    ret->specific = std::move(specific);
     return ret;
 }
 

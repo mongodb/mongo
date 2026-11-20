@@ -117,7 +117,7 @@ std::unique_ptr<PlanStage> ClassicStageBuilder::build(const QuerySolutionNode* r
                     params.rangeList = csn->rangeList;
                     params.direction = direction;
                     return std::make_unique<MultiRangeClusteredScan>(
-                        expCtx, _collection, params, _ws, csn->filter.get());
+                        expCtx, _collection, std::move(params), _ws, csn->filter.get());
                 }
 
                 // A single range: collapse to the contiguous CollectionScan, with bounds derived

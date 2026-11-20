@@ -45,7 +45,7 @@ class MultiRangeClusteredScan final : public RequiresCollectionStage {
 public:
     MultiRangeClusteredScan(ExpressionContext* expCtx,
                             CollectionAcquisition collection,
-                            const MultiRangeClusteredScanParams& params,
+                            MultiRangeClusteredScanParams params,
                             WorkingSet* workingSet,
                             const MatchExpression* filter);
 
