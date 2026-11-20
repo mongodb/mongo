@@ -80,10 +80,10 @@ Value convertToValue(value::TagValueView view) {
             return Value(OID::from(value::getObjectIdView(val)->data()));
 
         case value::TypeTags::MinKey:
-            return Value(MINKEY);
+            return Value(kMinBSONKey);
 
         case value::TypeTags::MaxKey:
-            return Value(MAXKEY);
+            return Value(kMaxBSONKey);
 
         case value::TypeTags::bsonObject:
             return Value(BSONObj{value::bitcastTo<const char*>(val)});
