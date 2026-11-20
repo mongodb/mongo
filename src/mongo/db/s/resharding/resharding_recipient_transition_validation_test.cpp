@@ -86,6 +86,31 @@ RecipientTransitionSnapshot makeSkippingApplying(RecipientStateEnum state) {
     return s;
 }
 
+using Edge = std::pair<RecipientStateEnum, RecipientStateEnum>;
+
+const std::set<Edge>& allowedEdges() {
+    static const std::set<Edge> edges{
+        {kAwaitingFetchTimestamp, kCreatingCollection},
+        {kCreatingCollection, kCloning},
+        {kCloning, kBuildingIndex},
+        {kBuildingIndex, kApplying},
+        {kApplying, kStrictConsistency},
+        {kStrictConsistency, kDone},
+        {kAwaitingFetchTimestamp, kError},
+        {kCreatingCollection, kError},
+        {kCloning, kError},
+        {kBuildingIndex, kError},
+        {kApplying, kError},
+        {kAwaitingFetchTimestamp, kDone},
+        {kCreatingCollection, kDone},
+        {kCloning, kDone},
+        {kBuildingIndex, kDone},
+        {kApplying, kDone},
+        {kError, kDone},
+    };
+    return edges;
+}
+
 // Sets one donor's minFetchTimestamp and keeps the donor list as it is.
 RecipientTransitionSnapshot withMinFetchTimestamp(RecipientTransitionSnapshot s,
                                                   size_t donor,
@@ -112,6 +137,11 @@ RecipientTransitionSnapshot withAbortReason(RecipientTransitionSnapshot s) {
     return s;
 }
 
+RecipientTransitionSnapshot aborted(RecipientTransitionSnapshot s) {
+    s.ctx.setState(kError);
+    return withAbortReason(std::move(s));
+}
+
 RecipientTransitionSnapshot withCoordinatorAbort(RecipientTransitionSnapshot s) {
     s.ctx.setAbortReason(BSON("code" << static_cast<int>(ErrorCodes::ReshardCollectionAborted)
                                      << "errmsg"
@@ -128,6 +158,14 @@ RecipientTransitionSnapshot withVerification(RecipientTransitionSnapshot s,
 RecipientTransitionSnapshot withState(RecipientTransitionSnapshot s, RecipientStateEnum state) {
     s.ctx.setState(state);
     return s;
+}
+
+// Finishing from 'before'. The edge adds the coordinator's abort, except from kStrictConsistency
+// (a commit) and kError (the reason is already held).
+RecipientTransitionSnapshot finished(const RecipientTransitionSnapshot& before) {
+    const auto from = before.ctx.getState();
+    const bool addsCoordinatorAbort = from != kStrictConsistency && from != kError;
+    return withState(addsCoordinatorAbort ? withCoordinatorAbort(before) : before, kDone);
 }
 
 bool failedRule(const ConstraintResult& result, const std::string& rule) {
@@ -291,9 +329,8 @@ TEST(ReshardingRecipientTransitionValidationTest, LaterEdgesRequireCloneDetailsT
     assertViolated({"hasCloneTimestamp"}, validate(lost, withState(lost, kCloning)));
 }
 
-// Every edge after the first carries the clone details forward, so each must require each detail on
-// its own. Both snapshots lose the same detail, which leaves cloneDetailsUnchanged satisfied and
-// only the presence rule to fire.
+// Each forward edge after the first requires each clone detail on its own. Both snapshots lose the
+// same detail, which leaves cloneDetailsUnchanged satisfied and only the presence rule to fire.
 TEST(ReshardingRecipientTransitionValidationTest, LaterEdgesRequireEachCloneDetail) {
     struct CloneDetail {
         std::string name;
@@ -624,16 +661,6 @@ TEST(ReshardingRecipientTransitionValidationTest, StrictConsistencyKeepsTheApply
                    validate(verifying, lostSize));
 }
 
-TEST(ReshardingRecipientTransitionValidationTest, DoneAfterAbortRecordsTheCoordinatorsAbort) {
-    for (const bool verify : {false, true}) {
-        const auto strict = makeRecipientAt(kStrictConsistency, verify);
-        ASSERT_OK(validate(strict, withState(withCoordinatorAbort(strict), kDone)).status);
-
-        assertViolated({"newAbortReasonIsCoordinatorAbort"},
-                       validate(strict, withState(withAbortReason(strict), kDone)));
-    }
-}
-
 // The coordinator commits without waiting for a monitor once its verification deadline passes.
 TEST(ReshardingRecipientTransitionValidationTest, DoneDoesNotRequireACompletedMonitor) {
     const auto strict = makeRecipientAt(kStrictConsistency, /*performVerification=*/true);
@@ -662,19 +689,215 @@ TEST(ReshardingRecipientTransitionValidationTest, DoneKeepsMonitorStart) {
 // numOfIndexes from the temporary collection before it writes kDone, verifying or not.
 TEST(ReshardingRecipientTransitionValidationTest, DoneAllowsRefreshedTotals) {
     for (const bool verify : {false, true}) {
-        const auto strict = makeRecipientAt(kStrictConsistency, verify);
-        auto done = withState(strict, kDone);
-        done.ctx.setTotalDocumentSize(5000);
-        done.ctx.setTotalNumDocuments(50);
-        ASSERT_OK(validate(strict, done).status);
+        const auto applying = makeRecipientAt(kApplying, verify);
+        for (const auto& before :
+             {applying, aborted(applying), makeRecipientAt(kStrictConsistency, verify)}) {
+            auto done = finished(before);
+            done.ctx.setTotalDocumentSize(5000);
+            done.ctx.setTotalNumDocuments(50);
+            ASSERT_OK(validate(before, done).status) << idl::serialize(before.ctx.getState());
+        }
     }
 }
 
-TEST(ReshardingRecipientTransitionValidationTest, DoneKeepsCloneDetails) {
-    const auto strict = makeRecipientAt(kStrictConsistency);
-    auto changed = withState(strict, kDone);
-    changed.approxBytesToCopy = 7;
-    assertViolated({"cloneDetailsUnchanged"}, validate(strict, changed));
+TEST(ReshardingRecipientTransitionValidationTest, AcceptsDoneAfterAnAbort) {
+    for (const bool verify : {false, true}) {
+        // The coordinator's abort is a new reason, not a change to an existing one.
+        for (const auto state : {kAwaitingFetchTimestamp,
+                                 kCreatingCollection,
+                                 kCloning,
+                                 kBuildingIndex,
+                                 kApplying,
+                                 kStrictConsistency}) {
+            const auto before = makeRecipientAt(state, verify);
+            ASSERT_OK(validate(before, withState(withCoordinatorAbort(before), kDone)).status)
+                << idl::serialize(state);
+        }
+        for (const auto failedIn : {kAwaitingFetchTimestamp, kCloning, kApplying}) {
+            const auto errored = aborted(makeRecipientAt(failedIn, verify));
+            ASSERT_OK(validate(errored, withState(errored, kDone)).status)
+                << idl::serialize(failedIn);
+        }
+    }
+}
+
+// _transitionToDone adds only the coordinator's abort, so another reason must come from kError.
+TEST(ReshardingRecipientTransitionValidationTest, DoneEdgesRecordOnlyTheCoordinatorsAbort) {
+    for (const bool verify : {false, true}) {
+        for (const auto state : {kAwaitingFetchTimestamp,
+                                 kCreatingCollection,
+                                 kCloning,
+                                 kBuildingIndex,
+                                 kApplying,
+                                 kStrictConsistency}) {
+            const auto before = makeRecipientAt(state, verify);
+            assertViolated({"newAbortReasonIsCoordinatorAbort"},
+                           validate(before, withState(withAbortReason(before), kDone)));
+        }
+    }
+}
+
+// Recovery reads a kDone document without a reason as a commit, so the early edges require one.
+TEST(ReshardingRecipientTransitionValidationTest,
+     DoneBeforeStrictConsistencyRequiresAnAbortReason) {
+    for (const bool verify : {false, true}) {
+        for (const auto state :
+             {kAwaitingFetchTimestamp, kCreatingCollection, kCloning, kBuildingIndex, kApplying}) {
+            const auto before = makeRecipientAt(state, verify);
+            assertViolated({"hasAbortReason"}, validate(before, withState(before, kDone)));
+        }
+
+        // The commit path carries none.
+        const auto strict = makeRecipientAt(kStrictConsistency, verify);
+        ASSERT_OK(validate(strict, withState(strict, kDone)).status);
+    }
+}
+
+// emplaceTruncatedAbortReasonIfExists never overwrites a reason, so leaving kError keeps it.
+TEST(ReshardingRecipientTransitionValidationTest, DoneKeepsAnExistingAbortReason) {
+    const auto errored = aborted(makeRecipientAt(kCloning));
+
+    auto other = withState(errored, kDone);
+    other.ctx.setAbortReason(BSON("code" << 1 << "errmsg" << "different"));
+    assertViolated({"existingAbortReasonUnchanged"}, validate(errored, other));
+
+    auto dropped = withState(errored, kDone);
+    dropped.ctx.setAbortReason(boost::none);
+    assertViolated({"hasAbortReason", "existingAbortReasonUnchanged"}, validate(errored, dropped));
+}
+
+// Covers every edge into kDone.
+TEST(ReshardingRecipientTransitionValidationTest, DoneEdgesKeepCloneDetails) {
+    for (const auto state :
+         {kCreatingCollection, kCloning, kBuildingIndex, kApplying, kStrictConsistency}) {
+        const auto before = makeRecipientAt(state);
+        auto other = finished(before);
+        other.cloneTimestamp = Timestamp(99, 1);
+        assertViolated({"cloneDetailsUnchanged"}, validate(before, other));
+    }
+
+    // Leaving kError for kDone.
+    const auto errored = aborted(makeRecipientAt(kCloning));
+    auto changed = finished(errored);
+    changed.approxDocumentsToCopy = 7;
+    assertViolated({"cloneDetailsUnchanged"}, validate(errored, changed));
+
+    // Done must not write clone details that do not exist yet.
+    const auto early = makeSnapshot(kAwaitingFetchTimestamp);
+    assertViolated({"cloneDetailsUnchanged"},
+                   validate(early, withCoordinatorAbort(makeRecipientAt(kDone))));
+}
+
+// The monitor's start is kept after an abort, from kApplying and from kError.
+TEST(ReshardingRecipientTransitionValidationTest, DoneAfterAbortKeepsMonitorStart) {
+    const auto applying = makeRecipientAt(kApplying, /*performVerification=*/true);
+    const auto errored = aborted(applying);
+    for (const auto& before : {applying, errored}) {
+        auto otherStart = finished(before);
+        otherStart.changeStreamsMonitor = ChangeStreamsMonitorContext{Timestamp(14, 1), 0};
+        assertViolated({"changeStreamsMonitorStartUnchanged"}, validate(before, otherStart));
+    }
+}
+
+// Every edge but the one that writes them rejects a changed donor minFetchTimestamp. Guards against
+// an edge that omits cloneDetailsUnchanged.
+TEST(ReshardingRecipientTransitionValidationTest, EveryEdgeKeepsTheDonorsMinFetchTimestamps) {
+    for (const auto& [from, to] : allowedEdges()) {
+        const auto before =
+            from == kError ? aborted(makeRecipientAt(kCloning)) : makeRecipientAt(from);
+        const bool writesCloneDetails =
+            from == kAwaitingFetchTimestamp && to == kCreatingCollection;
+        const auto after = [&] {
+            if (to == kError) {
+                return aborted(before);
+            }
+            if (to == kDone) {
+                return finished(before);
+            }
+            return makeRecipientAt(to);
+        }();
+        const auto edge = edgeName(before, after);
+        ASSERT_OK(validate(before, after).status) << edge;
+
+        if (writesCloneDetails) {
+            ASSERT_TRUE(failedRule(validate(before, withMinFetchTimestamp(after, 0, boost::none)),
+                                   "donorsHaveMinFetchTimestamp"))
+                << edge;
+            continue;
+        }
+        ASSERT_TRUE(failedRule(validate(before, withMinFetchTimestamp(after, 0, Timestamp(9, 1))),
+                               "cloneDetailsUnchanged"))
+            << edge;
+    }
+}
+
+TEST(ReshardingRecipientTransitionValidationTest, AcceptsEveryAllowedErrorEdge) {
+    for (const bool verify : {false, true}) {
+        for (const auto state :
+             {kAwaitingFetchTimestamp, kCreatingCollection, kCloning, kBuildingIndex, kApplying}) {
+            const auto before = makeRecipientAt(state, verify);
+            ASSERT_OK(validate(before, aborted(before)).status) << idl::serialize(state);
+        }
+    }
+}
+
+TEST(ReshardingRecipientTransitionValidationTest, EnteringErrorRequiresAbortReason) {
+    assertViolated({"hasAbortReason"},
+                   validate(makeRecipientAt(kCreatingCollection),
+                            withState(makeRecipientAt(kCreatingCollection), kError)));
+}
+
+// An abort may precede the clone details but never writes or changes them.
+TEST(ReshardingRecipientTransitionValidationTest, ErrorEdgesKeepCloneDetails) {
+    for (const auto state : {kCreatingCollection, kCloning, kBuildingIndex, kApplying}) {
+        const auto before = makeRecipientAt(state);
+
+        const auto lostMinFetch = withMinFetchTimestamp(aborted(before), 0, boost::none);
+        assertViolated({"cloneDetailsUnchanged"}, validate(before, lostMinFetch));
+
+        auto otherStart = aborted(before);
+        otherStart.startConfigTxnCloneTime = Date_t::fromMillisSinceEpoch(2);
+        assertViolated({"cloneDetailsUnchanged"}, validate(before, otherStart));
+    }
+
+    // An abort before the clone details exist must not write them.
+    const auto early = makeSnapshot(kAwaitingFetchTimestamp);
+    assertViolated({"cloneDetailsUnchanged"}, validate(early, aborted(withCloneDetails(early))));
+    assertViolated({"cloneDetailsUnchanged"},
+                   validate(early, withMinFetchTimestamp(aborted(early), 0, Timestamp(10, 1))));
+}
+
+// Every failed rule is reported, the abort reason first.
+TEST(ReshardingRecipientTransitionValidationTest, EnteringErrorReportsEveryFailedRule) {
+    const auto cloning = makeRecipientAt(kCloning);
+    auto both = withState(cloning, kError);
+    both.approxBytesToCopy = 7;
+    assertViolated({"hasAbortReason", "cloneDetailsUnchanged"}, validate(cloning, both));
+}
+
+TEST(ReshardingRecipientTransitionValidationTest, ErrorEdgesKeepMonitorStart) {
+    const auto applying = makeRecipientAt(kApplying, /*performVerification=*/true);
+
+    // Progress is not compared.
+    auto progressed = aborted(applying);
+    progressed.changeStreamsMonitor = ChangeStreamsMonitorContext{Timestamp(13, 1), 42};
+    ASSERT_OK(validate(applying, progressed).status);
+
+    auto otherStart = aborted(applying);
+    otherStart.changeStreamsMonitor = ChangeStreamsMonitorContext{Timestamp(14, 1), 0};
+    assertViolated({"changeStreamsMonitorStartUnchanged"}, validate(applying, otherStart));
+
+    auto lost = aborted(applying);
+    lost.changeStreamsMonitor = boost::none;
+    assertViolated({"changeStreamsMonitorStartUnchanged"}, validate(applying, lost));
+}
+
+// Unreachable in practice, since the reason is first set on entering kError.
+TEST(ReshardingRecipientTransitionValidationTest, AbortReasonOnceSetIsKeptOnTheErrorEdge) {
+    const auto before = withAbortReason(makeRecipientAt(kCloning));
+    auto other = aborted(before);
+    other.ctx.setAbortReason(BSON("code" << 1 << "errmsg" << "different"));
+    assertViolated({"existingAbortReasonUnchanged"}, validate(before, other));
 }
 
 TEST(ReshardingRecipientTransitionValidationTest, SkipCloningAndApplyingRecipientHasNoMonitor) {
@@ -828,15 +1051,7 @@ TEST(ReshardingRecipientTransitionValidationTest, PersistedStateMustMatchInMemor
 // Walks every (from, to) pair against the edge table, so a new state or edge needs a contract on
 // purpose. The states come from the generated enum list, so a new enumerator is covered at once.
 TEST(ReshardingRecipientTransitionValidationTest, OnlyTheDocumentedEdgesAreAllowed) {
-    using Edge = std::pair<RecipientStateEnum, RecipientStateEnum>;
-    const std::set<Edge> allowed{
-        {kAwaitingFetchTimestamp, kCreatingCollection},
-        {kCreatingCollection, kCloning},
-        {kCloning, kBuildingIndex},
-        {kBuildingIndex, kApplying},
-        {kApplying, kStrictConsistency},
-        {kStrictConsistency, kDone},
-    };
+    const auto& allowed = allowedEdges();
 
     for (const auto from : RecipientStateEnum_values) {
         for (const auto to : RecipientStateEnum_values) {

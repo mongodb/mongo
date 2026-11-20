@@ -242,6 +242,17 @@ const RecipientPreConstraint kCloneDetailsUnchanged{
         return checkCloneDetailsUnchanged(in.before, in.proposed);
     }};
 
+const RecipientPreConstraint kHasAbortReason{
+    "hasAbortReason", [](const RecipientPreTransitionInput& in) -> Status {
+        return checkHasAbortReason(in.proposed.ctx.getAbortReason());
+    }};
+
+const RecipientPreConstraint kExistingAbortReasonUnchanged{
+    "existingAbortReasonUnchanged", [](const RecipientPreTransitionInput& in) -> Status {
+        return checkAbortReasonUnchanged(in.before.ctx.getAbortReason(),
+                                         in.proposed.ctx.getAbortReason());
+    }};
+
 // A recipient reaches kDone without passing through kError when the coordinator aborts, and then
 // records the coordinator's abort as the reason.
 const RecipientPreConstraint kNewAbortReasonIsCoordinatorAbort{
@@ -459,6 +470,28 @@ ConstraintResult validateEnteringStrictConsistency(const RecipientPreTransitionI
         .result();
 }
 
+// The clone details (possibly unset) and the monitor's start are kept.
+ConstraintResult validateEnteringError(const RecipientPreTransitionInput& in) {
+    return preCheck(in)
+        .require(kHasAbortReason)
+        .require(kExistingAbortReasonUnchanged)
+        .require(kCloneDetailsUnchanged)
+        .require(kChangeStreamsMonitorStartUnchanged)
+        .result();
+}
+
+// Recovery reads a kDone document without an abort reason as a commit, so the edges after an
+// abort require one.
+ConstraintResult validateEnteringDoneAfterAbort(const RecipientPreTransitionInput& in) {
+    return preCheck(in)
+        .require(kHasAbortReason)
+        .require(kCloneDetailsUnchanged)
+        .require(kExistingAbortReasonUnchanged)
+        .require(kNewAbortReasonIsCoordinatorAbort)
+        .require(kChangeStreamsMonitorStartUnchanged)
+        .result();
+}
+
 // Neither the cloning totals nor the monitor's completion is compared. The service refreshes the
 // totals from the temporary collection before this write, and the coordinator commits without
 // waiting for a monitor once its verification deadline passes.
@@ -485,6 +518,20 @@ recipientTransitionValidators() {
             {{kCloning, kBuildingIndex}, &validateCarryingCloneDetails},
             {{kBuildingIndex, kApplying}, &validateEnteringApplying},
             {{kApplying, kStrictConsistency}, &validateEnteringStrictConsistency},
+            // kError edges.
+            {{kAwaitingFetchTimestamp, kError}, &validateEnteringError},
+            {{kCreatingCollection, kError}, &validateEnteringError},
+            {{kCloning, kError}, &validateEnteringError},
+            {{kBuildingIndex, kError}, &validateEnteringError},
+            {{kApplying, kError}, &validateEnteringError},
+            // kDone edges after an abort.
+            {{kAwaitingFetchTimestamp, kDone}, &validateEnteringDoneAfterAbort},
+            {{kCreatingCollection, kDone}, &validateEnteringDoneAfterAbort},
+            {{kCloning, kDone}, &validateEnteringDoneAfterAbort},
+            {{kBuildingIndex, kDone}, &validateEnteringDoneAfterAbort},
+            {{kApplying, kDone}, &validateEnteringDoneAfterAbort},
+            {{kError, kDone}, &validateEnteringDoneAfterAbort},
+            // A commit, or an abort after strict consistency, so the abort reason is optional.
             // Whether the coordinator decided to commit is not examined: that needs a coordinator
             // read.
             {{kStrictConsistency, kDone}, &validateEnteringDone},
