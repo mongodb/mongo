@@ -15,27 +15,20 @@ server_parameters:
             Between this and the high-water mark the shed probability rises from 0 to 1. -1 (default)
             disables load shedding entirely, so the feature ships dark.
         set_at: [startup, runtime]
-        cpp_varname: gQueryMemoryLoadSheddingLowMarkPercent
-        cpp_vartype: AtomicWord<int32_t>
-        on_update: onUpdateQueryMemoryLoadSheddingEnablement
+        cpp_class:
+            name: QueryMemoryLoadSheddingLowMarkParameter
+            override_set: true
         default: -1
-        validator:
-            gte: -1
-            lte: 100
-            callback: validateQueryMemoryLoadSheddingLowMark
         redact: false
     queryMemoryLoadSheddingHighMarkPercent:
         description: >-
             RSS, as a percentage of the process memory limit, at or above which every eligible
             operation is shed (shed probability 1). Must be greater than the low-water mark.
         set_at: [startup, runtime]
-        cpp_varname: gQueryMemoryLoadSheddingHighMarkPercent
-        cpp_vartype: AtomicWord<int32_t>
+        cpp_class:
+            name: QueryMemoryLoadSheddingHighMarkParameter
+            override_set: true
         default: 85
-        validator:
-            gte: 0
-            lte: 100
-            callback: validateQueryMemoryLoadSheddingHighMark
         redact: false
     queryMemoryLoadSheddingSizeReferenceBytes:
         description: >-

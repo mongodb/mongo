@@ -28,6 +28,7 @@
 #include "mongo/util/fail_point.h"
 #include "mongo/util/periodic_runner.h"
 #include "mongo/util/processinfo.h"
+#include "mongo/util/str.h"
 #include "mongo/util/time_support.h"
 
 #include <algorithm>
@@ -44,6 +45,12 @@
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kControl
 
 namespace mongo {
+
+AtomicWord<std::int32_t> gQueryMemoryLoadSheddingLowMarkPercent{
+    QueryMemoryLoadSheddingLowMarkParameter::kDataDefault};
+AtomicWord<std::int32_t> gQueryMemoryLoadSheddingHighMarkPercent{
+    QueryMemoryLoadSheddingHighMarkParameter::kDataDefault};
+
 namespace {
 
 // Process-wide load-shedding state, published by the RSS monitor and read at query checkpoints.
@@ -385,26 +392,6 @@ void publishRssSample(ServiceContext* serviceContext) {
 
 }  // namespace
 
-Status validateQueryMemoryLoadSheddingLowMark(std::int32_t lowMarkPercent) {
-    // -1 disables the feature, so there is no relationship to enforce.
-    if (lowMarkPercent >= 0 && lowMarkPercent >= gQueryMemoryLoadSheddingHighMarkPercent.load()) {
-        return {ErrorCodes::BadValue,
-                "queryMemoryLoadSheddingLowMarkPercent must be less than "
-                "queryMemoryLoadSheddingHighMarkPercent when load shedding is enabled"};
-    }
-    return Status::OK();
-}
-
-Status validateQueryMemoryLoadSheddingHighMark(std::int32_t highMarkPercent) {
-    const std::int32_t low = gQueryMemoryLoadSheddingLowMarkPercent.load();
-    if (low >= 0 && highMarkPercent <= low) {
-        return {ErrorCodes::BadValue,
-                "queryMemoryLoadSheddingHighMarkPercent must be greater than "
-                "queryMemoryLoadSheddingLowMarkPercent when load shedding is enabled"};
-    }
-    return Status::OK();
-}
-
 namespace query_memory_load_shedding_detail {
 
 double shedProbability(int64_t rssBytes,
@@ -690,36 +677,12 @@ void appendQueryMemoryLoadSheddingStats(ServiceContext* serviceContext, BSONObjB
     sub.appendNumber("idleCursorBytesShed", processState.idleShed->bytes.loadRelaxed());
 }
 
-Status onUpdateQueryMemoryLoadSheddingEnablement(std::int32_t newPercent) {
-    // Disabled entirely on a pure router; leave the monitor uninstalled regardless of the knob.
-    if (!loadSheddingSupportedOnThisProcess()) {
-        return Status::OK();
-    }
-    auto client = Client::getCurrent();
-    if (!client) {
-        return Status::OK();
-    }
-    auto* serviceContext = client->getServiceContext();
-    // Start the monitor on runtime enable, or tear it down on runtime disable. Both are no-ops if
-    // the state already matches.
-    if (newPercent >= 0) {
-        // This hook can fire from startup-config application before the PeriodicRunner exists;
-        // tolerate that (the explicit mongod startup call starts the monitor once it is installed).
-        startQueryMemoryRssMonitor(serviceContext, /*ignoreWhenNoPeriodicRunner=*/true);
-    } else {
-        stopQueryMemoryRssMonitor(serviceContext);
-    }
-    return Status::OK();
-}
+namespace {
 
-void startQueryMemoryRssMonitor(ServiceContext* serviceContext, bool ignoreWhenNoPeriodicRunner) {
-    // Only run the sampler while enabled on a data-bearing process, so no thread exists when the
-    // feature is off (the default) or on a pure router.
-    if (!sheddingActive()) {
-        return;
-    }
-    auto& holder = getMonitorHolder(serviceContext);
-    std::lock_guard lk(holder.mutex);
+// Requires holder.mutex.
+void startMonitorLocked(ServiceContext* serviceContext,
+                        QueryMemoryRssMonitorHolder& holder,
+                        bool ignoreWhenNoPeriodicRunner) {
     if (holder.anchor) {
         return;
     }
@@ -753,24 +716,140 @@ void startQueryMemoryRssMonitor(ServiceContext* serviceContext, bool ignoreWhenN
     holder.activeSince = serviceContext->getFastClockSource()->now();
 }
 
-void stopQueryMemoryRssMonitor(ServiceContext* serviceContext) {
-    std::shared_ptr<PeriodicJobAnchor> anchor;
-    {
-        auto& holder = getMonitorHolder(serviceContext);
-        std::lock_guard lk(holder.mutex);
-        anchor = std::exchange(holder.anchor, nullptr);
-        if (holder.activeSince) {
-            holder.completedActiveTime += currentActiveTime(serviceContext, holder);
-            holder.activeSince = boost::none;
-        }
+// Requires holder.mutex. Holds it across anchor->stop() so the rssBytes reset cannot erase a sample
+// a concurrent start publishes. The job never takes the mutex, so this cannot deadlock. Trade-off:
+// serverStatus takes the same mutex and can wait one sampler tick during a runtime disable.
+void stopMonitorLocked(ServiceContext* serviceContext, QueryMemoryRssMonitorHolder& holder) {
+    auto anchor = std::exchange(holder.anchor, nullptr);
+    if (holder.activeSince) {
+        holder.completedActiveTime += currentActiveTime(serviceContext, holder);
+        holder.activeSince = boost::none;
     }
-    // stop() blocks until the sampler has quiesced; do it outside the lock so we don't hold the
-    // mutex during that wait.
     if (anchor) {
         anchor->stop();
     }
-    // Drop the sample so a later re-enable does not shed based on a stale RSS reading.
+    // Must follow stop(): the sampler may publish until it has quiesced. Clearing avoids shedding
+    // on a stale reading after a re-enable.
     getProcessState(serviceContext).rssBytes.store(-1);
+}
+
+// Requires holder.mutex. Matches the monitor to the stored config.
+void reconcileMonitorLocked(ServiceContext* serviceContext,
+                            QueryMemoryRssMonitorHolder& holder,
+                            bool ignoreWhenNoPeriodicRunner) {
+    if (sheddingActive()) {
+        startMonitorLocked(serviceContext, holder, ignoreWhenNoPeriodicRunner);
+    } else if (holder.anchor) {
+        stopMonitorLocked(serviceContext, holder);
+    }
+}
+
+// Serializes every water-mark update, so the low < high check, the store and the monitor
+// reconcile are atomic across concurrent setParameter calls. Lock order: this, then holder.mutex.
+std::mutex gWaterMarkMutex;
+
+Status setWaterMark(bool isLow, std::int32_t newValue) {
+    // -1 disables the feature, which only the low mark can express.
+    if (newValue < (isLow ? -1 : 0) || newValue > 100) {
+        return {ErrorCodes::BadValue,
+                str::stream() << (isLow ? "queryMemoryLoadSheddingLowMarkPercent"
+                                        : "queryMemoryLoadSheddingHighMarkPercent")
+                              << " is out of range: " << newValue};
+    }
+    std::lock_guard lk(gWaterMarkMutex);
+    const std::int32_t low = isLow ? newValue : gQueryMemoryLoadSheddingLowMarkPercent.load();
+    const std::int32_t high = isLow ? gQueryMemoryLoadSheddingHighMarkPercent.load() : newValue;
+    // low = -1 disables the feature, so there is no relationship to enforce.
+    if (low >= 0 && low >= high) {
+        return {ErrorCodes::BadValue,
+                str::stream() << "queryMemoryLoadSheddingLowMarkPercent (" << low
+                              << ") must be less than queryMemoryLoadSheddingHighMarkPercent ("
+                              << high << ") when load shedding is enabled"};
+    }
+    (isLow ? gQueryMemoryLoadSheddingLowMarkPercent : gQueryMemoryLoadSheddingHighMarkPercent)
+        .store(newValue);
+    if (!isLow || !loadSheddingSupportedOnThisProcess()) {
+        return Status::OK();
+    }
+    // No client during startup-config application. The monitor is then started by the explicit
+    // mongod startup call, once the PeriodicRunner exists.
+    if (auto client = Client::getCurrent()) {
+        auto* serviceContext = client->getServiceContext();
+        auto& holder = getMonitorHolder(serviceContext);
+        std::lock_guard holderLk(holder.mutex);
+        reconcileMonitorLocked(serviceContext, holder, /*ignoreWhenNoPeriodicRunner=*/true);
+    }
+    return Status::OK();
+}
+
+}  // namespace
+
+Status setQueryMemoryLoadSheddingLowMark(std::int32_t newValue) {
+    return setWaterMark(/*isLow=*/true, newValue);
+}
+
+Status setQueryMemoryLoadSheddingHighMark(std::int32_t newValue) {
+    return setWaterMark(/*isLow=*/false, newValue);
+}
+
+namespace {
+Status setMarkFromElement(const BSONElement& e, Status (*setter)(std::int32_t)) {
+    std::int32_t value;
+    if (auto status = e.tryCoerce(&value); !status.isOK()) {
+        return status;
+    }
+    return setter(value);
+}
+
+Status setMarkFromString(std::string_view str, Status (*setter)(std::int32_t)) {
+    auto swValue = coerceFromString<std::int32_t>(str);
+    return swValue.isOK() ? setter(swValue.getValue()) : swValue.getStatus();
+}
+}  // namespace
+
+void QueryMemoryLoadSheddingLowMarkParameter::append(OperationContext*,
+                                                     BSONObjBuilder* b,
+                                                     std::string_view name) {
+    b->append(name, gQueryMemoryLoadSheddingLowMarkPercent.load());
+}
+
+Status QueryMemoryLoadSheddingLowMarkParameter::set(const BSONElement& e) {
+    return setMarkFromElement(e, setQueryMemoryLoadSheddingLowMark);
+}
+
+Status QueryMemoryLoadSheddingLowMarkParameter::setFromString(std::string_view str) {
+    return setMarkFromString(str, setQueryMemoryLoadSheddingLowMark);
+}
+
+void QueryMemoryLoadSheddingHighMarkParameter::append(OperationContext*,
+                                                      BSONObjBuilder* b,
+                                                      std::string_view name) {
+    b->append(name, gQueryMemoryLoadSheddingHighMarkPercent.load());
+}
+
+Status QueryMemoryLoadSheddingHighMarkParameter::set(const BSONElement& e) {
+    return setMarkFromElement(e, setQueryMemoryLoadSheddingHighMark);
+}
+
+Status QueryMemoryLoadSheddingHighMarkParameter::setFromString(std::string_view str) {
+    return setMarkFromString(str, setQueryMemoryLoadSheddingHighMark);
+}
+
+void startQueryMemoryRssMonitor(ServiceContext* serviceContext, bool ignoreWhenNoPeriodicRunner) {
+    // Only run the sampler while enabled on a data-bearing process, so no thread exists when the
+    // feature is off (the default) or on a pure router.
+    auto& holder = getMonitorHolder(serviceContext);
+    std::lock_guard lk(holder.mutex);
+    if (!sheddingActive()) {
+        return;
+    }
+    startMonitorLocked(serviceContext, holder, ignoreWhenNoPeriodicRunner);
+}
+
+void stopQueryMemoryRssMonitor(ServiceContext* serviceContext) {
+    auto& holder = getMonitorHolder(serviceContext);
+    std::lock_guard lk(holder.mutex);
+    stopMonitorLocked(serviceContext, holder);
 }
 
 }  // namespace mongo

@@ -7,6 +7,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/service_context.h"
+#include "mongo/platform/atomic_word.h"
 #include "mongo/platform/random.h"
 #include "mongo/util/duration.h"
 #include "mongo/util/modules.h"
@@ -39,7 +40,7 @@ namespace mongo {
 
 /**
  * Stops the RSS-sampling monitor and clears the published RSS sample. Called from the low-mark
- * knob's on-update hook when the feature is disabled at runtime.
+ * setter when the feature is disabled at runtime.
  */
 [[MONGO_MOD_PUBLIC]] void stopQueryMemoryRssMonitor(ServiceContext* serviceContext);
 
@@ -113,17 +114,19 @@ struct IdleQueryShedDecision {
 void appendQueryMemoryLoadSheddingStats(ServiceContext* serviceContext, BSONObjBuilder& b);
 
 /**
- * on_update hook for queryMemoryLoadSheddingLowMarkPercent: (re)starts the monitor on runtime
- * enable, and stops it (clearing the RSS sample) on runtime disable.
+ * Backing storage for the two water-mark parameters, read lock-free on the hot path. They are only
+ * written by the setters below, which keep low < high (when low >= 0) across concurrent updates.
  */
-Status onUpdateQueryMemoryLoadSheddingEnablement(std::int32_t newPercent);
+extern AtomicWord<std::int32_t> gQueryMemoryLoadSheddingLowMarkPercent;
+extern AtomicWord<std::int32_t> gQueryMemoryLoadSheddingHighMarkPercent;
 
 /**
- * Cross-validators for the water marks: when enabled (low >= 0) the low mark must stay below the
- * high mark, so a setting like low=90/high=85 cannot silently disarm shedding.
+ * Setters behind queryMemoryLoadSheddingLowMarkPercent and ...HighMarkPercent (startup and
+ * runtime). Reject an update that would leave low >= high while enabled, without changing state.
+ * The low-mark setter also starts or stops the RSS monitor to match.
  */
-Status validateQueryMemoryLoadSheddingLowMark(std::int32_t lowMarkPercent);
-Status validateQueryMemoryLoadSheddingHighMark(std::int32_t highMarkPercent);
+Status setQueryMemoryLoadSheddingLowMark(std::int32_t newValue);
+Status setQueryMemoryLoadSheddingHighMark(std::int32_t newValue);
 
 namespace query_memory_load_shedding_detail {
 /**

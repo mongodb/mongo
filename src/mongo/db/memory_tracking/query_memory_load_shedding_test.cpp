@@ -6,11 +6,13 @@
 #include "mongo/db/admission/execution_control/execution_control_parameters_gen.h"
 #include "mongo/db/admission/execution_control/ticketing_system.h"
 #include "mongo/db/admission/ticketing/ticketholder.h"
+#include "mongo/db/client.h"
 #include "mongo/db/curop.h"
 #include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
 #include "mongo/db/memory_tracking/query_memory_load_shedding_gen.h"
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
 #include "mongo/db/query/query_lifespan.h"
+#include "mongo/db/server_parameter.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
@@ -164,12 +166,14 @@ TEST(QueryMemoryLoadSheddingValidation, LowMarkMustStayBelowHighMark) {
     gQueryMemoryLoadSheddingHighMarkPercent.store(85);
 
     // -1 disables the feature: no relationship is enforced.
-    ASSERT_OK(validateQueryMemoryLoadSheddingLowMark(-1));
+    ASSERT_OK(setQueryMemoryLoadSheddingLowMark(-1));
     // Enabled and strictly below the high mark: accepted.
-    ASSERT_OK(validateQueryMemoryLoadSheddingLowMark(70));
-    // Enabled and at/above the high mark: rejected, since it would silently disarm shedding.
-    ASSERT_NOT_OK(validateQueryMemoryLoadSheddingLowMark(85));
-    ASSERT_NOT_OK(validateQueryMemoryLoadSheddingLowMark(90));
+    ASSERT_OK(setQueryMemoryLoadSheddingLowMark(70));
+    // Enabled and at/above the high mark: rejected, since it would silently disarm shedding. The
+    // stored value is unchanged.
+    ASSERT_NOT_OK(setQueryMemoryLoadSheddingLowMark(85));
+    ASSERT_NOT_OK(setQueryMemoryLoadSheddingLowMark(90));
+    ASSERT_EQ(gQueryMemoryLoadSheddingLowMarkPercent.load(), 70);
 }
 
 TEST(QueryMemoryLoadSheddingValidation, HighMarkMustStayAboveLowMark) {
@@ -177,13 +181,41 @@ TEST(QueryMemoryLoadSheddingValidation, HighMarkMustStayAboveLowMark) {
 
     // Feature disabled (low = -1): any legal high mark is accepted.
     gQueryMemoryLoadSheddingLowMarkPercent.store(-1);
-    ASSERT_OK(validateQueryMemoryLoadSheddingHighMark(10));
+    ASSERT_OK(setQueryMemoryLoadSheddingHighMark(10));
 
     // Feature enabled (low = 70): the high mark must stay strictly above the low mark.
     gQueryMemoryLoadSheddingLowMarkPercent.store(70);
-    ASSERT_OK(validateQueryMemoryLoadSheddingHighMark(85));
-    ASSERT_NOT_OK(validateQueryMemoryLoadSheddingHighMark(70));
-    ASSERT_NOT_OK(validateQueryMemoryLoadSheddingHighMark(60));
+    ASSERT_OK(setQueryMemoryLoadSheddingHighMark(85));
+    ASSERT_NOT_OK(setQueryMemoryLoadSheddingHighMark(70));
+    ASSERT_NOT_OK(setQueryMemoryLoadSheddingHighMark(60));
+    ASSERT_EQ(gQueryMemoryLoadSheddingHighMarkPercent.load(), 85);
+}
+
+TEST(QueryMemoryLoadSheddingValidation, MarksOutOfRangeAreRejected) {
+    auto restore = scopedRestoreMarks();
+    ASSERT_NOT_OK(setQueryMemoryLoadSheddingLowMark(-2));
+    ASSERT_NOT_OK(setQueryMemoryLoadSheddingLowMark(101));
+    ASSERT_NOT_OK(setQueryMemoryLoadSheddingHighMark(-1));
+    ASSERT_NOT_OK(setQueryMemoryLoadSheddingHighMark(101));
+}
+
+// The IDL wires both parameters to the setters for startup (setFromString) and runtime (set).
+TEST(QueryMemoryLoadSheddingValidation, ServerParametersRouteThroughSetters) {
+    auto restore = scopedRestoreMarks();
+    gQueryMemoryLoadSheddingLowMarkPercent.store(-1);
+    gQueryMemoryLoadSheddingHighMarkPercent.store(85);
+    auto* params = ServerParameterSet::getNodeParameterSet();
+    auto* low = params->get("queryMemoryLoadSheddingLowMarkPercent");
+    auto* high = params->get("queryMemoryLoadSheddingHighMarkPercent");
+
+    ASSERT_OK(low->setFromString("60"));
+    ASSERT_EQ(gQueryMemoryLoadSheddingLowMarkPercent.load(), 60);
+    ASSERT_NOT_OK(low->setFromString("90"));
+    ASSERT_NOT_OK(high->set(BSON("" << 50).firstElement()));
+    ASSERT_OK(high->set(BSON("" << 95).firstElement()));
+    ASSERT_OK(low->set(BSON("" << 90).firstElement()));
+    ASSERT_EQ(gQueryMemoryLoadSheddingLowMarkPercent.load(), 90);
+    ASSERT_EQ(gQueryMemoryLoadSheddingHighMarkPercent.load(), 95);
 }
 
 // Drives queryMemoryCheckLoadShedding() end-to-end against an operation with a memory tracker,
@@ -1266,6 +1298,68 @@ TEST_F(QueryMemoryLoadSheddingMonitorTest, OmitsThresholdFieldsWhileDisableIsInF
     ASSERT_TRUE(stats["active"].Bool());
     assertThresholdFields(stats, false);
     ASSERT_EQ(stats["activeMillis"].numberLong(), 10);
+}
+
+TEST_F(QueryMemoryLoadSheddingMonitorTest, SettingLowMarkStartsAndStopsMonitor) {
+    auto restore = scopedRestoreMarks();
+    gQueryMemoryLoadSheddingLowMarkPercent.store(-1);
+    gQueryMemoryLoadSheddingHighMarkPercent.store(85);
+    ASSERT_FALSE(readStats()["active"].Bool());
+
+    ASSERT_OK(setQueryMemoryLoadSheddingLowMark(50));
+    ASSERT_TRUE(readStats()["active"].Bool());
+    ASSERT_OK(setQueryMemoryLoadSheddingLowMark(60));  // Already running: stays active.
+    ASSERT_TRUE(readStats()["active"].Bool());
+    ASSERT_OK(setQueryMemoryLoadSheddingLowMark(-1));
+    ASSERT_FALSE(readStats()["active"].Bool());
+}
+
+// A rejected enable changes nothing: the feature stays disabled and the monitor stopped.
+TEST_F(QueryMemoryLoadSheddingMonitorTest, RejectedEnableLeavesMonitorStopped) {
+    auto restore = scopedRestoreMarks();
+    gQueryMemoryLoadSheddingLowMarkPercent.store(-1);
+    gQueryMemoryLoadSheddingHighMarkPercent.store(85);
+
+    ASSERT_EQ(setQueryMemoryLoadSheddingLowMark(90), ErrorCodes::BadValue);
+    ASSERT_EQ(gQueryMemoryLoadSheddingLowMarkPercent.load(), -1);
+    ASSERT_FALSE(readStats()["active"].Bool());
+}
+
+// A rejected high-mark update leaves both marks and the running monitor untouched.
+TEST_F(QueryMemoryLoadSheddingMonitorTest, RejectedHighMarkLeavesStateUntouched) {
+    auto restore = scopedRestoreMarks();
+    gQueryMemoryLoadSheddingLowMarkPercent.store(-1);
+    gQueryMemoryLoadSheddingHighMarkPercent.store(95);
+    ASSERT_OK(setQueryMemoryLoadSheddingLowMark(80));
+
+    ASSERT_EQ(setQueryMemoryLoadSheddingHighMark(70), ErrorCodes::BadValue);
+    ASSERT_EQ(gQueryMemoryLoadSheddingLowMarkPercent.load(), 80);
+    ASSERT_EQ(gQueryMemoryLoadSheddingHighMarkPercent.load(), 95);
+    ASSERT_TRUE(readStats()["active"].Bool());
+}
+
+// Racing low 80->90 and high 95->85 must leave a valid pair: exactly one of the two may fail.
+TEST_F(QueryMemoryLoadSheddingMonitorTest, ConcurrentMarkUpdatesNeverStoreInvalidPair) {
+    auto restore = scopedRestoreMarks();
+    for (int round = 0; round < 500; ++round) {
+        gQueryMemoryLoadSheddingLowMarkPercent.store(80);
+        gQueryMemoryLoadSheddingHighMarkPercent.store(95);
+        Status lowStatus = Status::OK();
+        Status highStatus = Status::OK();
+        stdx::thread a([&] {
+            ThreadClient tc(getService());
+            lowStatus = setQueryMemoryLoadSheddingLowMark(90);
+        });
+        stdx::thread b([&] {
+            ThreadClient tc(getService());
+            highStatus = setQueryMemoryLoadSheddingHighMark(85);
+        });
+        a.join();
+        b.join();
+        ASSERT_LT(gQueryMemoryLoadSheddingLowMarkPercent.load(),
+                  gQueryMemoryLoadSheddingHighMarkPercent.load());
+        ASSERT_FALSE(lowStatus.isOK() && highStatus.isOK());
+    }
 }
 
 }  // namespace
