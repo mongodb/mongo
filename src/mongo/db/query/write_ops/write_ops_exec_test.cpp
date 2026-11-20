@@ -8,11 +8,17 @@
 #include "mongo/bson/oid.h"
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/basic_types.h"
+#include "mongo/db/commands/query_cmd/bulk_write_common.h"
+#include "mongo/db/commands/query_cmd/bulk_write_gen.h"
+#include "mongo/db/curop.h"
 #include "mongo/db/op_observer/op_observer_noop.h"
 #include "mongo/db/op_observer/op_observer_registry.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/legacy_runtime_constants_gen.h"
 #include "mongo/db/query/collation/collator_factory_interface.h"
+#include "mongo/db/query/query_stats/query_stats.h"
+#include "mongo/db/query/query_stats/write_cmd_shape_registration.h"
+#include "mongo/db/query/write_ops/delete_request_gen.h"
 #include "mongo/db/query/write_ops/parsed_writes_common.h"
 #include "mongo/db/query/write_ops/update_request.h"
 #include "mongo/db/query/write_ops/write_ops.h"
@@ -22,10 +28,13 @@
 #include "mongo/db/storage/duplicate_key_error_info.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/tenant_id.h"
+#include "mongo/db/timeseries/collection_pre_conditions_util.h"
 #include "mongo/db/timeseries/timeseries_request_util.h"
+#include "mongo/unittest/ensure_fcv.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/time_support.h"
+#include "mongo/util/version/releases.h"
 
 #include <cstdint>
 #include <string>
@@ -620,6 +629,194 @@ TEST_F(WriteOpsExecTest, DeleteAppendsMetricsWhenRequested) {
     ASSERT_EQ(deleteResult.results[3].getValue().getQueryStatsMetrics()->getOriginalOpIndex(), 203);
     ASSERT_FALSE(deleteResult.results[4].getValue().getQueryStatsMetrics().has_value());
 }
+
+class WriteOpsExecQueryStatsRegistrationTest : public WriteOpsExecTest {
+protected:
+    void setUp() override {
+        WriteOpsExecTest::setUp();
+        auto opCtx = operationContext();
+        query_stats::QueryStatsStoreManager::getWriteCmdRateLimiter(getServiceContext())
+            .configureSampleBased(1000, 0);
+        ASSERT_OK(createCollection(opCtx, _ns.dbName(), BSON("create" << _ns.coll())));
+        write_ops::InsertCommandRequest insertCmdReq(_ns);
+        insertCmdReq.setDocuments({fromjson("{_id: 0, x: 1}"), fromjson("{_id: 1, x: 2}")});
+        auto insertResult = write_ops_exec::performInserts(
+            opCtx, insertCmdReq, /*preConditions=*/boost::none, OperationSource::kStandard);
+        ASSERT_EQ(2, insertResult.results.size());
+    }
+
+    // A bulkWrite on 'ns' whose op 0 is an update and op 1 is a delete, both with 'filter'.
+    BulkWriteCommandRequest makeBulkWrite(const NamespaceString& ns, const BSONObj& filter) {
+        const BSONObj updateMods = BSON("$set" << BSON("y" << 1));
+        return BulkWriteCommandRequest::parseOwned(
+            BSON("bulkWrite" << 1 << "ops"
+                             << BSON_ARRAY(
+                                    BSON("update" << 0 << "filter" << filter << "updateMods"
+                                                  << updateMods << "multi" << true)
+                                    << BSON("delete" << 0 << "filter" << filter << "multi" << true))
+                             << "nsInfo" << BSON_ARRAY(BSON("ns" << ns.ns_forTest())) << "$db"
+                             << "admin"));
+    }
+
+    UpdateRequest makeUpdateRequest(const BulkWriteCommandRequest& bulkReq) {
+        return bulk_write_common::makeUpdateRequestFromUpdateOp(
+            operationContext(),
+            bulkReq.getNsInfo()[0],
+            &get<BulkWriteUpdateOp>(bulkReq.getOps()[kUpdateIdx]),
+            kUninitializedStmtId,
+            bulkReq.getLet(),
+            bulkReq.getBypassEmptyTsReplacement());
+    }
+
+    DeleteRequest makeDeleteRequest(const BulkWriteCommandRequest& bulkReq) {
+        return bulk_write_common::makeDeleteRequestFromDeleteOp(
+            operationContext(),
+            bulkReq.getNsInfo()[0],
+            &get<BulkWriteDeleteOp>(bulkReq.getOps()[kDeleteIdx]),
+            kUninitializedStmtId,
+            bulkReq.getLet());
+    }
+
+    class BulkWriteRegistrar final : public write_ops_exec::ParsedWriteObserver {
+    public:
+        BulkWriteRegistrar(OperationContext* opCtx,
+                           const BulkWriteCommandRequest& request,
+                           size_t opIdx)
+            : _opCtx(opCtx), _request(request), _opIdx(opIdx) {}
+
+        void onParsedUpdate(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                            const ParsedUpdate& parsedUpdate,
+                            query_shape::CollectionType collectionType) final {
+            query_stats::registerBulkWriteUpdateOpQueryStats(
+                _opCtx, expCtx, _request, _opIdx, parsedUpdate, collectionType);
+        }
+
+        void onParsedDelete(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                            const ParsedDelete& parsedDelete,
+                            query_shape::CollectionType collectionType) final {
+            query_stats::registerBulkWriteDeleteOpQueryStats(
+                _opCtx, expCtx, _request, _opIdx, parsedDelete, collectionType);
+        }
+
+    private:
+        OperationContext* _opCtx;
+        const BulkWriteCommandRequest& _request;
+        size_t _opIdx;
+    };
+
+    UpdateResult runUpdate(UpdateRequest& request, write_ops_exec::ParsedWriteObserver* observer) {
+        auto opCtx = operationContext();
+        auto preConditions = timeseries::CollectionPreConditions::getCollectionPreConditions(
+            opCtx, request.getNamespaceString(), /*expectedUUID=*/boost::none);
+        const bool isTimeseriesLogicalRequest = preConditions.isTimeseriesCollection();
+        preConditions.setIsTimeseriesLogicalRequest(isTimeseriesLogicalRequest);
+        boost::optional<BSONObj> docFound;
+        return write_ops_exec::performUpdate(opCtx,
+                                             request.getNamespaceString(),
+                                             CurOp::get(opCtx),
+                                             /*inTransaction=*/false,
+                                             /*remove=*/false,
+                                             /*upsert=*/false,
+                                             docFound,
+                                             &request,
+                                             preConditions,
+                                             isTimeseriesLogicalRequest,
+                                             observer);
+    }
+
+    long long runDelete(DeleteRequest& request, write_ops_exec::ParsedWriteObserver* observer) {
+        auto opCtx = operationContext();
+        const auto preConditions = timeseries::CollectionPreConditions::getCollectionPreConditions(
+            opCtx, request.getNsString(), /*expectedUUID=*/boost::none);
+        boost::optional<BSONObj> docFound;
+        return write_ops_exec::performDelete(opCtx,
+                                             request.getNsString(),
+                                             &request,
+                                             CurOp::get(opCtx),
+                                             /*inTransaction=*/false,
+                                             docFound,
+                                             preConditions,
+                                             /*isTimeseriesLogicalRequest=*/false,
+                                             observer);
+    }
+
+    const query_stats::Key* registeredKey() {
+        return CurOp::get(operationContext())->debug().getQueryStatsInfo().key.get();
+    }
+
+    void assertRegisteredBulkWriteKey(std::string_view op, const BSONObj& filter) {
+        ASSERT(registeredKey());
+        auto keyBson = registeredKey()->toBson(
+            operationContext(),
+            query_shape::SerializationOptions::kRepresentativeQueryShapeSerializeOptions,
+            SerializationContext::stateDefault());
+        ASSERT_EQ("bulkWrite", keyBson["queryShape"]["command"].str()) << keyBson;
+        ASSERT_EQ(op, keyBson["queryShape"]["op"].str()) << keyBson;
+        ASSERT_BSONOBJ_EQ(filter, keyBson["queryShape"]["filter"].Obj());
+    }
+
+    static constexpr size_t kUpdateIdx = 0;
+    static constexpr size_t kDeleteIdx = 1;
+    const NamespaceString _ns =
+        NamespaceString::createNamespaceString_forTest("db_write_ops_exec_test", "qsColl");
+    // (Generic FCV reference): The feature flag check requires an initialized FCV.
+    unittest::EnsureFCV _fcv{multiversion::GenericFCV::kLatest};
+    unittest::ServerParameterGuard _queryStatsWrites{"featureFlagQueryStatsAdditionalWriteCommands",
+                                                     true};
+};
+
+TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformUpdateWithoutObserverRegistersNothing) {
+    auto bulkReq = makeBulkWrite(_ns, fromjson("{x: 1}"));
+    auto request = makeUpdateRequest(bulkReq);
+    ASSERT_EQ(1, runUpdate(request, nullptr).numMatched);
+    ASSERT_FALSE(registeredKey());
+}
+
+TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformDeleteWithoutObserverRegistersNothing) {
+    auto bulkReq = makeBulkWrite(_ns, fromjson("{x: 1}"));
+    auto request = makeDeleteRequest(bulkReq);
+    ASSERT_EQ(1, runDelete(request, nullptr));
+    ASSERT_FALSE(registeredKey());
+}
+
+TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformUpdateRegistersBulkWriteOp) {
+    auto bulkReq = makeBulkWrite(_ns, fromjson("{x: 2}"));
+    auto request = makeUpdateRequest(bulkReq);
+    BulkWriteRegistrar registrar(operationContext(), bulkReq, kUpdateIdx);
+    ASSERT_EQ(1, runUpdate(request, &registrar).numMatched);
+    assertRegisteredBulkWriteKey("update", fromjson("{x: {$eq: 1}}"));
+}
+
+TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformDeleteRegistersBulkWriteOp) {
+    auto bulkReq = makeBulkWrite(_ns, fromjson("{x: 2}"));
+    auto request = makeDeleteRequest(bulkReq);
+    BulkWriteRegistrar registrar(operationContext(), bulkReq, kDeleteIdx);
+    ASSERT_EQ(1, runDelete(request, &registrar));
+    assertRegisteredBulkWriteKey("delete", fromjson("{x: {$eq: 1}}"));
+}
+
+TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformDeleteParseErrorRegistersNothing) {
+    auto bulkReq = makeBulkWrite(_ns, fromjson("{x: {$notAnOperator: 1}}"));
+    auto request = makeDeleteRequest(bulkReq);
+    BulkWriteRegistrar registrar(operationContext(), bulkReq, kDeleteIdx);
+    ASSERT_THROWS_CODE(runDelete(request, &registrar), DBException, ErrorCodes::BadValue);
+    ASSERT_FALSE(registeredKey());
+}
+
+TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformDeleteHonorsCollationAndLet) {
+    auto opCtx = operationContext();
+    write_ops::InsertCommandRequest insertCmdReq(_ns);
+    insertCmdReq.setDocuments({fromjson("{_id: 2, s: 'ABC'}"), fromjson("{_id: 3, s: 'abc'}")});
+    write_ops_exec::performInserts(
+        opCtx, insertCmdReq, /*preConditions=*/boost::none, OperationSource::kStandard);
+
+    auto bulkReq = makeBulkWrite(_ns, fromjson("{$expr: {$eq: ['$s', '$$target']}}"));
+    auto request = makeDeleteRequest(bulkReq);
+    request.setCollation(fromjson("{locale: 'en_US', strength: 2}"));
+    request.setLet(fromjson("{target: 'abc'}"));
+    ASSERT_EQ(2, runDelete(request, nullptr));
+}
+
 
 class OpObserverMock : public OpObserverNoop {
 public:

@@ -751,7 +751,8 @@ UpdateResult performUpdate(OperationContext* opCtx,
                            boost::optional<BSONObj>& docFound,
                            UpdateRequest* updateRequest,
                            const timeseries::CollectionPreConditions& preConditions,
-                           bool isTimeseriesLogicalRequest) {
+                           bool isTimeseriesLogicalRequest,
+                           ParsedWriteObserver* observer) {
     // TODO SERVER-76583: Remove this check.
     uassert(7314600,
             "Retryable findAndModify on a timeseries is not supported",
@@ -857,6 +858,12 @@ UpdateResult performUpdate(OperationContext* opCtx,
         updateRequest,
         makeExtensionsCallback<ExtensionsCallbackReal>(opCtx, &updateRequest->getNsString())));
 
+    // Notify the observer with the parsed (pre-canonicalization) state: canonicalization may
+    // optimize the query, and query shapes must reflect the query as written.
+    if (observer) {
+        observer->onParsedUpdate(expCtx, parsedUpdate, collection.getCollectionType());
+    }
+
     auto canonicalUpdate = uassertStatusOK(CanonicalUpdate::make(expCtx,
                                                                  std::move(parsedUpdate),
                                                                  collection.getCollectionPtr(),
@@ -944,7 +951,8 @@ long long performDelete(OperationContext* opCtx,
                         bool inTransaction,
                         boost::optional<BSONObj>& docFound,
                         const timeseries::CollectionPreConditions& preConditions,
-                        bool isTimeseriesLogicalRequest) {
+                        bool isTimeseriesLogicalRequest,
+                        ParsedWriteObserver* observer) {
     // TODO SERVER-76583: Remove this check.
     uassert(7308305,
             "Retryable findAndModify on a timeseries is not supported",
@@ -990,8 +998,18 @@ long long performDelete(OperationContext* opCtx,
         timeseries::timeseriesHintTranslation<DeleteRequest>(collectionPtr, deleteRequest);
     }
 
-    auto canonicalDelete = uassertStatusOK(CanonicalDelete::makeFromRequest(
-        opCtx, collectionPtr, *deleteRequest, isTimeseriesLogicalRequest));
+    auto parsed =
+        uassertStatusOK(CanonicalDelete::parseRequest(opCtx, collectionPtr, *deleteRequest));
+    auto& [expCtx, parsedDelete] = parsed;
+
+    // Notify the observer with the parsed (pre-canonicalization) state: canonicalization may
+    // optimize the query, and query shapes must reflect the query as written.
+    if (observer) {
+        observer->onParsedDelete(expCtx, parsedDelete, collection.getCollectionType());
+    }
+
+    auto canonicalDelete = uassertStatusOK(CanonicalDelete::make(
+        std::move(expCtx), std::move(parsedDelete), collectionPtr, isTimeseriesLogicalRequest));
 
     // Create an RAII object that prints useful information about the ExpressionContext in the case
     // of a tassert or crash.
@@ -1183,10 +1201,12 @@ size_t getTunedMaxBatchSize(OperationContext* opCtx,
     return maxBatchSize;
 }
 
+}  // namespace
+
 /**
  * Collect query stats metrics on mongod.
  */
-static void collectQueryStats(OperationContext* opCtx, CurOp& curOp) {
+void collectQueryStats(OperationContext* opCtx, CurOp& curOp) {
     // Only collect query stats if a QueryStats key was generated during registration, which
     // indicates that query stats was enabled and this operation was sampled for query stats.
     // metricsRequested is set when a remote caller (e.g. mongos) has requested per-op execution
@@ -1201,8 +1221,6 @@ static void collectQueryStats(OperationContext* opCtx, CurOp& curOp) {
         collectQueryStatsMongod(opCtx, std::move(key));
     }
 }
-
-}  // namespace
 
 WriteResult performInserts(
     OperationContext* opCtx,

@@ -54,6 +54,16 @@ public:
                                             bool isRequestToTimeseries = false);
 
     /**
+     * Builds the ExpressionContext for the request and parses it, returning the parsed
+     * (pre-canonicalization) state together with the context it was parsed against. Used by
+     * callers that need the parsed state before canonicalizing, e.g. to compute a query shape.
+     */
+    static StatusWith<std::pair<boost::intrusive_ptr<ExpressionContext>, ParsedDelete>>
+    parseRequest(OperationContext* opCtx,
+                 const CollectionPtr& collection,
+                 const DeleteRequest& request);
+
+    /**
      * Convenience factory that builds the ExpressionContext, parses the DeleteRequest, and
      * invokes make(). Allows callers to go directly from a DeleteRequest to a CanonicalDelete.
      */

@@ -134,10 +134,10 @@ StatusWith<CanonicalDelete> CanonicalDelete::make(boost::intrusive_ptr<Expressio
                            std::move(cq)};
 }
 
-StatusWith<CanonicalDelete> CanonicalDelete::makeFromRequest(OperationContext* opCtx,
-                                                             const CollectionPtr& collection,
-                                                             const DeleteRequest& request,
-                                                             bool isRequestToTimeseries) {
+StatusWith<std::pair<boost::intrusive_ptr<ExpressionContext>, ParsedDelete>>
+CanonicalDelete::parseRequest(OperationContext* opCtx,
+                              const CollectionPtr& collection,
+                              const DeleteRequest& request) {
     auto [collatorToUse, collationMatchesDefault] =
         resolveCollator(opCtx, request.getCollation(), collection);
     auto expCtx = ExpressionContextBuilder{}
@@ -153,8 +153,19 @@ StatusWith<CanonicalDelete> CanonicalDelete::makeFromRequest(OperationContext* o
     if (!swParsedDelete.isOK()) {
         return swParsedDelete.getStatus();
     }
-    return make(
-        std::move(expCtx), std::move(swParsedDelete.getValue()), collection, isRequestToTimeseries);
+    return std::make_pair(std::move(expCtx), std::move(swParsedDelete.getValue()));
+}
+
+StatusWith<CanonicalDelete> CanonicalDelete::makeFromRequest(OperationContext* opCtx,
+                                                             const CollectionPtr& collection,
+                                                             const DeleteRequest& request,
+                                                             bool isRequestToTimeseries) {
+    auto swParsed = parseRequest(opCtx, collection, request);
+    if (!swParsed.isOK()) {
+        return swParsed.getStatus();
+    }
+    auto& [expCtx, parsedDelete] = swParsed.getValue();
+    return make(std::move(expCtx), std::move(parsedDelete), collection, isRequestToTimeseries);
 }
 
 Status CanonicalDelete::parseQueryToCQ() {

@@ -21,6 +21,7 @@
 #include "mongo/db/repl/repl_client_info.h"
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/db/shard_role/shard_catalog/collection_operation_source.h"
+#include "mongo/db/shard_role/shard_catalog/collection_type.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/db/versioning_protocol/stale_exception.h"
 #include "mongo/executor/task_executor.h"
@@ -34,15 +35,20 @@
 
 #include <boost/optional.hpp>
 #include <boost/optional/optional.hpp>
+#include <boost/smart_ptr/intrusive_ptr.hpp>
 
 namespace mongo {
 
 class CanonicalQuery;
 class CurOp;
 class DeleteRequest;
+class ExpressionContext;
 class OpDebug;
 class PlanExecutor;
 class UpdateRequest;
+
+struct ParsedDelete;
+struct ParsedUpdate;
 
 // TODO SERVER-107768: Remove the forward declaration here.
 namespace timeseries {
@@ -50,6 +56,28 @@ class CollectionPreConditions;
 }  // namespace timeseries
 
 namespace write_ops_exec {
+
+/**
+ * Observer notified after a write request has been parsed but before it is canonicalized.
+ *
+ * The parsed (pre-canonicalization) state reflects the query as it was written, and is the state
+ * query shapes must be computed from: canonicalization may optimize it. The collection type of the
+ * collection the write is executed against is passed along for query stats keys.
+ *
+ * Callers that do not need the parsed state pass no observer, which is the default.
+ */
+class ParsedWriteObserver {
+public:
+    virtual ~ParsedWriteObserver() = default;
+
+    virtual void onParsedUpdate(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                                const ParsedUpdate& parsedUpdate,
+                                query_shape::CollectionType collectionType) {}
+
+    virtual void onParsedDelete(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                                const ParsedDelete& parsedDelete,
+                                query_shape::CollectionType collectionType) {}
+};
 
 /**
  * The result of performing a single write, possibly within a batch.
@@ -94,6 +122,11 @@ bool insertBatchAndHandleErrors(OperationContext* opCtx,
                                 WriteResult* out);
 
 /**
+ * Collect query stats metrics on mongod.
+ */
+void collectQueryStats(OperationContext* opCtx, CurOp& curOp);
+
+/**
  * Executes an update, supports returning a pre/post image. The returned document is placed into
  * docFound (if applicable). Should be called in a writeConflictRetry loop.
  */
@@ -106,7 +139,8 @@ UpdateResult performUpdate(OperationContext* opCtx,
                            boost::optional<BSONObj>& docFound,
                            UpdateRequest* updateRequest,
                            const timeseries::CollectionPreConditions& preConditions,
-                           bool isTimeseriesLogicalRequest);
+                           bool isTimeseriesLogicalRequest,
+                           ParsedWriteObserver* observer = nullptr);
 
 /**
  * Executes a delete, supports returning the deleted document. the returned document is placed into
@@ -120,7 +154,8 @@ long long performDelete(OperationContext* opCtx,
                         bool inTransaction,
                         boost::optional<BSONObj>& docFound,
                         const timeseries::CollectionPreConditions& preConditions,
-                        bool isTimeseriesLogicalRequest = false);
+                        bool isTimeseriesLogicalRequest = false,
+                        ParsedWriteObserver* observer = nullptr);
 
 /**
  * Generates a WriteError for a given Status.
