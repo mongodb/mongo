@@ -334,6 +334,9 @@ filters:
   - "document_source_internal_list_collections*":
     approvers:
       - 10gen/server-catalog-and-routing-shard-catalog
+  - "document_source_internal_read_container*":
+    approvers:
+      - 10gen/server-replicated-size-and-count
   - "document_source_list_cluster_catalog*":
     approvers:
       - 10gen/server-catalog-and-routing

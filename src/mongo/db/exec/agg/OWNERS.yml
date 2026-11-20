@@ -32,6 +32,9 @@ filters:
   - "internal_list_collections_stage*":
     approvers:
       - 10gen/server-catalog-and-routing-shard-catalog
+  - "internal_read_container_stage*":
+    approvers:
+      - 10gen/server-replicated-size-and-count
   - "internal_set_window_fields_stage*":
     approvers:
       - 10gen/query-execution

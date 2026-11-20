@@ -1,0 +1,20 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+global:
+    mod_visibility: private
+    cpp_namespace: "mongo"
+
+imports:
+    - "mongo/db/basic_types.idl"
+
+structs:
+    DocumentSourceInternalReadContainerSpec:
+        description: "Specification for the $_internalReadContainer stage."
+        strict: false
+        fields:
+            ident:
+                description:
+                    "The storage ident of the container to scan for its contents. Its key format is read from the
+                    storage engine."
+                type: string

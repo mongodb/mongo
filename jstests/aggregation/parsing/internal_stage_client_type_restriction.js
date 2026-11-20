@@ -23,7 +23,24 @@ const collName = "testColl";
 // of any apiStrict check.
 const kInternalClientRejectionCode = 5491300;
 
-const kDisallowedStages = ["$_internalListCollections", "$_internalComputeGeoNearDistance"];
+// Some stages are rejected before the client-type check runs. Those codes are accepted in
+// addition to kInternalClientRejectionCode, which every stage must be able to produce.
+const kEarlyRejectionCodes = {
+    // QueryFeatureNotAllowed: featureFlagReplicatedFastCount is off.
+    // IllegalOperation: run on a router.
+    "$_internalReadContainer": [ErrorCodes.QueryFeatureNotAllowed, ErrorCodes.IllegalOperation],
+};
+
+const rejectionCodesFor = (stageName) => [
+    kInternalClientRejectionCode,
+    ...(kEarlyRejectionCodes[stageName] ?? []),
+];
+
+const kDisallowedStages = [
+    "$_internalListCollections",
+    "$_internalReadContainer",
+    "$_internalComputeGeoNearDistance",
+];
 
 function runStageAsExternalClient(stageName, apiParams) {
     return testDB.runCommand(
@@ -45,7 +62,7 @@ describe("internal-client-only stage registration", function () {
         for (const stageName of kDisallowedStages) {
             assert.commandFailedWithCode(
                 runStageAsExternalClient(stageName, {}),
-                kInternalClientRejectionCode,
+                rejectionCodesFor(stageName),
                 {stage: stageName},
             );
         }
@@ -55,7 +72,7 @@ describe("internal-client-only stage registration", function () {
         for (const stageName of kDisallowedStages) {
             assert.commandFailedWithCode(
                 runStageAsExternalClient(stageName, {apiVersion: "1", apiStrict: true}),
-                kInternalClientRejectionCode,
+                rejectionCodesFor(stageName),
                 {stage: stageName},
             );
         }
@@ -69,7 +86,7 @@ describe("internal-client-only stage registration", function () {
                     pipeline: [{$lookup: {from: collName, pipeline: [{[stageName]: {}}], as: "r"}}],
                     cursor: {},
                 }),
-                kInternalClientRejectionCode,
+                rejectionCodesFor(stageName),
                 {stage: stageName, wrapper: "$lookup"},
             );
             assert.commandFailedWithCode(
@@ -78,7 +95,7 @@ describe("internal-client-only stage registration", function () {
                     pipeline: [{$unionWith: {coll: collName, pipeline: [{[stageName]: {}}]}}],
                     cursor: {},
                 }),
-                kInternalClientRejectionCode,
+                rejectionCodesFor(stageName),
                 {stage: stageName, wrapper: "$unionWith"},
             );
         }

@@ -429,6 +429,7 @@ const skips = new Set([
     "$_internalInhibitOptimization",
     "$_internalListCollections",
     "$_internalJoinHint",
+    "$_internalReadContainer", // Internal, not user facing.
     "$_internalReshardingIterateTransaction",
     "$_internalReshardingOwnershipMatch",
     "$_internalSearchIdLookup",

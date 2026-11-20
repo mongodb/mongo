@@ -124,6 +124,7 @@ mongo_cc_library(
         "document_source_internal_apply_oplog_update_gen",
         "document_source_internal_document_results_and_metadata_gen",
         "document_source_internal_projection_gen",
+        "document_source_internal_read_container_gen",
         "document_source_list_mql_entities_gen",
         "document_source_list_sampled_queries_gen",
         "document_source_list_sessions_gen",
@@ -519,6 +520,7 @@ mongo_cc_library(
         "//src/mongo/db/exec/agg:internal_hybrid_search_stage.cpp",
         "//src/mongo/db/exec/agg:internal_inhibit_optimization_stage.cpp",
         "//src/mongo/db/exec/agg:internal_list_collections_stage.cpp",
+        "//src/mongo/db/exec/agg:internal_read_container_stage.cpp",
         "//src/mongo/db/exec/agg:internal_set_window_fields_stage.cpp",
         "//src/mongo/db/exec/agg:internal_shard_server_info_stage.cpp",
         "//src/mongo/db/exec/agg:internal_shred_documents_stage.cpp",
@@ -560,6 +562,7 @@ mongo_cc_library(
         "//src/mongo/db/pipeline:document_source_coll_stats.cpp",
         "//src/mongo/db/pipeline:document_source_internal_all_collection_stats.cpp",
         "//src/mongo/db/pipeline:document_source_internal_list_collections.cpp",
+        "//src/mongo/db/pipeline:document_source_internal_read_container.cpp",
         "//src/mongo/db/pipeline:document_source_list_catalog.cpp",
         "//src/mongo/db/pipeline:document_source_list_cluster_catalog.cpp",
         "//src/mongo/db/pipeline:document_source_sharded_data_distribution.cpp",
@@ -1580,6 +1583,7 @@ mongo_cc_unit_test(
         "document_source_internal_convert_bucket_index_stats_test.cpp",
         "document_source_internal_document_results_and_metadata_test.cpp",
         "document_source_internal_hybrid_search_test.cpp",
+        "document_source_internal_read_container_test.cpp",
         "document_source_internal_split_pipeline_test.cpp",
         "document_source_join_plan_cache_stats_test.cpp",
         "document_source_limit_test.cpp",
@@ -1701,6 +1705,7 @@ mongo_cc_unit_test(
         "stage_params_to_document_source_registry_test.cpp",
         "tee_buffer_test.cpp",
         "//src/mongo/db/exec/agg:document_source_to_stage_registry_test.cpp",
+        "//src/mongo/db/exec/agg:internal_read_container_stage_test.cpp",
         "//src/mongo/db/extension/host:document_source_extension_for_query_shape_test.cpp",
         "//src/mongo/db/extension/host:document_source_extension_optimizable_test.cpp",
         "//src/mongo/db/pipeline/search:lite_parsed_internal_search_id_lookup_test.cpp",
@@ -1749,6 +1754,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/repl:mock_repl_coord_server_fixture",
         "//src/mongo/db/repl:replmocks",
         "//src/mongo/db/repl:storage_interface_impl",
+        "//src/mongo/db/replicated_fast_count:replicated_fast_count_init",
         "//src/mongo/db/shard_role/shard_catalog:catalog_test_fixture",
         "//src/mongo/db/sharding_environment:shard_server_test_fixture",
         "//src/mongo/db/sharding_environment:sharding_mongos_test_fixture",
@@ -1977,6 +1983,14 @@ idl_generator(
         "//src/mongo/db:basic_types_gen",
         "//src/mongo/db/pipeline:document_source_coll_stats_gen",
         "//src/mongo/db/pipeline:storage_stats_spec_gen",
+    ],
+)
+
+idl_generator(
+    name = "document_source_internal_read_container_gen",
+    src = "document_source_internal_read_container.idl",
+    deps = [
+        "//src/mongo/db:basic_types_gen",
     ],
 )
 

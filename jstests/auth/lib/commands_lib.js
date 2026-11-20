@@ -10884,6 +10884,29 @@ export const authCommandsLib = {
             ],
         },
         {
+            testname: "aggregate_internal_read_container",
+            skipTest: (conn) => !isFeatureEnabled(conn, "featureFlagReplicatedFastCount"),
+            command: {
+                aggregate: 1,
+                pipeline: [{$_internalReadContainer: {ident: "nonexistent-ident"}}],
+                cursor: {},
+            },
+            testcases: [
+                {
+                    runOnDb: adminDbName,
+                    roles: {__system: 1},
+                    privileges: [{resource: {cluster: true}, actions: ["internal"]}],
+                    expectFail: true,
+                },
+                {
+                    runOnDb: firstDbName,
+                    roles: {__system: 1},
+                    privileges: [{resource: {cluster: true}, actions: ["internal"]}],
+                    expectFail: true,
+                },
+            ],
+        },
+        {
             testname: "aggregate_$listClusterCatalog",
             command: {aggregate: 1, pipeline: [{$listClusterCatalog: {}}], cursor: {}},
             testcases: [

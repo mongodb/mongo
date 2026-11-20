@@ -65,6 +65,8 @@ const kTopologyPrecheckCodes = {
     // admin database (6789102), which the sub-pipeline tests don't do since they nest the stage
     // inside an aggregate against testDB.
     "$shardedDataDistribution": [6789101, 6789102],
+    // Can only be run directly on a mongod.
+    "$_internalReadContainer": [ErrorCodes.IllegalOperation],
 };
 
 // Stages whose lite-parser IDL-validates the (empty) spec before the gating check, so they
@@ -73,11 +75,18 @@ const kEmptySpecParseFailureCodes = {
     "$_internalDocumentResultsAndMetadata": [ErrorCodes.IDLFailedToParse],
 };
 
+// Stages gated on a feature flag fail with `QueryFeatureNotAllowed` when the flag is off, before the
+// client-type check runs.
+const kFeatureFlagDisabledCodes = {
+    "$_internalReadContainer": [ErrorCodes.QueryFeatureNotAllowed], // featureFlagReplicatedFastCount
+};
+
 function acceptedCodesFor(stageName, expectedCode) {
     const base = Array.isArray(expectedCode) ? expectedCode : [expectedCode];
     return base
         .concat(kTopologyPrecheckCodes[stageName] || [])
-        .concat(kEmptySpecParseFailureCodes[stageName] || []);
+        .concat(kEmptySpecParseFailureCodes[stageName] || [])
+        .concat(kFeatureFlagDisabledCodes[stageName] || []);
 }
 
 // ---------------------------------------------------------------------------
@@ -108,6 +117,7 @@ const kInternalClientTypeStages = new Set([
     "$_internalFindAndModifyImageLookup",
     "$_internalComputeGeoNearDistance",
     "$_internalListCollections",
+    "$_internalReadContainer",
     // Search
     "$_internalDocumentResultsAndMetadata",
     "$_internalHybridSearch",

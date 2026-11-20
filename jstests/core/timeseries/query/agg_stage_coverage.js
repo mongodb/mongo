@@ -483,6 +483,7 @@ const skippedStages = [
     "$queryStats",
     "$_internalShardServerInfo",
     "$_internalListCollections",
+    "$_internalReadContainer",
     "$_internalAllCollectionStats",
     "$queue",
 
