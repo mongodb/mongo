@@ -3930,6 +3930,25 @@ Status TopologyCoordinator::becomeCandidateIfElectable(const Date_t now,
                               << _getUnelectableReasonString(unelectableReason)};
     }
 
+    // A node behind the known majority commit point should never win an election. Log if this
+    // candidate is behind for debugging purposes, in case it does.
+    const OpTime myLastWrittenOpTime = getMyLastWrittenOpTime();
+    const OpTime knownMajorityCommitPoint = getLastCommittedOpTime();
+    if (!knownMajorityCommitPoint.isNull() && !myLastWrittenOpTime.isNull() &&
+        knownMajorityCommitPoint > myLastWrittenOpTime) {
+        LOGV2_WARNING_OPTIONS(
+            13771300,
+            {logv2::LogComponent::kReplicationElection},
+            "Standing for election while behind the known majority commit point; a node in this "
+            "state should never win the election",
+            "candidateHost"_attr = _selfConfig().getHostAndPort(),
+            "candidateIndex"_attr = _selfIndex,
+            "term"_attr = _term,
+            "configVersionAndTerm"_attr = _rsConfig.getConfigVersionAndTerm(),
+            "lastWrittenOpTime"_attr = myLastWrittenOpTime,
+            "lastCommittedOpTime"_attr = knownMajorityCommitPoint);
+    }
+
     // All checks passed, become a candidate and start election proceedings.
     _role = Role::kCandidate;
 

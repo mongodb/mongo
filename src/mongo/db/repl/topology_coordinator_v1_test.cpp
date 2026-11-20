@@ -3867,6 +3867,55 @@ TEST_F(TopoCoordTest, ShouldNotStandForElectionWhileRemovedFromTheConfig) {
     ASSERT_STRING_CONTAINS(status.reason(), "not a member of a valid replica set config");
 }
 
+TEST_F(TopoCoordTest, CandidateBehindMajorityCommitPointIsLogged) {
+    // Single-node config so that self is electable without any heartbeat data.
+    updateConfig(BSON("_id" << "rs0" << "version" << 1 << "members"
+                            << BSON_ARRAY(BSON("_id" << 0 << "host" << "host1:27017"))),
+                 0);
+    setSelfMemberState(MemberState::RS_SECONDARY);
+
+    // Put ourselves behind the known majority commit point.
+    const OpTime myOpTime(Timestamp(10, 0), 0);
+    topoCoordSetMyLastWrittenOpTime(myOpTime, Date_t(), false);
+    topoCoordSetMyLastAppliedOpTime(myOpTime, Date_t(), false);
+    const OpTime commitPoint(Timestamp(100, 0), 0);
+    topoCoordAdvanceLastCommittedOpTime(commitPoint);
+
+    unittest::LogCaptureGuard logs;
+    ASSERT_OK(getTopoCoord().becomeCandidateIfElectable(now(),
+                                                        StartElectionReasonEnum::kElectionTimeout));
+    logs.stop();
+    ASSERT_TRUE(TopologyCoordinator::Role::kCandidate == getTopoCoord().getRole());
+    ASSERT_EQUALS(1, countLogLinesWithId(logs, 13771300));
+    ASSERT_EQUALS(1, countLogLinesContaining(logs, "behind the known majority commit point"));
+    ASSERT_EQUALS(1,
+                  logs.countBSONContainingSubset(BSON(
+                      "attr" << BSON("candidateHost" << "host1:27017" << "candidateIndex" << 0))));
+}
+
+TEST_F(TopoCoordTest, StandForElectionNotBehindMajorityCommitPointIsNotLogged) {
+    // Single-node config so that self is electable without any heartbeat data.
+    updateConfig(BSON("_id" << "rs0" << "version" << 1 << "members"
+                            << BSON_ARRAY(BSON("_id" << 0 << "host" << "host1:27017"))),
+                 0);
+    setSelfMemberState(MemberState::RS_SECONDARY);
+
+    // The known majority commit point is not ahead of us here.
+    const OpTime myOpTime(Timestamp(100, 0), 0);
+    topoCoordSetMyLastWrittenOpTime(myOpTime, Date_t(), false);
+    topoCoordSetMyLastAppliedOpTime(myOpTime, Date_t(), false);
+    const OpTime commitPoint(Timestamp(100, 0), 0);
+    topoCoordAdvanceLastCommittedOpTime(commitPoint);
+
+    unittest::LogCaptureGuard logs;
+    ASSERT_OK(getTopoCoord().becomeCandidateIfElectable(now(),
+                                                        StartElectionReasonEnum::kElectionTimeout));
+    logs.stop();
+    ASSERT_TRUE(TopologyCoordinator::Role::kCandidate == getTopoCoord().getRole());
+    ASSERT_EQUALS(0, countLogLinesWithId(logs, 13771300));
+    ASSERT_EQUALS(0, countLogLinesContaining(logs, "behind the known majority commit point"));
+}
+
 TEST_F(TopoCoordTest, NodeDoesNotGrantVotesToTwoDifferentNodesInTheSameTerm) {
     updateConfig(BSON("_id" << "rs0" << "version" << 1 << "members"
                             << BSON_ARRAY(BSON("_id" << 10 << "host" << "hself")
@@ -8268,9 +8317,13 @@ TEST_F(HeartbeatResponseTestV1, ScheduleElectionWhenPrimaryIsMarkedDownAndWeAreE
     ASSERT_EQUALS(-1, getCurrentPrimaryIndex());
     ASSERT_TRUE(TopologyCoordinator::Role::kFollower == getTopoCoord().getRole());
     // We are electable now.
+    unittest::LogCaptureGuard logs;
     ASSERT_OK(getTopoCoord().becomeCandidateIfElectable(now(),
                                                         StartElectionReasonEnum::kElectionTimeout));
+    logs.stop();
     ASSERT_TRUE(TopologyCoordinator::Role::kCandidate == getTopoCoord().getRole());
+    // Make sure we are not flagged as being behind the majority commit point.
+    ASSERT_EQUALS(0, countLogLinesWithId(logs, 13771300));
 }
 
 TEST_F(HeartbeatResponseTestV1,
