@@ -144,7 +144,7 @@ commit_queue_aliases:
     variant_tags: []
     task_tags: []
   # Monguard
-  - variant: "^(amazon-linux2023-arm|Lint)$"
+  - variant: "^(amazon-linux2023-arm|amazon-linux2023-arm-s2n|Lint)$"
     task: "^(.*)$"
     variant_tags: []
     task_tags: []
@@ -170,7 +170,7 @@ github_pr_aliases:
     variant_tags: []
     task_tags: []
   # Monguard
-  - variant: "^(amazon-linux2023-arm|Lint)$"
+  - variant: "^(amazon-linux2023-arm|amazon-linux2023-arm-s2n|Lint)$"
     task: "^(.*)$"
     variant_tags: []
     task_tags: []
