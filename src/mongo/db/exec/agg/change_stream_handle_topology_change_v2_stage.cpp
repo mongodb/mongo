@@ -35,6 +35,7 @@
 #include "mongo/s/query/exec/shard_tag.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 
@@ -52,6 +53,14 @@
 #define STAGE_LOG_PREFIX "ChangeStreamHandleTopologyChangeV2Stage: "
 
 namespace mongo {
+
+// Test-only hook that pauses a change stream segment right after the shard placement is fetched and
+// the cursor open/close requests are registered, but before any cursor is actually opened. This
+// lets a test change the cluster topology (for example remove a shard) in that window and
+// deterministically exercise the 'ShardNotFound' retry path in
+// '_handleStateFetchingStartingChangeStreamSegment()'.
+MONGO_FAIL_POINT_DEFINE(changeStreamTopologyV2HangBeforeOpeningCursors);
+
 namespace {
 
 /**
@@ -107,25 +116,61 @@ public:
                 // Build the change stream pipeline command to be run on the data shards.
                 // '_originalAggregateCommand' already contains the relevant match expressions
                 // for the oplog.
+                //
+                // Two independent decisions are made here: which resume token a shard cursor
+                // starts scanning from, and whether the shard is part of the stream's own initial
+                // cursor set (which keeps the internal end-of-transaction backfill floor).
+                //
+                // A shard cursor scans from the stream's own resume point only when this open is at
+                // that resume point. The initial open is normally there, but in
+                // ignore-removed-shards mode it can instead be at 'openCursorAt', which is later
+                // than the resume point when the placement at the resume point is unavailable. That
+                // open is the start of a new segment and must scan from the segment start
+                // ('atClusterTime'), not from the stream's resume point: scanning from the resume
+                // point would re-read the control events of the skipped segment and corrupt the
+                // stream's cursor set.
+                //
+                // The stream's own initial data shard set keeps the internal backfill floor of an
+                // end-of-transaction rebuild; a shard that joins an already-open stream drops it
+                // and scans from its own resume point. The initial set is the first successful data
+                // shard open, recognized by its time so that a slow-path open (one shard at a time)
+                // at the same time is still treated as initial. The time is recorded only once the
+                // cursors have actually been opened, so a failed open (for example a
+                // 'ShardNotFound' error that is retried) does not pin the time to a stale value.
+                //
+                // A stream opened while its database is absent first opens a cursor on the config
+                // server without any data shard cursor in the same batch; its first data shard open
+                // then happens at the database creation time and is not the initial set. Those
+                // shards join the already-open stream and must scan from the database creation
+                // time, not from the stream's original position. Such a stream has no initial data
+                // shard set: only treat the first data shard open as the initial set in
+                // ignore-removed-shards mode when no standalone config server cursor was opened
+                // before it. The whole-cluster targeter opens the config server cursor alongside
+                // the initial data shards, which does not suppress the initial set.
+                const bool isFirstDataShardOpen =
+                    !_initialDataShardCursorOpenTime && !_openedConfigServerCursor;
+                const bool isInitialDataShardSet = isFirstDataShardOpen ||
+                    (_initialDataShardCursorOpenTime.has_value() &&
+                     atClusterTime == *_initialDataShardCursorOpenTime);
                 auto cmdObj = [&]() {
-                    // If the 'atClusterTime' matches the clusterTime of
-                    // '_initializationResumeToken', we should open the $changeStream cursors by
-                    // passing the original resume token.
-                    const bool isInitialRequest =
-                        atClusterTime == _initializationResumeToken.getClusterTime();
-                    if (isInitialRequest) {
+                    if (atClusterTime == _initializationResumeToken.getClusterTime()) {
+                        // Scanning from the exact resume token rather than the segment start is
+                        // independent of the backfill floor. A shard that joins an already-open
+                        // stream at the resume-point time must still drop the floor.
                         return change_stream::topology_helpers::createUpdatedCommandForNewShard(
                             expCtx,
                             _initializationResumeToken,
                             _originalAggregateCommand,
-                            ChangeStreamReaderVersionEnum::kV2);
+                            ChangeStreamReaderVersionEnum::kV2,
+                            /*isNewShard=*/!isInitialDataShardSet);
                     }
 
                     return change_stream::topology_helpers::createUpdatedCommandForNewShard(
                         expCtx,
                         atClusterTime,
                         _originalAggregateCommand,
-                        ChangeStreamReaderVersionEnum::kV2);
+                        ChangeStreamReaderVersionEnum::kV2,
+                        /*isNewShard=*/!isInitialDataShardSet);
                 }();
 
                 LOGV2_DEBUG(10657554,
@@ -141,13 +186,23 @@ public:
                     remotes.emplace_back(shardId, cmdObj);
                 }
 
-                return establishCursors(
+                auto cursors = establishCursors(
                     opCtx,
                     expCtx->getMongoProcessInterface()->getTaskExecutor(/* withNullCheck */ false),
                     expCtx->getNamespaceString(),
                     ReadPreferenceSetting::get(opCtx),
                     remotes,
                     /*allowPartialResults=*/false);
+
+                // Record the initial open time only now that the cursors have been opened
+                // successfully. A failed open must not leave a stale time behind, otherwise a retry
+                // at a different time (for example after a shard removal advanced the segment
+                // start) would be misclassified as a shard joining an already-open stream and would
+                // drop the resume token and backfill point.
+                if (isFirstDataShardOpen) {
+                    _initialDataShardCursorOpenTime = atClusterTime;
+                }
+                return cursors;
             });
 
         tassert(12013801,
@@ -161,7 +216,8 @@ public:
 
     void openCursorOnConfigServer(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                                   OperationContext* opCtx,
-                                  Timestamp atClusterTime) override {
+                                  Timestamp atClusterTime,
+                                  bool opensDataShardsInSameBatch) override {
         tassert(12013803,
                 "expected to not have a cursor open on the config server when opening it",
                 !_hasOpenConfigServerCursor);
@@ -216,6 +272,15 @@ public:
 
         _mergeCursors->addNewShardCursors(std::move(openedCursors), ShardTag::kConfigServer);
         _hasOpenConfigServerCursor = true;
+        // A config server cursor opened without any data shard cursor in the same batch means the
+        // stream has no initial data shard set (its database was absent at open). The whole-cluster
+        // targeter opens the config server cursor alongside the initial data shards, so those data
+        // shards remain the stream's initial set. This state is permanent: once the stream has no
+        // initial data shard set, later data shard opens join the already-open stream even if the
+        // config server cursor is closed and reopened again.
+        if (!opensDataShardsInSameBatch) {
+            _openedConfigServerCursor = true;
+        }
     }
 
     void closeCursorsOnDataShards(const stdx::unordered_set<ShardId>& shardIds) override {
@@ -232,6 +297,11 @@ public:
                 _hasOpenConfigServerCursor);
         closeCursors({getConfigShardId(opCtx)}, /*isConfigServer=*/true);
         _hasOpenConfigServerCursor = false;
+        // Closing the config server cursor does not change whether the stream has an initial data
+        // shard set. A config server cursor opened on its own (the stream's database was absent)
+        // means the stream has no initial data shard set, and that state is permanent: later data
+        // shard opens join the already-open stream even if the config server cursor is reopened
+        // alongside data shards and closed again.
     }
 
     bool isCursorOnConfigServerOpen() const override {
@@ -440,8 +510,24 @@ private:
     // The currently targeted data shards. This does not include the config server.
     stdx::unordered_set<ShardId> _currentlyTargetedDataShards;
 
+    // The cluster time of the first data shard cursor open for the stream. The stream's own initial
+    // cursor set is opened at this time; every later open belongs to a shard that joins the
+    // already-open stream. In ignore-removed-shards mode this time can be later than the resume
+    // point's cluster time (when the placement at the resume point is unavailable), so the initial
+    // set is identified by this time rather than by comparing against the resume token.
+    boost::optional<Timestamp> _initialDataShardCursorOpenTime;
+
     // If a cursor to the config server is currently open.
     bool _hasOpenConfigServerCursor = false;
+
+    // Whether a config server cursor was opened for this stream without any data shard cursor in
+    // the same batch. A stream whose database was absent at open does so, and therefore has no
+    // initial data shard set: every later data shard open is a shard joining the already-open
+    // stream. This state is permanent. The whole-cluster targeter opens the config server cursor
+    // alongside the initial data shards, which does not set this flag. A data shard open that fails
+    // and is retried does not set it either: the retry is still the stream's initial data shard
+    // set.
+    bool _openedConfigServerCursor = false;
 };
 
 // A ChangeStreamReaderContext implementation used by this stage
@@ -565,11 +651,20 @@ public:
             _cursorManager.closeCursorOnConfigServer(_opCtx);
         }
 
+        // The whole-cluster targeter opens the config server cursor in the same batch as the
+        // initial data shard cursors, so the config server cursor alone does not mean the stream
+        // lacks an initial data shard set. Tell the cursor manager whether this batch also opens
+        // data shard cursors. 'openCursorsOnDataShards' is only set for a non-empty shard set.
+        const bool opensDataShardsInSameBatch =
+            _bufferedRequests.openCursorsOnDataShards.has_value();
+
         // Open cursor on config server.
         if (_bufferedRequests.openCursorOnConfigServer.has_value()) {
             try {
-                _cursorManager.openCursorOnConfigServer(
-                    _expCtx, _opCtx, *_bufferedRequests.openCursorOnConfigServer);
+                _cursorManager.openCursorOnConfigServer(_expCtx,
+                                                        _opCtx,
+                                                        *_bufferedRequests.openCursorOnConfigServer,
+                                                        opensDataShardsInSameBatch);
             } catch (const DBException& ex) {
                 // The config server is always expected to be present, and if it is required for the
                 // change stream, we cannot continue without it. Especially because we now may have
@@ -613,6 +708,13 @@ public:
                     // abort the change stream anyway.
                     openAvailableDataShardCursors();
                 }
+
+                // The data shard open in this batch failed. The stream retries the same segment
+                // start, and that retried open is still the stream's initial data shard set, so it
+                // must keep the stream's resume token and end-of-transaction backfill floor. A
+                // config server cursor opened alongside the failed data shard open is not a
+                // standalone cursor, even though it is transiently the stream's only cursor, so do
+                // not mark the stream as having no initial data shard set here.
 
                 // Always rethrow the original 'ShardNotFound' exception, so the caller knows that
                 // at least one shard is missing.
@@ -1435,6 +1537,13 @@ ChangeStreamHandleTopologyChangeV2Stage::_handleStateFetchingStartingChangeStrea
             _setState(State::kDowngrading);
             return GetNextResult::makeEOF();
         case ShardTargeterDecision::kContinue:
+            // Test-only hook: pause after the placement is fetched and the cursor requests are
+            // registered but before any cursor is opened, so a test can change the topology in that
+            // window and force the cursor open to fail with 'ShardNotFound'.
+            if (MONGO_unlikely(changeStreamTopologyV2HangBeforeOpeningCursors.shouldFail())) {
+                changeStreamTopologyV2HangBeforeOpeningCursors.pauseWhileSet();
+            }
+
             // Opens and closes the cursors as requested in the reader context. If we catch a
             // 'ShardNotFound' error, we continue. All other exceptions bubble up and cause a
             // transition to the kFinal state.

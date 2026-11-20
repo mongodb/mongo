@@ -26,19 +26,34 @@ namespace mongo::change_stream::topology_helpers {
 BSONObj replaceResumeTokenAndVersionInCommand(
     Document resumeToken,
     const BSONObj& originalAggregateCommand,
-    const boost::optional<ChangeStreamReaderVersionEnum>& changeStreamVersion);
+    const boost::optional<ChangeStreamReaderVersionEnum>& changeStreamVersion,
+    bool isNewShard);
+
+/**
+ * Returns whether the '$changeStream' stage of 'aggregateCommand' carries the internal-only
+ * 'backfillingStartAtOperationTime' field. Used to decide whether to re-authorize that field while
+ * re-parsing a shard command, from the command itself rather than from the shared expression
+ * context spec, which parsing a previous shard command may have overwritten with a stripped copy.
+ */
+bool commandCarriesBackfillingStartAtOperationTime(const BSONObj& aggregateCommand);
 
 /**
  * Updates the $changeStream stage in the 'originalAggregateCommand' to reflect the start time for
  * the newly-added shard(s), then generates the final command object to be run on those shards.
  * The change stream version can be optionally specified to force a specific change stream reader
  * version on the shard.
+ *
+ * 'isNewShard' must be true when the command is built for a shard that joins an already-open stream
+ * (rather than for the stream's own initial cursor set), so that the internal
+ * 'backfillingStartAtOperationTime' of an earlier end-of-transaction rebuild is not inherited: a
+ * shard that joins later must scan from its own resume point, not from that stale backfill floor.
  */
 BSONObj createUpdatedCommandForNewShard(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
     const ResumeToken& resumeTokenForNewShard,
     const BSONObj& originalAggregateCommand,
-    const boost::optional<ChangeStreamReaderVersionEnum>& changeStreamVersion);
+    const boost::optional<ChangeStreamReaderVersionEnum>& changeStreamVersion,
+    bool isNewShard);
 
 /**
  * Calls createUpdatedCommandForNewShard() with the HighWaterMark ResumeToken created from the
@@ -48,6 +63,7 @@ BSONObj createUpdatedCommandForNewShard(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
     Timestamp atClusterTime,
     const BSONObj& originalAggregateCommand,
-    const boost::optional<ChangeStreamReaderVersionEnum>& changeStreamVersion);
+    const boost::optional<ChangeStreamReaderVersionEnum>& changeStreamVersion,
+    bool isNewShard);
 
 }  // namespace mongo::change_stream::topology_helpers

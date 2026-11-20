@@ -1858,6 +1858,38 @@ export const V2TargeterLogCodes = Object.freeze({
     kClusterPlacementRefresh: 11138117,
 });
 
+// LOGV2 id of the router's "Built pipeline command for data shard" message, emitted at query
+// verbosity 3 when the v2 topology stage builds the command for a data shard.
+export const kBuiltShardCommandLogId = 10657554;
+
+/**
+ * Returns the 'attr' object of every "Built pipeline command for data shard" log entry on 'conn'
+ * since 'logOffset'. The router logs the command it builds for each data shard at query verbosity
+ * 3, which lets a test inspect the resume token and oplog scan start the router used for a shard.
+ */
+export function shardCommandAttrsSince(conn, logOffset) {
+    return checkLog
+        .getGlobalLog(conn)
+        .slice(logOffset)
+        .map(tryParseJson)
+        .filter((entry) => entry !== null && entry.id === kBuiltShardCommandLogId)
+        .map((entry) => entry.attr);
+}
+
+/**
+ * Returns the oplog scan start (the 'ts' lower bound of the oplog match) of the data shard command
+ * described by the 'attr' of a "Built pipeline command for data shard" log entry.
+ */
+export function oplogScanStart(attr) {
+    const oplogMatch = attr.cmdObj.pipeline[0]["$_internalChangeStreamOplogMatch"];
+    for (const clause of oplogMatch.filter.$and) {
+        if (clause.ts && clause.ts.$gte) {
+            return Timestamp(clause.ts.$gte.$timestamp.t, clause.ts.$gte.$timestamp.i);
+        }
+    }
+    assert(false, "could not find the oplog scan start in the shard command", {attr});
+}
+
 function tryParseJson(line) {
     try {
         return JSON.parse(line);

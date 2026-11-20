@@ -407,7 +407,7 @@ TEST_F(
 
     // Before executing the stage, fake that there is already a cursor open for the config server.
     getCursorManagerMock(params)->openCursorOnConfigServer(
-        getExpCtx(), getOpCtx(), Timestamp(23, 0));
+        getExpCtx(), getOpCtx(), Timestamp(23, 0), /*opensDataShardsInSameBatch=*/false);
 
     auto docSource = make_intrusive<V2Stage>(getExpCtx(), params);
     exec::agg::MockStage::setSource_forTest(docSource, source.get());

@@ -133,13 +133,17 @@ AllDatabasesChangeStreamShardTargeterImpl::startChangeStreamSegment(
     auto adjustCursors = [&]() {
         change_streams::updateActiveShardCursors(openCursorAt, shards, context);
 
-        // Open cursor on config server to watch for creation of further databases.
+        // Open cursor on config server to watch for creation of further databases. Starting a
+        // segment can be retried after a 'ShardNotFound' error (see
+        // 'ChangeStreamHandleTopologyChangeV2Stage'), in which case the config server cursor opened
+        // by the failed attempt is still open. Close it first so the cursor can be opened at
+        // 'openCursorAt', which may be later than the time the existing cursor was opened at. A
+        // bounded segment ('nextPlacementChangedAt' set) leaves the config server cursor closed.
+        if (context.isCursorOnConfigServerOpen()) {
+            context.closeCursorOnConfigServer();
+        }
         if (!nextPlacementChangedAt.has_value()) {
             context.openCursorOnConfigServer(openCursorAt);
-        } else {
-            if (context.isCursorOnConfigServerOpen()) {
-                context.closeCursorOnConfigServer();
-            }
         }
     };
 

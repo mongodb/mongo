@@ -73,7 +73,8 @@ public:
 
     void openCursorOnConfigServer(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                                   OperationContext* opCtx,
-                                  Timestamp atClusterTime) override;
+                                  Timestamp atClusterTime,
+                                  bool opensDataShardsInSameBatch) override;
 
     void closeCursorsOnDataShards(const stdx::unordered_set<ShardId>& shardIds) override;
 
@@ -113,7 +114,22 @@ public:
 
     bool cursorOpenedOnConfigServer() const;
 
+    // Returns the 'opensDataShardsInSameBatch' value of the last call to
+    // 'openCursorOnConfigServer()'.
+    bool opensDataShardsInSameBatchOnConfigServerOpen() const;
+
+    // Mirrors the real cursor manager's 'openedConfigServerCursor' state: true while the stream has
+    // no initial data shard set because the config server cursor is its only cursor set. Set when
+    // the config server cursor opens without data shard cursors in the same batch, and never
+    // cleared.
+    bool configServerCursorOpenedStandalone() const;
+
     void setThrowShardNotFoundExceptions(int value);
+
+    // If set, any attempt to open a data shard cursor will throw a 'ShardNotFound' exception,
+    // leaving the config server cursor open. Unlike 'setThrowShardNotFoundExceptions()', this does
+    // not affect opening the config server cursor.
+    void setThrowShardNotFoundExceptionOnDataShardOpen(bool value);
 
     void setThrowRetryChangeStreamExceptions(int value);
 
@@ -136,8 +152,20 @@ private:
     // Will be set to true if a request was made to open a cursor on the config server.
     bool _cursorOpenedOnConfigServer = false;
 
+    // Records the 'opensDataShardsInSameBatch' value of the last call to
+    // 'openCursorOnConfigServer()'.
+    bool _opensDataShardsInSameBatchOnConfigServerOpen = false;
+
+    // Mirrors the real cursor manager's 'openedConfigServerCursor' state. Set when a config server
+    // cursor was ever opened without data shard cursors in the same batch, and never cleared.
+    bool _openedConfigServerCursor = false;
+
     // If set, any attempt to open a cursor will throw a 'ShardNotFound' exception.
     bool _throwShardNotFoundException = false;
+
+    // If set, any attempt to open a data shard cursor will throw a 'ShardNotFound' exception,
+    // without affecting opening the config server cursor.
+    bool _throwShardNotFoundExceptionOnDataShardOpen = false;
 
     // Will be set to true if 'undoGetNext()' was called.
     bool _undoGetNextCalled = false;

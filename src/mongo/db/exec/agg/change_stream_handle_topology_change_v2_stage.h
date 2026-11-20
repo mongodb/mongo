@@ -124,10 +124,14 @@ public:
 
         /**
          * Opens a cursor on the config server using the given cluster time for the resume token.
+         * 'opensDataShardsInSameBatch' is true when the same batch of cursor requests also opens
+         * data shard cursors. The whole-cluster targeter opens both in one batch, so the config
+         * server cursor alone does not mean the stream has no initial data shard set.
          */
         virtual void openCursorOnConfigServer(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                                               OperationContext* opCtx,
-                                              Timestamp atClusterTime) = 0;
+                                              Timestamp atClusterTime,
+                                              bool opensDataShardsInSameBatch) = 0;
 
         /**
          * Closes the cursors for the specified data shards.

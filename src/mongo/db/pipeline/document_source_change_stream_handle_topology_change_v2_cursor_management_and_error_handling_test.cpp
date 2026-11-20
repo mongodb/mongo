@@ -86,6 +86,249 @@ TEST_F(DSV2StageCursorManagementAndErrorHandlingTest, OpenCursorOnConfigServer) 
     // Cursor must have been opened on the config server and no data shards.
     ASSERT_TRUE(getCursorManagerMock(params)->cursorOpenedOnConfigServer());
     ASSERT_EQ(kNoShards, getCursorManagerMock(params)->getCurrentlyTargetedDataShards());
+    ASSERT_EQ(false, getCursorManagerMock(params)->opensDataShardsInSameBatchOnConfigServerOpen());
+}
+
+// Tests opening a cursor on the config server in the same batch as data shard cursors. The stage
+// must report that the batch also opened data shards, so it does not treat those data shards as
+// late joiners when the config server cursor is opened first.
+TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
+       OpenCursorOnConfigServerWithDataShardsInSameBatch) {
+    const Timestamp ts = Timestamp(42, 0);
+    const ShardId shardId("shard0");
+
+    getExpCtx()->setChangeStreamSpec(buildChangeStreamSpec(ts, ChangeStreamReadMode::kStrict));
+
+    ChangeStreamShardTargeterMock::ReaderContextCallback shardTargeterCallback =
+        [=](ChangeStreamShardTargeterMock::TimestampOrDocument tsOrDocument,
+            ChangeStreamReaderContext& context) {
+            Timestamp openTs = std::get<Timestamp>(tsOrDocument);
+            ASSERT_EQ(ts, openTs);
+            context.openCursorsOnDataShards(ts, {shardId});
+            context.openCursorOnConfigServer(ts);
+        };
+
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    shardTargeterResponses.emplace_back(
+        ts, ShardTargeterDecision::kContinue, boost::optional<Timestamp>{}, shardTargeterCallback);
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext* opCtx, const ChangeStream& changeStream) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    const BSONObj doc = BSON("operationType" << "test1" << "foo" << "bar");
+
+    std::deque<DocumentSource::GetNextResult> inputDocs = {
+        Document::fromBsonWithMetaData(doc),
+    };
+    auto source = MockWithUndoStage::createForTest(inputDocs, getExpCtx());
+
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get(),
+                               source);
+
+    // Prepare DataToShardsAllocationQueryServiceMock.
+    std::vector<DataToShardsAllocationQueryServiceMock::Response> mockResponses;
+    mockResponses.push_back(std::make_pair(ts, AllocationToShardsStatus::kOk));
+    getDataToShardsAllocationQueryServiceMock(params)->bufferResponses(mockResponses);
+
+    auto handleTopologyChangeStage = make_intrusive<V2Stage>(getExpCtx(), params);
+    exec::agg::MockStage::setSource_forTest(handleTopologyChangeStage, source.get());
+
+    auto next = handleTopologyChangeStage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+
+    ASSERT_TRUE(getCursorManagerMock(params)->cursorOpenedOnConfigServer());
+    ASSERT_EQ(stdx::unordered_set<ShardId>{shardId},
+              getCursorManagerMock(params)->getCurrentlyTargetedDataShards());
+    ASSERT_EQ(true, getCursorManagerMock(params)->opensDataShardsInSameBatchOnConfigServerOpen());
+}
+
+// Tests that a failed initial data shard open does not mark the config server cursor standalone. A
+// config server cursor opened alongside the data shard cursors is not a standalone cursor, even
+// though it is transiently the stream's only cursor: the retried initial data shard open is still
+// the stream's initial data shard set, so it must keep the resume token and end-of-transaction
+// backfill floor.
+TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
+       DataShardOpenFailureInSameBatchAsConfigServerKeepsInitialDataSet) {
+    const Timestamp ts = Timestamp(42, 0);
+    const ShardId shardId("shard0");
+
+    getExpCtx()->setChangeStreamSpec(
+        buildChangeStreamSpec(ts, ChangeStreamReadMode::kIgnoreRemovedShards));
+
+    ChangeStreamShardTargeterMock::ReaderContextCallback shardTargeterCallback =
+        [=](ChangeStreamShardTargeterMock::TimestampOrDocument tsOrDocument,
+            ChangeStreamReaderContext& context) {
+            context.openCursorsOnDataShards(ts, {shardId});
+            context.openCursorOnConfigServer(ts);
+        };
+
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    shardTargeterResponses.emplace_back(
+        ts, ShardTargeterDecision::kContinue, boost::optional<Timestamp>{}, shardTargeterCallback);
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext* opCtx, const ChangeStream& changeStream) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get());
+
+    auto docSource = make_intrusive<V2Stage>(getExpCtx(), params);
+    docSource->setState_forTest(V2Stage::State::kFetchingStartingChangeStreamSegment,
+                                /*validateStateTransition=*/false);
+    docSource->setSegmentStartTimestamp_forTest(ts);
+
+    // The config server cursor opens successfully, but the data shard cursor open fails.
+    getCursorManagerMock(params)->setThrowShardNotFoundExceptionOnDataShardOpen(true);
+
+    // The 'ShardNotFound' is caught and the state machine returns nothing without changing state.
+    auto result = docSource->runGetNextStateMachine_forTest();
+    ASSERT_FALSE(result.has_value());
+
+    // The config server cursor must not be marked standalone, so the retried data shard open is
+    // still treated as the stream's initial data shard set.
+    ASSERT_TRUE(getCursorManagerMock(params)->cursorOpenedOnConfigServer());
+    ASSERT_FALSE(getCursorManagerMock(params)->configServerCursorOpenedStandalone());
+    ASSERT_EQ(V2Stage::State::kFetchingStartingChangeStreamSegment, docSource->getState_forTest());
+}
+
+// Tests that closing a config server cursor that was opened on its own (because the stream's
+// database was absent) keeps the standalone state. Such a stream has no initial data shard set, so
+// every later data shard open is a shard joining the already-open stream and must scan from its own
+// resume point. Clearing the standalone state on close would make the next data shard open look
+// like the stream's initial set, scanning from the stream's original resume point instead.
+TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
+       ClosingStandaloneConfigServerCursorKeepsStandaloneState) {
+    const Timestamp ts = Timestamp(42, 0);
+    const ShardId shardId("shard0");
+
+    getExpCtx()->setChangeStreamSpec(
+        buildChangeStreamSpec(ts, ChangeStreamReadMode::kIgnoreRemovedShards));
+
+    // The stream's database is created: the config server cursor is closed and the data shards open
+    // in the same batch.
+    ChangeStreamShardTargeterMock::ReaderContextCallback shardTargeterCallback =
+        [=](ChangeStreamShardTargeterMock::TimestampOrDocument tsOrDocument,
+            ChangeStreamReaderContext& context) {
+            context.closeCursorOnConfigServer();
+            context.openCursorsOnDataShards(ts, {shardId});
+        };
+
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    shardTargeterResponses.emplace_back(
+        ts, ShardTargeterDecision::kContinue, boost::optional<Timestamp>{}, shardTargeterCallback);
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext* opCtx, const ChangeStream& changeStream) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    const BSONObj doc = BSON("operationType" << "test1" << "foo" << "bar");
+
+    std::deque<DocumentSource::GetNextResult> inputDocs = {
+        Document::fromBsonWithMetaData(doc),
+    };
+    auto source = MockWithUndoStage::createForTest(inputDocs, getExpCtx());
+
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get(),
+                               source);
+
+    std::vector<DataToShardsAllocationQueryServiceMock::Response> mockResponses;
+    mockResponses.push_back(std::make_pair(ts, AllocationToShardsStatus::kOk));
+    getDataToShardsAllocationQueryServiceMock(params)->bufferResponses(mockResponses);
+
+    auto handleTopologyChangeStage = make_intrusive<V2Stage>(getExpCtx(), params);
+    handleTopologyChangeStage->setState_forTest(
+        V2Stage::State::kFetchingStartingChangeStreamSegment, /*validateStateTransition=*/false);
+    exec::agg::MockStage::setSource_forTest(handleTopologyChangeStage, source.get());
+    handleTopologyChangeStage->setSegmentStartTimestamp_forTest(ts);
+
+    // The stream's database was absent, so the config server cursor was opened on its own.
+    getCursorManagerMock(params)->openCursorOnConfigServer(
+        getExpCtx(), getOpCtx(), ts, /*opensDataShardsInSameBatch=*/false);
+    ASSERT_TRUE(getCursorManagerMock(params)->cursorOpenedOnConfigServer());
+    ASSERT_TRUE(getCursorManagerMock(params)->configServerCursorOpenedStandalone());
+
+    auto next = handleTopologyChangeStage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+
+    // The config server cursor was closed and the data shards opened. The standalone state must be
+    // kept, so those data shards are treated as joining shards.
+    ASSERT_FALSE(getCursorManagerMock(params)->cursorOpenedOnConfigServer());
+    ASSERT_TRUE(getCursorManagerMock(params)->configServerCursorOpenedStandalone());
+}
+
+// Tests that a config server cursor reopened alongside data shards and closed again does not clear
+// the standalone state established by an earlier standalone config server open. The standalone
+// state means the stream has no initial data shard set, which is permanent; losing it would make a
+// later data shard open look like the stream's initial set and scan from the stream's original
+// resume point, duplicating or reordering change events.
+TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
+       ClosingReopenedConfigServerCursorKeepsStandaloneState) {
+    const Timestamp ts = Timestamp(42, 0);
+
+    getExpCtx()->setChangeStreamSpec(
+        buildChangeStreamSpec(ts, ChangeStreamReadMode::kIgnoreRemovedShards));
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext* opCtx, const ChangeStream& changeStream) {
+            return std::make_unique<ChangeStreamShardTargeterMock>();
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get());
+
+    auto* cursorManager = getCursorManagerMock(params);
+
+    // The stream's database was absent, so the config server cursor was opened on its own.
+    cursorManager->openCursorOnConfigServer(
+        getExpCtx(), getOpCtx(), ts, /*opensDataShardsInSameBatch=*/false);
+    ASSERT_TRUE(cursorManager->configServerCursorOpenedStandalone());
+
+    // The database was created: the config server cursor was closed and the data shards opened.
+    cursorManager->closeCursorOnConfigServer(getOpCtx());
+    ASSERT_TRUE(cursorManager->configServerCursorOpenedStandalone());
+
+    // A later segment reopened the config server cursor alongside data shards, and it was closed
+    // again.
+    cursorManager->openCursorOnConfigServer(
+        getExpCtx(), getOpCtx(), ts, /*opensDataShardsInSameBatch=*/true);
+    cursorManager->closeCursorOnConfigServer(getOpCtx());
+
+    // The standalone state is permanent and must be kept.
+    ASSERT_FALSE(cursorManager->cursorOpenedOnConfigServer());
+    ASSERT_TRUE(cursorManager->configServerCursorOpenedStandalone());
 }
 
 // Tests closing cursor on the config server when reentering the
@@ -141,7 +384,8 @@ TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
     exec::agg::MockStage::setSource_forTest(handleTopologyChangeStage, source.get());
     handleTopologyChangeStage->setSegmentStartTimestamp_forTest(ts);
 
-    getCursorManagerMock(params)->openCursorOnConfigServer(getExpCtx(), getOpCtx(), ts);
+    getCursorManagerMock(params)->openCursorOnConfigServer(
+        getExpCtx(), getOpCtx(), ts, /*opensDataShardsInSameBatch=*/false);
     ASSERT_TRUE(getCursorManagerMock(params)->cursorOpenedOnConfigServer());
     ASSERT_EQ(kNoShards, getCursorManagerMock(params)->getCurrentlyTargetedDataShards());
 
@@ -1139,7 +1383,7 @@ TEST_F(DSV2StageCursorManagementAndErrorHandlingTest,
 
     // Open only a config server cursor (no data shard cursors).
     getCursorManagerMock(params)->openCursorOnConfigServer(
-        getExpCtx(), getOpCtx(), Timestamp(23, 0));
+        getExpCtx(), getOpCtx(), Timestamp(23, 0), /*opensDataShardsInSameBatch=*/false);
     ASSERT_TRUE(getCursorManagerMock(params)->cursorOpenedOnConfigServer());
     ASSERT_TRUE(getCursorManagerMock(params)->getCurrentlyTargetedDataShards().empty());
 

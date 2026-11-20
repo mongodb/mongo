@@ -152,7 +152,11 @@ std::vector<RemoteCursor> ChangeStreamHandleTopologyChangeStage::establishShardC
     const Timestamp cursorStartTime =
         std::max(shardAddedTimePlusOne, _originalResumeTokenClusterTime);
     auto cmdObj = change_stream::topology_helpers::createUpdatedCommandForNewShard(
-        pExpCtx, cursorStartTime, _originalAggregateCommand, ChangeStreamReaderVersionEnum::kV1);
+        pExpCtx,
+        cursorStartTime,
+        _originalAggregateCommand,
+        ChangeStreamReaderVersionEnum::kV1,
+        /*isNewShard=*/true);
 
     const bool allowPartialResults = false;  // partial results are not allowed
     return establishCursors(

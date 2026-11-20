@@ -63,6 +63,10 @@ void CursorManagerMock::openCursorsOnDataShards(
     OperationContext* opCtx,
     Timestamp atClusterTime,
     const stdx::unordered_set<ShardId>& shardIds) {
+    if (_throwShardNotFoundExceptionOnDataShardOpen) {
+        error_details::throwExceptionForStatus(
+            Status(ErrorCodes::ShardNotFound, "shard not found"));
+    }
     throwShardNotFoundExceptionIfRequired();
     std::for_each(shardIds.begin(), shardIds.end(), [&](const ShardId& shardId) {
         _currentlyTargetedDataShards.insert(shardId);
@@ -72,13 +76,18 @@ void CursorManagerMock::openCursorsOnDataShards(
 void CursorManagerMock::openCursorOnConfigServer(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
     OperationContext* opCtx,
-    Timestamp atClusterTime) {
+    Timestamp atClusterTime,
+    bool opensDataShardsInSameBatch) {
     throwShardNotFoundExceptionIfRequired();
     throwRetryChangeStreamExceptionIfRequired();
     tassert(12013807,
             "expecting no prior call to openCursorOnConfigServer()",
             !_cursorOpenedOnConfigServer);
     _cursorOpenedOnConfigServer = true;
+    _opensDataShardsInSameBatchOnConfigServerOpen = opensDataShardsInSameBatch;
+    if (!opensDataShardsInSameBatch) {
+        _openedConfigServerCursor = true;
+    }
 }
 
 void CursorManagerMock::closeCursorsOnDataShards(const stdx::unordered_set<ShardId>& shardIds) {
@@ -167,8 +176,20 @@ bool CursorManagerMock::cursorOpenedOnConfigServer() const {
     return _cursorOpenedOnConfigServer;
 }
 
+bool CursorManagerMock::opensDataShardsInSameBatchOnConfigServerOpen() const {
+    return _opensDataShardsInSameBatchOnConfigServerOpen;
+}
+
+bool CursorManagerMock::configServerCursorOpenedStandalone() const {
+    return _openedConfigServerCursor;
+}
+
 void CursorManagerMock::setThrowShardNotFoundExceptions(int value) {
     _throwShardNotFoundExceptions = value;
+}
+
+void CursorManagerMock::setThrowShardNotFoundExceptionOnDataShardOpen(bool value) {
+    _throwShardNotFoundExceptionOnDataShardOpen = value;
 }
 
 void CursorManagerMock::setThrowRetryChangeStreamExceptions(int value) {
