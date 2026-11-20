@@ -70,6 +70,38 @@ TEST_F(QueryExecutionContextTestFixture, CheckForInterruptCustomKillCode) {
               ExtensionGenericStatus(customKillCode, "operation was interrupted"));
 }
 
+TEST_F(QueryExecutionContextTestFixture, CheckForInterruptAlwaysPopulatesOkStatus) {
+    std::unique_ptr<host::QueryExecutionContext> wrappedCtx =
+        std::make_unique<host::QueryExecutionContext>(_expCtx.get());
+    host_connector::QueryExecutionContextAdapter adapter(std::move(wrappedCtx), kTestCapability);
+
+    // check_for_interrupt must overwrite a pre-populated status with OK when the operation has not
+    // been interrupted.
+    ExtensionGenericStatus opStatus(ErrorCodes::BadValue, "stale");
+
+    auto* hostStatus = adapter.vtable->check_for_interrupt(&adapter, &opStatus);
+    ASSERT(hostStatus);
+    ASSERT_EQ(opStatus, ExtensionGenericStatus());
+    hostStatus->vtable->destroy(hostStatus);
+}
+
+TEST_F(QueryExecutionContextTestFixture, CheckForInterruptAlwaysPopulatesKilledStatus) {
+    _opCtx->markKilled(ErrorCodes::Interrupted);
+
+    std::unique_ptr<host::QueryExecutionContext> wrappedCtx =
+        std::make_unique<host::QueryExecutionContext>(_expCtx.get());
+    host_connector::QueryExecutionContextAdapter adapter(std::move(wrappedCtx), kTestCapability);
+
+    // check_for_interrupt must overwrite a pre-populated status with the kill code.
+    ExtensionGenericStatus opStatus(ErrorCodes::BadValue, "stale");
+
+    auto* hostStatus = adapter.vtable->check_for_interrupt(&adapter, &opStatus);
+    ASSERT(hostStatus);
+    ASSERT_EQ(opStatus,
+              ExtensionGenericStatus(ErrorCodes::Interrupted, "operation was interrupted"));
+    hostStatus->vtable->destroy(hostStatus);
+}
+
 TEST_F(QueryExecutionContextTestFixture, CheckForDeadline) {
     _opCtx->setDeadlineAfterNowBy(Seconds{5}, ErrorCodes::ExceededTimeLimit);
     const auto deadlineTimestampMs = _opCtx->getDeadline().asInt64();

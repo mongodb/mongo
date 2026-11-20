@@ -13,12 +13,11 @@ MongoExtensionStatus* QueryExecutionContextAdapter::_extCheckForInterrupt(
             const auto& execCtx =
                 static_cast<const QueryExecutionContextAdapter*>(ctx)->getCtxImpl();
             Status interrupted = execCtx.checkForInterrupt();
-            // Ensure output query status is valid before accessing it.
-            if (!interrupted.isOK()) {
-                auto statusAPI = StatusAPI(queryStatus, _capabilityOf(ctx));
-                statusAPI.setCode(interrupted.code());
-                statusAPI.setReason(interrupted.reason());
-            }
+            // Populate queryStatus on both paths so a caller that reuses a mutable status cannot
+            // observe a stale interruption for a healthy operation.
+            auto statusAPI = StatusAPI(queryStatus, _capabilityOf(ctx));
+            statusAPI.setCode(interrupted.code());
+            statusAPI.setReason(interrupted.reason());
         },
         _capabilityOf(ctx));
 }
