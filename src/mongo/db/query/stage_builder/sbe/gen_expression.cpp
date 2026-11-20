@@ -3995,16 +3995,21 @@ private:
 
         auto collatorSlot = _context->state.getCollatorSlot();
 
-        variables.reserve(arity + (collatorSlot.has_value() ? 1 : 0));
+        const bool arrayResult = feature_flags::gFeatureFlagSbeArraySetExpressions.checkEnabled();
+        // Reserve one extra spot for the collator argument.
+        variables.reserve(arity + 1);
         checkNulls.reserve(arity);
         checkNotArrays.reserve(arity);
 
         auto operatorNameSetFunctionNamePair =
-            getSetOperatorAndFunctionNames(setOp, collatorSlot.has_value());
+            getSetOperatorAndFunctionNames(setOp, collatorSlot.has_value(), arrayResult);
         auto operatorName = operatorNameSetFunctionNamePair.first;
         auto setFunctionName = operatorNameSetFunctionNamePair.second;
         if (collatorSlot) {
             variables.push_back(SbVar{*collatorSlot});
+        } else if (arrayResult) {
+            // The new builtins always take a collator argument.
+            variables.push_back(_b.makeNothingConstant());
         }
 
         auto frameId = _context->state.frameId();
@@ -4050,27 +4055,34 @@ private:
     }
 
     std::pair<sbe::EFn, sbe::EFn> getSetOperatorAndFunctionNames(SetOperation setOp,
-                                                                 bool hasCollator) const {
+                                                                 bool hasCollator,
+                                                                 bool arrayResult) const {
         switch (setOp) {
             case SetOperation::Difference:
                 return std::make_pair(sbe::EFn::kSetDifference,
-                                      hasCollator ? sbe::EFn::kCollSetDifference
-                                                  : sbe::EFn::kSetDifference);
+                                      arrayResult       ? sbe::EFn::kSetDifferenceArray
+                                          : hasCollator ? sbe::EFn::kCollSetDifference
+                                                        : sbe::EFn::kSetDifference);
             case SetOperation::Intersection:
                 return std::make_pair(sbe::EFn::kSetIntersection,
-                                      hasCollator ? sbe::EFn::kCollSetIntersection
-                                                  : sbe::EFn::kSetIntersection);
+                                      arrayResult       ? sbe::EFn::kSetIntersectionArray
+                                          : hasCollator ? sbe::EFn::kCollSetIntersection
+                                                        : sbe::EFn::kSetIntersection);
             case SetOperation::Union:
                 return std::make_pair(sbe::EFn::kSetUnion,
-                                      hasCollator ? sbe::EFn::kCollSetUnion : sbe::EFn::kSetUnion);
+                                      arrayResult       ? sbe::EFn::kSetUnionArray
+                                          : hasCollator ? sbe::EFn::kCollSetUnion
+                                                        : sbe::EFn::kSetUnion);
             case SetOperation::Equals:
                 return std::make_pair(sbe::EFn::kSetEquals,
-                                      hasCollator ? sbe::EFn::kCollSetEquals
-                                                  : sbe::EFn::kSetEquals);
+                                      arrayResult       ? sbe::EFn::kSetEqualsArray
+                                          : hasCollator ? sbe::EFn::kCollSetEquals
+                                                        : sbe::EFn::kSetEquals);
             case SetOperation::IsSubset:
                 return std::make_pair(sbe::EFn::kSetIsSubset,
-                                      hasCollator ? sbe::EFn::kCollSetIsSubset
-                                                  : sbe::EFn::kSetIsSubset);
+                                      arrayResult       ? sbe::EFn::kSetIsSubsetArray
+                                          : hasCollator ? sbe::EFn::kCollSetIsSubset
+                                                        : sbe::EFn::kSetIsSubset);
         }
         MONGO_UNREACHABLE;
     }

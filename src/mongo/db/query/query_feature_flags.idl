@@ -6,6 +6,13 @@ global:
     mod_visibility: public
 
 feature_flags:
+    featureFlagSbeArraySetExpressions:
+        description: "Use array-result SBE set expression builtins instead of ArraySet results."
+        cpp_varname: gFeatureFlagSbeArraySetExpressions
+        default: false
+        fcv_gated: false
+        incremental_rollout_phase: in_development
+
     featureFlagBatchedIndexScanFetch:
         description:
             "Allow certain index scan + fetch plans to read index keys and fetch documents in
