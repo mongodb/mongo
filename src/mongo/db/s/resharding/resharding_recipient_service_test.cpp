@@ -3331,6 +3331,248 @@ TEST_F(ReshardingRecipientServiceTest, StepDownBeforeRunFulfillsCompletionPromis
     fp.setMode(FailPoint::off);
 }
 
+// Compares every field of two snapshots.
+void assertSnapshotsEqual(const RecipientTransitionSnapshot& a,
+                          const RecipientTransitionSnapshot& b) {
+    ASSERT_BSONOBJ_EQ(a.ctx.toBSON(), b.ctx.toBSON());
+    ASSERT_EQ(a.cloneTimestamp, b.cloneTimestamp);
+    ASSERT_EQ(a.approxDocumentsToCopy, b.approxDocumentsToCopy);
+    ASSERT_EQ(a.approxBytesToCopy, b.approxBytesToCopy);
+    ASSERT_EQ(a.startConfigTxnCloneTime, b.startConfigTxnCloneTime);
+    ASSERT_EQ(a.changeStreamsMonitor.has_value(), b.changeStreamsMonitor.has_value());
+    if (a.changeStreamsMonitor) {
+        ASSERT_BSONOBJ_EQ(a.changeStreamsMonitor->toBSON(), b.changeStreamsMonitor->toBSON());
+    }
+    ASSERT_BSONOBJ_EQ(a.options.toBSON(), b.options.toBSON());
+    ASSERT_EQ(a.performVerification, b.performVerification);
+}
+
+DonorShardFetchTimestamp makeDonorWithMinFetch(std::string_view shard,
+                                               boost::optional<Timestamp> ts) {
+    DonorShardFetchTimestamp donor{ShardId{std::string{shard}}};
+    donor.setMinFetchTimestamp(ts);
+    return donor;
+}
+
+// A snapshot of a recipient that has not received its clone details yet.
+RecipientTransitionSnapshot makeSnapshotBeforeCloneDetails() {
+    RecipientTransitionSnapshot s{
+        .options = ReshardingRecipientOptions{{}, /*minimumOperationDurationMillis=*/5}};
+    s.ctx.setState(RecipientStateEnum::kAwaitingFetchTimestamp);
+    s.options.setDonorShards({makeDonorWithMinFetch("donor1", boost::none),
+                              makeDonorWithMinFetch("donor2", boost::none)});
+    s.options.setSkipCloning(true);
+    s.performVerification = true;
+    return s;
+}
+
+// A snapshot that holds clone details and a config start time.
+RecipientTransitionSnapshot makeClonedSnapshot() {
+    auto s = makeSnapshotBeforeCloneDetails();
+    s.cloneTimestamp = Timestamp(3, 1);
+    s.approxDocumentsToCopy = 10;
+    s.approxBytesToCopy = 20;
+    s.startConfigTxnCloneTime = Date_t::fromMillisSinceEpoch(5);
+    return s;
+}
+
+RecipientShardContext makeCtxInState(RecipientStateEnum state) {
+    RecipientShardContext ctx;
+    ctx.setState(state);
+    return ctx;
+}
+
+TEST(ReshardingRecipientProposedSnapshotTest, ContextOnlyChangeKeepsEverythingElse) {
+    auto before = makeClonedSnapshot();
+    before.ctx.setState(RecipientStateEnum::kApplying);
+    before.ctx.setNumDocumentsCloned(7);
+    // Absent from the new context, so a merge of the contexts would keep it.
+    before.ctx.setTotalDocumentSize(500);
+    before.changeStreamsMonitor = ChangeStreamsMonitorContext{Timestamp(4, 1), 2};
+
+    auto newCtx = makeCtxInState(RecipientStateEnum::kStrictConsistency);
+    newCtx.setNumDocumentsCloned(99);
+    auto proposed =
+        resharding::makeProposedSnapshot(before, resharding::RecipientProposedChanges{newCtx});
+
+    // The context is replaced as a whole, not merged.
+    auto expected = before;
+    expected.ctx = newCtx;
+    assertSnapshotsEqual(proposed, expected);
+}
+
+TEST(ReshardingRecipientProposedSnapshotTest, CloneDetailsOverlayOptionsAndMetrics) {
+    const auto before = makeSnapshotBeforeCloneDetails();
+
+    ReshardingRecipientPromises::CloneDetails details{
+        Timestamp(12, 1),
+        /*approxDocumentsToCopy=*/100,
+        /*approxBytesToCopy=*/1000,
+        {makeDonorWithMinFetch("donor1", Timestamp(10, 1)),
+         makeDonorWithMinFetch("donor2", Timestamp(12, 1))}};
+    auto proposed = resharding::makeProposedSnapshot(
+        before,
+        resharding::RecipientProposedChanges{
+            makeCtxInState(RecipientStateEnum::kCreatingCollection), details});
+
+    auto expected = before;
+    expected.ctx = makeCtxInState(RecipientStateEnum::kCreatingCollection);
+    expected.cloneTimestamp = Timestamp(12, 1);
+    expected.approxDocumentsToCopy = 100;
+    expected.approxBytesToCopy = 1000;
+    expected.options.setDonorShards({makeDonorWithMinFetch("donor1", Timestamp(10, 1)),
+                                     makeDonorWithMinFetch("donor2", Timestamp(12, 1))});
+    assertSnapshotsEqual(proposed, expected);
+}
+
+TEST(ReshardingRecipientProposedSnapshotTest, ConfigStartTimeOverlaysOnlyThatField) {
+    const auto before = makeClonedSnapshot();
+
+    resharding::RecipientProposedChanges changes{makeCtxInState(RecipientStateEnum::kCloning)};
+    changes.configStartTime = Date_t::fromMillisSinceEpoch(77);
+    auto proposed = resharding::makeProposedSnapshot(before, std::move(changes));
+
+    auto expected = before;
+    expected.ctx = makeCtxInState(RecipientStateEnum::kCloning);
+    expected.startConfigTxnCloneTime = Date_t::fromMillisSinceEpoch(77);
+    assertSnapshotsEqual(proposed, expected);
+}
+
+TEST(ReshardingRecipientProposedSnapshotTest, ChangeStreamsMonitorOverlaysOnlyThatField) {
+    const auto before = makeClonedSnapshot();
+
+    resharding::RecipientProposedChanges changes{makeCtxInState(RecipientStateEnum::kApplying)};
+    changes.changeStreamsMonitor = ChangeStreamsMonitorContext{Timestamp(13, 1), 0};
+    auto proposed = resharding::makeProposedSnapshot(before, std::move(changes));
+
+    auto expected = before;
+    expected.ctx = makeCtxInState(RecipientStateEnum::kApplying);
+    expected.changeStreamsMonitor = ChangeStreamsMonitorContext{Timestamp(13, 1), 0};
+    assertSnapshotsEqual(proposed, expected);
+}
+
+TEST(ReshardingRecipientProposedSnapshotTest, AllChangesTogether) {
+    const auto before = makeSnapshotBeforeCloneDetails();
+
+    resharding::RecipientProposedChanges changes{
+        makeCtxInState(RecipientStateEnum::kCreatingCollection)};
+    changes.cloneDetails = ReshardingRecipientPromises::CloneDetails{
+        Timestamp(12, 1), 100, 1000, {makeDonorWithMinFetch("donor1", Timestamp(10, 1))}};
+    changes.configStartTime = Date_t::fromMillisSinceEpoch(77);
+    changes.changeStreamsMonitor = ChangeStreamsMonitorContext{Timestamp(13, 1), 0};
+    auto proposed = resharding::makeProposedSnapshot(before, std::move(changes));
+
+    ASSERT_EQ(proposed.ctx.getState(), RecipientStateEnum::kCreatingCollection);
+    ASSERT_EQ(proposed.cloneTimestamp, Timestamp(12, 1));
+    ASSERT_EQ(proposed.approxDocumentsToCopy, int64_t{100});
+    ASSERT_EQ(proposed.approxBytesToCopy, int64_t{1000});
+    ASSERT_EQ(proposed.options.getDonorShards().size(), 1U);
+    ASSERT_EQ(proposed.startConfigTxnCloneTime, Date_t::fromMillisSinceEpoch(77));
+    ASSERT(proposed.changeStreamsMonitor);
+    ASSERT_EQ(proposed.changeStreamsMonitor->getStartAtOperationTime(), Timestamp(13, 1));
+    ASSERT_TRUE(proposed.performVerification);
+}
+
+TEST_F(ReshardingRecipientServiceTest, ReadDurableSnapshotReadsThePersistedFields) {
+    auto testOptions = makeBasicTestOptions().front();
+    testOptions.performVerification = true;
+    testOptions.skipCloning = true;
+
+    auto doc = makeRecipientDocument(testOptions);
+    doc.setCloneTimestamp(Timestamp(12, 1));
+    doc.setStartConfigTxnCloneTime(Date_t::fromMillisSinceEpoch(77));
+    doc.setChangeStreamsMonitor(ChangeStreamsMonitorContext{Timestamp(13, 1), 4});
+    ReshardingRecipientMetrics metrics;
+    metrics.setApproxDocumentsToCopy(100);
+    metrics.setApproxBytesToCopy(1000);
+    doc.setMetrics(std::move(metrics));
+    auto donors = doc.getDonorShards();
+    donors[0].setMinFetchTimestamp(Timestamp(10, 1));
+    doc.setDonorShards(std::move(donors));
+    auto ctx = doc.getMutableState();
+    ctx.setNumDocumentsCloned(55);
+    doc.setMutableState(std::move(ctx));
+
+    auto opCtx = makeOperationContext();
+    RecipientStateMachine::insertStateDocument(opCtx.get(), doc);
+
+    RecipientStateMachine recipient{checked_cast<ReshardingRecipientService*>(_service),
+                                    doc,
+                                    std::make_unique<ExternalStateForTest>(),
+                                    getServiceContext()};
+
+    auto snapshot = recipient.readDurableSnapshotForTest(opCtx.get());
+    ASSERT(snapshot);
+    ASSERT_EQ(snapshot->ctx.getState(), RecipientStateEnum::kUnused);
+    ASSERT_EQ(snapshot->ctx.getNumDocumentsCloned(), int64_t{55});
+    ASSERT_EQ(snapshot->cloneTimestamp, Timestamp(12, 1));
+    ASSERT_EQ(snapshot->approxDocumentsToCopy, int64_t{100});
+    ASSERT_EQ(snapshot->approxBytesToCopy, int64_t{1000});
+    ASSERT_EQ(snapshot->startConfigTxnCloneTime, Date_t::fromMillisSinceEpoch(77));
+    ASSERT(snapshot->changeStreamsMonitor);
+    ASSERT_EQ(snapshot->changeStreamsMonitor->getStartAtOperationTime(), Timestamp(13, 1));
+    ASSERT_EQ(snapshot->changeStreamsMonitor->getDocumentsDelta(), 4);
+    ASSERT_EQ(snapshot->options.getDonorShards().size(), 3U);
+    ASSERT_EQ(snapshot->options.getDonorShards()[0].getMinFetchTimestamp(), Timestamp(10, 1));
+    ASSERT_EQ(snapshot->options.getMinimumOperationDurationMillis(), 5);
+    ASSERT_TRUE(snapshot->options.getSkipCloning());
+    ASSERT_TRUE(snapshot->performVerification);
+}
+
+TEST_F(ReshardingRecipientServiceTest, ReadDurableSnapshotOfFreshDocumentHasNoCloneDetails) {
+    auto testOptions = makeBasicTestOptions().front();
+    auto doc = makeRecipientDocument(testOptions);
+    auto opCtx = makeOperationContext();
+    RecipientStateMachine::insertStateDocument(opCtx.get(), doc);
+
+    RecipientStateMachine recipient{checked_cast<ReshardingRecipientService*>(_service),
+                                    doc,
+                                    std::make_unique<ExternalStateForTest>(),
+                                    getServiceContext()};
+
+    auto snapshot = recipient.readDurableSnapshotForTest(opCtx.get());
+    ASSERT(snapshot);
+    ASSERT_FALSE(snapshot->cloneTimestamp);
+    ASSERT_FALSE(snapshot->approxDocumentsToCopy);
+    ASSERT_FALSE(snapshot->approxBytesToCopy);
+    ASSERT_FALSE(snapshot->startConfigTxnCloneTime);
+    ASSERT_FALSE(snapshot->changeStreamsMonitor);
+}
+
+TEST_F(ReshardingRecipientServiceTest, ReadDurableSnapshotIgnoresOtherOperationsDocuments) {
+    auto testOptions = makeBasicTestOptions().front();
+    auto doc = makeRecipientDocument(testOptions);
+    auto opCtx = makeOperationContext();
+
+    // Inserted first, so an unfiltered read would return it.
+    auto other = makeRecipientDocument(testOptions);
+    other.setCloneTimestamp(Timestamp(12, 1));
+    RecipientStateMachine::insertStateDocument(opCtx.get(), other);
+    RecipientStateMachine::insertStateDocument(opCtx.get(), doc);
+
+    RecipientStateMachine recipient{checked_cast<ReshardingRecipientService*>(_service),
+                                    doc,
+                                    std::make_unique<ExternalStateForTest>(),
+                                    getServiceContext()};
+
+    auto snapshot = recipient.readDurableSnapshotForTest(opCtx.get());
+    ASSERT(snapshot);
+    ASSERT_FALSE(snapshot->cloneTimestamp);
+}
+
+TEST_F(ReshardingRecipientServiceTest, ReadDurableSnapshotReturnsNoneWhenDocumentIsMissing) {
+    auto testOptions = makeBasicTestOptions().front();
+    auto doc = makeRecipientDocument(testOptions);
+    // The document is never inserted.
+    RecipientStateMachine recipient{checked_cast<ReshardingRecipientService*>(_service),
+                                    doc,
+                                    std::make_unique<ExternalStateForTest>(),
+                                    getServiceContext()};
+
+    auto opCtx = makeOperationContext();
+    ASSERT_FALSE(recipient.readDurableSnapshotForTest(opCtx.get()));
+}
+
 TEST_F(ReshardingRecipientServiceTest, OnReshardingFieldsChangesTassertsInAuthoritativePath) {
     auto testOptions = makeBasicTestOptions().front();
 

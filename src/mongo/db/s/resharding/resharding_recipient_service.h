@@ -22,6 +22,7 @@
 #include "mongo/db/s/resharding/resharding_metrics.h"
 #include "mongo/db/s/resharding/resharding_oplog_applier_metrics.h"
 #include "mongo/db/s/resharding/resharding_recipient_promises.h"
+#include "mongo/db/s/resharding/resharding_recipient_transition_validation.h"
 #include "mongo/db/s/resharding/resharding_util.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/sharding_environment/shard_id.h"
@@ -55,6 +56,42 @@
 
 namespace mongo {
 using namespace std::literals::string_view_literals;
+
+namespace resharding {
+
+/**
+ * What a recipient transition writes to the document, as in the $set built by
+ * RecipientStateMachine::_updateRecipientDocument(). Unset fields are not written and keep their
+ * value from 'before'. The metrics timestamps and final copied counts are not modelled: the
+ * snapshot does not carry them.
+ */
+struct [[MONGO_MOD_PRIVATE]] RecipientProposedChanges {
+    // Always written.
+    RecipientShardContext ctx;
+    // Written to cloneTimestamp, metrics.approxBytesToCopy, metrics.approxDocumentsToCopy and
+    // donorShards (which is options.donorShards in the snapshot).
+    boost::optional<ReshardingRecipientPromises::CloneDetails> cloneDetails;
+    // Written to startConfigTxnCloneTime.
+    boost::optional<Date_t> configStartTime;
+    // Written to changeStreamsMonitor, only on the edge into kApplying when the operation verifies
+    // and applies oplog entries. The caller builds it before the write.
+    boost::optional<ChangeStreamsMonitorContext> changeStreamsMonitor;
+};
+
+/**
+ * Builds the snapshot of 'doc' that the recipient transition contracts examine.
+ */
+[[MONGO_MOD_PRIVATE]] RecipientTransitionSnapshot makeRecipientSnapshotFromDocument(
+    const ReshardingRecipientDocument& doc);
+
+/**
+ * Returns the snapshot after a transition that writes 'changes' on top of 'before'. Fields that
+ * 'changes' does not carry keep their value from 'before'.
+ */
+[[MONGO_MOD_PRIVATE]] RecipientTransitionSnapshot makeProposedSnapshot(
+    const RecipientTransitionSnapshot& before, RecipientProposedChanges changes);
+
+}  // namespace resharding
 
 class [[MONGO_MOD_PUBLIC]] ReshardingRecipientService : public repl::PrimaryOnlyService {
 public:
@@ -203,6 +240,11 @@ public:
     inline const ReshardingMetrics& getMetrics() const {
         invariant(_metrics);
         return *_metrics;
+    }
+
+    boost::optional<RecipientTransitionSnapshot> readDurableSnapshotForTest(
+        OperationContext* opCtx) const {
+        return _readDurableSnapshot(opCtx);
     }
 
     ReshardingMetrics& getMetricsForTest() const {
@@ -412,6 +454,14 @@ private:
     boost::optional<CloningMetrics> _tryFetchCloningMetrics(OperationContext* opCtx);
 
     void _fulfillPromisesOnStepup(const ReshardingRecipientDocument&);
+
+    /**
+     * Returns the snapshot of this operation's recipient document, or boost::none if it does not
+     * exist. Reads at majority, so a write is visible only once the caller has waited for it to be
+     * majority-committed. Read errors propagate.
+     */
+    boost::optional<RecipientTransitionSnapshot> _readDurableSnapshot(
+        OperationContext* opCtx) const;
 
     /**
      * Creates a new span with the resharding UUID set as an attribute.

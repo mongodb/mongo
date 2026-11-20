@@ -52,6 +52,7 @@
 #include "mongo/db/s/resharding/resharding_runtime_server_parameters_gen.h"
 #include "mongo/db/s/resharding/resharding_startup_server_parameters_gen.h"
 #include "mongo/db/s/resharding/resharding_util.h"
+#include "mongo/db/scoped_read_concern.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
@@ -1713,6 +1714,25 @@ void ReshardingRecipientService::RecipientStateMachine::_verifyIndexesBuilt(
                                       filteredTempCollIdxSpecs.cend());
 }
 
+boost::optional<RecipientTransitionSnapshot>
+ReshardingRecipientService::RecipientStateMachine::_readDurableSnapshot(
+    OperationContext* opCtx) const {
+    // DBDirectClient rejects a read concern on the find request and uses the one on the opCtx.
+    ScopedReadConcern majority(opCtx,
+                               repl::ReadConcernArgs(repl::ReadConcernLevel::kMajorityReadConcern));
+    boost::optional<RecipientTransitionSnapshot> durable;
+    PersistentTaskStore<ReshardingRecipientDocument> store(
+        NamespaceString::kRecipientReshardingOperationsNamespace);
+    store.forEach(opCtx,
+                  BSON(ReshardingRecipientDocument::kReshardingUUIDFieldName
+                       << _metadata.getReshardingUUID()),
+                  [&](const ReshardingRecipientDocument& doc) {
+                      durable = resharding::makeRecipientSnapshotFromDocument(doc);
+                      return false;
+                  });
+    return durable;
+}
+
 void ReshardingRecipientService::RecipientStateMachine::_transitionState(
     RecipientStateEnum newState,
     std::shared_ptr<HierarchicalCancelableOperationContextFactory> factory) {
@@ -1953,6 +1973,7 @@ void ReshardingRecipientService::RecipientStateMachine::_updateRecipientDocument
     Date_t timestamp = resharding::getCurrentTime();
     boost::optional<ChangeStreamsMonitorContext> newChangeStreamsCtx;
 
+    // Keep in sync with resharding::makeProposedSnapshot().
     BSONObjBuilder updateBuilder;
     {
         BSONObjBuilder setBuilder(updateBuilder.subobjStart("$set"));
@@ -2416,5 +2437,47 @@ otel::traces::Span ReshardingRecipientService::RecipientStateMachine::_startSpan
     TRACING_SPAN_ATTR(span, "reshardingUUID", _metadata.getReshardingUUID().toString());
     return span;
 }
+
+namespace resharding {
+
+RecipientTransitionSnapshot makeRecipientSnapshotFromDocument(
+    const ReshardingRecipientDocument& doc) {
+    RecipientTransitionSnapshot snapshot;
+    snapshot.ctx = doc.getMutableState();
+    snapshot.cloneTimestamp = doc.getCloneTimestamp();
+    if (const auto& metrics = doc.getMetrics()) {
+        snapshot.approxDocumentsToCopy = metrics->getApproxDocumentsToCopy();
+        snapshot.approxBytesToCopy = metrics->getApproxBytesToCopy();
+    }
+    snapshot.startConfigTxnCloneTime = doc.getStartConfigTxnCloneTime();
+    snapshot.changeStreamsMonitor = doc.getChangeStreamsMonitor();
+    // The options, including the donors' minFetchTimestamps, are chained into the document.
+    snapshot.options = doc.getReshardingRecipientOptions();
+    snapshot.performVerification = doc.getPerformVerification();
+    return snapshot;
+}
+
+// Mirrors the $set built by _updateRecipientDocument() for a new recipient context, and must change
+// with it. The metrics timestamps and final copied counts are not modelled.
+RecipientTransitionSnapshot makeProposedSnapshot(const RecipientTransitionSnapshot& before,
+                                                 RecipientProposedChanges changes) {
+    auto proposed = before;
+    proposed.ctx = std::move(changes.ctx);
+    if (auto& details = changes.cloneDetails) {
+        proposed.cloneTimestamp = details->cloneTimestamp;
+        proposed.approxDocumentsToCopy = details->approxDocumentsToCopy;
+        proposed.approxBytesToCopy = details->approxBytesToCopy;
+        proposed.options.setDonorShards(std::move(details->donorShards));
+    }
+    if (changes.configStartTime) {
+        proposed.startConfigTxnCloneTime = changes.configStartTime;
+    }
+    if (changes.changeStreamsMonitor) {
+        proposed.changeStreamsMonitor = std::move(changes.changeStreamsMonitor);
+    }
+    return proposed;
+}
+
+}  // namespace resharding
 
 }  // namespace mongo
