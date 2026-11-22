@@ -17,8 +17,6 @@
 
 #include <wiredtiger.h>
 
-#include <fmt/format.h>
-
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kStorage
 
 
@@ -92,30 +90,6 @@ void SpillWiredTigerEngineRuntimeConfigParameter::append(OperationContext* opCtx
                                                          std::string_view name) {
     *b << name << **_data.first;
 }
-
-Status validateExtraDiagnostics(const std::vector<std::string>& value) {
-    try {
-        std::set<std::string> flagArr = {"all",
-                                         "concurrent_access",
-                                         "data_validation",
-                                         "invalid_op",
-                                         "out_of_order",
-                                         "panic",
-                                         "slow_operation",
-                                         "visibility"};
-        for (const auto& diagFlag : value) {
-            if (!flagArr.contains(diagFlag)) {
-                return Status(ErrorCodes::BadValue,
-                              fmt::format("'{}' is not a valid flag option", diagFlag));
-            }
-        }
-    } catch (...) {
-        return exceptionToStatus();
-    }
-
-    return Status::OK();
-}
-
 
 Status validateNoNullCharacter(std::string_view str) {
     size_t pos = str.find('\0');

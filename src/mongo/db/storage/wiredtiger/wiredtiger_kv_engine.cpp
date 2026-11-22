@@ -79,11 +79,11 @@
 #include <wiredtiger.h>
 
 #include <absl/container/node_hash_map.h>
-#include <boost/algorithm/string/join.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 #include <boost/optional.hpp>
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kStorage
 #define LOGV2_FOR_RECOVERY(ID, DLEVEL, MESSAGE, ...) \
@@ -340,9 +340,9 @@ std::string generateWTOpenConfigString(const WiredTigerKVEngineBase::WiredTigerC
 
     if (wtConfig.evictionDirtyTargetMB)
         ss << "eviction_dirty_target=" << wtConfig.evictionDirtyTargetMB << "MB,";
-    if (!gWiredTigerExtraDiagnostics.empty())
-        ss << "extra_diagnostics=[" << boost::algorithm::join(gWiredTigerExtraDiagnostics, ",")
-           << "],";
+    if (!gWiredTigerExtraDiagnostics.empty()) {
+        ss << fmt::format("extra_diagnostics=[{:?}],", fmt::join(gWiredTigerExtraDiagnostics, ","));
+    }
     if (wtConfig.evictionDirtyTriggerMB)
         ss << "eviction_dirty_trigger=" << wtConfig.evictionDirtyTriggerMB << "MB,";
     if (wtConfig.evictionUpdatesTriggerMB)

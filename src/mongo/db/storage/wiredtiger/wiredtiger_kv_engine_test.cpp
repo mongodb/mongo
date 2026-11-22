@@ -58,11 +58,13 @@
 #include "mongo/util/time_support.h"
 #include "mongo/util/version/releases.h"
 
+#include <cerrno>
 #include <condition_variable>
 #include <cstring>
 #include <functional>
 #include <mutex>
 #include <ostream>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -2247,6 +2249,27 @@ TEST_F(WiredTigerKVEngineTest, DumpAcceptsAllDebugInfoCategories) {
     // A category WiredTiger doesn't know about makes debug_info() fail with EINVAL, so a successful
     // dump means every category in the config string is still valid.
     ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 6117700)), 1);
+}
+
+TEST_F(ServiceContextTest, WiredTigerExtraDiagnosticsPreservesListEntries) {
+    auto original = gWiredTigerExtraDiagnostics;
+    ON_BLOCK_EXIT([&] { gWiredTigerExtraDiagnostics = std::move(original); });
+
+    WiredTigerKVEngineBase::WiredTigerConfig options;
+    options.cacheSizeMB = 256;
+    auto validate = [&] {
+        const auto config = generateWTOpenConfigString(options, "", "");
+        return wiredtiger_config_validate(nullptr, nullptr, "wiredtiger_open", config.c_str());
+    };
+
+    gWiredTigerExtraDiagnostics = {"eviction_check", "slow_operation"};
+    ASSERT_EQ(validate(), 0);
+    gWiredTigerExtraDiagnostics = {"slow_operation,eviction_check"};
+    ASSERT_EQ(validate(), EINVAL);
+    gWiredTigerExtraDiagnostics = {"slow_operation\",\"eviction_check"};
+    ASSERT_EQ(validate(), EINVAL);
+    gWiredTigerExtraDiagnostics = {std::string{"all\0invalid", 11}};
+    ASSERT_EQ(validate(), EINVAL);
 }
 
 }  // namespace

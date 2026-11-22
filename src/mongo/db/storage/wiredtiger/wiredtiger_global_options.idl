@@ -177,15 +177,11 @@ server_parameters:
 
     wiredTigerExtraDiagnostics:
         description: >-
-            Extra diagnostics that can be enabled in release mode including diagnostic assertions that can cause WiredTiger to abort upon
-            detected invalid state. Valid options include: ["all", "concurrent_access", "data_validation", "invalid_op", "out_of_order",
-            "panic", "slow_operation", "visibility"]. In order to make runtime changes, this will need to be reconfigured using
-            wiredTigerEngineRuntimeConfigParameter.
+            WiredTiger diagnostic categories to enable at startup. Diagnostic assertions can abort
+            the server. Use wiredTigerEngineRuntimeConfig to change diagnostics at runtime.
         set_at: [startup]
         cpp_vartype: "std::vector<std::string>"
         cpp_varname: "gWiredTigerExtraDiagnostics"
-        validator:
-            callback: validateExtraDiagnostics
         redact: false
 
     wiredTigerFileHandleCloseMinimum:

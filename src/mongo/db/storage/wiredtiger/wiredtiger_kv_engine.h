@@ -83,8 +83,6 @@ class WiredTigerRecoveryUnit;
 std::string extractIdentFromPath(const boost::filesystem::path& dbpath,
                                  const boost::filesystem::path& identAbsolutePath);
 
-Status validateExtraDiagnostics(const std::vector<std::string>& value);
-
 struct WiredTigerFileVersion {
     // MongoDB 4.4+ will not open on datafiles left behind by 4.2.5 and earlier. MongoDB 4.4
     // shutting down in FCV 4.2 will leave data files that 4.2.6+ will understand
