@@ -739,7 +739,26 @@ TEST(TypeTest, GetPathTypeTraversesNestedFieldsConservatively) {
     ASSERT_EQ(getPathType(root, FieldRef("unknown")), Type::any());
     ASSERT_EQ(getPathType(root, FieldRef("array.x")), Type::any());
     ASSERT_EQ(getPathType(root, FieldRef("scalar.x")), Type::missing());
-    ASSERT_EQ(getPathType(root, FieldRef("mixed.x")), Type::any());
+    ASSERT_EQ(getPathType(root, FieldRef("mixed.x")).toDebugString(), "missing|string");
+}
+
+TEST(TypeTest, GetPathTypeOfNeverIsNever) {
+    ASSERT_EQ(getPathType(Type::never(), FieldRef("a.b")).toDebugString(), "never");
+}
+
+TEST(TypeTest, GetPathTypeUnderMixedArrayPrefixIsAny) {
+    const auto root = Type::object(
+        {{"a", unionType(Type::object({{"b", Type::null()}}, Open::kNo), Type::anyArray())}},
+        Open::kYes);
+    ASSERT_EQ(getPathType(root, FieldRef("a.b")), Type::any());
+}
+
+TEST(TypeTest, GetPathTypeUnionsMissingOfEachScalarPrefix) {
+    const auto inner = unionType(Type::object({{"c", Type::null()}}, Open::kNo), Type::anyScalar());
+    const auto a =
+        unionType(Type::object({{"b", inner}}, Open::kNo), Type(BSONType::string, Extent::kAll));
+    const auto root = Type::object({{"a", a}}, Open::kYes);
+    ASSERT_EQ(getPathType(root, FieldRef("a.b.c")).toDebugString(), "missing|null");
 }
 
 TEST(TypeTest, SetFieldNarrowsTheNamedField) {

@@ -7,6 +7,8 @@
 #include "mongo/bson/bsontypes.h"
 #include "mongo/bson/json.h"
 #include "mongo/db/exec/document_value/document_value_test_util.h"
+#include "mongo/db/exec/matcher/matcher.h"
+#include "mongo/db/matcher/path.h"
 #include "mongo/db/pipeline/aggregate_command_gen.h"
 #include "mongo/db/pipeline/document_source_facet.h"
 #include "mongo/db/pipeline/document_source_group.h"
@@ -14,6 +16,7 @@
 #include "mongo/db/pipeline/document_source_match.h"
 #include "mongo/db/pipeline/document_source_single_document_transformation.h"
 #include "mongo/db/pipeline/document_source_unwind.h"
+#include "mongo/db/pipeline/expression.h"
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/pipeline/optimization/optimize.h"
 #include "mongo/db/pipeline/pipeline.h"
@@ -4937,11 +4940,12 @@ TEST_F(PipelineDependencyGraphTest, TypeOfSuffixPathAfterRename) {
         // produce only these types.
         ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.y").toDebugString(),
                   "missing|number|array(S)");
-        // TODO(SERVER-137672) for getPathType we must return 'any' here, since we don't
+        // getPathType must return 'any' here, since we don't
         // know how the caller will want to traverse the array that would be 'a.b'. A $match
         // expression would see the elements inside the array which could be of any type (since
         // arrays are opaque), e.g. for input {a: {b: [{y: 1}, {y: "string"}]}}, "$a.b" cannot
         // produce "string", but a $match on that path will match on the string too!
+        ASSERT_EQ(graph->getPathType(nullptr, "a.b.y").toDebugString(), "any");
     });
 }
 
@@ -4956,13 +4960,13 @@ TEST_F(PipelineDependencyGraphTest, GetTypeIntersectsBaseFieldWithArrayness) {
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeCombinesSchemaAndPathArrayness) {
-    // Setup: x non-array from path arrayness, but string|array(S) from schema.
+    // Setup: x.y non-array from path arrayness, but string|array(S) from schema.
     pathArrayness->addPathsFromIndexKeyPattern(
-        BSON("x" << 1), MultikeyPaths{{}}, true /* isFullRebuild */);
-    setSchemaTypeFromMatch("{x: {$type: 'string'}}");
+        BSON("x.y" << 1), MultikeyPaths{{}}, true /* isFullRebuild */);
+    setSchemaTypeFromMatch("{x: {$_internalSchemaType: 'object'}, 'x.y': {$type: 'string'}}");
     setPipeline("[]");
 
-    const auto type = graph->getType_forTest(nullptr, "x");
+    const auto type = graph->getType_forTest(nullptr, "x.y");
     ASSERT_EQ(type.toDebugString(), "string");
     ASSERT_TRUE(expCtx->hasUsedSchemaTypeInfo());
     ASSERT_FALSE(expCtx->nonArrayPathsForNss(expCtx->getNamespaceString()).empty());
@@ -4983,14 +4987,13 @@ TEST_F(PipelineDependencyGraphTest, GetTypeDoesNotUsePathArraynessWhenNotNeeded)
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeIntersectsMatchesAndSchema) {
-    // Setup: x is 'missing|string|array(S)' from schema.
+    // Setup: x is 'missing|string' from schema.
     // And x is also matched as string|array(S) from $match in pipeline.
-    setSchemaTypeFromMatch("{$or: [{x: {$type: 'string'}}, {x: {$exists: false}}]}");
+    setSchemaTypeFromMatch("{$or: [{x: {$_internalSchemaType: 'string'}}, {x: {$exists: false}}]}");
     setPipeline("[{$match: {x: {$type: 'string'}}}]");
 
-    ASSERT_EQ(graph->getType_forTest(stages.at(0).get(), "x").toDebugString(),
-              "missing|string|array(S)");
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "string|array(S)");
+    ASSERT_EQ(graph->getType_forTest(stages.at(0).get(), "x").toDebugString(), "missing|string");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "string");
     ASSERT_TRUE(expCtx->nonArrayPathsForNss(expCtx->getNamespaceString()).empty());
 }
 
@@ -5037,12 +5040,14 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfSiblingOfSetPathUsesPathArrayness) 
 
 TEST_F(PipelineDependencyGraphTest, GetTypeIntersectsSchemaAndMatch) {
     pathArrayness->addPathsFromIndexKeyPattern(
-        BSON("x" << 1), MultikeyPaths{{}}, true /* isFullRebuild */);
-    setSchemaTypeFromMatch("{$or: [{x: {$type: 'string'}}, {x: {$exists: false}}]}");
-    setPipeline("[{$match: {x: {$type: 'string'}}}]");
+        BSON("x.y" << 1), MultikeyPaths{{}}, true /* isFullRebuild */);
+    setSchemaTypeFromMatch(
+        "{x: {$_internalSchemaType: 'object'}, $or: [{'x.y': {$type: 'string'}}, {'x.y': {$exists: "
+        "false}}]}");
+    setPipeline("[{$match: {'x.y': {$type: 'string'}}}]");
 
-    ASSERT_EQ(graph->getType_forTest(stages.at(0).get(), "x").toDebugString(), "missing|string");
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "string");
+    ASSERT_EQ(graph->getType_forTest(stages.at(0).get(), "x.y").toDebugString(), "missing|string");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "string");
     ASSERT_FALSE(expCtx->nonArrayPathsForNss(expCtx->getNamespaceString()).empty());
 }
 
@@ -5076,7 +5081,8 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfUnmatchedSuffixUsesPathArrayness) {
 TEST_F(PipelineDependencyGraphTest, GetTypeUsesArraynessOfIntermediateComponents) {
     pathArrayness->addPathsFromIndexKeyPattern(
         BSON("x.y.z" << 1), MultikeyPaths{MultikeyComponents{2U}}, true /* isFullRebuild */);
-    setSchemaTypeFromMatch("{'x.y.z': {$_internalSchemaType: 'number'}}");
+    setSchemaTypeFromMatch(
+        "{x: {$_internalSchemaType: 'object'}, 'x.y.z': {$_internalSchemaType: 'number'}}");
     setPipeline("[]");
 
     ASSERT_EQ(graph->getType_forTest(nullptr, "x.y.z").toDebugString(), "number");
@@ -5087,12 +5093,11 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfSchemaFieldUnderMatchedNonArrayPref
     ASSERT_EQ(schemaTypeInfo->getRootType().toDebugString(), "{x: {y: number, ...}|array(S), ...}");
     setPipeline("[{$set: {'x.z': 1}}, {$match: {x: {$not: {$type: 'array'}}}}]");
 
+    // We don't use the schema type of x because it can be an array.
     ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x").toDebugString(), "any");
-    ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x.y").toDebugString(),
-              "missing|number|array(S)");
+    ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x.y").toDebugString(), "any");
     ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "~array");
-    // TODO(SERVER-139258): We blindly add array(S) on the prefix.
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "missing|number|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "any");
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeOfSchemaFieldUnderObjectPrefix) {
@@ -5100,12 +5105,11 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfSchemaFieldUnderObjectPrefix) {
     ASSERT_EQ(schemaTypeInfo->getRootType().toDebugString(), "{x: {y: number, ...}|array(S), ...}");
     setPipeline("[{$set: {'x.z': 1}}, {$match: {x: {$_internalSchemaType: 'object'}}}]");
 
+    // We don't use the schema type of x because it can be an array.
     ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x").toDebugString(), "any");
-    ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x.y").toDebugString(),
-              "missing|number|array(S)");
+    ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x.y").toDebugString(), "any");
     ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "object");
-    // TODO(SERVER-139258): We blindly add array(S) on the prefix.
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "number|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "any");
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeOfSchemaFieldUnderMixedPrefix) {
@@ -5364,6 +5368,202 @@ TEST_F(PipelineDependencyGraphTest,
         ASSERT_EQ(graph->getType_forTest(nullptr, "_id.x.b.c").toDebugString(), "missing|int");
         ASSERT_EQ(graph->getType_forTest(nullptr, "y.c").toDebugString(), "missing|int");
     });
+}
+
+TEST_F(PipelineDependencyGraphTest, GetPathTypeOfPathUnderArrayIsAny) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    setPipeline("[{$match: {a: {$type: 'array'}}}]");
+
+    ASSERT_EQ(graph->getPathType(nullptr, "a").toDebugString(), "any");
+    ASSERT_EQ(graph->getPathType(nullptr, "a.b").toDebugString(), "any");
+    ASSERT_EQ(graph->getPathType(nullptr, "a.0").toDebugString(), "any");
+}
+
+TEST_F(PipelineDependencyGraphTest, GetPathTypeOmitsObjectShape) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'object'},
+        'a.b': {$_internalSchemaType: 'number'}
+    })");
+    setPipeline("[]");
+
+    ASSERT_EQ(graph->getPathType(nullptr, "a"), Type(BSONType::object, Extent::kSubset));
+    ASSERT_EQ(graph->getPathType(nullptr, "a.b").toDebugString(), "number");
+}
+
+TEST_F(PipelineDependencyGraphTest, GetPathTypeOmitsObjectShapeOfRename) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    setPipeline(R"([
+        {$match: {x: {$_internalSchemaType: 'object'}, 'x.y': {$_internalSchemaType: 'number'}}},
+        {$set: {p: '$x'}}
+    ])");
+
+    ASSERT_EQ(graph->getPathType(nullptr, "p"), Type(BSONType::object, Extent::kSubset));
+    ASSERT_EQ(graph->getPathType(nullptr, "p.y").toDebugString(), "number");
+}
+
+TEST_F(PipelineDependencyGraphTest, GetPathTypeOfDottedPathUnderObjectOrScalarPrefix) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    setPipeline(R"([
+        {$match: {p: {$_internalSchemaType: 'object'}}},
+        {$match: {x: {$_internalSchemaType: 'number'}}},
+        {$project: {'p.a': '$x'}}
+    ])");
+
+    // TODO(SERVER-137963): Get rid of missing here.
+    ASSERT_EQ(graph->getPathType(nullptr, "p.a").toDebugString(), "missing|number");
+}
+
+TEST_F(PipelineDependencyGraphTest, GetPathTypeOfContradictionIsNever) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    setPipeline(R"([
+        {$match: {a: {$_internalSchemaType: 'string'}}},
+        {$match: {a: {$_internalSchemaType: 'object'}}}
+    ])");
+
+    ASSERT_EQ(graph->getPathType(nullptr, "a").toDebugString(), "never");
+    ASSERT_EQ(graph->getPathType(nullptr, "a.b").toDebugString(), "never");
+}
+
+TEST_F(PipelineDependencyGraphTest, GetPathTypeAtStageInput) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    setPipeline(R"([
+        {$match: {a: {$_internalSchemaType: 'string'}}},
+        {$set: {a: {b: '$a'}}}
+    ])");
+
+    ASSERT_EQ(graph->getPathType(stages[0].get(), "a").toDebugString(), "any");
+    ASSERT_EQ(graph->getPathType(stages[1].get(), "a").toDebugString(), "string");
+    ASSERT_EQ(graph->getPathType(stages[1].get(), "a.b").toDebugString(), "missing");
+}
+
+/// Returns the values 'path' resolves to in 'doc' under different traversal semantics:
+///   - matcher/ElementPath with different array behaviors (used in $match)
+///   - ExpressionFieldPath (used in $expr and $project)
+///   - Document::getNestedField() (used by $unwind)
+std::vector<Value> evaluatePathUnderAllSemantics(ExpressionContext* expCtx,
+                                                 const BSONObj& doc,
+                                                 const std::string& path) {
+    std::vector<Value> values;
+    for (auto leafArrayBehavior : {ElementPath::LeafArrayBehavior::kTraverse,
+                                   ElementPath::LeafArrayBehavior::kNoTraversal}) {
+        for (auto nonLeafArrayBehavior : {ElementPath::NonLeafArrayBehavior::kTraverse,
+                                          ElementPath::NonLeafArrayBehavior::kNoTraversal,
+                                          ElementPath::NonLeafArrayBehavior::kMatchSubpath}) {
+            ElementPath elementPath(path, leafArrayBehavior, nonLeafArrayBehavior);
+            BSONElementIterator it(&elementPath, doc);
+            while (it.more()) {
+                values.emplace_back(it.next().element());
+            }
+        }
+    }
+    if (auto fieldPath = fieldPathWithValidationStatus(path); fieldPath.isOK()) {
+        auto expr =
+            ExpressionFieldPath::createPathFromString(expCtx, path, expCtx->variablesParseState);
+        values.push_back(expr->evaluate(Document(doc), &expCtx->variables, {}));
+        values.push_back(Document(doc).getNestedField(fieldPath.getValue()));
+    }
+    return values;
+}
+
+/// Checks getPathType against the values each path evaluates to on a corpus of documents.
+class GetPathTypeCorpusTest : public PipelineDependencyGraphTest {
+protected:
+    static inline const std::vector<BSONObj> kCorpus = {
+        fromjson("{}"),
+        fromjson("{a: 1}"),
+        fromjson("{a: null}"),
+        fromjson("{a: 's'}"),
+        fromjson("{a: {}}"),
+        fromjson("{a: {b: 1}}"),
+        fromjson("{a: {b: null}}"),
+        fromjson("{a: {b: [1, 2]}}"),
+        fromjson("{a: {b: {c: 1}}}"),
+        fromjson("{a: {b: [{c: 1}, {c: [2]}]}}"),
+        fromjson("{a: {'0': 1}}"),
+        fromjson("{a: {'0': {b: 1}}}"),
+        fromjson("{a: [1, 2]}"),
+        fromjson("{a: []}"),
+        fromjson("{a: [{b: 1}, {b: 's'}]}"),
+        fromjson("{a: [{b: [1]}, 2]}"),
+        fromjson("{a: [[{b: 1}]]}"),
+        fromjson("{a: [{'0': 1}]}"),
+        fromjson("{'': 1}"),
+        fromjson("{'': {a: 1}}"),
+        fromjson("{a: {'': 1}}"),
+    };
+    static inline const std::vector<std::string> kPaths = {
+        "a", "a.b", "a.b.c", "a.b.0", "a.0", "a.0.b", "a.1", "b", "a..b", "", ".a", "a."};
+    static inline const std::vector<std::string> kPipelines = {
+        "[]",
+        "[{$match: {a: {$type: 'object'}}}]",
+        "[{$match: {a: {$type: 'array'}}}]",
+        "[{$match: {a: {$not: {$type: 'array'}}}}]",
+        "[{$match: {a: {$type: 'number'}}}]",
+        "[{$match: {'a.b': {$type: 'number'}}}]",
+        "[{$match: {'a.b': {$exists: true}}}]",
+        "[{$match: {'a.b': {$exists: false}}}]",
+        "[{$match: {'a.b': {$not: {$type: 'array'}}}}]",
+        "[{$match: {'a.b': null}}]",
+        "[{$match: {'a.0': {$exists: true}}}]",
+        "[{$match: {'a.0': 1}}]",
+        "[{$match: {'a.b.c': {$type: 'number'}}}]",
+    };
+
+
+    /// Returns true if 'doc' satisfies 'schemaType' and every $match stage of the pipeline.
+    bool reachesEndOfPipeline(const Type& schemaType, const BSONObj& doc) const {
+        return schemaType.hasValue(Value(doc)) &&
+            std::all_of(stages.begin(), stages.end(), [&](const auto& stage) {
+                   auto* match = dynamic_cast<DocumentSourceMatch*>(stage.get());
+                   return exec::matcher::matchesBSON(match->getMatchExpression(), doc);
+               });
+    }
+
+    /// Asserts that under 'schemaType', the type of each path covers every value it evaluates to.
+    void assertPathTypesCoverCorpus(const Type& schemaType) {
+        expCtx = new ExpressionContextForTest();
+        setSchemaType(schemaType);
+        for (const auto& pipelineJson : kPipelines) {
+            setPipeline(pipelineJson);
+            for (const auto& doc : kCorpus) {
+                if (!reachesEndOfPipeline(schemaType, doc)) {
+                    continue;
+                }
+                for (const auto& path : kPaths) {
+                    const Type type = graph->getPathType(nullptr, path);
+                    for (const auto& value :
+                         evaluatePathUnderAllSemantics(expCtx.get(), doc, path)) {
+                        ASSERT_TRUE(type.hasValue(value))
+                            << "path: " << path << ", type: " << type.toDebugString()
+                            << ", value: " << value.toString() << ", doc: " << doc
+                            << ", pipeline: " << pipelineJson
+                            << ", schema: " << schemaType.toDebugString();
+                    }
+                }
+            }
+        }
+    }
+
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+};
+
+TEST_F(GetPathTypeCorpusTest, CoversAllTraversalSemanticsWithoutSchema) {
+    assertPathTypesCoverCorpus(Type::anyObject());
+}
+
+TEST_F(GetPathTypeCorpusTest, CoversAllTraversalSemanticsUnderEachDocumentSchema) {
+    for (const auto& doc : kCorpus) {
+        assertPathTypesCoverCorpus(Type::fromValue(Value(doc)));
+    }
+}
+
+TEST_F(GetPathTypeCorpusTest, CoversAllTraversalSemanticsUnderCorpusSchema) {
+    Type corpusType = Type::never();
+    for (const auto& doc : kCorpus) {
+        corpusType = unionType(std::move(corpusType), Type::fromValue(Value(doc)));
+    }
+    assertPathTypesCoverCorpus(corpusType);
 }
 
 }  // namespace

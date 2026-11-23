@@ -48,7 +48,7 @@ TEST(SchemaTypeInfoTest, PopulateFromNullValidatorLeavesAnyObject) {
 }
 
 TEST(SchemaTypeInfoTest, PopulateFromValidatorNarrowsFieldType) {
-    auto expr = parseMatchExpr("{x: {$type: 'string'}}");
+    auto expr = parseMatchExpr("{x: {$_internalSchemaType: 'string'}}");
 
     SchemaTypeInfo info;
     info.populateFromValidator(expr.get());
@@ -59,8 +59,8 @@ TEST(SchemaTypeInfoTest, PopulateFromValidatorNarrowsFieldType) {
 }
 
 TEST(SchemaTypeInfoTest, PopulateFromValidatorRebuildsFromScratch) {
-    auto stringExpr = parseMatchExpr("{x: {$type: 'string'}}");
-    auto numberExpr = parseMatchExpr("{x: {$type: 'number'}}");
+    auto stringExpr = parseMatchExpr("{x: {$_internalSchemaType: 'string'}}");
+    auto numberExpr = parseMatchExpr("{x: {$_internalSchemaType: 'number'}}");
 
     SchemaTypeInfo info;
     info.populateFromValidator(stringExpr.get());
@@ -304,7 +304,11 @@ TEST(SchemaTypeInfoTest, GetPathTypeOfEmptyPathIsTheRootType) {
 }
 
 TEST(SchemaTypeInfoTest, GetPathTypeIsMissingWhenTheRootCoversNoObject) {
-    ASSERT_TRUE(SchemaTypeInfo(Type::never()).getPathType(FieldRef("a")) == Type::missing());
+    ASSERT_TRUE(SchemaTypeInfo(Type::anyScalar()).getPathType(FieldRef("a")) == Type::missing());
+}
+
+TEST(SchemaTypeInfoTest, GetPathTypeIsNeverWhenTheRootCoversNoValue) {
+    ASSERT_TRUE(SchemaTypeInfo(Type::never()).getPathType(FieldRef("a")) == Type::never());
 }
 
 TEST(SchemaTypeInfoTest, GetPathTypeOfADeepUnmodelledPathIsAny) {

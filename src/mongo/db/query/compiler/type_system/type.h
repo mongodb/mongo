@@ -222,6 +222,9 @@ public:
     /// Returns true if the type contains exactly one singleton BSON type.
     bool isSingletonType() const;
 
+    /// Returns true if some value is covered by both this type and 'other'.
+    bool intersects(const Type& other) const;
+
     /// Returns true if no value at all is covered.
     bool isNever() const;
 
@@ -278,8 +281,9 @@ private:
 };
 
 /**
- * Returns the inferred type at 'path'. Traversing an array or a union of object and non-object
- * types returns any conservatively; traversing a non-object type returns missing.
+ * Returns the inferred type at 'path', valid under the path traversal semantics of
+ * MatchExpressions, ExpressionFieldPath and Document::getNestedField(). Traversing an array returns
+ * any; traversing a scalar adds missing.
  */
 Type getPathType(const Type& type, const FieldRef& path);
 

@@ -441,7 +441,7 @@ TEST_F(CollModTest, CollModRebuildsSchemaTypeInfoForValidatorAndLevelChanges) {
     ASSERT_TRUE(strictInfo->getPathType(FieldRef("x")) == pipeline::type_system::Type::any());
 
     CollMod validatorMod(nss);
-    validatorMod.setValidator(fromjson("{x: {$type: 'number'}}"));
+    validatorMod.setValidator(fromjson("{$jsonSchema: {properties: {x: {bsonType: 'number'}}}}"));
     uassertStatusOK(processCollModCommand(opCtx.get(), nss, validatorMod, nullptr, &result));
 
     const auto validatorUpdatedInfo = readSchemaTypeInfo();

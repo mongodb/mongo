@@ -816,6 +816,17 @@ public:
         return getType(match);
     }
 
+    Type getPathType(const DocumentSource* ds, PathRef path) const {
+        // Empty path components (e.g. "a..b") are not supported in ExpressionFieldPath.
+        // They are supported in match expressions but we need to return a type that's correct under
+        // all path semantics.
+        if (!fieldPathWithValidationStatus(std::string(path)).isOK()) {
+            return Type::any();
+        }
+        Type docType = getDocumentType(lookupPath(ds, path), false /*arraynessOnly*/);
+        return Type(ts::getPathType(docType, FieldRef(path)).getTypeSet());
+    }
+
     /**
      * Invokes the callback on each stage that might help us narrow the type of 'path' that is
      * visible to 'ds'. The callback may return false to indicate that we should exit early, for
@@ -2830,6 +2841,10 @@ boost::optional<Value> DependencyGraph::getConstant(const DocumentSource* ds, Pa
 
 ts::Type DependencyGraph::getType(const DocumentSource* ds, PathRef path) const {
     return _impl->getType(ds, path);
+}
+
+ts::Type DependencyGraph::getPathType(const DocumentSource* ds, PathRef path) const {
+    return _impl->getPathType(ds, path);
 }
 
 ts::Type DependencyGraph::getType_forTest(const DocumentSource* ds, PathRef path) const {

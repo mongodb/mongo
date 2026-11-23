@@ -874,7 +874,7 @@ TEST_F(ExpressionContextTest, GetTypeFromSchemaForNssMarksOnlyUsefulSchemaTypeIn
     auto nss = NamespaceString::createNamespaceString_forTest("test"sv, "namespace"sv);
     auto expCtx = ExpressionContextBuilder{}.opCtx(opCtx.get()).ns(nss).build();
 
-    auto fieldType = Type(BSONType::array, Extent::kAll);
+    auto fieldType = Type::anyObject();
     auto schemaTypeInfo = std::make_shared<SchemaTypeInfo>(
         Type::object({{"x", fieldType}, {"y", Type::any()}}, Open::kYes));
     expCtx->setSchemaTypeInfoForNss(nss, schemaTypeInfo);

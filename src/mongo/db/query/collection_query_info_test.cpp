@@ -4,6 +4,7 @@
 #include "mongo/db/query/collection_query_info.h"
 
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/bson/json.h"
 #include "mongo/db/index_builds/index_build_test_helpers.h"
 #include "mongo/db/index_builds/index_builds_coordinator.h"
 #include "mongo/db/namespace_string.h"
@@ -424,7 +425,7 @@ TEST_F(CollectionQueryInfoTest, PathArraynessUpdateForSetMultikeyIncrementsEpoch
 
 TEST_F(CollectionQueryInfoTest, SchemaTypeInfoUsesConstraintValidator) {
     CollectionOptions options;
-    options.validator = BSON("x" << BSON("$type" << "string"));
+    options.validator = fromjson("{$jsonSchema: {properties: {x: {bsonType: 'string'}}}}");
     options.validationLevel = ValidationLevelEnum::constraint;
     createCollectionWithSchemaTypeInfo(options);
 
@@ -437,7 +438,7 @@ TEST_F(CollectionQueryInfoTest, SchemaTypeInfoUsesConstraintValidator) {
 
 TEST_F(CollectionQueryInfoTest, RebuildSchemaTypeInfoDirectly) {
     CollectionOptions options;
-    options.validator = BSON("x" << BSON("$type" << "string"));
+    options.validator = fromjson("{$jsonSchema: {properties: {x: {bsonType: 'string'}}}}");
     options.validationLevel = ValidationLevelEnum::constraint;
     createCollectionWithSchemaTypeInfo(options);
 

@@ -530,6 +530,10 @@ bool Type::isSingletonType() const {
     return _typeSet.isSingletonType();
 }
 
+bool Type::intersects(const Type& other) const {
+    return !intersectType(*this, other).isNever();
+}
+
 bool Type::isNever() const {
     return _typeSet.isNever();
 }
@@ -598,17 +602,14 @@ Type getPathType(const Type& type, const FieldRef& path) {
         if (current.hasType(BSONType::array)) {
             return Type::any();
         }
-        if (!current.hasType(BSONType::object)) {
-            return Type::missing();
+        bool canBeObject = current.hasType(BSONType::object);
+        bool canBeScalar = current.intersects(Type::anyScalar());
+        current = canBeObject ? current.getField(path.getPart(i)) : Type::never();
+        if (canBeScalar) {
+            current = unionType(std::move(current), Type::missing());
         }
-        if (!current.hasOnlyType(BSONType::object)) {
-            // getField() projects only the object alternative, dropping non-object alternatives
-            // (which yield missing for this path). Conservatively keep the full result unknown.
-            return Type::any();
-        }
-        current = current.getField(path.getPart(i));
     }
-    return current;
+    return current.hasType(BSONType::array) ? Type::any() : current;
 }
 
 void Type::setField(std::string_view fieldName, Type fieldType) {
