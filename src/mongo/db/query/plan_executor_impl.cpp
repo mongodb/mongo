@@ -139,6 +139,12 @@ PlanExecutorImpl::PlanExecutorImpl(OperationContext* opCtx,
     invariant(!_expCtx || _expCtx->getOperationContext() == _opCtx);
     invariant(!_cq || !_expCtx || _cq->getExpCtx() == _expCtx);
 
+    // Decide, once and before execution begins, whether this plan may contribute q-error
+    // observations. Tailable and change-stream plans are excluded because their scans are
+    // reopened and never have a final cardinality to compare an estimate against; explain is
+    // excluded because it reports estimates directly and publishes no query stats.
+    _planExplainer->initQErrorRecorder(_opCtx, _isQErrorEligible());
+
     const bool collectionExists = collection.is_initialized() && collection->exists();
 
     // Storing an acquisition that doesn't exists will cause the restore procedure to throw if the

@@ -593,7 +593,10 @@ std::unique_ptr<PlanStage> ClassicStageBuilder::build(const QuerySolutionNode* r
     }();
 
     if (_planStageQsnMap) {
-        _planStageQsnMap->insert({result.get(), QsnMapping{root, root->nodeId()}});
+        // Overwrite rather than keep-first: if an earlier, now-freed candidate stage happened to
+        // sit at this address, its mapping is stale and the stage being built here is the live
+        // owner of it.
+        _planStageQsnMap->insert_or_assign(result.get(), QsnMapping{root, root->nodeId()});
     }
     return result;
 }

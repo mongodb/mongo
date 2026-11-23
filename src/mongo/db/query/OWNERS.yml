@@ -324,3 +324,9 @@ filters:
   - "clustered_collection_scan*":
     approvers:
       - 10gen/query-optimization
+  # The q-error recorders measure the cost-based ranker's cardinality estimates against the
+  # cardinalities execution actually produced. QO owns the metric and adapts the recorders when the
+  # QE APIs they read change.
+  - "q_error_recorder*":
+    approvers:
+      - 10gen/query-optimization

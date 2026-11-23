@@ -202,7 +202,7 @@ public:
 
     std::string getPlanSummary() const override;
 
-    void getSummaryStats(PlanSummaryStats* statsOut) const override;
+    void doGetSummaryStats(PlanSummaryStats* statsOut) const override;
 
     boost::optional<PlanSelectionStrategy> getPlanSelectionStrategy() const override {
         return PlanSelectionStrategy::kExpress;

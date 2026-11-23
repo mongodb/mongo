@@ -28,7 +28,7 @@ public:
     }
 
     std::string getPlanSummary() const final;
-    void getSummaryStats(PlanSummaryStats* statsOut) const final;
+    void doGetSummaryStats(PlanSummaryStats* statsOut) const final;
     PlanStatsDetails getWinningPlanTrialStats() const final;
 
     /**

@@ -23,7 +23,7 @@ std::string PlanExplainerExpress::getPlanSummary() const {
     return ssb.str();
 }
 
-void PlanExplainerExpress::getSummaryStats(PlanSummaryStats* statsOut) const {
+void PlanExplainerExpress::doGetSummaryStats(PlanSummaryStats* statsOut) const {
     statsOut->nReturned = _planStats->numResults();
     statsOut->planSelectionStrategy = PlanSelectionStrategy::kExpress;
     _iteratorStats->populateSummaryStats(statsOut);

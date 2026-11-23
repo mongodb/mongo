@@ -15,6 +15,7 @@
 #include "mongo/db/query/plan_explainer.h"
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/plan_summary_stats.h"
+#include "mongo/db/query/q_error_recorder_factory.h"
 #include "mongo/util/duration.h"
 #include "mongo/util/modules.h"
 
@@ -56,7 +57,7 @@ public:
     }
     bool areThereRejectedPlansToExplain() const final;
     std::string getPlanSummary() const final;
-    void getSummaryStats(PlanSummaryStats* statsOut) const final;
+    void doGetSummaryStats(PlanSummaryStats* statsOut) const final;
     boost::optional<PlanSelectionStrategy> getPlanSelectionStrategy() const final {
         return _planSelectionStrategy;
     }
@@ -84,6 +85,21 @@ public:
 
     boost::optional<PlanRankerReason> getPlanRankerReason() const override {
         return _explainData.planRankerReason;
+    }
+
+protected:
+    /**
+     * Q-error measures how good the cost-based ranker's estimates of the executing plan were, so
+     * the executing plan must be the one it ranked. A plan the multi-planner picked by trial, or
+     * one recovered from a cache, was not, and its estimate map can hold entries keyed by
+     * solutions this executor is not running.
+     */
+    std::unique_ptr<QErrorRecorder> makeQErrorRecorder(OperationContext* opCtx) const final {
+        if (_explainData.fromPlanCache || !isQErrorEligiblePlanSelectionStrategy()) {
+            return nullptr;
+        }
+        return makeClassicQErrorRecorder(
+            opCtx, _root, _explainData.planStageQsnMap, _explainData.estimates);
     }
 
 private:

@@ -15,6 +15,7 @@
 #include "mongo/db/query/plan_explainer.h"
 #include "mongo/db/query/query_latency_accumulator.h"
 #include "mongo/db/query/query_lifespan.h"
+#include "mongo/db/query/query_stats/q_error_histogram_sink.h"
 #include "mongo/db/query/query_stats/query_stats.h"
 #include "mongo/db/query/query_stats/supplemental_metrics_stats.h"
 #include "mongo/db/shard_role/shard_catalog/external_data_source_scope_guard.h"
@@ -165,6 +166,13 @@ ClientCursor::ClientCursor(ClientCursorParams params,
     invariant(_operationUsingCursor);
 
     _queryLifespan = QueryLifespan::get(operationUsingCursor).handle();
+    // Count only cursors the client's own command opened. A DBDirectClient sub-query reuses the
+    // parent's OperationContext and so its lifespan, but it is not a sibling competing to
+    // publish: it never holds a query-stats key, and it is consumed within the parent's
+    // execution rather than outliving it.
+    if (!operationUsingCursor->getClient()->isInDirectClient()) {
+        query_stats::QErrorHistogramSink::get(*_queryLifespan).onCursorRegistered();
+    }
 
     // Exclude tailable and change-stream cursors from queryLatencies since they can stay open
     // indefinitely.
@@ -219,14 +227,22 @@ void ClientCursor::dispose(OperationContext* opCtx, boost::optional<Date_t> now)
     _disposed = true;
 
 
-    query_stats::writeQueryStatsOnCursorDisposeOrKill(opCtx,
-                                                      _queryStatsKeyHash,
-                                                      std::move(_queryStatsKey),
-                                                      _isChangeStreamQuery,
-                                                      _firstResponseExecutionTime,
-                                                      _metrics,
-                                                      _queryStatsErrorCode,
-                                                      takeSupplementalMetrics());
+    // Read the q-error histograms from the lifespan this cursor retains, not from 'opCtx':
+    // disposal can run under an unrelated operation (killCursors, the cursor reaper, shutdown)
+    // or with no operation context at all, and the data belongs to the query this cursor served.
+    // The read is a non-destructive snapshot, so a sibling cursor sharing the lifespan - two
+    // cursors of one $search operation, say - sees exactly the same data rather than whatever
+    // the first one to be disposed left behind.
+    query_stats::writeQueryStatsOnCursorDisposeOrKill(
+        opCtx,
+        _queryStatsKeyHash,
+        std::move(_queryStatsKey),
+        _isChangeStreamQuery,
+        _firstResponseExecutionTime,
+        _metrics,
+        _queryStatsErrorCode,
+        takeSupplementalMetrics(),
+        query_stats::qErrorHistogramSnapshot(_queryLifespan));
 }
 
 GenericCursor ClientCursor::toGenericCursor() const {

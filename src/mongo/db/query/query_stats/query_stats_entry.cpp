@@ -38,7 +38,8 @@ const size_t kQueryStatsEntryPadding = (kBSONOverhead * 5) + 500;
 BSONObj QueryStatsEntry::toBSON(bool buildSubsections,
                                 bool includeWriteMetrics,
                                 bool includeCBRMetrics,
-                                bool includeErrorMetrics) const {
+                                bool includeErrorMetrics,
+                                bool includeQErrorHistogram) const {
     // Pad overhead for the 'errors' array based on the number of entries currently tracked.
     const size_t errorEntriesSizeEstimate =
         includeErrorMetrics ? recentErrors.size() * kBSONOverheadPerErrorEntry : 0;
@@ -67,7 +68,7 @@ BSONObj QueryStatsEntry::toBSON(bool buildSubsections,
 
     cursorStats.toBSON(builder, buildSubsections);
     queryExecStats.toBSON(builder, buildSubsections);
-    queryPlannerStats.toBSON(builder, buildSubsections, includeCBRMetrics);
+    queryPlannerStats.toBSON(builder, buildSubsections, includeCBRMetrics, includeQErrorHistogram);
 
     if (includeWriteMetrics) {
         writesStats.toBSON(builder);
@@ -126,16 +127,21 @@ void QueryExecEntry::toBSON(BSONObjBuilder& queryStatsBuilder, bool buildAsSubse
     }
 }
 
-void CostBasedRankerEntry::toBSON(BSONObjBuilder& queryStatsBuilder) const {
+void CostBasedRankerEntry::toBSON(BSONObjBuilder& queryStatsBuilder,
+                                  bool includeQErrorHistogram) const {
     BSONObjBuilder cbrBuilder{sizeof(CostBasedRankerEntry) + kBSONOverhead};
     cardinalityEstimationMethods.appendTo(cbrBuilder, "cardinalityEstimationMethods");
     nDocsSampled.appendTo(cbrBuilder, "nDocsSampled");
+    if (includeQErrorHistogram && !qErrorHistograms.empty()) {
+        cbrBuilder.append("qErrorHistograms", qErrorHistograms.toBSON());
+    }
     queryStatsBuilder.append("costBasedRanker", cbrBuilder.obj());
 }
 
 void QueryPlannerEntry::toBSON(BSONObjBuilder& queryStatsBuilder,
                                bool buildAsSubsection,
-                               bool includeCBRMetrics) const {
+                               bool includeCBRMetrics,
+                               bool includeQErrorHistogram) const {
     BSONObjBuilder* builder = &queryStatsBuilder;
     BSONObjBuilder queryPlannerBuilder{sizeof(QueryPlannerEntry) + kBSONOverhead};
     if (buildAsSubsection) {
@@ -152,7 +158,7 @@ void QueryPlannerEntry::toBSON(BSONObjBuilder& queryStatsBuilder,
 
     if (includeCBRMetrics) {
         planningTimeMicros.appendTo(*builder, "planningTimeMicros");
-        costBasedRankerStats.toBSON(*builder);
+        costBasedRankerStats.toBSON(*builder, includeQErrorHistogram);
     }
 
     if (buildAsSubsection) {

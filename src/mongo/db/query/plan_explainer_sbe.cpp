@@ -751,7 +751,7 @@ std::string PlanExplainerSBEBase::getPlanSummary() const {
     return _debugInfo->planSummary;
 }
 
-void PlanExplainerSBEBase::getSummaryStats(PlanSummaryStats* statsOut) const {
+void PlanExplainerSBEBase::doGetSummaryStats(PlanSummaryStats* statsOut) const {
     tassert(6466201, "statsOut should be a valid pointer", statsOut);
 
     // Known at construction and independent of the exec tree, so report them even without a _root.

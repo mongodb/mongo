@@ -3,6 +3,10 @@ filters:
   - "*":
     approvers:
       - 10gen/query-integration-observability
+  - "q_error_histogram*":
+    approvers:
+      - 10gen/query-integration-observability
+      - 10gen/query-optimization-cost-based-ranker
   - "plan_shape_counters*":
     approvers:
       - 10gen/query-execution

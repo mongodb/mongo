@@ -4,6 +4,7 @@
 #include "mongo/db/query/client_cursor/collect_query_stats_mongod.h"
 
 #include "mongo/db/query/query_feature_flags_gen.h"
+#include "mongo/db/query/query_stats/q_error_histogram_sink.h"
 #include "mongo/db/query/query_stats/query_stats.h"
 #include "mongo/db/query/query_stats/supplemental_metrics_stats.h"
 
@@ -15,7 +16,9 @@ void collectQueryStatsMongod(OperationContext* opCtx, ClientCursorPin& pinnedCur
     pinnedCursor->captureSupplementalMetricsIfNeeded(opDebug);
 
     // For a change stream query, we want to collect and update query stats on the initial query
-    // and for every getMore.
+    // and for every getMore. No q-error histograms are passed: a change stream writes stats on
+    // every getMore rather than once at the end, so there is no single publication point for a
+    // per-query total, and change-stream plans never get a q-error recorder in the first place.
     if (pinnedCursor->isChangeStreamQuery()) {
         auto snapshot = query_stats::captureMetrics(
             opCtx,
@@ -36,10 +39,14 @@ void collectQueryStatsMongod(OperationContext* opCtx, std::unique_ptr<query_stat
     // query stats directly.
     auto& opDebug = CurOp::get(opCtx)->debug();
 
+    // The q-error histograms come from the query's own sink rather than from the additive
+    // metrics: the sink already totals every completed scan of the query, including those of
+    // sub-pipelines, so it is read once here and never accumulated.
     auto snapshot = query_stats::captureMetrics(
         opCtx,
         query_stats::microsecondsToUint64(opDebug.getAdditiveMetrics().executionTime),
-        opDebug.getAdditiveMetrics());
+        opDebug.getAdditiveMetrics(),
+        query_stats::qErrorHistogramSnapshot(opCtx));
 
     query_stats::writeQueryStats(opCtx,
                                  opDebug.getQueryStatsInfo().keyHash,

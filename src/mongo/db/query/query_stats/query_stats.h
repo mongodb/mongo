@@ -9,6 +9,7 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/partitioned_cache.h"
 #include "mongo/db/query/query_stats/key.h"
+#include "mongo/db/query/query_stats/q_error_histogram.h"
 #include "mongo/db/query/query_stats/query_stats_entry.h"
 #include "mongo/db/query/query_stats/query_stats_key_hash_index.h"
 #include "mongo/db/query/query_stats/rate_limiting.h"
@@ -314,6 +315,10 @@ struct QueryStatsSnapshot {
     uint64_t nDocsSampled;
     plan_shape_counters::PlanShapeCounts planShapeCounts;
 
+    // Not routed through 'OpDebug::AdditiveMetrics': that accumulates per batch, so the
+    // whole-query total would be counted again on every getMore.
+    boost::optional<QErrorHistograms> qErrorHistograms;
+
     uint64_t nMatched;
     uint64_t nUpserted;
     uint64_t nModified;
@@ -345,7 +350,8 @@ struct QueryStatsSnapshot {
  */
 QueryStatsSnapshot captureMetrics(const OperationContext* opCtx,
                                   int64_t firstResponseExecutionTime,
-                                  const OpDebug::AdditiveMetrics& metrics);
+                                  const OpDebug::AdditiveMetrics& metrics,
+                                  boost::optional<QErrorHistograms> qErrorHistograms = boost::none);
 
 /**
  * Writes query stats to the query stats store for the operation identified by `storeKey`.
@@ -379,6 +385,7 @@ void writeQueryStatsOnCursorDisposeOrKill(
     boost::optional<Microseconds> firstResponseExecutionTime,
     OpDebug::AdditiveMetrics metrics,
     ErrorCodes::Error errorCode = ErrorCodes::OK,
-    std::vector<std::unique_ptr<SupplementalStatsEntry>> supplementalMetrics = {});
+    std::vector<std::unique_ptr<SupplementalStatsEntry>> supplementalMetrics = {},
+    boost::optional<QErrorHistograms> qErrorHistograms = boost::none);
 
 }  // namespace mongo::query_stats

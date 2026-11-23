@@ -275,7 +275,10 @@ TEST_F(CBRForNoMPResultsTest, NoResultsMultiPlannerUsesCBRWithoutExplain) {
     // planStageQsnMap are skipped.
     ASSERT_TRUE(status.getValue().maybeExplainData.has_value());
     auto& explainData = status.getValue().maybeExplainData.value();
-    ASSERT_EQ(explainData.estimates.size(), 4);  // 2 plans x 2 nodes, no remapped entries.
+    // Only the accepted plan's nodes (ixscan + fetch) remain. Without explain the rejected
+    // solutions are destroyed as soon as ranking returns, so their entries are dropped while
+    // every node is still alive rather than left behind as dangling keys.
+    ASSERT_EQ(explainData.estimates.size(), 2);
     ASSERT_TRUE(explainData.planStageQsnMap.empty());
 
     ASSERT_TRUE(status.getValue().execState);

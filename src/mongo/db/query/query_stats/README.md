@@ -253,6 +253,7 @@ the metric is computed.
 | **Cost-Based Ranker Metrics** (`queryPlanner.costBasedRanker`) |                                                                                                                                                                             |                                                                                                           |
 | `queryPlanner.costBasedRanker.cardinalityEstimationMethods`    | CE methods used (histogram/sampling/heuristics/mixed/metadata/code/hyperloglog counts)                                                                                      | Summed from shards                                                                                        |
 | `queryPlanner.costBasedRanker.nDocsSampled`                    | Documents sampled for CE                                                                                                                                                    | Summed from shards                                                                                        |
+| `queryPlanner.costBasedRanker.qErrorHistograms`                | Q-error of CBR cardinality estimates vs. observed cardinalities, per measured quantity                                                                                      | Recorded by the executing node only; never aggregated on a router                                         |
 | **Write Metrics** (`writes`)                                   |                                                                                                                                                                             |                                                                                                           |
 | `writes.nMatched`                                              | Documents matched by update                                                                                                                                                 | Zero for reads; for writes, summed from shards                                                            |
 | `writes.nUpserted`                                             | Documents inserted by upsert                                                                                                                                                | Zero for reads; for writes, summed from shards                                                            |
@@ -539,6 +540,13 @@ following way:
             costBasedRanker: {
                 cardinalityEstimationMethods: {/* … */},
                 nDocsSampled:                {sum: 0, max: 0, min: 0, sumOfSquares: 0},
+                qErrorHistograms: {
+                    collscanDocs: {"1": 0, "1.5": 0, /* … */},
+                    ixscanDocs:   {/* … */},
+                    ixscanKeys:   {/* … */},
+                    ixscanSeeks:  {/* … */},
+                    fetchDocs:    {/* … */},
+                },
             },
         },
         writes: {
@@ -639,6 +647,12 @@ following way:
 - `metrics.queryPlanner.costBasedRanker.nDocsSampled`: The number of documents sampled when using
   cost-based ranker (CBR) with sampling method. This metric is expected to be 0 if CBR was not used
   to generate the plan or another CE method was used, like histogram.
+- `metrics.queryPlanner.costBasedRanker.qErrorHistograms`: Histograms of the q-error -
+  `max(actual/estimated, estimated/actual)` - between CBR's cardinality estimates and the
+  cardinalities execution produced. One histogram per measured quantity: `collscanDocs`,
+  `ixscanDocs`, `ixscanKeys` (keys scanned), `ixscanSeeks` and `fetchDocs`. Buckets are named by
+  their lower bound; empty buckets and empty histograms are omitted. See
+  [Q-error histograms](#q-error-histograms) for what is and is not measured.
 - `metrics.writes`: Contains the metrics relevant to writes.
 - `metrics.writes.nMatched`: The number of documents selected for update.
 - `metrics.writes.nUpserted`: The number of documents inserted by an upsert.
@@ -778,3 +792,89 @@ output one document per query stats key - output in the "key" field.
   https://github.com/mongodb/mongo/blob/3cc7cd2a439e25fff9dd26fb1f94057d837a06f9/src/mongo/db/query/query_stats/query_stats.h#L243-L252
 [query stats will never exhaust]:
   https://github.com/mongodb/mongo/blob/8be794e1983e2b24938489ad2b018b630ea9b563/src/mongo/db/clientcursor.h#L510
+
+## Q-error histograms
+
+`queryPlanner.costBasedRanker.qErrorHistograms` reports how far the cost-based ranker's cardinality
+estimates were from the cardinalities execution actually produced, bucketed by the ratio between
+them. It is gated by `featureFlagQueryStatsQErrorHistogram` and, like the rest of the
+`costBasedRanker` subsection, by `featureFlagQueryStatsCBRMetrics`.
+
+### How a value gets there
+
+Each PlanExecutor whose plan CBR estimated owns a `QErrorRecorder`, built once at plan finalization.
+The recorder resolves every estimate it needs into a plain value at that point and retains no
+`QuerySolutionNode` pointers, so it cannot be affected by an estimate map outliving the candidate
+plans that produced its keys.
+
+Observations are harvested from `PlanExplainer::getSummaryStats()`, which every command path already
+calls where a plan's statistics are meaningful. Harvesting is idempotent per scan stage: a stage is
+recorded the first time that stage reports end-of-stream, and never again. There is no plan-level
+"exhausted" condition for a caller to compute, and therefore no path on which it can be computed
+wrongly.
+
+Each recorder commits into one `QErrorHistogramSink` per query, which lives on the query's
+`QueryLifespan` and is therefore shared by the outer plan, every sub-pipeline (`$lookup`,
+`$unionWith`, `$facet`, `$graphLookup`), and every getMore batch. The sink is append-only - reads
+are non-destructive snapshots - so a nested command, a retry, a sibling cursor or a teardown path
+cannot discard or double-count another scope's data.
+
+Publication happens once, where query stats are written: after the command completes for an
+immediate command, and at cursor disposal for a cursor-backed one. The cursor reads the snapshot
+through the `QueryLifespan` handle it retains, not through whatever operation is disposing it, so
+`killCursors`, the cursor reaper and shutdown all publish the same data.
+
+"Once" is what makes an append-only sink and a non-destructive read sound together, and the sink
+checks it rather than assuming it. An `OperationContext` is not by itself one publication: a batched
+write registers a key per statement, and a nested command run through `DBDirectClient` pushes its
+own `CurOp` and can register its own key, while both share the parent's lifespan. `registerRequest`
+therefore counts every key registered against the query, and the sink publishes only when there is
+exactly one - otherwise nobody publishes, rather than two shapes each claiming the other's scans. A
+retry that re-plans and re-executes contributes the work it actually redid; nothing is rolled back,
+because nothing can be.
+
+### What is measured
+
+| Field          | CBR estimate  | Observed value                         |
+| -------------- | ------------- | -------------------------------------- |
+| `collscanDocs` | `outCE`       | documents the collection scan produced |
+| `ixscanDocs`   | `outCE`       | documents the index scan produced      |
+| `ixscanKeys`   | `inCE`        | index keys examined                    |
+| `ixscanSeeks`  | `indexSeekCE` | index seeks performed                  |
+| `fetchDocs`    | `outCE`       | documents the fetch produced           |
+
+### What is deliberately not measured
+
+- Plans the multi-planner selected, and plans recovered from the plan cache: CBR did not rank them
+  on this execution, so there is no estimate of the executing plan to compare against.
+- Explain: explain reports the estimates directly, so a histogram would add nothing.
+- Updates and deletes. A batched write runs several statements on one `OperationContext`, each with
+  its own query-stats key and its own publication, while the sink is scoped to that one
+  `OperationContext`. Publishing a per-query total once per statement would attribute earlier
+  statements' observations to later statements' shapes, so write plans record nothing rather than
+  the sink being made destructive to compensate.
+- Tailable cursors and change streams: their scans are reopened and never reach a final cardinality.
+- Multikey index scans: for a multikey index the keys a scan produces and the documents the plan
+  sees diverge, so `outCE` and the stage's advance count do not measure the same thing.
+- SBE stages opened more than once, such as the inner side of a nested-loop join: SBE keeps counters
+  cumulative across openings, so comparing a total against a single opening's estimate would produce
+  a wrong observation rather than a missing one.
+- Scans that did not finish, for example because an outer `$limit` stopped the plan or the cursor
+  was killed: they have no final cardinality. Scans of the _same_ query that did finish are still
+  reported.
+- Routers. The histograms are recorded by the node that executes the plan and are never attached to
+  a cursor reply or merged into a router's own query-stats entry. On a sharded cluster, query stats
+  on each shard carry that shard's histograms.
+- Operations that open more than one cursor, such as an exchange or a sharded `$search`. Only the
+  first cursor holds the query-stats key, so it is the only one that publishes, and it can be
+  disposed while a sibling is still pulling from the shared plan. Rather than publish a total that
+  silently omits whatever finished after that point - which is a biased sample, not a smaller one -
+  such a query publishes nothing.
+
+### What is stored
+
+For each field above, query stats carries a histogram of the q-errors observed for it: one count per
+bucket, where a q-error is `max(actual/estimated, estimated/actual)` and the buckets are `lt1`, `1`,
+`1.1`, `1.25`, `1.5`, `2`, `3`, `5`, `10`, `100` and `1000`. The counts accumulate over every
+completed scan of the query - across the outer plan, sub-pipelines and getMore batches - and empty
+buckets are omitted from the serialized output.

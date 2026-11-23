@@ -122,6 +122,19 @@ PlanExecutorSBE::PlanExecutorSBE(OperationContext* opCtx,
                                                   planSelectionStrategy);
     _cursorType = _rootData.staticData->cursorType;
 
+    // Decide, once and before execution begins, whether this plan may contribute q-error
+    // observations. Tailable and change-stream plans are excluded because their scans are
+    // reopened and never have a final cardinality to compare an estimate against; explain is
+    // excluded because it reports estimates directly and publishes no query stats.
+    // An SBE executor can be built without a CanonicalQuery - join optimization does so even for
+    // explain. An exclusion that cannot be evaluated must not be assumed to pass, so eligibility
+    // requires positive evidence rather than the absence of a reason to refuse.
+    const auto* expCtx = _cq ? _cq->getExpCtx().get() : nullptr;
+    const bool qErrorEligible = expCtx && !expCtx->getExplain() &&
+        expCtx->getTailableMode() == TailableModeEnum::kNormal && !expCtx->getChangeStreamSpec() &&
+        !_cq->getExplain() && !_cq->getFindCommandRequest().getTailable();
+    _planExplainer->initQErrorRecorder(_opCtx, qErrorEligible);
+
     if (_remoteCursors) {
         for (auto& it : *_remoteCursors) {
             if (auto yieldPolicy =

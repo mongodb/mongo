@@ -63,6 +63,7 @@
 #include "mongo/db/shard_role/shard_catalog/index_descriptor.h"
 #include "mongo/logv2/log.h"
 #include "mongo/logv2/log_severity_suppressor.h"
+#include "mongo/stdx/unordered_set.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/str.h"
 #include "mongo/util/string_map.h"
@@ -2041,6 +2042,30 @@ StatusWith<PlanRankingResult> QueryPlanner::planWithCostBasedRanking(
     tassert(9751901,
             "Some plan has fallen into the gray zone between accepted and rejected QSNs.",
             acceptedSoln.size() + rejectedSoln.size() == numCandidates);
+
+    if (!query.getExplain()) {
+        // 'estimates' is keyed by raw QuerySolutionNode addresses and is about to outlive the
+        // rejected solutions, which are destroyed when this function returns. Dropping their
+        // entries now, while every node is still alive, is the only point at which the map can be
+        // made to describe nothing but live nodes: afterwards a freshly allocated node - for
+        // example one that 'extendWithAggPipeline' adds to the winning solution - can land on a
+        // recycled address and silently inherit a discarded plan's estimate.
+        //
+        // The explain path keeps the rejected solutions alive to report them, so their entries
+        // stay.
+        stdx::unordered_set<const QuerySolutionNode*> liveNodes;
+        auto collectNodes = [&](auto&& self, const QuerySolutionNode* node) -> void {
+            liveNodes.insert(node);
+            for (const auto& child : node->children) {
+                self(self, child.get());
+            }
+        };
+        for (const auto& solution : acceptedSoln) {
+            collectNodes(collectNodes, solution->root());
+        }
+        absl::erase_if(estimates,
+                       [&](const auto& entry) { return !liveNodes.contains(entry.first); });
+    }
 
     // If only the best plan is in the accepted solutions, CBR successfully chose a winner.
     bool successfullyChoseWinner = acceptedSoln.size() == 1;

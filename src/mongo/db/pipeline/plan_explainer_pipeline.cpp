@@ -30,7 +30,7 @@ std::string PlanExplainerPipeline::getPlanSummary() const {
     return "";
 }
 
-void PlanExplainerPipeline::getSummaryStats(PlanSummaryStats* statsOut) const {
+void PlanExplainerPipeline::doGetSummaryStats(PlanSummaryStats* statsOut) const {
     tassert(9378603, "Encountered unexpected nullptr for PlanSummaryStats", statsOut);
 
     auto stage_it = _execPipeline->getStages().cbegin();

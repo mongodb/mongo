@@ -15,16 +15,20 @@
 #include "mongo/db/query/plan_ranking/plan_ranker_reason.h"
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/plan_summary_stats.h"
+#include "mongo/db/query/q_error_recorder.h"
 #include "mongo/db/query/stage_builder/classic_stage_builder.h"
 #include "mongo/util/duration.h"
 #include "mongo/util/modules.h"
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace mongo {
+
+class OperationContext;
 
 /**
  * A struct to hold a QuerySolution along with its corresponding PlanStage tree.
@@ -311,9 +315,39 @@ public:
      *
      * The summary stats are consumed by debug mechanisms such as the profiler and the slow query
      * log.
+     *
+     * This is also where the plan's q-error observations are harvested, when a recorder is
+     * attached. Every command path that cares about a plan's statistics already calls this at the
+     * point where they are meaningful - the end of a find batch, the end of a getMore, a
+     * sub-pipeline being accumulated into its parent - so hooking it here means q-error needs no
+     * call site of its own in any command, cursor, or pipeline stage, and cannot be forgotten on
+     * a path added later. Harvesting is idempotent per scan stage (see QErrorRecorder), so
+     * calling this early, repeatedly, or both is harmless.
      */
-    [[MONGO_MOD_NEEDS_REPLACEMENT]] virtual void getSummaryStats(
-        PlanSummaryStats* statsOut) const = 0;
+    [[MONGO_MOD_NEEDS_REPLACEMENT]] void getSummaryStats(PlanSummaryStats* statsOut) const {
+        doGetSummaryStats(statsOut);
+        if (_qErrorRecorder) {
+            _qErrorRecorder->record();
+        }
+    }
+
+    /**
+     * Builds and attaches the q-error recorder of the plan this explainer describes. Called once
+     * by the PlanExecutor that owns both, right after the explainer is built and before execution
+     * begins, so that the recorder resolves the plan's estimates while every object that produced
+     * them is still alive.
+     *
+     * 'executorEligible' carries the part of the decision only the executor knows: q-error is not
+     * collected for explain, tailable, or change-stream executions. The rest - whether this plan
+     * was ranked by the cost-based ranker and has usable estimates - is decided by the explainer
+     * and the recorder factory. When any of it does not hold, no recorder is attached and the
+     * plan contributes nothing, for the whole life of the query.
+     */
+    void initQErrorRecorder(OperationContext* opCtx, bool executorEligible) {
+        if (executorEligible) {
+            _qErrorRecorder = makeQErrorRecorder(opCtx);
+        }
+    }
 
     /**
      * Fills out 'statsOut' for the secondary collection 'secondaryColl'. Subclasses may
@@ -483,7 +517,39 @@ public:
     }
 
 protected:
+    /**
+     * Fills out 'statsOut' with this plan's summary statistics. Implemented by each explainer;
+     * callers go through the public 'getSummaryStats()' wrapper.
+     */
+    virtual void doGetSummaryStats(PlanSummaryStats* statsOut) const = 0;
+
+    /**
+     * Builds this plan's q-error recorder, or returns null when the plan cannot contribute
+     * observations. Explainers that describe no executable CBR-ranked plan inherit the default.
+     */
+    virtual std::unique_ptr<QErrorRecorder> makeQErrorRecorder(OperationContext* opCtx) const {
+        return nullptr;
+    }
+
+    /**
+     * Whether the winning plan is one the cost-based ranker is answerable for: either it ranked
+     * the candidates, or there was only one plan and it estimated that. Every other strategy -
+     * trial-based multi-planning, the plan cache, join optimization, express - selected a plan
+     * CBR did not choose, and its estimates do not describe what is executing.
+     */
+    bool isQErrorEligiblePlanSelectionStrategy() const {
+        const auto strategy = getPlanSelectionStrategy();
+        return strategy == PlanSelectionStrategy::kCostBasedRanker ||
+            strategy == PlanSelectionStrategy::kSinglePlan;
+    }
+
     const QuerySolution* _solution{nullptr};
     PlanEnumeratorExplainInfo _enumeratorExplainInfo;
+
+private:
+    // Null unless this plan is eligible to contribute q-error observations. Owned here because
+    // the explainer outlives every batch of the plan it describes and is reachable from every
+    // point that harvests the plan's statistics.
+    std::unique_ptr<QErrorRecorder> _qErrorRecorder;
 };
 }  // namespace mongo

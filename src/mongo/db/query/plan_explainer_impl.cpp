@@ -1255,7 +1255,7 @@ PlanExplainerImpl::PlanExplainerImpl(PlanStage* root,
     }
 }
 
-void PlanExplainerImpl::getSummaryStats(PlanSummaryStats* statsOut) const {
+void PlanExplainerImpl::doGetSummaryStats(PlanSummaryStats* statsOut) const {
     tassert(9378600, "Encountered unexpected nullptr for PlanSummaryStats", statsOut);
     // We can get some of the fields we need from the common stats stored in the
     // root stage of the plan tree.

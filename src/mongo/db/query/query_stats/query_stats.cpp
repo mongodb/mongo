@@ -16,6 +16,7 @@
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
 #include "mongo/db/query/query_knob_descriptors_integration.h"
+#include "mongo/db/query/query_stats/q_error_histogram_sink.h"
 #include "mongo/db/query/query_stats/query_stats_failed_to_record_info.h"
 #include "mongo/db/query/query_stats/query_stats_on_parameter_change.h"
 #include "mongo/db/query/query_stats/rate_limiting.h"
@@ -247,6 +248,10 @@ void updateQueryPlannerStatistics(QueryPlannerEntry& queryPlannerEntryToUpdate,
         snapshot.cardinalityEstimationMethods);
     queryPlannerEntryToUpdate.costBasedRankerStats.nDocsSampled.aggregate(snapshot.nDocsSampled);
     queryPlannerEntryToUpdate.planShapeCounters.add(snapshot.planShapeCounts);
+    if (snapshot.qErrorHistograms) {
+        queryPlannerEntryToUpdate.costBasedRankerStats.qErrorHistograms.add(
+            *snapshot.qErrorHistograms);
+    }
 }
 
 void updateWriteStatistics(WritesEntry& writeEntryToUpdate, const QueryStatsSnapshot& snapshot) {
@@ -427,6 +432,13 @@ void registerRequestImpl(OperationContext* opCtx,
             return;
         }
         queryStatsInfo.keyHash = absl::HashOf(*queryStatsInfo.key);
+        // Tell the query's q-error sink that another publication now exists. Counted here, the
+        // one place every command registers a key, rather than at the places that publish, so
+        // that a command path which registers more than one key cannot be overlooked. Counted
+        // unconditionally, not behind the q-error feature check, so that a flag flip between
+        // this point and planning cannot leave a recorder contributing to a sink that believes
+        // it has no publisher.
+        QErrorHistogramSink::get(opCtx).onQueryStatsKeyRegistered();
         if (MONGO_unlikely(queryStatsFailToSerializeKey.shouldFail())) {
             uasserted(ErrorCodes::FailPointEnabled,
                       "queryStatsFailToSerializeKey fail point is enabled");
@@ -617,7 +629,8 @@ QueryStatsStore& getQueryStatsStore(OperationContext* opCtx) {
 
 QueryStatsSnapshot captureMetrics(const OperationContext* opCtx,
                                   int64_t firstResponseExecutionTime,
-                                  const OpDebug::AdditiveMetrics& metrics) {
+                                  const OpDebug::AdditiveMetrics& metrics,
+                                  boost::optional<QErrorHistograms> qErrorHistograms) {
     QueryStatsSnapshot snapshot{
         .queryExecMicros = microsecondsToUint64(metrics.executionTime),
         .firstResponseExecMicros = static_cast<uint64_t>(firstResponseExecutionTime),
@@ -644,6 +657,7 @@ QueryStatsSnapshot captureMetrics(const OperationContext* opCtx,
         .cardinalityEstimationMethods = metrics.cardinalityEstimationMethods,
         .nDocsSampled = static_cast<uint64_t>(metrics.nDocsSampled.value_or(0)),
         .planShapeCounts = metrics.planShapeCounts,
+        .qErrorHistograms = std::move(qErrorHistograms),
         .nMatched = static_cast<uint64_t>(metrics.nMatched.value_or(0)),
         .nUpserted = static_cast<uint64_t>(metrics.nUpserted.value_or(0)),
         .nModified = static_cast<uint64_t>(metrics.nModified.value_or(0)),
@@ -787,7 +801,8 @@ void writeQueryStatsOnCursorDisposeOrKill(
     boost::optional<Microseconds> firstResponseExecutionTime,
     OpDebug::AdditiveMetrics metrics,
     ErrorCodes::Error errorCode,
-    std::vector<std::unique_ptr<SupplementalStatsEntry>> supplementalMetrics) {
+    std::vector<std::unique_ptr<SupplementalStatsEntry>> supplementalMetrics,
+    boost::optional<QErrorHistograms> qErrorHistograms) {
     // It is discouraged but technically possible for a user to enable queryStats on the mongods of
     // a replica set. In this case, a cursor will be created for each mongod. However, the
     // queryStatsKey is behind a unique_ptr on CurOp. The ClientCursor constructor std::moves the
@@ -802,7 +817,10 @@ void writeQueryStatsOnCursorDisposeOrKill(
     // guaranteed to have a copy of the hash, we check that the cursor has a key
     if (key && opCtx) {
         auto snapshot = query_stats::captureMetrics(
-            opCtx, query_stats::microsecondsToUint64(firstResponseExecutionTime), metrics);
+            opCtx,
+            query_stats::microsecondsToUint64(firstResponseExecutionTime),
+            metrics,
+            std::move(qErrorHistograms));
 
         snapshot.errorCode = errorCode;
 

@@ -17,6 +17,7 @@
 #include "mongo/db/query/plan_explainer.h"
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/plan_summary_stats.h"
+#include "mongo/db/query/q_error_recorder_factory.h"
 #include "mongo/db/query/sbe_plan_ranker.h"
 #include "mongo/db/query/stage_builder/sbe/builder_data.h"
 #include "mongo/util/assert_util.h"
@@ -72,7 +73,7 @@ public:
     }
     bool matchesCachedPlan() const;
     std::string getPlanSummary() const final;
-    void getSummaryStats(PlanSummaryStats* statsOut) const final;
+    void doGetSummaryStats(PlanSummaryStats* statsOut) const final;
     boost::optional<PlanSelectionStrategy> getPlanSelectionStrategy() const final {
         return _planSelectionStrategy;
     }
@@ -117,6 +118,19 @@ public:
     }
 
 protected:
+    /**
+     * See PlanExplainerImpl::makeQErrorRecorder. Note that '_isMultiPlan' is not the condition to
+     * test: it is true whenever a classic runtime planner ran, including when it only measured a
+     * CBR-chosen plan's 'works' for the plan cache. The selection strategy is what says who
+     * actually picked the winner.
+     */
+    std::unique_ptr<QErrorRecorder> makeQErrorRecorder(OperationContext* opCtx) const final {
+        if (_isFromPlanCache || !isQErrorEligiblePlanSelectionStrategy()) {
+            return nullptr;
+        }
+        return makeSbeQErrorRecorder(opCtx, _root, _solution, _estimates);
+    }
+
     boost::optional<BSONArray> buildRemotePlanInfo() const;
 
     // These fields are are owned elsewhere (e.g. the PlanExecutor or CandidatePlan).

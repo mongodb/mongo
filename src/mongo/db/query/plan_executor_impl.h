@@ -272,6 +272,27 @@ private:
 
     ExecState _getNextImpl(Document* objOut, RecordId* dlOut);
 
+    /**
+     * Whether this execution may contribute q-error observations, as far as the executor can
+     * tell. See 'PlanExplainer::initQErrorRecorder'.
+     */
+    bool _isQErrorEligible() const {
+        // An executor can be built without either a CanonicalQuery or an ExpressionContext. An
+        // exclusion that cannot be evaluated must not be assumed to pass, so eligibility requires
+        // positive evidence rather than the absence of a reason to refuse.
+        if (!_expCtx) {
+            return false;
+        }
+        if (_expCtx->getExplain() || _expCtx->getTailableMode() != TailableModeEnum::kNormal ||
+            _expCtx->getChangeStreamSpec()) {
+            return false;
+        }
+        if (_cq && (_cq->getExplain() || _cq->getFindCommandRequest().getTailable())) {
+            return false;
+        }
+        return true;
+    }
+
     // Calculates the value for the response deadline to be used. Returns boost::none if no
     // response deadline is active.
     boost::optional<Date_t> _calculateResponseDeadlineValue() const;

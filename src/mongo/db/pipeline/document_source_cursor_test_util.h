@@ -85,7 +85,7 @@ public:
         return "Mock plan explainer";
     }
 
-    void getSummaryStats(PlanSummaryStats* statsOut) const override {}
+    void doGetSummaryStats(PlanSummaryStats* statsOut) const override {}
     PlanStatsDetails getWinningPlanTrialStats() const override {
         return PlanStatsDetails(BSONObj(), boost::none);
     }

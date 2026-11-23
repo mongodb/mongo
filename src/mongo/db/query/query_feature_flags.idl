@@ -297,6 +297,13 @@ feature_flags:
         version: 8.3
         fcv_gated: true
 
+    featureFlagQueryStatsQErrorHistogram:
+        description: "Feature flag to enable the q-error histogram of cardinality estimates in query stats."
+        cpp_varname: gFeatureFlagQueryStatsQErrorHistogram
+        default: false
+        fcv_gated: false
+        incremental_rollout_phase: in_development
+
     featureFlagQueryStatsMetricsSubsections:
         description: "Feature flag to enable query stats metrics being reorganized into subsections, rather than a flat structure."
         cpp_varname: gFeatureFlagQueryStatsMetricsSubsections

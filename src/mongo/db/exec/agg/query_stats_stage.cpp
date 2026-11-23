@@ -6,6 +6,7 @@
 #include "mongo/db/exec/agg/document_source_to_stage_registry.h"
 #include "mongo/db/pipeline/document_source_query_stats.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
+#include "mongo/db/query/query_stats/q_error_histogram.h"
 #include "mongo/db/query/query_stats/query_stats.h"
 #include "mongo/db/query/query_stats/query_stats_entry.h"
 #include "mongo/db/query/query_stats/query_stats_failed_to_record_info.h"
@@ -288,6 +289,10 @@ boost::optional<Document> QueryStatsStage::toDocument(
         bool useQueryStatsWithSubsectionsFormat =
             feature_flags::gFeatureFlagQueryStatsMetricsSubsections.isEnabled();
         bool includeErrorMetrics = feature_flags::gFeatureFlagQueryStatsErrors.checkEnabled();
+        // Resolved with the same operation FCV as 'includeCBRMetrics' above, since the q-error
+        // histograms are emitted inside the costBasedRanker subsection that flag gates.
+        bool includeQErrorHistogram =
+            query_stats::qErrorHistogramsEnabled(pExpCtx->getOperationContext());
         return Document{{"key", std::move(queryStatsKey)},
                         {"keyHash", userVisibleHash},
                         {"queryShapeHash", queryShapeHash},
@@ -295,7 +300,8 @@ boost::optional<Document> QueryStatsStage::toDocument(
                          queryStatsEntry.toBSON(useQueryStatsWithSubsectionsFormat,
                                                 includeWriteMetrics,
                                                 includeCBRMetrics,
-                                                includeErrorMetrics)},
+                                                includeErrorMetrics,
+                                                includeQErrorHistogram)},
                         {"asOf", readTimestamp}};
     } catch (const DBException& ex) {
         queryStatsHmacApplicationErrors.increment();

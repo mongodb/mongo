@@ -10,6 +10,7 @@
 #include "mongo/db/query/query_stats/aggregated_metric.h"
 #include "mongo/db/query/query_stats/key.h"
 #include "mongo/db/query/query_stats/plan_shape_counters/plan_shape_counts.h"
+#include "mongo/db/query/query_stats/q_error_histogram.h"
 #include "mongo/db/query/query_stats/supplemental_metrics_stats.h"
 #include "mongo/util/lru_cache.h"
 #include "mongo/util/modules.h"
@@ -100,7 +101,7 @@ struct QueryExecEntry {
 };
 
 struct CostBasedRankerEntry {
-    void toBSON(BSONObjBuilder& queryStatsBuilder) const;
+    void toBSON(BSONObjBuilder& queryStatsBuilder, bool includeQErrorHistogram) const;
 
     /**
      * Aggregates the cardinality estimation methods used across all executions.
@@ -112,12 +113,24 @@ struct CostBasedRankerEntry {
      * Aggregates the number of documents sampled by the cost-based ranker.
      */
     AggregatedMetric<uint64_t> nDocsSampled;
+
+    /**
+     * Histograms of the q-error between the cost-based ranker's cardinality estimates and the
+     * cardinalities execution produced, summed bucket-wise over every execution of this query
+     * shape. Empty when no execution contributed any.
+     *
+     * Stored by value: 'QErrorHistograms' owns no heap memory, so 'sizeof(QueryStatsEntry)' fully
+     * accounts for it in the store's budget and that accounting cannot drift as the entry is
+     * updated or as a feature flag is toggled underneath it.
+     */
+    QErrorHistograms qErrorHistograms;
 };
 
 struct QueryPlannerEntry {
     void toBSON(BSONObjBuilder& queryStatsBuilder,
                 bool buildAsSubsection,
-                bool includeCBRMetrics) const;
+                bool includeCBRMetrics,
+                bool includeQErrorHistogram) const;
 
     /**
      * Aggregates the number of queries that used a sort stage including getMore requests.
@@ -231,7 +244,8 @@ struct QueryStatsEntry {
     BSONObj toBSON(bool buildSubsections = false,
                    bool includeWriteMetrics = false,
                    bool includeCBRMetrics = false,
-                   bool includeErrorMetrics = false) const;
+                   bool includeErrorMetrics = false,
+                   bool includeQErrorHistogram = false) const;
 
     /**
      * Timestamp for when this query shape was added to the store. Set on construction.
