@@ -7,15 +7,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
 from buildscripts.resmokelib import multiversionconstants
 from buildscripts.resmokelib.multiversion import MultiversionConfigSubcommand
 from buildscripts.resmokelib.multiversion.multiversion_service import (
-    ASCLastPatchBehavior,
-    DSCLastPatchBehavior,
+    GitLastPatchBehavior,
     LastPatchSelectionError,
+    ManifestLastPatchBehavior,
     MongoReleases,
     MongoVersion,
     MultiversionService,
@@ -25,14 +26,53 @@ from buildscripts.resmokelib.multiversion.multiversion_service import (
 class TestMultiversionconstantsLocation(unittest.TestCase):
     def setUp(self) -> None:
         self.enterContext(mock.patch.object(multiversionconstants, "_service", None))
-        self.enterContext(mock.patch.object(multiversionconstants, "_service_manifest_file", None))
+        self.enterContext(
+            mock.patch.object(multiversionconstants, "_service_manifest_loader", None)
+        )
 
     def _reset_service(self) -> None:
         # subTest does not call setUp; each configuration needs its own service.
         multiversionconstants._service = None
-        multiversionconstants._service_manifest_file = None
+        multiversionconstants._service_manifest_loader = None
 
-    def test_no_argument_factory_discovers_installed_manifests(self):
+    def test_execution_uses_manifest_without_git(self):
+        version = MongoVersion(mongo_version="42.3.2")
+        releases = MongoReleases(
+            featureCompatibilityVersions=["41.0", "42.2", "42.3"],
+            longTermSupportReleases=["41.0"],
+            eolVersions=[],
+        )
+        selected = {
+            "bin_suffix": "42.3.1",
+            "discovery_request": {
+                "request_type": "mongo_last_patch_version",
+                "identifier": "42.3.1",
+            },
+        }
+        with (
+            mock.patch.object(MongoVersion, "from_yaml_file", return_value=version),
+            mock.patch.object(MongoReleases, "from_yaml_file", return_value=releases),
+            mock.patch.object(
+                multiversionconstants, "_read_installed_downloads", return_value=[selected]
+            ) as loader,
+            mock.patch(
+                "buildscripts.resmokelib.multiversion.multiversion_service.find_previous_release_tag",
+                side_effect=AssertionError("Execution must not discover releases with Git"),
+            ) as git,
+        ):
+            service = multiversionconstants.get_multiversion_service(manifest_loader=loader)
+            loader.assert_not_called()
+            self.assertEqual(
+                service.get_binary_name_for_version("last_patch", "mongod"), "mongod-42.3.1"
+            )
+            self.assertEqual(service.get_last_patch_fcv(), "42.3")
+            self.assertEqual(
+                service.get_binary_name_for_version("last_patch", "mongos"), "mongos-42.3.1"
+            )
+            loader.assert_called_once_with()
+            git.assert_not_called()
+
+    def test_execution_factory_discovers_installed_manifests(self):
         version = MongoVersion(mongo_version="42.3.0")
         releases = MongoReleases(
             **{
@@ -42,7 +82,7 @@ class TestMultiversionconstantsLocation(unittest.TestCase):
             }
         )
         selected = {
-            "bin_suffix": "42.2",
+            "bin_suffix": "42.2.0-rc9",
             "discovery_request": {
                 "request_type": "mongo_last_patch_version",
                 "identifier": "42.2.0-rc9",
@@ -93,21 +133,34 @@ class TestMultiversionconstantsLocation(unittest.TestCase):
                     ),
                     mock.patch.object(MongoVersion, "from_yaml_file", return_value=version),
                     mock.patch.object(MongoReleases, "from_yaml_file", return_value=releases),
-                    mock.patch.object(multiversionconstants, "get_expansion", return_value="atlas"),
+                    mock.patch(
+                        "buildscripts.resmokelib.multiversion.multiversion_service.find_previous_release_tag",
+                        side_effect=AssertionError("Execution must not discover releases with Git"),
+                    ) as git,
                 ):
-                    service = multiversionconstants.get_multiversion_service()
+                    service = multiversionconstants.get_multiversion_service(
+                        manifest_loader=multiversionconstants._read_installed_downloads
+                    )
+                    self.assertEqual(
+                        service.get_binary_name_for_version("last_lts", "mongod"), "mongod-41.0"
+                    )
+                    self.assertEqual(
+                        service.get_binary_name_for_version("last_continuous", "mongos"),
+                        "mongos-42.2",
+                    )
                     if name in ("missing", "empty", "duplicate_selection", "malformed"):
                         with self.assertRaises(LastPatchSelectionError):
                             service.get_binary_name_for_version("last_patch", "mongod")
                     else:
                         self.assertEqual(
                             service.get_binary_name_for_version("last_patch", "mongod"),
-                            "mongod-42.2",
+                            "mongod-42.2.0-rc9",
                         )
                         self.assertEqual(service.get_last_patch_fcv(), "42.2")
                         self.assertIs(service, multiversionconstants.get_multiversion_service())
+                    git.assert_not_called()
 
-    def test_optional_config_does_not_read_required_dsc_metadata(self):
+    def test_optional_config_does_not_read_required_metadata(self):
         version = MongoVersion(mongo_version="42.3.0")
         releases = MongoReleases(
             **{
@@ -122,7 +175,7 @@ class TestMultiversionconstantsLocation(unittest.TestCase):
         ):
             loader = mock.Mock(side_effect=failure)
             service = MultiversionService(
-                version, releases, DSCLastPatchBehavior(version, releases, loader)
+                version, releases, ManifestLastPatchBehavior(version, releases, loader)
             )
             with (
                 self.subTest(failure=type(failure).__name__),
@@ -157,7 +210,7 @@ class TestMultiversionconstantsLocation(unittest.TestCase):
             root = Path(directory)
             version_file = root / "version.yml"
             releases_file = root / "releases.yml"
-            manifest_file = root / "chosen-dsc.json"
+            manifest_file = root / "chosen.json"
             version_file.write_text(json.dumps({"mongo_version": "42.3.0"}))
             releases_file.write_text(
                 json.dumps(
@@ -182,6 +235,7 @@ class TestMultiversionconstantsLocation(unittest.TestCase):
                 )
             )
             script = f"""
+from functools import partial
 from buildscripts.resmokelib import config, multiversionsetupconstants
 config.MONGO_VERSION_FILE = {str(version_file)!r}
 config.RELEASES_FILE = {str(releases_file)!r}
@@ -189,14 +243,17 @@ multiversionsetupconstants.USE_EXISTING_RELEASES_FILE = True
 from buildscripts.resmokelib import multiversionconstants
 assert multiversionconstants.LATEST_FCV == '42.3'
 assert multiversionconstants._service is None, 'import constructed the service too early'
-service = multiversionconstants.get_multiversion_service(manifest_file={str(manifest_file)!r})
+from buildscripts.resmokelib.multiversionconstants import _read_downloads, _read_installed_downloads
+assert callable(_read_installed_downloads)
+loader = partial(_read_downloads, {str(manifest_file)!r})
+assert multiversionconstants._service is None, 'loader construction initialized the service'
+service = multiversionconstants.get_multiversion_service(manifest_loader=loader)
 assert service is multiversionconstants.get_multiversion_service()
 assert service.get_last_patch_version() == '42.2.0-rc9'
 assert service.get_last_patch_fcv() == '42.2'
 assert service.get_binary_name_for_version('last_patch', 'mongod') == 'mongod-42.2'
 """
             env = os.environ.copy()
-            env["DB_CONTRIB_TOOL_RELEASE_FEED_SOURCE"] = "atlas"
             env["PYTHONPATH"] = os.pathsep.join(
                 str(Path(path or os.getcwd()).resolve()) for path in sys.path
             )
@@ -219,38 +276,71 @@ assert service.get_binary_name_for_version('last_patch', 'mongod') == 'mongod-42
                 "eolVersions": [],
             }
         )
-        for source, expected in (("public", ASCLastPatchBehavior), ("atlas", DSCLastPatchBehavior)):
-            for initial_manifest in (None, "selected.json"):
-                with (
-                    self.subTest(source=source, manifest=initial_manifest),
-                    mock.patch.object(MongoVersion, "from_yaml_file", return_value=version),
-                    mock.patch.object(MongoReleases, "from_yaml_file", return_value=releases),
-                    mock.patch.object(multiversionconstants, "get_expansion", return_value=source),
-                    mock.patch.dict("os.environ", {"DB_CONTRIB_TOOL_RELEASE_FEED_SOURCE": ""}),
-                    mock.patch.object(multiversionconstants, "_read_downloads") as read,
-                ):
-                    self._reset_service()
-                    service = (
-                        multiversionconstants.get_multiversion_service()
-                        if initial_manifest is None
-                        else multiversionconstants.get_multiversion_service(
-                            manifest_file=initial_manifest
+        for loader, expected in (
+            (None, GitLastPatchBehavior),
+            (multiversionconstants._read_installed_downloads, ManifestLastPatchBehavior),
+            (
+                partial(multiversionconstants._read_downloads, "selected.json"),
+                ManifestLastPatchBehavior,
+            ),
+        ):
+            with (
+                self.subTest(loader=loader),
+                mock.patch.object(MongoVersion, "from_yaml_file", return_value=version),
+                mock.patch.object(MongoReleases, "from_yaml_file", return_value=releases),
+                mock.patch.object(multiversionconstants, "_read_downloads") as read,
+            ):
+                self._reset_service()
+                service = multiversionconstants.get_multiversion_service(manifest_loader=loader)
+                self.assertIs(service, multiversionconstants.get_multiversion_service())
+                self.assertIs(
+                    service,
+                    multiversionconstants.get_multiversion_service(
+                        manifest_loader=loader,
+                    ),
+                )
+                self.assertIsInstance(service.last_patch_behavior, expected)
+                with self.assertRaisesRegex(ValueError, "already initialized"):
+                    multiversionconstants.get_multiversion_service(
+                        manifest_loader=partial(
+                            multiversionconstants._read_downloads, "different.json"
                         )
                     )
-                    self.assertIs(service, multiversionconstants.get_multiversion_service())
-                    self.assertIs(
-                        service,
-                        multiversionconstants.get_multiversion_service(
-                            manifest_file=initial_manifest,
-                        ),
+                self.assertIs(service, multiversionconstants.get_multiversion_service())
+                read.assert_not_called()
+
+    def test_factory_reuses_or_rejects_manifest_loader(self):
+        for loader in (
+            multiversionconstants._read_installed_downloads,
+            partial(multiversionconstants._read_downloads, "selected.json"),
+        ):
+            with self.subTest(loader=loader):
+                self._reset_service()
+                service = multiversionconstants.get_multiversion_service(manifest_loader=loader)
+                self.assertIs(service, multiversionconstants.get_multiversion_service())
+                self.assertIs(
+                    service,
+                    multiversionconstants.get_multiversion_service(manifest_loader=loader),
+                )
+                with self.assertRaisesRegex(ValueError, "already initialized"):
+                    multiversionconstants.get_multiversion_service(
+                        manifest_loader=partial(multiversionconstants._read_downloads, "other.json")
                     )
-                    self.assertIsInstance(service.last_patch_behavior, expected)
-                    with self.assertRaisesRegex(ValueError, "already initialized"):
-                        multiversionconstants.get_multiversion_service(
-                            manifest_file="different.json"
-                        )
-                    self.assertIs(service, multiversionconstants.get_multiversion_service())
-                    read.assert_not_called()
+                self.assertIs(service, multiversionconstants.get_multiversion_service())
+                self.assertIs(
+                    service,
+                    multiversionconstants.get_multiversion_service(
+                        manifest_loader=loader,
+                    ),
+                )
+
+    def test_factory_rejects_execution_loader_after_discovery_initialization(self):
+        service = multiversionconstants.get_multiversion_service()
+        with self.assertRaisesRegex(ValueError, "already initialized"):
+            multiversionconstants.get_multiversion_service(
+                manifest_loader=multiversionconstants._read_installed_downloads
+            )
+        self.assertIs(service, multiversionconstants.get_multiversion_service())
 
     def test_multiversionconstants_location(self):
         multiversionconstants_module_name = "buildscripts.resmokelib.multiversionconstants"

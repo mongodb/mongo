@@ -1,8 +1,13 @@
 """Unit tests for buildscripts/resmokelib/parser.py."""
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from buildscripts.resmokelib import config, multiversionconstants, multiversionsetupconstants
+from buildscripts.resmokelib.multiversion.multiversion_service import GitLastPatchBehavior
 from buildscripts.resmokelib.parser import parse, parse_command_line
 from buildscripts.resmokelib.run import to_local_args
 
@@ -414,6 +419,77 @@ class TestParseArgs(unittest.TestCase):
 
 class TestParseCommandLine(unittest.TestCase):
     """Unit tests for the parse_command_line() function."""
+
+    def setUp(self):
+        self.enterContext(patch.object(multiversionconstants, "_service", None))
+        self.enterContext(patch.object(multiversionconstants, "_service_manifest_loader", None))
+        self.enterContext(
+            patch.object(
+                multiversionsetupconstants,
+                "USE_EXISTING_RELEASES_FILE",
+                multiversionsetupconstants.USE_EXISTING_RELEASES_FILE,
+            )
+        )
+
+    def test_execution_initializes_selection_after_configuring_directories(self):
+        for command in ("run", "generate-multiversion-exclude-tags"):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as directory:
+                multiversionconstants._service = None
+                root = Path(directory)
+                (root / "version.yml").write_text(json.dumps({"mongo_version": "42.3.2"}))
+                (root / "releases.yml").write_text(
+                    json.dumps(
+                        {
+                            "featureCompatibilityVersions": ["41.0", "42.2", "42.3"],
+                            "longTermSupportReleases": ["41.0"],
+                            "eolVersions": [],
+                        }
+                    )
+                )
+                (root / "multiversion-downloads.json").write_text(
+                    json.dumps(
+                        [
+                            {
+                                "bin_suffix": "42.3.1",
+                                "discovery_request": {
+                                    "request_type": "mongo_last_patch_version",
+                                    "identifier": "42.3.1",
+                                },
+                            }
+                        ]
+                    )
+                )
+                with (
+                    patch.object(config, "MULTIVERSION_DIRS", []),
+                    patch.object(config, "MONGO_VERSION_FILE", str(root / "version.yml")),
+                    patch.object(config, "RELEASES_FILE", str(root / "releases.yml")),
+                    patch(
+                        "buildscripts.resmokelib.multiversion.multiversion_service.find_previous_release_tag"
+                    ) as git,
+                ):
+                    parse_command_line(
+                        [
+                            f"--mongoVersionFile={root / 'version.yml'}",
+                            f"--releasesFile={root / 'releases.yml'}",
+                            command,
+                            f"--multiversionDir={directory}",
+                        ],
+                        should_configure_otel=False,
+                    )
+                    self.assertEqual(config.MULTIVERSION_DIRS, [directory])
+                    service = multiversionconstants.get_multiversion_service()
+                    self.assertEqual(
+                        service.get_binary_name_for_version("last_patch", "mongod"), "mongod-42.3.1"
+                    )
+                    git.assert_not_called()
+
+    def test_discovery_keeps_preprovisioning_policy(self):
+        parse_command_line(["multiversion-config"], should_configure_otel=False)
+        self.assertIsNone(multiversionconstants._service)
+        self.assertIsInstance(
+            multiversionconstants.get_multiversion_service().last_patch_behavior,
+            GitLastPatchBehavior,
+        )
 
     def test_find_suites(self):
         subcommand_obj = parse_command_line(["find-suites"], should_configure_otel=False)

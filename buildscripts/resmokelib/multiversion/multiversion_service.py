@@ -261,12 +261,12 @@ class MultiversionService:
     def get_last_patch_version(self) -> Optional[str]:
         """Get the version to use for last-patch testing (e.g. '8.0.29').
 
-        The selected behavior resolves a git tag for ASC or the recorded requested release for
-        DSC. A requested release is not proof of the artifact installed after download fallback.
+        Discovery resolves a git tag for ASC; execution uses the recorded requested release.
+        A requested release is not proof of the artifact installed after download fallback.
 
         Resolved lazily on first call, then memoized for the lifetime of the
-        service. ASC returns ``None`` when the series has nothing to upgrade from;
-        DSC raises LastPatchSelectionError when required selection metadata is unavailable.
+        service. ASC discovery returns ``None`` when the series has nothing to upgrade from;
+        execution raises LastPatchSelectionError when required selection metadata is unavailable.
         """
         return self.last_patch_behavior.get_version()
 
@@ -411,8 +411,8 @@ class LastPatchBehavior(ABC):
         return last_patch_tag[1:]
 
 
-class ASCLastPatchBehavior(LastPatchBehavior):
-    """The existing ASC git-tag resolution."""
+class GitLastPatchBehavior(LastPatchBehavior):
+    """Discover the last-patch release through Git before provisioning."""
 
     def __init__(self, mongo_version: MongoVersion) -> None:
         super().__init__(mongo_version)
@@ -460,11 +460,11 @@ class ASCLastPatchBehavior(LastPatchBehavior):
 
 
 class LastPatchSelectionError(ValueError):
-    """The required DSC selection is missing or inconsistent."""
+    """The required provisioned selection is missing or inconsistent."""
 
 
-class DSCLastPatchBehavior(LastPatchBehavior):
-    """Resolve the old DSC binary exclusively from the recorded download manifest."""
+class ManifestLastPatchBehavior(LastPatchBehavior):
+    """Resolve the old binary exclusively from the recorded download manifest."""
 
     def __init__(
         self,
@@ -513,7 +513,7 @@ class DSCLastPatchBehavior(LastPatchBehavior):
                 raise ValueError(f"multiple downloads use suffix {suffix!r}")
             return entry
         except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
-            raise LastPatchSelectionError(f"Invalid DSC last-patch metadata: {exc}") from exc
+            raise LastPatchSelectionError(f"Invalid last-patch metadata: {exc}") from exc
 
     def get_version(self) -> str:
         return self.get_metadata()["discovery_request"]["identifier"]

@@ -16,7 +16,7 @@ from unittest import mock
 
 from buildscripts import multiversion_downloads_filter as under_test
 from buildscripts.resmokelib.multiversion.multiversion_service import (
-    DSCLastPatchBehavior,
+    ManifestLastPatchBehavior,
     MongoReleases,
     MongoVersion,
     MultiversionService,
@@ -102,7 +102,7 @@ class MainTestCase(unittest.TestCase):
 
 
 class TestMain(MainTestCase):
-    def test_missing_dsc_selection_fails_without_rewriting_the_manifest(self):
+    def test_missing_selection_fails_without_rewriting_the_manifest(self):
         version = MongoVersion(mongo_version="42.3.0")
         releases = MongoReleases(
             **{
@@ -114,7 +114,7 @@ class TestMain(MainTestCase):
         service = MultiversionService(
             version,
             releases,
-            last_patch_behavior=DSCLastPatchBehavior(version, releases, lambda: ALL_ENTRIES),
+            last_patch_behavior=ManifestLastPatchBehavior(version, releases, lambda: ALL_ENTRIES),
         )
         argv = ["filter", "--input", str(self.input), "--versions", "last_patch"]
         with (
@@ -127,10 +127,10 @@ class TestMain(MainTestCase):
         self.assertEqual(json.loads(self.input.read_text()), ALL_ENTRIES)
 
     def test_last_patch_retains_the_recorded_binary(self):
-        selected = download_entry("42.2")
+        selected = download_entry("42.2.1")
         selected["discovery_request"] = {
             "request_type": "mongo_last_patch_version",
-            "identifier": "42.2.0-rc9",
+            "identifier": "42.2.1",
         }
         self.write([selected, download_entry("42.3")])
         for target in ("42.2.0", "42.3.0", "42.4.0"):
@@ -144,15 +144,6 @@ class TestMain(MainTestCase):
                         "eolVersions": [],
                     }
                 )
-                service = MultiversionService(
-                    version,
-                    releases,
-                    last_patch_behavior=DSCLastPatchBehavior(
-                        version,
-                        releases,
-                        lambda: json.loads(self.input.read_text()),
-                    ),
-                )
                 argv = [
                     "filter",
                     "--input",
@@ -163,14 +154,19 @@ class TestMain(MainTestCase):
                 ]
                 with (
                     mock.patch.object(under_test.sys, "argv", argv),
+                    mock.patch.object(under_test.multiversionconstants, "_service", None),
                     mock.patch.object(
-                        under_test.multiversionconstants,
-                        "get_multiversion_service",
-                        return_value=service,
-                    ) as factory,
+                        under_test.multiversionconstants, "_service_manifest_loader", None
+                    ),
+                    mock.patch.object(MongoVersion, "from_yaml_file", return_value=version),
+                    mock.patch.object(MongoReleases, "from_yaml_file", return_value=releases),
+                    mock.patch(
+                        "buildscripts.resmokelib.multiversion.multiversion_service.find_previous_release_tag",
+                        side_effect=AssertionError("The filter must use its manifest"),
+                    ) as git,
                 ):
                     self.assertEqual(under_test.main(), 0)
-                    factory.assert_called_once_with(manifest_file=str(self.input))
+                    git.assert_not_called()
                 self.assertEqual(json.loads(self.input.read_text()), [selected])
 
     def test_keeps_only_the_requested_version(self):

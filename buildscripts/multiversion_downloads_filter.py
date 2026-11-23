@@ -43,6 +43,7 @@ import argparse
 import json
 import os.path
 import sys
+from functools import partial
 
 # Match resmoke.py: make the repo root importable so this runs as a script from anywhere.
 if __name__ == "__main__" and __package__ is None:
@@ -115,7 +116,9 @@ def main() -> int:
         return 0
 
     try:
-        service = multiversionconstants.get_multiversion_service(manifest_file=args.input)
+        service = multiversionconstants.get_multiversion_service(
+            manifest_loader=partial(multiversionconstants._read_downloads, args.input)
+        )
         required = suffixes_from_versions(args.versions, service)
     except LastPatchSelectionError as exc:
         print(f"multiversion filter: {exc}", file=sys.stderr)

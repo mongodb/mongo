@@ -325,6 +325,28 @@ def mongot_program(
     return make_process(logger, args, **process_kwargs), final_mongot_options
 
 
+def _get_last_patch_binary() -> dict[str, str | None] | None:
+    """Return the shell selection using the same executable naming as Python fixtures."""
+    from buildscripts.resmokelib.multiversion.multiversion_service import LastPatchSelectionError
+    from buildscripts.resmokelib.multiversionconstants import get_multiversion_service
+
+    service = get_multiversion_service()
+    try:
+        release = service.get_last_patch_version()
+        if release is None:
+            return None
+        return {
+            "version": release,
+            "binSuffix": service.get_binary_name_for_version(
+                config.MultiversionOptions.LAST_PATCH, config.MONGOD_BIN_NAME
+            ).removeprefix(f"{config.MONGOD_BIN_NAME}-"),
+            "fcv": service.get_last_patch_fcv(),
+        }
+    except LastPatchSelectionError as exc:
+        # Selection errors apply to last-patch requests, not unrelated binary aliases.
+        return {"error": str(exc)}
+
+
 def mongo_shell_program(
     logger: logging.Logger,
     test_name: str,
@@ -360,7 +382,11 @@ def mongo_shell_program(
 
     # the Shell fixtures uses hyphen-delimited versions (e.g. last-lts) while resmoke.py
     # uses underscore (e.g. last_lts). resmoke's version is needed as it's part of the task name.
-    shell_mixed_version = (config.MULTIVERSION_BIN_VERSION or "").replace("_", "-")
+    shell_mixed_version = (
+        config.MULTIVERSION_BIN_VERSION.replace("_", "-")
+        if config.MULTIVERSION_BIN_VERSION is not None
+        else None
+    )
 
     shortcut_opts = {
         "backupOnRestartDir": (config.BACKUP_ON_RESTART_DIR, None),
@@ -385,6 +411,15 @@ def mongo_shell_program(
         elif opt_name not in test_data:
             # Only use 'opt_default' if the property wasn't set in the YAML configuration.
             test_data[opt_name] = opt_default
+
+    # Last-patch may be selected by a Python fixture, JavaScript options, or Bazel dependencies.
+    last_patch_required = (
+        test_data["multiversionBinVersion"] == "last-patch"
+        or test_data.get("useRandomBinVersionsWithinReplicaSet") == "last-patch"
+        or test_data.get("mongosBinVersion") == "last-patch"
+        or "last-patch" in os.environ.get("MULTIVERSION_VERSIONS", "").split(",")
+    )
+    test_data["lastPatchBinary"] = _get_last_patch_binary() if last_patch_required else None
 
     if config.CONFIG_FUZZER_ENCRYPTION_OPTS:
         for opt_name in config.CONFIG_FUZZER_ENCRYPTION_OPTS:

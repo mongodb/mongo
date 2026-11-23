@@ -1331,6 +1331,12 @@ class RunPlugin(PluginInterface):
             "generate-matrix-suites",
         ):
             configure_resmoke.validate_and_update_config(parser, parsed_args, should_configure_otel)
+            if subcommand in ("run", "generate-multiversion-exclude-tags"):
+                from buildscripts.resmokelib import multiversionconstants
+
+                multiversionconstants.get_multiversion_service(
+                    manifest_loader=multiversionconstants._read_installed_downloads
+                )
             if config.EVERGREEN_TASK_ID is not None:
                 return TestRunnerEvg(subcommand, **kwargs)
             else:

@@ -6,6 +6,7 @@ import http
 import json
 import os
 import shutil
+from collections.abc import Callable
 from subprocess import DEVNULL, STDOUT, call, check_output
 
 import requests
@@ -15,8 +16,8 @@ from retry import retry
 
 import buildscripts.resmokelib.config as _config
 from buildscripts.resmokelib.multiversion.multiversion_service import (
-    ASCLastPatchBehavior,
-    DSCLastPatchBehavior,
+    GitLastPatchBehavior,
+    ManifestLastPatchBehavior,
     MongoReleases,
     MongoVersion,
     MultiversionService,
@@ -181,37 +182,32 @@ def _read_installed_downloads() -> list[dict]:
 
 
 _service: MultiversionService | None = None
-_service_manifest_file: str | None = None
+_service_manifest_loader: Callable[[], list[dict]] | None = None
 
 
-def get_multiversion_service(manifest_file: str | None = None) -> MultiversionService:
-    """Construct once; later explicit manifests must match the initial configuration.
+def get_multiversion_service(
+    manifest_loader: Callable[[], list[dict]] | None = None,
+) -> MultiversionService:
+    """Construct once; later calls must reuse the supplied loader or omit it.
 
-    No-argument calls always retrieve the existing service without changing its configuration.
+    A supplied loader selects manifest-backed resolution independently of the release feed.
+    No-argument calls retrieve the existing service; discovery defaults to Git before provisioning.
     """
-    global _service, _service_manifest_file
-    if _service is None:
-        mongo_version = MongoVersion.from_yaml_file(_config.MONGO_VERSION_FILE)
-        mongo_releases = MongoReleases.from_yaml_file(_config.RELEASES_FILE)
-        if (
-            get_expansion("multiversion_release_feed_source") == "atlas"
-            or os.environ.get("DB_CONTRIB_TOOL_RELEASE_FEED_SOURCE") == "atlas"
-        ):
-            loader = (
-                functools.partial(_read_downloads, manifest_file)
-                if manifest_file is not None
-                else _read_installed_downloads
+    global _service, _service_manifest_loader
+    if _service is not None:
+        if manifest_loader is not None and manifest_loader is not _service_manifest_loader:
+            raise ValueError(
+                "Multiversion service already initialized with a different manifest loader"
             )
-            behavior = DSCLastPatchBehavior(mongo_version, mongo_releases, loader)
-        else:
-            behavior = ASCLastPatchBehavior(mongo_version)
-        _service = MultiversionService(mongo_version, mongo_releases, last_patch_behavior=behavior)
-        _service_manifest_file = manifest_file
-    elif manifest_file is not None and manifest_file != _service_manifest_file:
-        raise ValueError(
-            f"Multiversion service already initialized with manifest_file={_service_manifest_file!r}; "
-            f"cannot use manifest_file={manifest_file!r}"
-        )
+        return _service
+    mongo_version = MongoVersion.from_yaml_file(_config.MONGO_VERSION_FILE)
+    mongo_releases = MongoReleases.from_yaml_file(_config.RELEASES_FILE)
+    if manifest_loader is not None:
+        behavior = ManifestLastPatchBehavior(mongo_version, mongo_releases, manifest_loader)
+    else:
+        behavior = GitLastPatchBehavior(mongo_version)
+    _service = MultiversionService(mongo_version, mongo_releases, last_patch_behavior=behavior)
+    _service_manifest_loader = manifest_loader
     return _service
 
 

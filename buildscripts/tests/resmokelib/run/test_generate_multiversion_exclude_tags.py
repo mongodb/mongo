@@ -9,7 +9,7 @@ from mock import MagicMock, patch
 
 from buildscripts.resmokelib.config import MultiversionOptions
 from buildscripts.resmokelib.multiversion.multiversion_service import (
-    DSCLastPatchBehavior,
+    ManifestLastPatchBehavior,
     MongoReleases,
     MongoVersion,
     MultiversionService,
@@ -75,7 +75,7 @@ class TestGenerateExcludeYaml(unittest.TestCase):
             }
         )
         entry = {
-            "bin_suffix": "42.2",
+            "bin_suffix": "42.2.0-rc9",
             "discovery_request": {
                 "request_type": "mongo_last_patch_version",
                 "identifier": "42.2.0-rc9",
@@ -86,7 +86,7 @@ class TestGenerateExcludeYaml(unittest.TestCase):
         service = MultiversionService(
             version,
             releases,
-            last_patch_behavior=DSCLastPatchBehavior(
+            last_patch_behavior=ManifestLastPatchBehavior(
                 version,
                 releases,
                 lambda: [entry],
@@ -103,14 +103,14 @@ class TestGenerateExcludeYaml(unittest.TestCase):
             patch.object(
                 under_test,
                 "get_binary_version_output",
-                return_value='Build Info: {\n "gitVersion": "fedcba"\n}',
+                return_value='Build Info: {\n "gitVersion": "123abc"\n}',
             ) as binary,
         ):
             under_test.generate_exclude_yaml(
                 "last_patch", os.path.join(self._tmpdir.name, EXCLUDE_TAGS_FILE), MagicMock()
             )
-        binary.assert_called_once_with("mongod-42.2")
-        self.assertEqual(old_yaml.call_args.args[0], "fedcba")
+        binary.assert_called_once_with("mongod-42.2.0-rc9")
+        self.assertEqual(old_yaml.call_args.args[0], "123abc")
         self.assertEqual(service.get_last_patch_version(), "42.2.0-rc9")
 
     def test_create_yaml_suite1(self):

@@ -184,7 +184,7 @@ class TestLastPatchOnMultiversionService(TestCase):
         return under_test.MultiversionService(
             mongo_version=version,
             mongo_releases=mongo_releases,
-            last_patch_behavior=under_test.ASCLastPatchBehavior(version),
+            last_patch_behavior=under_test.GitLastPatchBehavior(version),
         )
 
     @staticmethod
@@ -330,7 +330,7 @@ class TestLastPatchOnMultiversionService(TestCase):
         self.assertEqual(captured, [("r6.0.*", False)])
 
 
-class TestDSCLastPatchBehavior(TestCase):
+class TestManifestLastPatchBehavior(TestCase):
     def make_service(self, target="42.3.0", download=None, suffix="42.2", lts=None):
         entry = {
             "bin_suffix": suffix,
@@ -350,7 +350,7 @@ class TestDSCLastPatchBehavior(TestCase):
                 "eolVersions": [],
             }
         )
-        behavior = under_test.DSCLastPatchBehavior(version, releases, loader)
+        behavior = under_test.ManifestLastPatchBehavior(version, releases, loader)
         service = under_test.MultiversionService(version, releases, last_patch_behavior=behavior)
         return service, loader, entry
 
@@ -379,9 +379,9 @@ class TestDSCLastPatchBehavior(TestCase):
             with self.subTest(target=target):
                 service, loader, entry = self.make_service(target)
                 with mock.patch.object(
-                    under_test.ASCLastPatchBehavior,
+                    under_test.GitLastPatchBehavior,
                     "get_version",
-                    side_effect=AssertionError("must not resolve DSC from git"),
+                    side_effect=AssertionError("must not resolve provisioned binaries from git"),
                 ):
                     for _ in range(2):
                         self.assertEqual(service.get_last_patch_version(), "42.2.0-rc9")
@@ -397,11 +397,21 @@ class TestDSCLastPatchBehavior(TestCase):
                 loader.assert_called_once_with()
 
     def test_recorded_suffix_override_is_authoritative(self):
-        service, _, _ = self.make_service(suffix="dsc-old")
-        self.assertEqual(
-            service.get_binary_name_for_version("last_patch", "mongod"), "mongod-dsc-old"
-        )
-        self.assertEqual(service.get_last_patch_fcv(), "42.2")
+        for suffix in (
+            "42.2.0-rc9",
+            "42.2.1",
+            "dsc-old",
+            "42.2-dsc-old",
+            "latest",
+            "last-lts",
+            "last-continuous",
+        ):
+            with self.subTest(suffix=suffix):
+                service, _, _ = self.make_service(suffix=suffix)
+                self.assertEqual(
+                    service.get_binary_name_for_version("last_patch", "mongod"), f"mongod-{suffix}"
+                )
+                self.assertEqual(service.get_last_patch_fcv(), "42.2")
 
     def test_recorded_release_override_is_authoritative(self):
         _, _, entry = self.make_service()
@@ -440,7 +450,7 @@ class TestDSCLastPatchBehavior(TestCase):
         )
         loader.assert_not_called()
 
-    def test_ga_eligibility_is_shared_without_loading_dsc_metadata(self):
+    def test_ga_eligibility_is_shared_without_loading_metadata(self):
         service, loader, _ = self.make_service()
         with mock.patch.object(
             under_test, "find_previous_release_tag", return_value="r42.3.0"
@@ -471,7 +481,7 @@ class TestHasReleasedPatchVersion(TestCase):
                     "eolVersions": [],
                 }
             ),
-            last_patch_behavior=under_test.ASCLastPatchBehavior(version),
+            last_patch_behavior=under_test.GitLastPatchBehavior(version),
         )
 
     @staticmethod
@@ -520,7 +530,7 @@ class TestGetOldVersions(TestCase):
                     "eolVersions": eols,
                 }
             ),
-            last_patch_behavior=under_test.ASCLastPatchBehavior(version),
+            last_patch_behavior=under_test.GitLastPatchBehavior(version),
         )
 
     def test_last_continuous_distinct_and_not_eol_returns_both(self):
