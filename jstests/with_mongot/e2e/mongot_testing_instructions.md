@@ -50,12 +50,6 @@ If your architecture is of type aarch64, to install the latest mongot binary, yo
 
     bazel run db-contrib-tool -- setup-mongot-repro-env --architecture aarch64 --installDir build/install/bin
 
-If your VM is running macos, you can install the latest macos compatible mongot binary via:
-
-######
-
-    bazel run db-contrib-tool -- setup-mongot-repro-env --platform macos --installDir build/install/bin
-
 Clearly, many options to play around with! To learn more about setup-mongot-repro-env command line
 options, use
 

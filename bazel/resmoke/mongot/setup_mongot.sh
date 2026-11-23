@@ -21,16 +21,13 @@ if ! (
     else
         case "$OSTYPE" in
         linux-gnu*) platform="linux" ;;
-        darwin*) platform="macos" ;;
         *)
-            echo "mongot is only supported on linux and mac, not ${OSTYPE}"
+            echo "mongot is only supported on linux, not ${OSTYPE}"
             exit 1
             ;;
         esac
-        # macos arm64 is not supported by mongot, but the macos x86_64 binary
-        # runs on it successfully via Rosetta.
         arch="x86_64"
-        if [[ "$(uname -m)" == aarch64* && "$platform" == "linux" ]]; then
+        if [[ "$(uname -m)" == aarch64* ]]; then
             arch="aarch64"
         fi
         "$root/$tool" setup-mongot-repro-env "$version" \
