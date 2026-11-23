@@ -14,7 +14,7 @@ import {
 
 checkPlatformCompatibleWithExtensions();
 
-const extensions = {"libmock_commands_extension.so": {}};
+const extensions = {"libmock_commands_mongo_extension.so": {}};
 const collName = "coll";
 const otherCollName = "otherColl";
 

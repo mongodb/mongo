@@ -76,6 +76,7 @@ extensions_with_config(
         ":track_deps_mongo_extension_signed_lib",
         ":multi_stream_mongo_extension_signed_lib",
         ":internal_stage_mongo_extension_signed_lib",
+        ":mock_commands_mongo_extension_signed_lib",
 
         #################### EXTENSIONS FOR NO-PASSTHROUGH TESTS ####################
         # Any extension that is just loaded in a no-passthrough test MUST NOT have the
@@ -88,7 +89,6 @@ extensions_with_config(
         ":search_index_management_extension_signed_lib",
         ":assert_deadline_increased_after_batch_extension_signed_lib",
         ":binary_flag_stub_extension_signed_lib",
-        ":mock_commands_extension_signed_lib",
     ],
 )
 
@@ -157,6 +157,7 @@ pkg_name = "//" + package_name() + "/"
         "track_deps",
         "multi_stream",
         "internal_stage",
+        "mock_commands",
     ]
 ]
 
@@ -336,14 +337,6 @@ signed_mongo_cc_extension_shared_library(
 signed_mongo_cc_extension_shared_library(
     name = "search_index_management_extension",
     srcs = ["search_index_management.cpp"],
-)
-
-# "mock_commands" registers extension commands. It is only loaded in no-passthrough tests, so it
-# must not have the _mongo_extension suffix.
-# TODO SERVER-138308: Add "mock_commands" and other command-registering extensions to passthrough tests.
-signed_mongo_cc_extension_shared_library(
-    name = "mock_commands_extension",
-    srcs = ["mock_commands.cpp"],
 )
 
 # "assert_deadline_increased_after_batch" is used to test that the operation deadline

@@ -87,6 +87,6 @@ function testContext(conn) {
 
 describe("extension command context", function () {
     it("passes the resolved namespace, UUID, and view", function () {
-        withExtensions({"libmock_commands_extension.so": {}}, testContext);
+        withExtensions({"libmock_commands_mongo_extension.so": {}}, testContext);
     });
 });

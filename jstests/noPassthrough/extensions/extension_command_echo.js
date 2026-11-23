@@ -11,7 +11,7 @@ import {
 
 checkPlatformCompatibleWithExtensions();
 
-const extensions = {"libmock_commands_extension.so": {}};
+const extensions = {"libmock_commands_mongo_extension.so": {}};
 
 function testEcho(conn) {
     const db = conn.getDB(jsTestName());

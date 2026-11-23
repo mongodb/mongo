@@ -22,6 +22,8 @@
 //   resource_intensive,
 //   # Drops the default database, which would destroy data written by other tests.
 //   drops_default_database,
+//   # The extension-enabled variant registers additional test-only commands.
+//   incompatible_with_extensions,
 // ]
 
 /*
