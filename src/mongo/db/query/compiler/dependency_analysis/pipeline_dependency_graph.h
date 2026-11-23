@@ -79,10 +79,12 @@ struct CollectionMetadataAccessor {
 
     bool canPathBeArray(std::string_view path, const NamespaceString& nss) const;
     type_system::Type getTypeFromSchema(std::string_view path, const NamespaceString& nss) const;
+    bool isPipelineTypeInferenceEnabled() const;
 
 private:
     CanPathBeArray _canPathBeArray;
     GetTypeFromSchema _getTypeFromSchema;
+    bool _pipelineTypeInferenceEnabled = true;
 };
 
 /**

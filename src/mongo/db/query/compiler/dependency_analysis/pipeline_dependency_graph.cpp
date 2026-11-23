@@ -653,7 +653,10 @@ CollectionMetadataAccessor::CollectionMetadataAccessor(CanPathBeArray canPathBeA
       _getTypeFromSchema(std::move(getTypeFromSchema)) {}
 
 CollectionMetadataAccessor::CollectionMetadataAccessor(ExpressionContext& expCtx)
-    : CollectionMetadataAccessor(CanPathBeArrayForNss{expCtx}, GetTypeFromSchemaForNss{expCtx}) {}
+    : CollectionMetadataAccessor(CanPathBeArrayForNss{expCtx}, GetTypeFromSchemaForNss{expCtx}) {
+    _pipelineTypeInferenceEnabled =
+        expCtx.getQueryKnobConfiguration().getEnablePipelineTypeInference();
+}
 
 bool CollectionMetadataAccessor::canPathBeArray(std::string_view path,
                                                 const NamespaceString& nss) const {
@@ -663,6 +666,10 @@ bool CollectionMetadataAccessor::canPathBeArray(std::string_view path,
 ts::Type CollectionMetadataAccessor::getTypeFromSchema(std::string_view path,
                                                        const NamespaceString& nss) const {
     return _getTypeFromSchema(path, nss);
+}
+
+bool CollectionMetadataAccessor::isPipelineTypeInferenceEnabled() const {
+    return _pipelineTypeInferenceEnabled;
 }
 
 namespace {
@@ -1302,7 +1309,7 @@ private:
                     "path"_attr = pathMatch.path,
                     "origin"_attr = formatPathOrigin(pathMatch),
                     "pathType"_attr = resolvePathType(rootType, pathMatch.path).toDebugString());
-        if (rootType.isNever()) {
+        if (rootType.isNever() || !_collectionMetadata.isPipelineTypeInferenceEnabled()) {
             return rootType;
         }
         const ts::PathFilter pathFilter{FieldRef(pathMatch.path), arraynessOnly};

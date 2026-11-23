@@ -1598,6 +1598,9 @@ private:
      * Does not mark the type as used, that is left to the caller.
      */
     pipeline::type_system::Type getSchemaTypeForNss(const NamespaceString& nss) const {
+        if (!getQueryKnobConfiguration().getEnableSchemaTypeInference()) {
+            return pipeline::type_system::Type::any();
+        }
         auto it = _params.schemaTypeInfoForNss.find(nss);
         if (it == _params.schemaTypeInfoForNss.end()) {
             return pipeline::type_system::Type::any();

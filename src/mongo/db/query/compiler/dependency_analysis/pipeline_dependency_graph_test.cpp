@@ -4597,6 +4597,41 @@ TEST_F(PipelineDependencyGraphTest, CanPathBeArrayIgnoresTypeWhenFeatureFlagDisa
     runTest([&] { ASSERT_TRUE(graph->canPathBeArray(nullptr, "x")); });
 }
 
+TEST_F(PipelineDependencyGraphTest, PipelineTypeInferenceKnobAppliesToSubpipelines) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    unittest::ServerParameterGuard knobGuard{"internalEnablePipelineTypeInference", false};
+    setPipeline(R"([
+        {$lookup: {
+            from: "coll_b",
+            as: "docs",
+            pipeline: [{$match: {x: {$not: {$type: 'array'}}}}]
+        }}
+    ])");
+    runTest([&] {
+        auto* subGraph = graph->getSubpipelineGraph(stages[0].get());
+        ASSERT_TRUE(subGraph);
+        ASSERT_EQ(subGraph->getType_forTest(nullptr, "x").toDebugString(), "any");
+        ASSERT_TRUE(subGraph->canPathBeArray(nullptr, "x"));
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, GetTypeOnlyUsesPathArraynessWhenTypeInferenceDisabled) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    unittest::ServerParameterGuard schemaKnob{"internalEnableSchemaTypeInference", false};
+    unittest::ServerParameterGuard pipelineKnob{"internalEnablePipelineTypeInference", false};
+    pathArrayness->addPath("y", {}, true);
+    setSchemaTypeFromMatch("{x: {$_internalSchemaType: 'string'}}");
+    setPipeline("[{$match: {x: {$not: {$type: 'array'}}}}]");
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "any");
+        ASSERT_TRUE(graph->canPathBeArray(nullptr, "x"));
+        // PathArrayness is still encoded in the type.
+        ASSERT_EQ(graph->getType_forTest(nullptr, "y").toDebugString(), "~array");
+        ASSERT_FALSE(graph->canPathBeArray(nullptr, "y"));
+    });
+    ASSERT_FALSE(expCtx->hasUsedSchemaTypeInfo());
+}
+
 TEST_F(PipelineDependencyGraphTest, CanPathBeArrayWithTypePredicateMatchingArrayElements) {
     setPipeline("[{$match: {x: {$type: 'double'}}}]");
     runTest([&] { ASSERT_TRUE(graph->canPathBeArray(nullptr, "x")); });

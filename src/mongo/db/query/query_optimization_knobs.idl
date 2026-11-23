@@ -1279,6 +1279,32 @@ server_parameters:
             query_knob:
                 wire_name: enablePathArrayness
 
+    internalEnableSchemaTypeInference:
+        description: >-
+            Whether or not to use the type inferred from the collection validator when applying
+            optimizations.
+        set_at: [startup, runtime]
+        cpp_varname: "internalEnableSchemaTypeInference"
+        cpp_vartype: Atomic<bool>
+        default: true
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: enableSchemaTypeInference
+
+    internalEnablePipelineTypeInference:
+        description: >-
+            Whether or not to use the types inferred from pipeline stages when applying
+            optimizations.
+        set_at: [startup, runtime]
+        cpp_varname: "internalEnablePipelineTypeInference"
+        cpp_vartype: Atomic<bool>
+        default: true
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: enablePipelineTypeInference
+
     internalQueryPlannerPushdownFilterToIxscanForSort:
         description: >-
             Enables the query planner to push predicates down to the IXSCAN stage whenever

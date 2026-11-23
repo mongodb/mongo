@@ -893,6 +893,27 @@ TEST_F(ExpressionContextTest, GetTypeFromSchemaForNssMarksOnlyUsefulSchemaTypeIn
     ASSERT_TRUE(expCtx->getNonArrayPathsForNss().empty());
 }
 
+TEST_F(ExpressionContextTest, SchemaTypeInferenceKnobOffIgnoresSchemaButKeepsPathArrayness) {
+    using namespace pipeline::type_system;
+    unittest::ServerParameterGuard knob{"internalEnableSchemaTypeInference", false};
+    auto opCtx = makeOperationContext();
+    auto nss = NamespaceString::createNamespaceString_forTest("test"sv, "namespace"sv);
+    auto expCtx = ExpressionContextBuilder{}.opCtx(opCtx.get()).ns(nss).build();
+    auto pathArrayness = std::make_shared<PathArrayness>();
+    pathArrayness->addPathsFromIndexKeyPattern(
+        BSON("a" << 1), MultikeyPaths{{}}, true /* isFullRebuild */);
+    expCtx->setPathArraynessForNss(nss, pathArrayness);
+    expCtx->setSchemaTypeInfoForNss(
+        nss,
+        std::make_shared<SchemaTypeInfo>(
+            Type::object({{"b", Type(BSONType::string, Extent::kAll)}}, Open::kYes)));
+
+    ASSERT_EQ(expCtx->getTypeFromSchemaForNss(FieldRef("b"), nss), Type::any());
+    ASSERT_TRUE(expCtx->canPathBeArrayForNss(FieldPath("b"), nss));
+    ASSERT_FALSE(expCtx->canPathBeArrayForNss(FieldPath("a"), nss));
+    ASSERT_FALSE(expCtx->hasUsedSchemaTypeInfo());
+}
+
 // An internal-only expression must still be rejected when an external client sends it, but must
 // parse when the server re-parses a stored query shape that contains it. Otherwise reading
 // $queryStats as an external client fails on any entry recorded for an internal client. See

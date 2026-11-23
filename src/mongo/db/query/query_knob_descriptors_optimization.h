@@ -211,6 +211,14 @@ inline Atomic<bool>& gKnobNoTableScan = storageGlobalParams.noTableScan;
          kInternalEnablePathArraynessName,                                                \
          internalEnablePathArrayness,                                                     \
          getEnablePathArrayness)                                                          \
+    KNOB(kEnableSchemaTypeInference,                                                      \
+         kInternalEnableSchemaTypeInferenceName,                                          \
+         internalEnableSchemaTypeInference,                                               \
+         getEnableSchemaTypeInference)                                                    \
+    KNOB(kEnablePipelineTypeInference,                                                    \
+         kInternalEnablePipelineTypeInferenceName,                                        \
+         internalEnablePipelineTypeInference,                                             \
+         getEnablePipelineTypeInference)                                                  \
     KNOB(kEnablePipelineOptimizationAdditionalTestingRules,                               \
          kInternalEnablePipelineOptimizationAdditionalTestingRulesName,                   \
          internalEnablePipelineOptimizationAdditionalTestingRules,                        \
