@@ -14,6 +14,7 @@ directories containing the old IDL files from previous releases.
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
@@ -67,6 +68,84 @@ ALLOWED_NEW_COMPLEX_ACCESS_CHECKS: dict[str, list[str]] = rules["ALLOWED_NEW_COM
 CHANGED_ACCESS_CHECKS_TYPE: dict[str, list[str]] = rules["CHANGED_ACCESS_CHECKS_TYPE"]
 ALLOW_FIELD_VALUE_REMOVAL_LIST: dict[str, list[str]] = rules["ALLOW_FIELD_VALUE_REMOVAL_LIST"]
 IGNORE_REMOVED_PARAMETERS_LIST: list[str] = rules["IGNORE_REMOVED_PARAMETERS_LIST"]
+
+
+TICKET_PATTERN = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
+
+FORWARD_PORTS_SECTION = "PARAMETER_FORWARD_PORTS"
+
+
+def parse_parameter_forward_ports(rules: object, source: object) -> dict[str, list[str]]:
+    """
+    Return the validated PARAMETER_FORWARD_PORTS section of 'rules' as a dict of ticket to parameters.
+
+    'source' only names the file in error messages. Raises ValueError if the section is present but
+    malformed, so that a bad entry fails the check with a clear message.
+    """
+    if not isinstance(rules, dict):
+        raise ValueError(f"Malformed {FORWARD_PORTS_SECTION} in {source}: not a mapping")
+    entries = rules.get(FORWARD_PORTS_SECTION) or []
+    if not isinstance(entries, list):
+        raise ValueError(f"Malformed {FORWARD_PORTS_SECTION} in {source}: not a list")
+
+    tickets: dict[str, list[str]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"Malformed {FORWARD_PORTS_SECTION} in {source}: entry {entry!r} is not a mapping"
+            )
+        parameters = entry.get("server_parameters") or []
+        if not isinstance(parameters, list) or not all(
+            isinstance(parameter, str) for parameter in parameters
+        ):
+            raise ValueError(
+                f"Malformed {FORWARD_PORTS_SECTION} in {source}: server_parameters of {entry!r} "
+                "must be a list of names"
+            )
+        ticket = entry.get("ticket")
+        if not isinstance(ticket, str) or not TICKET_PATTERN.fullmatch(ticket):
+            raise ValueError(
+                f"Malformed {FORWARD_PORTS_SECTION} in {source}: entry {entry!r} needs a ticket "
+                "such as SERVER-123456"
+            )
+        tickets.setdefault(ticket, []).extend(parameters)
+    return tickets
+
+
+# Forward ports with added parameters that have landed on this branch.
+LANDED_FORWARD_PORT_TICKETS: set[str] = set(parse_parameter_forward_ports(rules, RULES_FILE))
+
+
+def get_old_release_rules_file(old_idl_dir: str) -> Path:
+    """Return the path of the rules file checked out next to the old release's 'src' directory."""
+    return Path(old_idl_dir).resolve().parent / "buildscripts" / "private" / "idl" / RULES_FILE.name
+
+
+def load_pending_forward_port_parameters(old_idl_dir: str) -> dict[str, str]:
+    """
+    Return the server parameters that the release in 'old_idl_dir' declares as forward ports.
+
+    A fix can be merged to a release branch before newer branches, in which case the backport adds
+    the parameter to the PARAMETER_FORWARD_PORTS section of the release's own
+    compatibility_rules.yml.
+
+    Returns a dict mapping each declared parameter to its ticket. The dict is empty if the file or
+    section is absent.
+    """
+    old_rules_file = get_old_release_rules_file(old_idl_dir)
+    if not old_rules_file.exists():
+        return {}
+
+    old_rules = yaml.safe_load(old_rules_file.read_text(encoding="utf8")) or {}
+    parameters: dict[str, str] = {}
+    for ticket, entry_parameters in parse_parameter_forward_ports(
+        old_rules, old_rules_file
+    ).items():
+        parameters.update(dict.fromkeys(entry_parameters, ticket))
+    return parameters
+
+
+LOGGER = logging.getLogger(__name__)
 
 SKIPPED_FILES = [
     "unittest.idl",
@@ -1752,6 +1831,7 @@ def check_compatibility(
 ) -> IDLCompatibilityErrorCollection:
     """Check IDL compatibility between old and new IDL commands."""
     ctxt = IDLCompatibilityContext(old_idl_dir, new_idl_dir, IDLCompatibilityErrorCollection())
+    pending_forward_ports = load_pending_forward_port_parameters(old_idl_dir)
 
     (
         new_commands,
@@ -1761,6 +1841,14 @@ def check_compatibility(
         new_parameters_file,
         new_parameters_file_path,
     ) = get_new_commands(ctxt, new_idl_dir, new_import_directories)
+
+    # A forward port that has landed must be copied into this branch's section, so that the old
+    # release's entry stops applying and a later removal of the parameter is caught.
+    for name, ticket in pending_forward_ports.items():
+        if ticket not in LANDED_FORWARD_PORT_TICKETS and name in new_parameters:
+            ctxt.add_pending_forward_port_not_completed_error(
+                name, ticket, str(get_old_release_rules_file(old_idl_dir))
+            )
 
     # Check new commands' compatibility with old ones.
     # Note, a command can be added to V1 at any time, it's ok if a
@@ -1881,13 +1969,27 @@ def check_compatibility(
                         old_parameters[name] = old_param
 
                         if name not in new_parameters:
-                            # Can't remove a parameter unless it's in the ignore list.
-                            # Entries in the list may be exact names or regex patterns.
-                            if not IGNORE_REMOVED_PARAMETERS_LIST or not any(
+                            # Can't remove a parameter unless it's in master's ignore list (exact
+                            # names or regex patterns) or the old release lists it by exact name as
+                            # a forward port whose ticket is not yet in this branch's
+                            # PARAMETER_FORWARD_PORTS.
+                            if any(
                                 re.fullmatch(pattern, name)
                                 for pattern in IGNORE_REMOVED_PARAMETERS_LIST
                             ):
-                                ctxt.add_parameter_removed_error(name, old_idl_file_path)
+                                continue
+                            if (
+                                name in pending_forward_ports
+                                and pending_forward_ports[name] not in LANDED_FORWARD_PORT_TICKETS
+                            ):
+                                LOGGER.warning(
+                                    "Ignoring removed parameter '%s': %s declares it as a pending "
+                                    "forward port in PARAMETER_FORWARD_PORTS.",
+                                    name,
+                                    pending_forward_ports[name],
+                                )
+                                continue
+                            ctxt.add_parameter_removed_error(name, old_idl_file_path)
 
     ctxt.errors.dump_errors()
     return ctxt.errors

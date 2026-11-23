@@ -105,6 +105,7 @@ ERROR_ID_NEW_COMMAND_TYPE_FIELD_ADDED_AS_UNSTABLE_REQUIRED = "ID0089"
 ERROR_ID_NEW_COMMAND_PARAM_FIELD_ADDED_AS_UNSTABLE_REQUIRED = "ID0090"
 ERROR_ID_DUPLICATE_PARAMETER_NAME = "ID0091"
 ERROR_ID_REMOVED_PARAMETER = "ID0092"
+ERROR_ID_PENDING_FORWARD_PORT_NOT_COMPLETED = "ID0093"
 
 
 class IDLCompatibilityCheckerError(Exception):
@@ -341,6 +342,20 @@ class IDLCompatibilityContext(object):
             ERROR_ID_REMOVED_PARAMETER,
             parameter_name,
             "The parameter '%s' was present in the stable API but was removed." % (parameter_name),
+            file,
+        )
+
+    def add_pending_forward_port_not_completed_error(
+        self, parameter_name: str, ticket: str, file: str
+    ) -> None:
+        """Add an error about a pending forward port that exists but was not marked completed."""
+        self._add_error(
+            ERROR_ID_PENDING_FORWARD_PORT_NOT_COMPLETED,
+            parameter_name,
+            "The parameter '%s' is listed as a pending forward port of %s in the old release but "
+            "already exists in the new IDL files. Copy the %s entry into PARAMETER_FORWARD_PORTS in "
+            "this branch's buildscripts/private/idl/compatibility_rules.yml (not the release's "
+            "copy)." % (parameter_name, ticket, ticket),
             file,
         )
 

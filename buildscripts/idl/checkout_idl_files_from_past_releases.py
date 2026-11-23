@@ -22,6 +22,8 @@ from buildscripts.resmokelib.multiversionconstants import (
     LATEST_FCV,
 )
 
+COMPATIBILITY_RULES_PATH = "buildscripts/private/idl/compatibility_rules.yml"
+
 LOGGER_NAME = "checkout-idl"
 LOGGER = logging.getLogger(LOGGER_NAME)
 
@@ -125,7 +127,9 @@ def make_idl_directories(tags: list[str], destination: str) -> None:
         LOGGER.info("Checking out IDL files in %s", tag)
         directory = os.path.join(destination, tag)
         for path in _ls_tree_with_retry(tag).decode().split():
-            if not path.endswith(".idl"):
+            # The compatibility rules file is also checked out so that the checker can honor the
+            # release's PARAMETER_FORWARD_PORTS section.
+            if not path.endswith(".idl") and path != COMPATIBILITY_RULES_PATH:
                 continue
 
             try:

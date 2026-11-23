@@ -4,9 +4,12 @@
 """Test cases for IDL compatibility checker."""
 
 import hashlib
+import os
 import sys
+import tempfile
 import unittest
 from os import path
+from unittest import mock
 
 sys.path.append(path.dirname(path.dirname(path.abspath(__file__))))
 
@@ -2295,6 +2298,236 @@ class TestIDLCompatibilityChecker(unittest.TestCase):
             idl_compatibility_errors.ERROR_ID_NEW_REPLY_FIELD_OPTIONAL
         )
         self.assertRegex(str(new_error_reply_field_optional_error), "n/a")
+
+
+class TestPendingForwardPortParameters(unittest.TestCase):
+    """Test the loading of old release's pending forward ports."""
+
+    def _write_rules(self, release_dir: str, contents: str) -> None:
+        rules_dir = path.join(release_dir, "buildscripts", "private", "idl")
+        os.makedirs(rules_dir)
+        with open(path.join(rules_dir, "compatibility_rules.yml"), "w") as f:
+            f.write(contents)
+
+    def test_missing_rules_file_returns_empty_dict(self):
+        with tempfile.TemporaryDirectory() as release_dir:
+            self.assertEqual(
+                idl_check_compatibility.load_pending_forward_port_parameters(
+                    path.join(release_dir, "src")
+                ),
+                {},
+            )
+
+    def test_missing_section_returns_empty_dict(self):
+        with tempfile.TemporaryDirectory() as release_dir:
+            self._write_rules(release_dir, "IGNORE_REMOVED_PARAMETERS_LIST:\n  - unrelated\n")
+            self.assertEqual(
+                idl_check_compatibility.load_pending_forward_port_parameters(
+                    path.join(release_dir, "src")
+                ),
+                {},
+            )
+
+    def test_reads_parameters_from_all_entries(self):
+        with tempfile.TemporaryDirectory() as release_dir:
+            self._write_rules(
+                release_dir,
+                "PARAMETER_FORWARD_PORTS:\n"
+                "  - ticket: SERVER-1\n"
+                "    server_parameters:\n"
+                "      - paramA\n"
+                "      - paramB\n"
+                "  - ticket: SERVER-2\n"
+                "    server_parameters:\n"
+                "      - paramC\n",
+            )
+            self.assertEqual(
+                idl_check_compatibility.load_pending_forward_port_parameters(
+                    path.join(release_dir, "src")
+                ),
+                {"paramA": "SERVER-1", "paramB": "SERVER-1", "paramC": "SERVER-2"},
+            )
+
+    def test_malformed_sections_raise_clear_error(self):
+        malformed_rules = [
+            "PARAMETER_FORWARD_PORTS: notalist\n",
+            "PARAMETER_FORWARD_PORTS:\n  - notamapping\n",
+            "PARAMETER_FORWARD_PORTS:\n  - ticket: SERVER-1\n    server_parameters: notalist\n",
+            "PARAMETER_FORWARD_PORTS:\n  - ticket: SERVER-1\n    server_parameters:\n      - 1\n",
+            "- topLevelList\n",
+            "PARAMETER_FORWARD_PORTS:\n  - server_parameters:\n      - paramA\n",
+            "PARAMETER_FORWARD_PORTS:\n  - ticket: notaticket\n    server_parameters:\n      - a\n",
+            "PARAMETER_FORWARD_PORTS:\n  - ticket: 123\n    server_parameters:\n      - paramA\n",
+        ]
+        for contents in malformed_rules:
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as release_dir:
+                self._write_rules(release_dir, contents)
+                with self.assertRaisesRegex(ValueError, "Malformed PARAMETER_FORWARD_PORTS"):
+                    idl_check_compatibility.load_pending_forward_port_parameters(
+                        path.join(release_dir, "src")
+                    )
+
+
+class TestPendingForwardPortsInCheckCompatibility(unittest.TestCase):
+    """Test the pending forward port rules of check_compatibility().
+
+    A parameter that an old release lists is exempt from the removal error only while the branch
+    lacks it and has not listed the ticket in its own PARAMETER_FORWARD_PORTS. If the branch has the
+    parameter before listing the ticket, that is an error. Once the ticket is listed, the parameter
+    is checked like any other.
+    """
+
+    PARAMETER_TEMPLATE = """
+    {name}:
+        description: "Test parameter"
+        set_at: [startup]
+        cpp_varname: g{name}
+        cpp_vartype: int
+        default: 1
+        redact: false
+"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.old_release = path.join(tmp.name, "old")
+        self.old_src = self._write_idl(
+            self.old_release, ["pendingOldOnlyParam", "unlistedRemovedParam", "keptParam"]
+        )
+        self.new_src = self._write_idl(path.join(tmp.name, "new"), ["keptParam"])
+
+    def _write_idl(self, release_dir: str, parameters: list[str]) -> str:
+        """Write 'src/params.idl' for a release tree and return its 'src' directory."""
+        src_dir = path.join(release_dir, "src")
+        os.makedirs(src_dir)
+        with open(path.join(src_dir, "params.idl"), "w") as f:
+            f.write(
+                'global:\n    cpp_namespace: "mongo"\n\nimports:\n'
+                '    - "mongo/db/basic_types.idl"\n\nserver_parameters:'
+            )
+            for name in parameters:
+                f.write(self.PARAMETER_TEMPLATE.format(name=name))
+        return src_dir
+
+    def _write_pending(self, release_dir: str, pending: list[str]) -> None:
+        """Write a rules file declaring 'pending' as pending forward ports."""
+        rules_dir = path.join(release_dir, "buildscripts", "private", "idl")
+        os.makedirs(rules_dir)
+        with open(path.join(rules_dir, "compatibility_rules.yml"), "w") as f:
+            f.write("PARAMETER_FORWARD_PORTS:\n  - ticket: SERVER-1\n    server_parameters:\n")
+            for name in pending:
+                f.write(f"      - {name}\n")
+
+    def _run_check_compatibility(
+        self,
+        old_pending: list[str],
+        landed: tuple[str, ...] = (),
+    ) -> list[str]:
+        """Run check_compatibility() and return every error as a string.
+
+        'landed' stands for the tickets listed in this branch's own PARAMETER_FORWARD_PORTS.
+        """
+        if old_pending:
+            self._write_pending(self.old_release, old_pending)
+        repo_src = path.join(path.dirname(path.realpath(__file__)), "..", "..", "..", "src")
+        with mock.patch.object(idl_check_compatibility, "LANDED_FORWARD_PORT_TICKETS", set(landed)):
+            errors = idl_check_compatibility.check_compatibility(
+                self.old_src, self.new_src, [repo_src], [repo_src]
+            )
+        return [str(error) for error in errors.to_list()]
+
+    @staticmethod
+    def _with_id(errors: list[str], error_id: str) -> list[str]:
+        return [error for error in errors if error_id in error]
+
+    def _removed(self, errors: list[str]) -> list[str]:
+        return self._with_id(errors, idl_compatibility_errors.ERROR_ID_REMOVED_PARAMETER)
+
+    def _not_completed(self, errors: list[str]) -> list[str]:
+        return self._with_id(
+            errors, idl_compatibility_errors.ERROR_ID_PENDING_FORWARD_PORT_NOT_COMPLETED
+        )
+
+    def test_only_pending_parameter_is_exempted(self):
+        errors = self._run_check_compatibility(["pendingOldOnlyParam"])
+        removed = self._removed(errors)
+        self.assertEqual(len(removed), 1, removed)
+        self.assertIn("unlistedRemovedParam", removed[0])
+        self.assertEqual(self._not_completed(errors), [])
+
+    def test_no_entries_reports_every_removed_parameter(self):
+        removed = self._removed(self._run_check_compatibility([]))
+        self.assertEqual(len(removed), 2, removed)
+        self.assertTrue(any("pendingOldOnlyParam" in error for error in removed))
+        self.assertTrue(any("unlistedRemovedParam" in error for error in removed))
+
+    def test_exempted_removal_is_logged_with_ticket(self):
+        with self.assertLogs(idl_check_compatibility.LOGGER.name, level="WARNING") as logs:
+            self._run_check_compatibility(["pendingOldOnlyParam"])
+        output = "\n".join(logs.output)
+        self.assertIn("pendingOldOnlyParam", output)
+        self.assertIn("SERVER-1", output)
+        self.assertNotIn("unlistedRemovedParam", output)
+
+    def test_parameter_present_fails_until_ticket_is_listed(self):
+        # 'keptParam' exists in both trees: the forward port landed, but SERVER-1 was not added to
+        # this branch's PARAMETER_FORWARD_PORTS.
+        errors = self._run_check_compatibility(["keptParam"])
+        not_completed = self._not_completed(errors)
+        self.assertEqual(len(not_completed), 1, not_completed)
+        self.assertIn("keptParam", not_completed[0])
+        self.assertIn("SERVER-1", not_completed[0])
+        self.assertIn("PARAMETER_FORWARD_PORTS", not_completed[0])
+        self.assertIn("this branch's", not_completed[0])
+
+    def test_landed_ticket_with_parameter_present_passes(self):
+        errors = self._run_check_compatibility(["keptParam"], landed=("SERVER-1",))
+        self.assertEqual(self._not_completed(errors), [])
+
+    def test_landed_ticket_no_longer_exempts_removal(self):
+        # The ticket is listed on this branch, yet the parameter is missing: it was
+        # removed after the forward port or never forward-ported, so it is reported.
+        removed = self._removed(
+            self._run_check_compatibility(["pendingOldOnlyParam"], landed=("SERVER-1",))
+        )
+        self.assertEqual(len(removed), 2, removed)
+        self.assertTrue(any("pendingOldOnlyParam" in error for error in removed))
+
+    def test_other_landed_tickets_do_not_affect_an_entry(self):
+        errors = self._run_check_compatibility(["pendingOldOnlyParam"], landed=("SERVER-2",))
+        self.assertEqual(len(self._removed(errors)), 1, errors)
+
+    def test_nothing_is_logged_without_entries(self):
+        with self.assertNoLogs(idl_check_compatibility.LOGGER.name, level="WARNING"):
+            self._run_check_compatibility([])
+
+
+class TestParseParameterForwardPorts(unittest.TestCase):
+    """Test the validation of a branch's own PARAMETER_FORWARD_PORTS section."""
+
+    def test_missing_or_empty_section_is_empty(self):
+        for rules in [{}, {"PARAMETER_FORWARD_PORTS": None}, {"PARAMETER_FORWARD_PORTS": []}]:
+            self.assertEqual(idl_check_compatibility.parse_parameter_forward_ports(rules, "f"), {})
+
+    def test_reads_tickets_with_or_without_parameters(self):
+        rules = {
+            "PARAMETER_FORWARD_PORTS": [
+                {"ticket": "SERVER-1", "server_parameters": ["a"]},
+                {"ticket": "SERVER-22"},
+            ]
+        }
+        self.assertEqual(
+            idl_check_compatibility.parse_parameter_forward_ports(rules, "f"),
+            {"SERVER-1": ["a"], "SERVER-22": []},
+        )
+
+    def test_malformed_section_raises_clear_error(self):
+        for value in ["SERVER-1", ["SERVER-1"], [{"ticket": "bad"}], [{"ticket": 1}]]:
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "Malformed PARAMETER_FORWARD_PORTS"):
+                    idl_check_compatibility.parse_parameter_forward_ports(
+                        {"PARAMETER_FORWARD_PORTS": value}, "f"
+                    )
 
 
 class TestIDLCompatibilityReport(unittest.TestCase):
