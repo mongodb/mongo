@@ -4,6 +4,7 @@ import contextlib
 import io
 import itertools
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -247,6 +248,76 @@ class TestMainFailsOpen(unittest.TestCase):
             record = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
         self.assertEqual(record["verdict"], "unresolved")
         self.assertEqual(record["rule"], "lookup-failed")
+
+
+class TestExemptTeams(unittest.TestCase):
+    """A team on the list passes whatever its quota says."""
+
+    def test_an_exempt_team_passes_while_over_quota(self):
+        facts = under_test.Facts(
+            ticket="SERVER-1",
+            team="Atlas Stream Processing Engine",
+            over_quota=True,
+            exempt_team=True,
+        )
+        finding = under_test.decide(facts)
+        self.assertIs(finding.verdict, under_test.Verdict.PASS)
+        self.assertEqual(finding.rule, "exempt-team")
+
+    def test_the_list_is_read_from_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "exceptions.yml"
+            path.write_text(
+                "teams:\n"
+                "  - Atlas Stream Processing Engine\n"
+                "exceptions:\n"
+                "  - email: someone@mongodb.com\n"
+                "    reason: Example\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(under_test.exempt_teams(str(path)), {"Atlas Stream Processing Engine"})
+
+    def test_a_string_instead_of_a_list_exempts_nobody(self):
+        """A bad shape must not exempt anyone, or fail the run open."""
+        """Otherwise it iterates into a set of characters."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "exceptions.yml"
+            path.write_text(
+                "teams: Atlas Stream Processing Engine\nexceptions: []\n", encoding="utf-8"
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(under_test.exempt_teams(str(path)), frozenset())
+
+    def test_a_non_string_entry_exempts_nobody(self):
+        """A bad shape must not exempt anyone, or fail the run open."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "exceptions.yml"
+            path.write_text("teams:\n  - 42\nexceptions: []\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(under_test.exempt_teams(str(path)), frozenset())
+
+    def test_no_teams_key_is_not_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "exceptions.yml"
+            path.write_text("exceptions: []\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(under_test.exempt_teams(str(path)), frozenset())
+
+
+class TestEnforceRequested(unittest.TestCase):
+    """An unset variable must not quietly turn the gate back into a dry run."""
+
+    def test_unset_enforces(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(under_test.enforce_requested())
+
+    def test_false_is_the_dry_run(self):
+        with patch.dict(os.environ, {"MERGE_QUEUE_QUOTA_ENFORCE": "false"}):
+            self.assertFalse(under_test.enforce_requested())
+
+    def test_anything_else_enforces(self):
+        with patch.dict(os.environ, {"MERGE_QUEUE_QUOTA_ENFORCE": "yes"}):
+            self.assertTrue(under_test.enforce_requested())
 
 
 class TestVerdictRecord(unittest.TestCase):

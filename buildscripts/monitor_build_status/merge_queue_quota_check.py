@@ -65,6 +65,7 @@ class Facts:
     over_quota: bool | None = None
     exempt: bool = False
     linked_projects: frozenset[str] = frozenset()
+    exempt_team: bool = False
     links: tuple[Link, ...] = ()  # every link seen, counted or not
     hot_count: int | None = None  # informational, for the audit line
     hot_limit: int | None = None
@@ -83,6 +84,7 @@ RULES: tuple[tuple[str, object, Verdict, str], ...] = (
     # Placeholder ids like SERVER-XXX never match TICKET, so they land here too.
     ("no-ticket", lambda f: not f.ticket, Verdict.UNRESOLVED, "no ticket id in commit"),
     ("no-team", lambda f: not f.team, Verdict.UNRESOLVED, "no team assigned on the ticket"),
+    ("exempt-team", lambda f: f.exempt_team, Verdict.PASS, "team is exempt from the gate"),
     ("no-quota", lambda f: f.over_quota is None, Verdict.UNRESOLVED, "quota state unavailable"),
     ("under-quota", lambda f: not f.over_quota, Verdict.PASS, "team under hot quota"),
     ("exempt", lambda f: f.exempt, Verdict.PASS, "VP-approved exception"),
@@ -152,6 +154,23 @@ def approved_emails(path: str = EXCEPTIONS_CONFIG) -> frozenset[str]:
     return frozenset(emails)
 
 
+def exempt_teams(path: str = EXCEPTIONS_CONFIG) -> frozenset[str]:
+    """Teams the gate does not charge, whatever their quota says.
+
+    A malformed list exempts nobody rather than everybody: a bare string would
+    otherwise iterate into a set of characters, and raising would fail the run
+    open.
+    """
+    with open(path, encoding="utf-8") as handle:
+        loaded = yaml.safe_load(handle) or {}
+
+    teams = loaded.get("teams") or []
+    if not isinstance(teams, list) or not all(isinstance(team, str) for team in teams):
+        print(f"  teams: in {path} is not a list of team names; ignoring it")
+        return frozenset()
+    return frozenset(teams)
+
+
 def assignee_email(issue) -> str | None:
     """The ticket's assignee, as a corporate address.
 
@@ -218,6 +237,7 @@ def gather(
     jira_client: JiraClient,
     config: CodeLockdownConfig,
     exceptions: frozenset[str],
+    teams_exempt: frozenset[str] = frozenset(),
 ) -> Facts | None:
     """Resolve one ticket into the facts `decide()` needs. Read-only.
 
@@ -234,6 +254,18 @@ def gather(
     team = IssueTuple.from_jira_issue(issue).assigned_team
     links = links_seen(issue)
     fix_projects = frozenset(link.key.split("-")[0] for link in links if link.counted)
+    if team in teams_exempt:
+        # Skip the quota lookup — nothing is counted for an exempt team — but
+        # keep the rest, or the log reports findings it never looked for.
+        return Facts(
+            ticket=ticket,
+            team=team,
+            assignee=assignee,
+            exempt=exempt,
+            linked_projects=fix_projects,
+            links=links,
+            exempt_team=True,
+        )
     if team == UNASSIGNED_LABEL:
         return Facts(
             ticket=ticket,
@@ -262,13 +294,14 @@ def evaluate(
     jira_client: JiraClient,
     config: CodeLockdownConfig,
     exceptions: frozenset[str],
+    teams_exempt: frozenset[str] = frozenset(),
 ) -> tuple[Finding, Facts | None]:
     """Decide on the ticket the subject names."""
     ticket = ticket_from_subject(commit_message)
     if ticket is None:
         return Finding(Verdict.UNRESOLVED, "no-ticket", "no ticket id in commit"), None
 
-    facts = gather(ticket, jira_client, config, exceptions)
+    facts = gather(ticket, jira_client, config, exceptions, teams_exempt)
     if facts is None:
         return Finding(Verdict.UNRESOLVED, "not-an-issue", "not a Jira issue"), None
 
@@ -276,12 +309,13 @@ def evaluate(
 
 
 def enforce_requested() -> bool:
-    """Whether to block merges, from the project variable.
+    """Whether to block merges.
 
-    A project variable rather than a code change, so turning the gate on is a
-    config edit.
+    On unless the project variable says otherwise. Infrastructure failures fail
+    open — a Jira outage must not stop merges — but the policy is the other way:
+    an unset variable must not quietly turn the gate back into a dry run.
     """
-    return os.environ.get("MERGE_QUEUE_QUOTA_ENFORCE", "").strip().lower() == "true"
+    return os.environ.get("MERGE_QUEUE_QUOTA_ENFORCE", "true").strip().lower() != "false"
 
 
 def print_audit(finding: Finding, facts: Facts | None) -> None:
@@ -291,7 +325,9 @@ def print_audit(finding: Finding, facts: Facts | None) -> None:
     if facts is None:
         return
     print(f"  ticket    {facts.ticket or '-'}")
-    print(f"  team      {facts.team or '-'}  hot={facts.hot_count}/{facts.hot_limit}")
+    # An exempt team is never counted, so there is no quota to show.
+    quota = f"  hot={facts.hot_count}/{facts.hot_limit}" if facts.hot_count is not None else ""
+    print(f"  team      {facts.team or '-'}{quota}")
     print(f"  assignee  {facts.assignee or '(unassigned)'}  exempt={facts.exempt}")
     print_links(facts.links)
     if finding.verdict is Verdict.BLOCK:
@@ -363,7 +399,11 @@ def main(
     try:
         config = CodeLockdownConfig.from_yaml_config(CODE_LOCKDOWN_CONFIG)
         finding, facts = evaluate(
-            commit_message, JiraClient(JIRA_SERVER, JiraAuth()), config, approved_emails()
+            commit_message,
+            JiraClient(JIRA_SERVER, JiraAuth()),
+            config,
+            approved_emails(),
+            exempt_teams(),
         )
     except Exception as exc:  # noqa: BLE001 - fail open, but never silently
         print(f"unresolved: could not evaluate the commit ({type(exc).__name__}: {exc})")

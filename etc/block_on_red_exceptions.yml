@@ -7,6 +7,12 @@
 # Emails are Jira user names resolved from the display names in that list.
 # `reason` is the workstream the doc records the person against.
 
+# Teams exempt from the gate entirely. Unlike the list below these are not
+# per person, so every ticket assigned to the team passes. The daily
+# Block-on-Red report is unaffected and still counts them.
+teams:
+  - Atlas Stream Processing Engine
+
 exceptions:
   - email: erwin.pe@mongodb.com
     reason: Landlock
