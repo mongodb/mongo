@@ -15,6 +15,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <vector>
 
 #include <boost/move/utility_core.hpp>
 #include <boost/optional/optional.hpp>
@@ -426,6 +427,171 @@ TEST_P(RecordStoreTestWithBatching, SeekAfterEofAndContinue) {
     }
 
     ASSERT_FALSE(cursor->next(maxBatch));
+}
+
+std::vector<RecordId> insertNumberedRecords(RecordStoreHarnessHelper* harnessHelper,
+                                            RecordStore* rs,
+                                            OperationContext* opCtx,
+                                            int n) {
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
+    std::vector<RecordId> locs;
+    for (int i = 0; i < n; i++) {
+        StringBuilder sb;
+        sb << "record " << i;
+        std::string data = sb.str();
+
+        StorageWriteTransaction txn(ru);
+        StatusWith<RecordId> res =
+            rs->insertRecord(opCtx, ru, data.c_str(), data.size() + 1, Timestamp());
+        ASSERT_OK(res.getStatus());
+        locs.push_back(res.getValue());
+        txn.commit();
+    }
+    return locs;
+}
+
+// A seekExact() issued while records are buffered must discard the buffered records.
+TEST_P(RecordStoreTestWithBatching, SeekExactAfterPartialBatchThenNext) {
+    const auto maxBatch = GetParam();
+    const auto harnessHelper(newRecordStoreHarnessHelper());
+    std::unique_ptr<RecordStore> rs(harnessHelper->newRecordStore());
+    ServiceContext::UniqueOperationContext opCtx(harnessHelper->newOperationContext());
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx.get());
+
+    const int nToInsert = 10;
+    const auto locs = insertNumberedRecords(harnessHelper.get(), rs.get(), opCtx.get(), nToInsert);
+
+    auto cursor = rs->getCursor(opCtx.get(), ru);
+    auto record = cursor->next(maxBatch);
+    ASSERT_TRUE(record);
+    ASSERT_EQ(locs[0], record->id);
+
+    record = cursor->seekExact(locs[7]);
+    ASSERT_TRUE(record);
+    ASSERT_EQ(locs[7], record->id);
+
+    record = cursor->next(maxBatch);
+    ASSERT_TRUE(record);
+    ASSERT_EQ(locs[8], record->id);
+}
+
+// A seek() issued while records are buffered must discard the buffered records.
+TEST_P(RecordStoreTestWithBatching, SeekAfterPartialBatchThenNext) {
+    const auto maxBatch = GetParam();
+    const auto harnessHelper(newRecordStoreHarnessHelper());
+    std::unique_ptr<RecordStore> rs(harnessHelper->newRecordStore());
+    ServiceContext::UniqueOperationContext opCtx(harnessHelper->newOperationContext());
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx.get());
+
+    const int nToInsert = 10;
+    const auto locs = insertNumberedRecords(harnessHelper.get(), rs.get(), opCtx.get(), nToInsert);
+
+    auto cursor = rs->getCursor(opCtx.get(), ru);
+    auto record = cursor->next(maxBatch);
+    ASSERT_TRUE(record);
+    ASSERT_EQ(locs[0], record->id);
+
+    record = cursor->seek(locs[7], SeekableRecordCursor::BoundInclusion::kInclude);
+    ASSERT_TRUE(record);
+    ASSERT_EQ(locs[7], record->id);
+
+    record = cursor->next(maxBatch);
+    ASSERT_TRUE(record);
+    ASSERT_EQ(locs[8], record->id);
+}
+
+// If the last returned record is deleted while the cursor is saved, restore() lands on the next
+// record, which next() must return rather than skip.
+TEST_P(RecordStoreTestWithBatching, RestoreAfterLastReturnedRecordDeleted) {
+    const auto maxBatch = GetParam();
+    const auto harnessHelper(newRecordStoreHarnessHelper());
+    std::unique_ptr<RecordStore> rs(harnessHelper->newRecordStore());
+    ServiceContext::UniqueOperationContext opCtx(harnessHelper->newOperationContext());
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx.get());
+
+    const int nToInsert = 10;
+    const auto locs = insertNumberedRecords(harnessHelper.get(), rs.get(), opCtx.get(), nToInsert);
+
+    auto cursor = rs->getCursor(opCtx.get(), ru);
+    for (int i = 0; i < 3; i++) {
+        const auto record = cursor->next(maxBatch);
+        ASSERT_TRUE(record);
+        ASSERT_EQ(locs[i], record->id);
+    }
+
+    cursor->save();
+    {
+        StorageWriteTransaction txn(ru);
+        rs->deleteRecord(opCtx.get(), ru, locs[2]);
+        txn.commit();
+    }
+    cursor->restore(ru);
+
+    for (int i = 3; i < nToInsert; i++) {
+        const auto record = cursor->next(maxBatch);
+        ASSERT_TRUE(record);
+        ASSERT_EQ(locs[i], record->id);
+    }
+    ASSERT_FALSE(cursor->next(maxBatch));
+}
+
+// Passing a different maxBatch to next() must not disturb the order of the returned records, and
+// a maxBatch of 0 must continue from the last returned record.
+TEST_P(RecordStoreTestWithBatching, NextWithChangingMaxBatch) {
+    const auto maxBatch = GetParam();
+    const auto harnessHelper(newRecordStoreHarnessHelper());
+    std::unique_ptr<RecordStore> rs(harnessHelper->newRecordStore());
+    ServiceContext::UniqueOperationContext opCtx(harnessHelper->newOperationContext());
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx.get());
+
+    const int nToInsert = 12;
+    const auto locs = insertNumberedRecords(harnessHelper.get(), rs.get(), opCtx.get(), nToInsert);
+
+    auto cursor = rs->getCursor(opCtx.get(), ru);
+    const size_t batchSizes[] = {maxBatch, 0, maxBatch, 1, 0, maxBatch, maxBatch, 0, maxBatch};
+    int next = 0;
+    for (auto size : batchSizes) {
+        const auto record = cursor->next(size);
+        ASSERT_TRUE(record);
+        ASSERT_EQ(locs[next++], record->id);
+    }
+    while (next < nToInsert) {
+        const auto record = cursor->next(maxBatch);
+        ASSERT_TRUE(record);
+        ASSERT_EQ(locs[next++], record->id);
+    }
+    ASSERT_FALSE(cursor->next(maxBatch));
+}
+
+// A maxBatch of 0 must still return the following record when the last returned record has been
+// deleted.
+TEST_P(RecordStoreTestWithBatching, NextWithZeroMaxBatchAfterLastReturnedRecordDeleted) {
+    const auto maxBatch = GetParam();
+    const auto harnessHelper(newRecordStoreHarnessHelper());
+    std::unique_ptr<RecordStore> rs(harnessHelper->newRecordStore());
+    ServiceContext::UniqueOperationContext opCtx(harnessHelper->newOperationContext());
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx.get());
+
+    const int nToInsert = 10;
+    const auto locs = insertNumberedRecords(harnessHelper.get(), rs.get(), opCtx.get(), nToInsert);
+
+    StorageWriteTransaction txn(ru);
+    auto cursor = rs->getCursor(opCtx.get(), ru);
+    for (int i = 0; i < 3; i++) {
+        const auto record = cursor->next(maxBatch);
+        ASSERT_TRUE(record);
+        ASSERT_EQ(locs[i], record->id);
+    }
+
+    rs->deleteRecord(opCtx.get(), ru, locs[2]);
+
+    for (int i = 3; i < nToInsert; i++) {
+        const auto record = cursor->next(0);
+        ASSERT_TRUE(record);
+        ASSERT_EQ(locs[i], record->id);
+    }
+    ASSERT_FALSE(cursor->next(0));
+    txn.commit();
 }
 
 INSTANTIATE_TEST_SUITE_P(IterTests,

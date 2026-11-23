@@ -31,6 +31,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -584,7 +585,16 @@ protected:
 private:
     void reportOutOfOrderRead(const RecordId& id, bool failWithOutOfOrderForTest) const;
 
+    void _clearBatch();
+    [[nodiscard]] size_t _refreshBatch();
+    [[nodiscard]] Record _getFromBatch();
+
     bool _saveStorageCursorOnDetachFromOperationContext = false;
+    size_t _maxBatch{1};
+    bool _getNextRecordFromBatch{false};
+    size_t _posInBatch{std::numeric_limits<size_t>::max()};
+    std::vector<WT_ITEM> _wtKeys;
+    std::vector<WT_ITEM> _wtValues;
 };
 
 /**
