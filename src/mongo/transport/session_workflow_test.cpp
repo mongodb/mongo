@@ -720,6 +720,14 @@ public:
         return stats;
     }
 
+    // The rate parameter can't go below 1/sec, so set the limiter directly. Powers of two keep the
+    // burst size at exactly one token.
+    void useSingleTokenThatNeverRefills() {
+        constexpr double kRefillSecs = 1 << 30;
+        sessionManager()->getSessionEstablishmentRateLimiter().updateRateParameters(
+            /*refreshRatePerSec=*/1 / kRefillSecs, /*burstCapacitySecs=*/kRefillSecs);
+    }
+
     void waitUntil(std::function<bool()> pred) {
         const auto deadline = Date_t::now() + Minutes{2};
         while (!pred()) {
@@ -752,9 +760,7 @@ private:
 };
 
 TEST_F(ConnectionEstablishmentQueueingTest, RejectEstablishmentWhenQueueingDisabled) {
-    unittest::ServerParameterGuard refreshRate{"ingressConnectionEstablishmentRatePerSec", 1.0};
-    unittest::ServerParameterGuard burstCapacitySecs{
-        "ingressConnectionEstablishmentBurstCapacitySecs", 1};
+    useSingleTokenThatNeverRefills();
 
     // The first session gets a token successfully and calls sourceMessage.
     startSession();
@@ -827,9 +833,7 @@ TEST_F(ConnectionEstablishmentQueueingTest, BypassQueueingEstablishment) {
     unittest::ServerParameterGuard exemptionsGuard(
         "ingressConnectionEstablishmentRateLimiterBypass",
         BSON("ranges" << BSONArray(BSON("0" << ip))));
-    unittest::ServerParameterGuard refreshRate{"ingressConnectionEstablishmentRatePerSec", 1.0};
-    unittest::ServerParameterGuard burstCapacitySecs{
-        "ingressConnectionEstablishmentBurstCapacitySecs", 1};
+    useSingleTokenThatNeverRefills();
 
     // The first session gets a token successfully and calls sourceMessage.
     startSession();
@@ -907,9 +911,7 @@ TEST_F(ConnectionEstablishmentQueueingTest, RateLimitInterruptedOnClientDisconne
  * consulted.
  */
 TEST_F(ConnectionEstablishmentQueueingTest, PreludeCalledBeforeConnectionEstablishmentRateLimiter) {
-    unittest::ServerParameterGuard refreshRate{"ingressConnectionEstablishmentRatePerSec", 1.0};
-    unittest::ServerParameterGuard burstCapacitySecs{
-        "ingressConnectionEstablishmentBurstCapacitySecs", 1};
+    useSingleTokenThatNeverRefills();
 
     // The first session consumes the burst token and completes.
     startSession();
