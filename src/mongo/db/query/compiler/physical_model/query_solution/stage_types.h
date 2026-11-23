@@ -130,6 +130,9 @@ enum [[MONGO_MOD_NEEDS_REPLACEMENT]] StageType {
     STAGE_EXCHANGE,
     // Stage for the DocumentSource to unpack timeseries buckets.
     STAGE_UNPACK_TS_BUCKET,
+
+    // Sentinel value indicating the number of stage types. Must remain the last enum.
+    kNumStageTypes,
 };
 
 inline bool isProjectionStageType(StageType stageType) {

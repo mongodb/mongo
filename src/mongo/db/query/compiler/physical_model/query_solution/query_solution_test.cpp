@@ -11,6 +11,7 @@
 #include "mongo/db/field_ref.h"
 #include "mongo/db/index/multikey_paths.h"
 #include "mongo/db/index_names.h"
+#include "mongo/db/matcher/expression_geo.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
@@ -59,12 +60,6 @@ std::ostream& operator<<(std::ostream& os, FieldAvailability value) {
             return os << "FullyProvided";
     }
     MONGO_UNREACHABLE;
-}
-
-void verifyClone(const QuerySolutionNode& node) {
-    auto clone = node.clone();
-    absl::Hash<QuerySolutionNode> hash{};
-    ASSERT_EQ(hash(*clone), hash(node));
 }
 
 /**
@@ -123,71 +118,9 @@ TEST(QuerySolutionTest, IndexScanBatchingDefaultsToDisabled) {
     ASSERT_FALSE(scan.allowBatching);
 }
 
-TEST(QuerySolutionTest, IndexScanClonePreservesAllFields) {
-    const auto nss = NamespaceString::createNamespaceString_forTest("db.main");
-    CollatorInterfaceMock queryCollator(CollatorInterfaceMock::MockType::kReverseString);
-
-    IndexScanNode scan{nss, buildSimpleIndexEntry(BSON("a" << 1 << "b" << 1))};
-    scan.index.multikey = true;
-    scan.index.multikeyPaths = MultikeyPaths{{0U}, {}};
-    scan.direction = -1;
-    scan.allowBatching = true;
-    scan.addKeyMetadata = true;
-    scan.shouldDedup = true;
-    scan.bounds.isSimpleRange = true;
-    scan.bounds.startKey = BSON("a" << 1 << "b" << 1);
-    scan.bounds.endKey = BSON("a" << 2 << "b" << 2);
-    scan.bounds.boundInclusion = BoundInclusion::kIncludeBothStartAndEndKeys;
-    scan.queryCollator = &queryCollator;
-    scan.multikeyFields.insert("a");
-    scan.sortSet = ProvidedSortSet(BSON("b" << 1), {"a"});
-    OrderedIntervalList oilA{};
-    oilA.name = "a";
-    oilA.intervals.push_back(IndexBoundsBuilder::makePointInterval(BSON("" << 1)));
-    scan.iets.push_back(
-        interval_evaluation_tree::IET::make<interval_evaluation_tree::ConstNode>(oilA));
-    scan.filter = std::make_unique<EqualityMatchExpression>("a"sv, Value(1));
-
-    auto clone = scan.clone();
-    const auto& cloned = static_cast<const IndexScanNode&>(*clone);
-
-    ASSERT_TRUE(cloned.nss == scan.nss);
-    ASSERT_TRUE(cloned.index.identifier == scan.index.identifier);
-    ASSERT_TRUE(cloned.index.keyPattern.woCompare(scan.index.keyPattern) == 0);
-    ASSERT_EQ(cloned.index.multikey, scan.index.multikey);
-    ASSERT_EQ(cloned.index.multikeyPaths, scan.index.multikeyPaths);
-    ASSERT_EQ(cloned.direction, scan.direction);
-    ASSERT_EQ(cloned.allowBatching, scan.allowBatching);
-    ASSERT_EQ(cloned.addKeyMetadata, scan.addKeyMetadata);
-    ASSERT_EQ(cloned.shouldDedup, scan.shouldDedup);
-    ASSERT_TRUE(cloned.bounds == scan.bounds);
-    ASSERT_EQ(cloned.queryCollator, scan.queryCollator);
-    ASSERT_EQ(cloned.multikeyFields, scan.multikeyFields);
-    ASSERT_TRUE(cloned.iets == scan.iets);
-    ASSERT_EQ(cloned.sortSet, scan.sortSet);
-    ASSERT_TRUE(cloned.filter->equivalent(scan.filter.get()));
-}
-
 TEST(QuerySolutionTest, BatchedIndexScanFetchEligibilityDefaultsToFalse) {
     QuerySolution solution;
     ASSERT_FALSE(solution.eligibleForBatchedIndexScanFetch);
-}
-
-TEST(QuerySolutionTest, FetchClonePreservesAllFields) {
-    const auto nss = NamespaceString::createNamespaceString_forTest("db.main");
-    auto child = std::make_unique<IndexScanNode>(nss, buildSimpleIndexEntry(BSON("a" << 1)));
-    FetchNode fetch{std::move(child), nss};
-    fetch.filter = std::make_unique<EqualityMatchExpression>("a"sv, Value(1));
-
-    auto clone = fetch.clone();
-    const auto& cloned = static_cast<const FetchNode&>(*clone);
-
-    ASSERT_TRUE(cloned.nss == fetch.nss);
-    ASSERT_EQ(cloned.getType(), STAGE_FETCH);
-    ASSERT_EQ(cloned.children.size(), 1u);
-    ASSERT_EQ(cloned.children.size(), fetch.children.size());
-    ASSERT_EQ(cloned.children[0]->getType(), fetch.children[0]->getType());
-    ASSERT_TRUE(cloned.filter->equivalent(fetch.filter.get()));
 }
 
 TEST(QuerySolutionTest, BatchedFetchConversionPreservesBaseFieldsAndMovesChild) {
@@ -210,25 +143,6 @@ TEST(QuerySolutionTest, BatchedFetchConversionPreservesBaseFieldsAndMovesChild) 
     ASSERT_EQ(batchedFetch.filter.get(), originalFilter);
     ASSERT_TRUE(batchedFetch.hitScanLimit);
     ASSERT_TRUE(batchedFetch.distribution() == DistributionDesc::roundRobin());
-}
-
-TEST(QuerySolutionTest, BatchedFetchClonePreservesAllFields) {
-    const auto nss = NamespaceString::createNamespaceString_forTest("db.main");
-    auto child = std::make_unique<IndexScanNode>(nss, buildSimpleIndexEntry(BSON("a" << 1)));
-    BatchedFetchNode fetch{std::move(child), nss};
-    fetch.filter = std::make_unique<EqualityMatchExpression>("a"sv, Value(1));
-
-    auto clone = fetch.clone();
-    ASSERT_EQ(clone->getType(), STAGE_BATCHED_FETCH);
-    const auto& cloned = static_cast<const BatchedFetchNode&>(*clone);
-
-    ASSERT_TRUE(cloned.nss == fetch.nss);
-    ASSERT_EQ(cloned.children.size(), 1u);
-    ASSERT_EQ(cloned.children[0]->getType(), fetch.children[0]->getType());
-    ASSERT_NE(cloned.children[0].get(), fetch.children[0].get());
-    ASSERT_TRUE(cloned.filter->equivalent(fetch.filter.get()));
-    ASSERT_NE(cloned.filter.get(), fetch.filter.get());
-    verifyClone(fetch);
 }
 
 TEST(QuerySolutionTest, BatchedFetchProvidesFetchedFields) {
@@ -342,8 +256,6 @@ TEST(QuerySolutionTest, SimpleRangeNoneEqual) {
     ASSERT(node.providedSorts().contains(BSON("a" << 1 << "b" << 1)));
     ASSERT(node.providedSorts().contains(BSON("a" << 1)));
     ASSERT_FALSE(node.providedSorts().contains(BSON("b" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b: 1, c: 1, d: 1, e: 1}
@@ -373,8 +285,6 @@ TEST(QuerySolutionTest, SimpleRangeSomeEqual) {
     ASSERT(node.providedSorts().contains(BSON("c" << 1 << "d" << 1 << "e" << 1)));
     ASSERT(node.providedSorts().contains(BSON("c" << 1 << "d" << 1)));
     ASSERT(node.providedSorts().contains(BSON("c" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b: 1, c: 1, d: 1, e: 1}
@@ -434,8 +344,6 @@ TEST(QuerySolutionTest, IntervalListAllPoints) {
     ASSERT(node.providedSorts().contains(BSON("d" << 1 << "e" << -1)));
     ASSERT(node.providedSorts().contains(BSON("b" << 1 << "c" << -1 << "d" << 1 << "e" << 1)));
     ASSERT(node.providedSorts().contains(BSON("a" << 1 << "b" << 1 << "c" << 1 << "d" << -1)));
-
-    verifyClone(node);
 }
 
 
@@ -489,8 +397,6 @@ TEST(QuerySolutionTest, IntervalListNoPoints) {
     ASSERT(node.providedSorts().contains(BSON("a" << 1 << "b" << 1 << "c" << 1)));
     ASSERT(node.providedSorts().contains(BSON("a" << 1 << "b" << 1)));
     ASSERT(node.providedSorts().contains(BSON("a" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b: 1, c: 1, d: 1, e: 1}
@@ -551,8 +457,6 @@ TEST(QuerySolutionTest, IntervalListSomePoints) {
     ASSERT(node.providedSorts().contains(BSON("a" << -1 << "c" << 1 << "d" << 1 << "b" << 1)));
     ASSERT(node.providedSorts().contains(BSON("c" << 1 << "b" << -1 << "d" << 1 << "a" << 1)));
     ASSERT_FALSE(node.providedSorts().contains(BSON("a" << 1 << "d" << 1)));
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, GetFieldsWithStringBoundsIdentifiesFieldsContainingStrings) {
@@ -740,8 +644,6 @@ TEST(QuerySolutionTest, IndexScanNodeRemovesNonMatchingCollatedFieldsFromSortsOn
     auto sorts = node.providedSorts();
     ASSERT_EQ(sorts, ProvidedSortSet(BSON("a" << 1), {}));
     ASSERT_TRUE(sorts.contains(BSON("a" << 1)));
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, IndexScanNodeGetFieldsWithStringBoundsCorrectlyHandlesEndKeyInclusive) {
@@ -773,8 +675,6 @@ TEST(QuerySolutionTest, IndexScanNodeGetFieldsWithStringBoundsCorrectlyHandlesEn
     ASSERT_TRUE(sorts.contains(BSON("a" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "b" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("b" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1}
@@ -796,8 +696,6 @@ TEST(QuerySolutionTest, IndexScanNodeRemovesCollatedFieldsFromSortsIfCollationDi
     auto sorts = node.providedSorts();
     ASSERT_EQ(sorts, kEmptySet);
     ASSERT_FALSE(sorts.contains(BSON("a" << 1)));
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, IndexScanNodeDoesNotRemoveCollatedFieldsFromSortsIfCollationMatches) {
@@ -817,8 +715,6 @@ TEST(QuerySolutionTest, IndexScanNodeDoesNotRemoveCollatedFieldsFromSortsIfColla
     ASSERT_EQ(sorts, ProvidedSortSet(BSON("a" << 1), {}));
 
     ASSERT_TRUE(sorts.contains(BSON("a" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b: "hashed", c: 1}
@@ -858,8 +754,6 @@ TEST(QuerySolutionTest, HashedIndexScanNodeTruncatesSort) {
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "b" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "c" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("b" << 1 << "c" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b: "hashed", c: 1}
@@ -898,8 +792,6 @@ TEST(QuerySolutionTest, HashedIndexScanNodeTruncatesSortUnlessFollowedByEquality
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "b" << 1)));
     ASSERT(sorts.contains(BSON("a" << 1 << "c" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("b" << 1 << "c" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b: "hashed", c: 1}
@@ -938,8 +830,6 @@ TEST(QuerySolutionTest, HashedIndexScanNodeDoesNotTruncateSortWhenEquality) {
     ASSERT(sorts.contains(BSON("a" << 1 << "b" << 1)));
     ASSERT(sorts.contains(BSON("a" << 1 << "c" << 1)));
     ASSERT(sorts.contains(BSON("b" << 1 << "c" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b: "hashed", c: 1}
@@ -982,8 +872,6 @@ TEST(QuerySolutionTest, HashedIndexScanNodeDoesTruncatesSortWhenCollationDoesntM
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "b" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "c" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("b" << 1 << "c" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b: "hashed", c: 1}
@@ -1031,8 +919,6 @@ TEST(QuerySolutionTest,
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "b" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "c" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("b" << 1 << "c" << 1)));
-
-    verifyClone(node);
 }
 
 // Expanded wildcard index: {a: 1, b.$**: 1, c: 1}
@@ -1090,8 +976,6 @@ TEST(QuerySolutionTest, WildcardIndexSupportsSortWhenIndexOnlyNeedsToLookAtOnePa
     ASSERT(sorts.contains(BSON("b.d" << 1 << "c" << 1)));
     ASSERT(sorts.contains(BSON("a" << 1 << "b.d" << 1 << "c" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "c" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b.$**: 1, c: 1}
@@ -1260,8 +1144,6 @@ TEST(QuerySolutionTest, WildcardIndexDoesNotSupportSortWhenCollationDoesntMatchW
     ASSERT_FALSE(sorts.contains(BSON("b.d" << 1 << "c" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "b.d" << 1 << "c" << 1)));
     ASSERT_FALSE(sorts.contains(BSON("a" << 1 << "c" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a: 1, b: 1, c: 1, d: 1, e: 1}
@@ -1316,8 +1198,6 @@ TEST(QuerySolutionTest, CompoundIndexWithNonMatchingCollationFiltersAllSortsWith
     ASSERT(node.providedSorts().contains(BSON("a" << 1 << "c" << 1)));
     ASSERT_FALSE(node.providedSorts().contains(BSON("a" << 1 << "c" << 1 << "d" << 1)));
     ASSERT_FALSE(node.providedSorts().contains(BSON("a" << 1 << "c" << 1 << "e" << 1)));
-
-    verifyClone(node);
 }
 
 // Index: {a : 1}
@@ -1338,8 +1218,6 @@ TEST(QuerySolutionTest, IndexScanNodeWithNonMatchingCollationFiltersObjectField)
     node.computeProperties();
 
     ASSERT_EQ(node.providedSorts(), kEmptySet);
-
-    verifyClone(node);
 }
 
 // Index: {a : 1}
@@ -1360,8 +1238,6 @@ TEST(QuerySolutionTest, IndexScanNodeWithNonMatchingCollationFiltersArrayField) 
     node.computeProperties();
 
     ASSERT_EQ(node.providedSorts(), kEmptySet);
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, WithNonMatchingCollatorAndNoEqualityPrefixSortsAreNotDuplicated) {
@@ -1389,8 +1265,6 @@ TEST(QuerySolutionTest, WithNonMatchingCollatorAndNoEqualityPrefixSortsAreNotDup
     // Expected sort orders
     ASSERT_EQ(node.providedSorts(), ProvidedSortSet(BSON("a" << 1), {}));
     ASSERT(node.providedSorts().contains(BSON("a" << 1)));
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, IndexScanNodeHasFieldIncludesStringFieldWhenNoCollator) {
@@ -1413,8 +1287,6 @@ TEST(QuerySolutionTest, IndexScanNodeHasFieldIncludesStringFieldWhenNoCollator) 
 
     ASSERT_TRUE(node.hasField("a"));
     ASSERT_TRUE(node.hasField("b"));
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, IndexScanNodeHasFieldIncludesSimpleBoundsStringFieldWhenNoCollator) {
@@ -1428,8 +1300,6 @@ TEST(QuerySolutionTest, IndexScanNodeHasFieldIncludesSimpleBoundsStringFieldWhen
 
     ASSERT_TRUE(node.hasField("a"));
     ASSERT_TRUE(node.hasField("b"));
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, IndexScanNodeHasFieldExcludesStringFieldWhenIndexHasCollator) {
@@ -1455,8 +1325,6 @@ TEST(QuerySolutionTest, IndexScanNodeHasFieldExcludesStringFieldWhenIndexHasColl
 
     ASSERT_TRUE(node.hasField("a"));
     ASSERT_FALSE(node.hasField("b"));
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, IndexScanNodeHasFieldExcludesSimpleBoundsStringFieldWhenIndexHasCollator) {
@@ -1472,8 +1340,6 @@ TEST(QuerySolutionTest, IndexScanNodeHasFieldExcludesSimpleBoundsStringFieldWhen
 
     ASSERT_TRUE(node.hasField("a"));
     ASSERT_FALSE(node.hasField("b"));
-
-    verifyClone(node);
 }
 
 auto createMatchExprAndProjection(const BSONObj& query, const BSONObj& projObj) {
@@ -1575,8 +1441,6 @@ TEST(QuerySolutionTest, NonMultikeyIndexWithoutPathLevelInfoCanCoverItsFields) {
     ASSERT_FALSE(node->hasField("b.c"));
     ASSERT_FALSE(node->hasField("b"));
     ASSERT_FALSE(node->hasField("e"));
-
-    verifyClone(*node);
 }
 
 TEST(QuerySolutionTest, NonMultikeyIndexWithPathLevelInfoCanCoverItsFields) {
@@ -1590,8 +1454,6 @@ TEST(QuerySolutionTest, NonMultikeyIndexWithPathLevelInfoCanCoverItsFields) {
     ASSERT_FALSE(node->hasField("b.c"));
     ASSERT_FALSE(node->hasField("b"));
     ASSERT_FALSE(node->hasField("e"));
-
-    verifyClone(*node);
 }
 
 TEST(QuerySolutionTest, MultikeyIndexWithoutPathLevelInfoCannotCoverAnyFields) {
@@ -1605,8 +1467,6 @@ TEST(QuerySolutionTest, MultikeyIndexWithoutPathLevelInfoCannotCoverAnyFields) {
     ASSERT_FALSE(node->hasField("b.c"));
     ASSERT_FALSE(node->hasField("b"));
     ASSERT_FALSE(node->hasField("e"));
-
-    verifyClone(*node);
 }
 
 TEST(QuerySolutionTest, MultikeyIndexWithPathLevelInfoCanCoverNonMultikeyFields) {
@@ -1793,8 +1653,6 @@ TEST(QuerySolutionTest, NodeIdsAssignedInPostOrderFashionStartingFromOne) {
     ASSERT_EQ(orNode->children[0]->nodeId(), 0u);
     ASSERT_EQ(orNode->children[1]->nodeId(), 0u);
 
-    verifyClone(*orNode);
-
     auto querySolution = std::make_unique<QuerySolution>();
     querySolution->setRoot(std::move(orNode));
     auto root = querySolution->root();
@@ -1834,8 +1692,6 @@ TEST(QuerySolutionTest, GroupNodeWithIndexScan) {
     ASSERT_EQ(node.getFieldAvailability("any_field"), FieldAvailability::kNotProvided);
 
     ASSERT_STRING_CONTAINS(node.toString(), "GROUP");
-
-    verifyClone(node);
 }
 
 std::unique_ptr<GroupNode> makeGroupNodeForToStringTest(
@@ -1873,6 +1729,9 @@ TEST(QuerySolutionTest, GroupNodeToString) {
               R"gold(GROUP
 ---key = {a: "$a", b: "$b"}
 ---accs = [{sum: {$sum: "$a"}}, {cnt: {$sum: {$const: 1}}}]
+---doingMerge = 0
+---willBeMerged = 0
+---shouldProduceBson = 0
 ---nodeId = 0
 ---fetched = 1
 ---sortedByDiskLoc = 0
@@ -1906,6 +1765,9 @@ TEST(QuerySolutionTest, GroupNodeToStringWithSingleFieldKey) {
               R"gold(GROUP
 ---key = {a: "$a"}
 ---accs = [{sum: {$sum: "$a"}}, {cnt: {$sum: {$const: 1}}}]
+---doingMerge = 0
+---willBeMerged = 0
+---shouldProduceBson = 0
 ---nodeId = 0
 ---fetched = 1
 ---sortedByDiskLoc = 0
@@ -1939,6 +1801,9 @@ TEST(QuerySolutionTest, GroupNodeToStringWithNestedDocumentKey) {
               R"gold(GROUP
 ---key = {x: {y: "$a"}}
 ---accs = [{sum: {$sum: "$a"}}, {cnt: {$sum: {$const: 1}}}]
+---doingMerge = 0
+---willBeMerged = 0
+---shouldProduceBson = 0
 ---nodeId = 0
 ---fetched = 1
 ---sortedByDiskLoc = 0
@@ -1974,6 +1839,9 @@ TEST(QuerySolutionTest, GroupNodeToStringWithArrayKey) {
               R"gold(GROUP
 ---key = {_id: ["$a", "$b"]}
 ---accs = [{sum: {$sum: "$a"}}, {cnt: {$sum: {$const: 1}}}]
+---doingMerge = 0
+---willBeMerged = 0
+---shouldProduceBson = 0
 ---nodeId = 0
 ---fetched = 1
 ---sortedByDiskLoc = 0
@@ -2009,6 +1877,9 @@ TEST(QuerySolutionTest, GroupNodeToStringWithNonArrayIdFields) {
 ---key = {a: "$a", b: "$b"}
 ---accs = [{sum: {$sum: "$a"}}, {cnt: {$sum: {$const: 1}}}]
 ---nonArrayIdFields = [_id.a, _id.b]
+---doingMerge = 0
+---willBeMerged = 0
+---shouldProduceBson = 0
 ---nodeId = 0
 ---fetched = 1
 ---sortedByDiskLoc = 0
@@ -2078,14 +1949,6 @@ TEST(QuerySolutionTest, StreamingGroupNodeWithIndexScan) {
 
     auto asString = node.toString();
     ASSERT_STRING_CONTAINS(asString, "STREAMING_GROUP");
-
-    node.nonArrayIdFields = {"_id"};
-    auto clone = node.clone();
-    ASSERT_EQ(clone->getType(), StageType::STAGE_STREAMING_GROUP);
-    auto* clonedStreamingGroup = static_cast<StreamingGroupNode*>(clone.get());
-    ASSERT_EQ(clonedStreamingGroup->nonArrayIdFields, node.nonArrayIdFields);
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, StreamingGroupNodeToString) {
@@ -2116,6 +1979,9 @@ TEST(QuerySolutionTest, StreamingGroupNodeToString) {
               R"gold(STREAMING_GROUP
 ---key = {a: "$a", b: "$b"}
 ---accs = [{sum: {$sum: "$a"}}, {cnt: {$sum: {$const: 1}}}]
+---doingMerge = 0
+---willBeMerged = 0
+---shouldProduceBson = 0
 ---nodeId = 0
 ---fetched = 1
 ---sortedByDiskLoc = 0
@@ -2146,8 +2012,6 @@ TEST(QuerySolutionTest, EqLookupNodeWithIndexScan) {
     scanNode->bounds.startKey = BSON("a" << 1 << "b" << 1);
     scanNode->bounds.endKey = BSON("a" << 1 << "b" << 1);
 
-    verifyClone(*scanNode);
-
     std::vector<std::unique_ptr<QuerySolutionNode>> children;
     children.emplace_back(std::move(scanNode));
     children.emplace_back(std::make_unique<CollectionScanNode>(foreignColl));
@@ -2171,8 +2035,6 @@ TEST(QuerySolutionTest, EqLookupNodeWithIndexScan) {
     ASSERT_EQ(node.getFieldAvailability("as"), FieldAvailability::kNotProvided);
     ASSERT_EQ(node.getFieldAvailability("a"), child->getFieldAvailability("a"));
     ASSERT_EQ(node.getFieldAvailability("b"), child->getFieldAvailability("b"));
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, EqLookupNodeWithIndexScanFieldOverwrite) {
@@ -2191,8 +2053,6 @@ TEST(QuerySolutionTest, EqLookupNodeWithIndexScanFieldOverwrite) {
                                          << "1");
     scanNode->bounds.endKey = BSON("a" << 1 << "b" << 1 << "c"
                                        << "1");
-
-    verifyClone(*scanNode);
 
     std::vector<std::unique_ptr<QuerySolutionNode>> children;
     children.emplace_back(std::move(scanNode));
@@ -2215,8 +2075,6 @@ TEST(QuerySolutionTest, EqLookupNodeWithIndexScanFieldOverwrite) {
     ASSERT_EQ(node.getFieldAvailability("b"), FieldAvailability::kNotProvided);
     ASSERT_EQ(node.getFieldAvailability("c"), child->getFieldAvailability("c"));
     ASSERT_EQ(node.getFieldAvailability("other"), child->getFieldAvailability("other"));
-
-    verifyClone(node);
 }
 
 TEST(QuerySolutionTest, ProvidedSortSetOutputStreamOperator) {
@@ -2319,7 +2177,6 @@ TEST(QuerySolutionTest, AssertSameHashes) {
     ASSERT(makeQs()->hash() == makeQs()->hash());
 
     auto solution = makeQs();
-    verifyClone(*solution->root());
 }
 
 TEST(QuerySolutionTest, AssertSameHashesForIdenticalBinaryJoins) {
@@ -2339,7 +2196,6 @@ TEST(QuerySolutionTest, AssertSameHashesForIdenticalBinaryJoins) {
     ASSERT_EQ(makeHJ()->hash(), makeHJ()->hash());
 
     auto solution = makeHJ();
-    verifyClone(*solution->root());
 }
 
 TEST(QuerySolutionTest, AssertDifferentHashesForMirroredBinaryJoins) {
@@ -2601,8 +2457,6 @@ TEST(QuerySolutionTest, GetFirstNodeByTypeFindsFirstAndCountsWhenSeveral) {
     ASSERT(firstLimitNodeLimitValue != secondLimitNode->limit);
     auto skipNode = std::make_unique<SkipNode>(
         std::move(secondLimitNode), 9ll, LimitSkipParameterization::Disabled);
-
-    verifyClone(*skipNode);
 
     QuerySolution qs;
     qs.setRoot(std::move(skipNode));

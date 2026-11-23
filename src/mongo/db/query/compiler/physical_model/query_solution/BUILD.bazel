@@ -21,6 +21,7 @@ mongo_cc_library(
         "//src/mongo/db:query_expressions",
         "//src/mongo/db/pipeline:accumulator",
         "//src/mongo/db/query:query_knobs",
+        "//src/mongo/db/query:record_id_range",
         "//src/mongo/db/query/compiler/metadata:query_metadata",
         "//src/mongo/db/query/compiler/optimizer/index_bounds_builder",
         "//src/mongo/db/query/compiler/optimizer/join:join_predicate",
@@ -30,7 +31,10 @@ mongo_cc_library(
 
 mongo_cc_unit_test(
     name = "query_solution_test",
-    srcs = ["query_solution_test.cpp"],
+    srcs = [
+        "query_solution_clone_test.cpp",
+        "query_solution_test.cpp",
+    ],
     tags = ["mongo_unittest_sixth_group"],
     deps = [
         ":query_solution",

@@ -144,6 +144,8 @@ bool isNodeUnsupportedByCBR(StageType type) {
         case STAGE_SKIP: {
             return false;
         }
+        case kNumStageTypes:
+            break;
     }
     MONGO_UNREACHABLE_TASSERT(12039703);
 }
@@ -214,6 +216,8 @@ bool isNodeUnexpectedByCBR(StageType type) {
         case STAGE_SKIP: {
             return false;
         }
+        case kNumStageTypes:
+            break;
     }
     MONGO_UNREACHABLE_TASSERT(12039704);
 }

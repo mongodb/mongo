@@ -1396,7 +1396,7 @@ struct SortNode : public QuerySolutionNodeWithSortSet {
     size_t limit;
     // Enables or disables parameterization of limit value. Must be enabled iff this is a part of
     // find command (possibly after agg pushdown).
-    LimitSkipParameterization canBeParameterized;
+    LimitSkipParameterization canBeParameterized = LimitSkipParameterization::Disabled;
 
     bool addSortKeyMetadata = false;
 
@@ -1485,7 +1485,7 @@ struct LimitNode : public QuerySolutionNode {
     long long limit;
     // Enables or disables parameterization of limit value. Must be enabled iff this is a part of
     // find command (possibly after agg pushdown).
-    LimitSkipParameterization canBeParameterized;
+    LimitSkipParameterization canBeParameterized = LimitSkipParameterization::Disabled;
 };
 
 struct SkipNode : public QuerySolutionNode {
@@ -1526,7 +1526,7 @@ struct SkipNode : public QuerySolutionNode {
     long long skip;
     // Enables or disables parameterization of limit value. Must be enabled iff this is a part of
     // find command (possibly after agg pushdown).
-    LimitSkipParameterization canBeParameterized;
+    LimitSkipParameterization canBeParameterized = LimitSkipParameterization::Disabled;
 };
 
 struct GeoNear2DNode : public QuerySolutionNodeWithSortSet {
@@ -2269,9 +2269,7 @@ struct UnpackTsBucketNode : public QuerySolutionNode {
         return STAGE_UNPACK_TS_BUCKET;
     }
 
-    void appendToString(str::stream* ss, int indent) const override {
-        *ss << "UNPACK_TS_BUCKET\n";
-    }
+    void appendToString(str::stream* ss, int indent) const override;
 
     bool fetched() const override {
         return children[0]->fetched();

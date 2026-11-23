@@ -472,6 +472,60 @@ void CollectionScanNode::appendToString(str::stream* ss, int indent) const {
         addIndent(ss, indent + 1);
         *ss << "filter = " << filter->debugString();
     }
+    // The remaining fields are printed only when they differ from their default.
+    if (!rangeList.isUnbounded()) {
+        addIndent(ss, indent + 1);
+        *ss << "rangeList = " << rangeList.toBSONArray() << '\n';
+    }
+    if (clusteredIndex) {
+        addIndent(ss, indent + 1);
+        *ss << "clusteredIndex = " << clusteredIndex->toBSON() << '\n';
+    }
+    if (hasCompatibleCollation) {
+        addIndent(ss, indent + 1);
+        *ss << "hasCompatibleCollation = " << hasCompatibleCollation << '\n';
+    }
+    if (requestResumeToken) {
+        addIndent(ss, indent + 1);
+        *ss << "requestResumeToken = " << requestResumeToken << '\n';
+    }
+    if (resumeScanPoint) {
+        addIndent(ss, indent + 1);
+        *ss << "resumeScanPoint = {recordId: " << resumeScanPoint->recordId
+            << ", tolerateKeyNotFound: " << resumeScanPoint->tolerateKeyNotFound << "}\n";
+    }
+    if (tailable) {
+        addIndent(ss, indent + 1);
+        *ss << "tailable = " << tailable << '\n';
+    }
+    if (shouldTrackLatestOplogTimestamp) {
+        addIndent(ss, indent + 1);
+        *ss << "shouldTrackLatestOplogTimestamp = " << shouldTrackLatestOplogTimestamp << '\n';
+    }
+    if (assertTsHasNotFallenOff) {
+        addIndent(ss, indent + 1);
+        *ss << "assertTsHasNotFallenOff = " << assertTsHasNotFallenOff->toString() << '\n';
+    }
+    if (direction != 1) {
+        addIndent(ss, indent + 1);
+        *ss << "direction = " << direction << '\n';
+    }
+    if (isClustered) {
+        addIndent(ss, indent + 1);
+        *ss << "isClustered = " << isClustered << '\n';
+    }
+    if (isOplog) {
+        addIndent(ss, indent + 1);
+        *ss << "isOplog = " << isOplog << '\n';
+    }
+    if (shouldWaitForOplogVisibility) {
+        addIndent(ss, indent + 1);
+        *ss << "shouldWaitForOplogVisibility = " << shouldWaitForOplogVisibility << '\n';
+    }
+    if (stopApplyingFilterAfterFirstMatch) {
+        addIndent(ss, indent + 1);
+        *ss << "stopApplyingFilterAfterFirstMatch = " << stopApplyingFilterAfterFirstMatch << '\n';
+    }
     addCommon(ss, indent);
 }
 
@@ -638,6 +692,10 @@ void OrNode::appendToString(str::stream* ss, int indent) const {
         addIndent(ss, indent + 1);
         *ss << " filter = " << filter->debugString() << '\n';
     }
+    if (!dedup) {
+        addIndent(ss, indent + 1);
+        *ss << "dedup = " << dedup << '\n';
+    }
     addCommon(ss, indent);
     for (size_t i = 0; i < children.size(); ++i) {
         addIndent(ss, indent + 1);
@@ -695,6 +753,12 @@ void MergeSortNode::appendToString(str::stream* ss, int indent) const {
     if (nullptr != filter) {
         addIndent(ss, indent + 1);
         *ss << " filter = " << filter->debugString() << '\n';
+    }
+    addIndent(ss, indent + 1);
+    *ss << "sort = " << sort << '\n';
+    if (!dedup) {
+        addIndent(ss, indent + 1);
+        *ss << "dedup = " << dedup << '\n';
     }
     addCommon(ss, indent);
     for (size_t i = 0; i < children.size(); ++i) {
@@ -1421,6 +1485,8 @@ void UnwindNode::appendToString(str::stream* ss, int indent) const {
     addIndent(ss, indent);
     *ss << "UNWIND\n";
     addIndent(ss, indent + 1);
+    *ss << "fieldPath = " << spec.fieldPath.fullPath() << "\n";
+    addIndent(ss, indent + 1);
     *ss << "preserveNullAndEmptyArrays = " << spec.preserveNullAndEmptyArrays << "\n";
     if (spec.indexPath) {
         addIndent(ss, indent + 1);
@@ -1567,6 +1633,14 @@ void SortNode::appendToString(str::stream* ss, int indent) const {
     *ss << "pattern = " << pattern.toString() << '\n';
     addIndent(ss, indent + 1);
     *ss << "limit = " << limit << '\n';
+    addIndent(ss, indent + 1);
+    *ss << "canBeParameterized = " << static_cast<bool>(canBeParameterized) << '\n';
+    addIndent(ss, indent + 1);
+    *ss << "maxMemoryUsageBytes = " << maxMemoryUsageBytes << '\n';
+    if (addSortKeyMetadata) {
+        addIndent(ss, indent + 1);
+        *ss << "addSortKeyMetadata = " << addSortKeyMetadata << '\n';
+    }
     addCommon(ss, indent);
     addIndent(ss, indent + 1);
     *ss << "Child:" << '\n';
@@ -1605,6 +1679,8 @@ void LimitNode::appendToString(str::stream* ss, int indent) const {
     addIndent(ss, indent + 1);
     *ss << "limit = " << limit << '\n';
     addIndent(ss, indent + 1);
+    *ss << "canBeParameterized = " << static_cast<bool>(canBeParameterized) << '\n';
+    addIndent(ss, indent + 1);
     addCommon(ss, indent);
     addIndent(ss, indent + 1);
     *ss << "Child:" << '\n';
@@ -1630,6 +1706,8 @@ void SkipNode::appendToString(str::stream* ss, int indent) const {
     *ss << "SKIP\n";
     addIndent(ss, indent + 1);
     *ss << "skip= " << skip << '\n';
+    addIndent(ss, indent + 1);
+    *ss << "canBeParameterized = " << static_cast<bool>(canBeParameterized) << '\n';
     addCommon(ss, indent);
     addIndent(ss, indent + 1);
     *ss << "Child:" << '\n';
@@ -1659,11 +1737,23 @@ void GeoNear2DNode::appendToString(str::stream* ss, int indent) const {
     addIndent(ss, indent);
     *ss << "GEO_NEAR_2D\n";
     addIndent(ss, indent + 1);
+    *ss << "ns = " << toStringForLogging(nss) << '\n';
+    addIndent(ss, indent + 1);
     *ss << "name = " << index.identifier.catalogName << '\n';
     addIndent(ss, indent + 1);
     *ss << "keyPattern = " << index.keyPattern.toString() << '\n';
     addCommon(ss, indent);
+    *ss << "baseBounds = " << baseBounds.toString(index.collator != nullptr) << '\n';
+    addIndent(ss, indent + 1);
     *ss << "nearQuery = " << nq->toString() << '\n';
+    if (addPointMeta) {
+        addIndent(ss, indent + 1);
+        *ss << "addPointMeta = " << addPointMeta << '\n';
+    }
+    if (addDistMeta) {
+        addIndent(ss, indent + 1);
+        *ss << "addDistMeta = " << addDistMeta << '\n';
+    }
     if (nullptr != filter) {
         addIndent(ss, indent + 1);
         *ss << " filter = " << filter->debugString();
@@ -1697,6 +1787,8 @@ void GeoNear2DSphereNode::appendToString(str::stream* ss, int indent) const {
     addIndent(ss, indent);
     *ss << "GEO_NEAR_2DSPHERE\n";
     addIndent(ss, indent + 1);
+    *ss << "ns = " << toStringForLogging(nss) << '\n';
+    addIndent(ss, indent + 1);
     *ss << "name = " << index.identifier.catalogName << '\n';
     addIndent(ss, indent + 1);
     *ss << "keyPattern = " << index.keyPattern.toString() << '\n';
@@ -1704,6 +1796,14 @@ void GeoNear2DSphereNode::appendToString(str::stream* ss, int indent) const {
     *ss << "baseBounds = " << baseBounds.toString(index.collator != nullptr) << '\n';
     addIndent(ss, indent + 1);
     *ss << "nearQuery = " << nq->toString() << '\n';
+    if (addPointMeta) {
+        addIndent(ss, indent + 1);
+        *ss << "addPointMeta = " << addPointMeta << '\n';
+    }
+    if (addDistMeta) {
+        addIndent(ss, indent + 1);
+        *ss << "addDistMeta = " << addDistMeta << '\n';
+    }
     if (nullptr != filter) {
         addIndent(ss, indent + 1);
         *ss << " filter = " << filter->debugString();
@@ -1763,6 +1863,8 @@ void DistinctNode::appendToString(str::stream* ss, int indent) const {
     addIndent(ss, indent);
     *ss << "DISTINCT\n";
     addIndent(ss, indent + 1);
+    *ss << "ns = " << toStringForLogging(nss) << '\n';
+    addIndent(ss, indent + 1);
     *ss << "name = " << index.identifier.catalogName << '\n';
     addIndent(ss, indent + 1);
     *ss << "keyPattern = " << index.keyPattern << '\n';
@@ -1770,6 +1872,26 @@ void DistinctNode::appendToString(str::stream* ss, int indent) const {
     *ss << "direction = " << direction << '\n';
     addIndent(ss, indent + 1);
     *ss << "bounds = " << bounds.toString(index.collator != nullptr) << '\n';
+    if (fieldNo != 0) {
+        addIndent(ss, indent + 1);
+        *ss << "fieldNo = " << fieldNo << '\n';
+    }
+    if (isShardFiltering) {
+        addIndent(ss, indent + 1);
+        *ss << "isShardFiltering = " << isShardFiltering << '\n';
+    }
+    if (isFetching) {
+        addIndent(ss, indent + 1);
+        *ss << "isFetching = " << isFetching << '\n';
+    }
+    if (unwindsArrays) {
+        addIndent(ss, indent + 1);
+        *ss << "unwindsArrays = " << unwindsArrays << '\n';
+    }
+    if (queryCollator) {
+        addIndent(ss, indent + 1);
+        *ss << "queryCollator = " << queryCollator->getSpec().toBSON() << '\n';
+    }
 }
 
 std::unique_ptr<QuerySolutionNode> DistinctNode::clone() const {
@@ -1804,13 +1926,23 @@ void CountScanNode::appendToString(str::stream* ss, int indent) const {
     addIndent(ss, indent);
     *ss << "COUNT\n";
     addIndent(ss, indent + 1);
+    *ss << "ns = " << toStringForLogging(nss) << '\n';
+    addIndent(ss, indent + 1);
     *ss << "name = " << index.identifier.catalogName << '\n';
     addIndent(ss, indent + 1);
     *ss << "keyPattern = " << index.keyPattern << '\n';
     addIndent(ss, indent + 1);
     *ss << "startKey = " << startKey << '\n';
     addIndent(ss, indent + 1);
+    *ss << "startKeyInclusive = " << startKeyInclusive << '\n';
+    addIndent(ss, indent + 1);
     *ss << "endKey = " << endKey << '\n';
+    addIndent(ss, indent + 1);
+    *ss << "endKeyInclusive = " << endKeyInclusive << '\n';
+    if (!iets.empty()) {
+        addIndent(ss, indent + 1);
+        *ss << "iets = " << ietsToString(index, iets) << '\n';
+    }
 }
 
 std::unique_ptr<QuerySolutionNode> CountScanNode::clone() const {
@@ -1833,6 +1965,8 @@ std::unique_ptr<QuerySolutionNode> CountScanNode::clone() const {
 void EofNode::appendToString(str::stream* ss, int indent) const {
     addIndent(ss, indent);
     *ss << "EOF\n";
+    addIndent(ss, indent + 1);
+    *ss << "type = " << eof_node::typeStr(type) << '\n';
 }
 
 std::unique_ptr<QuerySolutionNode> EofNode::clone() const {
@@ -1850,6 +1984,10 @@ void TextOrNode::appendToString(str::stream* ss, int indent) const {
     if (nullptr != filter) {
         addIndent(ss, indent + 1);
         *ss << " filter = " << filter->debugString() << '\n';
+    }
+    if (!dedup) {
+        addIndent(ss, indent + 1);
+        *ss << "dedup = " << dedup << '\n';
     }
     addCommon(ss, indent);
     for (size_t i = 0; i < children.size(); ++i) {
@@ -1874,6 +2012,8 @@ void TextMatchNode::appendToString(str::stream* ss, int indent) const {
     addIndent(ss, indent);
     *ss << "TEXT_MATCH\n";
     addIndent(ss, indent + 1);
+    *ss << "ns = " << toStringForLogging(nss) << '\n';
+    addIndent(ss, indent + 1);
     *ss << "name = " << index.identifier.catalogName << '\n';
     addIndent(ss, indent + 1);
     *ss << "keyPattern = " << index.keyPattern.toString() << '\n';
@@ -1887,6 +2027,8 @@ void TextMatchNode::appendToString(str::stream* ss, int indent) const {
     *ss << "diacriticSensitive= " << ftsQuery->getDiacriticSensitive() << '\n';
     addIndent(ss, indent + 1);
     *ss << "indexPrefix = " << indexPrefix.toString() << '\n';
+    addIndent(ss, indent + 1);
+    *ss << "numPrefixFields = " << numPrefixFields << '\n';
     addIndent(ss, indent + 1);
     *ss << "wantTextScorex = " << wantTextScore << '\n';
     if (nullptr != filter) {
@@ -1942,6 +2084,12 @@ void GroupNode::appendToString(str::stream* ss, int indent) const {
         addIndent(ss, indent + 1);
         *ss << "eligibleForStreamingGroup = true" << '\n';
     }
+    addIndent(ss, indent + 1);
+    *ss << "doingMerge = " << doingMerge << '\n';
+    addIndent(ss, indent + 1);
+    *ss << "willBeMerged = " << willBeMerged << '\n';
+    addIndent(ss, indent + 1);
+    *ss << "shouldProduceBson = " << shouldProduceBson << '\n';
     addCommon(ss, indent);
     addIndent(ss, indent + 1);
     *ss << "Child:" << '\n';
@@ -1989,6 +2137,10 @@ void EqLookupNode::appendToString(str::stream* ss, int indent) const {
     *ss << "lookupStrategy = " << serializeLookupStrategy(lookupStrategy) << "\n";
     addIndent(ss, indent + 1);
     *ss << "shouldProduceBson = " << shouldProduceBson << "\n";
+    if (!collationCompatibleForDilj) {
+        addIndent(ss, indent + 1);
+        *ss << "collationCompatibleForDilj = " << collationCompatibleForDilj << "\n";
+    }
 
     if (unwindSpec) {
         addIndent(ss, indent + 1);
@@ -2076,6 +2228,8 @@ void SearchNode::appendToString(str::stream* ss, int indent) const {
     addIndent(ss, indent);
     *ss << "SEARCH\n";
     addIndent(ss, indent + 1);
+    *ss << "ns = " << toStringForLogging(nss) << '\n';
+    addIndent(ss, indent + 1);
     *ss << "isSearchMeta = " << isSearchMeta << '\n';
     addIndent(ss, indent + 1);
     *ss << "searchQuery = " << searchQuery << '\n';
@@ -2084,6 +2238,50 @@ void SearchNode::appendToString(str::stream* ss, int indent) const {
         addIndent(ss, indent + 1);
         *ss << "limit = " << limit << '\n';
     }
+    if (sortSpec) {
+        addIndent(ss, indent + 1);
+        *ss << "sortSpec = " << *sortSpec << '\n';
+    }
+    if (remoteCursorVars) {
+        addIndent(ss, indent + 1);
+        *ss << "remoteCursorVars = " << *remoteCursorVars << '\n';
+    }
+}
+
+void UnpackTsBucketNode::appendToString(str::stream* ss, int indent) const {
+    addIndent(ss, indent);
+    *ss << "UNPACK_TS_BUCKET\n";
+    addIndent(ss, indent + 1);
+    *ss << "timeField = " << bucketSpec.timeField() << '\n';
+    if (const auto& metaField = bucketSpec.metaField()) {
+        addIndent(ss, indent + 1);
+        *ss << "metaField = " << *metaField << '\n';
+    }
+    addIndent(ss, indent + 1);
+    *ss << "fieldSet = [" << boost::algorithm::join(bucketSpec.fieldSet(), ", ") << "]\n";
+    if (!bucketSpec.computedMetaProjFields().empty()) {
+        addIndent(ss, indent + 1);
+        *ss << "computedMetaProjFields = ["
+            << boost::algorithm::join(bucketSpec.computedMetaProjFields(), ", ") << "]\n";
+    }
+    if (bucketSpec.usesExtendedRange()) {
+        addIndent(ss, indent + 1);
+        *ss << "usesExtendedRange = " << bucketSpec.usesExtendedRange() << '\n';
+    }
+    addIndent(ss, indent + 1);
+    *ss << "includeMeta = " << includeMeta << '\n';
+    if (nullptr != eventFilter) {
+        addIndent(ss, indent + 1);
+        *ss << "eventFilter = " << eventFilter->debugString();
+    }
+    if (nullptr != wholeBucketFilter) {
+        addIndent(ss, indent + 1);
+        *ss << "wholeBucketFilter = " << wholeBucketFilter->debugString();
+    }
+    addCommon(ss, indent);
+    addIndent(ss, indent + 1);
+    *ss << "Child:" << '\n';
+    children[0]->appendToString(ss, indent + 2);
 }
 
 HashJoinEmbeddingNode::HashJoinEmbeddingNode(std::unique_ptr<QuerySolutionNode> leftChildArg,
