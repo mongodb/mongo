@@ -12,6 +12,8 @@
 #include "mongo/s/resharding/resharding_coordinator_service_conflicting_op_in_progress_info.h"
 #include "mongo/s/resharding/resharding_feature_flag_gen.h"
 
+#include <algorithm>
+
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kResharding
 
 namespace mongo {
@@ -30,62 +32,89 @@ auto ReshardingCoordinatorService::getThreadPoolLimits() const -> ThreadPoolLimi
                 static_cast<size_t>(resharding::gReshardingCoordinatorServiceMaxThreadCount)};
 }
 
-void ReshardingCoordinatorService::checkIfConflictsWithOtherInstances(
-    OperationContext* opCtx,
-    BSONObj initialState,
-    const std::vector<const PrimaryOnlyService::Instance*>& existingInstances) {
-    auto coordinatorDoc = ReshardingCoordinatorDocument::parse(
-        initialState,
-        IDLParserContext("ReshardingCoordinatorService::checkIfConflictsWithOtherInstances"));
+namespace {
 
-    const bool allowConcurrentResharding = resharding::isEnabledWithPinnedVersion(
-        coordinatorDoc.getForwardableOpMetadata(), resharding::gFeatureFlagConcurrentResharding);
+bool hasAlreadyCompleted(const ReshardingCoordinator& instance) {
+    // An instance recovered from a kQuiesced document has also already completed, even though its
+    // freshly started chain of work has not fulfilled its completion promise yet.
+    return instance.isRecoveryInQuiesce() || instance.getCompletionFuture().isReady();
+}
 
-    size_t numActiveInstancesOnOtherNamespaces = 0;
+bool allowsConcurrentResharding(const ReshardingCoordinatorDocument& coordinatorDoc) {
+    return resharding::isEnabledWithPinnedVersion(coordinatorDoc.getForwardableOpMetadata(),
+                                                  resharding::gFeatureFlagConcurrentResharding);
+}
+
+using Coordinators = std::vector<std::shared_ptr<const ReshardingCoordinator>>;
+
+Coordinators toCoordinators(
+    const std::vector<const repl::PrimaryOnlyService::Instance*>& instances) {
+    Coordinators coordinators;
+    for (const auto& instance : instances) {
+        coordinators.push_back(checked_pointer_cast<const ReshardingCoordinator>(
+            checked_cast<const ReshardingCoordinator*>(instance)->shared_from_this()));
+    }
+    return coordinators;
+}
+
+// Whether 'instance' runs the operation that 'coordinatorDoc' describes. Resharding commands with
+// no user resharding UUID match an instance with the same namespace and shard key that was also
+// started with none, while a user resharding UUID matches only the original instance.
+bool isJoinCandidate(const ReshardingCoordinator& instance,
+                     const ReshardingCoordinatorDocument& coordinatorDoc) {
+    const auto& metadata = instance.getMetadata();
+    const bool isUserReshardingUUIDSame =
+        metadata.getUserReshardingUUID() == coordinatorDoc.getUserReshardingUUID();
+    const bool isNssSame = metadata.getSourceNss() == coordinatorDoc.getSourceNss();
+    const bool isReshardingKeySame = SimpleBSONObjComparator::kInstance.evaluate(
+        metadata.getReshardingKey().toBSON() == coordinatorDoc.getReshardingKey().toBSON());
+    const bool isProvenanceSame =
+        metadata.getProvenance() == coordinatorDoc.getCommonReshardingMetadata().getProvenance();
+    return isUserReshardingUUIDSame && isNssSame && isReshardingKeySame && isProvenanceSame;
+}
+
+// Returns the existing instance that runs the same operation as 'coordinatorDoc', or nullptr if
+// there is none. Whether it is compatible with the request is up to the caller.
+std::shared_ptr<const ReshardingCoordinator> findJoinCandidate(
+    const ReshardingCoordinatorDocument& coordinatorDoc, const Coordinators& existingInstances) {
+    for (const auto& instance : existingInstances) {
+        if (isJoinCandidate(*instance, coordinatorDoc)) {
+            return instance;
+        }
+    }
+    return nullptr;
+}
+
+// Throws ConflictingOperationInProgress if an existing instance prevents 'coordinatorDoc' from
+// starting a new operation without being the same operation.
+void checkNoConflictingInstances(const ReshardingCoordinatorDocument& coordinatorDoc,
+                                 const Coordinators& existingInstances) {
+    const bool allowConcurrentResharding = allowsConcurrentResharding(coordinatorDoc);
 
     for (const auto& instance : existingInstances) {
-        auto typedInstance = checked_cast<const ReshardingCoordinator*>(instance);
-        const bool hasAlreadyCompleted =
-            typedInstance->isRecoveryInQuiesce() || typedInstance->getCompletionFuture().isReady();
-
         if (allowConcurrentResharding &&
-            typedInstance->getMetadata().getSourceNss() != coordinatorDoc.getSourceNss()) {
-            if (!hasAlreadyCompleted) {
-                ++numActiveInstancesOnOtherNamespaces;
-            }
+            instance->getMetadata().getSourceNss() != coordinatorDoc.getSourceNss()) {
+            continue;
+        }
+
+        if (isJoinCandidate(*instance, coordinatorDoc)) {
             continue;
         }
 
         // Instances which have already completed do not conflict with other instances, unless
-        // their user resharding UUIDs are the same. An instance recovered from a kQuiesced document
-        // has also already completed, even though its freshly started chain of work has not
-        // fulfilled its completion promise yet.
-        const bool isUserReshardingUUIDSame =
-            typedInstance->getMetadata().getUserReshardingUUID() ==
+        // their user resharding UUIDs are the same.
+        const bool isUserReshardingUUIDSame = instance->getMetadata().getUserReshardingUUID() ==
             coordinatorDoc.getUserReshardingUUID();
-        if (!isUserReshardingUUIDSame && hasAlreadyCompleted) {
+        if (!isUserReshardingUUIDSame && hasAlreadyCompleted(*instance)) {
             LOGV2_DEBUG(7760400,
                         1,
                         "Ignoring 'conflict' with completed instance of resharding",
                         "newNss"_attr = coordinatorDoc.getSourceNss(),
-                        "oldNss"_attr = typedInstance->getMetadata().getSourceNss(),
+                        "oldNss"_attr = instance->getMetadata().getSourceNss(),
                         "newUUID"_attr = coordinatorDoc.getReshardingUUID(),
-                        "oldUUID"_attr = typedInstance->getMetadata().getReshardingUUID());
+                        "oldUUID"_attr = instance->getMetadata().getReshardingUUID());
             continue;
         }
-        // For resharding commands with no UUID provided by the user, we will re-connect to an
-        // instance with the same NS and resharding key, if that instance was originally started
-        // with no user-provided UUID. If a UUID is provided by the user, we will connect only
-        // to the original instance.
-        const bool isNssSame =
-            typedInstance->getMetadata().getSourceNss() == coordinatorDoc.getSourceNss();
-        const bool isReshardingKeySame = SimpleBSONObjComparator::kInstance.evaluate(
-            typedInstance->getMetadata().getReshardingKey().toBSON() ==
-            coordinatorDoc.getReshardingKey().toBSON());
-
-        const bool isProvenanceSame =
-            (typedInstance->getMetadata().getProvenance() ==
-             coordinatorDoc.getCommonReshardingMetadata().getProvenance());
 
         const std::string conflictMsg = allowConcurrentResharding
             ? str::stream() << "Another resharding operation with different arguments is already "
@@ -96,27 +125,24 @@ void ReshardingCoordinatorService::checkIfConflictsWithOtherInstances(
             : str::stream() << "Only one resharding operation is allowed to be active at a "
                                "time, resharding failed to start for "
                             << coordinatorDoc.getSourceNss().toStringForErrorMsg();
-
-        iassert(ErrorCodes::ConflictingOperationInProgress,
-                conflictMsg,
-                isUserReshardingUUIDSame && isNssSame && isReshardingKeySame && isProvenanceSame);
-
-        std::string userReshardingIdMsg;
-        if (coordinatorDoc.getUserReshardingUUID()) {
-            userReshardingIdMsg = str::stream()
-                << " and user resharding UUID " << coordinatorDoc.getUserReshardingUUID();
-        }
-
-        iasserted(ReshardingCoordinatorServiceConflictingOperationInProgressInfo(
-                      typedInstance->shared_from_this()),
-                  str::stream() << "Found an active resharding operation for "
-                                << coordinatorDoc.getSourceNss().toStringForErrorMsg()
-                                << " with resharding key "
-                                << coordinatorDoc.getReshardingKey().toString()
-                                << userReshardingIdMsg);
+        iasserted(ErrorCodes::ConflictingOperationInProgress, conflictMsg);
     }
+}
 
-    if (allowConcurrentResharding) {
+size_t countActiveInstancesOnOtherNamespaces(const NamespaceString& nss,
+                                             const Coordinators& existingInstances) {
+    return std::ranges::count_if(existingInstances, [&](const auto& instance) {
+        return instance->getMetadata().getSourceNss() != nss && !hasAlreadyCompleted(*instance);
+    });
+}
+
+// Throws if a new instance for the operation described by 'coordinatorDoc' cannot be started right
+// now. For example, because we've reached the concurrency limit or there is an ongoing FCV
+// transition.
+void checkAbleToStartNewInstance(OperationContext* opCtx,
+                                 const ReshardingCoordinatorDocument& coordinatorDoc,
+                                 const Coordinators& existingInstances) {
+    if (allowsConcurrentResharding(coordinatorDoc)) {
         // Each resharding coordinator blocks at least 2 threads on delta collectors.
         const size_t maxConcurrentReshardings = resharding::getMaxConcurrentReshardings();
         iassert(ErrorCodes::ConflictingOperationInProgress,
@@ -125,7 +151,8 @@ void ReshardingCoordinatorService::checkIfConflictsWithOtherInstances(
                               << ") reached, which is derived from the resharding coordinator "
                                  "service thread pool size, resharding failed to start for "
                               << coordinatorDoc.getSourceNss().toStringForErrorMsg(),
-                numActiveInstancesOnOtherNamespaces < maxConcurrentReshardings);
+                countActiveInstancesOnOtherNamespaces(
+                    coordinatorDoc.getSourceNss(), existingInstances) < maxConcurrentReshardings);
     }
 
     // Refuse to create a new resharding coordinator while an FCV upgrade/downgrade is in progress.
@@ -139,6 +166,38 @@ void ReshardingCoordinatorService::checkIfConflictsWithOtherInstances(
             "Resharding is not supported during FCV changes, please wait for the FCV change to "
             "complete.",
             !isFcvTransitionInProgress(opCtx));
+}
+
+}  // namespace
+
+void ReshardingCoordinatorService::checkIfConflictsWithOtherInstances(
+    OperationContext* opCtx,
+    BSONObj initialState,
+    const std::vector<const PrimaryOnlyService::Instance*>& existingInstances) {
+    auto coordinatorDoc = ReshardingCoordinatorDocument::parse(
+        initialState,
+        IDLParserContext("ReshardingCoordinatorService::checkIfConflictsWithOtherInstances"));
+
+    const auto coordinators = toCoordinators(existingInstances);
+
+    if (auto joinCandidate = findJoinCandidate(coordinatorDoc, coordinators)) {
+        std::string userReshardingIdMsg;
+        if (coordinatorDoc.getUserReshardingUUID()) {
+            userReshardingIdMsg = str::stream()
+                << " and user resharding UUID " << coordinatorDoc.getUserReshardingUUID();
+        }
+
+        iasserted(ReshardingCoordinatorServiceConflictingOperationInProgressInfo(joinCandidate),
+                  str::stream() << "Found an active resharding operation for "
+                                << coordinatorDoc.getSourceNss().toStringForErrorMsg()
+                                << " with resharding key "
+                                << coordinatorDoc.getReshardingKey().toString()
+                                << userReshardingIdMsg);
+    }
+
+    checkNoConflictingInstances(coordinatorDoc, coordinators);
+
+    checkAbleToStartNewInstance(opCtx, coordinatorDoc, coordinators);
 }
 
 std::shared_ptr<repl::PrimaryOnlyService::Instance> ReshardingCoordinatorService::constructInstance(

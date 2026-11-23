@@ -1485,6 +1485,75 @@ TEST_F(ReshardingCoordinatorServiceTest, QuiescedInstanceRebuiltOnStepUpDoesNotC
     quiescedCoordinator->getQuiescePeriodFinishedFuture().wait();
 }
 
+TEST_F(ReshardingCoordinatorServiceTest, RetryOfQuiescedOperationJoinsItRegardlessOfInstanceOrder) {
+    unittest::ServerParameterGuard quiescePeriodMillis{"reshardingCoordinatorQuiescePeriodMillis",
+                                                       kOneDayMillis.count()};
+    auto opCtx = operationContext();
+
+    auto quiescedOptions = makeDefaultReshardingOptions();
+    quiescedOptions.userReshardingUUID = UUID::gen();
+    auto quiescedCoordinator = initializeAndGetCoordinator(_reshardingUUID,
+                                                           _originalNss,
+                                                           _tempNss,
+                                                           _newShardKey,
+                                                           _originalUUID,
+                                                           _oldShardKey,
+                                                           quiescedOptions);
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kPreparingToDonate);
+    quiescedCoordinator->abort(
+        {resharding::kUserAbortReason, resharding::AbortType::kAbortWithQuiesce});
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kQuiesced);
+    quiescedCoordinator->getCompletionFuture().wait();
+
+    // A completed instance does not stop another operation with a different user resharding UUID
+    // from starting on the same namespace.
+    auto activeStateTransitionsGuard = std::make_unique<PauseDuringStateTransitions>(
+        controller(), std::vector{CoordinatorStateEnum::kPreparingToDonate});
+    auto activeOptions = makeDefaultReshardingOptions();
+    activeOptions.userReshardingUUID = UUID::gen();
+    auto activeCoordinator = initializeAndGetCoordinator(UUID::gen(),
+                                                         _originalNss,
+                                                         _tempNss,
+                                                         _newShardKey,
+                                                         _originalUUID,
+                                                         _oldShardKey,
+                                                         activeOptions);
+
+    auto retryOfQuiescedOperation = makeCoordinatorDoc(CoordinatorStateEnum::kUnused,
+                                                       UUID::gen(),
+                                                       _originalNss,
+                                                       _tempNss,
+                                                       _newShardKey,
+                                                       quiescedOptions);
+
+    auto* service = checked_cast<ReshardingCoordinatorService*>(_service);
+    const std::vector<std::vector<const repl::PrimaryOnlyService::Instance*>> instanceOrders{
+        {quiescedCoordinator.get(), activeCoordinator.get()},
+        {activeCoordinator.get(), quiescedCoordinator.get()}};
+    for (const auto& instances : instanceOrders) {
+        ASSERT_THROWS_WITH_CHECK(
+            service->checkIfConflictsWithOtherInstances(
+                opCtx, retryOfQuiescedOperation.toBSON(), instances),
+            DBException,
+            [&](const DBException& ex) {
+                ASSERT_EQ(ex.code(),
+                          ErrorCodes::ReshardingCoordinatorServiceConflictingOperationInProgress);
+                ASSERT_EQ(
+                    ex.extraInfo<ReshardingCoordinatorServiceConflictingOperationInProgressInfo>()
+                        ->getInstance(),
+                    quiescedCoordinator);
+            });
+    }
+
+    activeCoordinator->abort(
+        {resharding::kUserAbortReason, resharding::AbortType::kAbortSkipQuiesce});
+    quiescedCoordinator->abort(
+        {resharding::kUserAbortReason, resharding::AbortType::kAbortSkipQuiesce});
+    activeStateTransitionsGuard.reset();
+    activeCoordinator->getCompletionFuture().wait();
+    quiescedCoordinator->getQuiescePeriodFinishedFuture().wait();
+}
+
 TEST_F(ReshardingCoordinatorServiceTest, SuccessfullyAbortReshardOperationImmediately) {
     auto pauseBeforeCTHolderInitialization =
         globalFailPointRegistry().find("pauseBeforeCTHolderInitialization");
