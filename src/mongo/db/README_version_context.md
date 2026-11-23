@@ -28,6 +28,19 @@ The `VersionContext` provides the following methods:
   the attached OFCV. It returns `boost::none` if no OFCV value is associated. Access to this method
   is restricted to the `FCVGatedFeatureFlag` class only.
 
+### Concurrency Rules
+
+The OFCV is immutable, but the VersionContext decoration that holds it can change.
+VersionContext::getDecoration(opCtx) returns a reference to that decoration.
+
+The owning thread is the thread currently responsible for the associated OperationContext. It may
+read the decoration without locking. Only the owning thread may modify the decoration, and it must
+hold the lock on the Client associated with that OperationContext while doing so.
+
+Other threads must hold that same lock when calling getDecoration() and while reading through the
+returned reference. They can acquire it with ClientLock and use a copy made under the lock after
+releasing it.
+
 ### Initialization, Persistence, and Recovery
 
 The OFCV for a sharding coordinator is created within the

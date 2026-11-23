@@ -39,7 +39,18 @@ public:
     struct OutsideOperationTag {};
     struct IgnoreOFCVTag {};
 
+    /**
+     * Concurrency rules for the VersionContext decoration on an OperationContext:
+     *
+     * - The thread executing the operation may read the decoration without locking.
+     * - Only that thread may modify the decoration, and it must hold the operation's Client lock
+     *   when doing so. This includes setting or clearing the OFCV and updating any flags.
+     * - Other threads must hold the same Client lock when calling getDecoration() and while
+     *   accessing the returned reference. They may copy the value under the lock and use the copy
+     *   after releasing it.
+     */
     static const VersionContext& getDecoration(const OperationContext* opCtx);
+
     /**
      * Sets the VersionContext decoration over the OperationContext.
      * The Client lock must be taken to serialize with concurrent readers, such as $currentOp.
