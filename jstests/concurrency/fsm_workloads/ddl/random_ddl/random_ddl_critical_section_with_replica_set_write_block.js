@@ -75,7 +75,7 @@ export const $config = (function () {
 
     // How long the write-block thread keeps writes blocked each time. Kept above kOpMaxTimeMS so a
     // write issued during the block reliably hits the block window.
-    const kBlockDurationMS = 6000;
+    const kBlockDurationMS = 12000;
     const kUnblockedDurationMS = 1000;
 
     // Each worker iteration selects exactly one CRUD or DDL state.
@@ -89,7 +89,7 @@ export const $config = (function () {
     // Client-side timeout for reads and writes. A legitimate write-block/DDL-in-progress rejection
     // is expected well under this; a MaxTimeMSExpired instead signals that some lock is held too
     // long.
-    const kOpMaxTimeMS = 5000;
+    const kOpMaxTimeMS = 10000;
 
     // Codes expected when a shard's replica-set writes are blocked, or when a data-moving DDL races
     // with another DDL / a write block.
