@@ -122,14 +122,11 @@ private:
 
 LiteParsedList DocumentSourceExtensionOptimizable::LiteParsedExpandable::expand() {
     ExpansionState state;
-    return expandImpl(_parseNode, state, _nss, _options);
+    return expandImpl(_parseNode, state);
 }
 
 LiteParsedList DocumentSourceExtensionOptimizable::LiteParsedExpandable::expandImpl(
-    const AggStageParseNodeHandle& parseNodeHandle,
-    ExpansionState& state,
-    const NamespaceString& nss,
-    const LiteParserOptions& options) {
+    const AggStageParseNodeHandle& parseNodeHandle, ExpansionState& state) {
     LiteParsedList outExpanded;
     auto expanded = parseNodeHandle->expand();
 
@@ -137,22 +134,26 @@ LiteParsedList DocumentSourceExtensionOptimizable::LiteParsedExpandable::expandI
         expanded,
         [&](const HostAggStageParseNodeAdapter& hostParse) {
             const auto& spec = hostParse.getBsonSpec();
-            auto lpds = LiteParsedDocumentSource::parse(nss, spec, options);
+            auto lpds = LiteParsedDocumentSource::parse(_nss, spec, _options);
             lpds->makeOwned();
             outExpanded.emplace_back(std::move(lpds));
         },
         [&](const AggStageParseNodeHandle& handle) {
             const auto stageName = std::string(handle->getName());
             ExpansionValidationFrame frame{state, stageName};
-            auto children = expandImpl(handle, state, nss, options);
+            auto children = expandImpl(handle, state);
             outExpanded.splice(outExpanded.end(), children);
         },
         [&](const HostAggStageAstNodeAdapter& hostAst) {
-            outExpanded.emplace_back(hostAst.expandToLiteParsed(nss, options));
+            outExpanded.emplace_back(hostAst.expandToLiteParsed(_nss, _options));
         },
         [&](AggStageAstNodeHandle handle) {
-            outExpanded.emplace_back(std::make_unique<LiteParsedExpanded>(
-                std::string(handle->getName()), std::move(handle), nss, options.ifrContext));
+            outExpanded.emplace_back(
+                std::make_unique<LiteParsedExpanded>(std::string(handle->getName()),
+                                                     std::move(handle),
+                                                     _nss,
+                                                     _options.ifrContext,
+                                                     _liteParsedOverridesPolicy));
         });
 
     return outExpanded;
@@ -328,7 +329,6 @@ StageConstraints DocumentSourceExtensionOptimizable::constraints(
                          LookupRequirement::kAllowed,
                          UnionRequirement::kAllowed,
                          ChangeStreamRequirement::kDenylist);
-    constraints.canRunOnTimeseries = false;
 
     // Apply potential overrides from static properties.
     if (!_properties.getRequiresInputDocSource()) {
@@ -342,6 +342,9 @@ StageConstraints DocumentSourceExtensionOptimizable::constraints(
     }
     if (!_properties.getAllowedInUnionWith()) {
         constraints.unionRequirement = StageConstraints::UnionRequirement::kNotAllowed;
+    }
+    if (!_properties.getCanRunOnTimeseries()) {
+        constraints.canRunOnTimeseries = false;
     }
     auto ifrCtx = getExpCtx()->getIfrContext();
     const bool hybridSearchFlagEnabled = ifrCtx &&

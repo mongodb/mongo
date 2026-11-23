@@ -121,6 +121,8 @@ public:
               _parseNode(std::move(parseNode)),
               _nss(nss),
               _options(options),
+              _liteParsedOverridesPolicy(
+                  LiteParsedDocumentSource::getLiteParsedOverridesPolicy(getParseTimeName())),
               _expanded([&] {
                   auto expandedList = expand();
                   tassert(ErrorCodes::ExtensionError,
@@ -218,9 +220,23 @@ public:
             });
         }
 
-        // Extension stages are unsupported on timeseries collections.
+        bool shouldBypassQuerySettingsRejection() const override {
+            return _liteParsedOverridesPolicy.bypassQuerySettingsRejection;
+        }
+
+        bool isSearchStage() const override {
+            return _liteParsedOverridesPolicy.isSearchStage;
+        }
+
+        // An extension stage runs on timeseries collections only if its expansion declares that it
+        // can, via its static properties.
         Constraints constraints() const override {
-            return {.canRunOnTimeseries = false};
+            Constraints constraints;
+            constraints.canRunOnTimeseries =
+                std::all_of(_expanded.begin(), _expanded.end(), [](const auto& stage) {
+                    return stage->constraints().canRunOnTimeseries;
+                });
+            return constraints;
         }
 
         FirstStageViewApplicationPolicy getFirstStageViewApplicationPolicy() const override {
@@ -276,14 +292,13 @@ public:
         class ExpansionValidationFrame;
 
         LiteParsedList expand();
-        static LiteParsedList expandImpl(const AggStageParseNodeHandle& parseNodeHandle,
-                                         ExpansionState& state,
-                                         const NamespaceString& nss,
-                                         const LiteParserOptions& options);
+        LiteParsedList expandImpl(const AggStageParseNodeHandle& parseNodeHandle,
+                                  ExpansionState& state);
 
         const AggStageParseNodeHandle _parseNode;
         const NamespaceString _nss;
         const LiteParserOptions _options;
+        const LiteParsedOverridesPolicy _liteParsedOverridesPolicy;
         const StageSpecs _expanded;
     };
 
@@ -300,13 +315,15 @@ public:
         LiteParsedExpanded(std::string stageName,
                            AggStageAstNodeHandle astNode,
                            const NamespaceString& nss,
-                           std::shared_ptr<IncrementalFeatureRolloutContext> ifrContext = nullptr)
+                           std::shared_ptr<IncrementalFeatureRolloutContext> ifrContext = nullptr,
+                           LiteParsedOverridesPolicy liteParsedOverridesPolicy = {})
             // NOTE: There is no original BSON since this stage is created from an AST node
             // desugared without BSON.
             : LiteParsedDocumentSource(BSON(stageName << BSONObj())),
               _astNode(std::move(astNode)),
               _properties(_astNode->getProperties()),
               _nss(nss),
+              _liteParsedOverridesPolicy(liteParsedOverridesPolicy),
               _ifrContext(std::move(ifrContext)) {
             uassert(13844100,
                     fmt::format("Extension stage '{}' is a source stage and cannot by definition "
@@ -357,9 +374,8 @@ public:
             return !_properties.getRequiresInputDocSource();
         }
 
-        // Extension stages are unsupported on timeseries collections.
         Constraints constraints() const override {
-            return {.canRunOnTimeseries = false};
+            return {.canRunOnTimeseries = _properties.getCanRunOnTimeseries()};
         }
 
         bool requiresAuthzChecks() const override {
@@ -400,6 +416,14 @@ public:
 
         bool isSelectionStage() const override;
 
+        bool shouldBypassQuerySettingsRejection() const override {
+            return _liteParsedOverridesPolicy.bypassQuerySettingsRejection;
+        }
+
+        bool isSearchStage() const override {
+            return _liteParsedOverridesPolicy.isSearchStage;
+        }
+
     private:
         bool _isViewPolicyValid() const {
             return _properties.getRequiresInputDocSource() ||
@@ -409,13 +433,17 @@ public:
         }
 
         std::unique_ptr<LiteParsedDocumentSource> _doClone() const override {
-            return std::make_unique<LiteParsedExpanded>(
-                getParseTimeName(), _astNode->clone(), _nss, _ifrContext);
+            return std::make_unique<LiteParsedExpanded>(getParseTimeName(),
+                                                        _astNode->clone(),
+                                                        _nss,
+                                                        _ifrContext,
+                                                        _liteParsedOverridesPolicy);
         }
 
         AggStageAstNodeHandle _astNode;
         const MongoExtensionStaticProperties _properties;
         const NamespaceString _nss;
+        const LiteParsedOverridesPolicy _liteParsedOverridesPolicy;
         std::shared_ptr<IncrementalFeatureRolloutContext> _ifrContext;
     };
 

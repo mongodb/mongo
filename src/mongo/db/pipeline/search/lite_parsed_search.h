@@ -17,8 +17,8 @@ static constexpr std::string_view kReturnStoredSourceFieldName = "returnStoredSo
 static constexpr std::string_view kScoreDetailsFieldName = "scoreDetails"sv;
 
 /**
- * A 'LiteParsed' representation of a search stage. This is the parent class for the
- * $listSearchIndexes stage.
+ * The shared base class for the 'LiteParsed' representations of $search, $searchMeta, and
+ * $vectorSearch.
  */
 template <typename Derived>
 class LiteParsedSearchStage : public LiteParsedDocumentSourceDefault<Derived> {

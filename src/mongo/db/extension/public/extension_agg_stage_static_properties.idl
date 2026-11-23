@@ -112,6 +112,10 @@ structs:
                     Whether this stage is a selection stage. A selection stage does not modify or transform documents.
                 type: bool
                 default: false
+            canRunOnTimeseries:
+                description: Whether this stage can run on a timeseries collection.
+                type: bool
+                default: false
     MongoExtensionDocsNeededBoundsInfo:
         description: >-
             Return type for the LogicalAggStage get_docs_needed_bounds callback.

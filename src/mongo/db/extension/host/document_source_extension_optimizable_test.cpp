@@ -28,7 +28,9 @@
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
 #include "mongo/db/pipeline/document_source_documents.h"
 #include "mongo/db/pipeline/document_source_limit.h"
+#include "mongo/db/pipeline/lite_parsed_desugarer.h"
 #include "mongo/db/pipeline/lite_parsed_document_source.h"
+#include "mongo/db/pipeline/lite_parsed_pipeline.h"
 #include "mongo/db/pipeline/pipeline_factory.h"
 #include "mongo/db/pipeline/search/document_source_internal_search_id_lookup.h"
 #include "mongo/db/pipeline/search/search_helper.h"
@@ -54,8 +56,10 @@ class MultiCustomPropertiesParseNode : public sdk::AggStageParseNode {
 public:
     static inline const std::string kStageName = "$multiCustomProperties";
 
-    explicit MultiCustomPropertiesParseNode(std::vector<BSONObj> propertiesList)
-        : sdk::AggStageParseNode(kStageName), _propertiesList(std::move(propertiesList)) {}
+    explicit MultiCustomPropertiesParseNode(std::vector<BSONObj> propertiesList,
+                                            std::string stageName = kStageName)
+        : sdk::AggStageParseNode(std::move(stageName)),
+          _propertiesList(std::move(propertiesList)) {}
 
     size_t getExpandedSize() const override {
         return _propertiesList.size();
@@ -76,7 +80,8 @@ public:
     }
 
     std::unique_ptr<sdk::AggStageParseNode> clone() const override {
-        return std::make_unique<MultiCustomPropertiesParseNode>(_propertiesList);
+        return std::make_unique<MultiCustomPropertiesParseNode>(_propertiesList,
+                                                                std::string(getName()));
     }
 
 private:
@@ -113,12 +118,15 @@ public:
     }
 
     host::DocumentSourceExtensionOptimizable::LiteParsedExpanded
-    makeLiteParsedExpandedFromProperties(BSONObj properties, std::string stageName) {
+    makeLiteParsedExpandedFromProperties(
+        BSONObj properties,
+        std::string stageName,
+        LiteParsedDocumentSource::LiteParsedOverridesPolicy liteParsedOverridesPolicy = {}) {
         auto astNode = new sdk::ExtensionAggStageAstNodeAdapter(
             std::make_unique<sdk::shared_test_stages::CustomPropertiesAstNode>(properties));
         auto handle = AggStageAstNodeHandle{astNode};
         return host::DocumentSourceExtensionOptimizable::LiteParsedExpanded(
-            std::move(stageName), std::move(handle), _nss);
+            std::move(stageName), std::move(handle), _nss, nullptr, liteParsedOverridesPolicy);
     }
 
     /**
@@ -129,12 +137,14 @@ public:
      * isSelectionStage) can be exercised over multi-stage expansions.
      */
     host::DocumentSourceExtensionOptimizable::LiteParsedExpandable
-    makeLiteParsedExpandableFromPropertiesList(std::vector<BSONObj> propertiesList) {
+    makeLiteParsedExpandableFromPropertiesList(
+        std::vector<BSONObj> propertiesList,
+        std::string stageName = MultiCustomPropertiesParseNode::kStageName) {
         auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
-            std::make_unique<MultiCustomPropertiesParseNode>(std::move(propertiesList)));
+            std::make_unique<MultiCustomPropertiesParseNode>(std::move(propertiesList),
+                                                             std::move(stageName)));
         AggStageParseNodeHandle handle{parseNode};
-        BSONObj stageBson =
-            createDummySpecFromStageName(MultiCustomPropertiesParseNode::kStageName);
+        BSONObj stageBson = createDummySpecFromStageName(std::string(handle->getName()));
         return host::DocumentSourceExtensionOptimizable::LiteParsedExpandable(
             stageBson.firstElement(), std::move(handle), _nss, LiteParserOptions{});
     }
@@ -1224,6 +1234,130 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
     ASSERT_FALSE(lp.isSelectionStage());
 }
 
+class LiteParsedOverridesPolicyRegistryTest : public DocumentSourceExtensionOptimizableTest {
+protected:
+    // Registers 'name's server-defined counterpart (a stub legacy fallback parser) carrying the
+    // same policy a real search-like built-in declares, and schedules it for unregistration at
+    // teardown.
+    void registerServerDefinedCounterpartWithOverrides(const std::string& name) {
+        _registeredNames.push_back(name);
+        LiteParsedDocumentSource::registerFallbackParser(
+            name,
+            nullptr,
+            {.parser =
+                 [](const NamespaceString&, const BSONElement&, const LiteParserOptions&) {
+                     return std::unique_ptr<LiteParsedDocumentSource>{};
+                 },
+             .liteParsedOverridesPolicy = {.bypassQuerySettingsRejection = true,
+                                           .isSearchStage = true}});
+    }
+
+    void tearDown() override {
+        for (const auto& name : _registeredNames) {
+            LiteParsedDocumentSource::unregisterParser_forTest(name);
+        }
+        DocumentSourceExtensionOptimizableTest::tearDown();
+    }
+
+private:
+    std::vector<std::string> _registeredNames;
+};
+
+TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedCanRunOnTimeseriesWhenDeclared) {
+    auto lp = makeLiteParsedExpandedFromProperties(BSON("canRunOnTimeseries" << true), "$tsStage");
+    ASSERT_TRUE(lp.constraints().canRunOnTimeseries);
+}
+
+TEST_F(DocumentSourceExtensionOptimizableTest, LiteParsedExpandedCannotRunOnTimeseriesByDefault) {
+    auto lp = makeLiteParsedExpandedFromProperties(BSONObj(), "$nonTsStage");
+    ASSERT_FALSE(lp.constraints().canRunOnTimeseries);
+}
+
+TEST_F(LiteParsedOverridesPolicyRegistryTest,
+       LiteParsedOverridesPolicyIsKeyedOnPublicStageNameNotExpandedStageName) {
+    const std::string publicName = "$liteParsedOverridesPolicyTestStage";
+    registerServerDefinedCounterpartWithOverrides(publicName);
+
+    auto expandable = makeLiteParsedExpandableFromPropertiesList({BSONObj()}, publicName);
+    ASSERT_TRUE(expandable.isSearchStage());
+    ASSERT_TRUE(expandable.shouldBypassQuerySettingsRejection());
+
+    // The expanded stage's own name differs from the public name, but it must inherit the policy.
+    auto expanded = expandable.getExpandedPipeline();
+    ASSERT_EQ(expanded.size(), 1u);
+    ASSERT_NE(expanded.front()->getParseTimeName(), publicName);
+    ASSERT_TRUE(expanded.front()->isSearchStage());
+    ASSERT_TRUE(expanded.front()->shouldBypassQuerySettingsRejection());
+}
+
+TEST_F(DocumentSourceExtensionOptimizableTest,
+       LiteParsedExpandableWithoutServerDefinedCounterpartHasNoPolicy) {
+    // A stage with no registered fallback parser has no server-defined counterpart, so it gets no
+    // server-supplied LiteParsed overrides, at either representation.
+    auto expandable =
+        makeLiteParsedExpandableFromPropertiesList({BSONObj()}, "$noServerDefinedCounterpartStage");
+    ASSERT_FALSE(expandable.isSearchStage());
+    ASSERT_FALSE(expandable.shouldBypassQuerySettingsRejection());
+
+    auto expanded = expandable.getExpandedPipeline();
+    ASSERT_EQ(expanded.size(), 1u);
+    ASSERT_FALSE(expanded.front()->isSearchStage());
+    ASSERT_FALSE(expanded.front()->shouldBypassQuerySettingsRejection());
+}
+
+TEST_F(LiteParsedOverridesPolicyRegistryTest,
+       LiteParsedOverridesPolicySurvivesDesugarWhenExpandedStageNameDiffers) {
+    // A built-in registers a legacy fallback with a policy under its public name, and an extension
+    // primary for that same name expands into an AST node with a *different* name. This mirrors a
+    // real extension replacement such as $search -> $_extensionSearch.
+    const std::string publicName = "$liteParsedOverridesDesugarTestStage";
+
+    registerServerDefinedCounterpartWithOverrides(publicName);
+
+    LiteParsedDocumentSource::registerParser(
+        publicName,
+        {.parser = [publicName](const NamespaceString& nss,
+                                const BSONElement& spec,
+                                const LiteParserOptions& options)
+             -> std::unique_ptr<LiteParsedDocumentSource> {
+             auto parseNode = new sdk::ExtensionAggStageParseNodeAdapter(
+                 std::make_unique<MultiCustomPropertiesParseNode>(std::vector<BSONObj>{BSONObj()},
+                                                                  publicName));
+             return std::make_unique<
+                 host::DocumentSourceExtensionOptimizable::LiteParsedExpandable>(
+                 spec, AggStageParseNodeHandle{parseNode}, nss, options);
+         },
+         .fromExtension = true,
+         .allowedWithApiStrict = AllowedWithApiStrict::kNeverInVersion1,
+         .allowedWithClientType = AllowedWithClientType::kAny});
+
+    std::vector<BSONObj> stages = {BSON(publicName << BSONObj())};
+    LiteParsedPipeline lpp(_nss, stages);
+    lpp.makeOwned();
+
+    // Pre-desugar: the user-facing stage is classified by its public name.
+    ASSERT_TRUE(lpp.hasSearchStage());
+    ASSERT_TRUE(lpp.shouldBypassQuerySettingsRejection());
+
+    // Post-desugar: the user-facing stage is replaced by its expanded child, whose AST node name
+    // differs from the public name. The policy must survive the desugar, so both representations
+    // agree.
+    LiteParsedDesugarer::desugar(&lpp, /*ifrContext=*/nullptr);
+    ASSERT_TRUE(lpp.hasSearchStage());
+    ASSERT_TRUE(lpp.shouldBypassQuerySettingsRejection());
+}
+
+TEST(LiteParsedDocumentSourceLiteParsedOverridesPolicyTest,
+     ListSearchIndexesFallbackDeclaresLiteParsedOverridesPolicy) {
+    // The built-in $listSearchIndexes registers its legacy fallback with the server-owned policy an
+    // extension replacement inherits: the legacy $listSearchIndexes is a search stage that bypasses
+    // query-settings rejection. Guards against the registration silently losing the policy.
+    const auto policy =
+        LiteParsedDocumentSource::getLiteParsedOverridesPolicy("$listSearchIndexes");
+    ASSERT_TRUE(policy.isSearchStage);
+    ASSERT_TRUE(policy.bypassQuerySettingsRejection);
+}
+
 // LiteParsedExpandable's pipeline-level checks must reflect every expanded stage, not just the
 // first; that is what classifies $search/$vectorSearch ([<producer>, idLookup]) correctly.
 
@@ -1242,6 +1376,23 @@ TEST_F(DocumentSourceExtensionOptimizableTest,
         makeLiteParsedExpandableFromPropertiesList({selection, nonSelection}).isSelectionStage());
     ASSERT_FALSE(
         makeLiteParsedExpandableFromPropertiesList({nonSelection, selection}).isSelectionStage());
+}
+
+TEST_F(DocumentSourceExtensionOptimizableTest,
+       LiteParsedExpandableCanRunOnTimeseriesOnlyWhenAllExpandedStagesCan) {
+    const BSONObj canRun = BSON("canRunOnTimeseries" << true);
+    const BSONObj cannotRun = BSON("canRunOnTimeseries" << false);
+
+    ASSERT_TRUE(makeLiteParsedExpandableFromPropertiesList({canRun, canRun})
+                    .constraints()
+                    .canRunOnTimeseries);
+    // A stage that cannot run on timeseries anywhere in the expansion disqualifies it.
+    ASSERT_FALSE(makeLiteParsedExpandableFromPropertiesList({canRun, cannotRun})
+                     .constraints()
+                     .canRunOnTimeseries);
+    ASSERT_FALSE(makeLiteParsedExpandableFromPropertiesList({cannotRun, canRun})
+                     .constraints()
+                     .canRunOnTimeseries);
 }
 
 TEST_F(DocumentSourceExtensionOptimizableTest,

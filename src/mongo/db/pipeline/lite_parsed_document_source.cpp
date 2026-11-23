@@ -217,4 +217,11 @@ bool LiteParsedDocumentSource::isRegisteredExtensionStage(std::string_view stage
     return it->second.getParserInfo().fromExtension;
 }
 
+LiteParsedDocumentSource::LiteParsedOverridesPolicy
+LiteParsedDocumentSource::getLiteParsedOverridesPolicy(std::string_view stageName) {
+    const auto it = parserMap.find(stageName);
+    return it == parserMap.end() ? LiteParsedOverridesPolicy{}
+                                 : it->second.getLiteParsedOverridesPolicy();
+}
+
 }  // namespace mongo

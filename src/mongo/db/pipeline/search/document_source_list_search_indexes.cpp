@@ -13,11 +13,13 @@
 
 namespace mongo {
 
-REGISTER_LITE_PARSED_DOCUMENT_SOURCE_FALLBACK(
+REGISTER_LITE_PARSED_DOCUMENT_SOURCE_FALLBACK_WITH_POLICY(
     listSearchIndexes,
     DocumentSourceListSearchIndexes::LiteParsedListSearchIndexes::parse,
     AllowedWithApiStrict::kNeverInVersion1,
-    &feature_flags::gFeatureFlagExtensionSearchIndexManagement);
+    &feature_flags::gFeatureFlagExtensionSearchIndexManagement,
+    (LiteParsedDocumentSource::LiteParsedOverridesPolicy{.bypassQuerySettingsRejection = true,
+                                                         .isSearchStage = true}));
 
 REGISTER_DOCUMENT_SOURCE_WITH_STAGE_PARAMS_DEFAULT(listSearchIndexes,
                                                    DocumentSourceListSearchIndexes,

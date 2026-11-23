@@ -103,16 +103,34 @@ namespace mongo {
  * Registers a fallback LiteParsedDocumentSource parser that will be used when no primary parser is
  * registered or when the associated feature flag is disabled.
  */
-#define REGISTER_LITE_PARSED_DOCUMENT_SOURCE_FALLBACK(                                      \
-    key, liteParser, allowedWithApiStrict, featureFlag)                                     \
-    MONGO_INITIALIZER_GENERAL(addToLiteParsedFallbackParserMap_##key,                       \
-                              ("BeginDocumentSourceFallbackRegistration"),                  \
-                              ("EndDocumentSourceFallbackRegistration"))                    \
-    (InitializerContext*) {                                                                 \
-        LiteParsedDocumentSource::registerFallbackParser(                                   \
-            "$" #key,                                                                       \
-            featureFlag,                                                                    \
-            {liteParser, false, false, allowedWithApiStrict, AllowedWithClientType::kAny}); \
+#define REGISTER_LITE_PARSED_DOCUMENT_SOURCE_FALLBACK(         \
+    key, liteParser, allowedWithApiStrict, featureFlag)        \
+    REGISTER_LITE_PARSED_DOCUMENT_SOURCE_FALLBACK_WITH_POLICY( \
+        key,                                                   \
+        liteParser,                                            \
+        allowedWithApiStrict,                                  \
+        featureFlag,                                           \
+        LiteParsedDocumentSource::LiteParsedOverridesPolicy{})
+
+/**
+ * Like REGISTER_LITE_PARSED_DOCUMENT_SOURCE_FALLBACK, but additionally declares the server-owned
+ * LiteParsedOverridesPolicy applied to an extension-provided stage that replaces this built-in. The
+ * policy is never sourced from extension input.
+ */
+#define REGISTER_LITE_PARSED_DOCUMENT_SOURCE_FALLBACK_WITH_POLICY(                     \
+    key, liteParser, allowedWithApiStrict, featureFlag, policy)                        \
+    MONGO_INITIALIZER_GENERAL(addToLiteParsedFallbackParserMap_##key,                  \
+                              ("BeginDocumentSourceFallbackRegistration"),             \
+                              ("EndDocumentSourceFallbackRegistration"))               \
+    (InitializerContext*) {                                                            \
+        LiteParsedDocumentSource::registerFallbackParser("$" #key,                     \
+                                                         featureFlag,                  \
+                                                         {liteParser,                  \
+                                                          false,                       \
+                                                          false,                       \
+                                                          allowedWithApiStrict,        \
+                                                          AllowedWithClientType::kAny, \
+                                                          policy});                    \
     }
 
 /**

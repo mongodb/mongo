@@ -81,6 +81,10 @@ namespace exec::agg {
 class ListMqlEntitiesStage;
 }
 
+namespace extension {
+class LiteParsedOverridesPolicyRegistryTest;
+}  // namespace extension
+
 namespace extension::host {
 class LoadExtensionsTest;
 class LoadNativeVectorSearchTest;
@@ -139,6 +143,17 @@ public:
     using Parser = std::function<std::unique_ptr<LiteParsedDocumentSource>(
         const NamespaceString&, const BSONElement&, const LiteParserOptions&)>;
 
+    /**
+     * Server-owned overrides applied at the LiteParsed level when an extension-provided stage
+     * replaces a server-defined counterpart. The server supplies these alongside the legacy
+     * fallback parser registration; they are never sourced from extension input, so an extension
+     * cannot declare itself a search stage or bypass query-settings rejection.
+     */
+    struct LiteParsedOverridesPolicy {
+        bool bypassQuerySettingsRejection = false;
+        bool isSearchStage = false;
+    };
+
     struct LiteParserInfo {
         Parser parser;
         // True if this stage is implemented by an extension.
@@ -148,6 +163,7 @@ public:
         bool isStub = false;
         AllowedWithApiStrict allowedWithApiStrict;
         AllowedWithClientType allowedWithClientType;
+        LiteParsedOverridesPolicy liteParsedOverridesPolicy{};
     };
 
     /*
@@ -170,6 +186,10 @@ public:
         bool isPrimarySet() const;
 
         bool isFallbackSet() const;
+
+        LiteParsedOverridesPolicy getLiteParsedOverridesPolicy() const {
+            return _fallbackParser.liteParsedOverridesPolicy;
+        }
 
         // Returns true if the parser is executable, meaning it has either a primary or a non-stub
         // fallback.
@@ -257,6 +277,13 @@ public:
                                        FeatureFlag* parserFeatureFlag,
                                        LiteParserInfo);
 
+    /**
+     * Returns the LiteParsed overrides policy the server supplies for 'name', i.e. the overrides
+     * applied to an extension-provided stage that replaces the legacy stage registered as
+     * 'name's fallback parser. Returns a default-constructed policy if 'name' has no fallback
+     * parser (and therefore no server-defined counterpart).
+     */
+    static LiteParsedOverridesPolicy getLiteParsedOverridesPolicy(std::string_view name);
 
     /**
      * Constructs a LiteParsedDocumentSource from the user-supplied BSON, or throws an
@@ -746,6 +773,7 @@ private:
     friend class LiteParserRegistrationTest;
     friend class LiteParsedDocumentSourceParseTest;
     friend class LiteParsedPipelineViewPolicyTest;
+    friend class extension::LiteParsedOverridesPolicyRegistryTest;
     friend class extension::host::LoadExtensionsTest;
     friend class extension::host::LoadNativeVectorSearchTest;
     friend class LiteParsedDesugarerTest;
