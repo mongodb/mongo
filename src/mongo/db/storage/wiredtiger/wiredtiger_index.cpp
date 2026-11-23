@@ -9,6 +9,7 @@
 #include "mongo/db/rss/persistence_provider.h"
 #include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/storage/key_string/key_string.h"
+#include "mongo/db/storage/sorted_data_interface.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_compiled_configuration.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_cursor_helpers.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_customization_hooks.h"
@@ -23,7 +24,11 @@
 #include "mongo/logv2/log.h"
 #include "mongo/util/testing_proctor.h"
 
+#include <cstddef>
+#include <limits>
 #include <string_view>
+
+#include <boost/container/small_vector.hpp>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kStorage
 
@@ -65,6 +70,28 @@ static CompiledConfiguration clearBoundConfig("WT_CURSOR.bound", "action=clear")
 
 constexpr std::string_view kExactKeyWithRecordIdAlreadyExists =
     "exact key, including RecordId, already exists in the index"sv;
+
+/**
+ * TODO SERVER-139932 replace with WT api call when available.
+ * This shim is a placeholder for the anticipated WT_CURSOR::next_raw_key_value_batch API. When
+ * that API is provided, remove this function and replace it with the WT API call. This function
+ * will only return a maximum of 1 record per batch regardless of the batch_size argument.
+ */
+int next_raw_key_value_batch(
+    WT_CURSOR* cursor, WT_ITEM* keys, WT_ITEM* values, size_t count, size_t* returned_count) {
+    *returned_count = 0;
+    if (count == 0) {
+        return 0;
+    }
+    if (int ret = cursor->next(cursor); ret != 0) {
+        return ret;
+    }
+    if (int ret = cursor->get_raw_key_value(cursor, keys, values); ret != 0) {
+        return ret;
+    }
+    *returned_count = 1;
+    return 0;
+}
 
 /**
  * Returns the logv2::LogOptions controlling the behaviour after logging a data corruption error.
@@ -843,21 +870,38 @@ public:
     }
 
     boost::optional<IndexKeyEntry> next(RecoveryUnit& ru, KeyInclusion keyInclusion) override {
+        _discardBatch();
+        _repositionIfNeeded(ru);
         advanceNext(ru);
         return curr(keyInclusion);
     }
 
     boost::optional<KeyStringEntry> nextKeyString(RecoveryUnit& ru) override {
+        _discardBatch();
+        _repositionIfNeeded(ru);
         advanceNext(ru);
         return getKeyStringEntry();
     }
 
-    SortedDataKeyValueView nextKeyValueView(RecoveryUnit& ru, size_t /*maxBatch*/) override {
-        advanceNext(ru);
+    SortedDataKeyValueView nextKeyValueView(RecoveryUnit& ru, size_t maxBatch) override {
+        if (!_hasBufferedRows() || maxBatch == 0) {
+            if (maxBatch == 0) {
+                _discardBatch();
+            }
+            _repositionIfNeeded(ru);
+            _maxBatch = maxBatch;
+            _getNextFromBatch = _maxBatch > 1 && _forward;
+        }
+        if (_getNextFromBatch && !_lastMoveSkippedKey) {
+            advanceFromBatch(ru);
+        } else {
+            advanceNext(ru);
+        }
         return getKeyValueView();
     }
 
     void setEndPosition(const BSONObj& key, bool inclusive) override {
+        _discardBatch();
         LOGV2_TRACE_CURSOR(20098,
                            "setEndPosition inclusive: {inclusive} {key}",
                            "inclusive"_attr = inclusive,
@@ -879,6 +923,7 @@ public:
     }
 
     void setEndPosition(const key_string::Value& keyString) override {
+        _discardBatch();
         LOGV2_TRACE_CURSOR(20089, "setEndPosition: {key}", "key"_attr = keyString);
 
         if (keyString.isEmpty()) {
@@ -926,6 +971,8 @@ public:
     }
 
     void save() override {
+        _clearBatch();
+        _repositionBeforeNext = false;
         // Make a copy of the key buffer to be used by restore()
         if (!_eof) {
             copyKey();
@@ -950,6 +997,7 @@ public:
     }
 
     void restore(RecoveryUnit& ru) override {
+        _repositionBeforeNext = false;
         auto& wtRu = WiredTigerRecoveryUnit::get(ru);
         if (!_cursor) {
             // Allow overwrite because it's faster and this is a read-only cursor.
@@ -1031,6 +1079,9 @@ protected:
     [[nodiscard]] bool seekWTCursor(RecoveryUnit& ru, std::span<const char> query) {
         // Ensure an active transaction is open.
         WiredTigerRecoveryUnit::get(ru).getSession();
+
+        _clearBatch();
+        _repositionBeforeNext = false;
 
         // We must unposition our cursor by resetting so that we can set new bounds.
         if (_cursor) {
@@ -1168,13 +1219,7 @@ protected:
         _lastMoveSkippedKey = false;
 
         if (_eof) {
-            _key.resetToEmpty();
-            if (_forward && _cursor) {
-                _cursor->onScanComplete();
-            }
-            // In the normal case, _id will be updated in updatePosition. Making this reset
-            // unconditional affects performance noticeably.
-            _id = RecordId();
+            onEof();
             return;
         }
 
@@ -1186,6 +1231,104 @@ protected:
         checkKeyIsOrdered(item);
 
         updatePosition(ru, item, value);
+    }
+
+    void advanceFromBatch(RecoveryUnit& ru) {
+        if (_eof)
+            return;
+
+        // In debug build, make a copy of the key buffer before advancing the cursor.
+        // This supports checkKeyIsOrdered() which ensures WT returns keys in-order.
+        if (kDebugBuild) {
+            copyKey();
+        }
+
+        // Ensure an active transaction is open.
+        WiredTigerRecoveryUnit::get(ru).getSession();
+
+        if (_refreshBatch(ru) == 0) {
+            _eof = true;
+            onEof();
+            return;
+        }
+
+        const WT_ITEM& key = _wtKeys[_posInBatch];
+        const WT_ITEM& value = _wtValues[_posInBatch];
+        ++_posInBatch;
+        WiredTigerItem keyItem(key.data, key.size);
+        WiredTigerItem valueItem(value.data, value.size);
+
+        checkKeyIsOrdered(keyItem);
+
+        updatePosition(ru, keyItem, valueItem);
+    }
+
+    void onEof() {
+        _key.resetToEmpty();
+        if (_forward && _cursor) {
+            _cursor->onScanComplete();
+        }
+        // In the normal case, _id will be updated in updatePosition. Making this reset
+        // unconditional affects performance noticeably.
+        _id = RecordId();
+    }
+
+    bool _hasBufferedRows() const {
+        return _posInBatch < _wtKeys.size();
+    }
+
+    void _clearBatch() {
+        _posInBatch = std::numeric_limits<size_t>::max();
+        _wtKeys.clear();
+        _wtValues.clear();
+    }
+
+    size_t _refreshBatch(RecoveryUnit& ru) {
+        if (_hasBufferedRows()) {
+            return _wtKeys.size() - _posInBatch;
+        }
+
+        invariant(_forward);
+        WT_CURSOR* c = _cursor->get();
+
+        _clearBatch();
+        // TODO SERVER-140011 investiage impact of allocation/initialization in resize operations.
+        _wtKeys.resize(_maxBatch);
+        _wtValues.resize(_maxBatch);
+
+        size_t returnedCount{0};
+        const int ret = wiredTigerPrepareConflictRetry(
+            *_opCtx, StorageExecutionContext::get(_opCtx)->getPrepareConflictTracker(), ru, [&] {
+                return next_raw_key_value_batch(
+                    c, _wtKeys.data(), _wtValues.data(), _maxBatch, &returnedCount);
+            });
+        if (ret == WT_NOTFOUND) {
+            _clearBatch();
+            return 0;
+        }
+        invariantWTOK(ret, c->session);
+        _posInBatch = 0;
+        _wtKeys.resize(returnedCount);
+        _wtValues.resize(returnedCount);
+        return returnedCount;
+    }
+
+    void _discardBatch() {
+        if (!_hasBufferedRows()) {
+            return;
+        }
+        copyKey();
+        _clearBatch();
+        _repositionBeforeNext = true;
+    }
+
+    void _repositionIfNeeded(RecoveryUnit& ru) {
+        if (!_repositionBeforeNext) {
+            return;
+        }
+        WiredTigerIndexCursorGeneric::resetCursor();
+        _kvView.reset();
+        restore(ru);
     }
 
     boost::optional<KeyStringEntry> getKeyStringEntry() {
@@ -1230,6 +1373,13 @@ protected:
     bool _lastMoveSkippedKey = false;
 
     bool _eof = false;
+
+    std::vector<WT_ITEM> _wtKeys;
+    std::vector<WT_ITEM> _wtValues;
+    size_t _maxBatch{1};
+    size_t _posInBatch{std::numeric_limits<size_t>::max()};
+    bool _getNextFromBatch{false};
+    bool _repositionBeforeNext{false};
 };
 }  // namespace
 

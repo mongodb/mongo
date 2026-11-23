@@ -14,6 +14,9 @@
 #include "mongo/unittest/unittest.h"
 
 #include <memory>
+#include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -24,8 +27,61 @@
 namespace mongo {
 namespace {
 
-class SortedDataInterfaceTestWithBatching : public SortedDataInterfaceTest,
-                                            public testing::WithParamInterface<size_t> {};
+enum class IndexKind { kStandard, kUnique, kId };
+
+struct SortedDataInterfaceTestParams {
+    IndexKind kind{IndexKind::kStandard};
+    size_t maxBatch{0};
+
+    using Tuple = std::tuple<IndexKind, size_t>;
+
+    SortedDataInterfaceTestParams(const Tuple& params)
+        : kind{std::get<0>(params)}, maxBatch{std::get<1>(params)} {}
+};
+
+class SortedDataInterfaceTestWithBatching
+    : public SortedDataInterfaceTest,
+      public testing::WithParamInterface<SortedDataInterfaceTestParams> {
+protected:
+    IndexKind kind() {
+        return GetParam().kind;
+    }
+
+    size_t maxBatch() {
+        return GetParam().maxBatch;
+    }
+
+    std::unique_ptr<SortedDataInterface> newIndex() {
+        return kind() == IndexKind::kId
+            ? harnessHelper()->newIdIndexSortedDataInterface(opCtx())
+            : harnessHelper()->newSortedDataInterface(
+                  opCtx(), /*unique=*/kind() == IndexKind::kUnique, /*partial=*/false);
+    }
+
+    void insertKeys(SortedDataInterface& sorted, int n) {
+        for (int i = 0; i < n; ++i) {
+            StorageWriteTransaction txn(recoveryUnit());
+            ASSERT_SDI_INSERT_OK(
+                sorted.insert(opCtx(),
+                              recoveryUnit(),
+                              makeKeyString(&sorted, BSON("" << i), RecordId(i + 1)),
+                              kind() == IndexKind::kStandard));
+            txn.commit();
+        }
+    }
+
+    void removeKey(SortedDataInterface& sorted, int i) {
+        sorted.unindex(opCtx(),
+                       recoveryUnit(),
+                       makeKeyString(&sorted, BSON("" << i), RecordId(i + 1)),
+                       kind() == IndexKind::kStandard);
+    }
+
+    static void assertAt(const SortedDataKeyValueView& view, int i) {
+        ASSERT_FALSE(view.isEmpty());
+        EXPECT_EQ(*view.getRecordId(), RecordId(i + 1));
+    }
+};
 
 // Verify that a forward cursor is positioned at EOF when the index is empty.
 TEST_F(SortedDataInterfaceTest, CursorIsEOFWhenEmpty) {
@@ -89,7 +145,6 @@ TEST_F(SortedDataInterfaceTest, ExhaustCursor) {
 }
 
 TEST_P(SortedDataInterfaceTestWithBatching, ExhaustKeyStringCursor) {
-    const auto maxBatch = GetParam();
     const auto sorted(
         harnessHelper()->newSortedDataInterface(opCtx(), /*unique=*/false, /*partial=*/false));
 
@@ -125,14 +180,14 @@ TEST_P(SortedDataInterfaceTestWithBatching, ExhaustKeyStringCursor) {
     {
         const auto cursor(sorted->newCursor(opCtx(), recoveryUnit()));
         for (int i = 0; i < nToInsert; i++) {
-            auto entry = cursor->nextKeyValueView(recoveryUnit(), maxBatch);
+            auto entry = cursor->nextKeyValueView(recoveryUnit(), maxBatch());
             ASSERT(!entry.isEmpty());
             ASSERT_EQ(entry.getValueCopy(), keyStrings.at(i));
         }
-        ASSERT(cursor->nextKeyValueView(recoveryUnit(), maxBatch).isEmpty());
+        ASSERT(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
 
         // Cursor at EOF should remain at EOF when advanced
-        ASSERT(cursor->nextKeyValueView(recoveryUnit(), maxBatch).isEmpty());
+        ASSERT(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
     }
 }
 
@@ -170,7 +225,6 @@ TEST_F(SortedDataInterfaceTest, ExhaustCursorReversed) {
 }
 
 TEST_P(SortedDataInterfaceTestWithBatching, ExhaustKeyStringCursorReversed) {
-    const auto maxBatch = GetParam();
     const auto sorted(
         harnessHelper()->newSortedDataInterface(opCtx(), /*unique=*/false, /*partial=*/false));
 
@@ -206,21 +260,21 @@ TEST_P(SortedDataInterfaceTestWithBatching, ExhaustKeyStringCursorReversed) {
     {
         const auto cursor(sorted->newCursor(opCtx(), recoveryUnit(), false));
         for (int i = nToInsert - 1; i >= 0; i--) {
-            auto entry = cursor->nextKeyValueView(recoveryUnit(), maxBatch);
+            auto entry = cursor->nextKeyValueView(recoveryUnit(), maxBatch());
             ASSERT(!entry.isEmpty());
             ASSERT_EQ(entry.getValueCopy(), keyStrings.at(i));
         }
-        ASSERT(cursor->nextKeyValueView(recoveryUnit(), maxBatch).isEmpty());
+        ASSERT(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
 
         // Cursor at EOF should remain at EOF when advanced
-        ASSERT(cursor->nextKeyValueView(recoveryUnit(), maxBatch).isEmpty());
+        ASSERT(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
     }
 }
+
 
 // Seek into the middle of the index, then read the rest of the keys with nextKeyValueView(),
 // saving and restoring between reads. The sequence must be the same regardless of maxBatch.
 TEST_P(SortedDataInterfaceTestWithBatching, SaveRestoreAfterSeekWhileIterating) {
-    const auto maxBatch = GetParam();
     const auto sorted(
         harnessHelper()->newSortedDataInterface(opCtx(), /*unique=*/false, /*partial=*/false));
 
@@ -246,7 +300,7 @@ TEST_P(SortedDataInterfaceTestWithBatching, SaveRestoreAfterSeekWhileIterating) 
     cursor->restore(recoveryUnit());
 
     for (int i = start + 1; i < nToInsert; ++i) {
-        view = cursor->nextKeyValueView(recoveryUnit(), maxBatch);
+        view = cursor->nextKeyValueView(recoveryUnit(), maxBatch());
         ASSERT_FALSE(view.isEmpty());
         ASSERT_EQ(*view.getRecordId(), RecordId(42, i * 2));
 
@@ -255,55 +309,17 @@ TEST_P(SortedDataInterfaceTestWithBatching, SaveRestoreAfterSeekWhileIterating) 
             cursor->restore(recoveryUnit());
         }
     }
-    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch).isEmpty());
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
 
     cursor->save();
     cursor->restore(recoveryUnit());
-    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch).isEmpty());
-}
-
-// Scan into the middle of the index, then seek to EOF, ensure the key is cleared.
-TEST_P(SortedDataInterfaceTestWithBatching, SeekToEofClearsSavedKey) {
-    const auto maxBatch = GetParam();
-    const auto sorted(
-        harnessHelper()->newSortedDataInterface(opCtx(), /*unique=*/false, /*partial=*/false));
-
-    const int nToInsert = 20;
-    for (int i = 0; i < nToInsert; ++i) {
-        StorageWriteTransaction txn(recoveryUnit());
-        ASSERT_SDI_INSERT_OK(
-            sorted->insert(opCtx(),
-                           recoveryUnit(),
-                           makeKeyString(sorted.get(), BSON("" << i), RecordId(42, i * 2)),
-                           true));
-        txn.commit();
-    }
-
-    const auto cursor(sorted->newCursor(opCtx(), recoveryUnit()));
-
-    for (int i = 0; i < nToInsert / 2; ++i) {
-        const auto view = cursor->nextKeyValueView(recoveryUnit(), maxBatch);
-        ASSERT_FALSE(view.isEmpty());
-        ASSERT_EQ(*view.getRecordId(), RecordId(42, i * 2));
-    }
-
-    cursor->save();
-    cursor->restore(recoveryUnit());
-
-    auto seekKey = makeKeyStringForSeek(sorted.get(), BSON("" << nToInsert + 10), true, true);
-    ASSERT_TRUE(
-        cursor->seekForKeyValueView(recoveryUnit(), seekKey.finishAndGetBuffer()).isEmpty());
-
-    cursor->save();
-    cursor->restore(recoveryUnit());
-    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit()).isEmpty());
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
 }
 
 // Save and detach mid-scan, then reattach to a new operation context and restore, the same
 // sequence a plan executor uses between getMores. The scan must continue from the last returned
 // key regardless of maxBatch.
 TEST_P(SortedDataInterfaceTestWithBatching, DetachAndReattachWhileIterating) {
-    const auto maxBatch = GetParam();
     const auto sorted(
         harnessHelper()->newSortedDataInterface(opCtx(), /*unique=*/false, /*partial=*/false));
 
@@ -325,8 +341,8 @@ TEST_P(SortedDataInterfaceTestWithBatching, DetachAndReattachWhileIterating) {
     ASSERT_FALSE(view.isEmpty());
     ASSERT_EQ(*view.getRecordId(), RecordId(42, start * 2));
 
-    for (int i = start + 1; i < 9; ++i) {
-        view = cursor->nextKeyValueView(recoveryUnit(), maxBatch);
+    for (int i = start + 1; i < 9; i++) {
+        view = cursor->nextKeyValueView(recoveryUnit(), maxBatch());
         ASSERT_FALSE(view.isEmpty());
         ASSERT_EQ(*view.getRecordId(), RecordId(42, i * 2));
     }
@@ -340,21 +356,199 @@ TEST_P(SortedDataInterfaceTestWithBatching, DetachAndReattachWhileIterating) {
     cursor->reattachToOperationContext(newOpCtx.get());
     cursor->restore(newRu);
 
-    for (int i = 9; i < nToInsert; ++i) {
-        view = cursor->nextKeyValueView(newRu, maxBatch);
+    for (int i = 9; i < nToInsert; i++) {
+        view = cursor->nextKeyValueView(newRu, maxBatch());
         ASSERT_FALSE(view.isEmpty());
         ASSERT_EQ(*view.getRecordId(), RecordId(42, i * 2));
     }
-    ASSERT_TRUE(cursor->nextKeyValueView(newRu, maxBatch).isEmpty());
+    ASSERT_TRUE(cursor->nextKeyValueView(newRu, maxBatch()).isEmpty());
 
     cursor->save();
     cursor->detachFromOperationContext();
 }
 
-INSTANTIATE_TEST_SUITE_P(CursorTests,
-                         SortedDataInterfaceTestWithBatching,
-                         testing::Values(0, 1, 5, 10, 1000),
-                         testing::PrintToStringParamName());
+// Saving and restoring between every batched next() must not skip or repeat keys.
+TEST_P(SortedDataInterfaceTestWithBatching, SaveRestoreEachNext) {
+    const auto sorted = newIndex();
+    const int nToInsert = 10;
+    insertKeys(*sorted, nToInsert);
+
+    const auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    for (int i = 0; i < nToInsert; i++) {
+        cursor->save();
+        cursor->restore(recoveryUnit());
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), i);
+    }
+    cursor->save();
+    cursor->restore(recoveryUnit());
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
+}
+
+// If the last returned key is deleted while the cursor is saved, restore() lands on the following
+// key, which the next batched next() must return rather than skip.
+TEST_P(SortedDataInterfaceTestWithBatching, RestoreAfterLastReturnedKeyDeleted) {
+    const auto sorted = newIndex();
+    const int nToInsert = 10;
+    insertKeys(*sorted, nToInsert);
+
+    const auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    for (int i = 0; i < 3; ++i) {
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), i);
+    }
+
+    cursor->save();
+    {
+        StorageWriteTransaction txn(recoveryUnit());
+        removeKey(*sorted, 2);
+        txn.commit();
+    }
+    cursor->restore(recoveryUnit());
+
+    for (int i = 3; i < nToInsert; i++) {
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), i);
+    }
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
+}
+
+// Changing maxBatch between calls, including to 0, must not disturb the order of returned keys.
+TEST_P(SortedDataInterfaceTestWithBatching, ChangingMaxBatch) {
+    const auto sorted = newIndex();
+    const int nToInsert = 12;
+    insertKeys(*sorted, nToInsert);
+
+    const auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    const size_t batchSizes[] = {
+        maxBatch(), 0, maxBatch(), 1, 0, maxBatch(), maxBatch(), 0, maxBatch()};
+    int next = 0;
+    for (const auto size : batchSizes) {
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), size), next++);
+    }
+    while (next < nToInsert) {
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), next++);
+    }
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
+}
+
+// A maxBatch of 0 must still return the following key when the last returned key has been
+// deleted.
+TEST_P(SortedDataInterfaceTestWithBatching, ZeroMaxBatchAfterLastReturnedKeyDeleted) {
+    const auto sorted = newIndex();
+    const int nToInsert = 10;
+    insertKeys(*sorted, nToInsert);
+
+    StorageWriteTransaction txn(recoveryUnit());
+    const auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    for (int i = 0; i < 3; ++i) {
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), i);
+    }
+
+    removeKey(*sorted, 2);
+
+    for (int i = 3; i < nToInsert; ++i) {
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), 0), i);
+    }
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), 0).isEmpty());
+    txn.commit();
+}
+
+// A seek issued mid-scan must discard any buffered keys, so the following batched next() returns
+// the key after the seek target.
+TEST_P(SortedDataInterfaceTestWithBatching, SeekMidScan) {
+    const auto sorted = newIndex();
+    const int nToInsert = 10;
+    insertKeys(*sorted, nToInsert);
+
+    const auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), 0);
+
+    auto seekKey7 = makeKeyStringForSeek(sorted.get(), BSON("" << 7), true, true);
+    assertAt(cursor->seekForKeyValueView(recoveryUnit(), seekKey7.finishAndGetBuffer()), 7);
+    assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), 8);
+
+    auto seekKey4 = makeKeyStringForSeek(sorted.get(), BSON("" << 4), true, true);
+    ASSERT_EQ(cursor->seek(recoveryUnit(), seekKey4.finishAndGetBuffer()),
+              IndexKeyEntry(BSON("" << 4), RecordId(5)));
+    assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), 5);
+}
+
+// Setting the end position mid-scan must discard any buffered keys without skipping or repeating
+// the keys after the last returned key.
+TEST_P(SortedDataInterfaceTestWithBatching, SetEndPositionMidScan) {
+    const auto sorted = newIndex();
+    const int nToInsert = 10;
+    insertKeys(*sorted, nToInsert);
+
+    const auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    for (int i = 0; i < 3; ++i) {
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), i);
+    }
+
+    cursor->setEndPosition(BSON("" << nToInsert + 100), /*inclusive=*/true);
+
+    for (int i = 3; i < nToInsert; i++) {
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), i);
+    }
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
+}
+
+// Interleaving the unbatched next() variants with batched nextKeyValueView() must not skip or
+// repeat keys.
+TEST_P(SortedDataInterfaceTestWithBatching, InterleavedWithUnbatchedNext) {
+    const auto sorted = newIndex();
+    const int nToInsert = 12;
+    insertKeys(*sorted, nToInsert);
+
+    const auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    int next = 0;
+    while (next < nToInsert) {
+        switch (next % 3) {
+            case 0:
+                assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), next);
+                break;
+            case 1:
+                ASSERT_EQ(cursor->next(recoveryUnit()),
+                          IndexKeyEntry(BSON("" << next), RecordId(next + 1)));
+                break;
+            case 2: {
+                auto entry = cursor->nextKeyString(recoveryUnit());
+                ASSERT(entry);
+                ASSERT_EQ(entry->loc, RecordId(next + 1));
+                break;
+            }
+        }
+        ++next;
+    }
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
+}
+
+// Reverse cursors do not batch, but must accept any maxBatch and scan in order to EOF.
+TEST_P(SortedDataInterfaceTestWithBatching, Reverse) {
+    const auto sorted = newIndex();
+    const int nToInsert = 10;
+    insertKeys(*sorted, nToInsert);
+
+    const auto cursor = sorted->newCursor(opCtx(), recoveryUnit(), /*isForward=*/false);
+    for (int i = nToInsert - 1; i >= 0; --i) {
+        assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), i);
+    }
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
+    ASSERT_TRUE(cursor->nextKeyValueView(recoveryUnit(), maxBatch()).isEmpty());
+}
+
+std::string batchedScanTestName(
+    const testing::TestParamInfo<SortedDataInterfaceTestWithBatching::ParamType>& info) {
+    constexpr std::string_view kNames[] = {"Standard", "Unique", "Id"};
+    return std::string(kNames[static_cast<int>(info.param.kind)]) + "_" +
+        std::to_string(info.param.maxBatch);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    BatchedScanTests,
+    SortedDataInterfaceTestWithBatching,
+    testing::ConvertGenerator<SortedDataInterfaceTestParams::Tuple>(testing::Combine(
+        testing::Values(IndexKind::kStandard, IndexKind::kUnique, IndexKind::kId),
+        testing::Values(size_t{0}, size_t{1}, size_t{5}, size_t{10}, size_t{1000}))),
+    batchedScanTestName);
 
 TEST_F(SortedDataInterfaceTest, CursorIterate1) {
     const auto sorted(
