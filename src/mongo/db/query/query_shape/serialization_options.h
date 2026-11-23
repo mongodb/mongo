@@ -252,8 +252,7 @@ struct SerializationOptions {
     // router). Stages that envelop user input into an internal IDL spec at parse time (e.g.
     // $search, $searchMeta, $vectorSearch) must emit the original user form so re-parse is
     // idempotent and does not trip internal-field validation.
-    // TODO SERVER-118740: Remove this flag once the DocumentSource-layer parse→serialize→reparse
-    // round-trip is no longer needed.
+    // TODO SPM-4488 This can be removed once query shape generation is moved to LiteParsed.
     bool serializeForReparse = false;
 
     // Serialization state check helpers.
