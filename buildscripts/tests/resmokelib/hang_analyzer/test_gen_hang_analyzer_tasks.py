@@ -223,6 +223,27 @@ class TestGetCoreAnalyzerCommands(unittest.TestCase):
             )
             self.assertIn(expected_str, args)
 
+    def test_assumes_atlas_artifacts_role(self):
+        """Test that the analyzer assumes the role needed to read the private atlas feed."""
+        commands = _get_core_analyzer_commands("task123", "0", "s3://results", "on", True, set())
+
+        func_names = [cmd.as_dict().get("func") for cmd in commands if hasattr(cmd, "as_dict")]
+        self.assertIn("assume access-to-private-atlas-artifacts role", func_names)
+
+    def test_passes_assumed_credentials_to_analyzer(self):
+        """Test that the assumed role's credentials reach the core-analyzer process."""
+        commands = _get_core_analyzer_commands("task123", "0", "s3://results", "on", True, set())
+
+        subprocess_cmd = next(
+            cmd
+            for cmd in commands
+            if hasattr(cmd, "as_dict") and "subprocess.exec" in str(cmd.as_dict())
+        )
+        expansions = subprocess_cmd.as_dict()["params"]["include_expansions_in_env"]
+        self.assertEqual(
+            expansions, ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]
+        )
+
 
 class TestCoreAnalysisTaskGenerator(unittest.TestCase):
     """Unit tests for CoreAnalysisTaskGenerator base class."""

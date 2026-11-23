@@ -36,15 +36,21 @@ from buildscripts.resmokelib.utils.filesystem import build_hygienic_bin_path
 from buildscripts.resmokelib.utils.otel_thread_pool_executor import OtelThreadPoolExecutor
 from buildscripts.resmokelib.utils.otel_utils import get_default_current_span
 from buildscripts.resmokelib.utils.runtime_recorder import compare_start_time
-from buildscripts.util.download_utils import (
-    download_from_s3_with_requests,
-    extract_s3_bucket_key,
-)
+from buildscripts.util.download_utils import download_from_s3_with_requests, extract_s3_bucket_key
 from evergreen.task import Artifact, Task
 
 _DEBUG_FILE_BASE_NAMES = ["mongo", "mongod", "mongos"]
 TOOLCHAIN_ROOT = "/opt/mongodbtoolchain/v5"
 TRACER = trace.get_tracer("resmoke")
+
+
+class DownloadNotRetryable(DownloadError):
+    """A download failure that retrying cannot fix.
+
+    Raised for errors such as an unsupported URL scheme or a missing URL. run_with_retries lets it
+    propagate instead of retrying until the timeout, so the task fails quickly and reports the
+    actual cause.
+    """
 
 
 def run_with_retries(
@@ -55,6 +61,9 @@ def run_with_retries(
         try:
             if func(root_logger=root_logger, **kwargs):
                 return True
+        except DownloadNotRetryable:
+            # Permanent failure; retrying cannot change the outcome.
+            raise
         except Exception as ex:
             root_logger.error(f"Exception hit while running {func.__name__}")
             root_logger.error(ex)
@@ -357,29 +366,45 @@ def download_release_multiversion_artifact(
     name: str,
     bin_version: str,
 ) -> bool:
-    """Download a version pinned to the public release feed (e.g. last-patch), which has a plain
+    """Download a version pinned to a release feed (e.g. last-patch), which has a plain
     download URL instead of an Evergreen version/variant to resolve.
+
+    The URL is a public https://download.mongodb.com link for the public release feed, or an
+    s3:// object URL for the private atlas release feed that the disagg variants resolve their
+    last-patch release from.
     """
     current_span = get_default_current_span(
         {"downloaded_artifact_type": name, "version": bin_version}
     )
     try:
-        root_logger.info("Downloading %s", name)
         url = (
             release_urls.get("binary")
             if download_options.download_binaries
             else release_urls.get("debug_symbols")
         )
+        # Log the resolved URL so a failed download can be diagnosed from the task log alone.
+        root_logger.info("Downloading %s from %s", name, url)
         if not url:
-            raise DownloadError(f"Release download URL not found for {name}")
+            raise DownloadNotRetryable(f"Release download URL not found for {name}")
 
-        # This is a plain public download.mongodb.com URL, not an S3 object -- go straight through
-        # the generic HTTP path rather than download.download_from_s3, which assumes any
-        # non-presigned URL is an S3 bucket and would 403 trying to sign a request for it.
         install_dir = os.path.abspath(os.path.join(download_dir, bin_version, "install"))
         os.makedirs(install_dir, exist_ok=True)
-        filename = os.path.join(filesystem.mkdtemp_in_build_dir(), url.split("/")[-1].split("?")[0])
-        download_from_s3_with_requests(url, filename, raise_on_error=True)
+        if url.startswith("s3://"):
+            # A private atlas-feed object, which needs boto3 and the credentials that the generated
+            # core-analyzer task gets from the access-to-private-atlas-artifacts role. Reuse the
+            # multiversion downloader so this path behaves like the suite's own multiversion setup
+            # instead of growing a second, requests-only implementation.
+            try:
+                filename = download.download_from_s3(url)
+            except download.DownloadError as ex:
+                raise DownloadNotRetryable(str(ex)) from ex
+        elif url.startswith(("http://", "https://")):
+            filename = os.path.join(
+                filesystem.mkdtemp_in_build_dir(), url.split("/")[-1].split("?")[0]
+            )
+            download_from_s3_with_requests(url, filename, raise_on_error=True)
+        else:
+            raise DownloadNotRetryable(f"Unsupported release download URL for {name}: '{url}'")
         download.extract_archive(filename, install_dir)
         os.remove(filename)
 
@@ -388,6 +413,11 @@ def download_release_multiversion_artifact(
 
         root_logger.info("Downloaded %s", name)
         return True
+    except DownloadNotRetryable as ex:
+        root_logger.error("Cannot download %s: %s", name, ex)
+        current_span.set_status(StatusCode.ERROR, f"Failed to download {name}")
+        current_span.set_attribute("download_multiversion_artifact_error", str(ex))
+        raise
     except Exception as ex:
         root_logger.error("An error occured while trying to download %s", name)
         root_logger.error(ex)

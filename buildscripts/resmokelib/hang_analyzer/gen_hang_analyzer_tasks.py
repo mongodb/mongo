@@ -374,6 +374,9 @@ def _get_core_analyzer_commands(
         FunctionCall("set up venv"),
         FunctionCall("upload pip requirements"),
         FunctionCall("configure evergreen api credentials"),
+        # Disagg variants pin their old-version binaries to the private atlas release feed, so the
+        # analyzer needs the same role as the task it analyzes to download them.
+        FunctionCall("assume access-to-private-atlas-artifacts role"),
         BuiltInCommand(
             "subprocess.exec",
             {
@@ -390,6 +393,12 @@ def _get_core_analyzer_commands(
                     f"--otel-extra-data=has_interesting_core_dumps={str(has_interesting_core_dumps).lower()}",
                 ]
                 + ["--is-bazel-task" if is_bazel_task else None],
+                # ec2.assume_role only populates expansions; pass them through to the analyzer.
+                "include_expansions_in_env": [
+                    "AWS_ACCESS_KEY_ID",
+                    "AWS_SECRET_ACCESS_KEY",
+                    "AWS_SESSION_TOKEN",
+                ],
                 "env": {
                     "OTEL_TRACE_ID": "${otel_trace_id}",
                     "OTEL_PARENT_ID": "${otel_parent_id}",

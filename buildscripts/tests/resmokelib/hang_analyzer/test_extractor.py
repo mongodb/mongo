@@ -1,6 +1,11 @@
+import os
+import shutil
+import tempfile
 import unittest
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
+from buildscripts.resmokelib.hang_analyzer import extractor
 from buildscripts.resmokelib.hang_analyzer.extractor import filter_core_dumps, get_dwarf_version
 
 
@@ -145,6 +150,130 @@ class TestFilterCoreDumpsHelper(unittest.TestCase):
         result = filter_core_dumps([a1, a2], boring_pids, 50, logger)
 
         self.assertEqual(len(result), 0)
+
+
+class TestDownloadReleaseMultiversionArtifact(unittest.TestCase):
+    """Tests downloading the binaries a release feed pinned to a plain download URL."""
+
+    BIN_VERSION = "9.1"
+    S3_URL = (
+        "s3://origin-mongodb-server-atlas/server-atlas/"
+        "mongodb-linux-aarch64-atlas-amazon2023-9.1.0-rc1024.tgz"
+    )
+    S3_SYMBOLS_URL = (
+        "s3://origin-mongodb-server-atlas/server-atlas/"
+        "mongodb-linux-aarch64-atlas-amazon2023-debugsymbols-9.1.0-rc1024.tgz"
+    )
+    HTTPS_URL = "https://downloads.mongodb.org/linux/mongodb-linux-aarch64-9.1.0.tgz"
+
+    def setUp(self):
+        self.root_logger = Mock()
+        self.tmp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.binary_options = SimpleNamespace(download_binaries=True)
+        self.symbols_options = SimpleNamespace(download_binaries=False)
+
+    def _download(self, release_urls, download_options, s3_side_effect=None):
+        """Run the download with real file I/O replaced by mocks.
+
+        Returns the result and the mocks so callers can make assertions about which download
+        mechanism was used.
+        """
+
+        def write_archive(_url, output_file, **_kwargs):
+            # The real download functions write the archive; the caller removes it afterwards.
+            with open(output_file, "wb"):
+                pass
+
+        def write_s3_archive(url):
+            # download_from_s3 chooses its own temporary path and returns it.
+            path = os.path.join(self.tmp_dir, url.split("/")[-1])
+            with open(path, "wb"):
+                pass
+            return path
+
+        with (
+            patch.object(extractor.filesystem, "mkdtemp_in_build_dir", return_value=self.tmp_dir),
+            patch.object(extractor.download, "extract_archive") as extract_archive,
+            patch.object(extractor.download, "symlink_version") as symlink_version,
+            patch.object(extractor.download, "download_from_s3") as s3_download,
+            patch.object(extractor, "download_from_s3_with_requests") as requests_download,
+        ):
+            s3_download.side_effect = s3_side_effect or write_s3_archive
+            requests_download.side_effect = write_archive
+            result = extractor.download_release_multiversion_artifact(
+                root_logger=self.root_logger,
+                release_urls=release_urls,
+                download_options=download_options,
+                download_dir=self.tmp_dir,
+                name=f"binaries-{self.BIN_VERSION}",
+                bin_version=self.BIN_VERSION,
+            )
+
+        return result, s3_download, requests_download, extract_archive, symlink_version
+
+    def test_s3_release_url_uses_the_multiversion_downloader(self):
+        """An atlas-feed s3:// URL goes through download_from_s3, not requests."""
+        result, s3_download, requests_download, _, symlink_version = self._download(
+            {"binary": self.S3_URL}, self.binary_options
+        )
+
+        self.assertTrue(result)
+        s3_download.assert_called_once_with(self.S3_URL)
+        requests_download.assert_not_called()
+        symlink_version.assert_called_once()
+
+    def test_https_release_url_downloads_with_requests(self):
+        """A public release-feed https URL keeps using the existing HTTP path."""
+        result, s3_download, requests_download, _, _ = self._download(
+            {"binary": self.HTTPS_URL}, self.binary_options
+        )
+
+        self.assertTrue(result)
+        requests_download.assert_called_once()
+        self.assertEqual(requests_download.call_args.args[0], self.HTTPS_URL)
+        self.assertTrue(requests_download.call_args.kwargs["raise_on_error"])
+        s3_download.assert_not_called()
+
+    def test_debug_symbols_use_the_symbols_url(self):
+        """Downloading symbols picks the debug_symbols URL rather than the binary URL."""
+        result, s3_download, _, _, symlink_version = self._download(
+            {"binary": self.S3_URL, "debug_symbols": self.S3_SYMBOLS_URL},
+            self.symbols_options,
+        )
+
+        self.assertTrue(result)
+        self.assertEqual(s3_download.call_args.args[0], self.S3_SYMBOLS_URL)
+        # Symbols are not symlinked as a version to run.
+        symlink_version.assert_not_called()
+
+    def test_s3_access_denied_is_not_retryable(self):
+        """A private object we cannot read is reported immediately instead of being retried."""
+        with self.assertRaisesRegex(extractor.DownloadNotRetryable, "Access denied"):
+            self._download(
+                {"binary": self.S3_URL},
+                self.binary_options,
+                s3_side_effect=extractor.download.DownloadError("Access denied (403)"),
+            )
+
+    def test_unsupported_scheme_is_not_retryable(self):
+        """A URL scheme we cannot fetch should fail without retrying."""
+        with self.assertRaises(extractor.DownloadNotRetryable):
+            self._download({"binary": "ftp://example.com/mongod.tgz"}, self.binary_options)
+
+    def test_missing_url_is_not_retryable(self):
+        """A feed entry without a URL should fail without retrying."""
+        with self.assertRaises(extractor.DownloadNotRetryable):
+            self._download({}, self.binary_options)
+
+    def test_run_with_retries_does_not_retry_permanent_errors(self):
+        """run_with_retries propagates permanent failures instead of looping until the timeout."""
+
+        def fail(**kwargs):
+            raise extractor.DownloadNotRetryable("permanent")
+
+        with self.assertRaises(extractor.DownloadNotRetryable):
+            extractor.run_with_retries(Mock(), fail, timeout_secs=60, retry_secs=0)
 
 
 if __name__ == "__main__":
