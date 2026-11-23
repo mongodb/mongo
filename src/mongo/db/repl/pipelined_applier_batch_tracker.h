@@ -13,6 +13,7 @@
 #include "mongo/util/modules.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -47,6 +48,7 @@ public:
         uint64_t batchBytes = 0;
         // Worker results are visible after remainingWorkers reaches zero.
         std::shared_ptr<std::vector<WorkerMultikeyPathInfo>> multikeyMetadata;
+        std::chrono::steady_clock::time_point constructionTime;
         // MODE_IX on the validation lock held for the lifetime of this batch: constructed by the
         // dispatcher before dispatch, destroyed by the advancer once the published batch is
         // destroyed, releasing the lock.

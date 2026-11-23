@@ -874,6 +874,26 @@ public:
         MetricNameMaker::make("mongodb.serverStatus.metrics.repl.pipelinedApply.queueDepthMax");
     static constexpr MetricName kPipelinedApplyLastAppliedAdvancements = MetricNameMaker::make(
         "mongodb.serverStatus.metrics.repl.pipelinedApply.lastAppliedAdvancements");
+    static constexpr MetricName kPipelinedApplyBatcherWaitMicros =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.repl.pipelinedApply.batcherWaitMicros");
+    static constexpr MetricName kPipelinedApplyDispatchMicros =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.repl.pipelinedApply.dispatchMicros");
+    static constexpr MetricName kPipelinedApplyBackpressureMicros = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.repl.pipelinedApply.backpressureMicros");
+    static constexpr MetricName kPipelinedApplyDrainMicros =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.repl.pipelinedApply.drainMicros");
+    static constexpr MetricName kPipelinedApplySerializedApplyMicros = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.repl.pipelinedApply.serializedApplyMicros");
+    static constexpr MetricName kPipelinedApplyPublishWaitMicros =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.repl.pipelinedApply.publishWaitMicros");
+    static constexpr MetricName kPipelinedApplyWorkerApplyMicros =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.repl.pipelinedApply.workerApplyMicros");
+    static constexpr MetricName kPipelinedApplyAdvancerPublishMicros = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.repl.pipelinedApply.advancerPublishMicros");
+    static constexpr MetricName kPipelinedApplyAdvancerMultikeyMicros = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.repl.pipelinedApply.advancerMultikeyMicros");
+    static constexpr MetricName kPipelinedApplyBatchPublishMicros = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.repl.pipelinedApply.batchPublishMicros");
 
 
     // DB Integration & Observability Team Metrics

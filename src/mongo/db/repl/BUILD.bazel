@@ -1335,6 +1335,7 @@ mongo_cc_library(
     ],
     deps = [
         ":optime",
+        ":pipelined_applier_otel_metrics",
         ":repl_server_parameters",
         "//src/mongo:base",
         "//src/mongo/db:multi_key_path_tracker",
@@ -1355,6 +1356,7 @@ mongo_cc_library(
     ],
     deps = [
         ":pipelined_applier_batch_tracker",
+        ":pipelined_applier_otel_metrics",
         "//src/mongo:base",
         "//src/mongo/db:service_context",
         "//src/mongo/db/auth:authorization_manager_global",
@@ -2339,6 +2341,21 @@ mongo_cc_unit_test(
         "//src/mongo/stdx",
         "//src/mongo/unittest",
         "//src/mongo/util:fail_point",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "pipelined_applier_otel_metrics_test",
+    srcs = [
+        "pipelined_applier_otel_metrics_test.cpp",
+    ],
+    tags = ["mongo_unittest_third_group"],
+    deps = [
+        ":pipelined_applier_otel_metrics",
+        "//src/mongo:base",
+        "//src/mongo/otel/metrics:metrics_test_util",
+        "//src/mongo/otel/metrics:otel_metrics_service",
+        "//src/mongo/unittest",
     ],
 )
 

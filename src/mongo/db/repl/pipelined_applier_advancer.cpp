@@ -5,6 +5,7 @@
 
 #include "mongo/db/auth/authorization_session.h"
 #include "mongo/db/client.h"
+#include "mongo/db/repl/pipelined_applier_otel_metrics.h"
 #include "mongo/db/service_context.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
@@ -64,7 +65,10 @@ void PipelinedApplierAdvancer::_advancerLoop() {
             // Ready batches do not wait; 100ms is a backstop when the front batch is still being
             // worked on.
             // TODO SERVER-135581: Make the advancer wakeup interval a tunable server parameter.
-            auto batch = _batchTracker.popCompletedBatch(Milliseconds(100));
+            auto batch = [&] {
+                auto _ = PipelinedApplyOtelMetrics::Timers::publishWaitMicros();
+                return _batchTracker.popCompletedBatch(Milliseconds(100));
+            }();
             if (!batch) {
                 if (_batchTracker.isShutdown()) {
                     return;

@@ -32,6 +32,8 @@
 #include <utility>
 #include <vector>
 
+#include <boost/optional.hpp>
+
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kReplication
 
 namespace mongo::repl {
@@ -175,7 +177,10 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
         ScopedAdmissionPriority<ExecutionAdmissionContext> priority(
             opCtx, AdmissionContext::Priority::kExempt);
 
-        auto batch = _oplogBatcher->getNextBatch(Seconds(1));
+        auto batch = [&] {
+            auto _ = PipelinedApplyOtelMetrics::Timers::batcherWaitMicros();
+            return _oplogBatcher->getNextBatch(Seconds(1));
+        }();
         if (batch.empty()) {
             if (batch.mustShutdown()) {
                 return;
@@ -260,6 +265,7 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
     // lastApplied moves forward and the value passed in is stale.
     if (batchMustBeAppliedSerialized(
             getOptions().mode, _replCoord->getMyLastAppliedOpTime().getTimestamp(), batch.ops)) {
+        auto _ = PipelinedApplyOtelMetrics::Timers::serializedApplyMicros();
         // A failed drain returns without dispatching the batch; the run loop observes the
         // abandonment in the batch tracker and stops dispatching.
         if (!_drainWorkers()) {
@@ -297,6 +303,9 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
     _workerPool.resizeWorkers(getThreadCountForReplWorkerPool());
     const size_t numWorkers = _workerPool.numWorkers();
     invariant(!batch.ops.empty());
+    // Routing is timed separately from the backpressure wait in addBatch, so the two never overlap.
+    boost::optional<PipelinedApplyOtelMetrics::Timer> dispatchTimer =
+        PipelinedApplyOtelMetrics::Timers::dispatchMicros();
 
     // Take the validation lock (MODE_IX) for the entire duration of this batch to prevent
     // validate from running while the batch is in-flight.
@@ -342,11 +351,14 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
             items[workerIdx].validatorBuffer = &(*batch.validatorBuffers)[workerIdx];
         }
     }
+    dispatchTimer.reset();
     auto remainingWorkers = _batchTracker.addBatch(std::move(batch), participatingWorkers);
     if (!remainingWorkers) {
         // Batch tracker shut down while we were waiting for capacity.
         return;
     }
+
+    dispatchTimer.emplace(PipelinedApplyOtelMetrics::Timers::dispatchMicros());
     PipelinedApplyOtelMetrics::addOpsDispatched(opsDispatched);
     for (size_t workerIdx = 0; workerIdx < numWorkers; ++workerIdx) {
         if (!items[workerIdx].ops.empty()) {
@@ -358,6 +370,7 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
 }
 
 bool PipelinedOplogApplier::_drainWorkers() {
+    auto _ = PipelinedApplyOtelMetrics::Timers::drainMicros();
     hangBeforePipelinedApplierDrain.pauseWhileSet();
     LOGV2_DEBUG(13469900, 1, "Draining pipelined oplog applier workers");
     _workerPool.waitForIdle();
@@ -406,11 +419,15 @@ void PipelinedOplogApplier::_publishBatch(
                       "Deferred multikey writes must commit above the published timestamp");
         }
     }
-    uassertStatusOK(flushMultikeyPathInfo(opCtx.get(),
-                                          _storageInterface,
-                                          *batch.multikeyMetadata,
-                                          batch.ops.front().getTimestamp(),
-                                          batch.lastOpTime.opTime.getTimestamp()));
+    {
+        auto _ = PipelinedApplyOtelMetrics::Timers::advancerMultikeyMicros();
+        uassertStatusOK(flushMultikeyPathInfo(opCtx.get(),
+                                              _storageInterface,
+                                              *batch.multikeyMetadata,
+                                              batch.ops.front().getTimestamp(),
+                                              batch.lastOpTime.opTime.getTimestamp()));
+    }
+    auto _ = PipelinedApplyOtelMetrics::Timers::advancerPublishMicros();
     _replCoord->setMyLastAppliedOpTimeAndWallTimeForward(batch.lastOpTime);
     signalOplogWaiters();
 }
@@ -443,13 +460,16 @@ Status applyWorkItem(OperationContext* opCtx,
     // stable checkpoint and replays from there, so there is never a window where its data is
     // inconsistent with the ops being applied. As a result, we hardcode isDataConsistent to true.
     const bool isDataConsistent = true;
-    const auto status =
-        OplogApplierUtils::applyOplogBatchCommon(opCtx,
-                                                 ops,
-                                                 options.mode,
-                                                 options.allowNamespaceNotFoundErrorsOnCrudOps,
-                                                 isDataConsistent,
-                                                 &applyOplogEntryOrGroupedInserts);
+    const auto status = [&] {
+        auto _ = PipelinedApplyOtelMetrics::Timers::workerApplyMicros();
+        return OplogApplierUtils::applyOplogBatchCommon(
+            opCtx,
+            ops,
+            options.mode,
+            options.allowNamespaceNotFoundErrorsOnCrudOps,
+            isDataConsistent,
+            &applyOplogEntryOrGroupedInserts);
+    }();
     if (status.isOK()) {
         *multikeyPathInfo = tracker.getMultikeyPathInfo();
         PipelinedApplyOtelMetrics::addOpsAppliedByWorkers(item.ops.size());

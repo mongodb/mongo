@@ -3,9 +3,14 @@
 
 #pragma once
 
+#include "mongo/otel/metrics/metrics_counter.h"
 #include "mongo/util/modules.h"
+#include "mongo/util/timer.h"
 
+#include <chrono>
 #include <cstdint>
+
+#include <boost/optional.hpp>
 
 namespace mongo::repl {
 
@@ -22,6 +27,25 @@ class [[MONGO_MOD_PUBLIC]] PipelinedApplyOtelMetrics {
     PipelinedApplyOtelMetrics() = delete;
 
 public:
+    /**
+     * RAII timer that adds the time elapsed since its construction, in microseconds, to a
+     * counter when it is destroyed. Created by the `time*Micros()` factories below.
+     */
+    struct Timer {
+        Timer(Timer&& other) noexcept;
+        ~Timer();
+
+        Timer& operator=(Timer&&) = delete;
+
+    private:
+        friend class PipelinedApplyOtelMetrics;
+
+        explicit Timer(otel::metrics::Counter<int64_t>* counter);
+
+        otel::metrics::Counter<int64_t>* _counter;
+        boost::optional<mongo::Timer> _timer;
+    };
+
     /**
      * Creates the pipelined-apply OTel instruments and registers their serverStatus mirrors.
      * Must be called before the global MetricTreeSet is frozen and on the main thread.
@@ -51,6 +75,29 @@ public:
     // TODO(SERVER-135412): Implement this metric once SERVER-134697 is merged.
     /** Records that the advancer published a new lastApplied `n` more times. */
     static void addLastAppliedAdvancements(int64_t n);
+
+    /** Records the amount of time between a batch's creation and it's publication. */
+    static void recordBatchPublishDelta(std::chrono::steady_clock::duration d);
+
+    struct Timers {
+        static Timer batcherWaitMicros();
+
+        static Timer dispatchMicros();
+
+        static Timer backpressureMicros();
+
+        static Timer drainMicros();
+
+        static Timer serializedApplyMicros();
+
+        static Timer publishWaitMicros();
+
+        static Timer workerApplyMicros();
+
+        static Timer advancerPublishMicros();
+
+        static Timer advancerMultikeyMicros();
+    };
 };
 
 }  // namespace mongo::repl

@@ -12,6 +12,7 @@
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/timer.h"
 
+#include <chrono>
 #include <future>
 #include <limits>
 
@@ -394,6 +395,18 @@ TEST(PipelinedApplierBatchTrackerTest, ShutdownWakesDispatcherBlockedOnCapacity)
     ASSERT_TRUE(tracker.isShutdown());
 
     tracker.onWorkerAbandonment();
+}
+
+TEST(PipelinedApplierBatchTrackerTest, PoppedBatchRecordsItsConstructionTime) {
+    PipelinedApplierBatchTracker tracker;
+    const auto beforeAdd = std::chrono::steady_clock::now();
+    tracker.addBatch({.lastOpTime = batchTime(1)}, /*numWorkers=*/0);
+    const auto afterAdd = std::chrono::steady_clock::now();
+    auto batch = tracker.popCompletedBatch(Milliseconds(0));
+    ASSERT_TRUE(batch);
+    ASSERT_TRUE(batch->constructionTime >= beforeAdd);
+    ASSERT_TRUE(batch->constructionTime <= afterAdd);
+    tracker.onBatchPublished();
 }
 
 }  // namespace

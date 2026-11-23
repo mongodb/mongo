@@ -3,12 +3,14 @@
 
 #include "mongo/db/repl/pipelined_applier_batch_tracker.h"
 
+#include "mongo/db/repl/pipelined_applier_otel_metrics.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/db/validate/validate_state.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/duration.h"
 #include "mongo/util/fail_point.h"
 
+#include <chrono>
 #include <utility>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kReplication
@@ -36,6 +38,7 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
         auto maxBytes = pipelinedApplierMaxInflightBytes.loadRelaxed();
 
         if (backpressureNecessary(_inflightBatches.size(), _inflightBytes, maxBatches, maxBytes)) {
+            auto _ = PipelinedApplyOtelMetrics::Timers::backpressureMicros();
             if (MONGO_unlikely(hangBeforePipelinedApplierCapacityWait.shouldFail())) {
                 hangBeforePipelinedApplierCapacityWait.pauseWhileSet();
             }
@@ -81,6 +84,7 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
             }
         }
         const auto batchBytes = batch.batchBytes;
+        batch.constructionTime = std::chrono::steady_clock::now();
         _inflightBatches.push_back(std::move(batch));
         _inflightBytes += batchBytes;
     }
@@ -155,6 +159,8 @@ PipelinedApplierBatchTracker::popCompletedBatch(Milliseconds maxWaitTime) {
     // waitUntilIdle takes the mutex.
     _advancerBusy = true;
     _capacityCv.notify_one();
+    PipelinedApplyOtelMetrics::recordBatchPublishDelta(std::chrono::steady_clock::now() -
+                                                       batch.constructionTime);
     return batch;
 }
 

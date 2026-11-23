@@ -9,9 +9,14 @@
 #include "mongo/otel/metrics/metric_unit.h"
 #include "mongo/otel/metrics/metrics_counter.h"
 #include "mongo/otel/metrics/metrics_gauge.h"
+#include "mongo/otel/metrics/metrics_histogram.h"
 #include "mongo/otel/metrics/metrics_service.h"
 #include "mongo/otel/metrics/server_status_options.h"
+#include "mongo/util/duration.h"
 #include "mongo/util/static_immortal.h"
+#include "mongo/util/timer.h"
+
+#include <utility>
 
 #include <boost/optional.hpp>
 
@@ -20,6 +25,7 @@ namespace {
 
 using otel::metrics::Counter;
 using otel::metrics::Gauge;
+using otel::metrics::Histogram;
 using otel::metrics::MetricNames;
 using otel::metrics::MetricsService;
 using otel::metrics::MetricUnit;
@@ -80,6 +86,81 @@ struct PipelinedApplyOtelMetricHandles {
         MetricUnit::kCount,
         {.serverStatusOptions =
              ServerStatusOptions{.dottedPath = "repl.pipelinedApply.lastAppliedAdvancements"}});
+
+    Histogram<int64_t>& batchPublishMicros = MetricsService::instance().createInt64Histogram(
+        MetricNames::kPipelinedApplyBatchPublishMicros,
+        "Delta between the time of a batch's publication and its construction",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.batchPublishMicros"}});
+
+    Counter<int64_t>& batcherWaitMicros = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyBatcherWaitMicros,
+        "Time the dispatcher spent waiting on the oplog batcher",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.batcherWaitMicros"}});
+
+    Counter<int64_t>& dispatchMicros = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyDispatchMicros,
+        "Time the dispatcher spent routing batches onto worker queues, excluding time spent "
+        "waiting on backpressure",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.dispatchMicros"}});
+
+    Counter<int64_t>& backpressureMicros = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyBackpressureMicros,
+        "Time the dispatcher spent blocked on the inflight batch or byte caps",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.backpressureMicros"}});
+
+    Counter<int64_t>& drainMicros = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyDrainMicros,
+        "Time the dispatcher spent draining workers and the advancer",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.drainMicros"}});
+
+    Counter<int64_t>& serializedApplyMicros = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplySerializedApplyMicros,
+        "Time the dispatcher spent dispatching serialized batches to the workers, from the drain "
+        "before each batch to the drain after it. Includes drainMicros, dispatchMicros, "
+        "and backpressureMicros",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.serializedApplyMicros"}});
+
+    Counter<int64_t>& publishWaitMicros = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyPublishWaitMicros,
+        "Time the advancer spent waiting for a completed batch to publish",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.publishWaitMicros"}});
+
+    Counter<int64_t>& workerApplyMicros = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyWorkerApplyMicros,
+        "Time workers spent applying work items, summed across workers (can exceed wall-clock "
+        "time)",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.workerApplyMicros"}});
+
+    Counter<int64_t>& advancerPublishMicros = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyAdvancerPublishMicros,
+        "Time the advancer spent publishing lastApplied. Overlaps drainMicros and "
+        "serializedApplyMicros",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.advancerPublishMicros"}});
+
+    Counter<int64_t>& advancerMultikeyMicros = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyAdvancerMultikeyMicros,
+        "Time the advancer spent flushing deferred multikey writes",
+        MetricUnit::kMicroseconds,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.advancerMultikeyMicros"}});
 };
 
 // Exists only when the pipelined oplog applier feature flag is enabled.
@@ -143,6 +224,65 @@ void PipelinedApplyOtelMetrics::addLastAppliedAdvancements(int64_t n) {
     if (!MetricHandles())
         return;
     MetricHandles()->lastAppliedAdvancements.add(n);
+}
+
+void PipelinedApplyOtelMetrics::recordBatchPublishDelta(std::chrono::steady_clock::duration d) {
+    if (!MetricHandles())
+        return;
+    MetricHandles()->batchPublishMicros.record(durationCount<Microseconds>(d));
+}
+
+PipelinedApplyOtelMetrics::Timer::Timer(Timer&& other) noexcept
+    : _counter(std::exchange(other._counter, nullptr)), _timer(std::move(other._timer)) {}
+
+PipelinedApplyOtelMetrics::Timer::~Timer() {
+    if (_counter) {
+        _counter->add(_timer->micros());
+    }
+}
+
+// The clock is only read when the counter exists, so a disabled applier pays nothing.
+PipelinedApplyOtelMetrics::Timer::Timer(otel::metrics::Counter<int64_t>* counter)
+    : _counter(counter) {
+    if (_counter) {
+        _timer.emplace();
+    }
+}
+
+PipelinedApplyOtelMetrics::Timer PipelinedApplyOtelMetrics::Timers::batcherWaitMicros() {
+    return Timer(MetricHandles() ? &MetricHandles()->batcherWaitMicros : nullptr);
+}
+
+PipelinedApplyOtelMetrics::Timer PipelinedApplyOtelMetrics::Timers::dispatchMicros() {
+    return Timer(MetricHandles() ? &MetricHandles()->dispatchMicros : nullptr);
+}
+
+PipelinedApplyOtelMetrics::Timer PipelinedApplyOtelMetrics::Timers::backpressureMicros() {
+    return Timer(MetricHandles() ? &MetricHandles()->backpressureMicros : nullptr);
+}
+
+PipelinedApplyOtelMetrics::Timer PipelinedApplyOtelMetrics::Timers::drainMicros() {
+    return Timer(MetricHandles() ? &MetricHandles()->drainMicros : nullptr);
+}
+
+PipelinedApplyOtelMetrics::Timer PipelinedApplyOtelMetrics::Timers::serializedApplyMicros() {
+    return Timer(MetricHandles() ? &MetricHandles()->serializedApplyMicros : nullptr);
+}
+
+PipelinedApplyOtelMetrics::Timer PipelinedApplyOtelMetrics::Timers::publishWaitMicros() {
+    return Timer(MetricHandles() ? &MetricHandles()->publishWaitMicros : nullptr);
+}
+
+PipelinedApplyOtelMetrics::Timer PipelinedApplyOtelMetrics::Timers::workerApplyMicros() {
+    return Timer(MetricHandles() ? &MetricHandles()->workerApplyMicros : nullptr);
+}
+
+PipelinedApplyOtelMetrics::Timer PipelinedApplyOtelMetrics::Timers::advancerPublishMicros() {
+    return Timer(MetricHandles() ? &MetricHandles()->advancerPublishMicros : nullptr);
+}
+
+PipelinedApplyOtelMetrics::Timer PipelinedApplyOtelMetrics::Timers::advancerMultikeyMicros() {
+    return Timer(MetricHandles() ? &MetricHandles()->advancerMultikeyMicros : nullptr);
 }
 
 }  // namespace mongo::repl

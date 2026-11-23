@@ -4051,5 +4051,144 @@ TEST_F(PipelinedOplogApplierRunTest, OpsDispatchedCounterIgnoresEmptyPackedConta
     ASSERT_EQ(after - before, 0);
 }
 
+TEST_F(PipelinedOplogApplierRunTest, BatchPublishMicrosHistogramRecordsEachPublishedBatch) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    otel::metrics::OtelMetricsCapturer capturer;
+
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    auto& gate = watchWriteOf(0, /*hold=*/true);
+    pushToBuffer({insertOp(kNss, BSON("_id" << 0))});
+    startApplier();
+    waitForGate(gate);
+    // The batch was constructed before the gate was reached, so it is in flight for at least this
+    // long before it is popped and its publish delta is recorded.
+    constexpr auto kHoldMillis = Milliseconds(100);
+    sleepFor(kHoldMillis);
+    gate.release.set();
+    finishApplier();
+
+    const auto histogram =
+        capturer.readInt64Histogram(otel::metrics::MetricNames::kPipelinedApplyBatchPublishMicros);
+    ASSERT_EQ(histogram.count, 1U);
+    ASSERT_GTE(histogram.sum, durationCount<Microseconds>(kHoldMillis));
+}
+
+TEST_F(PipelinedOplogApplierRunTest, ParallelOpUpdatesEachParallelPipelineTimer) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    const std::vector<otel::metrics::MetricName> timers = {
+        otel::metrics::MetricNames::kPipelinedApplyBatcherWaitMicros,
+        otel::metrics::MetricNames::kPipelinedApplyDispatchMicros,
+        otel::metrics::MetricNames::kPipelinedApplyWorkerApplyMicros,
+        otel::metrics::MetricNames::kPipelinedApplyAdvancerPublishMicros,
+        otel::metrics::MetricNames::kPipelinedApplyAdvancerMultikeyMicros,
+    };
+    otel::metrics::OtelMetricsCapturer capturer;
+    std::vector<int64_t> before;
+    for (const auto& timer : timers) {
+        before.push_back(capturer.readInt64Counter(timer));
+    }
+
+    createCollectionWithIndex(_opCtx.get(), kNss, BSON("a" << 1));
+    applyThroughBuffer({insertOp(kNss, BSON("_id" << 0 << "a" << BSON_ARRAY(1 << 2)))});
+    assertIndexMultikey(_opCtx.get(), kNss, "idx", true, MultikeyPaths({{0U}}));
+
+    for (size_t i = 0; i < timers.size(); ++i) {
+        ASSERT_GT(capturer.readInt64Counter(timers[i]) - before[i], 0) << timers[i].getName();
+    }
+}
+
+// A serialized batch drains before and after it is applied, so the serialized and drain timers
+// must both advance.
+TEST_F(PipelinedOplogApplierRunTest, SerializedOpUpdatesSerializedApplyAndDrainTimers) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    otel::metrics::OtelMetricsCapturer capturer;
+    const int64_t serializedBefore =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplySerializedApplyMicros);
+    const int64_t drainBefore =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyDrainMicros);
+
+    auto createOp = makeCreateCollectionOplogEntry(_opCtx.get(), nextOpTime(), kNss);
+    applyThroughBuffer({createOp});
+
+    const int64_t serializedAfter =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplySerializedApplyMicros);
+    const int64_t drainAfter =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyDrainMicros);
+    ASSERT_GT(serializedAfter - serializedBefore, 0);
+    ASSERT_GT(drainAfter - drainBefore, 0);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, AdvancerWaitWhileBatchInFlightUpdatesPublishWaitTimer) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    otel::metrics::OtelMetricsCapturer capturer;
+    const int64_t before =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyPublishWaitMicros);
+
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    auto& gate = watchWriteOf(0, /*hold=*/true);
+    pushToBuffer({insertOp(kNss, BSON("_id" << 0))});
+    startApplier();
+    waitForGate(gate);
+
+    const auto deadline = Date_t::now() + Seconds(60);
+    const auto minWaitMicros = Microseconds(Milliseconds(100)).count();
+    while (capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyPublishWaitMicros) -
+               before <=
+           minWaitMicros) {
+        ASSERT_LT(Date_t::now(), deadline);
+        sleepFor(Milliseconds(10));
+    }
+
+    gate.release.set();
+    finishApplier();
+}
+
+TEST_F(PipelinedOplogApplierRunTest, BackpressureUpdatesBackpressureMicrosTimer) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    setServerParameter("pipelinedApplierMaxInflightBatches", 1);
+    setServerParameter("replBatchLimitOperations", 1);
+    otel::metrics::OtelMetricsCapturer capturer;
+    const int64_t before =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyBackpressureMicros);
+
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    auto& gate = watchWriteOf(0, /*hold=*/true);
+    pushToBuffer({insertOp(kNss, BSON("_id" << 0))});
+    startApplier();
+    waitForGate(gate);
+
+    // 1 op to push us over the limit
+    pushToBuffer({insertOp(kNss, BSON("_id" << 1))});
+    sleepFor(Milliseconds(150));
+    ASSERT_EQ(
+        before,
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyBackpressureMicros));
+
+    // Another op that will be blocked due to backpressure
+    {
+        FailPointEnableBlock beforeCapacityWait("hangBeforePipelinedApplierCapacityWait");
+        pushToBuffer({insertOp(kNss, BSON("_id" << 2))});
+        beforeCapacityWait->waitForTimesEntered(beforeCapacityWait.initialTimesEntered() + 1);
+    }
+    sleepFor(Milliseconds(150));
+    gate.release.set();
+    finishApplier();
+
+    const int64_t after =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyBackpressureMicros);
+    ASSERT_GT(after - before, 0);
+    assertCollectionContainsExactly(kNss, {BSON("_id" << 0), BSON("_id" << 1), BSON("_id" << 2)});
+}
+
 }  // namespace
 }  // namespace mongo::repl
