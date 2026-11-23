@@ -1401,11 +1401,28 @@ void ReshardingDonorService::DonorStateMachine::_validatePostTransition(
         durable->setBytesToClone(durable->getBytesToClone().value_or(0) + 1);
     }
 
+    const bool readCritSec = proposed.getState() == DonorStateEnum::kBlockingWrites;
+    DonorTransitionFacts facts;
+    try {
+        boost::optional<ScopedReadConcern> majority;
+        if (readCritSec) {
+            // The donor document write above is majority committed, so the earlier critical
+            // section insert is too.
+            majority.emplace(opCtx,
+                             repl::ReadConcernArgs(repl::ReadConcernLevel::kMajorityReadConcern));
+        }
+        facts = _gatherTransitionFacts(opCtx, readCritSec);
+    } catch (const DBException& ex) {
+        LOGV2_WARNING(13798301,
+                      "Skipping donor post-transition validation because the critical section "
+                      "could not be read",
+                      "reshardingUUID"_attr = _metadata.getReshardingUUID(),
+                      "error"_attr = redact(ex.toStatus()));
+        return;
+    }
+
     const auto result = validateDonorPostTransition(
-        {.before = before,
-         .proposed = proposed,
-         .durable = *durable,
-         .facts = _gatherTransitionFacts(opCtx, false /* readCritSec */)});
+        {.before = before, .proposed = proposed, .durable = *durable, .facts = facts});
     // Before blocking-writes an error is routed through kError and cleanup still runs. From
     // blocking-writes on, throwing would prevent cleanup or releasing the critical section.
     const auto to = proposed.getState();

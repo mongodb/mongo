@@ -90,6 +90,20 @@ const DonorPreConstraint kCritSecBlocksWrites{
         return Status::OK();
     }};
 
+const DonorPreConstraint kCritSecNotHeldBeforeBlockingWrites{
+    "critSecNotHeldBeforeBlockingWrites", [](const DonorPreTransitionInput& in) -> Status {
+        if (in.facts.critSecWasAcquired) {
+            return transitionViolation("critical section was already acquired");
+        }
+        if (!in.facts.critSecHeld) {
+            return transitionViolation("critical section state was not read");
+        }
+        if (*in.facts.critSecHeld) {
+            return transitionViolation("critical section is already held");
+        }
+        return Status::OK();
+    }};
+
 const DonorPreConstraint kAllRecipientsDoneCloning{
     "allRecipientsDoneCloning", [](const DonorPreTransitionInput& in) -> Status {
         if (in.facts.allRecipientsDoneCloning) {
@@ -128,6 +142,7 @@ ConstraintResult validateEnteringDonatingInitialData(const DonorPreTransitionInp
         .require(kHasMinFetchTimestamp)
         .require(kHasValidCloneStats)
         .require(kNoAbortReason)
+        .require(kCritSecNotHeldBeforeBlockingWrites)
         .result();
 }
 
@@ -137,6 +152,7 @@ ConstraintResult validateEnteringDonatingOplogEntries(const DonorPreTransitionIn
         .require(kNoAbortReason)
         .require(kAllRecipientsDoneCloning)
         .require(kChangeStreamsMonitorStartedIfVerifying)
+        .require(kCritSecNotHeldBeforeBlockingWrites)
         .result();
 }
 
@@ -145,6 +161,7 @@ ConstraintResult validateEnteringPreparingToBlockWrites(const DonorPreTransition
         .require(kCloneDetailsUnchanged)
         .require(kNoAbortReason)
         .require(kAllRecipientsDoneApplying)
+        .require(kCritSecNotHeldBeforeBlockingWrites)
         .result();
 }
 
@@ -195,6 +212,17 @@ const DonorPostConstraint kInBlockingWritesOrErrorFulfilled{
         return transitionViolation("inBlockingWritesOrError promise is not fulfilled");
     }};
 
+const DonorPostConstraint kCritSecHeldAfterBlockingWrites{
+    "critSecHeldAfterBlockingWrites", [](const DonorPostTransitionInput& in) -> Status {
+        if (!in.facts.critSecHeld) {
+            return transitionViolation("critical section state was not read");
+        }
+        if (!*in.facts.critSecHeld) {
+            return transitionViolation("critical section is not held");
+        }
+        return Status::OK();
+    }};
+
 TransitionCheck<DonorPostTransitionInput> postCheck(const DonorPostTransitionInput& in) {
     return makePostTransitionCheck(in, in.before.getState(), in.proposed.getState());
 }
@@ -217,7 +245,15 @@ ConstraintResult validatePostPreparingToBlockWrites(const DonorPostTransitionInp
         .result();
 }
 
-ConstraintResult validatePostBlockingWritesOrError(const DonorPostTransitionInput& in) {
+ConstraintResult validatePostBlockingWrites(const DonorPostTransitionInput& in) {
+    return postCheck(in)
+        .require(kDurableMatchesProposed)
+        .require(kInBlockingWritesOrErrorFulfilled)
+        .require(kCritSecHeldAfterBlockingWrites)
+        .result();
+}
+
+ConstraintResult validatePostError(const DonorPostTransitionInput& in) {
     return postCheck(in)
         .require(kDurableMatchesProposed)
         .require(kInBlockingWritesOrErrorFulfilled)
@@ -242,16 +278,12 @@ const std::map<DonorTransitionEdge, DonorTransitionValidators>& donorTransitionV
         {{kDonatingOplogEntries, kPreparingToBlockWrites},
          {&validateEnteringPreparingToBlockWrites, &validatePostPreparingToBlockWrites}},
         {{kPreparingToBlockWrites, kBlockingWrites},
-         {&validateEnteringBlockingWrites, &validatePostBlockingWritesOrError}},
+         {&validateEnteringBlockingWrites, &validatePostBlockingWrites}},
         // kError edges.
-        {{kPreparingToDonate, kError},
-         {&validateEnteringError, &validatePostBlockingWritesOrError}},
-        {{kDonatingInitialData, kError},
-         {&validateEnteringError, &validatePostBlockingWritesOrError}},
-        {{kDonatingOplogEntries, kError},
-         {&validateEnteringError, &validatePostBlockingWritesOrError}},
-        {{kPreparingToBlockWrites, kError},
-         {&validateEnteringError, &validatePostBlockingWritesOrError}},
+        {{kPreparingToDonate, kError}, {&validateEnteringError, &validatePostError}},
+        {{kDonatingInitialData, kError}, {&validateEnteringError, &validatePostError}},
+        {{kDonatingOplogEntries, kError}, {&validateEnteringError, &validatePostError}},
+        {{kPreparingToBlockWrites, kError}, {&validateEnteringError, &validatePostError}},
         // kDone edges.
         {{kPreparingToDonate, kDone}, {&validateEnteringDone}},
         {{kDonatingInitialData, kDone}, {&validateEnteringDone}},
