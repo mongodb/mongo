@@ -202,6 +202,54 @@ server_parameters:
             query_knob:
                 wire_name: joinMethod
 
+    internalEnableHashJoin:
+        description: >-
+            When false, the join optimizer will not consider enumerating hash join plans. At
+            least one join method must be enabled, or this setting will be ignored.
+        set_at: [startup, runtime]
+        cpp_varname: "internalEnableHashJoin"
+        cpp_vartype: Atomic<bool>
+        default: true
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: enableHashJoin
+                pqs_settable: true
+                fcv:
+                    min: "9.1"
+
+    internalEnableNestedLoopJoin:
+        description: >-
+            When false, the join optimizer will not consider enumerating nested loop join
+            plans. At least one join method must be enabled, or this setting will be ignored.
+        set_at: [startup, runtime]
+        cpp_varname: "internalEnableNestedLoopJoin"
+        cpp_vartype: Atomic<bool>
+        default: true
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: enableNestedLoopJoin
+                pqs_settable: true
+                fcv:
+                    min: "9.1"
+
+    internalEnableIndexedNestedLoopJoin:
+        description: >-
+            When false, the join optimizer will not consider enumerating indexed nested loop
+            join plans. At least one join method must be enabled, or this setting will be ignored.
+        set_at: [startup, runtime]
+        cpp_varname: "internalEnableIndexedNestedLoopJoin"
+        cpp_vartype: Atomic<bool>
+        default: true
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: enableIndexedNestedLoopJoin
+                pqs_settable: true
+                fcv:
+                    min: "9.1"
+
     # TODO SERVER-63949: Consolidate CBRSamplingCEMethod and JoinSamplingCEMethod.
     internalJoinOptimizationSamplingCEMethod:
         mod_visibility: public

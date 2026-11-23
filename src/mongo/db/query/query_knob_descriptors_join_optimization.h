@@ -54,6 +54,18 @@
          kInternalEnableJoinOptimizationUseIndexUniquenessName,                           \
          internalEnableJoinOptimizationUseIndexUniqueness,                                \
          getEnableJoinOptimizationUseIndexUniqueness)                                     \
+    KNOB(kEnableHashJoin,                                                                 \
+         kInternalEnableHashJoinName,                                                     \
+         internalEnableHashJoin,                                                          \
+         getEnableHashJoin)                                                               \
+    KNOB(kEnableNestedLoopJoin,                                                           \
+         kInternalEnableNestedLoopJoinName,                                               \
+         internalEnableNestedLoopJoin,                                                    \
+         getEnableNestedLoopJoin)                                                         \
+    KNOB(kEnableIndexedNestedLoopJoin,                                                    \
+         kInternalEnableIndexedNestedLoopJoinName,                                        \
+         internalEnableIndexedNestedLoopJoin,                                             \
+         getEnableIndexedNestedLoopJoin)                                                  \
     KNOB(kJoinMethod,                                                                     \
          kInternalJoinMethodName,                                                         \
          ForcedJoinMethod,                                                                \
