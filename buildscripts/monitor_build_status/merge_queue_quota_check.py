@@ -286,6 +286,7 @@ def enforce_requested() -> bool:
 
 def print_audit(finding: Finding, facts: Facts | None) -> None:
     """The whole decision, so a block can be read without a Jira round trip."""
+    print(f"=== merge queue quota check: {finding.verdict.value} ===")
     print(f"{finding.verdict.value}: {finding.detail}  [{finding.rule}]")
     if facts is None:
         return
@@ -293,6 +294,11 @@ def print_audit(finding: Finding, facts: Facts | None) -> None:
     print(f"  team      {facts.team or '-'}  hot={facts.hot_count}/{facts.hot_limit}")
     print(f"  assignee  {facts.assignee or '(unassigned)'}  exempt={facts.exempt}")
     print_links(facts.links)
+    if finding.verdict is Verdict.BLOCK:
+        print(
+            f'  to merge: on the BF or AF, link "depends on" to {facts.ticket},'
+            f" or get the count to {facts.hot_limit} or below"
+        )
 
 
 NOT_COUNTED = "not counted (only Fix and Depends count)"

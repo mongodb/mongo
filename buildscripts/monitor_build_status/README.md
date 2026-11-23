@@ -81,7 +81,7 @@ Currently monitored thresholds:
 
 | **Quota** | **Team**<br>(older than 48h) | **VP**<br>(older than 5d) | **Global**<br>(older than 5d) |
 | --------- | ---------------------------- | ------------------------- | ----------------------------- |
-| Hot       | 3                            | 10                        | 60                            |
+| Hot       | 1                            | 10                        | 60                            |
 | Cold      | 3                            | 7                         | 40                            |
 
 Source-of-truth implementation: [etc/code_lockdown.yml](../../etc/code_lockdown.yml).
