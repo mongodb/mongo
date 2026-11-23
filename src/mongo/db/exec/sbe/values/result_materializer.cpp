@@ -59,8 +59,7 @@ Value convertToValue(value::TagValueView view) {
             return Value(BSONSymbol(value::getStringOrSymbolView(tag, val)));
 
         case value::TypeTags::Array:
-        case value::TypeTags::ArraySet:
-        case value::TypeTags::ArrayMultiSet: {
+        case value::TypeTags::ArraySet: {
             std::vector<Value> vals;
             auto enumerator = value::ArrayEnumerator{tag, val};
             if (auto size = enumerator.trySize()) {

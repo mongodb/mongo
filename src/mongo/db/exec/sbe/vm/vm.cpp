@@ -97,10 +97,7 @@ value::TagValueView ByteCode::getElement(value::TagValueView arr, value::TagValu
         }
 
         return arrayView->getAt(convertedIdx);
-    } else if (value::tagIn(arr.tag,
-                            value::TypeTags::bsonArray,
-                            value::TypeTags::ArraySet,
-                            value::TypeTags::ArrayMultiSet)) {
+    } else if (value::tagIn(arr.tag, value::TypeTags::bsonArray, value::TypeTags::ArraySet)) {
         value::ArrayEnumerator enumerator(arr.tag, arr.value);
 
         if (!isNegative) {
@@ -401,10 +398,6 @@ value::TagValueView ByteCode::getArraySize(value::TagValueView arr) {
         }
         case value::TypeTags::ArraySet: {
             result = value::getArraySetView(arr.value)->size();
-            break;
-        }
-        case value::TypeTags::ArrayMultiSet: {
-            result = value::getArrayMultiSetView(arr.value)->size();
             break;
         }
         case value::TypeTags::bsonArray: {

@@ -24,7 +24,7 @@ void ExpressionConstEval::prepareSetConstants(std::vector<abt::ABT>& args,
             continue;
         }
         auto [tag, val] = constant->get();
-        if (sbe::value::tagIn(tag, TypeTags::Array, TypeTags::ArrayMultiSet, TypeTags::bsonArray)) {
+        if (sbe::value::tagIn(tag, TypeTags::Array, TypeTags::bsonArray)) {
             auto [setTag, setVal] = sbe::value::makeNewArraySet(tag, val, collator);
             swapAndUpdate(args[idx], abt::make<abt::Constant>(setTag, setVal));
         }

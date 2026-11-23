@@ -18,7 +18,10 @@
 #include "mongo/db/shard_role/shard_role_mock.h"
 #include "mongo/unittest/unittest.h"
 
+#include <algorithm>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include <boost/optional/optional.hpp>
 #include <boost/smart_ptr/intrusive_ptr.hpp>
@@ -28,14 +31,18 @@ using namespace std::literals::string_view_literals;
 
 sbe::value::TagValueOwned GoldenSbeStageBuilderTestFixture::sortArray(
     sbe::value::TagValueView array) {
-    sbe::value::ArrayMultiSet sorted{/*collator=*/nullptr};
+    std::vector<sbe::value::TagValueOwned> values;
     for (sbe::value::ArrayEnumerator it{array.tag, array.value}; !it.atEnd(); it.advance()) {
-        auto [tag, val] = it.getViewOfValue();
-        sorted.push_back_raw(sbe::value::copyValue(tag, val));
+        values.push_back(it.getViewOfValue().copy());
     }
+    std::sort(values.begin(), values.end(), [](const auto& lhs, const auto& rhs) {
+        return sbe::value::ValueCompare<true>{}(lhs.raw(), rhs.raw());
+    });
     auto result = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArray());
-    for (auto [tag, val] : sorted.values()) {
-        sbe::value::getArrayView(result.value())->push_back_raw(sbe::value::copyValue(tag, val));
+    auto resultArray = sbe::value::getArrayView(result.value());
+    resultArray->reserve(values.size());
+    for (auto& value : values) {
+        resultArray->push_back(std::move(value));
     }
     return result;
 }

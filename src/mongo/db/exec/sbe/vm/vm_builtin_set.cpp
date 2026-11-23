@@ -768,7 +768,7 @@ value::TagValueMaybeOwned ByteCode::builtinSetToArray(ArityType arity) {
 
     auto input = moveMaybeOwnedFromStack(0);
 
-    if (input.tag() != value::TypeTags::ArraySet && input.tag() != value::TypeTags::ArrayMultiSet) {
+    if (input.tag() != value::TypeTags::ArraySet) {
         // passthrough if its not a set
         return input;
     }

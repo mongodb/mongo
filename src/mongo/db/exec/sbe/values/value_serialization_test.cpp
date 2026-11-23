@@ -107,17 +107,6 @@ TEST(ValueSerializeForSorter, Serialize) {
     auto [oidTag, oidVal] = value::makeCopyObjectId({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
     testData->push_back_raw(oidTag, oidVal);
 
-    auto [arrayMultiSetTag, arrayMultiSetVal] = value::makeNewArrayMultiSet();
-    object->push_back_raw("mset", arrayMultiSetTag, arrayMultiSetVal);
-
-    value::ArrayMultiSet* arrayMultiSet = value::getArrayMultiSetView(arrayMultiSetVal);
-    arrayMultiSet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(6));
-    arrayMultiSet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(6));
-    arrayMultiSet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(7));
-
-    auto [msetTag, msetVal] = value::makeCopyArrayMultiSet(*arrayMultiSet);
-    testData->push_back_raw(msetTag, msetVal);
-
     uint8_t byteArray[] = {8, 7, 6, 5, 4, 3, 2, 1};
     auto bson =
         BSON("obj" << BSON("a" << 1 << "b" << 2) << "arr" << BSON_ARRAY(1 << 2 << 3)  //
@@ -292,18 +281,6 @@ TEST_F(ValueSerializeForKeyString, ArraySet) {
     arraySet->push_back_raw(value::TypeTags::NumberDouble, value::bitcastFrom<double>(3.0));
 
     runTest({{arraySetOwned.tag(), arraySetOwned.value()}});
-}
-
-TEST_F(ValueSerializeForKeyString, ArrayMultiSet) {
-    sbe::value::TagValueOwned arrayMultiSetOwned =
-        sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArrayMultiSet());
-    auto* arrayMultiSet = sbe::value::getArrayMultiSetView(arrayMultiSetOwned.value());
-
-    arrayMultiSet->push_back_raw(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1));
-    arrayMultiSet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(1));
-    arrayMultiSet->push_back_raw(value::TypeTags::NumberDouble, value::bitcastFrom<double>(2.0));
-
-    runTest({{arrayMultiSetOwned.tag(), arrayMultiSetOwned.value()}});
 }
 
 TEST_F(ValueSerializeForKeyString, DateTime) {

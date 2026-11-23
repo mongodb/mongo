@@ -617,7 +617,6 @@ std::pair<stats::SBEValue, bool> getMinBound(sbe::value::TypeTags tag) {
 
         case sbe::value::TypeTags::Array:
         case sbe::value::TypeTags::ArraySet:
-        case sbe::value::TypeTags::ArrayMultiSet:
         case sbe::value::TypeTags::bsonArray:
             return {sbe::value::makeNewArray(), true};
 

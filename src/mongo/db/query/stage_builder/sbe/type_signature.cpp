@@ -37,7 +37,6 @@ TypeSignature TypeSignature::kAnyBSONType = getTypeSignature(sbe::value::TypeTag
                                                              sbe::value::TypeTags::StringBig,
                                                              sbe::value::TypeTags::Array,
                                                              sbe::value::TypeTags::ArraySet,
-                                                             sbe::value::TypeTags::ArrayMultiSet,
                                                              sbe::value::TypeTags::Object,
                                                              sbe::value::TypeTags::ObjectId,
                                                              sbe::value::TypeTags::MinKey,
@@ -54,10 +53,8 @@ TypeSignature TypeSignature::kAnyBSONType = getTypeSignature(sbe::value::TypeTag
                                                              sbe::value::TypeTags::bsonDBPointer,
                                                              sbe::value::TypeTags::bsonCodeWScope);
 
-TypeSignature TypeSignature::kArrayType = getTypeSignature(sbe::value::TypeTags::Array,
-                                                           sbe::value::TypeTags::ArraySet,
-                                                           sbe::value::TypeTags::ArrayMultiSet,
-                                                           sbe::value::TypeTags::bsonArray);
+TypeSignature TypeSignature::kArrayType = getTypeSignature(
+    sbe::value::TypeTags::Array, sbe::value::TypeTags::ArraySet, sbe::value::TypeTags::bsonArray);
 TypeSignature TypeSignature::kBooleanType = getTypeSignature(sbe::value::TypeTags::Boolean);
 TypeSignature TypeSignature::kDateTimeType =
     getTypeSignature(sbe::value::TypeTags::Date, sbe::value::TypeTags::Timestamp);

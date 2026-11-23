@@ -39,7 +39,6 @@
 #include <limits>
 #include <memory>
 #include <ostream>
-#include <set>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -151,7 +150,6 @@ enum class [[MONGO_MOD_NEEDS_REPLACEMENT]] TypeTags : uint8_t {
     StringBig,
     Array,
     ArraySet,
-    ArrayMultiSet,
     Object,
     MultiMap,
 
@@ -241,8 +239,7 @@ inline constexpr bool isObject(TypeTags tag) noexcept {
 }
 
 inline constexpr bool isArray(TypeTags tag) noexcept {
-    return tag == TypeTags::Array || tag == TypeTags::ArraySet || tag == TypeTags::ArrayMultiSet ||
-        tag == TypeTags::bsonArray;
+    return tag == TypeTags::Array || tag == TypeTags::ArraySet || tag == TypeTags::bsonArray;
 }
 
 inline constexpr bool isContainer(TypeTags tag) noexcept {
@@ -320,8 +317,6 @@ inline constexpr BSONType tagToType(TypeTags tag) noexcept {
         case TypeTags::Array:
             return BSONType::array;
         case TypeTags::ArraySet:
-            return BSONType::array;
-        case TypeTags::ArrayMultiSet:
             return BSONType::array;
         case TypeTags::Object:
             return BSONType::object;
@@ -1560,8 +1555,6 @@ private:
     std::vector<std::pair<TypeTags, Value>> _vals;
 };
 
-class ArrayMultiSet;
-
 /**
  * This is a set of unique values with the same interface as Array.
  */
@@ -1645,118 +1638,6 @@ public:
 
 private:
     ValueSetType _values;
-};
-
-/**
- * This is the SBE representation of multiset. It is similar to ArraySet but each value can be
- * stored multiple times.
- */
-class ArrayMultiSet {
-public:
-    using ValueMultiSetType =
-        std::multiset<std::pair<TypeTags, Value>, ValueCompare<true>>;  // NOLINT
-    using iterator = typename ValueMultiSetType::iterator;
-    using const_iterator = typename ValueMultiSetType::const_iterator;
-
-    ArrayMultiSet() = default;
-    explicit ArrayMultiSet(const CollatorInterface* collator = nullptr)
-        : _values(ValueCompare<true>(collator)) {}
-
-    ArrayMultiSet(const ArrayMultiSet& other) : _values(ValueCompare<true>(other.getCollator())) {
-        for (const auto& p : other._values) {
-            const auto copy = copyValue(p.first, p.second);
-            auto owned = TagValueOwned::fromRaw(copy.first, copy.second);
-            _values.insert(copy);
-            owned.reset();
-        }
-    }
-    ArrayMultiSet(ArrayMultiSet&&) = default;
-    ~ArrayMultiSet() {
-        for (auto [tag, val] : _values) {
-            releaseValue(tag, val);
-        }
-        _values.clear();
-    }
-
-    /**
-     * Adds the given SBE value to the multiset. Assumes ownership of the given value.
-     */
-    void push_back_raw(TypeTags tag, Value val) {
-        if (tag != TypeTags::Nothing) {
-            auto owned = TagValueOwned::fromRaw(tag, val);
-            _values.insert({tag, val});
-            owned.reset();
-        }
-    }
-
-    void push_back_raw(std::pair<TypeTags, Value> val) {
-        push_back_raw(val.first, val.second);
-    }
-
-    /**
-     * Removes an element val from the multiset. Returns false if it was not possible to remove the
-     * element.
-     */
-    bool remove(std::pair<TypeTags, Value> val) {
-        // Remove Nothing is always succesful since ArrayMultiset ignores those elements.
-        if (val.first == TypeTags::Nothing) {
-            return true;
-        }
-
-        // We cannot remove an element that is not present.
-        if (_values.find(val) == _values.end()) {
-            return false;
-        }
-
-        auto it = _values.equal_range(val).first;
-        releaseValue(it->first, it->second);
-        _values.erase(it);
-        return true;
-    }
-
-    bool remove(TypeTags tag, Value val) {
-        return remove({tag, val});
-    }
-
-    auto size() const noexcept {
-        return _values.size();
-    }
-
-    auto& values() const noexcept {
-        return _values;
-    }
-
-    auto& values() noexcept {
-        return _values;
-    }
-
-    void clearValues() {
-        _values.clear();
-    }
-
-    void clear() {
-        for (auto [tag, val] : _values) {
-            releaseValue(tag, val);
-        }
-        _values.clear();
-    }
-
-    const CollatorInterface* getCollator() const {
-        return _values.key_comp().getCollator();
-    }
-
-    friend bool operator==(const ArrayMultiSet& lhs, const ArrayMultiSet& rhs) {
-        return lhs._values == rhs._values;
-    }
-
-    friend bool operator!=(const ArrayMultiSet& lhs, const ArrayMultiSet& rhs) {
-        return !(lhs == rhs);
-    }
-
-    friend class ArraySet;
-
-private:
-    ValueMultiSetType _values;
 };
 
 /**
@@ -2098,12 +1979,6 @@ std::pair<TypeTags, Value> makeNewArraySet(TypeTags tag,
                                            Value value,
                                            const CollatorInterface* collator = nullptr);
 
-inline std::pair<TypeTags, Value> makeNewArrayMultiSet(
-    const CollatorInterface* collator = nullptr) {
-    auto a = new ArrayMultiSet(collator);
-    return {TypeTags::ArrayMultiSet, reinterpret_cast<Value>(a)};
-}
-
 inline std::pair<TypeTags, Value> makeCopyArray(const Array& inA) {
     auto a = new Array(inA);
     return {TypeTags::Array, reinterpret_cast<Value>(a)};
@@ -2112,11 +1987,6 @@ inline std::pair<TypeTags, Value> makeCopyArray(const Array& inA) {
 inline std::pair<TypeTags, Value> makeCopyArraySet(const ArraySet& inA) {
     auto a = new ArraySet(inA);
     return {TypeTags::ArraySet, reinterpret_cast<Value>(a)};
-}
-
-inline std::pair<TypeTags, Value> makeCopyArrayMultiSet(const ArrayMultiSet& inA) {
-    auto a = new ArrayMultiSet(inA);
-    return {TypeTags::ArrayMultiSet, reinterpret_cast<Value>(a)};
 }
 
 inline Array* getArrayView(Value val) noexcept {
@@ -2138,10 +2008,6 @@ inline Array* getArrayViewChecked(const TagValueOwned& v) {
 
 inline ArraySet* getArraySetView(Value val) noexcept {
     return reinterpret_cast<ArraySet*>(val);
-}
-
-inline ArrayMultiSet* getArrayMultiSetView(Value val) noexcept {
-    return reinterpret_cast<ArrayMultiSet*>(val);
 }
 
 inline std::pair<TypeTags, Value> makeNewObject() {
@@ -2418,8 +2284,6 @@ inline std::pair<TypeTags, Value> copyValue(TypeTags tag, Value val) {
             return makeCopyArray(*getArrayView(val));
         case TypeTags::ArraySet:
             return makeCopyArraySet(*getArraySetView(val));
-        case TypeTags::ArrayMultiSet:
-            return makeCopyArrayMultiSet(*getArrayMultiSetView(val));
         case TypeTags::Object:
             return makeCopyObject(*getObjectView(val));
         case TypeTags::MultiMap:
@@ -2723,9 +2587,6 @@ public:
             if (tag == TypeTags::ArraySet) {
                 _arraySet = getArraySetView(val);
                 _arraySetIter = _arraySet->values().begin();
-            } else if (tag == TypeTags::ArrayMultiSet) {
-                _arrayMultiSet = getArrayMultiSetView(val);
-                _arrayMultiSetIter = _arrayMultiSet->values().begin();
             } else if (tag == TypeTags::bsonArray) {
                 auto bson = getRawPointerView(val);
                 _arrayCurrent = bson + 4;
@@ -2750,8 +2611,6 @@ public:
             return _index == _array->size();
         } else if (_arraySet) {
             return _arraySetIter == _arraySet->values().end();
-        } else if (_arrayMultiSet) {
-            return _arrayMultiSetIter == _arrayMultiSet->values().end();
         } else {
             return _arrayCurrent == _arrayEnd - 1;
         }
@@ -2767,8 +2626,6 @@ public:
                 return _array->size();
             case TypeTags::ArraySet:
                 return _arraySet->size();
-            case TypeTags::ArrayMultiSet:
-                return _arrayMultiSet->size();
             default:
                 return boost::none;
         }
@@ -2787,10 +2644,6 @@ private:
     // ArraySet
     ArraySet* _arraySet{nullptr};
     ArraySet::const_iterator _arraySetIter;
-
-    // ArrayMultiSet
-    ArrayMultiSet* _arrayMultiSet{nullptr};
-    ArrayMultiSet::const_iterator _arrayMultiSetIter;
 
     // bsonArray
     const char* _arrayCurrent{nullptr};

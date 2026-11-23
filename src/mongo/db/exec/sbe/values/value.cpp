@@ -212,8 +212,7 @@ void appendToKeyStringImpl(KeyStringBuilder& kb,
             break;
         }
         case sbe::value::TypeTags::Array:
-        case sbe::value::TypeTags::ArraySet:
-        case sbe::value::TypeTags::ArrayMultiSet: {
+        case sbe::value::TypeTags::ArraySet: {
             sbe::value::ArrayEnumerator enumerator{tagValView.tag, tagValView.value};
             BSONArrayBuilder arrayBuilder;
             sbe::bson::convertToBsonArr(arrayBuilder, enumerator);
@@ -362,9 +361,6 @@ void releaseValueDeep(TypeTags tag, Value val) noexcept {
             break;
         case TypeTags::ArraySet:
             delete getArraySetView(val);
-            break;
-        case TypeTags::ArrayMultiSet:
-            delete getArrayMultiSetView(val);
             break;
         case TypeTags::Object:
             delete getObjectView(val);
@@ -550,10 +546,8 @@ std::size_t hashValue(TypeTags tag, Value val, const CollatorInterface* collator
 
             return res;
         }
-        case TypeTags::ArraySet:
-        case TypeTags::ArrayMultiSet: {
-            size_t size = tag == TypeTags::ArraySet ? getArraySetView(val)->size()
-                                                    : getArrayMultiSetView(val)->size();
+        case TypeTags::ArraySet: {
+            size_t size = getArraySetView(val)->size();
             std::vector<size_t> valueHashes;
             valueHashes.reserve(size);
             for (ArrayEnumerator arr{tag, val}; !arr.atEnd(); arr.advance()) {
@@ -713,10 +707,10 @@ std::pair<TypeTags, Value> compareValue(TypeTags lhsTag,
     } else if (lhsTag == TypeTags::bsonUndefined && rhsTag == TypeTags::bsonUndefined) {
         return {TypeTags::NumberInt32, bitcastFrom<int32_t>(0)};
     } else if (isArray(lhsTag) && isArray(rhsTag)) {
-        // ArraySets and ArrayMultiSet carry semantics of an unordered set, so we cannot define a
+        // ArraySets carry semantics of an unordered set, so we cannot define a
         // deterministic less or greater operations on them, but only compare for equality.
-        // Comparing an ArraySet or ArrayMultiSet with a regular Array is equivalent of converting
-        // the ArraySet/ArrayMultiSet to an Array and them comparing the two Arrays, so we can
+        // Comparing an ArraySet with a regular Array is equivalent to converting
+        // the ArraySet to an Array and then comparing the two Arrays, so we can
         // simply use a generic algorithm below.
         if (lhsTag == TypeTags::ArraySet && rhsTag == TypeTags::ArraySet) {
             auto lhsArr = getArraySetView(lhsValue);
@@ -724,16 +718,6 @@ std::pair<TypeTags, Value> compareValue(TypeTags lhsTag,
             if (*lhsArr == *rhsArr) {
                 return {TypeTags::NumberInt32, bitcastFrom<int32_t>(0)};
             }
-            return {TypeTags::Nothing, 0};
-        }
-
-        if (lhsTag == TypeTags::ArrayMultiSet && rhsTag == TypeTags::ArrayMultiSet) {
-            auto lhsArr = getArrayMultiSetView(lhsValue);
-            auto rhsArr = getArrayMultiSetView(rhsValue);
-            if (*lhsArr == *rhsArr) {
-                return {TypeTags::NumberInt32, bitcastFrom<int32_t>(0)};
-            }
-            // If they are not equal then we cannot say if one is smaller than the other.
             return {TypeTags::Nothing, 0};
         }
 
@@ -944,8 +928,6 @@ TagValueView ArrayEnumerator::getViewOfValue() const {
         return _array->getAt(_index);
     } else if (_arraySet) {
         return {_arraySetIter->first, _arraySetIter->second};
-    } else if (_arrayMultiSet) {
-        return {_arrayMultiSetIter->first, _arrayMultiSetIter->second};
     } else {
         return bson::convertToView(_arrayCurrent, _arrayEnd, _fieldNameSize);
     }
@@ -964,12 +946,6 @@ bool ArrayEnumerator::advance() {
         }
 
         return _arraySetIter != _arraySet->values().end();
-    } else if (_arrayMultiSet) {
-        if (_arrayMultiSetIter != _arrayMultiSet->values().end()) {
-            ++_arrayMultiSetIter;
-        }
-
-        return _arrayMultiSetIter != _arrayMultiSet->values().end();
     } else {
         if (_arrayCurrent != _arrayEnd - 1) {
             _arrayCurrent = bson::advance(_arrayCurrent, _fieldNameSize);

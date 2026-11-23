@@ -126,23 +126,6 @@ static std::pair<TypeTags, Value> deserializeValue(BufReader& buf,
             val = arrVal;
             break;
         }
-        case TypeTags::ArrayMultiSet: {
-            // The first byte is a flag to tell us whether the ArrayMultiSet had a collation prior
-            // to serialization.
-            auto collated = buf.read<char>();
-            auto [arrTag, arrVal] = makeNewArrayMultiSet(collated ? collator : nullptr);
-            auto cnt = buf.read<LittleEndian<size_t>>();
-            auto arr = getArrayMultiSetView(arrVal);
-            if (cnt) {
-                for (size_t idx = 0; idx < cnt; ++idx) {
-                    auto [tag, val] = deserializeValue(buf, collator);
-                    arr->push_back_raw(tag, val);
-                }
-            }
-            tag = arrTag;
-            val = arrVal;
-            break;
-        }
         case TypeTags::Object: {
             auto cnt = buf.read<LittleEndian<size_t>>();
             auto [objTag, objVal] = makeNewObject();
@@ -235,9 +218,10 @@ static std::pair<TypeTags, Value> deserializeValue(BufReader& buf,
     return {tag, val};
 }
 
-template <typename T>
-static void serializeArraySetValue(BufBuilder& buf, T* array) {
-    // If an ArraySet or an ArrayMultiSet has a collation, we serialize a byte which acts as a flag
+static void serializeValue(BufBuilder& buf, TypeTags tag, Value val);
+
+static void serializeArraySetValue(BufBuilder& buf, ArraySet* array) {
+    // If an ArraySet has a collation, we serialize a byte which acts as a flag
     // as to whether the set should be created with a collation upon deserialization. Also, we
     // assume that the caller which does deserialization will have the context about what
     // the collation is, and therefore we can save space by not serializing the full
@@ -311,11 +295,7 @@ static void serializeValue(BufBuilder& buf, TypeTags tag, Value val) {
             break;
         }
         case TypeTags::ArraySet: {
-            serializeArraySetValue<ArraySet>(buf, getArraySetView(val));
-            break;
-        }
-        case TypeTags::ArrayMultiSet: {
-            serializeArraySetValue<ArrayMultiSet>(buf, getArrayMultiSetView(val));
+            serializeArraySetValue(buf, getArraySetView(val));
             break;
         }
         case TypeTags::Object: {
@@ -502,7 +482,6 @@ static void serializeValueIntoKeyString(key_string::Builder& buf,
             buf.appendSymbol(getStringOrSymbolView(tag, val));
             break;
         }
-        case TypeTags::ArrayMultiSet:
         case TypeTags::ArraySet:
         case TypeTags::Array: {
             // TODO SERVER-61629: convert this to serialize the 'arr' directly instead of

@@ -65,14 +65,6 @@ int getApproximateSize(TypeTags tag, Value val) {
             }
             return result;
         }
-        case TypeTags::ArrayMultiSet: {
-            auto arr = getArrayMultiSetView(val);
-            result += sizeof(*arr);
-            for (auto& kv : arr->values()) {
-                result += getApproximateSize(kv.first, kv.second);
-            }
-            return result;
-        }
         case TypeTags::Object: {
             auto obj = getObjectView(val);
             result += sizeof(*obj);

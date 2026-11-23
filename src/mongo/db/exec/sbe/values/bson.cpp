@@ -327,8 +327,7 @@ void appendValueToBsonArr(ArrayBuilder& builder, value::TypeTags tag, value::Val
             builder.append(BSONSymbol{value::getStringOrSymbolView(tag, val)});
             break;
         case value::TypeTags::Array:
-        case value::TypeTags::ArraySet:
-        case value::TypeTags::ArrayMultiSet: {
+        case value::TypeTags::ArraySet: {
             ArrayBuilder subarrBuilder(builder.subarrayStart());
             convertToBsonArr(subarrBuilder, value::ArrayEnumerator{tag, val});
             subarrBuilder.doneFast();
@@ -444,8 +443,7 @@ void appendValueToBsonObj(ObjBuilder& builder,
             builder.appendSymbol(name, value::getStringOrSymbolView(tag, val));
             break;
         case value::TypeTags::Array:
-        case value::TypeTags::ArraySet:
-        case value::TypeTags::ArrayMultiSet: {
+        case value::TypeTags::ArraySet: {
             typename ObjBuilder::ArrayBuilder subarrBuilder(builder.subarrayStart(name));
             convertToBsonArr(subarrBuilder, value::ArrayEnumerator{tag, val});
             subarrBuilder.doneFast();

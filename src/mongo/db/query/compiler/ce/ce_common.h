@@ -52,7 +52,7 @@ inline bool reversedInterval(sbe::value::TypeTags tagLow,
     }
 
     // The comparison fails to tell which one is smaller or larger. This is not expected because we
-    // do not expect to see 'Nothing', 'ArraySet', 'ArrayMultiSet', 'MultiMap' in interval bounds.
+    // do not expect to see 'Nothing', 'ArraySet', 'MultiMap' in interval bounds.
     uassert(8870501, "Unable to compare bounds", cmpTag == sbe::value::TypeTags::NumberInt32);
     return false;
 }

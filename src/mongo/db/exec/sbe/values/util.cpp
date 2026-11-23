@@ -18,10 +18,6 @@ size_t getArraySize(TypeTags tag, Value value) {
             result = value::getArraySetView(value)->size();
             break;
         }
-        case TypeTags::ArrayMultiSet: {
-            result = value::getArrayMultiSetView(value)->size();
-            break;
-        }
         case TypeTags::bsonArray: {
             arrayForEach(
                 tag, value, [&](value::TypeTags t_unused, value::Value v_unused) { result++; });

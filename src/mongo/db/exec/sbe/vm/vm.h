@@ -773,7 +773,7 @@ private:
 
     /**
      * Implementation of the builtin function 'unwindArray'. It accepts 1 argument that must be one
-     * of the SBE array types (BSONArray, Array, ArraySet, ArrayMultiSet) and returns an Array
+     * of the SBE array types (BSONArray, Array, ArraySet) and returns an Array
      * object that contains all the non-array items of the input, plus the items found in all the
      * array items.
      * E.g. unwindArray([ 1, ['a', ['b']], 2, [] ]) = [ 1, 'a', ['b'], 2 ]
@@ -781,7 +781,7 @@ private:
     value::TagValueMaybeOwned builtinUnwindArray(ArityType arity);
     /**
      * Implementation of the builtin function 'arrayToSet'. It accepts 1 argument that must be one
-     * of the SBE array types (BSONArray, Array, ArraySet, ArrayMultiSet) and returns an ArraySet
+     * of the SBE array types (BSONArray, Array, ArraySet) and returns an ArraySet
      * object that contains all the non-duplicate items of the input.
      * E.g. arrayToSet([ 1, ['a', ['b']], 2, 1]) = [ 1, ['a', ['b']], 2 ]
      */
@@ -789,7 +789,7 @@ private:
     /**
      * Implementation of the builtin function 'collArrayToSet'. It accepts 2 arguments; the first
      * one is the collator object to be used when performing comparisons, the second must be one of
-     * the SBE array types (BSONArray, Array, ArraySet, ArrayMultiSet). It returns an ArraySet
+     * the SBE array types (BSONArray, Array, ArraySet). It returns an ArraySet
      * object that contains all the non-duplicate items of the input.
      * E.g. collArrayToSet(<case-insensitive collator>, ['a', ['a'], 'A']) = ['a', ['a']]
      */
