@@ -36,14 +36,13 @@ const kSlowRateBurstOneParams = {
     ingressRequestRateLimiterEnabled: true,
 };
 
-/** Forces the rate limiter's token bucket to be re-clamped to burst=1 at the slow rate. */
-function forceSlowRateBurstOne(exemptConn) {
-    assert.commandWorked(
-        exemptConn.adminCommand({
-            setParameter: 1,
-            ingressRequestAdmissionBurstCapacitySecs: kBurstOneSecs,
-        }),
-    );
+/** Configures the rate limiter at the slow rate, with the bucket holding exactly one token. */
+function forceSlowRateBurstOne(exemptConn, {maxQueueDepth} = {}) {
+    configureRateLimiter(exemptConn, {
+        ratePerSec: kSlowestRefreshRateSecs,
+        burstSizeTokens: 1,
+        maxQueueDepth,
+    });
 }
 
 /** Enables the fractional-rate failpoint override for deterministic slow-rate queuing. */
@@ -65,6 +64,49 @@ function disableFractionalRateOverride(exemptConn) {
             mode: "off",
         }),
     );
+}
+
+// Floating-point slack so that the server's computation of bucket capacity can't round
+// to just below `tokens`.
+const kBurstEpsilon = 1e-9;
+
+/**
+ * Applies `ratePerSec` and `burstSize` to the IRRL through the fractional-rate failpoint override.
+ */
+function applyRateParameters(exemptConn, ratePerSec, burstSize, extraParams = {}) {
+    enableFractionalRateOverride(exemptConn, ratePerSec);
+    assert.commandWorked(
+        exemptConn.adminCommand({
+            setParameter: 1,
+            ingressRequestRateLimiterEnabled: true,
+            ingressRequestAdmissionBurstCapacitySecs:
+                (burstSize / ratePerSec) * (1 + kBurstEpsilon),
+            ...extraParams,
+        }),
+    );
+}
+
+/**
+ * Configures the IRRL with the specified parameters.
+ * Waits until the underlying token bucket is fully refilled before returning.
+ */
+function configureRateLimiter(exemptConn, {ratePerSec, burstSizeTokens, maxQueueDepth}) {
+    assert.gte(burstSizeTokens, 1);
+
+    // Set a rate that will fill the burst size in 1ms.
+    applyRateParameters(exemptConn, burstSizeTokens * 1000, burstSizeTokens);
+    assert.soon(
+        () =>
+            getRateLimiterStats(exemptConn).totalAvailableTokens >=
+            burstSizeTokens * (1 - kBurstEpsilon),
+        "timed out filling the IRRL bucket",
+    );
+
+    const extraParams = {};
+    if (maxQueueDepth !== undefined) {
+        extraParams.ingressRequestAdmissionMaxQueueDepth = maxQueueDepth;
+    }
+    applyRateParameters(exemptConn, ratePerSec, burstSizeTokens, extraParams);
 }
 
 function getQueuedOpsWithComment(exemptConn, comment) {
@@ -113,9 +155,7 @@ function killQueuedOpsAndWaitForDrain(exemptConn, beforeStats) {
 }
 
 function testCurrentOpAndServerStatusReportIngressQueue(conn, exemptConn) {
-    assert.commandWorked(
-        exemptConn.adminCommand({setParameter: 1, ingressRequestAdmissionMaxQueueDepth: 5}),
-    );
+    forceSlowRateBurstOne(exemptConn, {maxQueueDepth: 5});
 
     const before = getRateLimiterStats(exemptConn);
     const beforeServerStatus = exemptConn.getDB("admin").serverStatus();
@@ -299,10 +339,7 @@ function testMaxQueueDepthParameterValidation(conn, exemptConn) {
 //       addedToQueue stays zero.
 // ---------------------------------------------------------------------------
 function testQueueDisabledRejectsImmediately(conn, exemptConn) {
-    assert.commandWorked(
-        exemptConn.adminCommand({setParameter: 1, ingressRequestAdmissionMaxQueueDepth: 0}),
-    );
-    forceSlowRateBurstOne(exemptConn);
+    forceSlowRateBurstOne(exemptConn, {maxQueueDepth: 0});
 
     // Connection setup happens while the client is unauthenticated and is therefore exempt
     // from the rate limiter, so the multi-command auth handshake completes even with burst=1.
@@ -329,25 +366,13 @@ function testQueueDisabledRejectsImmediately(conn, exemptConn) {
 // Test: Concurrent requests that exceed burst capacity queue and eventually succeed.
 //       Verifies addedToQueue and removedFromQueue metrics are consistent.
 //
-// Disables the slow-rate failpoint and uses a moderate rate so queued leases drain quickly
-// and threads can complete without being killed.
+// Uses a moderate rate so queued leases drain quickly and threads can complete
+// without being killed.
 // ---------------------------------------------------------------------------
 function testConcurrentRequestsQueueAndSucceed(conn, exemptConn) {
-    assert.commandWorked(
-        exemptConn.adminCommand({setParameter: 1, ingressRequestAdmissionMaxQueueDepth: 20}),
-    );
-
-    // Disable the slow-rate failpoint that the helper applies at startup.
-    disableFractionalRateOverride(exemptConn);
-
-    // 10 req/sec with burst=1: 5 concurrent threads each making findOne requests will reliably end up queuing.
-    // Set burstCapacitySecs first so the intermediate state still has burst >= 1.
-    assert.commandWorked(
-        exemptConn.adminCommand({setParameter: 1, ingressRequestAdmissionBurstCapacitySecs: 0.1}),
-    );
-    assert.commandWorked(
-        exemptConn.adminCommand({setParameter: 1, ingressRequestAdmissionRatePerSec: 10}),
-    );
+    // 10 req/sec with burst=1: 5 concurrent threads each making findOne requests will reliably end
+    // up queuing.
+    configureRateLimiter(exemptConn, {ratePerSec: 10, burstSizeTokens: 1, maxQueueDepth: 20});
 
     const numThreads = 5;
     const threads = [];
@@ -382,9 +407,7 @@ function testConcurrentRequestsQueueAndSucceed(conn, exemptConn) {
 // Test: When the queue is at capacity, requests beyond the limit are rejected.
 // ---------------------------------------------------------------------------
 function testQueueAtCapacityRejectsExcess(conn, exemptConn) {
-    assert.commandWorked(
-        exemptConn.adminCommand({setParameter: 1, ingressRequestAdmissionMaxQueueDepth: 2}),
-    );
+    forceSlowRateBurstOne(exemptConn, {maxQueueDepth: 2});
 
     const before = getRateLimiterStats(exemptConn);
 
@@ -466,9 +489,7 @@ function testQueueAtCapacityRejectsExcess(conn, exemptConn) {
 // Test: Requests interrupted while waiting in the queue increment interruptedInQueue.
 // ---------------------------------------------------------------------------
 function testInterruptedQueuedRequestsIncrementCounter(conn, exemptConn) {
-    assert.commandWorked(
-        exemptConn.adminCommand({setParameter: 1, ingressRequestAdmissionMaxQueueDepth: 10}),
-    );
+    forceSlowRateBurstOne(exemptConn, {maxQueueDepth: 10});
 
     const before = getRateLimiterStats(exemptConn);
 
@@ -543,10 +564,7 @@ function testInterruptedQueuedRequestsIncrementCounter(conn, exemptConn) {
 //       immediate rejections again.
 // ---------------------------------------------------------------------------
 function testDynamicQueueDepthUpdate(conn, exemptConn) {
-    assert.commandWorked(
-        exemptConn.adminCommand({setParameter: 1, ingressRequestAdmissionMaxQueueDepth: 0}),
-    );
-    forceSlowRateBurstOne(exemptConn);
+    forceSlowRateBurstOne(exemptConn, {maxQueueDepth: 0});
 
     const conn2 = makeAuthConn(conn.host);
 
@@ -605,40 +623,17 @@ function testDynamicQueueDepthUpdate(conn, exemptConn) {
     );
 }
 
+/**
+ * Drains any requests left queued by earlier tests, and leaves the rate limiter disabled with the
+ * fractional-rate override off.
+ */
 function resetTestState(exemptConn) {
     const before = getRateLimiterStats(exemptConn);
-    withRateLimitingDisabled(exemptConn, () => {
-        killQueuedOpsAndWaitForDrain(exemptConn, before);
-    });
-
-    // Force at least one token to be available before restoring slow-rate behavior.
+    assert.commandWorked(
+        exemptConn.adminCommand({setParameter: 1, ingressRequestRateLimiterEnabled: false}),
+    );
+    killQueuedOpsAndWaitForDrain(exemptConn, before);
     disableFractionalRateOverride(exemptConn);
-    assert.commandWorked(
-        exemptConn.adminCommand({
-            setParameter: 1,
-            ingressRequestAdmissionRatePerSec: 1000,
-            ingressRequestAdmissionBurstCapacitySecs: 1,
-            ingressRequestRateLimiterEnabled: true,
-        }),
-    );
-    assert.soon(
-        () => getRateLimiterStats(exemptConn).totalAvailableTokens >= 1,
-        "timed out waiting for ingress token refill in test preamble",
-        5000,
-        100,
-    );
-
-    // Restore deterministic baseline used by these tests.
-    enableFractionalRateOverride(exemptConn, kSlowestRefreshRateSecs);
-    assert.commandWorked(
-        exemptConn.adminCommand({
-            setParameter: 1,
-            ingressRequestAdmissionRatePerSec: 1,
-            ingressRequestAdmissionBurstCapacitySecs: kBurstOneSecs,
-            ingressRequestAdmissionMaxQueueDepth: 0,
-            ingressRequestRateLimiterEnabled: true,
-        }),
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -646,15 +641,8 @@ function resetTestState(exemptConn) {
 //       an admission against the ingress_request queue.
 // ---------------------------------------------------------------------------
 function testAdmittedOpRecordsIrrlQueueStats(conn, exemptConn) {
-    enableFractionalRateOverride(exemptConn, 1);
-    assert.commandWorked(
-        exemptConn.adminCommand({
-            setParameter: 1,
-            ingressRequestAdmissionMaxQueueDepth: 5,
-            ingressRequestAdmissionBurstCapacitySecs: 1,
-            ingressRequestRateLimiterEnabled: true,
-        }),
-    );
+    // Replenish the single token in the bucket after 5 seconds.
+    configureRateLimiter(exemptConn, {ratePerSec: 0.2, burstSizeTokens: 1, maxQueueDepth: 5});
 
     // Empty the bucket so the measured request cannot be admitted straight away. Connection setup
     // happens while unauthenticated and is exempt, so only this find consumes the token.
@@ -689,7 +677,11 @@ function testAdmittedOpRecordsIrrlQueueStats(conn, exemptConn) {
     let queue;
     try {
         t.start();
-        const admittedOp = waitForOperationToLeaveQueue(exemptConn.getDB("admin"), kComment);
+        const admittedOp = waitForOperationToLeaveQueue(
+            exemptConn.getDB("admin"),
+            kComment,
+            AdmissionQueue.IngressRequest,
+        );
         queue = admittedOp.queues[AdmissionQueue.IngressRequest];
     } finally {
         assert.commandWorked(

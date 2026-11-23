@@ -65,28 +65,32 @@ export function waitForOperationToEnterQueue(
 }
 
 /**
- * Waits for an operation tagged with `comment` to be running while waiting at no gate at all, and
- * returns it. Its `queues` breakdown then reports what its finished admissions recorded, rather
- * than a snapshot of a wait still in progress.
+ * Waits for an operation tagged with `comment` to have been admitted through `queueName` and
+ * returns the operation's $currentOp output.
  *
  * Network errors are retried, as for waitForOperationToEnterQueue.
  */
 export function waitForOperationToLeaveQueue(
     db,
     comment,
+    queueName,
     {timeoutMS = kDefaultTimeoutMS, intervalMS = kDefaultIntervalMS} = {},
 ) {
     let admittedOp;
     assert.soonRetryOnNetworkErrors(
         () => {
             const ops = getOperationsByComment(db, comment);
-            if (ops.length === 0 || ops[0].currentQueue !== null) {
+            if (
+                ops.length === 0 ||
+                ops[0].currentQueue?.name === queueName ||
+                ops[0].queues[queueName].admissions < 1
+            ) {
                 return false;
             }
             admittedOp = ops[0];
             return true;
         },
-        `expected the operation tagged '${comment}' to be past every admission gate`,
+        `expected the operation tagged '${comment}' to have been admitted through '${queueName}'`,
         timeoutMS,
         intervalMS,
     );
