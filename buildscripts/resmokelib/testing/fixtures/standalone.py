@@ -49,6 +49,9 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
         skip_extensions_signature_verification=False,
         use_priority_port: bool = False,
         uds_path_prefix: Optional[str | bool] = None,
+        use_anpl: bool = False,
+        anpl_config: Optional[dict] = None,
+        anpl_executable: Optional[str] = None,
     ):
         """Initialize MongoDFixture with different options for the mongod process.
 
@@ -72,6 +75,12 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
             use_priority_port (bool, optional): Whether to open a priority port on this node at startup. Defaults to False.
             uds_path_prefix (Optional[str | bool], optional): Directory prefix for Unix domain socket.
                 Pass True to use the mongod data directory as the prefix. Defaults to None.
+            use_anpl (bool, optional): Front the mongod with an ANPL sidecar that the shell
+                connects to. Internal connections still go to the mongod. Defaults to False.
+            anpl_config (Optional[dict], optional): Overrides deep-merged into the generated
+                ANPL config. Defaults to None.
+            anpl_executable (Optional[str], optional): Path to the ANPL executable. Defaults to
+                the one in installDir.
 
         Raises
             ValueError: _description_
@@ -187,6 +196,13 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
         self.port = port or fixturelib.get_next_port(job_num)
         self.mongod_options["port"] = self.port
 
+        if use_anpl:
+            if sys.platform == "win32":
+                raise ValueError("ANPL is not supported on Windows")
+            # ANPL reaches its upstream over the mongod's Unix domain socket.
+            if not uds_path_prefix:
+                uds_path_prefix = True
+
         # Unix domain socket support
         if uds_path_prefix is True:
             uds_path_prefix = self._dbpath if sys.platform != "win32" else None
@@ -201,6 +217,26 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
         if self.use_priority_port:
             self.priority_port = fixturelib.get_next_port(job_num)
             self.mongod_options["priorityPort"] = self.priority_port
+
+        self.anpl = None
+        if use_anpl:
+            # The sidecar is not mirrored to the public repo.
+            try:
+                from buildscripts.modules.monguard.fixtures.sidecar import (
+                    AnplSidecar,
+                    default_anpl_executable,
+                )
+            except ImportError as err:
+                raise ValueError("use_anpl requires the private resmoke module") from err
+            self.anpl = AnplSidecar(
+                self.logger,
+                job_num,
+                fixturelib,
+                executable=anpl_executable or default_anpl_executable(self.config),
+                config_dir=self._dbpath,
+                upstream_uds_path=self.uds_path,
+                anpl_config=anpl_config,
+            )
 
         if "featureFlagGRPC" in self.config.ENABLED_FEATURE_FLAGS or self.mongod_options[
             "set_parameters"
@@ -274,6 +310,8 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
         self.mongod = mongod
         if self.launch_mongot_bool:
             self.launch_mongot()
+        if self.anpl:
+            self.anpl.start()
 
     def _all_mongo_d_s_t(self):
         """Return the standalone `mongod` `Process` instance."""
@@ -282,6 +320,8 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
     def pids(self):
         """:return: pids owned by this fixture if any."""
         out = [x.pid for x in [self.mongod] if x is not None]
+        if self.anpl and self.anpl.process:
+            out.append(self.anpl.process.pid)
         if not out:
             self.logger.debug("Mongod not running when gathering standalone fixture pid.")
         return out
@@ -362,6 +402,9 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
 
         self.logger.info("Successfully contacted the mongod on port %d.", self.port)
 
+        if self.anpl:
+            self.anpl.await_ready()
+
     def _do_teardown(self, finished=False, mode=None):
         if finished and self.loaded_extensions:
             delete_extension_configs(self.loaded_extensions, self.logger)
@@ -373,6 +416,11 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
             return
 
         exceptions = []
+        if self.anpl:
+            try:
+                self.anpl.stop(mode)
+            except Exception as err:
+                exceptions.append(err)
         try:
             self._do_teardown_mongot(mode)
         except Exception as err:
@@ -407,7 +455,7 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
             self.logger.info(
                 "Stopping mongod on port %d with pid %d...", self.port, self.mongod.pid
             )
-        if not self.is_running():
+        if self.mongod.poll() is not None:
             exit_code = self.mongod.poll()
             msg = (
                 "mongod on port {:d} was expected to be running, but wasn't. "
@@ -435,7 +483,9 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
             )
 
     def is_running(self):
-        """Return true if the mongod is still operating."""
+        """Return true if the mongod, and its ANPL sidecar if any, are still operating."""
+        if self.anpl and not self.anpl.is_running():
+            return False
         return self.mongod is not None and self.mongod.poll() is None
 
     def get_dbpath_prefix(self):
@@ -455,6 +505,8 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
             pid=self.mongod.pid,
             version=self._get_binary_version(self.mongod_executable),
         )
+        if self.anpl and self.anpl.process:
+            return [info, self.anpl.get_node_info(self.logger.full_name)]
         return [info]
 
     def _get_hostname(self):
@@ -469,6 +521,10 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
         return f"{self._get_hostname()}:{self.port}"
 
     def get_shell_connection_string(self, use_grpc=False):
+        if self.anpl:
+            if self.config.SHELL_GRPC or use_grpc:
+                raise ValueError("ANPL does not support gRPC")
+            return f"{self._get_hostname()}:{self.anpl.port}"
         port = self.port if not (self.config.SHELL_GRPC or use_grpc) else self.grpcPort
         return f"{self._get_hostname()}:{port}"
 
