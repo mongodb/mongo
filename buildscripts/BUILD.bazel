@@ -880,6 +880,7 @@ py_library(
     srcs = ["virtual_result_tasks.py"],
     visibility = ["//visibility:public"],
     deps = [
+        "//buildscripts:engflow_invocation_cost",
         "//buildscripts:generate_result_tasks",
         "//buildscripts/resmokelib",
         "//buildscripts/resmokelib/hang_analyzer",

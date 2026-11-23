@@ -98,3 +98,11 @@ sequenceDiagram
     end
     R->>RBE: teardown: complete the rest, then suites with core dumps
 ```
+
+Each push-completion also carries the estimated remote execution spend of its suite: the hours its
+test attempts held an EngFlow worker, the $ rate of a worker-hour in the suite's pool, and their
+product. Evergreen records it as the result task's EngFlow cost and adds it to the version's cost.
+The estimate comes from the suite's test timings in `build_events.json`
+([engflow_invocation_cost.py](../../buildscripts/engflow_invocation_cost.py)), so it needs no call
+to EngFlow. The runner's build is not attributed to any result task, and cached results cost
+nothing.

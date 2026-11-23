@@ -249,6 +249,7 @@ class TestStageTarget(_TmpDirTest):
         self.assertEqual(staged.status, "success")
         self.assertEqual(staged.report_file, os.path.join(staged.workdir, "report.json"))
         self.assertEqual(staged.engflow_invocation_id, "inv-1")
+        self.assertEqual(staged.engflow_cost, {})
         uploaded_keys = sorted(c.args[2] for c in self.s3.upload_file.call_args_list)
         self.assertEqual(
             uploaded_keys,
@@ -282,6 +283,63 @@ class TestStageTarget(_TmpDirTest):
         second = vrt.stage_target(self.ctx, "//suites:core", "vtask", 0, self.s3)
         self.assertEqual(first, second)
         self.assertEqual(self.run.call_count, 1)
+
+    def test_prices_the_remote_execution_of_the_target(self):
+        events = [
+            {"started": {"uuid": "inv-1"}},
+            {
+                "id": {"configuration": {"id": "arm"}},
+                "configuration": {"cpu": "aarch64"},
+            },
+            {
+                "id": {"targetConfigured": {"label": "//suites:core"}},
+                "configured": {"testSize": "LARGE"},
+            },
+            {
+                "id": {"testResult": {"label": "//suites:core", "configuration": {"id": "arm"}}},
+                "testResult": {
+                    "executionInfo": {
+                        "strategy": "remote",
+                        "timingBreakdown": {
+                            "child": [
+                                {"name": "setupTime", "time": "600s"},
+                                {"name": "executionWallTime", "time": "3000s"},
+                            ]
+                        },
+                    }
+                },
+            },
+        ]
+        _write(self.bep, "".join(json.dumps(event) + "\n" for event in events))
+
+        staged = vrt.stage_target(self.ctx, "//suites:core", "vtask", 0, self.s3)
+
+        # One worker-hour in the 2 vCPU pool.
+        self.assertEqual(
+            staged.engflow_cost,
+            {"estimated_cost_usd": 0.314, "worker_hours": 1.0, "rate_usd_per_worker_hour": 0.314},
+        )
+        self.assertEqual(
+            vrt.command_completion(staged)["external_metadata"],
+            {
+                "engflow_invocation_id": "inv-1",
+                "estimated_cost_usd": 0.314,
+                "worker_hours": 1.0,
+                "rate_usd_per_worker_hour": 0.314,
+            },
+        )
+        # The estimate survives the staging being reused, e.g. for a target held back with cores.
+        self.assertEqual(
+            vrt.stage_target(self.ctx, "//suites:core", "vtask", 0, self.s3).engflow_cost,
+            staged.engflow_cost,
+        )
+
+    def test_failing_to_price_the_target_does_not_fail_its_staging(self):
+        with patch.object(vrt, "target_cost_from_bep", side_effect=ValueError("bad BEP")):
+            staged = vrt.stage_target(self.ctx, "//suites:core", "vtask", 0, self.s3)
+
+        self.assertEqual(staged.status, "success")
+        self.assertEqual(staged.engflow_cost, {})
 
     def test_restages_for_a_new_execution(self):
         vrt.stage_target(self.ctx, "//suites:core", "vtask", 0, self.s3)
@@ -525,6 +583,16 @@ class TestPushCompletion(_TmpDirTest):
         self.assertEqual(call.args[0], "https://evg/rest/v2/task/runner/virtual_tasks/complete")
         self.assertEqual(call.kwargs["method"], "POST")
         return json.loads(call.kwargs["data"])
+
+    def test_pushes_the_estimated_cost_of_the_target(self):
+        cost = {"estimated_cost_usd": 0.38, "worker_hours": 2.4, "rate_usd_per_worker_hour": 0.157}
+
+        vrt.push_completion(self.evg_api, self.ctx, self._staged(engflow_cost=cost))
+
+        (completion,) = self._push_body()["tasks"]
+        self.assertEqual(
+            completion["external_metadata"], {"engflow_invocation_id": "inv-1", **cost}
+        )
 
     def test_uploads_test_results_then_pushes(self):
         staged = self._staged(

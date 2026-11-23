@@ -242,6 +242,186 @@ class TestFetchInvocationUsage(unittest.TestCase):
         self.assertEqual([], sleeps)
 
 
+LABEL = "//jstests/suites/dino:change_streams"
+
+
+def configuration(config_id: str, cpu: str) -> dict:
+    """Build the BEP event that describes a build configuration."""
+    return {
+        "id": {"configuration": {"id": config_id}},
+        "configuration": {"mnemonic": f"{cpu}-opt", "platformName": cpu, "cpu": cpu},
+    }
+
+
+def configured(label: str, size: str) -> dict:
+    """Build the BEP event that records the size of a test target."""
+    return {
+        "id": {"targetConfigured": {"label": label}},
+        "configured": {"targetKind": "_resmoke_test rule", "testSize": size},
+    }
+
+
+def test_result(
+    label: str,
+    setup: float,
+    execution: float,
+    upload: float,
+    shard: int = 1,
+    attempt: int = 1,
+    config_id: str = "arm",
+    strategy: str = "remote",
+    **result_fields,
+) -> dict:
+    """Build the BEP event bazel writes for one attempt of one shard of a test."""
+    return {
+        "id": {
+            "testResult": {
+                "label": label,
+                "run": 1,
+                "shard": shard,
+                "attempt": attempt,
+                "configuration": {"id": config_id},
+            }
+        },
+        "testResult": {
+            "status": "PASSED",
+            "executionInfo": {
+                "strategy": strategy,
+                "timingBreakdown": {
+                    "name": "totalTime",
+                    "time": f"{setup + execution + upload + 5:.3f}s",
+                    "child": [
+                        {"name": "parseTime", "time": "0.013s"},
+                        {"name": "queueTime", "time": "4.000s"},
+                        {"name": "uploadTime", "time": f"{upload:.3f}s"},
+                        {"name": "setupTime", "time": f"{setup:.3f}s"},
+                        {"name": "executionWallTime", "time": f"{execution:.3f}s"},
+                        {"name": "processOutputsTime", "time": "0.987s"},
+                    ],
+                },
+            },
+            **result_fields,
+        },
+    }
+
+
+class TestTargetCostFromBep(unittest.TestCase):
+    def _write_bep(self, events: list[dict]) -> str:
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(os.unlink, handle.name)
+        with handle:
+            for event in events:
+                handle.write(json.dumps(event) + "\n")
+        return handle.name
+
+    def _cost(self, events: list[dict], label: str = LABEL):
+        return under_test.target_cost_from_bep(self._write_bep(events), label)
+
+    def test_prices_the_time_every_shard_held_a_worker(self):
+        cost = self._cost(
+            [
+                configuration("arm", "aarch64"),
+                configured(LABEL, "MEDIUM"),
+                test_result(LABEL, setup=100, execution=1600, upload=100, shard=1),
+                test_result(LABEL, setup=100, execution=1600, upload=100, shard=2),
+            ]
+        )
+
+        # Two shards of 1800 seconds in the 1 vCPU pool; time spent queued holds no worker.
+        self.assertAlmostEqual(1.0, cost.worker_hours)
+        self.assertAlmostEqual(0.157, cost.usd_per_worker_hour)
+        self.assertAlmostEqual(0.157, cost.estimated_usd)
+
+    def test_rate_of_a_worker_hour_scales_with_the_vcpus_of_the_pool(self):
+        for size, vcpus in (("SMALL", 1), ("MEDIUM", 1), ("LARGE", 2), ("ENORMOUS", 4)):
+            with self.subTest(size=size):
+                cost = self._cost(
+                    [
+                        configuration("arm", "aarch64"),
+                        configured(LABEL, size),
+                        test_result(LABEL, setup=0, execution=3600, upload=0),
+                    ]
+                )
+
+                self.assertAlmostEqual(0.157 * vcpus, cost.usd_per_worker_hour)
+                self.assertAlmostEqual(0.157 * vcpus, cost.estimated_usd)
+
+    def test_x86_tests_are_priced_with_the_x86_pools(self):
+        cost = self._cost(
+            [
+                configuration("x86", "k8"),
+                configured(LABEL, "ENORMOUS"),
+                test_result(LABEL, setup=0, execution=3600, upload=0, config_id="x86"),
+            ]
+        )
+
+        # The largest x86 pool has 2 vCPUs where the largest arm64 one has 4.
+        self.assertAlmostEqual(0.314, cost.estimated_usd)
+
+    def test_retried_attempts_are_all_priced(self):
+        cost = self._cost(
+            [
+                configuration("arm", "aarch64"),
+                configured(LABEL, "MEDIUM"),
+                test_result(LABEL, setup=0, execution=1800, upload=0, attempt=1),
+                test_result(LABEL, setup=0, execution=1800, upload=0, attempt=2),
+            ]
+        )
+
+        self.assertAlmostEqual(1.0, cost.worker_hours)
+
+    def test_cached_and_local_results_cost_nothing(self):
+        cost = self._cost(
+            [
+                configuration("arm", "aarch64"),
+                configured(LABEL, "MEDIUM"),
+                test_result(LABEL, 0, 3600, 0, shard=1, strategy="remote cache hit"),
+                test_result(LABEL, 0, 3600, 0, shard=2, cachedLocally=True),
+                test_result(LABEL, 0, 3600, 0, shard=3, strategy="linux-sandbox"),
+            ]
+        )
+
+        self.assertEqual(0, cost.worker_hours)
+        self.assertEqual(0, cost.estimated_usd)
+
+    def test_only_the_results_of_the_target_are_priced(self):
+        other = "//jstests/suites/dino:change_streams_v1"
+        cost = self._cost(
+            [
+                configuration("arm", "aarch64"),
+                configured(LABEL, "MEDIUM"),
+                configured(other, "ENORMOUS"),
+                test_result(LABEL, setup=0, execution=3600, upload=0),
+                test_result(other, setup=0, execution=3600, upload=0),
+            ]
+        )
+
+        self.assertAlmostEqual(1.0, cost.worker_hours)
+        self.assertAlmostEqual(0.157, cost.estimated_usd)
+
+    def test_target_whose_pool_is_unknown_has_no_cost(self):
+        events = [
+            configuration("ppc", "ppc"),
+            configured(LABEL, "MEDIUM"),
+            test_result(LABEL, setup=0, execution=3600, upload=0, config_id="ppc"),
+        ]
+
+        self.assertIsNone(self._cost(events))
+        # The size of the target is never recorded when bazel is killed before configuring it.
+        self.assertIsNone(self._cost([configuration("arm", "aarch64")]))
+
+    def test_missing_file_has_no_cost(self):
+        self.assertIsNone(under_test.target_cost_from_bep("/nonexistent/build_events.json", LABEL))
+
+    def test_external_metadata_carries_the_estimate_and_its_inputs(self):
+        cost = under_test.TargetCost(worker_hours=2.4, usd_per_worker_hour=0.157)
+
+        self.assertEqual(
+            {"estimated_cost_usd": 0.3768, "worker_hours": 2.4, "rate_usd_per_worker_hour": 0.157},
+            cost.external_metadata(),
+        )
+
+
 class TestFormatReport(unittest.TestCase):
     def test_reports_the_total_and_each_pool(self):
         invocations = [

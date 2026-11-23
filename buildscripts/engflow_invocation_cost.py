@@ -12,6 +12,11 @@ network are not part of the estimate.
 EngFlow keeps adding the actions that finished last to the profile for a while after the
 invocation ends, so the profile is polled until it holds as many actions as bazel reports having
 executed remotely.
+
+The spend of a single test target is needed while the invocation is still running, to report it
+to Evergreen with the target's virtual result task. target_cost_from_bep estimates it from the
+timings bazel records for the target's test attempts in the BEP, which are available as soon as
+the target finishes.
 """
 
 import json
@@ -48,6 +53,27 @@ POOL_VCPUS = {
 # Pools missing from POOL_VCPUS are priced as this many vCPUs and called out in the report.
 UNKNOWN_POOL_VCPUS = 1
 
+# Pool a test of each bazel size runs in, by the cpu of its build configuration. Mirrors
+# SIZE_TO_MEMORY_MB and test_exec_properties in bazel/test_exec_properties.bzl; keep them in sync.
+TEST_POOLS = {
+    "aarch64": {
+        "SMALL": "test_runner_arm64_1core",
+        "MEDIUM": "test_runner_arm64_1core",
+        "LARGE": "test_runner_arm64_2core",
+        "ENORMOUS": "test_runner_arm64_4core",
+    },
+    "k8": {
+        "SMALL": "x86_64",
+        "MEDIUM": "x86_64",
+        "LARGE": "large_mem_2core_x86_64",
+        "ENORMOUS": "high_mem_2core_x86_64",
+    },
+}
+# The parts of a remotely executed test attempt's BEP timing breakdown during which it held a
+# worker: fetching inputs, executing and uploading outputs. Their sum matches the worker_time
+# EngFlow's profile records for the attempt.
+WORKER_TIMINGS = ("setupTime", "executionWallTime", "uploadTime")
+
 ENGFLOW_CLUSTER = "sodalite.cluster.engflow.com"
 PROFILE_URL = f"https://{ENGFLOW_CLUSTER}/api/profiling/v1/instances/default/invocations/{{}}"
 FETCH_ATTEMPTS = 3
@@ -76,6 +102,26 @@ class PoolUsage:
     @property
     def worker_hours(self) -> float:
         return self.worker_seconds / 3600
+
+
+@dataclass
+class TargetCost:
+    """Estimated remote execution spend of one test target."""
+
+    worker_hours: float
+    usd_per_worker_hour: float
+
+    @property
+    def estimated_usd(self) -> float:
+        return self.worker_hours * self.usd_per_worker_hour
+
+    def external_metadata(self) -> dict[str, float]:
+        """The estimate as the cost fields of an Evergreen virtual task's external metadata."""
+        return {
+            "estimated_cost_usd": round(self.estimated_usd, 4),
+            "worker_hours": round(self.worker_hours, 4),
+            "rate_usd_per_worker_hour": round(self.usd_per_worker_hour, 4),
+        }
 
 
 @dataclass
@@ -173,6 +219,65 @@ def read_bep(build_events_file: str) -> Optional[BepInfo]:
     if not invocation_id:
         return None
     return BepInfo(invocation_id, remote_actions)
+
+
+def _attempt_worker_seconds(test_result: dict) -> float:
+    """Return how long a test attempt held a remote worker, from its BEP testResult."""
+    execution = test_result.get("executionInfo", {})
+    # Cache hits and locally executed attempts never hold a worker.
+    if (
+        execution.get("strategy") != "remote"
+        or execution.get("cachedRemotely")
+        or test_result.get("cachedLocally")
+    ):
+        return 0.0
+    timings = execution.get("timingBreakdown", {}).get("child", [])
+    return sum(
+        float(timing.get("time", "0s").rstrip("s"))
+        for timing in timings
+        if timing.get("name") in WORKER_TIMINGS
+    )
+
+
+def target_cost_from_bep(build_events_file: str, label: str) -> Optional[TargetCost]:
+    """Estimate the remote execution spend of a test target from a --build_event_json_file.
+
+    Returns None when the BEP does not say which pool the target's tests ran in.
+    """
+    if not os.path.isfile(build_events_file):
+        return None
+    needle = json.dumps(label)
+    cpus: dict[str, str] = {}
+    size = None
+    config_id = None
+    worker_seconds = 0.0
+    with open(build_events_file) as bep:
+        for line in bep:
+            # The BEP of a full run is large; only parse the events that are needed.
+            if needle not in line and '"cpu"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # A line cut short by a killed bazel.
+            event_id = event.get("id", {})
+            if "configuration" in event_id:
+                cpus[event_id["configuration"].get("id")] = event.get("configuration", {}).get(
+                    "cpu"
+                )
+            elif event_id.get("targetConfigured", {}).get("label") == label:
+                size = event.get("configured", {}).get("testSize")
+            elif event_id.get("testResult", {}).get("label") == label:
+                config_id = event_id["testResult"].get("configuration", {}).get("id", config_id)
+                worker_seconds += _attempt_worker_seconds(event.get("testResult", {}))
+
+    pool = TEST_POOLS.get(cpus.get(config_id), {}).get(size)
+    if pool is None:
+        return None
+    return TargetCost(
+        worker_hours=worker_seconds / 3600,
+        usd_per_worker_hour=pool_vcpus(pool) * blended_usd_per_vcpu_hour(),
+    )
 
 
 def fetch_trace_events(

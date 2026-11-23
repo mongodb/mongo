@@ -34,6 +34,7 @@ import typer
 if __name__ == "__main__" and __package__ is None:
     sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from buildscripts.engflow_invocation_cost import target_cost_from_bep
 from buildscripts.generate_result_tasks import RESULT_ARTIFACT_PATTERNS
 from buildscripts.util.evergreen_retry import get_extra_retry_evergreen_api
 from buildscripts.util.fileops import read_yaml_file
@@ -186,6 +187,8 @@ class StagedTarget:
     report_file: Optional[str]
     engflow_invocation_id: str
     artifacts: list[dict] = field(default_factory=list)
+    # The cost fields of the virtual task's external metadata, or empty if the cost is unknown.
+    engflow_cost: dict = field(default_factory=dict)
 
 
 def staging_dir(ctx: RunnerContext, label: str) -> str:
@@ -392,6 +395,20 @@ def _invocation_id(build_events_file: str) -> str:
     raise RuntimeError(f"No started event with an invocation id in {build_events_file}")
 
 
+def _engflow_cost(build_events_file: str, label: str) -> dict:
+    """The estimated remote execution spend of a target, for Evergreen's cost of its virtual task.
+
+    Only the target's own test attempts are priced: the runner's build and the other targets are
+    not part of it. Failing to price a target never fails its completion.
+    """
+    try:
+        cost = target_cost_from_bep(build_events_file, label)
+    except Exception:
+        LOGGER.warning("Failed to estimate the remote execution cost", label=label, exc_info=True)
+        return {}
+    return cost.external_metadata() if cost else {}
+
+
 def _s3_url(key: str) -> str:
     return f"https://{S3_BUCKET}.s3.amazonaws.com/{key}"
 
@@ -578,6 +595,7 @@ def stage_target(ctx: RunnerContext, label: str, task_id: str, execution: int, s
         has_cores=find_cores(workdir),
         report_file=report,
         engflow_invocation_id=_invocation_id(ctx.build_events_file),
+        engflow_cost=_engflow_cost(ctx.build_events_file, label),
     )
     fetch_seconds = round(time.monotonic() - fetch_start, 1)
     LOGGER.info(
@@ -651,7 +669,10 @@ def _completion(staged: StagedTarget) -> dict:
         "execution": staged.execution,
         "status": staged.status,
         "artifacts": staged.artifacts,
-        "external_metadata": {"engflow_invocation_id": staged.engflow_invocation_id},
+        "external_metadata": {
+            "engflow_invocation_id": staged.engflow_invocation_id,
+            **staged.engflow_cost,
+        },
     }
     return completion
 
