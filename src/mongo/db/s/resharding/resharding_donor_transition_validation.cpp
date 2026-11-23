@@ -76,6 +76,20 @@ const DonorPreConstraint kExistingAbortReasonUnchanged{
         return checkAbortReasonUnchanged(in.before.getAbortReason(), in.proposed.getAbortReason());
     }};
 
+const DonorPreConstraint kCritSecBlocksWrites{
+    "critSecBlocksWrites", [](const DonorPreTransitionInput& in) -> Status {
+        if (!in.facts.critSecWasAcquired) {
+            return transitionViolation("critical section was not acquired");
+        }
+        if (!in.facts.critSecHeld) {
+            return transitionViolation("critical section state was not read");
+        }
+        if (!*in.facts.critSecHeld) {
+            return transitionViolation("critical section is not held");
+        }
+        return Status::OK();
+    }};
+
 const DonorPreConstraint kAllRecipientsDoneCloning{
     "allRecipientsDoneCloning", [](const DonorPreTransitionInput& in) -> Status {
         if (in.facts.allRecipientsDoneCloning) {
@@ -135,7 +149,11 @@ ConstraintResult validateEnteringPreparingToBlockWrites(const DonorPreTransition
 }
 
 ConstraintResult validateEnteringBlockingWrites(const DonorPreTransitionInput& in) {
-    return preCheck(in).require(kCloneDetailsUnchanged).require(kNoAbortReason).result();
+    return preCheck(in)
+        .require(kCloneDetailsUnchanged)
+        .require(kNoAbortReason)
+        .require(kCritSecBlocksWrites)
+        .result();
 }
 
 ConstraintResult validateEnteringError(const DonorPreTransitionInput& in) {

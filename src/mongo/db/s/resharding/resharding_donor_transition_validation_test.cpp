@@ -60,9 +60,11 @@ DonorShardContext withState(DonorShardContext ctx, DonorStateEnum state) {
 
 // The fewest runtime facts that satisfy the pre and post checks for entering 'destination'.
 DonorTransitionFacts factsFor(DonorStateEnum destination) {
-    DonorTransitionFacts facts{.performVerification = true};
+    DonorTransitionFacts facts{.performVerification = true, .critSecHeld = false};
     switch (destination) {
         case kBlockingWrites:
+            facts.critSecWasAcquired = true;
+            facts.critSecHeld = true;
             facts.inBlockingWritesOrError = true;
             [[fallthrough]];
         case kPreparingToBlockWrites:
@@ -281,6 +283,33 @@ TEST(ReshardingDonorTransitionValidationTest,
     assertViolated(
         {"allRecipientsDoneApplying"},
         validate(progressing(kDonatingOplogEntries), progressing(kPreparingToBlockWrites), facts));
+}
+
+TEST(ReshardingDonorTransitionValidationTest, EnteringBlockingWritesRequiresCriticalSection) {
+    auto notAcquired = factsFor(kBlockingWrites);
+    notAcquired.critSecWasAcquired = false;
+    assertViolated(
+        {"critSecBlocksWrites"},
+        validate(progressing(kPreparingToBlockWrites), progressing(kBlockingWrites), notAcquired));
+
+    auto notHeld = factsFor(kBlockingWrites);
+    notHeld.critSecHeld = false;
+    assertViolated(
+        {"critSecBlocksWrites"},
+        validate(progressing(kPreparingToBlockWrites), progressing(kBlockingWrites), notHeld));
+
+    auto held = factsFor(kBlockingWrites);
+    held.critSecHeld = true;
+    ASSERT_OK(
+        validate(progressing(kPreparingToBlockWrites), progressing(kBlockingWrites), held).status);
+}
+
+TEST(ReshardingDonorTransitionValidationTest, UnknownCriticalSectionIsViolation) {
+    auto facts = factsFor(kBlockingWrites);
+    facts.critSecHeld = boost::none;
+    assertViolated(
+        {"critSecBlocksWrites"},
+        validate(progressing(kPreparingToBlockWrites), progressing(kBlockingWrites), facts));
 }
 
 TEST(ReshardingDonorTransitionValidationTest, PostDonatingOplogEntriesRequiresPromise) {

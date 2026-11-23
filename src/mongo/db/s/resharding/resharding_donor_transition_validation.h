@@ -6,6 +6,8 @@
 #include "mongo/db/s/resharding/resharding_transition_check.h"
 #include "mongo/s/resharding/common_types_gen.h"
 
+#include <boost/optional.hpp>
+
 namespace mongo {
 
 /**
@@ -16,8 +18,10 @@ struct DonorTransitionFacts {
     bool allRecipientsDoneCloning = false;
     bool allRecipientsDoneApplying = false;
     bool changeStreamsMonitorStarted = false;
-    bool inDonatingOplogEntries = false;   // post only
-    bool inBlockingWritesOrError = false;  // post only
+    bool critSecWasAcquired = false;
+    bool inDonatingOplogEntries = false;   // Post only.
+    bool inBlockingWritesOrError = false;  // Post only.
+    boost::optional<bool> critSecHeld;     // Unset if not read.
 };
 
 struct DonorPreTransitionInput {

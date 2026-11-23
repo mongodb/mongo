@@ -322,16 +322,19 @@ private:
     boost::optional<DonorShardContext> _readDurableDonorContext(OperationContext* opCtx) const;
 
     /**
-     * Gathers the runtime facts used to validate the proposed transition. Must not be called with
-     * _mutex held.
+     * Gathers the runtime facts used to validate the proposed transition. Reads the critical
+     * section only if 'readCritSec' is set; read errors propagate. Must not be called with _mutex
+     * held.
      */
-    DonorTransitionFacts _gatherTransitionFacts() const;
+    DonorTransitionFacts _gatherTransitionFacts(OperationContext* opCtx, bool readCritSec) const;
 
     /**
      * Checks that the proposed transition is allowed. Reports violations as tripwire assertions,
      * throwing only on edges where the failure is routed to an abort.
      */
-    void _validatePreTransition(const DonorShardContext& before, const DonorShardContext& proposed);
+    void _validatePreTransition(OperationContext* opCtx,
+                                const DonorShardContext& before,
+                                const DonorShardContext& proposed);
 
     /**
      * Checks that the proposed context got installed in memory and durably and that the runtime

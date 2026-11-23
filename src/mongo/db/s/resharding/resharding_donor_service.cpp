@@ -1329,7 +1329,8 @@ ReshardingDonorService::DonorStateMachine::_readDurableDonorContext(OperationCon
     return durable;
 }
 
-DonorTransitionFacts ReshardingDonorService::DonorStateMachine::_gatherTransitionFacts() const {
+DonorTransitionFacts ReshardingDonorService::DonorStateMachine::_gatherTransitionFacts(
+    OperationContext* opCtx, bool readCritSec) const {
     DonorTransitionFacts facts;
     facts.performVerification = _metadata.getPerformVerification();
 
@@ -1341,22 +1342,31 @@ DonorTransitionFacts ReshardingDonorService::DonorStateMachine::_gatherTransitio
             isReadyAndSuccessful(_promises.getAllRecipientsDoneApplyingFuture());
         facts.changeStreamsMonitorStarted =
             isReadyAndSuccessful(_changeStreamsMonitorStarted.getFuture());
+        facts.critSecWasAcquired = isReadyAndSuccessful(_promises.getCritSecWasAcquiredFuture());
         facts.inDonatingOplogEntries =
             isReadyAndSuccessful(_promises.getInDonatingOplogEntriesFuture());
         facts.inBlockingWritesOrError =
             isReadyAndSuccessful(_promises.getInBlockingWritesOrErrorFuture());
     }
 
+    if (readCritSec) {
+        facts.critSecHeld = ShardingRecoveryService::get(opCtx)->isCriticalSectionHeld(
+            opCtx, _metadata.getSourceNss(), _critSecReason);
+    }
+
     return facts;
 }
 
 void ReshardingDonorService::DonorStateMachine::_validatePreTransition(
-    const DonorShardContext& before, const DonorShardContext& proposed) {
+    OperationContext* opCtx, const DonorShardContext& before, const DonorShardContext& proposed) {
+    const bool canEnterErrorFlow = ableToEnterErrorFlow(proposed.getState());
+    // Read errors are handled like errors from the donor document write that follows.
     const auto result = validateDonorPreTransition(
-        {.before = before, .proposed = proposed, .facts = _gatherTransitionFacts()});
+        {.before = before,
+         .proposed = proposed,
+         .facts = _gatherTransitionFacts(opCtx, canEnterErrorFlow /* readCritSec */)});
     // Throwing while entering kError or kDone would prevent the donor from releasing the critical
     // section or recording its abort reason, so only fail the tripwire there.
-    const bool canEnterErrorFlow = ableToEnterErrorFlow(proposed.getState());
     if (canEnterErrorFlow) {
         tassert(result.status);
     } else {
@@ -1391,10 +1401,11 @@ void ReshardingDonorService::DonorStateMachine::_validatePostTransition(
         durable->setBytesToClone(durable->getBytesToClone().value_or(0) + 1);
     }
 
-    const auto result = validateDonorPostTransition({.before = before,
-                                                     .proposed = proposed,
-                                                     .durable = *durable,
-                                                     .facts = _gatherTransitionFacts()});
+    const auto result = validateDonorPostTransition(
+        {.before = before,
+         .proposed = proposed,
+         .durable = *durable,
+         .facts = _gatherTransitionFacts(opCtx, false /* readCritSec */)});
     // Before blocking-writes an error is routed through kError and cleanup still runs. From
     // blocking-writes on, throwing would prevent cleanup or releasing the critical section.
     const auto to = proposed.getState();
@@ -1421,7 +1432,8 @@ void ReshardingDonorService::DonorStateMachine::_transitionState(
         resharding::isTransitionValidationEnabled(_forwardableOpMetadata);
 
     if (validateTransitions) {
-        _validatePreTransition(before, expectedAfter);
+        auto opCtx = _makeOperationContext(factory);
+        _validatePreTransition(opCtx.get(), before, expectedAfter);
     }
 
     _updateDonorDocument(std::move(newDonorCtx), factory);
