@@ -857,14 +857,20 @@ public:
                         "objsize"_attr = objsize);
         }
 
-        // Here we deliberately skip bound checking for the value of the element.
-        // This is on purpose and the test ReadPastEndOfObjectGoesUnreported is verifying this
-        // behavior. This is fine as long as we don't actually read the value of the object.
         auto childSpan =
             std::span{backing.objdata(), static_cast<size_t>(objsize)}.subspan(childOffset);
-        BSONElement childElt(childSpan,
-                             BSONElement::fieldNameSizeFromBuffer(childSpan),
-                             BSONElement::TrustedInitTag{});
+        BSONElement childElt;
+
+        try {
+            childElt = BSONElement{childSpan};
+        } catch (const ExceptionFor<ErrorCodes::BSONInternalError>&) {
+            LOGV2_FATAL(13996600,
+                        "mutable bson child end outside its backing BSONObj",
+                        "offset"_attr = rep->offset,
+                        "thisObjectOffset"_attr = thisObjectOffset,
+                        "childOffset"_attr = childOffset,
+                        "objsize"_attr = objsize);
+        }
 
         if (!childElt.eoo()) {
             // Do this now before other writes so compiler can exploit knowing
@@ -957,8 +963,9 @@ public:
                         "objsize"_attr = backing.objsize());
         }
 
-        const char* bufferEnd = backing.objdata() + backing.objsize();
-        BSONElement rightElt(std::span{backing.objdata() + nextOffset, bufferEnd});
+        BSONElement rightElt(
+            std::span{backing.objdata(), static_cast<size_t>(backing.objsize())}.subspan(
+                nextOffset));
 
         if (!rightElt.eoo()) {
             // Do this now before other writes so compiler can exploit knowing

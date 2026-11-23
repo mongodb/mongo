@@ -663,7 +663,7 @@ TEST_F(ExpressPlanTest, AssertFetchedRecordIsValidBsonRejectsElementOverrunningO
 
 DEATH_TEST_REGEX(ExpressUpdateMalformedRecord,
                  MalformedFetchedRecordTripsUpdateInPlaceInvariant,
-                 "mutable bson right sibling begins outside its backing BSONObj") {
+                 "mutable bson child end outside its backing BSONObj") {
     // Deterministic repro of the crash: a record whose string element length overruns objsize (as
     // from a torn disagg page read) trips a mutablebson bound check once the update machinery
     // builds an in-place mutablebson::Document over it. The corrupt extent is detected in

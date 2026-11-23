@@ -3455,7 +3455,7 @@ TEST(SERVER_36024, RegressionCheck) {
 
 DEATH_TEST_REGEX(MutableBsonSerialize,
                  PoisonDocument,
-                 "mutable bson right sibling begins outside its backing BSONObj") {
+                 R"("id":13996600,.*"msg":"mutable bson child end outside its backing BSONObj")") {
     // Expect an invariant failure if element size exceeds the parent buffer.
     BSONObj valid = BSON("_id" << "poison" << "events" << BSON_ARRAY(1 << 2) << "trailing" << "x");
 
@@ -3625,7 +3625,7 @@ TEST(MutableBsonOutOfBounds, ValidSubobjectChildWalkIsStillAllowed) {
 DEATH_TEST_REGEX(
     MutableBsonOutOfBoundsDeath,
     ChildBoundCheckCatchesElementPastClaimedObjectSize,
-    R"("id":12987901,.*"msg":"mutable bson child begins outside its backing BSONObj".*"offset":4,"thisObjectOffset":7,"childOffset":11,"objsize":11)") {
+    R"("id":13996600,.*"msg":"mutable bson child end outside its backing BSONObj".*"offset":0,"thisObjectOffset":0,"childOffset":4,"objsize":11)") {
     mmb::Document doc(makeObjWithChildrenPastClaimedObjectSize());
     doc.root().findFirstChildNamed("a").leftChild();
 }
