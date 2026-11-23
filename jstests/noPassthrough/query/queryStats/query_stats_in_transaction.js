@@ -5,6 +5,7 @@
  * isolated query stats entries.
  * @tags: [requires_replication, uses_transactions]
  */
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {after, before, beforeEach, describe, it} from "jstests/libs/mochalite.js";
 import {
     getQueryStats,
@@ -24,7 +25,9 @@ function getFindEntries(conn) {
 describe("$queryStats inTransaction key field", function () {
     before(function () {
         this.rst = new ReplSetTest({nodes: 1});
-        this.rst.startSet(getQueryStatsServerParameters());
+        const params = getQueryStatsServerParameters();
+        params.setParameter.internalQueryStatsWriteCmdSampleRate = 1;
+        this.rst.startSet(params);
         this.rst.initiate();
         this.primary = this.rst.getPrimary();
         const coll = this.primary.getDB(dbName)[collName];
@@ -75,5 +78,53 @@ describe("$queryStats inTransaction key field", function () {
         const notInTxn = entries.filter((e) => !e.key.hasOwnProperty("inTransaction"));
         assert.eq(1, inTxn.length, entries);
         assert.eq(1, notInTxn.length, entries);
+    });
+
+    it("records bulkWrite ops in a transaction under a separate inTransaction key", function () {
+        if (!FeatureFlagUtil.isEnabled(this.primary, "QueryStatsAdditionalWriteCommands")) {
+            jsTest.log.info(
+                "Skipping bulkWrite case: featureFlagQueryStatsAdditionalWriteCommands is off",
+            );
+            return;
+        }
+        const bulkCollName = collName + "_bulkWrite";
+        const nsInfo = [{ns: `${dbName}.${bulkCollName}`}];
+        assert.commandWorked(this.primary.getDB(dbName)[bulkCollName].insert([{v: 1}, {v: 2}]));
+        resetQueryStatsStore(this.primary, "1MB");
+
+        const ops = [
+            {update: 0, filter: {v: 1}, updateMods: {$set: {a: 1}}},
+            {delete: 0, filter: {v: 2}},
+            {insert: 0, document: {_id: 1}},
+        ];
+        assert.commandWorked(
+            this.primary.adminCommand({bulkWrite: 1, ops: ops.slice(0, 2), nsInfo}),
+        );
+
+        const session = this.primary.startSession();
+        try {
+            session.startTransaction();
+            assert.commandWorked(
+                session.getDatabase("admin").runCommand({bulkWrite: 1, ops, nsInfo}),
+            );
+            assert.commandWorked(session.commitTransaction_forTesting());
+        } finally {
+            session.endSession();
+        }
+
+        const getBulkWriteEntries = (op) =>
+            getQueryStats(this.primary, {
+                collName: bulkCollName,
+                commandName: "bulkWrite",
+                extraMatch: {"key.queryShape.op": op},
+            });
+        for (const op of ["update", "delete"]) {
+            const entries = getBulkWriteEntries(op);
+            assert.eq(2, entries.length, entries);
+            assert.eq(1, entries.filter((e) => e.key.inTransaction === true).length, entries);
+        }
+        const inserts = getBulkWriteEntries("insert");
+        assert.eq(1, inserts.length, inserts);
+        assert.eq(true, inserts[0].key.inTransaction, inserts);
     });
 });

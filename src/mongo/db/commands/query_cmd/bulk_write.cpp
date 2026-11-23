@@ -47,6 +47,7 @@
 #include "mongo/db/query/plan_executor.h"
 #include "mongo/db/query/plan_executor_factory.h"
 #include "mongo/db/query/plan_yield_policy.h"
+#include "mongo/db/query/query_stats/write_cmd_shape_registration.h"
 #include "mongo/db/query/write_ops/delete_request_gen.h"
 #include "mongo/db/query/write_ops/insert.h"
 #include "mongo/db/query/write_ops/parsed_writes_common.h"
@@ -75,6 +76,7 @@
 #include "mongo/db/shard_role/shard_catalog/collection.h"
 #include "mongo/db/shard_role/shard_catalog/collection_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/collection_operation_source.h"
+#include "mongo/db/shard_role/shard_catalog/collection_type.h"
 #include "mongo/db/shard_role/shard_catalog/document_validation.h"
 #include "mongo/db/shard_role/shard_catalog/operation_sharding_state.h"
 #include "mongo/db/shard_role/shard_catalog/raw_data_operation.h"
@@ -136,6 +138,37 @@ namespace {
 
 MONGO_FAIL_POINT_DEFINE(hangBeforeBulkWritePerformsUpdate);
 MONGO_FAIL_POINT_DEFINE(hangBetweenProcessingBulkWriteOps);
+
+/**
+ * Observes the parsed (pre-canonicalization) state of the bulkWrite op at 'opIdx' and registers
+ * its query stats.
+ */
+class BulkWriteQueryStatsObserver final : public write_ops_exec::ParsedWriteObserver {
+public:
+    BulkWriteQueryStatsObserver(OperationContext* opCtx,
+                                const BulkWriteCommandRequest& request,
+                                size_t opIdx)
+        : _opCtx(opCtx), _request(request), _opIdx(opIdx) {}
+
+    void onParsedUpdate(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                        const ParsedUpdate& parsedUpdate,
+                        query_shape::CollectionType collectionType) final {
+        query_stats::registerBulkWriteUpdateOpQueryStats(
+            _opCtx, expCtx, _request, _opIdx, parsedUpdate, collectionType);
+    }
+
+    void onParsedDelete(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                        const ParsedDelete& parsedDelete,
+                        query_shape::CollectionType collectionType) final {
+        query_stats::registerBulkWriteDeleteOpQueryStats(
+            _opCtx, expCtx, _request, _opIdx, parsedDelete, collectionType);
+    }
+
+private:
+    OperationContext* _opCtx;
+    const BulkWriteCommandRequest& _request;
+    size_t _opIdx;
+};
 
 /**
  * BulkWriteReplies maintains the BulkWriteReplyItems and provides an interface to add either
@@ -765,6 +798,15 @@ bool handleGroupedInserts(OperationContext* opCtx,
         }
     }
 
+    // The ops of a group are batched into one execution, so they are registered as one.
+    query_stats::registerBulkWriteInsertGroupQueryStats(
+        opCtx,
+        req,
+        firstOpIdx,
+        nsString,
+        preConditions.isTimeseriesCollection() ? query_shape::CollectionType::kTimeseries
+                                               : query_shape::CollectionType::kCollection);
+
     auto txnParticipant = TransactionParticipant::get(opCtx);
 
     size_t bytesInBatch = 0;
@@ -862,6 +904,7 @@ bool handleGroupedInserts(OperationContext* opCtx,
     }
 
     invariant(batch.empty() && bytesInBatch == 0);
+    write_ops_exec::collectQueryStats(opCtx, curOp);
     responses.addInsertReplies(opCtx, firstOpIdx, out);
     return out.canContinue;
 }
@@ -1120,15 +1163,21 @@ bool handleDeleteOp(OperationContext* opCtx,
             const auto [preConditions, isTimeseriesLogicalRequest] =
                 timeseries::getCollectionPreConditionsAndIsTimeseriesLogicalRequest(
                     opCtx, nsEntry.getNs(), nsEntry, nsEntry.getCollectionUUID());
-            auto nDeleted = write_ops_exec::performDelete(opCtx,
-                                                          nsString,
-                                                          &deleteRequest,
-                                                          &curOp,
-                                                          inTransaction,
-                                                          docFound,
-                                                          preConditions,
-                                                          isTimeseriesLogicalRequest);
+            BulkWriteQueryStatsObserver queryStatsObserver(opCtx, req, currentOpIdx);
+            // TODO SERVER-120999 Enable query stats for timeseries deletes.
+            auto nDeleted = write_ops_exec::performDelete(
+                opCtx,
+                nsString,
+                &deleteRequest,
+                &curOp,
+                inTransaction,
+                docFound,
+                preConditions,
+                isTimeseriesLogicalRequest,
+                isTimeseriesLogicalRequest ? nullptr : &queryStatsObserver);
             lastOpFixer.finishedOpSuccessfully();
+            // TODO SERVER-138310: Decide whether bulkWrite ops should set nDeleteOps.
+            write_ops_exec::collectQueryStats(opCtx, curOp);
             responses.addDeleteReply(
                 getQueryCounters(opCtx), currentOpIdx, nDeleted, boost::none, op->getMulti());
             return true;
@@ -1743,17 +1792,23 @@ bool handleUpdateOp(OperationContext* opCtx,
                     const auto [preConditions, isTimeseriesLogicalRequest] =
                         timeseries::getCollectionPreConditionsAndIsTimeseriesLogicalRequest(
                             opCtx, nsEntry.getNs(), nsEntry, nsEntry.getCollectionUUID());
-                    auto result = write_ops_exec::performUpdate(opCtx,
-                                                                nsString,
-                                                                &curOp,
-                                                                opCtx->inMultiDocumentTransaction(),
-                                                                false,
-                                                                updateRequest.isUpsert(),
-                                                                docFound,
-                                                                &updateRequest,
-                                                                preConditions,
-                                                                isTimeseriesLogicalRequest);
+                    BulkWriteQueryStatsObserver queryStatsObserver(opCtx, req, currentOpIdx);
+                    // TODO SERVER-119643 Enable query stats for timeseries updates.
+                    auto result = write_ops_exec::performUpdate(
+                        opCtx,
+                        nsString,
+                        &curOp,
+                        opCtx->inMultiDocumentTransaction(),
+                        false,
+                        updateRequest.isUpsert(),
+                        docFound,
+                        &updateRequest,
+                        preConditions,
+                        isTimeseriesLogicalRequest,
+                        isTimeseriesLogicalRequest ? nullptr : &queryStatsObserver);
                     lastOpFixer.finishedOpSuccessfully();
+                    // TODO SERVER-138310: Decide whether bulkWrite ops should set nUpdateOps.
+                    write_ops_exec::collectQueryStats(opCtx, curOp);
 
                     responses.addUpdateReply(currentOpIdx, result, boost::none);
                     bulk_write_common::incrementBulkWriteUpdateMetrics(getQueryCounters(opCtx),

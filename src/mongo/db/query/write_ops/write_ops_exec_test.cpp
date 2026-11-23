@@ -677,11 +677,11 @@ protected:
             bulkReq.getLet());
     }
 
-    class BulkWriteRegistrar final : public write_ops_exec::ParsedWriteObserver {
+    class BulkWriteQueryStatsObserver final : public write_ops_exec::ParsedWriteObserver {
     public:
-        BulkWriteRegistrar(OperationContext* opCtx,
-                           const BulkWriteCommandRequest& request,
-                           size_t opIdx)
+        BulkWriteQueryStatsObserver(OperationContext* opCtx,
+                                    const BulkWriteCommandRequest& request,
+                                    size_t opIdx)
             : _opCtx(opCtx), _request(request), _opIdx(opIdx) {}
 
         void onParsedUpdate(const boost::intrusive_ptr<ExpressionContext>& expCtx,
@@ -782,24 +782,24 @@ TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformDeleteWithoutObserverRegis
 TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformUpdateRegistersBulkWriteOp) {
     auto bulkReq = makeBulkWrite(_ns, fromjson("{x: 2}"));
     auto request = makeUpdateRequest(bulkReq);
-    BulkWriteRegistrar registrar(operationContext(), bulkReq, kUpdateIdx);
-    ASSERT_EQ(1, runUpdate(request, &registrar).numMatched);
+    BulkWriteQueryStatsObserver observer(operationContext(), bulkReq, kUpdateIdx);
+    ASSERT_EQ(1, runUpdate(request, &observer).numMatched);
     assertRegisteredBulkWriteKey("update", fromjson("{x: {$eq: 1}}"));
 }
 
 TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformDeleteRegistersBulkWriteOp) {
     auto bulkReq = makeBulkWrite(_ns, fromjson("{x: 2}"));
     auto request = makeDeleteRequest(bulkReq);
-    BulkWriteRegistrar registrar(operationContext(), bulkReq, kDeleteIdx);
-    ASSERT_EQ(1, runDelete(request, &registrar));
+    BulkWriteQueryStatsObserver observer(operationContext(), bulkReq, kDeleteIdx);
+    ASSERT_EQ(1, runDelete(request, &observer));
     assertRegisteredBulkWriteKey("delete", fromjson("{x: {$eq: 1}}"));
 }
 
 TEST_F(WriteOpsExecQueryStatsRegistrationTest, PerformDeleteParseErrorRegistersNothing) {
     auto bulkReq = makeBulkWrite(_ns, fromjson("{x: {$notAnOperator: 1}}"));
     auto request = makeDeleteRequest(bulkReq);
-    BulkWriteRegistrar registrar(operationContext(), bulkReq, kDeleteIdx);
-    ASSERT_THROWS_CODE(runDelete(request, &registrar), DBException, ErrorCodes::BadValue);
+    BulkWriteQueryStatsObserver observer(operationContext(), bulkReq, kDeleteIdx);
+    ASSERT_THROWS_CODE(runDelete(request, &observer), DBException, ErrorCodes::BadValue);
     ASSERT_FALSE(registeredKey());
 }
 
