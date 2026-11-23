@@ -15,6 +15,7 @@ load(
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load(
     "//bazel/toolchains/cc:mongo_custom_features.bzl",
+    "CLANG_THIRD_PARTY_WARNING_SUPPRESSIONS",
     "COMPILERS",
     "LINKERS",
     "all_c_compile_actions",
@@ -2191,18 +2192,7 @@ def _impl(ctx):
         flag_sets = [
             flag_set(
                 actions = all_compile_actions,
-                flag_groups = [flag_group(flags = [
-                    "-Wno-deprecated-declarations",
-                    "-Wno-deprecated-non-prototype",
-                    "-Wno-missing-template-arg-list-after-template-kw",
-                    "-Wno-sign-compare",
-                    "-Wno-implicit-fallthrough",
-                    "-Wno-shorten-64-to-32",
-                    "-Wno-unused-but-set-variable",
-                    "-Wno-nullability-completeness",
-                    "-Wno-sign-conversion",
-                    "-Wno-deprecate-lax-vec-conv-all",
-                ])],
+                flag_groups = [flag_group(flags = CLANG_THIRD_PARTY_WARNING_SUPPRESSIONS)],
             ),
         ],
     )

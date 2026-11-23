@@ -37,6 +37,7 @@ load(
 )
 load("@rules_cc//cc/toolchains:cc_toolchain_config_info.bzl", "CcToolchainConfigInfo")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("//bazel/toolchains/cc:mongo_custom_features.bzl", "CLANG_THIRD_PARTY_WARNING_SUPPRESSIONS")
 
 # The values are populated from the following link:
 #    https://learn.microsoft.com/en-us/cpp/porting/modifying-winver-and-win32-winnt?view=msvc-170
@@ -1424,6 +1425,26 @@ def _impl(ctx):
             ],
         )
 
+        clang_cl_warning_suppressions_feature = feature(
+            name = "clang_cl_warning_suppressions",
+            enabled = ctx.attr.compiler == "clang-cl",
+            flag_sets = [
+                flag_set(
+                    actions = all_compile_actions,
+                    flag_groups = [flag_group(flags = [
+                        # Match the Linux Clang policy for these source diagnostics.
+                        # Toolchain flags also cover header parsing and compile actions
+                        # outside the per-file filters.
+                        "/clang:-Wno-missing-braces",
+                        "/clang:-Wno-potentially-evaluated-expression",
+                        "/clang:-Wno-undefined-var-template",
+                        "/clang:-Wno-unused-lambda-capture",
+                        "/clang:-Wno-unused-private-field",
+                    ])],
+                ),
+            ],
+        )
+
         warnings_as_errors_feature = feature(
             name = "warnings_as_errors",
             enabled = ctx.attr.warnings_as_errors_enabled,
@@ -1627,6 +1648,20 @@ def _impl(ctx):
             ],
         )
 
+        disable_warnings_for_third_party_libraries_clang_feature = feature(
+            name = "disable_warnings_for_third_party_libraries_clang",
+            enabled = ctx.attr.compiler == "clang-cl",
+            flag_sets = [
+                flag_set(
+                    actions = all_compile_actions,
+                    flag_groups = [flag_group(flags = [
+                        "/clang:" + flag
+                        for flag in CLANG_THIRD_PARTY_WARNING_SUPPRESSIONS
+                    ])],
+                ),
+            ],
+        )
+
         disable_warnings_for_third_party_libraries_msvc_feature = feature(
             name = "disable_warnings_for_third_party_libraries_msvc",
             enabled = True,
@@ -1676,10 +1711,12 @@ def _impl(ctx):
             disable_assertions_feature,
             determinism_feature,
             treat_warnings_as_errors_feature,
+            disable_warnings_for_third_party_libraries_clang_feature,
             disable_warnings_for_third_party_libraries_msvc_feature,
             smaller_binary_feature,
             remove_unreferenced_code_feature,
             ignore_noisy_warnings_feature,
+            clang_cl_warning_suppressions_feature,
             user_compile_flags_feature,
             sysroot_feature,
             unfiltered_compile_flags_feature,

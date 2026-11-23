@@ -25,6 +25,20 @@ LINKERS = struct(
     MOLD = "mold",
 )
 
+# Keep the Clang third-party warning policy consistent across driver modes.
+CLANG_THIRD_PARTY_WARNING_SUPPRESSIONS = [
+    "-Wno-deprecated-declarations",
+    "-Wno-deprecated-non-prototype",
+    "-Wno-missing-template-arg-list-after-template-kw",
+    "-Wno-sign-compare",
+    "-Wno-implicit-fallthrough",
+    "-Wno-shorten-64-to-32",
+    "-Wno-unused-but-set-variable",
+    "-Wno-nullability-completeness",
+    "-Wno-sign-conversion",
+    "-Wno-deprecate-lax-vec-conv-all",
+]
+
 all_c_compile_actions = [
     ACTION_NAMES.assemble,
     ACTION_NAMES.c_compile,

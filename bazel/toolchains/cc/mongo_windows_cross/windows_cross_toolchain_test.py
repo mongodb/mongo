@@ -29,16 +29,6 @@ class WindowsCrossToolchainTest(unittest.TestCase):
         cases = {
             "src/mongo/db/query/canonical_query_bm.cpp": "-Wno-unused-variable",
             "src/mongo/db/pipeline/percentile_algo_bm_fixture.cpp": "-Wno-unused-variable",
-            "src/mongo/bson/column/bson_column_encoder.cpp": "-Wno-unused-lambda-capture",
-            "src/mongo/db/query/query_planner_bm.cpp": "-Wno-missing-braces",
-            "src/mongo/db/exec/sbe/sbe_unittest.cpp": "-Wno-unused-private-field",
-            "src/mongo/transport/session_workflow_bm.cpp": "-Wno-unused-private-field",
-            "src/mongo/db/sharding_environment/config_server_test_fixture.cpp": "-Wno-potentially-evaluated-expression",
-            "src/mongo/db/exec/classic/filter_bm.cpp": "-Wno-undefined-var-template",
-            "src/mongo/db/query/compiler/ce/ce_test_utils.cpp": "-Wno-undefined-var-template",
-            "src/mongo/db/pipeline/change_stream_pipeline_bm.cpp": "-Wno-undefined-var-template",
-            "src/third_party/s2/util/math/mathutil.cc": "-Wno-undefined-var-template",
-            "src/third_party/benchmark/dist/src/complexity.cc": "-Wno-unused-but-set-variable",
             "src/third_party/benchmark/dist/src/benchmark.cc": "-Wno-invalid-offsetof",
         }
         for source, warning in cases.items():
@@ -52,9 +42,6 @@ class WindowsCrossToolchainTest(unittest.TestCase):
         ordinary = self._warning_flags("src/mongo/db/query/canonical_query.cpp")
         for flag in (
             "-Wno-unused-variable",
-            "-Wno-unused-private-field",
-            "-Wno-potentially-evaluated-expression",
-            "-Wno-undefined-var-template",
             "-Wno-invalid-offsetof",
             "-Wno-unused-but-set-variable",
             "-Wno-unused",

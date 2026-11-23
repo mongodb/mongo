@@ -254,6 +254,11 @@ DISABLE_3RD_PARTY_FEATURES = select({
         "-ubsan_third_party",
         "-system_include_paths",
     ],
+    "//bazel/config:compiler_type_msvc": [
+        # Windows platform configuration also uses this setting for clang-cl.
+        "-disable_warnings_for_third_party_libraries_clang",
+        "-system_include_paths",
+    ],
     "//conditions:default": [
         "-system_include_paths",
     ],
