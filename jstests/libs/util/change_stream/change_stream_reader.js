@@ -100,7 +100,74 @@ class ChangeStreamReader {
     }
 
     /**
-     * Join all threads spawned by run().
+     * Spawn a single background Thread that processes a list of configs sequentially,
+     * reusing one Mongo connection and one module import for the whole batch.
+     *
+     * This amortizes the fixed per-thread cost (module import + connection setup, which
+     * dominates short reads) across every config in the batch. Each config still opens its
+     * own change stream cursor and notifies completion independently, so callers synchronize
+     * per config via Connector.waitForDone(conn, config.instanceName) exactly as with run().
+     *
+     * A failure in one config is logged and its completion is still signaled (so waiters do
+     * not hang), then the remaining configs are processed; the first error is rethrown at the
+     * end so joinAll() still reports the thread as failed.
+     *
+     * @param {Mongo} conn - MongoDB connection (host is extracted for the thread).
+     * @param {Array<Object>} configs - Non-empty list of BSON-serializable configs (see _execute).
+     */
+    static runBatch(conn, configs) {
+        assert(configs.length > 0, "ChangeStreamReader.runBatch requires at least one config");
+        const host = conn.host;
+        const thread = new Thread(
+            async function (host, configs) {
+                const {ChangeStreamReader} = await import(
+                    "jstests/libs/util/change_stream/change_stream_reader.js"
+                );
+                const {Connector} = await import(
+                    "jstests/libs/util/change_stream/change_stream_connector.js"
+                );
+                const conn = new Mongo(host);
+                let firstError = null;
+                for (const config of configs) {
+                    try {
+                        ChangeStreamReader._execute(conn, config);
+                    } catch (e) {
+                        jsTest.log.info("ChangeStreamReader thread FAILED", {
+                            instanceName: config.instanceName,
+                            error: e.toString(),
+                            stack: e.stack,
+                        });
+                        // Signal completion for this config so waiters do not hang, then keep
+                        // going so one failed resume point does not mask the others.
+                        try {
+                            Connector.notifyDone(conn, config.instanceName);
+                        } catch (notifyError) {
+                            jsTest.log.info(
+                                "ChangeStreamReader thread: failed to signal completion",
+                                {
+                                    instanceName: config.instanceName,
+                                    error: notifyError.toString(),
+                                },
+                            );
+                        }
+                        if (firstError === null) {
+                            firstError = e;
+                        }
+                    }
+                }
+                if (firstError !== null) {
+                    throw firstError;
+                }
+            },
+            host,
+            configs,
+        );
+        thread.start();
+        ChangeStreamReader._threads.push(thread);
+    }
+
+    /**
+     * Join all threads spawned by run()/runBatch().
      * Must be called before the test exits to avoid shell abort (SIGABRT).
      * Safe to call multiple times -- clears the list after joining.
      */

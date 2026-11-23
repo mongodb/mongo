@@ -128,24 +128,41 @@ class VerifierContext {
     }
 
     /**
-     * Launch a reader from a specific cluster time without waiting for completion.
+     * Build the reader config for resuming from a specific cluster time, without launching it.
+     * @param {string} instanceName - Base instance name (used to find reader config)
+     * @param {Timestamp} clusterTime - Cluster time to resume from
+     * @param {number} limit - Maximum number of events to read
      * @param {Array<string>} [dedupSeedKeys] - Dedup keys seen before `clusterTime`, so this
      *     reader collapses the same duplicates as the reference reader.
-     * @returns {string} The instance name of the launched reader (use with getChangeEvents to collect).
+     * @returns {Object} The reader config, with a unique instanceName.
      */
-    launchReaderFromClusterTime(conn, instanceName, clusterTime, limit, dedupSeedKeys = []) {
+    buildReaderConfigFromClusterTime(instanceName, clusterTime, limit, dedupSeedKeys = []) {
         const baseCfg = this.changeStreamReaderConfigs[instanceName];
         assert(baseCfg, `No reader config for instanceName=${instanceName}`);
         assert(limit > 0, `limit must be a positive number, got ${limit}`);
 
-        const cfg = Object.assign({}, baseCfg, {
+        return Object.assign({}, baseCfg, {
             instanceName: `${instanceName}.resumeFromClusterTime.${clusterTime.t}_${clusterTime.i}`,
             numberOfEventsToRead: limit,
             readingMode: ChangeStreamReadingMode.kContinuous,
             startAtClusterTime: clusterTime,
             dedupSeedKeys,
         });
+    }
 
+    /**
+     * Launch a reader from a specific cluster time without waiting for completion.
+     * @param {Array<string>} [dedupSeedKeys] - Dedup keys seen before `clusterTime`, so this
+     *     reader collapses the same duplicates as the reference reader.
+     * @returns {string} The instance name of the launched reader (use with getChangeEvents to collect).
+     */
+    launchReaderFromClusterTime(conn, instanceName, clusterTime, limit, dedupSeedKeys = []) {
+        const cfg = this.buildReaderConfigFromClusterTime(
+            instanceName,
+            clusterTime,
+            limit,
+            dedupSeedKeys,
+        );
         ChangeStreamReader.run(conn, cfg);
         return cfg.instanceName;
     }
@@ -491,8 +508,9 @@ class SingleReaderVerificationTestCase {
  *    fetched events match corresponding events from step 2
  * 4. Verify the full event sequence matches expectations
  *
- * Uses a sliding window of kParallelReadersCount readers to keep throughput
- * high without overwhelming mongos with connections.
+ * Uses a pool of kParallelReadersCount worker threads, each processing several resume points
+ * sequentially to amortize per-thread setup while keeping throughput high without overwhelming
+ * mongos with connections.
  */
 class PrefixReadTestCase {
     static kParallelReadersCount = 8;
@@ -545,17 +563,36 @@ class PrefixReadTestCase {
         return items;
     }
 
-    _launchReader(conn, ctx, item) {
-        return {
-            ...item,
-            readerInstanceName: ctx.launchReaderFromClusterTime(
-                conn,
+    /**
+     * Launch readers for every work item up front, distributed round-robin across a small
+     * pool of worker threads. Each worker processes its assigned resume points sequentially,
+     * reusing one module import and one Mongo connection; each point still opens its own
+     * cursor and signals completion independently. This amortizes the fixed per-thread cost
+     * (module import + connection setup), which dominates these short reads, instead of paying
+     * it once per resume point. Sets 'item.readerInstanceName' for later verification.
+     */
+    _launchReaders(conn, ctx, workItems) {
+        const configs = workItems.map((item) => {
+            const config = ctx.buildReaderConfigFromClusterTime(
                 this._readerInstanceName,
                 item.ts,
                 item.expected.length,
                 item.dedupSeedKeys,
-            ),
-        };
+            );
+            item.readerInstanceName = config.instanceName;
+            return config;
+        });
+
+        const numWorkers = Math.min(PrefixReadTestCase.kParallelReadersCount, configs.length);
+        const batches = Array.from({length: numWorkers}, () => []);
+        // Round-robin keeps the per-worker load balanced (each resume point reads the same
+        // small number of events).
+        for (let i = 0; i < configs.length; i++) {
+            batches[i % numWorkers].push(configs[i]);
+        }
+        for (const batch of batches) {
+            ChangeStreamReader.runBatch(conn, batch);
+        }
     }
 
     _verifyReader(conn, ctx, item) {
@@ -591,24 +628,14 @@ class PrefixReadTestCase {
         jsTest.log.info("PrefixReadTestCase: starting resume verification", {
             clusterTimes: clusterTimes.length,
             workItems: workItems.length,
-            parallelReaders: PrefixReadTestCase.kParallelReadersCount,
+            parallelWorkers: Math.min(PrefixReadTestCase.kParallelReadersCount, workItems.length),
         });
 
-        // Sliding window: always keep kParallelReadersCount readers in flight.
-        // As each reader completes verification, the next one is launched.
-        const inflight = [];
-        let next = 0;
-        while (
-            next < workItems.length &&
-            inflight.length < PrefixReadTestCase.kParallelReadersCount
-        ) {
-            inflight.push(this._launchReader(conn, ctx, workItems[next++]));
-        }
-        while (inflight.length > 0) {
-            this._verifyReader(conn, ctx, inflight.shift());
-            if (next < workItems.length) {
-                inflight.push(this._launchReader(conn, ctx, workItems[next++]));
-            }
+        // Launch all resume readers up front (batched across worker threads), then verify each
+        // one. getChangeEvents() waits for the owning worker to reach that resume point.
+        this._launchReaders(conn, ctx, workItems);
+        for (const item of workItems) {
+            this._verifyReader(conn, ctx, item);
         }
 
         const matcher = ctx.getChangeStreamMatcher(this._readerInstanceName);

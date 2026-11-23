@@ -429,6 +429,158 @@ describe("ChangeStreamReader integration", function () {
         }
     }
 
+    /**
+     * Create a collection, insert documents with a Writer, and return a reader config that
+     * captures exactly those inserts. Registers the reader instance and database for cleanup.
+     * @param {Object} ctx - Test context (`this`).
+     * @param {string} readerInstanceName - Instance name for the returned reader config.
+     * @param {string} dbName - Database holding the collection.
+     * @param {string} collName - Collection to insert into.
+     * @param {string} [readingMode] - Reading mode for the returned config.
+     * @returns {{numTotalInserts: number, config: Object}}
+     */
+    function buildInsertReaderConfig(
+        ctx,
+        readerInstanceName,
+        dbName,
+        collName,
+        readingMode = ChangeStreamReadingMode.kContinuous,
+    ) {
+        ctx.instanceNamesToCleanup.push(readerInstanceName);
+        ctx.databasesToCleanup.add(dbName);
+
+        const db = ctx.st.s.getDB(dbName);
+        assert.commandWorked(db.dropDatabase());
+        assert.commandWorked(db.createCollection(collName));
+        // Cluster time strictly after the create event, so only the inserts are observed.
+        const clusterTime = getClusterTime(ctx.st.s.getDB("admin"));
+
+        const numCommands = 3;
+        const numTotalInserts = numCommands * InsertDocCommand.numDocs;
+        const insertCommands = [];
+        for (let i = 0; i < numCommands; i++) {
+            insertCommands.push(
+                new InsertDocCommand({dbName, collName, collectionCtx: {exists: true}}),
+            );
+        }
+        Writer.run(ctx.st.s, `${readerInstanceName}_writer`, insertCommands, TEST_SEED);
+
+        return {
+            numTotalInserts,
+            config: {
+                instanceName: readerInstanceName,
+                watchMode: ChangeStreamWatchMode.kCollection,
+                dbName,
+                collName,
+                numberOfEventsToRead: numTotalInserts,
+                readingMode,
+                startAtClusterTime: clusterTime,
+                showExpandedEvents: false,
+            },
+        };
+    }
+
+    /**
+     * Build a config that makes _execute() throw before touching the server: an unknown
+     * reading mode hits the default branch of the reading-mode switch.
+     */
+    function buildFailingConfig(instanceName, dbName, collName, readingMode) {
+        return {
+            instanceName,
+            watchMode: ChangeStreamWatchMode.kCollection,
+            dbName,
+            collName,
+            numberOfEventsToRead: 1,
+            readingMode,
+            showExpandedEvents: false,
+        };
+    }
+
+    /**
+     * runBatch() must preserve the run() failure contract: a failed config still signals
+     * completion (so waiters do not hang), later configs in the same batch still run, and
+     * joinAll() surfaces the failure.
+     */
+    it("runBatch signals completion for a failed config and still runs later configs", function () {
+        const dbName = TEST_DB;
+        const collName = "test_coll_run_batch_ok";
+        const failedInstanceName = "reader_run_batch_failed";
+        const okInstanceName = "reader_run_batch_ok";
+
+        const {numTotalInserts, config: okConfig} = buildInsertReaderConfig(
+            this,
+            okInstanceName,
+            dbName,
+            collName,
+        );
+        this.instanceNamesToCleanup.push(failedInstanceName);
+        const failedConfig = buildFailingConfig(
+            failedInstanceName,
+            dbName,
+            collName,
+            "unknownReadingModeForBatchTest",
+        );
+
+        ChangeStreamReader.runBatch(this.st.s, [failedConfig, okConfig]);
+
+        // The failed config must still signal completion, otherwise this call hangs.
+        Connector.waitForDone(this.st.s, failedInstanceName);
+        // The config that follows the failure must still run to completion.
+        Connector.waitForDone(this.st.s, okInstanceName);
+
+        const capturedRecords = Connector.readAllChangeEvents(this.st.s, okInstanceName);
+        assert.eq(
+            capturedRecords.length,
+            numTotalInserts,
+            "the config after the failed one must capture all inserts",
+        );
+
+        const err = assert.throws(() => ChangeStreamReader.joinAll());
+        assert(
+            err.message.includes("unknownReadingModeForBatchTest"),
+            "joinAll() must surface the failed config's error",
+            {err: err.message},
+        );
+    });
+
+    /**
+     * When several configs in one batch fail, the thread throws the first error, so joinAll()
+     * must report it and not be masked by later failures.
+     */
+    it("runBatch reports the first error when multiple configs in a batch fail", function () {
+        const dbName = TEST_DB;
+        const collName = "test_coll_run_batch_multi_ok";
+        const firstFailedName = "reader_run_batch_fail_first";
+        const secondFailedName = "reader_run_batch_fail_second";
+        const okInstanceName = "reader_run_batch_multi_ok";
+
+        const {config: okConfig} = buildInsertReaderConfig(this, okInstanceName, dbName, collName);
+        this.instanceNamesToCleanup.push(firstFailedName, secondFailedName);
+
+        ChangeStreamReader.runBatch(this.st.s, [
+            buildFailingConfig(firstFailedName, dbName, collName, "unknownReadingModeFirst"),
+            buildFailingConfig(secondFailedName, dbName, collName, "unknownReadingModeSecond"),
+            okConfig,
+        ]);
+
+        // Every config, failed or not, must signal completion.
+        Connector.waitForDone(this.st.s, firstFailedName);
+        Connector.waitForDone(this.st.s, secondFailedName);
+        Connector.waitForDone(this.st.s, okInstanceName);
+
+        const err = assert.throws(() => ChangeStreamReader.joinAll());
+        assert(
+            err.message.includes("unknownReadingModeFirst"),
+            "joinAll() must report the first failed config's error",
+            {err: err.message},
+        );
+        assert(
+            !err.message.includes("unknownReadingModeSecond"),
+            "joinAll() must not be masked by a later failure",
+            {err: err.message},
+        );
+    });
+
     it("captures insert events with Continuous mode", function () {
         testCaptureInsertEvents(this, ChangeStreamReadingMode.kContinuous);
     });
