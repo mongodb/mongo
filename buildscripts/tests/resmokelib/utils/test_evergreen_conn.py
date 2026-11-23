@@ -2,12 +2,12 @@
 
 import unittest
 
-from mock import patch
+from mock import MagicMock, patch
 from requests import HTTPError
 
 from buildscripts.resmokelib.setup_multiversion.config import SetupMultiversionConfig
 from buildscripts.resmokelib.utils import evergreen_conn
-from evergreen import RetryingEvergreenApi
+from evergreen import RetryingEvergreenApi, Task
 
 
 class TestGetEvgApi(unittest.TestCase):
@@ -303,6 +303,113 @@ class TestGetCompileArtifactUrls(unittest.TestCase):
 
         urls = evergreen_conn.get_compile_artifact_urls(mock_evg_api, mock_version, "test")
         self.assertEqual(urls, {})
+
+
+def _make_task(
+    task_id="task_id",
+    execution=0,
+    status="success",
+    display_name="archive_dist_test",
+    artifacts=None,
+    build_id="build_id",
+    project_identifier="dummy project id",
+):
+    """Build a real Task so that the attributes used by evergreen_conn follow the client."""
+    return Task(
+        {
+            "task_id": task_id,
+            "execution": execution,
+            "status": status,
+            "display_name": display_name,
+            "artifacts": artifacts or [],
+            "build_id": build_id,
+            "project_identifier": project_identifier,
+            "depends_on": [],
+        },
+        MagicMock(),
+    )
+
+
+class TestSuccessfulExecution(unittest.TestCase):
+    """A restarted multiversion task must resolve to an execution that actually succeeded."""
+
+    def test_current_execution_is_used_when_successful(self):
+        evg_api = MagicMock()
+        task = _make_task(execution=1, status="success")
+
+        self.assertIs(evergreen_conn._successful_execution(evg_api, task), task)
+        evg_api.task_by_id.assert_not_called()
+
+    def test_earlier_successful_execution_is_used_while_restart_runs(self):
+        evg_api = MagicMock()
+        running = _make_task(execution=1, status="started")
+        succeeded = _make_task(execution=0, status="success")
+        evg_api.task_by_id.return_value = succeeded
+
+        resolved = evergreen_conn._successful_execution(evg_api, running)
+
+        self.assertEqual(resolved.execution, 0)
+        self.assertEqual(resolved.status, "success")
+        evg_api.task_by_id.assert_called_once_with(running.task_id, execution=0)
+
+    def test_newest_successful_execution_is_preferred(self):
+        evg_api = MagicMock()
+        running = _make_task(execution=2, status="started")
+
+        def task_by_id(task_id, execution):
+            return _make_task(execution=execution, status="success")
+
+        evg_api.task_by_id.side_effect = task_by_id
+
+        self.assertEqual(evergreen_conn._successful_execution(evg_api, running).execution, 1)
+
+    def test_failed_and_missing_executions_are_skipped(self):
+        evg_api = MagicMock()
+        running = _make_task(execution=3, status="started")
+
+        def task_by_id(task_id, execution):
+            if execution == 2:
+                return _make_task(execution=2, status="failed")
+            if execution == 1:
+                raise HTTPError()
+            return _make_task(execution=0, status="success")
+
+        evg_api.task_by_id.side_effect = task_by_id
+
+        self.assertEqual(evergreen_conn._successful_execution(evg_api, running).execution, 0)
+        self.assertEqual(evg_api.task_by_id.call_count, 3)
+
+    def test_task_without_successful_execution_is_returned_unchanged(self):
+        evg_api = MagicMock()
+        running = _make_task(execution=1, status="started")
+        evg_api.task_by_id.return_value = _make_task(execution=0, status="failed")
+
+        self.assertIs(evergreen_conn._successful_execution(evg_api, running), running)
+
+
+class TestGetCompileArtifactUrlsForRestartedTask(unittest.TestCase):
+    def test_urls_are_resolved_from_earlier_successful_execution(self):
+        """Regression test: the current execution is mid-restart while the original succeeded."""
+        evg_api = MagicMock()
+        evg_version = MagicMock()
+        evg_version.build_variants_map = {"test": "build_id"}
+        evg_build = MagicMock()
+        evg_api.build_by_id.return_value = evg_build
+        evg_api.tasks_by_build.return_value = []
+
+        binaries_url = "https://mciuploads.s3.amazonaws.com/binaries/mongo-799.tgz"
+        running = _make_task(execution=1, status="started")
+        succeeded = _make_task(
+            execution=0, status="success", artifacts=[{"name": "Binaries", "url": binaries_url}]
+        )
+        evg_build.get_tasks.return_value = [running]
+        evg_api.task_by_id.return_value = succeeded
+
+        urls = evergreen_conn.get_compile_artifact_urls(
+            evg_api, evg_version, "test", ignore_failed_push=True
+        )
+
+        self.assertEqual(urls, {"Binaries": binaries_url, "project_identifier": "dummy project id"})
 
 
 if __name__ == "__main__":

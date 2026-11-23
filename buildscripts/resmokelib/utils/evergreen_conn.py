@@ -272,6 +272,36 @@ def _get_multiversion_urls(tasks_wrapper: _MultiversionTasks):
     return compile_artifact_urls
 
 
+def _successful_execution(evg_api: RetryingEvergreenApi, task: Task) -> Task:
+    """
+    Return an execution of task that completed successfully, preferring the newest.
+
+    Build task listings only include the current execution of each task, so a task that has been
+    restarted appears as its in-flight (or failed) execution even when an earlier execution
+    succeeded. Artifacts are written per task order rather than per execution, so any successful
+    execution provides the same artifact URLs.
+    """
+    if task.status == "success":
+        return task
+
+    for execution in range((task.execution or 0) - 1, -1, -1):
+        try:
+            earlier_execution = evg_api.task_by_id(task.task_id, execution=execution)
+        except HTTPError:
+            continue
+        if earlier_execution.status == "success":
+            LOGGER.info(
+                "Using an earlier successful execution of the multiversion task.",
+                task_id=task.task_id,
+                execution=execution,
+                current_execution=task.execution,
+                current_status=task.status,
+            )
+            return earlier_execution
+
+    return task
+
+
 def _filter_successful_tasks(
     evg_api: RetryingEvergreenApi, evg_tasks: deque[Union[Task, str]]
 ) -> _MultiversionTasks:
@@ -298,25 +328,26 @@ def _filter_successful_tasks(
 
         # Only set the compile task if there isn't one already, otherwise
         # newer tasks like "archive_dist_test_debug" take precedence.
-        # Use `get_execution_or_self` to prevent grabbing an unfinished restarted executed task.
+        # Use an earlier successful execution to prevent grabbing an unfinished restarted executed
+        # task.
         if (
             evg_task.display_name
             in ("compile", "archive_dist_test", "archive_dist_test_future_git_tag_multiversion")
             and compile_task is None
         ):
-            compile_task = evg_task.get_execution_or_self(0)
+            compile_task = _successful_execution(evg_api, evg_task)
             # archive_dist_test_debug might not be in the dep chain
             # it should always be in the same build variant as the compile task
             evg_tasks.extend(evg_api.tasks_by_build(compile_task.build_id))
 
         elif evg_task.display_name == "push":
-            push_task = evg_task.get_execution_or_self(0)
+            push_task = _successful_execution(evg_api, evg_task)
         elif (
             evg_task.display_name
             in ("archive_dist_test_debug", "archive_dist_test_debug_future_git_tag_multiversion")
             and archive_symbols_task is None
         ):
-            archive_symbols_task = evg_task.get_execution_or_self(0)
+            archive_symbols_task = _successful_execution(evg_api, evg_task)
         if compile_task and push_task and archive_symbols_task:
             break
 
