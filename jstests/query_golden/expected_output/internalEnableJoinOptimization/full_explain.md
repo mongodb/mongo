@@ -528,11 +528,6 @@ Explain values that change between runs or are covered by other tests are replac
 				"joinPredicates" : [
 					"prod.supplierCode = supp.code"
 				],
-				"costEstimate" : "<normalized>",
-				"cardinalityEstimate" : "<normalized>",
-				"estimatesMetadata" : {
-					"ceSource" : "Sampling"
-				},
 				"joinSelectivityEstimates" : [
 					{
 						"ndvs" : [
@@ -545,6 +540,11 @@ Explain values that change between runs or are covered by other tests are replac
 						"predicateSelectivity" : "<normalized>"
 					}
 				],
+				"costEstimate" : "<normalized>",
+				"cardinalityEstimate" : "<normalized>",
+				"estimatesMetadata" : {
+					"ceSource" : "Sampling"
+				},
 				"joinCostComponents" : {
 					"docsProcessed" : "<normalized>",
 					"docsOutput" : "<normalized>",
@@ -561,11 +561,6 @@ Explain values that change between runs or are covered by other tests are replac
 						"joinPredicates" : [
 							"productId = prod._id"
 						],
-						"costEstimate" : "<normalized>",
-						"cardinalityEstimate" : "<normalized>",
-						"estimatesMetadata" : {
-							"ceSource" : "Metadata"
-						},
 						"joinSelectivityEstimates" : [
 							{
 								"ndvs" : [
@@ -578,6 +573,11 @@ Explain values that change between runs or are covered by other tests are replac
 								"predicateSelectivity" : "<normalized>"
 							}
 						],
+						"costEstimate" : "<normalized>",
+						"cardinalityEstimate" : "<normalized>",
+						"estimatesMetadata" : {
+							"ceSource" : "Metadata"
+						},
 						"joinCostComponents" : {
 							"docsProcessed" : "<normalized>",
 							"docsOutput" : "<normalized>",
@@ -597,12 +597,6 @@ Explain values that change between runs or are covered by other tests are replac
 								"probePredicates" : [
 									"cust._id = customerId"
 								],
-								"costEstimate" : "<normalized>",
-								"cardinalityEstimate" : "<normalized>",
-								"estimatesMetadata" : {
-									"ceSource" : "Metadata"
-								},
-								"innerCardinalityBeforeJoinEstimate" : "<normalized>",
 								"joinSelectivityEstimates" : [
 									{
 										"ndvs" : [
@@ -615,6 +609,12 @@ Explain values that change between runs or are covered by other tests are replac
 										"predicateSelectivity" : "<normalized>"
 									}
 								],
+								"costEstimate" : "<normalized>",
+								"cardinalityEstimate" : "<normalized>",
+								"estimatesMetadata" : {
+									"ceSource" : "Metadata"
+								},
+								"innerCardinalityBeforeJoinEstimate" : "<normalized>",
 								"joinCostComponents" : {
 									"docsProcessed" : "<normalized>",
 									"docsOutput" : "<normalized>",
@@ -791,11 +791,6 @@ Explain values that change between runs or are covered by other tests are replac
 				"joinPredicates" : [
 					"prod.supplierCode = supp.code"
 				],
-				"costEstimate" : "<normalized>",
-				"cardinalityEstimate" : "<normalized>",
-				"estimatesMetadata" : {
-					"ceSource" : "Sampling"
-				},
 				"joinSelectivityEstimates" : [
 					{
 						"ndvs" : [
@@ -808,6 +803,11 @@ Explain values that change between runs or are covered by other tests are replac
 						"predicateSelectivity" : "<normalized>"
 					}
 				],
+				"costEstimate" : "<normalized>",
+				"cardinalityEstimate" : "<normalized>",
+				"estimatesMetadata" : {
+					"ceSource" : "Sampling"
+				},
 				"joinCostComponents" : {
 					"docsProcessed" : "<normalized>",
 					"docsOutput" : "<normalized>",
@@ -824,11 +824,6 @@ Explain values that change between runs or are covered by other tests are replac
 						"joinPredicates" : [
 							"productId = prod._id"
 						],
-						"costEstimate" : "<normalized>",
-						"cardinalityEstimate" : "<normalized>",
-						"estimatesMetadata" : {
-							"ceSource" : "Metadata"
-						},
 						"joinSelectivityEstimates" : [
 							{
 								"ndvs" : [
@@ -841,6 +836,11 @@ Explain values that change between runs or are covered by other tests are replac
 								"predicateSelectivity" : "<normalized>"
 							}
 						],
+						"costEstimate" : "<normalized>",
+						"cardinalityEstimate" : "<normalized>",
+						"estimatesMetadata" : {
+							"ceSource" : "Metadata"
+						},
 						"joinCostComponents" : {
 							"docsProcessed" : "<normalized>",
 							"docsOutput" : "<normalized>",
@@ -860,12 +860,6 @@ Explain values that change between runs or are covered by other tests are replac
 								"probePredicates" : [
 									"customerId = _id"
 								],
-								"costEstimate" : "<normalized>",
-								"cardinalityEstimate" : "<normalized>",
-								"estimatesMetadata" : {
-									"ceSource" : "Metadata"
-								},
-								"innerCardinalityBeforeJoinEstimate" : "<normalized>",
 								"joinSelectivityEstimates" : [
 									{
 										"ndvs" : [
@@ -878,6 +872,12 @@ Explain values that change between runs or are covered by other tests are replac
 										"predicateSelectivity" : "<normalized>"
 									}
 								],
+								"costEstimate" : "<normalized>",
+								"cardinalityEstimate" : "<normalized>",
+								"estimatesMetadata" : {
+									"ceSource" : "Metadata"
+								},
+								"innerCardinalityBeforeJoinEstimate" : "<normalized>",
 								"joinCostComponents" : {
 									"docsProcessed" : "<normalized>",
 									"docsOutput" : "<normalized>",

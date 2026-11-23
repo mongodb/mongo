@@ -33,15 +33,6 @@ std::string_view toStringData(MackertLohmanCase c) {
 }
 
 void JoinExtraEstimateInfo::serialize(BSONObjBuilder& bob) const {
-    QSNEstimate::serialize(bob);
-    if (innerCardinalityBeforeJoinEstimate) {
-        // Emit a numeric value to match the shape of the 'cardinalityEstimate' field serialized by
-        // QSNEstimate::serialize() (see estimates.h). CardinalityEstimate::toBSON() would instead
-        // produce a nested {Cardinality, Source} object that is incompatible with that shape.
-        bob.append("innerCardinalityBeforeJoinEstimate",
-                   innerCardinalityBeforeJoinEstimate->toDouble());
-    }
-
     if (!edgeSelectivities.empty()) {
         BSONArrayBuilder arr(bob.subarrayStart("joinSelectivityEstimates"));
         for (const auto& est : edgeSelectivities) {
@@ -55,6 +46,15 @@ void JoinExtraEstimateInfo::serialize(BSONObjBuilder& bob) const {
             }
             sub.append("predicateSelectivity", est.selectivity.toDouble());
         }
+    }
+
+    QSNEstimate::serialize(bob);
+    if (innerCardinalityBeforeJoinEstimate) {
+        // Emit a numeric value to match the shape of the 'cardinalityEstimate' field serialized by
+        // QSNEstimate::serialize() (see estimates.h). CardinalityEstimate::toBSON() would instead
+        // produce a nested {Cardinality, Source} object that is incompatible with that shape.
+        bob.append("innerCardinalityBeforeJoinEstimate",
+                   innerCardinalityBeforeJoinEstimate->toDouble());
     }
 
     BSONObjBuilder subBob(bob.subobjStart("joinCostComponents"));
