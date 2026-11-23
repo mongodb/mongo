@@ -49,6 +49,7 @@ from buildscripts.burn_in_tests import (
 )
 from buildscripts.ciconfig.evergreen import parse_evergreen_file
 from buildscripts.generate_result_tasks import (
+    DEFAULT_ASSIGNMENT_TAG,
     make_results_task,
     make_task_group,
     variant_cquery_flags,
@@ -438,6 +439,10 @@ def make_task(targets_to_run, variant_name):
     )
 
 
+def runner_task_as_dict(task: Task) -> dict:
+    return {**task.as_dict(), "tags": [DEFAULT_ASSIGNMENT_TAG]}
+
+
 app = typer.Typer(pretty_exceptions_show_locals=False)
 
 
@@ -546,7 +551,7 @@ def generate_tasks(
             target, resmoke_disable_rbe=resmoke_disable_rbe, generate_burn_in_targets=True
         )
         for target in targets_all
-    ] + [task.as_dict() for task in resmoke_tests_tasks]
+    ] + [runner_task_as_dict(task) for task in resmoke_tests_tasks]
     project["tasks"] = tasks
 
     for variant in project.get("buildvariants", []):

@@ -67,6 +67,9 @@ LOCAL_INCOMPATIBLE_FILTER = ",incompatible_with_bazel_remote_test"
 # them early (and so they are excluded from the late RBE result-task activation).
 LOCAL_TASK_TAG = "resmoke_local_test"
 
+# Jira team assignment tag for fallback when suite ownership cannot be resolved at all.
+DEFAULT_ASSIGNMENT_TAG = "assigned_to_jira_team_devprod_test_infrastructure"
+
 # Local memory budget Bazel schedules test actions against, as a multiple of the host's physical
 # RAM.
 LOCAL_MEMORY_RAM_RATIO = "1.0"
@@ -137,10 +140,7 @@ def make_results_task(
     if virtual:
         task["virtual"] = True
 
-    tag = get_assignment_tag(target)
-    if tag:
-        task["tags"] = [tag]
-
+    task["tags"] = [get_assignment_tag(target)]
     return task
 
 
@@ -192,11 +192,7 @@ def make_local_results_task(target: str) -> dict:
         + _result_artifact_uploads()
     )
     task = Task(target, commands).as_dict()
-    tags = [LOCAL_TASK_TAG]
-    assignment = get_assignment_tag(target)
-    if assignment:
-        tags.append(assignment)
-    task["tags"] = tags
+    task["tags"] = [LOCAL_TASK_TAG, get_assignment_tag(target)]
     return task
 
 
@@ -325,21 +321,31 @@ def make_task_group(
     return task_group
 
 
-def get_assignment_tag(target: str) -> Optional[str]:
-    # Format is like "assigned_to_jira_team_devprod_build".
-    # See also docs/evergreen-testing/yaml_configuration/task_ownership_tags.md
+def get_assignment_tag(target: str) -> str:
+    """Return the jira team assignment tag for a target, like "assigned_to_jira_team_devprod_build".
 
+    Falls back to DEFAULT_ASSIGNMENT_TAG if ownership could not be resolved.
+    """
     assignment_tags = resolve_assignment_tags()
-    tags = set()
-    for codeowner in get_codeowners(target):
-        if codeowner in assignment_tags:
-            tags.add(assignment_tags[codeowner])
-    if len(tags) > 1:
+    if not assignment_tags or not resolve_codeowners():
+        return DEFAULT_ASSIGNMENT_TAG
+
+    codeowners = get_codeowners(target)
+    tags = sorted({assignment_tags[owner] for owner in codeowners if owner in assignment_tags})
+    if not tags:
         print(
-            f"Target {target} has {len(tags)} possible assignment tags based on it's codeowner: {tags}. Picking the first encountered.",
+            f"WARNING: No jira team assignment tag for {target} (codeowners: {codeowners}); "
+            f"using {DEFAULT_ASSIGNMENT_TAG}. Give its BUILD.bazel file an owner that maps to a "
+            "Mothra team. See docs/evergreen-testing/yaml_configuration/task_ownership_tags.md",
             file=sys.stderr,
         )
-    return list(tags)[0] if tags else None
+        return DEFAULT_ASSIGNMENT_TAG
+    if len(tags) > 1:
+        print(
+            f"Target {target} has {len(tags)} possible assignment tags based on its codeowners: {tags}. Picking {tags[0]}.",
+            file=sys.stderr,
+        )
+    return tags[0]
 
 
 def get_codeowners(target: str) -> list[str]:
@@ -420,7 +426,9 @@ def resolve_assignment_tags() -> dict[str, str]:
 def resolve_codeowners() -> dict[str, list[str]]:
     try:
         result = subprocess.run(
-            'find * -name "BUILD.bazel" | xargs bazel run --config=local @codeowners_binary//:codeowners --',
+            'find * -name "BUILD.bazel" | xargs '
+            + shlex.quote(_bazel_binary())
+            + " run --config=local @codeowners_binary//:codeowners --",
             shell=True,
             capture_output=True,
             text=True,

@@ -8,8 +8,12 @@ from buildscripts import generate_result_tasks as g
 
 INCOMPATIBLE = "incompatible_with_bazel_remote_test"
 
-FAKE_CODEOWNERS = {"//jstests/suites/security": ["10gen/server-security"]}
-FAKE_ASSIGNMENT_TAGS = {"10gen/server-security": "assigned_to_jira_team_server_security"}
+FAKE_CODEOWNERS = {
+    "//x": ["10gen/x"],
+}
+FAKE_ASSIGNMENT_TAGS = {
+    "10gen/x": "assigned_to_jira_team_x",
+}
 
 
 class TestBuildTagQuery(unittest.TestCase):
@@ -125,10 +129,10 @@ class TestMakeLocalResultsTask(FakeOwnershipMixin, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
-        self.task = g.make_local_results_task("//jstests/suites/security:auth")
+        self.task = g.make_local_results_task("//x:y")
 
     def test_named_after_target_and_tagged_local(self):
-        self.assertEqual(self.task["name"], "//jstests/suites/security:auth")
+        self.assertEqual(self.task["name"], "//x:y")
         self.assertIn(g.LOCAL_TASK_TAG, self.task["tags"])
         self.assertEqual(g.LOCAL_TASK_TAG, "resmoke_local_test")
 
@@ -151,7 +155,7 @@ class TestMakeLocalResultsTask(FakeOwnershipMixin, unittest.TestCase):
         self.assertEqual(ev["resmoke_disable_rbe"], "true")
         self.assertEqual(ev["result_task"], True)
         self.assertEqual(ev["resmoke_bazel_test_incompatible_filter"], g.LOCAL_INCOMPATIBLE_FILTER)
-        self.assertEqual(ev["targets"], "//jstests/suites/security:auth")
+        self.assertEqual(ev["targets"], "//x:y")
 
     def test_no_remote_fetch(self):
         self.assertNotIn("fetch remote test results", self._funcs(self.task))
