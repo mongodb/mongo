@@ -158,6 +158,12 @@ inline void objectForEach(TypeTags tag, Value val, const Cb& cb) {
  */
 size_t getArraySize(TypeTags tag, Value value);
 
+/**
+ * Moves all elements of 'set' into an Array, leaving the set empty. The caller retains ownership
+ * of 'set' and must have exclusive access to it.
+ */
+TagValueOwned setToArray(ArraySet* set);
+
 }  // namespace value
 }  // namespace sbe
 }  // namespace mongo

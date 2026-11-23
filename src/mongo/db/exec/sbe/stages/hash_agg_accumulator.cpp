@@ -7,6 +7,7 @@
 #include "mongo/db/exec/sbe/size_estimator.h"
 #include "mongo/db/exec/sbe/util/debug_print.h"
 #include "mongo/db/exec/sbe/values/arith_common.h"
+#include "mongo/db/exec/sbe/values/util.h"
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/exec/sbe/vm/vm.h"
 #include "mongo/db/pipeline/accumulator_multi.h"
@@ -453,7 +454,10 @@ void AddToSetHashAggAccumulator::finalizePartialAggregate(
         value::getArrayView(partialAggregate.value())
             ->swapAt(static_cast<size_t>(vm::AggArrayWithSize::kValues), value::TypeTags::Null, 0);
 
-    result.reset(std::move(valueArrSet));
+    tassert(13990203,
+            "Expected an ArraySet before finalizing $addToSet",
+            valueArrSet.tag() == value::TypeTags::ArraySet);
+    result.reset(value::setToArray(value::getArraySetView(valueArrSet.value())));
 }
 
 void PushHashAggAccumulator::initialize(vm::ByteCode& bytecode,

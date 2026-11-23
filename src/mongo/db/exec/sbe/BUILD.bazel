@@ -461,6 +461,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/exec/sbe/values:slot_printer_test.cpp",
         "//src/mongo/db/exec/sbe/values:slot_test.cpp",
         "//src/mongo/db/exec/sbe/values:ts_block_test.cpp",
+        "//src/mongo/db/exec/sbe/values:util_test.cpp",
         "//src/mongo/db/exec/sbe/values:value_serialization_test.cpp",
         "//src/mongo/db/exec/sbe/values:value_test.cpp",
         "//src/mongo/db/exec/sbe/vm:code_fragment_test.cpp",

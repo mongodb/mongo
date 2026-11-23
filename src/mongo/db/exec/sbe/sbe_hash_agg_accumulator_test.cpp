@@ -546,6 +546,7 @@ TEST_F(HashAggAccumulatorTest, AddToSetHashAggAccumulator) {
     accumulator.finalize(bytecode, accumulatorState());
 
     auto [tagResult, valResult] = accumulatorState().getViewOfValue();
+    ASSERT_EQ(tagResult, value::TypeTags::Array);
     ASSERT_BSONOBJ_EQ(BSON_ARRAY(1 << 2 << 4 << "3"), sortSbeArray(tagResult, valResult));
 
     //
