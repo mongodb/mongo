@@ -296,7 +296,7 @@ export function validatePersistentSample(
         expectedGenId = kFirstPersistentSampleGenId,
     },
 ) {
-    // The sampling method specified in the analyze command may be overridden by test-only knobs.
+    // The default sampling method may be overridden by test-only knobs.
     samplingMethod = getExpectedSamplingMethod(db, samplingMethod);
 
     const samplesColl = getSamplesColl(db);

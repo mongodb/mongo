@@ -174,11 +174,9 @@ try {
 
     // A persisted sample is used regardless of the on-the-fly sampling method, and reports the
     // technique it was generated with.
-    for (const {onTheFlyMethod, persistedMethod} of [
-        {onTheFlyMethod: "chunk", persistedMethod: "random"},
-    ]) {
+    {
         jsTest.log.info(
-            `Testing a persisted ${persistedMethod} sample hit when the on-the-fly method is ${onTheFlyMethod}`,
+            "Testing a persisted random sample hit when the on-the-fly method is chunk",
         );
         resetCollections();
 
@@ -189,13 +187,13 @@ try {
                 return getWinningPlanMetadata({a: {$gte: 0}});
             },
             {
-                internalQuerySamplingCEMethod: onTheFlyMethod,
+                internalQuerySamplingCEMethod: "chunk",
             },
         );
         assert.eq(meta.sampleSource, "persisted", "expected persisted sample on hit", {meta});
         assert.eq(
             meta.sampleTechnique,
-            persistedMethod,
+            "random",
             "expected the technique the persisted sample was generated with",
             {meta},
         );
