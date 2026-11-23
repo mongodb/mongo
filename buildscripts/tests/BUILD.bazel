@@ -734,3 +734,12 @@ py_library(
     srcs = glob(["*.py"]),
     visibility = ["//visibility:public"],
 )
+
+py_test(
+    name = "test_virtual_result_tasks",
+    srcs = ["test_virtual_result_tasks.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//buildscripts:virtual_result_tasks",
+    ],
+)

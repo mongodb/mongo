@@ -16,6 +16,9 @@
 #                        task name if set, else the task name
 #   TRUNK_CONVERTER      Path to evergreen_report_to_junit.py
 #   JOB_NAME, JOB_URL    Evergreen job name and Spruce task URL shown in Trunk
+#   TRUNK_CLI_DIR        Directory to cache the Trunk CLI in across calls, e.g. for each target a
+#                        resmoke_tests runner uploads on its virtual result tasks' behalf. Without it,
+#                        each call downloads the CLI.
 #   TRUNK_REPO_URL, TRUNK_REPO_HEAD_AUTHOR_NAME, TRUNK_PR_NUMBER
 #                        Git metadata for tasks without a git checkout (the CLI reads these itself;
 #                        see `trunk-analytics-cli upload --help`). An empty PR number is ignored.
@@ -95,20 +98,45 @@ convert_report() {
     fi
 }
 
+# Prints the path of the Trunk CLI, downloaded into work_dir or cached in TRUNK_CLI_DIR.
+prepare_cli() {
+    local -r platform="$1"
+    local -r work_dir="$2"
+    if [ -z "${TRUNK_CLI_DIR:-}" ]; then
+        download_cli "$platform" "$work_dir" || return 1
+        echo "${work_dir}/trunk-analytics-cli"
+        return 0
+    fi
+    local -r cli="${TRUNK_CLI_DIR}/trunk-analytics-cli"
+    if [ ! -x "$cli" ]; then
+        mkdir -p "$TRUNK_CLI_DIR" || return 1
+        # Downloaded next to the cache and moved into place, for concurrent callers.
+        local download_dir
+        download_dir="$(mktemp -d "${TRUNK_CLI_DIR}/download.XXXXXX")" || return 1
+        if ! download_cli "$platform" "$download_dir"; then
+            rm -rf "$download_dir"
+            return 1
+        fi
+        mv -f "${download_dir}/trunk-analytics-cli" "$cli"
+        rm -rf "$download_dir"
+    fi
+    echo "$cli"
+}
+
 upload() {
-    local -r cli_dir="$1"
-    local platform variant
+    local -r work_dir="$1"
+    local platform variant cli
     local -a variant_args=()
     [ -n "${TRUNK_JUNIT_PATHS:-}" ] || return 0
     platform="$(detect_platform)" || return 1
-    if ! download_cli "$platform" "$cli_dir"; then
+    if ! cli="$(prepare_cli "$platform" "$work_dir")"; then
         echo "Could not download or verify the Trunk CLI; skipping upload" >&2
         return 0
     fi
     variant="$(echo "${build_variant:-}" | cut -c "1-${TRUNK_VARIANT_MAX_LENGTH}")"
     [ -n "$variant" ] && variant_args=(--variant "$variant")
     local status=0
-    "$cli_dir/trunk-analytics-cli" upload \
+    "$cli" upload \
         --junit-paths "$TRUNK_JUNIT_PATHS" \
         --org-url-slug "$TRUNK_ORG_URL_SLUG" \
         --test-collection-id "$TRUNK_TEST_COLLECTION_ID" \

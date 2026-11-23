@@ -194,6 +194,14 @@ targets_for_build_phase() {
 }
 
 STREAMED_TASKS_FILE="streamed_result_tasks.txt"
+# Written by the runner's push-completion for its "complete virtual result tasks".
+VIRTUAL_TASK_FILES=(
+    virtual_task_completions.json
+    virtual_task_completions_cores.json
+    virtual_result_tasks_held.json
+    virtual_result_tasks_disabled.jsonl
+    hang_analyzer_tasks.json
+)
 
 # BEP of the pre-build phase. Only read for its invocation id, to price the phase's remote
 # execution; see log_remote_execution_cost.
@@ -204,7 +212,7 @@ PREBUILD_BEP_FILE="build_events_prebuild.json"
 # and it stays there if the pre-build fails before the test phase replaces it.
 EXECUTED_BEP_FILES=()
 
-# Start the process that tails build_events.json and activates each result task
+# Start the process that tails build_events.json and push-completes each result task
 # as soon as its target's remote execution completes, instead of waiting for the whole invocation.
 start_streaming_activation() {
     local bazel_pid=$1
@@ -212,9 +220,10 @@ start_streaming_activation() {
     if [[ -n "$result_task" || "${resmoke_disable_rbe}" == "true" || "${generate_burn_in_targets}" == "true" ]]; then
         return
     fi
-    echo "Starting streaming result task activation..."
-    AWS_ACCESS_KEY_ID="${aws_key_new}" AWS_SECRET_ACCESS_KEY="${aws_secret}" \
-        python buildscripts/stream_result_task_activation.py \
+    echo "Starting streaming result task push-completion..."
+    # Targets staged in memory by a runner that didn't clean up (see virtual_result_tasks.py).
+    rm -rf /dev/shm/virtual_result_tasks
+    python buildscripts/stream_result_task_activation.py \
         --expansion-file ../expansions.yml \
         --build-events-file build_events.json \
         --bazel-pid "$bazel_pid" &
@@ -281,8 +290,9 @@ run_build_and_test() {
     build_timeout_seconds="${test_timeout_seconds:-${build_timeout_seconds:-}}"
     export build_timeout_seconds
 
-    # Drop any BEP left by a previous execution of this task or by another bazel command.
-    rm -f build_events.json engflow_links.json "$STREAMED_TASKS_FILE"
+    # Drop any BEP left by a previous execution of this task or by another bazel command, and the
+    # virtual task completions staged from it.
+    rm -f build_events.json engflow_links.json "$STREAMED_TASKS_FILE" "${VIRTUAL_TASK_FILES[@]}"
     EXECUTED_BEP_FILES+=("build_events.json")
 
     bazel_evergreen_shutils::retry_bazel_cmd $test_attempts "$BAZEL_BINARY" \
@@ -359,9 +369,11 @@ activate_result_tasks() {
     if [ "${generate_burn_in_targets}" = "true" ]; then
         return
     fi
-    echo "Activating result task group..."
+    echo "Completing or activating the remaining result tasks..."
     local extra_args=""
     if [[ "${resmoke_disable_rbe}" != "true" ]]; then
+        # Remote results are push-completed: stage the result tasks the streaming watcher did not
+        # push for the "complete virtual result tasks" function.
         extra_args="--build-events-file build_events.json"
     fi
     python buildscripts/evergreen_activate_result_tasks.py --expansion-file ../expansions.yml ${extra_args}

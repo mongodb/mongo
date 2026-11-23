@@ -24,6 +24,12 @@ filters:
   - "test_generate_result_tasks.py":
     approvers:
       - 10gen/devprod-test-infrastructure
+  - "test_virtual_result_tasks.py":
+    approvers:
+      - 10gen/devprod-test-infrastructure
+  - "test_stream_result_task_activation.py":
+    approvers:
+      - 10gen/devprod-test-infrastructure
   - "test_mongolint.py":
     approvers:
       - 10gen/server-programmability

@@ -876,11 +876,40 @@ py_binary(
 )
 
 py_library(
+    name = "virtual_result_tasks",
+    srcs = ["virtual_result_tasks.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//buildscripts:generate_result_tasks",
+        "//buildscripts/resmokelib",
+        "//buildscripts/resmokelib/hang_analyzer",
+        "//buildscripts/util",
+        dependency(
+            "typer",
+            group = "core",
+        ),
+        dependency(
+            "requests",
+            group = "core",
+        ),
+        dependency(
+            "structlog",
+            group = "evergreen",
+        ),
+        dependency(
+            "boto3",
+            group = "aws",
+        ),
+    ],
+)
+
+py_library(
     name = "evergreen_activate_result_tasks",
     srcs = ["evergreen_activate_result_tasks.py"],
     visibility = ["//visibility:public"],
     deps = [
         "//buildscripts:generate_result_tasks",
+        "//buildscripts:virtual_result_tasks",
         "//buildscripts/util",
         dependency(
             "typer",

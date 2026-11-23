@@ -15,6 +15,7 @@ from evergreen.task import Task
 if __name__ == "__main__" and __package__ is None:
     sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from buildscripts import virtual_result_tasks
 from buildscripts.generate_result_tasks import LOCAL_TASK_TAG
 from buildscripts.util.cmdutils import enable_logging
 from buildscripts.util.evergreen_retry import get_extra_retry_evergreen_api
@@ -126,9 +127,10 @@ def activate_result_task_group(
     build_events_file: Optional[str] = None,
     local_only: bool = False,
     allow_restart: bool = False,
+    runner_ctx=None,
 ) -> None:
     """
-    Activate result tasks for the given variant.
+    Activate, or push-complete, result tasks for the given variant.
 
     :param build_variant: The build variant name.
     :param task_name: The task name (e.g., "resmoke_tests").
@@ -142,6 +144,9 @@ def activate_result_task_group(
     :param allow_restart: When True (runner execution > 0), restart already-activated tasks so
         they re-run against this execution's results. When False, skip them — on a first
         execution they were activated by the streaming watcher during the run.
+    :param runner_ctx: The runner's virtual_result_tasks.RunnerContext. When provided (RBE path),
+        the virtual result tasks the streaming watcher did not push-complete are staged for the
+        runner's virtual_tasks.complete commands instead of being activated.
     """
 
     try:
@@ -173,6 +178,12 @@ def activate_result_task_group(
                     skipped=len(streamed),
                     remaining=len(tasks),
                 )
+
+        if runner_ctx and not local_only:
+            # A task restarted while it was staged is already activated, so this only activates
+            # the ones still inactive.
+            tasks = virtual_result_tasks.finalize(evg_api, runner_ctx, tasks)
+            allow_restart = False
 
         activate_or_restart_tasks(
             evg_api, tasks, version_id, build_variant, allow_restart=allow_restart
@@ -236,6 +247,14 @@ def main(
 
     evg_api = get_extra_retry_evergreen_api(evergreen_config)
 
+    # On the RBE path, result tasks are virtual tasks the runner push-completes. Otherwise, result
+    # tasks run their targets themselves, which activating a virtual task does.
+    runner_ctx = None
+    if build_events_file and not local_only:
+        runner_ctx = virtual_result_tasks.RunnerContext.from_expansions(
+            expansions, build_events_file
+        )
+
     activate_result_task_group(
         build_variant,
         task_name,
@@ -244,6 +263,7 @@ def main(
         build_events_file,
         local_only=local_only,
         allow_restart=execution > 0,
+        runner_ctx=runner_ctx,
     )
 
 

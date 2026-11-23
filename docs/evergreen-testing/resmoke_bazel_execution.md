@@ -10,28 +10,28 @@ The two sets are disjoint; their union is the variant's selected suites.
 
 ## Where suites run
 
-Edges: **solid** = `depends_on` · **dotted** = activation by the runner · **thick** = `bazel test` /
-results.
+Edges: **solid** = `depends_on` · **dotted** = activation or push-completion by the runner ·
+**thick** = `bazel test` / results.
 
 ```mermaid
 flowchart LR
     subgraph EVG["Evergreen hosts"]
         ADT["archive_dist_test<br/>(compile variant)"]
-        RUN["resmoke_tests runner"]
-        RES["RBE result tasks<br/>(fetch results)"]
+        RUN["resmoke_tests runner<br/>(fetches results)"]
         subgraph LocalTasks["local tasks — 1 per incompatible suite"]
             L1["//suite-1<br/>bazel test --installed_dist_test"]
             L2["//suite-2"]
             L3["//…"]
         end
     end
+    RES["RBE result tasks<br/>(virtual — no host)"]
     subgraph EF["EngFlow cluster"]
         SCH["scheduler"] --> WK["workers<br/>(run compatible suites)"]
     end
 
     RUN ==>|"bazel test --config=remote_test"| SCH
-    WK ==>|"test outputs (logs)"| RES
-    RUN -. "activate late<br/>(--build-events-file)" .-> RES
+    WK ==>|"test outputs (logs)"| RUN
+    RUN -. "push-complete<br/>as each suite finishes" .-> RES
 
     RUN -. "activate early (--local-only)" .-> L1
     RUN -.-> L2
@@ -60,7 +60,7 @@ flowchart TD
     G["bazel_result_tasks_gen<br/>→ generate_result_tasks.py"] --> V{"per variant"}
     V --> R["RBE set<br/>= ci-tags − incompatible"]
     V --> L["local set<br/>= ci-tags ∩ incompatible"]
-    R --> RG["task GROUP resmoke_tests_results_&lt;variant&gt;<br/>result task / suite · activate:false"]
+    R --> RG["task GROUP resmoke_tests_results_&lt;variant&gt;<br/>virtual result task / suite · activate:false"]
     L --> LT["STANDALONE task / suite<br/>tag resmoke_local_test · activate:false<br/>depends_on archive_dist_test"]
 
     classDef rbe fill:#dbeafe,stroke:#3b82f6;
@@ -71,8 +71,12 @@ flowchart TD
 
 ## Execution
 
-The runner starts the local tasks **early** so they run while the remote batch runs, then activates
-the RBE result tasks **late** to fetch.
+The runner starts the local tasks **early** so they run while the remote batch runs. The RBE result
+tasks are
+[virtual tasks](https://docs.devprod.prod.corp.mongodb.com/evergreen/Project-Configuration/Virtual-Tasks):
+they never take a host. As each suite finishes on EngFlow, the runner fetches its results and
+**push-completes** its result task
+([virtual_result_tasks.py](../../buildscripts/virtual_result_tasks.py)).
 
 ```mermaid
 sequenceDiagram
@@ -80,18 +84,17 @@ sequenceDiagram
     participant R as runner (Evergreen host)
     participant L as local tasks (Evergreen hosts)
     participant EF as EngFlow workers
-    participant RBE as RBE result tasks
+    participant RBE as RBE result tasks (virtual)
 
     R->>L: activate early (--local-only)
     par local — on Evergreen host
         L->>L: download dist-test + bazel test --installed_dist_test
     and remote — on EngFlow
         R->>EF: bazel test --config=remote_test
-        EF-->>R: build_events.json
+        loop each suite's testSummary in build_events.json
+            EF-->>R: test outputs
+            R->>RBE: push-complete (status, test results, logs, artifacts)
+        end
     end
-    R->>RBE: activate late (--build-events-file)
-    RBE->>RBE: fetch results
+    R->>RBE: teardown: complete the rest, then suites with core dumps
 ```
-
-> Local tasks self-run, so they start early. RBE result tasks only fetch from the runner's
-> `build_events.json`, so they must wait for it.

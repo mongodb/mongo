@@ -1,7 +1,7 @@
 # Update the version and sha256 together when bumping mongo-task-generator. The sha256 can be
 # computed with `curl -fL <release-url> | sha256sum`.
-readonly mongo_task_generator_version="v3.11.0"
-readonly mongo_task_generator_sha256="2efa8a27f2628f65936fa65dad2a131abcecd28776f9ce5a4f960a2726b9f53b"
+readonly mongo_task_generator_version="v3.11.1"
+readonly mongo_task_generator_sha256="4b7588832c042799ca105110c0e548b9fe72607440afb6ac589b3c4161b466e7"
 
 # Verify "mongo-task-generator" matches the pinned sha256. Returns nonzero if it does not.
 function verify_mongo_task_generator {

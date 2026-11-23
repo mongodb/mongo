@@ -67,8 +67,14 @@ class CoreAnalysisTaskGenerator(ABC):
         self,
         expansions_file: str = "../expansions.yml",
         use_mock_tasks: bool = False,
+        overrides: Optional[dict] = None,
     ):
-        self.expansions = read_config_file(expansions_file)
+        """
+        :param overrides: Expansions to replace, to generate the core analysis of another task than
+            the current one. The resmoke_tests runner generates the core analysis of the virtual
+            result tasks it push-completes.
+        """
+        self.expansions = {**read_config_file(expansions_file), **(overrides or {})}
 
         if use_mock_tasks:
             task = MagicMock()
@@ -269,7 +275,7 @@ class ResmokeCoreAnalysisTaskGenerator(CoreAnalysisTaskGenerator):
 class BazelCoreAnalysisTaskGenerator(CoreAnalysisTaskGenerator):
     def get_core_analysis_task_dependencies(self, compile_variant: str) -> set[TaskDependency]:
         """Depend on the runner task only when this result task did not build its own binaries."""
-        if os.path.isdir(GATHERED_BIN_DIR):
+        if os.path.isdir(os.path.join(self.expansions.get("workdir"), "src", GATHERED_BIN_DIR)):
             return []
 
         variant = self.expansions.get("build_variant")

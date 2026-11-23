@@ -1,17 +1,22 @@
-"""Activate result tasks as their remote test executions complete.
+"""Push-complete result tasks as their remote test executions complete.
 
 This watcher runs on the Evergreen host concurrently with `bazel test`. It tails
 the Build Event Protocol NDJSON file (--build_event_json_file) and, as each
 target's `testSummary` event arrives:
   1. uploads a *filtered* snapshot of the BEP (only the started/testResult/
-     testSummary lines, which is all any downstream consumer reads) to S3.
-  2. activates the target's result task via the Evergreen API.
+     testSummary lines, which is all any downstream consumer reads) to S3. A result
+     task that runs on a host after all, e.g. one restarted by a runner restart and
+     dispatched before its push, fetches its results from it.
+  2. push-completes the target's virtual result task (see virtual_result_tasks.py).
 """
 
 import json
+import logging
 import os
 import sys
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as futures_wait
 from io import BytesIO
 from typing import Annotated, Callable, Optional
 
@@ -21,11 +26,8 @@ import typer
 if __name__ == "__main__" and __package__ is None:
     sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from buildscripts.evergreen_activate_result_tasks import (
-    STREAMED_TASKS_FILE,
-    activate_or_restart_tasks,
-    get_result_tasks,
-)
+from buildscripts import virtual_result_tasks
+from buildscripts.evergreen_activate_result_tasks import STREAMED_TASKS_FILE, get_result_tasks
 from buildscripts.util.evergreen_retry import get_extra_retry_evergreen_api
 from buildscripts.util.fileops import read_yaml_file
 
@@ -76,13 +78,13 @@ class BEPTail:
 
 
 class ActivationRouter:
-    """Routes newly-completed targets to snapshot upload + task activation."""
+    """Routes newly-completed targets to snapshot upload + task push-completion."""
 
     def __init__(
         self,
         known_labels: set[str],
         upload_snapshot: Callable[[list[str]], None],
-        activate: Callable[[set[str]], set[str]],
+        activate: Callable[..., set[str]],
     ):
         self._known_labels = known_labels
         self._upload_snapshot = upload_snapshot
@@ -121,8 +123,8 @@ class ActivationRouter:
                 continue
             self._pending.add(label)
 
-    def flush(self) -> None:
-        """Upload the snapshot and activate pending tasks.
+    def flush(self, wait: bool = False) -> None:
+        """Upload the snapshot and activate pending tasks, waiting for them to finish if `wait`.
 
         A failure leaves the action pending so the next poll retries;
         the end-of-run activation covers anything that never succeeds here.
@@ -137,7 +139,11 @@ class ActivationRouter:
                 LOGGER.warning("Failed to upload build events snapshot; will retry", exc_info=True)
                 return  # Never activate a task before its events are uploaded.
         try:
-            succeeded = self._activate(set(self._pending))
+            succeeded = (
+                self._activate(set(self._pending), wait=True)
+                if wait
+                else self._activate(set(self._pending))
+            )
         except Exception:
             LOGGER.warning("Failed to activate result tasks; will retry", exc_info=True)
             return
@@ -172,7 +178,7 @@ def watch(
     while True:
         done = not _pid_alive(bazel_pid)
         router.ingest(tail.read_new_lines())
-        router.flush()
+        router.flush(wait=done)
         if done:
             break
         sleep(poll_seconds)
@@ -183,11 +189,8 @@ def watch(
     )
 
 
-def make_snapshot_uploader(bucket: str, key: str) -> Callable[[list[str]], None]:
+def make_snapshot_uploader(s3, bucket: str, key: str) -> Callable[[list[str]], None]:
     """Upload the filtered BEP lines to the key the result tasks fetch."""
-    import boto3
-
-    s3 = boto3.client("s3")
 
     def upload(lines: list[str]) -> None:
         body = ("\n".join(lines) + "\n").encode("utf-8") if lines else b""
@@ -196,28 +199,28 @@ def make_snapshot_uploader(bucket: str, key: str) -> Callable[[list[str]], None]
     return upload
 
 
-def publish_final_snapshot(path: str, bucket: str, key: str) -> None:
+def publish_final_snapshot(s3, path: str, bucket: str, key: str) -> None:
     """Upload the complete BEP file to the key the result tasks fetch."""
-    import boto3
-
-    boto3.client("s3").upload_file(path, bucket, key)
+    s3.upload_file(path, bucket, key)
 
 
-def make_activator(
+def make_completer(
     evg_api,
+    ctx: virtual_result_tasks.RunnerContext,
     tasks_by_label: dict,
-    version_id: str,
-    build_variant: str,
-    execution: int,
+    s3,
     record_path: Optional[str] = None,
-) -> Callable[[set[str]], set[str]]:
-    """Activate (or, on a runner restart, restart) the result tasks for labels.
+    max_workers: int = 8,
+) -> Callable[..., set[str]]:
+    """Push-complete the virtual result tasks for labels, staging their results in parallel.
 
-    Every label handled here is appended to `record_path` so the runner's end-of-run activation
-    can skip it. That matters on a runner restart (execution > 0), where both paths restart
-    already-activated tasks: without the record, the end-of-run pass would restart a second time
-    and discard the run this watcher just started, undoing the streaming entirely.
+    Every pushed label is appended to `record_path` so the runner's end-of-run pass skips it.
+    Targets held back for core analysis are handled, so they aren't retried, but not recorded, so
+    the end-of-run pass pushes them after generating their core analysis.
     """
+    # The execution to push each label to. Resolved once, as it may restart the task, which must
+    # not happen again when a failed push is retried.
+    executions: dict[str, int] = {}
 
     def record(labels: set[str]) -> None:
         if not record_path or not labels:
@@ -228,18 +231,47 @@ def make_activator(
         except OSError:
             LOGGER.warning("Failed to record streamed labels", exc_info=True)
 
-    def activate(labels: set[str]) -> set[str]:
-        activate_or_restart_tasks(
-            evg_api,
-            (tasks_by_label[label] for label in sorted(labels)),
-            version_id,
-            build_variant,
-            allow_restart=execution > 0,
-        )
-        record(labels)
-        return set(labels)
+    def complete_label(label: str) -> bool:
+        task = tasks_by_label[label]
+        if label not in executions:
+            executions[label] = virtual_result_tasks.target_execution(task)
+        return virtual_result_tasks.complete_target(evg_api, ctx, task, executions[label], s3)
 
-    return activate
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    in_flight: dict[str, Future] = {}
+
+    def complete(labels: set[str], wait: bool = False) -> set[str]:
+        """Start completing labels and return the ones handled since the last call.
+
+        Doesn't wait for labels still in progress unless `wait`, so one large target doesn't keep
+        the workers idle while later targets finish.
+        """
+        for label in sorted(labels - in_flight.keys()):
+            in_flight[label] = pool.submit(complete_label, label)
+        if wait:
+            futures_wait(list(in_flight.values()))
+
+        pushed = set()
+        handled = set()
+        for label, future in list(in_flight.items()):
+            if not future.done():
+                continue
+            del in_flight[label]
+            try:
+                if future.result():
+                    pushed.add(label)
+                handled.add(label)
+            except Exception as err:
+                # No traceback: a target that keeps failing is retried on every flush.
+                LOGGER.warning(
+                    "Failed to push-complete result task; will retry",
+                    label=label,
+                    error=repr(err),
+                )
+        record(pushed)
+        return handled
+
+    return complete
 
 
 @app.command()
@@ -261,34 +293,21 @@ def main(
         typer.Option(help="Seconds between BEP polls."),
     ] = 60.0,
 ) -> None:
-    """Stream result-task activation while the runner's bazel test executes."""
+    """Stream result-task push-completion while the runner's bazel test executes."""
+
+    logging.basicConfig(stream=sys.stdout, level=logging.WARNING)
+
     expansions = read_yaml_file(expansion_file)
     build_variant = expansions.get("build_variant")
     version_id = expansions.get("version_id")
     project = expansions.get("project")
     task_name = expansions.get("task_name")
-    execution = int(expansions.get("execution", 0))
-
-    if not all([build_variant, version_id, project, task_name]):
-        LOGGER.error(
-            "Missing required expansions; streaming activation disabled",
-            build_variant=build_variant,
-            version_id=version_id,
-            project=project,
-            task_name=task_name,
-        )
-        return
+    assert all([build_variant, version_id, project, task_name])
 
     evg_api = get_extra_retry_evergreen_api(evergreen_config)
     version = evg_api.version_by_id(version_id)
     build_id = version.build_variants_map.get(build_variant)
-    if not build_id:
-        LOGGER.error(
-            "Build variant not found in version; streaming activation disabled",
-            build_variant=build_variant,
-            version_id=version_id,
-        )
-        return
+    assert build_id
 
     tasks_by_label = {task.display_name: task for task in get_result_tasks(evg_api, build_id)}
     LOGGER.info("Streaming result task activation", known_tasks=len(tasks_by_label))
@@ -298,22 +317,23 @@ def main(
     # the full, canonical BEP.
     key = f"{project}/{version_id}/{build_variant}/{task_name}/build_events.json"
 
+    ctx = virtual_result_tasks.RunnerContext.from_expansions(expansions, build_events_file)
+    s3 = virtual_result_tasks.make_s3_client(ctx)
     router = ActivationRouter(
         known_labels=set(tasks_by_label),
-        upload_snapshot=make_snapshot_uploader(S3_BUCKET, key),
-        activate=make_activator(
+        upload_snapshot=make_snapshot_uploader(s3, S3_BUCKET, key),
+        activate=make_completer(
             evg_api,
+            ctx,
             tasks_by_label,
-            version_id,
-            build_variant,
-            execution,
+            s3,
             record_path=STREAMED_TASKS_FILE,
         ),
     )
     watch(BEPTail(build_events_file), router, bazel_pid, poll_seconds)
 
     try:
-        publish_final_snapshot(build_events_file, S3_BUCKET, key)
+        publish_final_snapshot(s3, build_events_file, S3_BUCKET, key)
     except Exception:
         LOGGER.warning("Failed to publish the final build events snapshot", exc_info=True)
 

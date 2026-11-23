@@ -3,6 +3,8 @@
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -16,7 +18,7 @@ from buildscripts.stream_result_task_activation import (
     ActivationRouter,
     BEPTail,
     is_filtered_event,
-    make_activator,
+    make_completer,
     parse_test_summary_label,
     watch,
 )
@@ -225,7 +227,7 @@ class TestWatch(unittest.TestCase):
         router = ActivationRouter(
             {"//a:a"},
             lambda lines: None,
-            lambda labels: (activations.append(set(labels)), labels)[1],
+            lambda labels, wait=False: (activations.append((set(labels), wait)), labels)[1],
         )
 
         def sleep(_seconds):
@@ -240,82 +242,95 @@ class TestWatch(unittest.TestCase):
             side_effect=lambda pid: bool(alive),
         ):
             watch(BEPTail(path), router, bazel_pid=999999, poll_seconds=0, sleep=sleep)
-        self.assertEqual(activations, [{"//a:a"}])
+        # The final pass waits for the completions it starts.
+        self.assertEqual(activations, [({"//a:a"}, True)])
 
 
-class TestMakeActivator(unittest.TestCase):
-    def _task(self, name, activated):
+class TestMakeCompleter(unittest.TestCase):
+    def setUp(self):
+        self.evg_api = MagicMock()
+        self.ctx = MagicMock()
+        self.s3 = MagicMock()
+        self.tasks = {name: self._task(name) for name in ("//a:a", "//b:b")}
+        for target, name in [
+            ("complete_target", "complete_target"),
+            ("target_execution", "target_execution"),
+        ]:
+            patcher = patch(f"buildscripts.virtual_result_tasks.{target}")
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+        self.complete_target.return_value = True
+        self.target_execution.return_value = 0
+
+    @staticmethod
+    def _task(name):
         task = MagicMock()
         task.display_name = name
         task.task_id = f"id-{name}"
-        task.activated = activated
         return task
 
-    def test_batch_activates_inactive_tasks(self):
-        evg_api = MagicMock()
-        tasks = {"//a:a": self._task("//a:a", False), "//b:b": self._task("//b:b", False)}
-        activate = make_activator(evg_api, tasks, "version1", "variant1", execution=0)
-        self.assertEqual(activate({"//a:a", "//b:b"}), {"//a:a", "//b:b"})
-        evg_api.activate_version_tasks.assert_called_once_with(
-            "version1", [{"name": "variant1", "tasks": ["//a:a", "//b:b"]}]
+    def _completer(self, record_path=None):
+        return make_completer(
+            self.evg_api, self.ctx, self.tasks, self.s3, record_path=record_path, max_workers=2
         )
-        evg_api.restart_task.assert_not_called()
 
-    def test_already_activated_skipped_on_first_execution(self):
-        evg_api = MagicMock()
-        tasks = {"//a:a": self._task("//a:a", True)}
-        activate = make_activator(evg_api, tasks, "v", "bv", execution=0)
-        self.assertEqual(activate({"//a:a"}), {"//a:a"})
-        evg_api.restart_task.assert_not_called()
-        evg_api.activate_version_tasks.assert_not_called()
+    def test_pushes_each_label(self):
+        complete = self._completer()
+        self.assertEqual(complete({"//a:a", "//b:b"}, wait=True), {"//a:a", "//b:b"})
+        self.assertEqual(
+            sorted(c.args[2].display_name for c in self.complete_target.call_args_list),
+            ["//a:a", "//b:b"],
+        )
 
-    def test_already_activated_restarted_on_runner_restart(self):
-        evg_api = MagicMock()
-        tasks = {"//a:a": self._task("//a:a", True)}
-        activate = make_activator(evg_api, tasks, "v", "bv", execution=1)
-        self.assertEqual(activate({"//a:a"}), {"//a:a"})
-        evg_api.restart_task.assert_called_once_with("id-//a:a")
-
-    def test_handled_labels_are_recorded_for_the_end_of_run_pass(self):
-        """The record is what stops the end-of-run pass restarting these a second time."""
+    def test_failure_left_pending_and_retried_at_the_same_execution(self):
+        """A retry pushes to the execution chosen by the first attempt."""
+        self.complete_target.side_effect = [RuntimeError("push failed"), True]
+        self.target_execution.return_value = 3
         record = os.path.join(tempfile.mkdtemp(), "streamed.txt")
-        evg_api = MagicMock()
-        tasks = {
-            "//a:a": self._task("//a:a", False),
-            "//b:b": self._task("//b:b", True),
-        }
-        activate = make_activator(evg_api, tasks, "v", "bv", execution=1, record_path=record)
-        activate({"//a:a"})
-        activate({"//b:b"})
-        self.assertEqual(get_streamed_labels(record), {"//a:a", "//b:b"})
+        complete = self._completer(record)
+        self.assertEqual(complete({"//a:a"}, wait=True), set())
+        self.assertEqual(get_streamed_labels(record), set())
+        self.assertEqual(complete({"//a:a"}, wait=True), {"//a:a"})
+        self.assertEqual(get_streamed_labels(record), {"//a:a"})
+        self.target_execution.assert_called_once()
+        self.assertEqual([c.args[3] for c in self.complete_target.call_args_list], [3, 3])
+
+    def test_held_labels_handled_but_not_recorded(self):
+        """The end-of-run pass pushes held targets after generating their core analysis."""
+        record = os.path.join(tempfile.mkdtemp(), "streamed.txt")
+        self.complete_target.side_effect = lambda evg_api, ctx, task, execution, s3: (
+            task.display_name != "//b:b"
+        )
+        complete = self._completer(record)
+        self.assertEqual(complete({"//a:a", "//b:b"}, wait=True), {"//a:a", "//b:b"})
+        self.assertEqual(get_streamed_labels(record), {"//a:a"})
 
     def test_nothing_recorded_without_a_record_path(self):
-        evg_api = MagicMock()
-        tasks = {"//a:a": self._task("//a:a", False)}
-        activate = make_activator(evg_api, tasks, "v", "bv", execution=0)
-        self.assertEqual(activate({"//a:a"}), {"//a:a"})
+        complete = self._completer()
+        self.assertEqual(complete({"//a:a"}, wait=True), {"//a:a"})
 
-    def test_api_failure_does_not_record_labels_and_can_be_retried(self):
-        for failing_method in ("restart_task", "activate_version_tasks"):
-            with self.subTest(failing_method=failing_method), tempfile.TemporaryDirectory() as tmp:
-                record = os.path.join(tmp, "streamed.txt")
-                evg_api = MagicMock()
-                method = getattr(evg_api, failing_method)
-                method.side_effect = RuntimeError("Evergreen unavailable")
-                tasks = {
-                    "//a:a": self._task("//a:a", True),
-                    "//b:b": self._task("//b:b", False),
-                }
-                activate = make_activator(
-                    evg_api, tasks, "v", "bv", execution=1, record_path=record
-                )
-                with self.assertRaises(RuntimeError):
-                    activate({"//a:a", "//b:b"})
-                self.assertEqual(get_streamed_labels(record), set())
+    def test_does_not_wait_for_labels_in_progress(self):
+        """A slow target doesn't block the completions of targets that finish after it."""
+        release = threading.Event()
 
-                method.side_effect = None
-                self.assertEqual(activate({"//a:a", "//b:b"}), {"//a:a", "//b:b"})
-                self.assertEqual(get_streamed_labels(record), {"//a:a", "//b:b"})
+        def complete_target(evg_api, ctx, task, execution, s3):
+            if task.display_name == "//a:a":
+                release.wait(10)
+            return True
+
+        self.complete_target.side_effect = complete_target
+        complete = self._completer()
+        complete({"//a:a"})
+        # //a:a is still in progress, so it is neither returned nor started again.
+        while (handled := complete({"//a:a", "//b:b"})) != {"//b:b"}:
+            self.assertEqual(handled, set())
+            time.sleep(0.01)
+        release.set()
+        self.assertEqual(complete({"//a:a"}, wait=True), {"//a:a"})
+        self.assertEqual(
+            sorted(c.args[2].display_name for c in self.complete_target.call_args_list),
+            ["//a:a", "//b:b"],
+        )
 
 
 class TestEndOfRunSkipsStreamedTasks(unittest.TestCase):
@@ -326,7 +341,7 @@ class TestEndOfRunSkipsStreamedTasks(unittest.TestCase):
     watcher started — leaving the streaming with no effect at all.
     """
 
-    def _run(self, streamed, execution):
+    def _run(self, streamed, execution, runner_ctx=None):
         tasks = []
         for name in ("//a:a", "//b:b"):
             task = MagicMock()
@@ -345,7 +360,12 @@ class TestEndOfRunSkipsStreamedTasks(unittest.TestCase):
             return_value=streamed,
         ):
             activate_result_task_group(
-                "bv", "resmoke_tests", "v", evg_api, allow_restart=execution > 0
+                "bv",
+                "resmoke_tests",
+                "v",
+                evg_api,
+                allow_restart=execution > 0,
+                runner_ctx=runner_ctx,
             )
         return evg_api
 
@@ -359,6 +379,31 @@ class TestEndOfRunSkipsStreamedTasks(unittest.TestCase):
             sorted(c.args[0] for c in evg_api.restart_task.call_args_list),
             ["id-//a:a", "id-//b:b"],
         )
+
+    def test_virtual_tasks_not_streamed_are_finalized(self):
+        runner_ctx = MagicMock()
+        with patch("buildscripts.virtual_result_tasks.finalize", return_value=[]) as finalize:
+            evg_api = self._run({"//a:a"}, execution=1, runner_ctx=runner_ctx)
+        (args,) = [c.args for c in finalize.call_args_list]
+        self.assertIs(args[1], runner_ctx)
+        self.assertEqual([task.display_name for task in args[2]], ["//b:b"])
+        evg_api.activate_version_tasks.assert_not_called()
+        evg_api.restart_task.assert_not_called()
+
+    def test_tasks_that_fail_to_stage_are_activated(self):
+        """Activated, a result task fetches its results on a host instead of staying unscheduled."""
+
+        def finalize(evg_api, ctx, tasks):
+            for task in tasks:
+                task.activated = False
+            return tasks
+
+        with patch("buildscripts.virtual_result_tasks.finalize", side_effect=finalize):
+            evg_api = self._run({"//a:a"}, execution=1, runner_ctx=MagicMock())
+        evg_api.activate_version_tasks.assert_called_once_with(
+            "v", [{"name": "bv", "tasks": ["//b:b"]}]
+        )
+        evg_api.restart_task.assert_not_called()
 
 
 class TestGetStreamedLabels(unittest.TestCase):

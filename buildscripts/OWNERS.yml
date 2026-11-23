@@ -59,6 +59,12 @@ filters:
   - "generate_result_tasks.py":
     approvers:
       - 10gen/devprod-test-infrastructure
+  - "virtual_result_tasks.py":
+    approvers:
+      - 10gen/devprod-test-infrastructure
+  - "stream_result_task_activation.py":
+    approvers:
+      - 10gen/devprod-test-infrastructure
   - "evergreen_activate_gen_tasks.py":
     approvers:
       - 10gen/devprod-test-infrastructure
