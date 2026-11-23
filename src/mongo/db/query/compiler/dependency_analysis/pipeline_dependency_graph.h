@@ -9,6 +9,7 @@
 #include "mongo/db/pipeline/field_path.h"
 #include "mongo/db/query/compiler/dependency_analysis/dependencies.h"
 #include "mongo/db/query/compiler/type_system/type.h"
+#include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
 
 #include <cstddef>
@@ -369,6 +370,9 @@ public:
      * Renders the graph as BSON for debug and golden-test output.
      */
     BSONObj toBSON() const;
+
+    /// Allows tests to suppress debug verification without disabling type inference.
+    static Atomic<bool> debugVerifyTypeAndArraynessConsistency_forTest;
 
 private:
     /**

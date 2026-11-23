@@ -614,6 +614,8 @@ struct PathMatch {
 
 }  // namespace
 
+Atomic<bool> DependencyGraph::debugVerifyTypeAndArraynessConsistency_forTest{true};
+
 bool defaultCanPathBeArray(std::string_view path, const NamespaceString& nss) {
     return true;
 }
@@ -750,7 +752,11 @@ public:
     }
 
     bool canPathBeArray(const DocumentSource* ds, PathRef path) const {
-        return canPathBeArray(lookupPath(ds, path));
+        const auto match = lookupPath(ds, path);
+        if constexpr (kDebugBuild) {
+            verifyTypeAndArraynessConsistency(match);
+        }
+        return canPathBeArray(match);
     }
 
     boost::optional<Value> getConstant(const DocumentSource* ds, PathRef path) const {
@@ -803,7 +809,11 @@ public:
     }
 
     Type getType(const DocumentSource* ds, PathRef path) const {
-        return getType(lookupPath(ds, path));
+        const auto match = lookupPath(ds, path);
+        if constexpr (kDebugBuild) {
+            verifyTypeAndArraynessConsistency(match);
+        }
+        return getType(match);
     }
 
     /**
@@ -1140,6 +1150,25 @@ private:
             return std::string{kBaseDocumentLabel};
         }
         return formatStage(getStageId(stage.get()));
+    }
+
+    /// Checks agreement between the type and arrayness APIs.
+    void verifyTypeAndArraynessConsistency(const PathMatch& match) const {
+        if (!DependencyGraph::debugVerifyTypeAndArraynessConsistency_forTest.loadRelaxed() ||
+            !feature_flags::gFeatureFlagQueryTypeInference.checkEnabled()) {
+            return;
+        }
+        const auto pathType = getType(match);
+        const bool canBeArray = canPathBeArray(match);
+        const bool typeCanBeArray = pathType.hasType(BSONType::array);
+        LOGV2_ERROR(13796302,
+                    "Checking type and arrayness consistency",
+                    "ns"_attr = _mainNss,
+                    "path"_attr = match.path,
+                    "pathType"_attr = pathType.toDebugString(),
+                    "canPathBeArray"_attr = canBeArray,
+                    "typeCanBeArray"_attr = typeCanBeArray);
+        tassert(13796303, "Type and arrayness disagree on arrays", canBeArray == typeCanBeArray);
     }
 
     bool canPathBeArray(const PathMatch& match) const {
