@@ -1,3 +1,5 @@
+import {JoinOptStage} from "jstests/libs/query/join_utils.js";
+
 const INDENT_SIZE = 2;
 
 /**
@@ -13,11 +15,11 @@ function indentString(indent) {
 function joinStageToString(stage, indent) {
     let result = (function () {
         switch (stage.stage) {
-            case "HASH_JOIN_EMBEDDING":
+            case JoinOptStage.kHashJoin:
                 return "HJ ";
-            case "NESTED_LOOP_JOIN_EMBEDDING":
+            case JoinOptStage.kNestedLoopJoin:
                 return "NLJ ";
-            case "INDEXED_NESTED_LOOP_JOIN_EMBEDDING":
+            case JoinOptStage.kIndexedNestedLoopJoin:
                 return "INLJ ";
             default:
                 throw new Error(`Unknown join stage: ${stage.stage}`);
@@ -25,10 +27,10 @@ function joinStageToString(stage, indent) {
     })();
     result += stage.joinPredicates.join(", ") + "\n";
     result += indentString(indent + 1) + "-> ";
-    result += `[${stage.leftEmbeddingField}] `;
+    result += `[${stage.inputStages[0].embedAs ?? "none"}] `;
     result += joinPlanToString(stage.inputStages[0], indent + 2);
     result += indentString(indent + 1) + "-> ";
-    result += `[${stage.rightEmbeddingField}] `;
+    result += `[${stage.inputStages[1].embedAs ?? "none"}] `;
     result += joinPlanToString(stage.inputStages[1], indent + 2);
     return result;
 }
@@ -72,9 +74,9 @@ export function joinPlanToString(stage, indent = 0) {
             : "";
 
     switch (stage.stage) {
-        case "HASH_JOIN_EMBEDDING":
-        case "NESTED_LOOP_JOIN_EMBEDDING":
-        case "INDEXED_NESTED_LOOP_JOIN_EMBEDDING":
+        case JoinOptStage.kHashJoin:
+        case JoinOptStage.kNestedLoopJoin:
+        case JoinOptStage.kIndexedNestedLoopJoin:
             result += joinStageToString(stage, indent);
             break;
         case "COLLSCAN":
@@ -90,8 +92,8 @@ export function joinPlanToString(stage, indent = 0) {
         case "EXPRESS_IXSCAN":
             result += `${stage.stage}: ${stage.nss} ${filter}${stage.indexName} ${JSON.stringify(stage.indexBounds)}\n`;
             break;
-        case "INDEX_PROBE_NODE":
-            result += `INDEX_PROBE_NODE: ${stage.nss} ${filter}${stage.indexName}\n`;
+        case JoinOptStage.kIndexProbe:
+            result += `INDEX_PROBE: ${stage.nss} ${filter}${stage.indexName}\n`;
             break;
         case "PROJECTION_SIMPLE":
         case "PROJECTION_DEFAULT":

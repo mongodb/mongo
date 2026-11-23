@@ -14,6 +14,7 @@ import {
     joinPlanToString,
     newlineBeforeEachStage,
 } from "jstests/query_golden/libs/pretty_printers.js";
+import {JoinOptStage, plannerStageIsJoinOptNode} from "jstests/libs/query/join_utils.js";
 import {withTPCHDataset} from "jstests/libs/query/tpch_dataset.js";
 import {commands} from "jstests/query_golden/test_inputs/plan_stability_pipelines_tpch_fuzzed.js";
 
@@ -33,14 +34,13 @@ class UnsupportedQueryError extends Error {
  * possibly also identifying the base collection that pipeline would operate on.
  */
 function reconstructStage(stage) {
+    if (plannerStageIsJoinOptNode(stage)) {
+        return {
+            reconstructedBaseCollection: undefined,
+            reconstructedStages: reconstructJoin(stage),
+        };
+    }
     switch (stage.stage) {
-        case "NESTED_LOOP_JOIN_EMBEDDING":
-        case "INDEXED_NESTED_LOOP_JOIN_EMBEDDING":
-        case "HASH_JOIN_EMBEDDING":
-            return {
-                reconstructedBaseCollection: undefined,
-                reconstructedStages: reconstructJoin(stage),
-            };
         case "COLLSCAN":
         case "FETCH":
         case "IXSCAN":
@@ -54,16 +54,28 @@ function reconstructStage(stage) {
 }
 
 /**
+ * Join predicates refer to fields of the join's output documents, so the fields of an embedded
+ * base collection are prefixed with its 'embedAs' path. Strip that prefix to get the field in the
+ * base collection itself. Fields coming from a nested join keep their prefix.
+ */
+function stripEmbedAs(field, {embedAs}) {
+    return embedAs && field.startsWith(`${embedAs}.`) ? field.substring(embedAs.length + 1) : field;
+}
+
+/**
  * Convert a join stage from the plan into a $lookup stage
  */
 function reconstructJoin(stage) {
-    assert(stage.stage.includes("EMBEDDING"), `Unsupported stage "${stage.stage}"`);
+    assert(plannerStageIsJoinOptNode(stage), `Unsupported stage "${stage.stage}"`);
     assert(
         stage.inputStages.length === 2,
         `Join stage "${stage.stage}" must have exactly two inputs"`,
     );
 
-    let joinPredicates = stage.joinPredicates;
+    let joinPredicates = stage.joinPredicates.map((pred) => {
+        const [left, right] = pred.split(" = ");
+        return `${stripEmbedAs(left, stage.inputStages[0])} = ${stripEmbedAs(right, stage.inputStages[1])}`;
+    });
 
     // If possible, lock on to a join predicate of form `field1 = field2` rather than `field1 = coll2.field2`.
     const filteredJoinPredicates = joinPredicates.filter((item) => !item.includes("."));
@@ -91,7 +103,7 @@ function reconstructJoin(stage) {
     let foreignField;
 
     // Determine which input is the base table and which input is potentially a nested join
-    const baseTables = stage.inputStages.filter((is) => !is.stage.includes("EMBEDDING"));
+    const baseTables = stage.inputStages.filter((is) => !plannerStageIsJoinOptNode(is));
     assert(
         baseTables.length > 0,
         `Expected at least one base table, but found ${baseTables.length} in ${JSON.stringify(stage.inputStages)}`,
@@ -102,12 +114,12 @@ function reconstructJoin(stage) {
         fromTable = stage.inputStages[1];
         localField = parts[0].substring(parts[0].indexOf(".") + 1);
         foreignField = parts[1].substring(parts[1].indexOf(".") + 1);
-    } else if (stage.inputStages[0].stage.includes("EMBEDDING")) {
+    } else if (plannerStageIsJoinOptNode(stage.inputStages[0])) {
         // The first join input is a join itself, so the base table is the second input
         fromTable = stage.inputStages[1];
         localField = parts[0].substring(parts[0].indexOf(".") + 1);
         foreignField = parts[1].substring(parts[1].indexOf(".") + 1);
-    } else if (stage.inputStages[1].stage.includes("EMBEDDING")) {
+    } else if (plannerStageIsJoinOptNode(stage.inputStages[1])) {
         // The second join input is a join itself, so the base table is the first input
         fromTable = stage.inputStages[0];
         localField = parts[1].substring(parts[1].indexOf(".") + 1);
@@ -169,7 +181,7 @@ function getPredicate(stage) {
         case "IXSCAN":
             predicate.push(getPredicateFromIxscan(stage));
             break;
-        case "INDEX_PROBE_NODE":
+        case JoinOptStage.kIndexProbe:
             break;
         case "OR": {
             const orPredicate = [];

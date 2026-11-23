@@ -17,10 +17,17 @@ std::string opToString(QSNJoinPredicate::ComparisonOp op) {
     }
     MONGO_UNREACHABLE_TASSERT(11083901);
 }
+
+std::string prefixedPath(const boost::optional<FieldPath>& prefix, const FieldPath& field) {
+    // Only used for display, so join as strings: the result may be deeper than a FieldPath allows.
+    return prefix ? FieldPath::getFullyQualifiedPath(prefix->fullPath(), field.fullPath())
+                  : field.fullPath();
+}
 }  // namespace
 
-std::string QSNJoinPredicate::toString() const {
-    return str::stream() << leftField.fullPath() << " " << opToString(op) << " "
-                         << rightField.fullPath();
+std::string QSNJoinPredicate::toString(const boost::optional<FieldPath>& leftPrefix,
+                                       const boost::optional<FieldPath>& rightPrefix) const {
+    return str::stream() << prefixedPath(leftPrefix, leftField) << " " << opToString(op) << " "
+                         << prefixedPath(rightPrefix, rightField);
 }
 }  // namespace mongo

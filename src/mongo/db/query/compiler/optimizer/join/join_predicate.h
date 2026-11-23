@@ -6,6 +6,8 @@
 #include "mongo/db/pipeline/field_path.h"
 #include "mongo/util/modules.h"
 
+#include <boost/optional/optional.hpp>
+
 namespace mongo {
 
 /**
@@ -33,7 +35,9 @@ struct QSNJoinPredicate {
         return op == ComparisonOp::Eq || op == ComparisonOp::ExprEq;
     }
 
-    std::string toString() const;
+    // Prepends 'leftPrefix' and 'rightPrefix', if set, to the respective fields.
+    std::string toString(const boost::optional<FieldPath>& leftPrefix = boost::none,
+                         const boost::optional<FieldPath>& rightPrefix = boost::none) const;
 
     template <typename H>
     friend H AbslHashValue(H h, const QSNJoinPredicate& pred) {

@@ -12,7 +12,11 @@ import {
     getQueryPlanner,
     getRejectedPlans,
 } from "jstests/libs/query/analyze_plan.js";
-import {plannerStageIsJoinOptNode, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
+import {
+    JoinOptStage,
+    plannerStageIsJoinOptNode,
+    setNonArrayValidator,
+} from "jstests/libs/query/join_utils.js";
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 
 let conn = MongoRunner.runMongod({
@@ -114,7 +118,7 @@ function validateJoinCostComponents(
             );
         }
 
-        if (stage.stage == "INDEXED_NESTED_LOOP_JOIN_EMBEDDING") {
+        if (stage.stage == JoinOptStage.kIndexedNestedLoopJoin) {
             const validMackertLohmanCases = new Set([
                 "collection-fits-cache",
                 "returned-docs-fit-cache",
@@ -218,16 +222,12 @@ function runTest(pipeline, expectRejected) {
     const winningPlan = getWinningPlanFromExplain(explain);
     const winningCost = winningPlan.costEstimate;
     const stages = getAllPlanStages(winningPlan);
-    assert(
-        stages.some((stage) => stage.stage.includes("JOIN_EMBEDDING")),
-        "Expecting JOIN_EMBEDDING stage",
-        {explain},
-    );
+    assert(stages.some(plannerStageIsJoinOptNode), "Expecting a join stage", {explain});
 
     for (const stage of stages) {
         // TODO SERVER-111913: Once we have estimates from single table nodes, we can extend this to
         // check other kinds of stages and test that numDocs/keys are reported in the output.
-        if (stage.stage.includes("JOIN_EMBEDDING") || stage.stage.includes("COLLSCAN")) {
+        if (plannerStageIsJoinOptNode(stage) || stage.stage.includes("COLLSCAN")) {
             assert(
                 stage.hasOwnProperty("cardinalityEstimate"),
                 "Cardinality estimate not found in stage",

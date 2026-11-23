@@ -15,11 +15,10 @@
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key = key]
-leftEmbeddingField: "none"
-rightEmbeddingField: "lf"
+HASH_JOIN [key = lf.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -29,28 +28,26 @@ rightEmbeddingField: "lf"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [key = key]
-leftEmbeddingField: "lf"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [lf.key = key]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "lf"
   direction: "forward"
 ```
 ### internalJoinReorderMode = random, internalRandomJoinOrderSeed = 64
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [key = key]
-leftEmbeddingField: "lf"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [lf.key = key]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "lf"
   direction: "forward"
 ```
 ## 2. Simple local-foreign field join (nested field)
@@ -88,11 +85,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key.foo = key.foo]
-leftEmbeddingField: "none"
-rightEmbeddingField: "lf"
+HASH_JOIN [key.foo = lf.key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -102,28 +98,26 @@ rightEmbeddingField: "lf"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [key.foo = key.foo]
-leftEmbeddingField: "lf"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [lf.key.foo = key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "lf"
   direction: "forward"
 ```
 ### internalJoinReorderMode = random, internalRandomJoinOrderSeed = 64
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [key.foo = key.foo]
-leftEmbeddingField: "lf"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [lf.key.foo = key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "lf"
   direction: "forward"
 ```
 ## 3. Correlated sub-pipeline
@@ -141,11 +135,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key $= key]
-leftEmbeddingField: "none"
-rightEmbeddingField: "cor"
+HASH_JOIN [key $= cor.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "cor"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -155,28 +148,26 @@ rightEmbeddingField: "cor"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [key $= key]
-leftEmbeddingField: "cor"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [cor.key $= key]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "cor"
   direction: "forward"
 ```
 ### internalJoinReorderMode = random, internalRandomJoinOrderSeed = 64
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [key $= key]
-leftEmbeddingField: "cor"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [cor.key $= key]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "cor"
   direction: "forward"
 ```
 ## 4. Correlated sub-pipeline (nested field)
@@ -206,11 +197,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key.foo $= key.foo]
-leftEmbeddingField: "none"
-rightEmbeddingField: "cor"
+HASH_JOIN [key.foo $= cor.key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "cor"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -220,28 +210,26 @@ rightEmbeddingField: "cor"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [key.foo $= key.foo]
-leftEmbeddingField: "cor"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [cor.key.foo $= key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "cor"
   direction: "forward"
 ```
 ### internalJoinReorderMode = random, internalRandomJoinOrderSeed = 64
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [key.foo $= key.foo]
-leftEmbeddingField: "cor"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [cor.key.foo $= key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "cor"
   direction: "forward"
 ```
 ## 5. Implicit cycle (local-foreign)
@@ -265,18 +253,16 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [lf.key = key,key = key]
-leftEmbeddingField: "none"
-rightEmbeddingField: "lf2"
+HASH_JOIN [lf.key = lf2.key,key = lf2.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_third]
+  |  embedAs: "lf2"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [key = key]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "lf"
+  HASH_JOIN [key = lf.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -286,39 +272,35 @@ rightEmbeddingField: "lf2"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key = lf.key,key = key]
-leftEmbeddingField: "lf2"
-rightEmbeddingField: "none"
+HASH_JOIN [lf2.key = lf.key,lf2.key = key]
   |  |
-  |  HASH_JOIN_EMBEDDING [key = key]
-  |  leftEmbeddingField: "lf"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [lf.key = key]
   |  |  |
   |  |  COLLSCAN [test.null_semantics_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_third]
+  embedAs: "lf2"
   direction: "forward"
 ```
 ### internalJoinReorderMode = random, internalRandomJoinOrderSeed = 64
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key = lf.key,key = lf2.key]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [key = lf.key,key = lf2.key]
   |  |
-  |  HASH_JOIN_EMBEDDING [key = key]
-  |  leftEmbeddingField: "lf"
-  |  rightEmbeddingField: "lf2"
+  |  HASH_JOIN [lf.key = lf2.key]
   |  |  |
   |  |  COLLSCAN [test.null_semantics_md_third]
+  |  |  embedAs: "lf2"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -344,18 +326,16 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [lf.key $= key.foo,key = key.foo]
-leftEmbeddingField: "none"
-rightEmbeddingField: "cor"
+HASH_JOIN [lf.key $= cor.key.foo,key = cor.key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md_third]
+  |  embedAs: "cor"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [key = key]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "lf"
+  HASH_JOIN [key = lf.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -365,39 +345,35 @@ rightEmbeddingField: "cor"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key.foo $= lf.key,key.foo = key]
-leftEmbeddingField: "cor"
-rightEmbeddingField: "none"
+HASH_JOIN [cor.key.foo $= lf.key,cor.key.foo = key]
   |  |
-  |  HASH_JOIN_EMBEDDING [key = key]
-  |  leftEmbeddingField: "lf"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [lf.key = key]
   |  |  |
   |  |  COLLSCAN [test.null_semantics_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_third]
+  embedAs: "cor"
   direction: "forward"
 ```
 ### internalJoinReorderMode = random, internalRandomJoinOrderSeed = 64
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key = lf.key,key = cor.key.foo]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [key = lf.key,key = cor.key.foo]
   |  |
-  |  HASH_JOIN_EMBEDDING [key $= key.foo]
-  |  leftEmbeddingField: "lf"
-  |  rightEmbeddingField: "cor"
+  |  HASH_JOIN [lf.key $= cor.key.foo]
   |  |  |
   |  |  COLLSCAN [test.null_semantics_md_third]
+  |  |  embedAs: "cor"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -436,18 +412,16 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [cor.foo $= key.foo]
-leftEmbeddingField: "none"
-rightEmbeddingField: "cor2"
+HASH_JOIN [cor.foo $= cor2.key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "cor2"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [key $= key]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "cor"
+  HASH_JOIN [key $= cor.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_third]
+  |  embedAs: "cor"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -457,42 +431,38 @@ rightEmbeddingField: "cor2"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [cor.foo $= key.foo]
-leftEmbeddingField: "none"
-rightEmbeddingField: "cor2"
+NESTED_LOOP_JOIN [cor.foo $= cor2.key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "cor2"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [key $= key]
-  leftEmbeddingField: "cor"
-  rightEmbeddingField: "none"
+  NESTED_LOOP_JOIN [cor.key $= key]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_third]
+  embedAs: "cor"
   direction: "forward"
 ```
 ### internalJoinReorderMode = random, internalRandomJoinOrderSeed = 64
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [cor.key $= key]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [cor.key $= key]
   |  |
   |  COLLSCAN [test.null_semantics_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [foo $= key.foo]
-  leftEmbeddingField: "cor"
-  rightEmbeddingField: "cor2"
+  NESTED_LOOP_JOIN [cor.foo $= cor2.key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "cor2"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_third]
+  embedAs: "cor"
   direction: "forward"
 ```
 ## 8. Implicit cycle (mixed) + indexes
@@ -515,18 +485,16 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [lf.key $= key.foo,key = key.foo]
-leftEmbeddingField: "none"
-rightEmbeddingField: "cor"
+HASH_JOIN [lf.key $= cor.key.foo,key = cor.key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md_third]
+  |  embedAs: "cor"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [key = key]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "lf"
+  HASH_JOIN [key = lf.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -536,15 +504,13 @@ rightEmbeddingField: "cor"
 usedJoinOptimization: true
 
 ```
-INDEXED_NESTED_LOOP_JOIN_EMBEDDING [key = key,cor.key.foo $= key]
-leftEmbeddingField: "none"
-rightEmbeddingField: "lf"
+INDEXED_NESTED_LOOP_JOIN [key = lf.key,cor.key.foo $= lf.key]
 probePredicates: [ "key = key" ]
   |  |
   |  FETCH [test.null_semantics_md_other]
-  |  
+  |  embedAs: "lf"
   |  |
-  |  INDEX_PROBE_NODE [test.null_semantics_md_other]
+  |  INDEX_PROBE [test.null_semantics_md_other]
   |  keyPattern: { "key" : 1 }
   |  indexName: "key_1"
   |  isMultiKey: false
@@ -552,11 +518,10 @@ probePredicates: [ "key = key" ]
   |  isSparse: false
   |  isPartial: false
   |
-  NESTED_LOOP_JOIN_EMBEDDING [key = key.foo]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "cor"
+  NESTED_LOOP_JOIN [key = cor.key.foo]
   |  |
   |  COLLSCAN [test.null_semantics_md_third]
+  |  embedAs: "cor"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -566,18 +531,16 @@ probePredicates: [ "key = key" ]
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key = lf.key,key = cor.key.foo]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [key = lf.key,key = cor.key.foo]
   |  |
-  |  HASH_JOIN_EMBEDDING [key $= key.foo]
-  |  leftEmbeddingField: "lf"
-  |  rightEmbeddingField: "cor"
+  |  HASH_JOIN [lf.key $= cor.key.foo]
   |  |  |
   |  |  COLLSCAN [test.null_semantics_md_third]
+  |  |  embedAs: "cor"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "lf"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -598,32 +561,28 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [c3.key $= key,key = key,c1.key = key,c2.key = key]
-leftEmbeddingField: "none"
-rightEmbeddingField: "c4"
+HASH_JOIN [c3.key $= c4.key,key = c4.key,c1.key = c4.key,c2.key = c4.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_fifth]
+  |  embedAs: "c4"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [c2.key $= key,key = key,c1.key = key]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "c3"
+  HASH_JOIN [c2.key $= c3.key,key = c3.key,c1.key = c3.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_fourth]
+  |  embedAs: "c3"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [c1.key $= key,key = key]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "c2"
+  HASH_JOIN [c1.key $= c2.key,key = c2.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_third]
+  |  embedAs: "c2"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [key $= key]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "c1"
+  HASH_JOIN [key $= c1.key]
   |  |
   |  COLLSCAN [test.null_semantics_md_other]
+  |  embedAs: "c1"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md]
@@ -633,69 +592,61 @@ rightEmbeddingField: "c4"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key $= key,key $= c2.key,key = c3.key,key = c4.key]
-leftEmbeddingField: "c1"
-rightEmbeddingField: "none"
+HASH_JOIN [c1.key $= key,c1.key $= c2.key,c1.key = c3.key,c1.key = c4.key]
   |  |
-  |  HASH_JOIN_EMBEDDING [key $= c3.key,key = key,key = c2.key]
-  |  leftEmbeddingField: "c4"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [c4.key $= c3.key,c4.key = key,c4.key = c2.key]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [key $= c2.key,key = key]
-  |  |  leftEmbeddingField: "c3"
-  |  |  rightEmbeddingField: "none"
+  |  |  HASH_JOIN [c3.key $= c2.key,c3.key = key]
   |  |  |  |
-  |  |  |  NESTED_LOOP_JOIN_EMBEDDING [key = key]
-  |  |  |  leftEmbeddingField: "c2"
-  |  |  |  rightEmbeddingField: "none"
+  |  |  |  NESTED_LOOP_JOIN [c2.key = key]
   |  |  |  |  |
   |  |  |  |  COLLSCAN [test.null_semantics_md]
   |  |  |  |  direction: "forward"
   |  |  |  |
   |  |  |  COLLSCAN [test.null_semantics_md_third]
+  |  |  |  embedAs: "c2"
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.null_semantics_md_fourth]
+  |  |  embedAs: "c3"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.null_semantics_md_fifth]
+  |  embedAs: "c4"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "c1"
   direction: "forward"
 ```
 ### internalJoinReorderMode = random, internalRandomJoinOrderSeed = 64
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [key $= key,key $= c2.key,key = c3.key,key = c4.key]
-leftEmbeddingField: "c1"
-rightEmbeddingField: "none"
+HASH_JOIN [c1.key $= key,c1.key $= c2.key,c1.key = c3.key,c1.key = c4.key]
   |  |
-  |  HASH_JOIN_EMBEDDING [key $= c3.key,key = key,key = c4.key]
-  |  leftEmbeddingField: "c2"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [c2.key $= c3.key,c2.key = key,c2.key = c4.key]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [key = c3.key,key = c4.key]
-  |  |  leftEmbeddingField: "none"
-  |  |  rightEmbeddingField: "none"
+  |  |  HASH_JOIN [key = c3.key,key = c4.key]
   |  |  |  |
-  |  |  |  HASH_JOIN_EMBEDDING [key $= key]
-  |  |  |  leftEmbeddingField: "c4"
-  |  |  |  rightEmbeddingField: "c3"
+  |  |  |  HASH_JOIN [c4.key $= c3.key]
   |  |  |  |  |
   |  |  |  |  COLLSCAN [test.null_semantics_md_fourth]
+  |  |  |  |  embedAs: "c3"
   |  |  |  |  direction: "forward"
   |  |  |  |
   |  |  |  COLLSCAN [test.null_semantics_md_fifth]
+  |  |  |  embedAs: "c4"
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.null_semantics_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.null_semantics_md_third]
+  |  embedAs: "c2"
   |  direction: "forward"
   |
   COLLSCAN [test.null_semantics_md_other]
+  embedAs: "c1"
   direction: "forward"
 ```

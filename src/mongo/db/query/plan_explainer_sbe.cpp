@@ -33,8 +33,10 @@
 #include "mongo/platform/atomic.h"
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/str.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <set>
@@ -307,6 +309,8 @@ void appendDistribution(const DistributionDesc& distribution, BSONObjBuilder* bo
  *   always forming the "inputStages" array (kV3).
  *
  * 'topLevelBob' is only read to size-guard against the overall explain object.
+ *
+ * 'embedAs' is the field under which a parent join embeds the documents of 'node', if any.
  */
 void qsnToBson(const QuerySolutionNode* node,
                PlanStatsFormat format,
@@ -314,7 +318,8 @@ void qsnToBson(const QuerySolutionNode* node,
                const cost_based_ranker::EstimateMap& estimates,
                BSONObjBuilder* bob,
                const BSONObjBuilder* topLevelBob,
-               std::uint32_t currentDepth) {
+               std::uint32_t currentDepth,
+               const boost::optional<FieldPath>& embedAs = boost::none) {
     tassert(9378604, "encountered unexpected nullptr for BSONObjBuilder", bob);
     tassert(9378605, "encountered unexpected nullptr for BSONObjBuilder", topLevelBob);
 
@@ -337,9 +342,15 @@ void qsnToBson(const QuerySolutionNode* node,
 
     bob->append("stage", nodeStageTypeToString(node));
     bob->appendNumber("planNodeId", static_cast<long long>(node->nodeId()));
+    if (embedAs) {
+        bob->append("embedAs", embedAs->fullPath());
+    }
     if (node->physicalProps) {
         appendDistribution(node->physicalProps->distribution, bob);
     }
+
+    // Set by a join to the fields under which it embeds its children.
+    std::array<boost::optional<FieldPath>, 2> childEmbeddings;
 
     // Stage-specific stats. Structural fields stay flat on the node in both shapes.
     switch (node->getType()) {
@@ -572,16 +583,13 @@ void qsnToBson(const QuerySolutionNode* node,
         case STAGE_INDEXED_NESTED_LOOP_JOIN_EMBEDDING_NODE: {
             // These are all BinaryJoinEmbeddingNodes.
             auto bjen = static_cast<const BinaryJoinEmbeddingNode*>(node);
-            bob->append("leftEmbeddingField",
-                        (bjen->leftEmbeddingField ? bjen->leftEmbeddingField->fullPath() : "none"));
-            bob->append(
-                "rightEmbeddingField",
-                (bjen->rightEmbeddingField ? bjen->rightEmbeddingField->fullPath() : "none"));
+            childEmbeddings = {bjen->leftEmbeddingField, bjen->rightEmbeddingField};
             {
-                // Append join predicates.
+                // Append join predicates, reporting the fields of an embedded child under its
+                // embedding.
                 BSONArrayBuilder bab;
                 for (auto&& jp : bjen->joinPredicates) {
-                    bab.append(jp.toString());
+                    bab.append(jp.toString(bjen->leftEmbeddingField, bjen->rightEmbeddingField));
                 }
                 bob->append("joinPredicates", bab.arr());
             }
@@ -589,7 +597,8 @@ void qsnToBson(const QuerySolutionNode* node,
                 auto inlj = static_cast<const IndexedNestedLoopJoinEmbeddingNode*>(bjen);
                 BSONArrayBuilder bab;
                 for (auto&& pp : inlj->probePredicates) {
-                    bab.append(pp.toString());
+                    // The right field is a key field of the probed index.
+                    bab.append(pp.toString(bjen->leftEmbeddingField));
                 }
                 bob->append("probePredicates", bab.arr());
             }
@@ -657,22 +666,35 @@ void qsnToBson(const QuerySolutionNode* node,
     }
 
     const auto appendChild =
-        [&](const QuerySolutionNode* child, BSONObjBuilder* childBob, std::uint32_t childDepth) {
-            qsnToBson(child, format, explainPolicy, estimates, childBob, topLevelBob, childDepth);
+        [&](size_t childIdx, BSONObjBuilder* childBob, std::uint32_t childDepth) {
+            tassert(13870400,
+                    str::stream() << "Child index " << childIdx << " out of bounds for "
+                                  << node->children.size() << " children",
+                    childIdx < node->children.size());
+            const auto* child = node->children[childIdx].get();
+            tassert(13870401, "Expected a non-null child", child);
+            qsnToBson(child,
+                      format,
+                      explainPolicy,
+                      estimates,
+                      childBob,
+                      topLevelBob,
+                      childDepth,
+                      childIdx < childEmbeddings.size() ? childEmbeddings[childIdx] : boost::none);
         };
 
     // V3 always emits 'inputStages' array even for a single child, while legacy format collapses a
     // single child into 'inputStage'.
     if (!isV3 && node->children.size() == 1) {
         BSONObjBuilder childBob(bob->subobjStart("inputStage"));
-        appendChild(node->children[0].get(), &childBob, currentDepth + 1);
+        appendChild(0, &childBob, currentDepth + 1);
         return;
     }
 
     BSONArrayBuilder childrenBob(bob->subarrayStart("inputStages"));
-    for (auto&& child : node->children) {
+    for (size_t i = 0; i < node->children.size(); ++i) {
         BSONObjBuilder childBob(childrenBob.subobjStart());
-        appendChild(child.get(), &childBob, currentDepth + 2);
+        appendChild(i, &childBob, currentDepth + 2);
     }
     childrenBob.doneFast();
 }

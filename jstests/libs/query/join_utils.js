@@ -15,6 +15,16 @@ import {
 import {getLatestProfilerEntry} from "jstests/libs/profiler.js";
 
 /**
+ * Names of the join optimizer's stages in explain.
+ */
+export const JoinOptStage = Object.freeze({
+    kHashJoin: "HASH_JOIN",
+    kNestedLoopJoin: "NESTED_LOOP_JOIN",
+    kIndexedNestedLoopJoin: "INDEXED_NESTED_LOOP_JOIN",
+    kIndexProbe: "INDEX_PROBE",
+});
+
+/**
  * Enables query type inference and returns a cleanup callback that restores the previous value.
  */
 export function enableQueryTypeInference(db) {
@@ -186,21 +196,21 @@ export function runTestWithUnorderedComparison({
  */
 export function usedHashJoinEmbedding(explain) {
     const stages = getAllPlanStages(getWinningPlanFromExplain(explain)).map((stage) => stage.stage);
-    return stages.includes("HASH_JOIN_EMBEDDING");
+    return stages.includes(JoinOptStage.kHashJoin);
 }
 /**
  * Ensures the winning query plan used a indexed nested loop join.
  */
 export function usedIndexedNestLoopJoinEmbedding(explain) {
     const stages = getAllPlanStages(getWinningPlanFromExplain(explain)).map((stage) => stage.stage);
-    return stages.includes("INDEXED_NESTED_LOOP_JOIN_EMBEDDING");
+    return stages.includes(JoinOptStage.kIndexedNestedLoopJoin);
 }
 /**
  * Ensures the winning query plan used a nested loop join.
  */
 export function usedNestedLoopJoinEmbedding(explain) {
     const stages = getAllPlanStages(getWinningPlanFromExplain(explain)).map((stage) => stage.stage);
-    return stages.includes("NESTED_LOOP_JOIN_EMBEDDING");
+    return stages.includes(JoinOptStage.kNestedLoopJoin);
 }
 
 /**
@@ -209,11 +219,11 @@ export function usedNestedLoopJoinEmbedding(explain) {
  */
 export function joinStageAbbreviation(stage) {
     switch (stage.stage) {
-        case "HASH_JOIN_EMBEDDING":
+        case JoinOptStage.kHashJoin:
             return "HJ";
-        case "NESTED_LOOP_JOIN_EMBEDDING":
+        case JoinOptStage.kNestedLoopJoin:
             return "NLJ";
-        case "INDEXED_NESTED_LOOP_JOIN_EMBEDDING":
+        case JoinOptStage.kIndexedNestedLoopJoin:
             // Note: right child MUST include index probe.
             return `INLJ {${[...stage.probePredicates].join(", ")}}`;
         default:
@@ -223,9 +233,9 @@ export function joinStageAbbreviation(stage) {
 
 export function plannerStageIsJoinOptNode(stageObj) {
     return (
-        stageObj.stage.includes("NESTED_LOOP_JOIN_EMBEDDING") ||
-        stageObj.stage.includes("INDEXED_NESTED_LOOP_JOIN_EMBEDDING") ||
-        stageObj.stage.includes("HASH_JOIN_EMBEDDING")
+        stageObj.stage.includes(JoinOptStage.kNestedLoopJoin) ||
+        stageObj.stage.includes(JoinOptStage.kIndexedNestedLoopJoin) ||
+        stageObj.stage.includes(JoinOptStage.kHashJoin)
     );
 }
 

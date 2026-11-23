@@ -35,9 +35,7 @@
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [y = x]
-leftEmbeddingField: "j1"
-rightEmbeddingField: "none"
+HASH_JOIN [j1.y = x]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "x" : "$a" }
@@ -46,6 +44,7 @@ rightEmbeddingField: "none"
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "j1"
   transformBy: { "_id" : true, "y" : "$b" }
   |
   COLLSCAN [test.projections_md_b]
@@ -99,9 +98,7 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [y $= x]
-leftEmbeddingField: "j1"
-rightEmbeddingField: "none"
+HASH_JOIN [j1.y $= x]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "x" : "$a" }
@@ -110,6 +107,7 @@ rightEmbeddingField: "none"
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "j1"
   transformBy: { "_id" : true, "y" : "$b" }
   |
   COLLSCAN [test.projections_md_b]
@@ -160,9 +158,7 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [y $= x]
-leftEmbeddingField: "j1"
-rightEmbeddingField: "none"
+HASH_JOIN [j1.y $= x]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "x" : "$a" }
@@ -171,6 +167,7 @@ rightEmbeddingField: "none"
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "j1"
   transformBy: { "_id" : true, "y" : "$b" }
   |
   COLLSCAN [test.projections_md_b]
@@ -223,9 +220,7 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [y $= x]
-leftEmbeddingField: "j1"
-rightEmbeddingField: "none"
+HASH_JOIN [j1.y $= x]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "x" : "$obj.subobj.field" }
@@ -234,6 +229,7 @@ rightEmbeddingField: "none"
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "j1"
   transformBy: { "_id" : true, "y" : "$obj.foo" }
   |
   COLLSCAN [test.projections_md_b]
@@ -337,16 +333,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.y $= a,j3.obj.obj.obj.foo $= obj.subobj.field]
-leftEmbeddingField: "none"
-rightEmbeddingField: "j2"
+HASH_JOIN [x.y $= j2.a,j3.obj.obj.obj.foo $= j2.obj.subobj.field]
   |  |
   |  COLLSCAN [test.projections_md_a]
+  |  embedAs: "j2"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [j1.m.n $= z]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [j1.m.n $= z]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "x" : { "y" : "$a" }, "z" : "$obj.subobj.field" }
@@ -354,17 +347,17 @@ rightEmbeddingField: "j2"
   |  COLLSCAN [test.projections_md_a]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [m.o $= obj.obj.b]
-  leftEmbeddingField: "j1"
-  rightEmbeddingField: "j3"
+  HASH_JOIN [j1.m.o $= j3.obj.obj.b]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "j3"
   |  transformBy: { "_id" : true, "obj" : { "obj" : { "obj" : { "foo" : "$obj.foo" }, "b" : "$b" } } }
   |  |
   |  COLLSCAN [test.projections_md_b]
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "j1"
   transformBy: { "_id" : true, "m" : { "n" : "$obj.foo", "o" : "$b" } }
   |
   COLLSCAN [test.projections_md_b]
@@ -402,14 +395,13 @@ rightEmbeddingField: "j2"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = a]
-leftEmbeddingField: "j1"
-rightEmbeddingField: "none"
+HASH_JOIN [j1.b = a]
   |  |
   |  COLLSCAN [test.projections_md_a]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "j1"
   transformBy: { "obj" : false }
   |
   COLLSCAN [test.projections_md_b]
@@ -453,9 +445,7 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = a]
-leftEmbeddingField: "j1"
-rightEmbeddingField: "none"
+HASH_JOIN [j1.b = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "_id" : false }
@@ -464,6 +454,7 @@ rightEmbeddingField: "none"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "j1"
   transformBy: { "obj" : false }
   |
   COLLSCAN [test.projections_md_b]
@@ -509,14 +500,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b $= a]
-leftEmbeddingField: "j1"
-rightEmbeddingField: "none"
+HASH_JOIN [j1.b $= a]
   |  |
   |  COLLSCAN [test.projections_md_a]
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "j1"
   transformBy: { "obj" : { "foo" : false } }
   |
   COLLSCAN [test.projections_md_b]
@@ -563,14 +553,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b $= a]
-leftEmbeddingField: "j1"
-rightEmbeddingField: "none"
+HASH_JOIN [j1.b $= a]
   |  |
   |  COLLSCAN [test.projections_md_a]
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "j1"
   transformBy: { "_id" : false, "obj" : { "foo" : false } }
   |
   COLLSCAN [test.projections_md_b]
@@ -679,19 +668,16 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.y $= a,j3.obj.obj.obj.foo $= rename.some.field]
-leftEmbeddingField: "none"
-rightEmbeddingField: "j2"
+HASH_JOIN [x.y $= j2.a,j3.obj.obj.obj.foo $= j2.rename.some.field]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "j2"
   |  transformBy: { "_id" : true, "a" : true, "rename" : { "some" : { "field" : "$obj.subobj.field" } } }
   |  |
   |  COLLSCAN [test.projections_md_a]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [j1.m.n = z]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [j1.m.n = z]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "x" : { "y" : "$a" }, "z" : "$obj.subobj.field" }
@@ -699,17 +685,17 @@ rightEmbeddingField: "j2"
   |  COLLSCAN [test.projections_md_a]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [m.o = obj.obj.b]
-  leftEmbeddingField: "j1"
-  rightEmbeddingField: "j3"
+  HASH_JOIN [j1.m.o = j3.obj.obj.b]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "j3"
   |  transformBy: { "_id" : true, "obj" : { "obj" : { "obj" : { "foo" : "$obj.foo" }, "b" : "$b" } } }
   |  |
   |  COLLSCAN [test.projections_md_b]
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "j1"
   transformBy: { "_id" : true, "m" : { "n" : "$obj.foo", "o" : "$b" } }
   |
   COLLSCAN [test.projections_md_b]

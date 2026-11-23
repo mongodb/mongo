@@ -121,15 +121,15 @@ std::string_view nodeStageTypeToString(const QuerySolutionNode* node, bool brief
         case STAGE_UPDATE:
             return "UPDATE"sv;
         case STAGE_HASH_JOIN_EMBEDDING_NODE:
-            return brief ? "HJ"sv : "HASH_JOIN_EMBEDDING"sv;
+            return brief ? "HJ"sv : "HASH_JOIN"sv;
         case STAGE_EXCHANGE:
             return "EXCHANGE"sv;
         case STAGE_NESTED_LOOP_JOIN_EMBEDDING_NODE:
-            return brief ? "NLJ"sv : "NESTED_LOOP_JOIN_EMBEDDING"sv;
+            return brief ? "NLJ"sv : "NESTED_LOOP_JOIN"sv;
         case STAGE_INDEXED_NESTED_LOOP_JOIN_EMBEDDING_NODE:
-            return brief ? "INLJ"sv : "INDEXED_NESTED_LOOP_JOIN_EMBEDDING"sv;
+            return brief ? "INLJ"sv : "INDEXED_NESTED_LOOP_JOIN"sv;
         case STAGE_INDEX_PROBE_NODE:
-            return brief ? "IXPROBE"sv : "INDEX_PROBE_NODE"sv;
+            return brief ? "IXPROBE"sv : "INDEX_PROBE"sv;
         default:
             return "UNKNOWN"sv;
     }

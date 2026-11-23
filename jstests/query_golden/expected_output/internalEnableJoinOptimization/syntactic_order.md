@@ -38,15 +38,13 @@
 usedJoinOptimization: true
 
 ```
-INDEXED_NESTED_LOOP_JOIN_EMBEDDING [i_idx = i_idx,a.i_idx = i_idx]
-leftEmbeddingField: "none"
-rightEmbeddingField: "b"
+INDEXED_NESTED_LOOP_JOIN [i_idx = b.i_idx,a.i_idx = b.i_idx]
 probePredicates: [ "a.i_idx = i_idx" ]
   |  |
   |  FETCH [test.syntactic_order_md_many_rows]
-  |  
+  |  embedAs: "b"
   |  |
-  |  INDEX_PROBE_NODE [test.syntactic_order_md_many_rows]
+  |  INDEX_PROBE [test.syntactic_order_md_many_rows]
   |  keyPattern: { "i_idx" : 1 }
   |  indexName: "i_idx_1"
   |  isMultiKey: false
@@ -54,15 +52,13 @@ probePredicates: [ "a.i_idx = i_idx" ]
   |  isSparse: false
   |  isPartial: false
   |
-  INDEXED_NESTED_LOOP_JOIN_EMBEDDING [i_idx = i_idx]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a"
+  INDEXED_NESTED_LOOP_JOIN [i_idx = a.i_idx]
   probePredicates: [ "i_idx = i_idx" ]
   |  |
   |  FETCH [test.syntactic_order_md_grande]
-  |  
+  |  embedAs: "a"
   |  |
-  |  INDEX_PROBE_NODE [test.syntactic_order_md_grande]
+  |  INDEX_PROBE [test.syntactic_order_md_grande]
   |  keyPattern: { "i_idx" : 1 }
   |  indexName: "i_idx_1"
   |  isMultiKey: false
@@ -107,21 +103,18 @@ probePredicates: [ "a.i_idx = i_idx" ]
 ```
 ### Join order
 ```json
-(INLJ {a.i_idx = i_idx} _ = (INLJ {i_idx = i_idx} b = COLLSCAN [test.syntactic_order_md_tiny], a = FETCH [test.syntactic_order_md_grande]), _ = FETCH [test.syntactic_order_md_many_rows])
+(INLJ {a.i_idx = i_idx} _ = (INLJ {b.i_idx = i_idx} b = COLLSCAN [test.syntactic_order_md_tiny], a = FETCH [test.syntactic_order_md_grande]), _ = FETCH [test.syntactic_order_md_many_rows])
 ```
 ### Syntactic version 2 + Join Optimization
 usedJoinOptimization: true
 
 ```
-INDEXED_NESTED_LOOP_JOIN_EMBEDDING [b.i_idx = i_idx,a.i_idx = i_idx]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+INDEXED_NESTED_LOOP_JOIN [b.i_idx = i_idx,a.i_idx = i_idx]
 probePredicates: [ "a.i_idx = i_idx" ]
   |  |
   |  FETCH [test.syntactic_order_md_many_rows]
-  |  
   |  |
-  |  INDEX_PROBE_NODE [test.syntactic_order_md_many_rows]
+  |  INDEX_PROBE [test.syntactic_order_md_many_rows]
   |  keyPattern: { "i_idx" : 1 }
   |  indexName: "i_idx_1"
   |  isMultiKey: false
@@ -129,15 +122,13 @@ probePredicates: [ "a.i_idx = i_idx" ]
   |  isSparse: false
   |  isPartial: false
   |
-  INDEXED_NESTED_LOOP_JOIN_EMBEDDING [i_idx = i_idx]
-  leftEmbeddingField: "b"
-  rightEmbeddingField: "a"
-  probePredicates: [ "i_idx = i_idx" ]
+  INDEXED_NESTED_LOOP_JOIN [b.i_idx = a.i_idx]
+  probePredicates: [ "b.i_idx = i_idx" ]
   |  |
   |  FETCH [test.syntactic_order_md_grande]
-  |  
+  |  embedAs: "a"
   |  |
-  |  INDEX_PROBE_NODE [test.syntactic_order_md_grande]
+  |  INDEX_PROBE [test.syntactic_order_md_grande]
   |  keyPattern: { "i_idx" : 1 }
   |  indexName: "i_idx_1"
   |  isMultiKey: false
@@ -146,5 +137,6 @@ probePredicates: [ "a.i_idx = i_idx" ]
   |  isPartial: false
   |
   COLLSCAN [test.syntactic_order_md_tiny]
+  embedAs: "b"
   direction: "forward"
 ```

@@ -57,7 +57,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$not":{"$eq":4}}},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_name":{"$eq":"AMERICA"}}]},{"$nor":[{"r_name":{"$eq":"ASIA"}},{"r_name":{"$eq":"AFRICA"}}]}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":2}}},{"$nor":[{"n_regionkey":{"$eq":1}},{"n_regionkey":{"$eq":1}},{"n_regionkey":{"$eq":0}}]}]}
 ```
@@ -82,11 +82,11 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$not":{"$eq":4}}},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_name":{"$eq":"AMERICA"}}]},{"$nor":[{"r_name":{"$eq":"ASIA"}},{"r_name":{"$eq":"AFRICA"}}]}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":2}}},{"$nor":[{"n_regionkey":{"$eq":1}},{"n_regionkey":{"$eq":1}},{"n_regionkey":{"$eq":0}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 80  
 Actual cardinality: 204  
@@ -155,10 +155,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_nationkey = n_nationkey
+INLJ supplier.s_nationkey = nation_s.n_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000749"}},{"s_acctbal":{"$lt":7182.24}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 1  
@@ -180,13 +180,13 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_regionkey = r_regionkey
-  -> [none] INLJ s_nationkey = n_nationkey
+INLJ nation_s.n_regionkey = region_s.r_regionkey
+  -> [none] INLJ supplier.s_nationkey = nation_s.n_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000749"}},{"s_acctbal":{"$lt":7182.24}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
   -> [region_s] FETCH: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$eq":0}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.region r_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.region r_regionkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 1  
@@ -211,16 +211,16 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_regionkey = r_regionkey
-      -> [none] INLJ s_nationkey = n_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_regionkey = region_s.r_regionkey
+      -> [none] INLJ supplier.s_nationkey = nation_s.n_nationkey
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000749"}},{"s_acctbal":{"$lt":7182.24}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
       -> [region_s] FETCH: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$eq":0}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.region r_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.region r_regionkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^l"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 7  
@@ -249,18 +249,18 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_regionkey = r_regionkey
-          -> [none] INLJ s_nationkey = n_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_regionkey = region_s.r_regionkey
+          -> [none] INLJ supplier.s_nationkey = nation_s.n_nationkey
               -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000749"}},{"s_acctbal":{"$lt":7182.24}}]} 
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
-                  -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
+                  -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
           -> [region_s] FETCH: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$eq":0}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.region r_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.region r_regionkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^l"}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_mfgr":{"$eq":"Manufacturer#1"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 1  
@@ -315,10 +315,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_regionkey":{"$not":{"$eq":0}}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$not":{"$eq":1}}},{"$nor":[{"n_name":{"$eq":"VIETNAM"}},{"n_name":{"$eq":"UNITED KINGDOM"}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 3  
 Actual cardinality: 5  
@@ -340,13 +340,13 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_regionkey":{"$not":{"$eq":0}}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$not":{"$eq":1}}},{"$nor":[{"n_name":{"$eq":"VIETNAM"}},{"n_name":{"$eq":"UNITED KINGDOM"}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$eq":6399.78}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 120  
 Actual cardinality: 198  
@@ -371,16 +371,16 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] INLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_regionkey":{"$not":{"$eq":0}}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$not":{"$eq":1}}},{"$nor":[{"n_name":{"$eq":"VIETNAM"}},{"n_name":{"$eq":"UNITED KINGDOM"}}]}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$eq":6399.78}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$eq":2021}},{"ps_availqty":{"$gt":5420}},{"ps_availqty":{"$gte":3530}}]},{"$or":[{"ps_availqty":{"$eq":5432}},{"ps_supplycost":{"$gt":941.7}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 327  
 Actual cardinality: 621  
@@ -410,16 +410,16 @@ Subjoin plan:
 ```
 HJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_name":{"$regex":"^for"}} 
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_nationkey = s_nationkey
-          -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_regionkey":{"$not":{"$eq":0}}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$not":{"$eq":1}}},{"$nor":[{"n_name":{"$eq":"VIETNAM"}},{"n_name":{"$eq":"UNITED KINGDOM"}}]}]} 
-                  -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+                  -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$eq":6399.78}}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$eq":2021}},{"ps_availqty":{"$gt":5420}},{"ps_availqty":{"$gte":3530}}]},{"$or":[{"ps_availqty":{"$eq":5432}},{"ps_supplycost":{"$gt":941.7}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 7  
@@ -466,7 +466,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$eq":1}}]}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["IRAQ","UNITED KINGDOM","UNITED STATES"]}}
 ```
@@ -491,11 +491,11 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$eq":1}}]}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["IRAQ","UNITED KINGDOM","UNITED STATES"]}} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$lte":6089.75}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 9  
 Actual cardinality: 13  
@@ -549,7 +549,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"MIDDLE EAST"}},{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$eq":0}}]}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["ARGENTINA","MOZAMBIQUE","SAUDI ARABIA"]}}}
 ```
@@ -573,8 +573,8 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"MIDDLE EAST"}},{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$eq":0}}]}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["ARGENTINA","MOZAMBIQUE","SAUDI ARABIA"]}}} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$not":{"$gt":958.07}}},{"$nor":[{"s_acctbal":{"$eq":8724.42}},{"s_name":{"$eq":"Supplier#000000335"}}]}]}
@@ -602,14 +602,14 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"MIDDLE EAST"}},{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$eq":0}}]}]} 
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["ARGENTINA","MOZAMBIQUE","SAUDI ARABIA"]}}} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$not":{"$gt":958.07}}},{"$nor":[{"s_acctbal":{"$eq":8724.42}},{"s_name":{"$eq":"Supplier#000000335"}}]}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$lt":6696}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 1709  
 Actual cardinality: 1245  
@@ -638,14 +638,14 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ nation_s.n_nationkey = s_nationkey
-          -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"MIDDLE EAST"}},{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$eq":0}}]}]} 
               -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["ARGENTINA","MOZAMBIQUE","SAUDI ARABIA"]}}} 
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$not":{"$gt":958.07}}},{"$nor":[{"s_acctbal":{"$eq":8724.42}},{"s_name":{"$eq":"Supplier#000000335"}}]}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$lt":6696}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_type":{"$regex":"^ECONOMY"}}
 ```
 Estimated cardinality: 304  
@@ -693,7 +693,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"MIDDLE EAST"}}},{"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$eq":4}}]}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["CHINA","MOROCCO"]}}}
 ```
@@ -718,7 +718,7 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"MIDDLE EAST"}}},{"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$eq":4}}]}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["CHINA","MOROCCO"]}}} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000785"}}}
@@ -772,10 +772,10 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ ps_partkey = p_partkey
+INLJ partsupp.ps_partkey = p_partkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$eq":1414}},{"ps_comment":{"$not":{"$regex":"^usl"}}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_retailprice":{"$not":{"$lte":1699.79}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 3  
@@ -797,13 +797,13 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_suppkey = s_suppkey
-  -> [none] INLJ ps_partkey = p_partkey
+INLJ partsupp.ps_suppkey = supplier.s_suppkey
+  -> [none] INLJ partsupp.ps_partkey = p_partkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$eq":1414}},{"ps_comment":{"$not":{"$regex":"^usl"}}}]} 
       -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_retailprice":{"$not":{"$lte":1699.79}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000148"}}},{"$nor":[{"s_name":{"$eq":"Supplier#000000137"}},{"s_nationkey":{"$eq":20}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_suppkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 3  
@@ -828,14 +828,14 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ supplier.s_nationkey = n_nationkey
-  -> [none] INLJ partsupp.ps_suppkey = s_suppkey
-      -> [none] INLJ ps_partkey = p_partkey
+NLJ supplier.s_nationkey = nation_s.n_nationkey
+  -> [none] INLJ partsupp.ps_suppkey = supplier.s_suppkey
+      -> [none] INLJ partsupp.ps_partkey = p_partkey
           -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$eq":1414}},{"ps_comment":{"$not":{"$regex":"^usl"}}}]} 
           -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_retailprice":{"$not":{"$lte":1699.79}}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000148"}}},{"$nor":[{"s_name":{"$eq":"Supplier#000000137"}},{"s_nationkey":{"$eq":20}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_suppkey_1
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_regionkey":{"$eq":0}},{"n_name":{"$in":["IRAQ","PERU","SAUDI ARABIA"]}}]},{"n_name":{"$not":{"$in":["ETHIOPIA","MOZAMBIQUE"]}}}]}
 ```
 Estimated cardinality: 0  
@@ -888,10 +888,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_nationkey = c_nationkey
+INLJ supplier.s_nationkey = customer.c_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$eq":3580.35}},{"s_name":{"$eq":"Supplier#000000338"}}]},{"$nor":[{"s_acctbal":{"$eq":3839.44}},{"s_acctbal":{"$gt":9583.11}}]},{"$nor":[{"s_nationkey":{"$eq":13}},{"s_nationkey":{"$eq":6}}]}]} 
   -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_mktsegment":{"$eq":"MACHINERY"}},{"c_acctbal":{"$gte":6089.13}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
 ```
 Estimated cardinality: 97  
 Actual cardinality: 87  
@@ -913,11 +913,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ customer.c_custkey = o_custkey
-  -> [none] INLJ s_nationkey = c_nationkey
+HJ customer.c_custkey = orders.o_custkey
+  -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$eq":3580.35}},{"s_name":{"$eq":"Supplier#000000338"}}]},{"$nor":[{"s_acctbal":{"$eq":3839.44}},{"s_acctbal":{"$gt":9583.11}}]},{"$nor":[{"s_nationkey":{"$eq":13}},{"s_nationkey":{"$eq":6}}]}]} 
       -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_mktsegment":{"$eq":"MACHINERY"}},{"c_acctbal":{"$gte":6089.13}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_orderpriority":{"$eq":"3-MEDIUM"}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.orders o_orderdate_1 {"o_orderdate":["(new Date(887932800000), new Date(9223372036854775807)]"]}
 ```
@@ -945,15 +945,15 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] HJ customer.c_custkey = o_custkey
-      -> [none] INLJ s_nationkey = c_nationkey
+  -> [none] HJ customer.c_custkey = orders.o_custkey
+      -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$eq":3580.35}},{"s_name":{"$eq":"Supplier#000000338"}}]},{"$nor":[{"s_acctbal":{"$eq":3839.44}},{"s_acctbal":{"$gt":9583.11}}]},{"$nor":[{"s_nationkey":{"$eq":13}},{"s_nationkey":{"$eq":6}}]}]} 
           -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_mktsegment":{"$eq":"MACHINERY"}},{"c_acctbal":{"$gte":6089.13}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_orderpriority":{"$eq":"3-MEDIUM"}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.orders o_orderdate_1 {"o_orderdate":["(new Date(887932800000), new Date(9223372036854775807)]"]}
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 42  
 Actual cardinality: 80  
@@ -1030,7 +1030,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$not":{"$eq":0}}},{"r_regionkey":{"$not":{"$eq":2}}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$not":{"$eq":3}}}
 ```
@@ -1055,7 +1055,7 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$not":{"$eq":0}}},{"r_regionkey":{"$not":{"$eq":2}}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$not":{"$eq":3}}} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier
@@ -1112,11 +1112,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_nationkey = c_nationkey
+INLJ supplier.s_nationkey = customer.c_nationkey
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$gte":-707.02}},{"s_name":{"$eq":"Supplier#000000717"}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[13.0, 13.0]"]}
   -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_nationkey":{"$eq":13}},{"c_acctbal":{"$gt":1687.58}},{"c_mktsegment":{"$not":{"$eq":"MACHINERY"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
 ```
 Estimated cardinality: 363  
 Actual cardinality: 355  
@@ -1138,14 +1138,14 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ customer.c_custkey = o_custkey
-  -> [none] INLJ s_nationkey = c_nationkey
+INLJ customer.c_custkey = orders.o_custkey
+  -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$gte":-707.02}},{"s_name":{"$eq":"Supplier#000000717"}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[13.0, 13.0]"]}
       -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_nationkey":{"$eq":13}},{"c_acctbal":{"$gt":1687.58}},{"c_mktsegment":{"$not":{"$eq":"MACHINERY"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$and":[{"o_orderdate":{"$not":{"$gt":"1996-01-31T00:00:00.000Z"}}},{"$nor":[{"o_clerk":{"$eq":"Clerk#000000052"}},{"o_orderstatus":{"$eq":"P"}},{"o_shippriority":{"$gt":0}}]},{"$nor":[{"o_orderpriority":{"$eq":"5-LOW"}},{"o_orderpriority":{"$eq":"3-MEDIUM"}},{"o_totalprice":{"$gt":6549.4}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
 ```
 Estimated cardinality: 14  
 Actual cardinality: 23  
@@ -1171,16 +1171,16 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] INLJ customer.c_custkey = o_custkey
-      -> [none] INLJ s_nationkey = c_nationkey
+  -> [none] INLJ customer.c_custkey = orders.o_custkey
+      -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$gte":-707.02}},{"s_name":{"$eq":"Supplier#000000717"}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[13.0, 13.0]"]}
           -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_nationkey":{"$eq":13}},{"c_acctbal":{"$gt":1687.58}},{"c_mktsegment":{"$not":{"$eq":"MACHINERY"}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$and":[{"o_orderdate":{"$not":{"$gt":"1996-01-31T00:00:00.000Z"}}},{"$nor":[{"o_clerk":{"$eq":"Clerk#000000052"}},{"o_orderstatus":{"$eq":"P"}},{"o_shippriority":{"$gt":0}}]},{"$nor":[{"o_orderpriority":{"$eq":"5-LOW"}},{"o_orderpriority":{"$eq":"3-MEDIUM"}},{"o_totalprice":{"$gt":6549.4}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"l_receiptdate":{"$not":{"$gte":"1996-12-14T00:00:00.000Z"}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 40  
 Actual cardinality: 24  
@@ -1246,7 +1246,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_regionkey = r_regionkey
+HJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["GERMANY","IRAN"]}} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$not":{"$eq":"AMERICA"}}}
 ```
@@ -1271,11 +1271,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ n_regionkey = r_regionkey
+  -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["GERMANY","IRAN"]}} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$not":{"$eq":"AMERICA"}}} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_nationkey":{"$not":{"$eq":9}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 61  
 Actual cardinality: 90  
@@ -1391,7 +1391,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$in":[1,2]}},{"r_regionkey":{"$not":{"$eq":1}}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$not":{"$in":["ARGENTINA","EGYPT","ETHIOPIA"]}}},{"n_name":{"$not":{"$in":["IRAQ","VIETNAM"]}}}]},{"n_regionkey":{"$in":[1,2]}},{"$nor":[{"n_regionkey":{"$eq":1}},{"n_name":{"$not":{"$in":["INDONESIA","MOROCCO","VIETNAM"]}}}]}]}
 ```
@@ -1416,11 +1416,11 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$in":[1,2]}},{"r_regionkey":{"$not":{"$eq":1}}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$not":{"$in":["ARGENTINA","EGYPT","ETHIOPIA"]}}},{"n_name":{"$not":{"$in":["IRAQ","VIETNAM"]}}}]},{"n_regionkey":{"$in":[1,2]}},{"$nor":[{"n_regionkey":{"$eq":1}},{"n_name":{"$not":{"$in":["INDONESIA","MOROCCO","VIETNAM"]}}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 16  
 Actual cardinality: 84  
@@ -1468,10 +1468,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000657"}},{"s_acctbal":{"$lte":-170.22}}]},{"s_nationkey":{"$not":{"$eq":22}}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$eq":9578}},{"ps_supplycost":{"$lte":161.52}}]},{"$or":[{"ps_availqty":{"$lte":1414}},{"ps_availqty":{"$gte":2826}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 785  
 Actual cardinality: 758  
@@ -1494,10 +1494,10 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000657"}},{"s_acctbal":{"$lte":-170.22}}]},{"s_nationkey":{"$not":{"$eq":22}}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$eq":9578}},{"ps_supplycost":{"$lte":161.52}}]},{"$or":[{"ps_availqty":{"$lte":1414}},{"ps_availqty":{"$gte":2826}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_container":{"$in":["JUMBO BAG","LG CASE","MED PACK","SM CAN"]}}
 ```
 Estimated cardinality: 81  
@@ -1551,11 +1551,11 @@ db.orders.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ o_custkey = c_custkey
+INLJ orders.o_custkey = customer.c_custkey
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_orderstatus":{"$eq":"O"}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.orders o_orderdate_1 {"o_orderdate":["(new Date(901670400000), new Date(9223372036854775807)]"]}
   -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_mktsegment":{"$eq":"HOUSEHOLD"}},{"c_name":{"$not":{"$eq":"Customer#000010639"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_custkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_custkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 47  
@@ -1578,13 +1578,13 @@ db.orders.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] INLJ o_custkey = c_custkey
+  -> [none] INLJ orders.o_custkey = customer.c_custkey
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_orderstatus":{"$eq":"O"}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.orders o_orderdate_1 {"o_orderdate":["(new Date(901670400000), new Date(9223372036854775807)]"]}
       -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_mktsegment":{"$eq":"HOUSEHOLD"}},{"c_name":{"$not":{"$eq":"Customer#000010639"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_custkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_custkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 201  
@@ -1611,17 +1611,17 @@ db.orders.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ customer.c_nationkey = s_nationkey
+INLJ customer.c_nationkey = supplier.s_nationkey
   -> [none] INLJ orders.o_orderkey = l_orderkey
-      -> [none] INLJ o_custkey = c_custkey
+      -> [none] INLJ orders.o_custkey = customer.c_custkey
           -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_orderstatus":{"$eq":"O"}} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.orders o_orderdate_1 {"o_orderdate":["(new Date(901670400000), new Date(9223372036854775807)]"]}
           -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_mktsegment":{"$eq":"HOUSEHOLD"}},{"c_name":{"$not":{"$eq":"Customer#000010639"}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_custkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_custkey_1
       -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"o_orderstatus":{"$not":{"$eq":"F"}}},{"$nor":[{"s_acctbal":{"$lte":6399.78}},{"s_acctbal":{"$gte":7619.85}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 3  
 Actual cardinality: 882  
@@ -1676,10 +1676,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$not":{"$eq":4}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$eq":3}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 5  
@@ -1701,11 +1701,11 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$not":{"$eq":4}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$eq":3}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":7082.37}}
 ```
 Estimated cardinality: 118  
@@ -1731,15 +1731,15 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] INLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$not":{"$eq":4}}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$eq":3}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":7082.37}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_comment":{"$regex":"^. de"}},{"ps_availqty":{"$not":{"$gte":8163}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 36  
 Actual cardinality: 50  
@@ -1768,17 +1768,17 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ nation_s.n_nationkey = s_nationkey
-          -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$not":{"$eq":4}}}]} 
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$eq":3}} 
-                  -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+                  -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":7082.37}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_comment":{"$regex":"^. de"}},{"ps_availqty":{"$not":{"$gte":8163}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_partkey":{"$not":{"$eq":5801}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 36  
 Actual cardinality: 50  
@@ -1853,10 +1853,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = l_partkey
+INLJ p_partkey = lineitem.l_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^ r"}} 
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"$and":[{"l_shipmode":{"$eq":"REG AIR"}},{"l_linenumber":{"$gt":4}},{"l_partkey":{"$not":{"$eq":6234}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 178  
 Actual cardinality: 169  
@@ -1878,13 +1878,13 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey, lineitem.l_partkey = ps_partkey
-  -> [none] INLJ p_partkey = l_partkey
+INLJ p_partkey = partsupp.ps_partkey, lineitem.l_partkey = partsupp.ps_partkey
+  -> [none] INLJ p_partkey = lineitem.l_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^ r"}} 
       -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"$and":[{"l_shipmode":{"$eq":"REG AIR"}},{"l_linenumber":{"$gt":4}},{"l_partkey":{"$not":{"$eq":6234}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$not":{"$gte":495.17}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 267  
 Actual cardinality: 358  
@@ -1931,7 +1931,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$not":{"$eq":1}}} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":0}}},{"n_name":{"$not":{"$in":["MOROCCO","SAUDI ARABIA"]}}}]}
 ```
@@ -1956,7 +1956,7 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$not":{"$eq":1}}} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":0}}},{"n_name":{"$not":{"$in":["MOROCCO","SAUDI ARABIA"]}}}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$gt":8724.42}}
@@ -2028,7 +2028,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_name":{"$eq":"ASIA"}}]},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":4}}]},{"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$eq":1}}]}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"UNITED STATES"}},{"n_name":{"$eq":"IRAQ"}}]}
 ```
@@ -2052,8 +2052,8 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_name":{"$eq":"ASIA"}}]},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":4}}]},{"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$eq":1}}]}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"UNITED STATES"}},{"n_name":{"$eq":"IRAQ"}}]} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000338"}},{"s_acctbal":{"$lte":5704.81}}]},{"s_acctbal":{"$lte":-686.97}}]}
@@ -2081,14 +2081,14 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_name":{"$eq":"ASIA"}}]},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":4}}]},{"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$eq":1}}]}]} 
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"UNITED STATES"}},{"n_name":{"$eq":"IRAQ"}}]} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000338"}},{"s_acctbal":{"$lte":5704.81}}]},{"s_acctbal":{"$lte":-686.97}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$lte":285.82}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 118  
 Actual cardinality: 142  
@@ -2117,14 +2117,14 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ nation_s.n_nationkey = s_nationkey
-          -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_name":{"$eq":"ASIA"}}]},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":4}}]},{"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$eq":1}}]}]} 
               -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"UNITED STATES"}},{"n_name":{"$eq":"IRAQ"}}]} 
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000338"}},{"s_acctbal":{"$lte":5704.81}}]},{"s_acctbal":{"$lte":-686.97}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$lte":285.82}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_container":{"$in":["MED BOX","MED PACK"]}}
 ```
 Estimated cardinality: 6  
@@ -2175,7 +2175,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] FETCH: plan_stability_subjoin_cardinality_md.region 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.region r_regionkey_1 {"r_regionkey":["[4.0, 4.0]"]}
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"ALGERIA"}}},{"n_name":{"$not":{"$in":["EGYPT","INDONESIA"]}}},{"n_name":{"$in":["CHINA","ROMANIA","SAUDI ARABIA"]}}]} 
@@ -2201,14 +2201,14 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] FETCH: plan_stability_subjoin_cardinality_md.region 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.region r_regionkey_1 {"r_regionkey":["[4.0, 4.0]"]}
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"ALGERIA"}}},{"n_name":{"$not":{"$in":["EGYPT","INDONESIA"]}}},{"n_name":{"$in":["CHINA","ROMANIA","SAUDI ARABIA"]}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_nationkey":{"$eq":1}},{"s_nationkey":{"$eq":14}},{"s_acctbal":{"$gte":2060.13}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 6  
 Actual cardinality: 11  
@@ -2234,16 +2234,16 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] FETCH: plan_stability_subjoin_cardinality_md.region 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.region r_regionkey_1 {"r_regionkey":["[4.0, 4.0]"]}
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"ALGERIA"}}},{"n_name":{"$not":{"$in":["EGYPT","INDONESIA"]}}},{"n_name":{"$in":["CHINA","ROMANIA","SAUDI ARABIA"]}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_nationkey":{"$eq":1}},{"s_nationkey":{"$eq":14}},{"s_acctbal":{"$gte":2060.13}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^he"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 7  
 Actual cardinality: 11  
@@ -2302,11 +2302,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$gt":9524.84}},{"s_nationkey":{"$eq":1}}]},{"s_acctbal":{"$gt":2152.23}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[14.0, 14.0]"]}
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$nor":[{"ps_availqty":{"$eq":2977}},{"ps_supplycost":{"$lte":548.54}},{"ps_supplycost":{"$gt":659.13}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 16  
 Actual cardinality: 16  
@@ -2329,13 +2329,13 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$gt":9524.84}},{"s_nationkey":{"$eq":1}}]},{"s_acctbal":{"$gt":2152.23}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[14.0, 14.0]"]}
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$nor":[{"ps_availqty":{"$eq":2977}},{"ps_supplycost":{"$lte":548.54}},{"ps_supplycost":{"$gt":659.13}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 16  
 Actual cardinality: 16  
@@ -2381,7 +2381,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"ASIA"}}},{"r_name":{"$not":{"$eq":"ASIA"}}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"JORDAN"}}}
 ```
@@ -2406,7 +2406,7 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"ASIA"}}},{"r_name":{"$not":{"$eq":"ASIA"}}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"JORDAN"}}} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000690"}}}
@@ -2475,10 +2475,10 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ n_nationkey = s_nationkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":0}}},{"$nor":[{"n_name":{"$not":{"$in":["INDIA","RUSSIA"]}}}]}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":1871.86}},{"s_acctbal":{"$gte":1218.59}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 3  
@@ -2500,13 +2500,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":0}}},{"$nor":[{"n_name":{"$not":{"$in":["INDIA","RUSSIA"]}}}]}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":1871.86}},{"s_acctbal":{"$gte":1218.59}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$lte":889.05}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 314  
 Actual cardinality: 205  
@@ -2532,13 +2532,13 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":0}}},{"$nor":[{"n_name":{"$not":{"$in":["INDIA","RUSSIA"]}}}]}]} 
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":1871.86}},{"s_acctbal":{"$gte":1218.59}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$lte":889.05}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part
 ```
 Estimated cardinality: 314  
@@ -2593,10 +2593,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"EUROPE"}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$eq":0}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 5  
@@ -2618,13 +2618,13 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"EUROPE"}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$eq":0}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"o_totalprice":{"$not":{"$gt":82814.62}}},{"$nor":[{"s_acctbal":{"$eq":5322.35}},{"s_nationkey":{"$eq":22}},{"s_acctbal":{"$lt":-128.86}},{"s_acctbal":{"$gt":1033.1}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 12  
@@ -2649,16 +2649,16 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] INLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"EUROPE"}}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$eq":0}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"o_totalprice":{"$not":{"$gt":82814.62}}},{"$nor":[{"s_acctbal":{"$eq":5322.35}},{"s_nationkey":{"$eq":22}},{"s_acctbal":{"$lt":-128.86}},{"s_acctbal":{"$gt":1033.1}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^nic"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 1  
@@ -2687,18 +2687,18 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_nationkey = s_nationkey
-          -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"EUROPE"}}}]} 
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$eq":0}} 
-                  -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+                  -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"o_totalprice":{"$not":{"$gt":82814.62}}},{"$nor":[{"s_acctbal":{"$eq":5322.35}},{"s_nationkey":{"$eq":22}},{"s_acctbal":{"$lt":-128.86}},{"s_acctbal":{"$gt":1033.1}}]}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^nic"}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 1  
@@ -2787,7 +2787,7 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ s_nationkey = n_nationkey
+NLJ supplier.s_nationkey = nation_s.n_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$eq":6835.16}},{"s_name":{"$eq":"Supplier#000000085"}},{"s_acctbal":{"$gte":1218.59}}]},{"s_name":{"$eq":"Supplier#000000540"}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"CHINA"}}}
 ```
@@ -2811,12 +2811,12 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] NLJ s_nationkey = n_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] NLJ supplier.s_nationkey = nation_s.n_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$eq":6835.16}},{"s_name":{"$eq":"Supplier#000000085"}},{"s_acctbal":{"$gte":1218.59}}]},{"s_name":{"$eq":"Supplier#000000540"}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"CHINA"}}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_comment":{"$regex":"^t"}},{"$nor":[{"ps_availqty":{"$lte":5420}},{"ps_comment":{"$regex":"^ "}}]},{"$nor":[{"ps_comment":{"$regex":"^ bl"}},{"ps_comment":{"$regex":"^are"}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 1  
@@ -2842,14 +2842,14 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] NLJ s_nationkey = n_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] NLJ supplier.s_nationkey = nation_s.n_nationkey
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$eq":6835.16}},{"s_name":{"$eq":"Supplier#000000085"}},{"s_acctbal":{"$gte":1218.59}}]},{"s_name":{"$eq":"Supplier#000000540"}}]} 
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"CHINA"}}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_comment":{"$regex":"^t"}},{"$nor":[{"ps_availqty":{"$lte":5420}},{"ps_comment":{"$regex":"^ "}}]},{"$nor":[{"ps_comment":{"$regex":"^ bl"}},{"ps_comment":{"$regex":"^are"}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 1  
@@ -2897,11 +2897,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$gt":-334.52}}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[3.0, 3.0]"]}
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$lt":892.51}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 144  
 Actual cardinality: 138  
@@ -2924,11 +2924,11 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$gt":-334.52}}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[3.0, 3.0]"]}
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$lt":892.51}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_size":{"$lt":8}}
 ```
 Estimated cardinality: 22  
@@ -2988,7 +2988,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ n_regionkey = r_regionkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$eq":"INDIA"}} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$in":["AFRICA","ASIA"]}},{"r_regionkey":{"$not":{"$eq":0}}}]}
 ```
@@ -3013,11 +3013,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ n_regionkey = r_regionkey
+  -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$eq":"INDIA"}} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$in":["AFRICA","ASIA"]}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 8  
 Actual cardinality: 47  
@@ -3089,10 +3089,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"r_name":{"$not":{"$eq":"AFRICA"}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_nationkey":{"$eq":22}},{"n_name":{"$not":{"$eq":"CHINA"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 5  
 Actual cardinality: 1  
@@ -3114,11 +3114,11 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"r_name":{"$not":{"$eq":"AFRICA"}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_nationkey":{"$eq":22}},{"n_name":{"$not":{"$eq":"CHINA"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$eq":7241.4}},{"s_acctbal":{"$lte":5302.37}},{"s_nationkey":{"$eq":13}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[22.0, 22.0]"]}
 ```
@@ -3145,16 +3145,16 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] INLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"r_name":{"$not":{"$eq":"AFRICA"}}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_nationkey":{"$eq":22}},{"n_name":{"$not":{"$eq":"CHINA"}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$eq":7241.4}},{"s_acctbal":{"$lte":5302.37}},{"s_nationkey":{"$eq":13}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[22.0, 22.0]"]}
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$nor":[{"ps_availqty":{"$lte":8052}},{"ps_comment":{"$regex":"^fina"}}]},{"$nor":[{"ps_supplycost":{"$lte":528.21}},{"ps_availqty":{"$lt":4947}},{"ps_supplycost":{"$lt":13.2}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 30  
 Actual cardinality: 154  
@@ -3183,18 +3183,18 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ nation_s.n_nationkey = s_nationkey
-          -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"$or":[{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]},{"r_name":{"$not":{"$eq":"AFRICA"}}}]} 
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_nationkey":{"$eq":22}},{"n_name":{"$not":{"$eq":"CHINA"}}}]} 
-                  -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+                  -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$eq":7241.4}},{"s_acctbal":{"$lte":5302.37}},{"s_nationkey":{"$eq":13}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[22.0, 22.0]"]}
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$nor":[{"ps_availqty":{"$lte":8052}},{"ps_comment":{"$regex":"^fina"}}]},{"$nor":[{"ps_supplycost":{"$lte":528.21}},{"ps_availqty":{"$lt":4947}},{"ps_supplycost":{"$lt":13.2}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_retailprice":{"$lt":1102.18}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 6  
 Actual cardinality: 39  
@@ -3245,7 +3245,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":2}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["INDIA","INDONESIA","KENYA"]}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
@@ -3270,13 +3270,13 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":2}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["INDIA","INDONESIA","KENYA"]}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_nationkey":{"$eq":12}},{"s_acctbal":{"$lte":5046.81}}]},{"$nor":[{"s_name":{"$eq":"Supplier#000000836"}},{"s_name":{"$eq":"Supplier#000000920"}},{"s_nationkey":{"$eq":7}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 9  
 Actual cardinality: 51  
@@ -3302,15 +3302,15 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":2}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["INDIA","INDONESIA","KENYA"]}} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_nationkey":{"$eq":12}},{"s_acctbal":{"$lte":5046.81}}]},{"$nor":[{"s_name":{"$eq":"Supplier#000000836"}},{"s_name":{"$eq":"Supplier#000000920"}},{"s_nationkey":{"$eq":7}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^y ac"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 5  
@@ -3397,10 +3397,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_nationkey = c_nationkey
+INLJ supplier.s_nationkey = customer.c_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$eq":"Supplier#000000569"}} 
   -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"$or":[{"c_acctbal":{"$lt":108.03}},{"c_mktsegment":{"$in":["BUILDING","HOUSEHOLD"]}}]},{"c_name":{"$not":{"$eq":"Customer#000013077"}}},{"$nor":[{"c_mktsegment":{"$eq":"HOUSEHOLD"}},{"c_mktsegment":{"$eq":"BUILDING"}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
 ```
 Estimated cardinality: 39  
 Actual cardinality: 40  
@@ -3422,13 +3422,13 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ customer.c_custkey = o_custkey
-  -> [none] INLJ s_nationkey = c_nationkey
+INLJ customer.c_custkey = orders.o_custkey
+  -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$eq":"Supplier#000000569"}} 
       -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"$or":[{"c_acctbal":{"$lt":108.03}},{"c_mktsegment":{"$in":["BUILDING","HOUSEHOLD"]}}]},{"c_name":{"$not":{"$eq":"Customer#000013077"}}},{"$nor":[{"c_mktsegment":{"$eq":"HOUSEHOLD"}},{"c_mktsegment":{"$eq":"BUILDING"}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$and":[{"o_orderpriority":{"$eq":"4-NOT SPECIFIED"}},{"o_orderstatus":{"$eq":"O"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
 ```
 Estimated cardinality: 35  
 Actual cardinality: 39  
@@ -3454,15 +3454,15 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] INLJ customer.c_custkey = o_custkey
-      -> [none] INLJ s_nationkey = c_nationkey
+  -> [none] INLJ customer.c_custkey = orders.o_custkey
+      -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$eq":"Supplier#000000569"}} 
           -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"$or":[{"c_acctbal":{"$lt":108.03}},{"c_mktsegment":{"$in":["BUILDING","HOUSEHOLD"]}}]},{"c_name":{"$not":{"$eq":"Customer#000013077"}}},{"$nor":[{"c_mktsegment":{"$eq":"HOUSEHOLD"}},{"c_mktsegment":{"$eq":"BUILDING"}}]}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$and":[{"o_orderpriority":{"$eq":"4-NOT SPECIFIED"}},{"o_orderstatus":{"$eq":"O"}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"l_discount":{"$lte":0}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 12  
 Actual cardinality: 14  
@@ -3516,7 +3516,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_regionkey = r_regionkey
+HJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"INDONESIA"}}},{"$nor":[{"n_name":{"$not":{"$in":["ALGERIA","ETHIOPIA"]}}}]}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$not":{"$eq":1}}}
 ```
@@ -3540,12 +3540,12 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ n_regionkey = r_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"INDONESIA"}}},{"$nor":[{"n_name":{"$not":{"$in":["ALGERIA","ETHIOPIA"]}}}]}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$not":{"$eq":1}}} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":9166.95}},{"o_orderpriority":{"$not":{"$eq":"1-URGENT"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 59  
 Actual cardinality: 63  
@@ -3570,15 +3570,15 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] HJ n_regionkey = r_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"INDONESIA"}}},{"$nor":[{"n_name":{"$not":{"$in":["ALGERIA","ETHIOPIA"]}}}]}]} 
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$not":{"$eq":1}}} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":9166.95}},{"o_orderpriority":{"$not":{"$eq":"1-URGENT"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$gt":47.97}},{"ps_supplycost":{"$gte":632.83}},{"ps_comment":{"$regex":"^s a"}}]},{"ps_availqty":{"$gt":298}},{"ps_comment":{"$regex":"^b"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 71  
 Actual cardinality: 64  
@@ -3607,17 +3607,17 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_nationkey = s_nationkey
-          -> [none] HJ n_regionkey = r_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
               -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"INDONESIA"}}},{"$nor":[{"n_name":{"$not":{"$in":["ALGERIA","ETHIOPIA"]}}}]}]} 
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$not":{"$eq":1}}} 
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":9166.95}},{"o_orderpriority":{"$not":{"$eq":"1-URGENT"}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$gt":47.97}},{"ps_supplycost":{"$gte":632.83}},{"ps_comment":{"$regex":"^s a"}}]},{"ps_availqty":{"$gt":298}},{"ps_comment":{"$regex":"^b"}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 71  
 Actual cardinality: 64  
@@ -3736,10 +3736,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$in":["Supplier#000000148","Supplier#000000690","Supplier#000000742"]}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$gte":5937}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 99  
 Actual cardinality: 86  
@@ -3762,10 +3762,10 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$in":["Supplier#000000148","Supplier#000000690","Supplier#000000742"]}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$gte":5937}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"$nor":[{"p_comment":{"$regex":"^ "}},{"p_container":{"$not":{"$in":["LG BAG","MED DRUM"]}}}]}
 ```
 Estimated cardinality: 4  
@@ -3834,7 +3834,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[1.0, 1.0]"]}
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":6537.07}},{"o_orderpriority":{"$not":{"$eq":"5-LOW"}}}]}
@@ -3859,13 +3859,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[1.0, 1.0]"]}
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":6537.07}},{"o_orderpriority":{"$not":{"$eq":"5-LOW"}}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$gte":9820}},{"ps_comment":{"$regex":"^ "}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 10  
 Actual cardinality: 23  
@@ -3891,15 +3891,15 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[1.0, 1.0]"]}
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":6537.07}},{"o_orderpriority":{"$not":{"$eq":"5-LOW"}}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$gte":9820}},{"ps_comment":{"$regex":"^ "}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 10  
 Actual cardinality: 23  
@@ -3963,7 +3963,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"EUROPE"}}},{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$eq":0}}]}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$eq":1}}]}
 ```
@@ -3988,7 +3988,7 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"EUROPE"}}},{"$nor":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$eq":0}}]}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$eq":1}}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$lt":-256.13}}}
@@ -4072,7 +4072,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ n_regionkey = r_regionkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$not":{"$in":["FRANCE","JAPAN","VIETNAM"]}}},{"n_name":{"$eq":"RUSSIA"}},{"n_regionkey":{"$in":[0,1,2]}}]},{"n_name":{"$eq":"JORDAN"}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"EUROPE"}}},{"r_regionkey":{"$not":{"$eq":3}}}]}
@@ -4097,13 +4097,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ n_regionkey = r_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$not":{"$in":["FRANCE","JAPAN","VIETNAM"]}}},{"n_name":{"$eq":"RUSSIA"}},{"n_regionkey":{"$in":[0,1,2]}}]},{"n_name":{"$eq":"JORDAN"}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"EUROPE"}}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$gte":2697.53}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 16  
 Actual cardinality: 17  
@@ -4129,15 +4129,15 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ n_regionkey = r_regionkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$not":{"$in":["FRANCE","JAPAN","VIETNAM"]}}},{"n_name":{"$eq":"RUSSIA"}},{"n_regionkey":{"$in":[0,1,2]}}]},{"n_name":{"$eq":"JORDAN"}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"EUROPE"}}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$gte":2697.53}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$not":{"$lte":4022}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 761  
 Actual cardinality: 828  
@@ -4188,11 +4188,11 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ n_nationkey = s_nationkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$not":{"$in":["CANADA","INDIA","UNITED STATES"]}}},{"n_regionkey":{"$eq":0}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[1.0, 1.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"o_orderpriority":{"$not":{"$eq":"5-LOW"}}},{"s_acctbal":{"$not":{"$gte":8724.42}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 70  
 Actual cardinality: 65  
@@ -4214,14 +4214,14 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$not":{"$in":["CANADA","INDIA","UNITED STATES"]}}},{"n_regionkey":{"$eq":0}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[1.0, 1.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"o_orderpriority":{"$not":{"$eq":"5-LOW"}}},{"s_acctbal":{"$not":{"$gte":8724.42}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lte":146.47}},{"ps_availqty":{"$gt":5069}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 400  
 Actual cardinality: 395  
@@ -4247,14 +4247,14 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$not":{"$in":["CANADA","INDIA","UNITED STATES"]}}},{"n_regionkey":{"$eq":0}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[1.0, 1.0]"]}
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"o_orderpriority":{"$not":{"$eq":"5-LOW"}}},{"s_acctbal":{"$not":{"$gte":8724.42}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lte":146.47}},{"ps_availqty":{"$gt":5069}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part
 ```
 Estimated cardinality: 400  
@@ -4341,7 +4341,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"RUSSIA"}},{"n_regionkey":{"$eq":0}}]}
 ```
@@ -4366,7 +4366,7 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"RUSSIA"}},{"n_regionkey":{"$eq":0}}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000686"}},{"s_acctbal":{"$gt":505.92}}]}
@@ -4425,7 +4425,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_regionkey = r_regionkey
+HJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["EGYPT","ETHIOPIA","MOZAMBIQUE"]}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":0}},{"r_name":{"$in":["AFRICA","MIDDLE EAST"]}},{"r_name":{"$not":{"$eq":"AMERICA"}}}]}
@@ -4450,13 +4450,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ n_regionkey = r_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["EGYPT","ETHIOPIA","MOZAMBIQUE"]}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":0}},{"r_name":{"$in":["AFRICA","MIDDLE EAST"]}},{"r_name":{"$not":{"$eq":"AMERICA"}}}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_nationkey":{"$not":{"$eq":8}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 30  
 Actual cardinality: 67  
@@ -4481,16 +4481,16 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] HJ n_regionkey = r_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["EGYPT","ETHIOPIA","MOZAMBIQUE"]}} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":0}},{"r_name":{"$in":["AFRICA","MIDDLE EAST"]}},{"r_name":{"$not":{"$eq":"AMERICA"}}}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_nationkey":{"$not":{"$eq":8}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$lte":724}},{"ps_availqty":{"$gt":9149}},{"ps_comment":{"$regex":"^y r"}}]},{"$nor":[{"ps_supplycost":{"$eq":770.46}},{"ps_supplycost":{"$lt":546.77}},{"ps_comment":{"$regex":"^quic"}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 148  
 Actual cardinality: 358  
@@ -4519,16 +4519,16 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_nationkey = s_nationkey
-          -> [none] HJ n_regionkey = r_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["EGYPT","ETHIOPIA","MOZAMBIQUE"]}} 
                   -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":0}},{"r_name":{"$in":["AFRICA","MIDDLE EAST"]}},{"r_name":{"$not":{"$eq":"AMERICA"}}}]} 
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_nationkey":{"$not":{"$eq":8}}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$lte":724}},{"ps_availqty":{"$gt":9149}},{"ps_comment":{"$regex":"^y r"}}]},{"$nor":[{"ps_supplycost":{"$eq":770.46}},{"ps_supplycost":{"$lt":546.77}},{"ps_comment":{"$regex":"^quic"}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part
 ```
 Estimated cardinality: 148  
@@ -4630,7 +4630,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ ps_suppkey = s_suppkey
+HJ partsupp.ps_suppkey = supplier.s_suppkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^lu"}} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000439"}}},{"s_nationkey":{"$not":{"$eq":19}}}]}
 ```
@@ -4655,7 +4655,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] HJ ps_suppkey = s_suppkey
+  -> [none] HJ partsupp.ps_suppkey = supplier.s_suppkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^lu"}} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000439"}}},{"s_nationkey":{"$not":{"$eq":19}}}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part
@@ -4746,10 +4746,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,2]}} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$in":["IRAN","UNITED STATES"]}},{"n_name":{"$not":{"$in":["MOZAMBIQUE","SAUDI ARABIA"]}}}]},{"n_regionkey":{"$in":[1,2]}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 6  
 Actual cardinality: 5  
@@ -4771,11 +4771,11 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,2]}} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$in":["IRAN","UNITED STATES"]}},{"n_name":{"$not":{"$in":["MOZAMBIQUE","SAUDI ARABIA"]}}}]},{"n_regionkey":{"$in":[1,2]}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$lte":-685.94}},{"s_nationkey":{"$in":[2,17]}}]},{"$nor":[{"s_nationkey":{"$eq":5}},{"s_acctbal":{"$gt":9166.95}},{"s_acctbal":{"$gt":9537.73}}]}]}
 ```
 Estimated cardinality: 22  
@@ -4801,15 +4801,15 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] INLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,2]}} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$in":["IRAN","UNITED STATES"]}},{"n_name":{"$not":{"$in":["MOZAMBIQUE","SAUDI ARABIA"]}}}]},{"n_regionkey":{"$in":[1,2]}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$lte":-685.94}},{"s_nationkey":{"$in":[2,17]}}]},{"$nor":[{"s_nationkey":{"$eq":5}},{"s_acctbal":{"$gt":9166.95}},{"s_acctbal":{"$gt":9537.73}}]}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lte":161.52}},{"ps_availqty":{"$lt":854}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 20  
 Actual cardinality: 6  
@@ -4838,17 +4838,17 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ nation_s.n_nationkey = s_nationkey
-          -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,2]}} 
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$in":["IRAN","UNITED STATES"]}},{"n_name":{"$not":{"$in":["MOZAMBIQUE","SAUDI ARABIA"]}}}]},{"n_regionkey":{"$in":[1,2]}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
-                  -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+                  -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$lte":-685.94}},{"s_nationkey":{"$in":[2,17]}}]},{"$nor":[{"s_nationkey":{"$eq":5}},{"s_acctbal":{"$gt":9166.95}},{"s_acctbal":{"$gt":9537.73}}]}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lte":161.52}},{"ps_availqty":{"$lt":854}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 20  
 Actual cardinality: 6  
@@ -4902,7 +4902,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ n_regionkey = r_regionkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"KENYA"}}},{"$nor":[{"n_name":{"$eq":"CANADA"}},{"n_regionkey":{"$eq":3}}]},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$in":["GERMANY","IRAQ","MOZAMBIQUE"]}}}]}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":1}}]}
 ```
@@ -4926,12 +4926,12 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ n_regionkey = r_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"KENYA"}}},{"$nor":[{"n_name":{"$eq":"CANADA"}},{"n_regionkey":{"$eq":3}}]},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$in":["GERMANY","IRAQ","MOZAMBIQUE"]}}}]}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":1}}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":3222.71}},{"s_acctbal":{"$not":{"$eq":868.36}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 6  
 Actual cardinality: 9  
@@ -4956,15 +4956,15 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ n_regionkey = r_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"KENYA"}}},{"$nor":[{"n_name":{"$eq":"CANADA"}},{"n_regionkey":{"$eq":3}}]},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$in":["GERMANY","IRAQ","MOZAMBIQUE"]}}}]}]} 
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":1}}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":3222.71}},{"s_acctbal":{"$not":{"$eq":868.36}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$gte":997.82}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 4  
@@ -4993,17 +4993,17 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_nationkey = s_nationkey
-          -> [none] NLJ n_regionkey = r_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
               -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"KENYA"}}},{"$nor":[{"n_name":{"$eq":"CANADA"}},{"n_regionkey":{"$eq":3}}]},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$in":["GERMANY","IRAQ","MOZAMBIQUE"]}}}]}]} 
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$nor":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":1}}]} 
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":3222.71}},{"s_acctbal":{"$not":{"$eq":868.36}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$gte":997.82}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 4  
@@ -5054,11 +5054,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_nationkey = c_nationkey
+INLJ supplier.s_nationkey = customer.c_nationkey
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":4663.08}},{"s_name":{"$eq":"Supplier#000000949"}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[23.0, 23.0]"]}
   -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_nationkey":{"$eq":23}},{"c_mktsegment":{"$not":{"$eq":"BUILDING"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
 ```
 Estimated cardinality: 475  
 Actual cardinality: 486  
@@ -5080,14 +5080,14 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ customer.c_custkey = o_custkey
-  -> [none] INLJ s_nationkey = c_nationkey
+INLJ customer.c_custkey = orders.o_custkey
+  -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":4663.08}},{"s_name":{"$eq":"Supplier#000000949"}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[23.0, 23.0]"]}
       -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_nationkey":{"$eq":23}},{"c_mktsegment":{"$not":{"$eq":"BUILDING"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_clerk":{"$not":{"$eq":"Clerk#000000567"}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
 ```
 Estimated cardinality: 4739  
 Actual cardinality: 4548  
@@ -5113,14 +5113,14 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ orders.o_orderkey = l_orderkey
-  -> [none] INLJ customer.c_custkey = o_custkey
-      -> [none] INLJ s_nationkey = c_nationkey
+  -> [none] INLJ customer.c_custkey = orders.o_custkey
+      -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":4663.08}},{"s_name":{"$eq":"Supplier#000000949"}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[23.0, 23.0]"]}
           -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_nationkey":{"$eq":23}},{"c_mktsegment":{"$not":{"$eq":"BUILDING"}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_clerk":{"$not":{"$eq":"Clerk#000000567"}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.lineitem l_commitdate_1 {"l_commitdate":["[new Date(-9223372036854775808), new Date(703123200000)]"]}
 ```
@@ -5176,10 +5176,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^egul"}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$lt":941.7}},{"ps_availqty":{"$gt":5124}},{"ps_availqty":{"$gte":756}}]},{"ps_availqty":{"$lte":854}},{"ps_comment":{"$regex":"^ "}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 6  
 Actual cardinality: 6  
@@ -5201,11 +5201,11 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ partsupp.ps_suppkey = s_suppkey
-  -> [none] INLJ p_partkey = ps_partkey
+HJ partsupp.ps_suppkey = supplier.s_suppkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^egul"}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$lt":941.7}},{"ps_availqty":{"$gt":5124}},{"ps_availqty":{"$gte":756}}]},{"ps_availqty":{"$lte":854}},{"ps_comment":{"$regex":"^ "}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$gt":4269.56}}
 ```
 Estimated cardinality: 3  
@@ -5231,12 +5231,12 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ supplier.s_nationkey = n_nationkey
-  -> [none] HJ partsupp.ps_suppkey = s_suppkey
-      -> [none] INLJ p_partkey = ps_partkey
+HJ supplier.s_nationkey = nation_s.n_nationkey
+  -> [none] HJ partsupp.ps_suppkey = supplier.s_suppkey
+      -> [none] INLJ p_partkey = partsupp.ps_partkey
           -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^egul"}} 
           -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$lt":941.7}},{"ps_availqty":{"$gt":5124}},{"ps_availqty":{"$gte":756}}]},{"ps_availqty":{"$lte":854}},{"ps_comment":{"$regex":"^ "}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$gt":4269.56}} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["FRANCE","RUSSIA"]}}}
 ```
@@ -5266,13 +5266,13 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_regionkey = r_regionkey
-  -> [none] HJ supplier.s_nationkey = n_nationkey
-      -> [none] HJ partsupp.ps_suppkey = s_suppkey
-          -> [none] INLJ p_partkey = ps_partkey
+HJ nation_s.n_regionkey = region_s.r_regionkey
+  -> [none] HJ supplier.s_nationkey = nation_s.n_nationkey
+      -> [none] HJ partsupp.ps_suppkey = supplier.s_suppkey
+          -> [none] INLJ p_partkey = partsupp.ps_partkey
               -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^egul"}} 
               -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$lt":941.7}},{"ps_availqty":{"$gt":5124}},{"ps_availqty":{"$gte":756}}]},{"ps_availqty":{"$lte":854}},{"ps_comment":{"$regex":"^ "}}]} 
-                  -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+                  -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$gt":4269.56}} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["FRANCE","RUSSIA"]}}} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"EUROPE"}}},{"r_name":{"$not":{"$eq":"MIDDLE EAST"}}}]}
@@ -5321,7 +5321,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["FRANCE","IRAQ"]}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
@@ -5347,12 +5347,12 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["FRANCE","IRAQ"]}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$eq":-707.02}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 16  
 Actual cardinality: 43  
@@ -5403,7 +5403,7 @@ db.customer.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ c_custkey = o_custkey
+HJ customer.c_custkey = orders.o_custkey
   -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_acctbal":{"$not":{"$gte":-540.14}}},{"c_name":{"$not":{"$eq":"Customer#000008556"}}},{"c_acctbal":{"$lte":4306.41}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.customer c_nationkey_1 {"c_nationkey":["[0.0, 0.0]"]}
   -> [orders] COLLSCAN: plan_stability_subjoin_cardinality_md.orders {"o_totalprice":{"$lte":42850.94}}
@@ -5429,12 +5429,12 @@ db.customer.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] HJ c_custkey = o_custkey
+  -> [none] HJ customer.c_custkey = orders.o_custkey
       -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_acctbal":{"$not":{"$gte":-540.14}}},{"c_name":{"$not":{"$eq":"Customer#000008556"}}},{"c_acctbal":{"$lte":4306.41}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.customer c_nationkey_1 {"c_nationkey":["[0.0, 0.0]"]}
       -> [orders] COLLSCAN: plan_stability_subjoin_cardinality_md.orders {"o_totalprice":{"$lte":42850.94}} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"l_shipmode":{"$not":{"$in":["AIR","FOB","MAIL","RAIL","REG AIR"]}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 924  
 Actual cardinality: 13  
@@ -5459,16 +5459,16 @@ db.customer.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ s_nationkey = customer.c_nationkey
+HJ supplier.s_nationkey = customer.c_nationkey
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[0.0, 0.0]"]}
   -> [none] INLJ orders.o_orderkey = l_orderkey
-      -> [none] HJ c_custkey = o_custkey
+      -> [none] HJ customer.c_custkey = orders.o_custkey
           -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_acctbal":{"$not":{"$gte":-540.14}}},{"c_name":{"$not":{"$eq":"Customer#000008556"}}},{"c_acctbal":{"$lte":4306.41}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.customer c_nationkey_1 {"c_nationkey":["[0.0, 0.0]"]}
           -> [orders] COLLSCAN: plan_stability_subjoin_cardinality_md.orders {"o_totalprice":{"$lte":42850.94}} 
       -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"l_shipmode":{"$not":{"$in":["AIR","FOB","MAIL","RAIL","REG AIR"]}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 1331  
 Actual cardinality: 468  
@@ -5553,7 +5553,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,4]}} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[1,4]}},{"n_name":{"$not":{"$in":["JAPAN","UNITED KINGDOM"]}}}]}
 ```
@@ -5577,8 +5577,8 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,4]}} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[1,4]}},{"n_name":{"$not":{"$in":["JAPAN","UNITED KINGDOM"]}}}]} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_nationkey":{"$not":{"$eq":2}}}
@@ -5607,8 +5607,8 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,4]}} 
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[1,4]}},{"n_name":{"$not":{"$in":["JAPAN","UNITED KINGDOM"]}}}]} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_nationkey":{"$not":{"$eq":2}}} 
@@ -5680,11 +5680,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"o_shippriority":{"$not":{"$gt":0}}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[17.0, 17.0]"]}
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$gte":969.52}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 88  
 Actual cardinality: 92  
@@ -5707,13 +5707,13 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"o_shippriority":{"$not":{"$gt":0}}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[17.0, 17.0]"]}
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$gte":969.52}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"$nor":[{"p_comment":{"$regex":"^ck"}},{"p_type":{"$regex":"^SMALL"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 72  
 Actual cardinality: 74  
@@ -5772,10 +5772,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^egul"}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$eq":705.79}},{"ps_availqty":{"$lte":4022}}]},{"ps_comment":{"$in":[{"$regex":"^ar d","$options":""},{"$regex":"^ ","$options":""}]}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 32  
 Actual cardinality: 23  
@@ -5797,13 +5797,13 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_partkey = l_partkey, p_partkey = l_partkey
-  -> [none] INLJ p_partkey = ps_partkey
+INLJ partsupp.ps_partkey = lineitem.l_partkey, p_partkey = lineitem.l_partkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^egul"}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$eq":705.79}},{"ps_availqty":{"$lte":4022}}]},{"ps_comment":{"$in":[{"$regex":"^ar d","$options":""},{"$regex":"^ ","$options":""}]}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"l_linenumber":{"$gte":3}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 412  
 Actual cardinality: 384  
@@ -5850,7 +5850,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ ps_partkey = p_partkey
+HJ partsupp.ps_partkey = p_partkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$eq":6218}},{"ps_comment":{"$in":[{"$regex":"^ nag","$options":""},{"$regex":"^t ","$options":""}]}}]},{"ps_availqty":{"$not":{"$gt":7214}}}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part
 ```
@@ -5874,12 +5874,12 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_partkey = l_partkey, p_partkey = l_partkey
-  -> [none] HJ ps_partkey = p_partkey
+INLJ partsupp.ps_partkey = lineitem.l_partkey, p_partkey = lineitem.l_partkey
+  -> [none] HJ partsupp.ps_partkey = p_partkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$eq":6218}},{"ps_comment":{"$in":[{"$regex":"^ nag","$options":""},{"$regex":"^t ","$options":""}]}}]},{"ps_availqty":{"$not":{"$gt":7214}}}]} 
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part 
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"$and":[{"l_linenumber":{"$gte":5}},{"l_shipmode":{"$in":["RAIL","REG AIR"]}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 567  
 Actual cardinality: 708  
@@ -5925,10 +5925,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":-609.59}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$nor":[{"ps_supplycost":{"$lt":354.85}},{"ps_comment":{"$regex":"^ pa"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 1749  
 Actual cardinality: 1782  
@@ -5951,10 +5951,10 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":-609.59}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$nor":[{"ps_supplycost":{"$lt":354.85}},{"ps_comment":{"$regex":"^ pa"}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_size":{"$not":{"$lte":28}}}
 ```
 Estimated cardinality: 786  
@@ -6003,11 +6003,11 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ n_nationkey = s_nationkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$not":{"$in":["ARGENTINA","EGYPT"]}}},{"n_name":{"$eq":"MOROCCO"}},{"n_regionkey":{"$eq":1}}]},{"n_name":{"$in":["CANADA","MOROCCO"]}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$eq":4111.07}},{"s_acctbal":{"$lte":9537.73}},{"s_acctbal":{"$lt":6113.96}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 2  
 Actual cardinality: 3  
@@ -6030,13 +6030,13 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ n_nationkey = s_nationkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$not":{"$in":["ARGENTINA","EGYPT"]}}},{"n_name":{"$eq":"MOROCCO"}},{"n_regionkey":{"$eq":1}}]},{"n_name":{"$in":["CANADA","MOROCCO"]}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$eq":4111.07}},{"s_acctbal":{"$lte":9537.73}},{"s_acctbal":{"$lt":6113.96}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 141  
 Actual cardinality: 240  
@@ -6109,10 +6109,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_name":{"$not":{"$eq":"AFRICA"}}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":3}},{"n_name":{"$not":{"$eq":"BRAZIL"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 5  
@@ -6134,11 +6134,11 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_name":{"$not":{"$eq":"AFRICA"}}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":3}},{"n_name":{"$not":{"$eq":"BRAZIL"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000326"}},{"s_nationkey":{"$eq":7}}]}
 ```
 Estimated cardinality: 152  
@@ -6164,15 +6164,15 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] INLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_name":{"$not":{"$eq":"AFRICA"}}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":3}},{"n_name":{"$not":{"$eq":"BRAZIL"}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000326"}},{"s_nationkey":{"$eq":7}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^ "}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 1612  
 Actual cardinality: 1613  
@@ -6201,15 +6201,15 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ nation_s.n_nationkey = s_nationkey
-          -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_name":{"$not":{"$eq":"AFRICA"}}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":3}},{"n_name":{"$not":{"$eq":"BRAZIL"}}}]} 
-                  -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+                  -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000326"}},{"s_nationkey":{"$eq":7}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^ "}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_mfgr":{"$not":{"$in":["Manufacturer#1","Manufacturer#2","Manufacturer#3"]}}}
 ```
 Estimated cardinality: 623  
@@ -6258,11 +6258,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$lte":-609.59}}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[2.0, 2.0]"]}
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$not":{"$lt":836.01}}},{"$nor":[{"ps_availqty":{"$lte":5069}},{"ps_availqty":{"$lt":1843}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 273  
 Actual cardinality: 255  
@@ -6285,11 +6285,11 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$lte":-609.59}}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[2.0, 2.0]"]}
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$not":{"$lt":836.01}}},{"$nor":[{"ps_availqty":{"$lte":5069}},{"ps_availqty":{"$lt":1843}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_mfgr":{"$not":{"$eq":"Manufacturer#3"}}}
 ```
 Estimated cardinality: 218  
@@ -6380,10 +6380,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^ions"}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lte":298}},{"ps_supplycost":{"$lt":707.48}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 5  
@@ -6405,13 +6405,13 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_suppkey = s_suppkey
-  -> [none] INLJ p_partkey = ps_partkey
+INLJ partsupp.ps_suppkey = supplier.s_suppkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^ions"}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lte":298}},{"ps_supplycost":{"$lt":707.48}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000547"}},{"s_name":{"$eq":"Supplier#000000906"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_suppkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 5  
@@ -6436,14 +6436,14 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ supplier.s_nationkey = n_nationkey
-  -> [none] INLJ partsupp.ps_suppkey = s_suppkey
-      -> [none] INLJ p_partkey = ps_partkey
+NLJ supplier.s_nationkey = nation_s.n_nationkey
+  -> [none] INLJ partsupp.ps_suppkey = supplier.s_suppkey
+      -> [none] INLJ p_partkey = partsupp.ps_partkey
           -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^ions"}} 
           -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lte":298}},{"ps_supplycost":{"$lt":707.48}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000547"}},{"s_name":{"$eq":"Supplier#000000906"}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_suppkey_1
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$in":[2,3]}}
 ```
 Estimated cardinality: 0  
@@ -6494,7 +6494,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"CANADA"}}},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":2}}]}]} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000290"}},{"s_nationkey":{"$eq":5}}]}
 ```
@@ -6518,8 +6518,8 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+HJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"CANADA"}}},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":2}}]}]} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000290"}},{"s_nationkey":{"$eq":5}}]} 
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$gt":5464}},{"ps_comment":{"$regex":"^p"}}]}
@@ -6548,8 +6548,8 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] HJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ n_nationkey = s_nationkey
+  -> [none] HJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$eq":"CANADA"}}},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":2}}]}]} 
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000290"}},{"s_nationkey":{"$eq":5}}]} 
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$gt":5464}},{"ps_comment":{"$regex":"^p"}}]} 
@@ -6600,7 +6600,7 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ s_nationkey = n_nationkey
+NLJ s_nationkey = nation_s.n_nationkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$eq":"Supplier#000000926"}} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_regionkey":{"$eq":3}},{"n_name":{"$in":["INDIA","KENYA","MOZAMBIQUE"]}},{"n_name":{"$not":{"$in":["CANADA","MOZAMBIQUE"]}}}]},{"n_name":{"$not":{"$eq":"ALGERIA"}}}]}
 ```
@@ -6624,8 +6624,8 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ nation_s.n_regionkey = r_regionkey
-  -> [none] NLJ s_nationkey = n_nationkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
+  -> [none] NLJ s_nationkey = nation_s.n_nationkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$eq":"Supplier#000000926"}} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_regionkey":{"$eq":3}},{"n_name":{"$in":["INDIA","KENYA","MOZAMBIQUE"]}},{"n_name":{"$not":{"$in":["CANADA","MOZAMBIQUE"]}}}]},{"n_name":{"$not":{"$eq":"ALGERIA"}}}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$not":{"$eq":3}}}]}
@@ -6675,7 +6675,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ ps_suppkey = s_suppkey
+HJ partsupp.ps_suppkey = supplier.s_suppkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^bea"}} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000103"}},{"s_acctbal":{"$gte":7448.46}}]},{"$nor":[{"s_acctbal":{"$eq":7888.41}},{"s_nationkey":{"$eq":7}}]},{"$nor":[{"s_name":{"$eq":"Supplier#000000803"}},{"o_shippriority":{"$gte":0}}]}]}
 ```
@@ -6700,11 +6700,11 @@ db.partsupp.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] HJ ps_suppkey = s_suppkey
+  -> [none] HJ partsupp.ps_suppkey = supplier.s_suppkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^bea"}} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000103"}},{"s_acctbal":{"$gte":7448.46}}]},{"$nor":[{"s_acctbal":{"$eq":7888.41}},{"s_nationkey":{"$eq":7}}]},{"$nor":[{"s_name":{"$eq":"Supplier#000000803"}},{"o_shippriority":{"$gte":0}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"$nor":[{"p_type":{"$eq":"MEDIUM ANODIZED NICKEL"}},{"p_name":{"$regex":"^b"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 29  
 Actual cardinality: 21  
@@ -6750,10 +6750,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":-686.97}},{"s_nationkey":{"$not":{"$eq":4}}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lt":7155}},{"ps_availqty":{"$gt":4947}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 451  
 Actual cardinality: 449  
@@ -6776,10 +6776,10 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lt":-686.97}},{"s_nationkey":{"$not":{"$eq":4}}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lt":7155}},{"ps_availqty":{"$gt":4947}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part
 ```
 Estimated cardinality: 451  
@@ -6866,10 +6866,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000145"}},{"s_acctbal":{"$gte":-942.73}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lt":6925}},{"ps_availqty":{"$not":{"$eq":298}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 222  
 Actual cardinality: 217  
@@ -6892,10 +6892,10 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000145"}},{"s_acctbal":{"$gte":-942.73}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lt":6925}},{"ps_availqty":{"$not":{"$eq":298}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"$nor":[{"p_type":{"$eq":"ECONOMY BRUSHED COPPER"}},{"p_comment":{"$regex":"^s"}}]}
 ```
 Estimated cardinality: 204  
@@ -6958,10 +6958,10 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ ps_partkey = p_partkey
+INLJ partsupp.ps_partkey = p_partkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lt":72.58}},{"$nor":[{"ps_availqty":{"$lt":9806}},{"ps_comment":{"$regex":"^i"}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 96  
@@ -6983,13 +6983,13 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_partkey = l_partkey, p_partkey = l_partkey
-  -> [none] INLJ ps_partkey = p_partkey
+INLJ partsupp.ps_partkey = lineitem.l_partkey, p_partkey = lineitem.l_partkey
+  -> [none] INLJ partsupp.ps_partkey = p_partkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lt":72.58}},{"$nor":[{"ps_availqty":{"$lt":9806}},{"ps_comment":{"$regex":"^i"}}]}]} 
       -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"$and":[{"l_linenumber":{"$not":{"$gt":6}}},{"$nor":[{"l_orderkey":{"$eq":342531}},{"l_suppkey":{"$eq":237}},{"l_suppkey":{"$eq":40}},{"l_linenumber":{"$lte":3}},{"l_shipdate":{"$lte":"1992-11-11T00:00:00.000Z"}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 7  
 Actual cardinality: 842  
@@ -7086,10 +7086,10 @@ db.customer.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ c_custkey = o_custkey
+INLJ customer.c_custkey = orders.o_custkey
   -> [customer] COLLSCAN: plan_stability_subjoin_cardinality_md.customer {"$and":[{"$or":[{"c_mktsegment":{"$in":["AUTOMOBILE","FURNITURE"]}},{"c_name":{"$in":["Customer#000002309","Customer#000013077"]}}]},{"c_name":{"$eq":"Customer#000010639"}}]} 
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$and":[{"o_orderdate":{"$lte":"1995-02-03T00:00:00.000Z"}},{"o_shippriority":{"$lte":0}},{"o_totalprice":{"$lte":116740.24}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
 ```
 Estimated cardinality: 2  
 Actual cardinality: 6  
@@ -7112,12 +7112,12 @@ db.customer.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] INLJ c_custkey = o_custkey
+  -> [none] INLJ customer.c_custkey = orders.o_custkey
       -> [customer] COLLSCAN: plan_stability_subjoin_cardinality_md.customer {"$and":[{"$or":[{"c_mktsegment":{"$in":["AUTOMOBILE","FURNITURE"]}},{"c_name":{"$in":["Customer#000002309","Customer#000013077"]}}]},{"c_name":{"$eq":"Customer#000010639"}}]} 
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$and":[{"o_orderdate":{"$lte":"1995-02-03T00:00:00.000Z"}},{"o_shippriority":{"$lte":0}},{"o_totalprice":{"$lte":116740.24}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"l_returnflag":{"$in":["N","R"]}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 6  
 Actual cardinality: 6  
@@ -7142,14 +7142,14 @@ db.customer.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ customer.c_nationkey = s_nationkey
+HJ customer.c_nationkey = supplier.s_nationkey
   -> [none] INLJ orders.o_orderkey = l_orderkey
-      -> [none] INLJ c_custkey = o_custkey
+      -> [none] INLJ customer.c_custkey = orders.o_custkey
           -> [customer] COLLSCAN: plan_stability_subjoin_cardinality_md.customer {"$and":[{"$or":[{"c_mktsegment":{"$in":["AUTOMOBILE","FURNITURE"]}},{"c_name":{"$in":["Customer#000002309","Customer#000013077"]}}]},{"c_name":{"$eq":"Customer#000010639"}}]} 
           -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$and":[{"o_orderdate":{"$lte":"1995-02-03T00:00:00.000Z"}},{"o_shippriority":{"$lte":0}},{"o_totalprice":{"$lte":116740.24}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
       -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"l_returnflag":{"$in":["N","R"]}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000119"}}}
 ```
 Estimated cardinality: 244  
@@ -7203,7 +7203,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"ROMANIA"}},{"n_name":{"$eq":"INDIA"}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[3.0, 3.0]"]}
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$lte":9524.84}}}
@@ -7228,13 +7228,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"ROMANIA"}},{"n_name":{"$eq":"INDIA"}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[3.0, 3.0]"]}
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$lte":9524.84}}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$not":{"$lt":2302}}},{"$nor":[{"ps_supplycost":{"$lte":892.51}},{"ps_supplycost":{"$lt":175.44}},{"ps_comment":{"$regex":"^ordi"}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 42  
 Actual cardinality: 27  
@@ -7260,15 +7260,15 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"ROMANIA"}},{"n_name":{"$eq":"INDIA"}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[3.0, 3.0]"]}
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$lte":9524.84}}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$not":{"$lt":2302}}},{"$nor":[{"ps_supplycost":{"$lte":892.51}},{"ps_supplycost":{"$lt":175.44}},{"ps_comment":{"$regex":"^ordi"}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 42  
 Actual cardinality: 27  
@@ -7333,10 +7333,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":2}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":2}},{"n_regionkey":{"$not":{"$eq":0}}},{"n_name":{"$not":{"$in":["ETHIOPIA","GERMANY","INDONESIA","JAPAN"]}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 3  
 Actual cardinality: 3  
@@ -7359,10 +7359,10 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":2}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":2}},{"n_regionkey":{"$not":{"$eq":0}}},{"n_name":{"$not":{"$in":["ETHIOPIA","GERMANY","INDONESIA","JAPAN"]}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$lte":7619.85}}}
 ```
 Estimated cardinality: 29  
@@ -7414,10 +7414,10 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ n_nationkey = s_nationkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"ARGENTINA"}},{"n_name":{"$not":{"$eq":"VIETNAM"}}}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_nationkey":{"$eq":20}},{"s_acctbal":{"$lt":-297.76}}]},{"$nor":[{"s_name":{"$eq":"Supplier#000000319"}},{"s_nationkey":{"$eq":20}},{"s_nationkey":{"$eq":21}},{"s_nationkey":{"$eq":21}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 2  
 Actual cardinality: 2  
@@ -7439,13 +7439,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"ARGENTINA"}},{"n_name":{"$not":{"$eq":"VIETNAM"}}}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_nationkey":{"$eq":20}},{"s_acctbal":{"$lt":-297.76}}]},{"$nor":[{"s_name":{"$eq":"Supplier#000000319"}},{"s_nationkey":{"$eq":20}},{"s_nationkey":{"$eq":21}},{"s_nationkey":{"$eq":21}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$not":{"$eq":6013}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 182  
 Actual cardinality: 160  
@@ -7471,13 +7471,13 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"ARGENTINA"}},{"n_name":{"$not":{"$eq":"VIETNAM"}}}]} 
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_nationkey":{"$eq":20}},{"s_acctbal":{"$lt":-297.76}}]},{"$nor":[{"s_name":{"$eq":"Supplier#000000319"}},{"s_nationkey":{"$eq":20}},{"s_nationkey":{"$eq":21}},{"s_nationkey":{"$eq":21}}]}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$not":{"$eq":6013}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_brand":{"$not":{"$in":["Brand#24","Brand#31","Brand#44"]}}}
 ```
 Estimated cardinality: 161  
@@ -7544,7 +7544,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ n_regionkey = r_regionkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$eq":"INDIA"}} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$not":{"$eq":3}}}]}
 ```
@@ -7569,11 +7569,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ n_regionkey = r_regionkey
+  -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$eq":"INDIA"}} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$not":{"$eq":3}}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_nationkey":{"$not":{"$eq":19}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 8  
 Actual cardinality: 47  
@@ -7620,7 +7620,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_regionkey = r_regionkey
+HJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$eq":"UNITED KINGDOM"}},{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$in":["JAPAN","RUSSIA","VIETNAM"]}}}]},{"n_name":{"$in":["ALGERIA","JORDAN"]}}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$eq":3}}]}
 ```
@@ -7645,11 +7645,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ n_regionkey = r_regionkey
+  -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$eq":"UNITED KINGDOM"}},{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$in":["JAPAN","RUSSIA","VIETNAM"]}}}]},{"n_name":{"$in":["ALGERIA","JORDAN"]}}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$eq":3}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$gt":4680.75}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 23  
 Actual cardinality: 13  
@@ -7700,7 +7700,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$in":["ROMANIA","SAUDI ARABIA"]}},{"n_regionkey":{"$in":[3,4]}}]},{"n_name":{"$not":{"$in":["CHINA","ETHIOPIA","UNITED STATES","VIETNAM"]}}}]} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000587"}},{"s_acctbal":{"$lte":6399.78}}]}
 ```
@@ -7724,12 +7724,12 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$in":["ROMANIA","SAUDI ARABIA"]}},{"n_regionkey":{"$in":[3,4]}}]},{"n_name":{"$not":{"$in":["CHINA","ETHIOPIA","UNITED STATES","VIETNAM"]}}}]} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000587"}},{"s_acctbal":{"$lte":6399.78}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lt":7155}},{"ps_comment":{"$regex":"^s. "}},{"ps_comment":{"$not":{"$regex":"^ "}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 59  
 Actual cardinality: 124  
@@ -7755,12 +7755,12 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$in":["ROMANIA","SAUDI ARABIA"]}},{"n_regionkey":{"$in":[3,4]}}]},{"n_name":{"$not":{"$in":["CHINA","ETHIOPIA","UNITED STATES","VIETNAM"]}}}]} 
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000587"}},{"s_acctbal":{"$lte":6399.78}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lt":7155}},{"ps_comment":{"$regex":"^s. "}},{"ps_comment":{"$not":{"$regex":"^ "}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_name":{"$regex":"^co"}}
 ```
 Estimated cardinality: 2  
@@ -7808,7 +7808,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":4}}]},{"r_name":{"$not":{"$eq":"AFRICA"}}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$eq":"VIETNAM"}},{"n_regionkey":{"$in":[2,4]}}]},{"n_name":{"$in":["JORDAN","UNITED STATES","VIETNAM"]}}]}
 ```
@@ -7833,11 +7833,11 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":4}}]},{"r_name":{"$not":{"$eq":"AFRICA"}}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$eq":"VIETNAM"}},{"n_regionkey":{"$in":[2,4]}}]},{"n_name":{"$in":["JORDAN","UNITED STATES","VIETNAM"]}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 16  
 Actual cardinality: 28  
@@ -7911,10 +7911,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_nationkey = c_nationkey
+INLJ supplier.s_nationkey = customer.c_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$eq":5704.81}} 
   -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_acctbal":{"$lte":2998.55}},{"$nor":[{"c_mktsegment":{"$eq":"AUTOMOBILE"}},{"c_mktsegment":{"$eq":"AUTOMOBILE"}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
 ```
 Estimated cardinality: 173  
 Actual cardinality: 186  
@@ -7936,13 +7936,13 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ customer.c_custkey = o_custkey
-  -> [none] INLJ s_nationkey = c_nationkey
+INLJ customer.c_custkey = orders.o_custkey
+  -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$eq":5704.81}} 
       -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_acctbal":{"$lte":2998.55}},{"$nor":[{"c_mktsegment":{"$eq":"AUTOMOBILE"}},{"c_mktsegment":{"$eq":"AUTOMOBILE"}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$and":[{"$or":[{"o_totalprice":{"$lt":37208.13}},{"o_shippriority":{"$gt":0}}]},{"$or":[{"o_totalprice":{"$lt":141506.52}},{"o_shippriority":{"$gt":0}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
 ```
 Estimated cardinality: 176  
 Actual cardinality: 177  
@@ -7968,15 +7968,15 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] INLJ customer.c_custkey = o_custkey
-      -> [none] INLJ s_nationkey = c_nationkey
+  -> [none] INLJ customer.c_custkey = orders.o_custkey
+      -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$eq":5704.81}} 
           -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_acctbal":{"$lte":2998.55}},{"$nor":[{"c_mktsegment":{"$eq":"AUTOMOBILE"}},{"c_mktsegment":{"$eq":"AUTOMOBILE"}}]}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$and":[{"$or":[{"o_totalprice":{"$lt":37208.13}},{"o_shippriority":{"$gt":0}}]},{"$or":[{"o_totalprice":{"$lt":141506.52}},{"o_shippriority":{"$gt":0}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"l_shipmode":{"$eq":"RAIL"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 89  
 Actual cardinality: 23  
@@ -8024,11 +8024,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$not":{"$eq":3222.71}}},{"s_acctbal":{"$gt":1209.3}},{"s_acctbal":{"$gte":1432.69}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[9.0, 9.0]"]}
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lte":7831}},{"ps_comment":{"$regex":"^ar"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 30  
 Actual cardinality: 34  
@@ -8051,13 +8051,13 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$not":{"$eq":3222.71}}},{"s_acctbal":{"$gt":1209.3}},{"s_acctbal":{"$gte":1432.69}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[9.0, 9.0]"]}
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lte":7831}},{"ps_comment":{"$regex":"^ar"}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_size":{"$not":{"$gt":40}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 23  
 Actual cardinality: 27  
@@ -8104,7 +8104,7 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ s_nationkey = n_nationkey
+HJ s_nationkey = nation_s.n_nationkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$in":["Supplier#000000085","Supplier#000000454"]}} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$nor":[{"n_name":{"$eq":"ARGENTINA"}},{"n_regionkey":{"$eq":4}}]},{"$nor":[{"n_name":{"$eq":"EGYPT"}},{"n_regionkey":{"$eq":2}},{"n_regionkey":{"$eq":4}}]}]}
 ```
@@ -8128,9 +8128,9 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = nation_s.n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$eq":"EUROPE"}} 
-  -> [none] HJ s_nationkey = n_nationkey
+  -> [none] HJ s_nationkey = nation_s.n_nationkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$in":["Supplier#000000085","Supplier#000000454"]}} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$nor":[{"n_name":{"$eq":"ARGENTINA"}},{"n_regionkey":{"$eq":4}}]},{"$nor":[{"n_name":{"$eq":"EGYPT"}},{"n_regionkey":{"$eq":2}},{"n_regionkey":{"$eq":4}}]}]}
 ```
@@ -8191,10 +8191,10 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ n_nationkey = s_nationkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$nor":[{"n_name":{"$eq":"JAPAN"}},{"n_name":{"$eq":"FRANCE"}}]},{"$nor":[{"n_name":{"$eq":"CANADA"}},{"n_name":{"$not":{"$in":["ARGENTINA","SAUDI ARABIA"]}}}]}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_nationkey":{"$eq":20}},{"s_acctbal":{"$gt":7182.24}},{"s_acctbal":{"$gte":-128.86}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 6  
 Actual cardinality: 5  
@@ -8217,12 +8217,12 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ n_nationkey = s_nationkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$nor":[{"n_name":{"$eq":"JAPAN"}},{"n_name":{"$eq":"FRANCE"}}]},{"$nor":[{"n_name":{"$eq":"CANADA"}},{"n_name":{"$not":{"$in":["ARGENTINA","SAUDI ARABIA"]}}}]}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_nationkey":{"$eq":20}},{"s_acctbal":{"$gt":7182.24}},{"s_acctbal":{"$gte":-128.86}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$not":{"$eq":6133}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 474  
 Actual cardinality: 400  
@@ -8270,10 +8270,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^li"}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lte":17.49}},{"ps_supplycost":{"$not":{"$gt":944.57}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 10  
@@ -8295,13 +8295,13 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_partkey = l_partkey, p_partkey = l_partkey
-  -> [none] INLJ p_partkey = ps_partkey
+INLJ partsupp.ps_partkey = lineitem.l_partkey, p_partkey = lineitem.l_partkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^li"}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lte":17.49}},{"ps_supplycost":{"$not":{"$gt":944.57}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"$and":[{"l_discount":{"$gte":0.02}},{"$nor":[{"l_linestatus":{"$eq":"O"}},{"l_linenumber":{"$lt":5}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 6  
 Actual cardinality: 20  
@@ -8350,7 +8350,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ ps_partkey = p_partkey
+HJ partsupp.ps_partkey = p_partkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_comment":{"$regex":"^s. "}},{"$nor":[{"ps_availqty":{"$lte":758}},{"ps_supplycost":{"$gt":705.79}},{"ps_comment":{"$regex":"^req"}}]},{"$nor":[{"ps_comment":{"$regex":"^. "}},{"ps_comment":{"$regex":"^ea"}}]}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_retailprice":{"$not":{"$gte":1103.19}}}
 ```
@@ -8374,8 +8374,8 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ partsupp.ps_suppkey = s_suppkey
-  -> [none] HJ ps_partkey = p_partkey
+HJ partsupp.ps_suppkey = supplier.s_suppkey
+  -> [none] HJ partsupp.ps_partkey = p_partkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_comment":{"$regex":"^s. "}},{"$nor":[{"ps_availqty":{"$lte":758}},{"ps_supplycost":{"$gt":705.79}},{"ps_comment":{"$regex":"^req"}}]},{"$nor":[{"ps_comment":{"$regex":"^. "}},{"ps_comment":{"$regex":"^ea"}}]}]} 
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_retailprice":{"$not":{"$gte":1103.19}}} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000556"}}},{"s_name":{"$not":{"$eq":"Supplier#000000046"}}},{"s_nationkey":{"$not":{"$eq":9}}}]}
@@ -8427,7 +8427,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ ps_partkey = p_partkey
+HJ partsupp.ps_partkey = p_partkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^b"}} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"$nor":[{"p_brand":{"$eq":"Brand#15"}},{"p_mfgr":{"$in":["Manufacturer#1","Manufacturer#3"]}}]}
 ```
@@ -8451,9 +8451,9 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ s_suppkey = partsupp.ps_suppkey
+HJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$gte":2800.6}},{"$nor":[{"o_clerk":{"$eq":"Clerk#000000062"}},{"o_orderpriority":{"$eq":"1-URGENT"}}]}]} 
-  -> [none] HJ ps_partkey = p_partkey
+  -> [none] HJ partsupp.ps_partkey = p_partkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^b"}} 
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"$nor":[{"p_brand":{"$eq":"Brand#15"}},{"p_mfgr":{"$in":["Manufacturer#1","Manufacturer#3"]}}]}
 ```
@@ -8480,11 +8480,11 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = supplier.s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"UNITED STATES"}},{"n_name":{"$eq":"CHINA"}}]} 
-  -> [none] HJ s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$gte":2800.6}},{"$nor":[{"o_clerk":{"$eq":"Clerk#000000062"}},{"o_orderpriority":{"$eq":"1-URGENT"}}]}]} 
-      -> [none] HJ ps_partkey = p_partkey
+      -> [none] HJ partsupp.ps_partkey = p_partkey
           -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^b"}} 
           -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"$nor":[{"p_brand":{"$eq":"Brand#15"}},{"p_mfgr":{"$in":["Manufacturer#1","Manufacturer#3"]}}]}
 ```
@@ -8532,10 +8532,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^x"}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$lt":892.51}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 338  
 Actual cardinality: 430  
@@ -8557,12 +8557,12 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ s_suppkey = partsupp.ps_suppkey
+HJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lt":958.07}} 
-  -> [none] INLJ p_partkey = ps_partkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^x"}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$lt":892.51}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 61  
 Actual cardinality: 74  
@@ -8610,7 +8610,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ ps_partkey = p_partkey
+HJ partsupp.ps_partkey = p_partkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$lt":240.39}},{"ps_comment":{"$regex":"^lu"}}]},{"ps_comment":{"$regex":"^ f"}}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_container":{"$in":["LG CAN","WRAP CAN","WRAP PACK"]}}
 ```
@@ -8634,12 +8634,12 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_partkey = l_partkey, p_partkey = l_partkey
-  -> [none] HJ ps_partkey = p_partkey
+INLJ partsupp.ps_partkey = lineitem.l_partkey, p_partkey = lineitem.l_partkey
+  -> [none] HJ partsupp.ps_partkey = p_partkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$lt":240.39}},{"ps_comment":{"$regex":"^lu"}}]},{"ps_comment":{"$regex":"^ f"}}]} 
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_container":{"$in":["LG CAN","WRAP CAN","WRAP PACK"]}} 
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"$and":[{"l_shipinstruct":{"$eq":"DELIVER IN PERSON"}},{"l_discount":{"$lte":0.09}},{"l_shipmode":{"$in":["RAIL","REG AIR"]}},{"l_tax":{"$not":{"$lte":0.06}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 9  
 Actual cardinality: 6  
@@ -8721,7 +8721,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ ps_suppkey = s_suppkey
+HJ partsupp.ps_suppkey = supplier.s_suppkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^aref"}} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":5704.81}}
 ```
@@ -8746,7 +8746,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] HJ ps_suppkey = s_suppkey
+  -> [none] HJ partsupp.ps_suppkey = supplier.s_suppkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^aref"}} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":5704.81}} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_size":{"$not":{"$eq":15}}}
@@ -8798,7 +8798,7 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ s_nationkey = n_nationkey
+NLJ supplier.s_nationkey = nation_s.n_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000836"}},{"o_orderpriority":{"$not":{"$eq":"5-LOW"}}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$not":{"$eq":0}}}
 ```
@@ -8822,12 +8822,12 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] NLJ s_nationkey = n_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] NLJ supplier.s_nationkey = nation_s.n_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000836"}},{"o_orderpriority":{"$not":{"$eq":"5-LOW"}}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$not":{"$eq":0}}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$gt":3160}},{"ps_availqty":{"$gt":9530}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 3  
 Actual cardinality: 3  
@@ -8853,14 +8853,14 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] NLJ s_nationkey = n_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] NLJ supplier.s_nationkey = nation_s.n_nationkey
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000836"}},{"o_orderpriority":{"$not":{"$eq":"5-LOW"}}}]} 
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$not":{"$eq":0}}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$gt":3160}},{"ps_availqty":{"$gt":9530}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_type":{"$not":{"$eq":"LARGE POLISHED COPPER"}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 3  
 Actual cardinality: 3  
@@ -8933,7 +8933,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$or":[{"n_name":{"$eq":"MOROCCO"}},{"n_name":{"$in":["CHINA","EGYPT"]}},{"n_regionkey":{"$in":[1,2]}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_nationkey":{"$eq":24}},{"s_acctbal":{"$gt":7082.37}}]},{"$or":[{"s_acctbal":{"$lt":8724.42}},{"s_name":{"$in":["Supplier#000000602","Supplier#000000928"]}}]}]}
@@ -8958,13 +8958,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$or":[{"n_name":{"$eq":"MOROCCO"}},{"n_name":{"$in":["CHINA","EGYPT"]}},{"n_regionkey":{"$in":[1,2]}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_nationkey":{"$eq":24}},{"s_acctbal":{"$gt":7082.37}}]},{"$or":[{"s_acctbal":{"$lt":8724.42}},{"s_name":{"$in":["Supplier#000000602","Supplier#000000928"]}}]}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lte":836.01}},{"ps_supplycost":{"$gt":498.13}},{"ps_comment":{"$regex":"^b"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 8  
 Actual cardinality: 7  
@@ -8990,15 +8990,15 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$or":[{"n_name":{"$eq":"MOROCCO"}},{"n_name":{"$in":["CHINA","EGYPT"]}},{"n_regionkey":{"$in":[1,2]}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_nationkey":{"$eq":24}},{"s_acctbal":{"$gt":7082.37}}]},{"$or":[{"s_acctbal":{"$lt":8724.42}},{"s_name":{"$in":["Supplier#000000602","Supplier#000000928"]}}]}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$lte":836.01}},{"ps_supplycost":{"$gt":498.13}},{"ps_comment":{"$regex":"^b"}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_type":{"$not":{"$eq":"STANDARD POLISHED BRASS"}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 7  
 Actual cardinality: 7  
@@ -9045,7 +9045,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ ps_partkey = p_partkey
+HJ partsupp.ps_partkey = p_partkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$not":{"$lte":485.1}}},{"ps_availqty":{"$not":{"$lt":9913}}}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^e"}}
 ```
@@ -9069,12 +9069,12 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_partkey = l_partkey, p_partkey = l_partkey
-  -> [none] HJ ps_partkey = p_partkey
+INLJ partsupp.ps_partkey = lineitem.l_partkey, p_partkey = lineitem.l_partkey
+  -> [none] HJ partsupp.ps_partkey = p_partkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$not":{"$lte":485.1}}},{"ps_availqty":{"$not":{"$lt":9913}}}]} 
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^e"}} 
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"$and":[{"l_shipmode":{"$in":["REG AIR","TRUCK"]}},{"l_orderkey":{"$not":{"$eq":555271}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 221  
 Actual cardinality: 264  
@@ -9198,7 +9198,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"ETHIOPIA"}},{"n_name":{"$eq":"JAPAN"}},{"n_name":{"$in":["GERMANY","KENYA","UNITED STATES"]}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[1.0, 1.0]"]}
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000137"}}}
@@ -9224,12 +9224,12 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"ETHIOPIA"}},{"n_name":{"$eq":"JAPAN"}},{"n_name":{"$in":["GERMANY","KENYA","UNITED STATES"]}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[1.0, 1.0]"]}
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000137"}}} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^y"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 327  
 Actual cardinality: 412  
@@ -9283,7 +9283,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ n_regionkey = r_regionkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$eq":"INDONESIA"}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$in":[1,2,3]}}]},{"r_regionkey":{"$eq":2}}]}
@@ -9308,13 +9308,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ n_regionkey = r_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$eq":"INDONESIA"}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$in":[1,2,3]}}]},{"r_regionkey":{"$eq":2}}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$eq":837.27}},{"s_name":{"$eq":"Supplier#000000201"}},{"s_acctbal":{"$lte":7174.74}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 2  
 Actual cardinality: 12  
@@ -9339,16 +9339,16 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ n_regionkey = r_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$eq":"INDONESIA"}} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$in":[1,2,3]}}]},{"r_regionkey":{"$eq":2}}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$eq":837.27}},{"s_name":{"$eq":"Supplier#000000201"}},{"s_acctbal":{"$lte":7174.74}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$nor":[{"ps_availqty":{"$eq":7854}},{"ps_supplycost":{"$gt":705.79}},{"ps_comment":{"$regex":"^bold"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 109  
 Actual cardinality: 676  
@@ -9377,16 +9377,16 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_nationkey = s_nationkey
-          -> [none] NLJ n_regionkey = r_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$eq":"INDONESIA"}} 
                   -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"AMERICA"}},{"r_regionkey":{"$in":[1,2,3]}}]},{"r_regionkey":{"$eq":2}}]} 
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$eq":837.27}},{"s_name":{"$eq":"Supplier#000000201"}},{"s_acctbal":{"$lte":7174.74}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$nor":[{"ps_availqty":{"$eq":7854}},{"ps_supplycost":{"$gt":705.79}},{"ps_comment":{"$regex":"^bold"}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_partkey":{"$not":{"$eq":15534}}}
 ```
 Estimated cardinality: 109  
@@ -9454,10 +9454,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_type":{"$eq":"PROMO BRUSHED NICKEL"}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$gt":257.33}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 279  
 Actual cardinality: 431  
@@ -9479,11 +9479,11 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ partsupp.ps_suppkey = s_suppkey
-  -> [none] INLJ p_partkey = ps_partkey
+HJ partsupp.ps_suppkey = supplier.s_suppkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_type":{"$eq":"PROMO BRUSHED NICKEL"}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$gt":257.33}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$gte":1050.66}},{"s_acctbal":{"$gte":1050.66}}]}
 ```
 Estimated cardinality: 226  
@@ -9509,13 +9509,13 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = supplier.s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"JAPAN"}},{"n_name":{"$in":["ARGENTINA","CANADA","RUSSIA"]}}]} 
-  -> [none] HJ partsupp.ps_suppkey = s_suppkey
-      -> [none] INLJ p_partkey = ps_partkey
+  -> [none] HJ partsupp.ps_suppkey = supplier.s_suppkey
+      -> [none] INLJ p_partkey = partsupp.ps_partkey
           -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_type":{"$eq":"PROMO BRUSHED NICKEL"}} 
           -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$gt":257.33}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$gte":1050.66}},{"s_acctbal":{"$gte":1050.66}}]}
 ```
 Estimated cardinality: 190  
@@ -9562,7 +9562,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$in":["AMERICA","MIDDLE EAST"]}} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$not":{"$eq":1}}}
 ```
@@ -9587,7 +9587,7 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$in":["AMERICA","MIDDLE EAST"]}} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_regionkey":{"$not":{"$eq":1}}} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000454"}}}
@@ -9639,10 +9639,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$not":{"$eq":1}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":3}},{"n_name":{"$not":{"$in":["ARGENTINA","CANADA"]}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 5  
 Actual cardinality: 5  
@@ -9664,11 +9664,11 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$not":{"$eq":1}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":3}},{"n_name":{"$not":{"$in":["ARGENTINA","CANADA"]}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$gte":1209.3}}}
 ```
 Estimated cardinality: 37  
@@ -9695,14 +9695,14 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$not":{"$eq":1}}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":3}},{"n_name":{"$not":{"$in":["ARGENTINA","CANADA"]}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$not":{"$gte":1209.3}}} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$not":{"$lte":7969}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 586  
 Actual cardinality: 769  
@@ -9756,10 +9756,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_nationkey = n_nationkey
+INLJ supplier.s_nationkey = nation_s.n_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000661"}},{"s_name":{"$not":{"$eq":"Supplier#000000200"}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$eq":"FRANCE"}}},{"n_regionkey":{"$not":{"$eq":3}}},{"n_regionkey":{"$not":{"$eq":2}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 1  
@@ -9781,11 +9781,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ nation_s.n_regionkey = r_regionkey
-  -> [none] INLJ s_nationkey = n_nationkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
+  -> [none] INLJ supplier.s_nationkey = nation_s.n_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000661"}},{"s_name":{"$not":{"$eq":"Supplier#000000200"}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$eq":"FRANCE"}}},{"n_regionkey":{"$not":{"$eq":3}}},{"n_regionkey":{"$not":{"$eq":2}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$eq":4}}]}
 ```
 Estimated cardinality: 0  
@@ -9811,15 +9811,15 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] NLJ nation_s.n_regionkey = r_regionkey
-      -> [none] INLJ s_nationkey = n_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
+      -> [none] INLJ supplier.s_nationkey = nation_s.n_nationkey
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000661"}},{"s_name":{"$not":{"$eq":"Supplier#000000200"}}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$eq":"FRANCE"}}},{"n_regionkey":{"$not":{"$eq":3}}},{"n_regionkey":{"$not":{"$eq":2}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$eq":4}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$nor":[{"ps_availqty":{"$eq":724}},{"ps_supplycost":{"$gt":548.54}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 5  
 Actual cardinality: 46  
@@ -9848,17 +9848,17 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] NLJ nation_s.n_regionkey = r_regionkey
-          -> [none] INLJ s_nationkey = n_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
+          -> [none] INLJ supplier.s_nationkey = nation_s.n_nationkey
               -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000661"}},{"s_name":{"$not":{"$eq":"Supplier#000000200"}}}]} 
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$eq":"FRANCE"}}},{"n_regionkey":{"$not":{"$eq":3}}},{"n_regionkey":{"$not":{"$eq":2}}}]} 
-                  -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
+                  -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_nationkey_1
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$eq":4}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$nor":[{"ps_availqty":{"$eq":724}},{"ps_supplycost":{"$gt":548.54}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"$nor":[{"p_mfgr":{"$not":{"$eq":"Manufacturer#2"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 9  
@@ -9949,7 +9949,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"CANADA"}}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000879"}}},{"$nor":[{"s_nationkey":{"$eq":22}},{"s_acctbal":{"$lt":2781.03}}]}]}
@@ -9975,12 +9975,12 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"CANADA"}}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000879"}}},{"$nor":[{"s_nationkey":{"$eq":22}},{"s_acctbal":{"$lt":2781.03}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^f"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 278  
 Actual cardinality: 258  
@@ -10059,10 +10059,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_name":{"$not":{"$eq":"EUROPE"}}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"$nor":[{"n_name":{"$eq":"MOZAMBIQUE"}},{"n_regionkey":{"$eq":2}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 2  
 Actual cardinality: 5  
@@ -10084,13 +10084,13 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_name":{"$not":{"$eq":"EUROPE"}}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"$nor":[{"n_name":{"$eq":"MOZAMBIQUE"}},{"n_regionkey":{"$eq":2}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":-942.73}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 1  
@@ -10116,15 +10116,15 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"r_name":{"$not":{"$eq":"EUROPE"}}},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":4}},{"$nor":[{"n_name":{"$eq":"MOZAMBIQUE"}},{"n_regionkey":{"$eq":2}}]}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":-942.73}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 32  
 Actual cardinality: 80  
@@ -10177,7 +10177,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ n_regionkey = r_regionkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"JAPAN"}},{"n_name":{"$not":{"$eq":"RUSSIA"}}},{"n_name":{"$not":{"$eq":"EGYPT"}}}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$eq":"ASIA"}}
 ```
@@ -10201,12 +10201,12 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ n_regionkey = r_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"JAPAN"}},{"n_name":{"$not":{"$eq":"RUSSIA"}}},{"n_name":{"$not":{"$eq":"EGYPT"}}}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$eq":"ASIA"}} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000527"}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 8  
 Actual cardinality: 41  
@@ -10231,15 +10231,15 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ n_regionkey = r_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"JAPAN"}},{"n_name":{"$not":{"$eq":"RUSSIA"}}},{"n_name":{"$not":{"$eq":"EGYPT"}}}]} 
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$eq":"ASIA"}} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000527"}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^ts "}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 5  
 Actual cardinality: 20  
@@ -10268,17 +10268,17 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_nationkey = s_nationkey
-          -> [none] NLJ n_regionkey = r_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
               -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"JAPAN"}},{"n_name":{"$not":{"$eq":"RUSSIA"}}},{"n_name":{"$not":{"$eq":"EGYPT"}}}]} 
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$eq":"ASIA"}} 
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000527"}}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^ts "}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 5  
 Actual cardinality: 20  
@@ -10327,7 +10327,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"ARGENTINA"}}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000137"}},{"s_nationkey":{"$in":[11,14]}}]},{"s_acctbal":{"$not":{"$gt":8561.72}}},{"$nor":[{"s_nationkey":{"$eq":7}},{"s_acctbal":{"$gt":5119.09}}]}]}
@@ -10353,12 +10353,12 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"ARGENTINA"}}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000137"}},{"s_nationkey":{"$in":[11,14]}}]},{"s_acctbal":{"$not":{"$gt":8561.72}}},{"$nor":[{"s_nationkey":{"$eq":7}},{"s_acctbal":{"$gt":5119.09}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$not":{"$lte":5124}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 401  
 Actual cardinality: 902  
@@ -10406,7 +10406,7 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ s_nationkey = n_nationkey
+HJ supplier.s_nationkey = nation_s.n_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000556"}},{"s_nationkey":{"$eq":3}}]},{"$or":[{"s_name":{"$eq":"Supplier#000000055"}},{"s_acctbal":{"$lt":-467.16}},{"s_acctbal":{"$gt":8512.48}}]},{"s_acctbal":{"$gte":6835.16}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[1,3]}},{"n_regionkey":{"$not":{"$eq":0}}}]}
 ```
@@ -10431,11 +10431,11 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ s_nationkey = n_nationkey
+  -> [none] HJ supplier.s_nationkey = nation_s.n_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000556"}},{"s_nationkey":{"$eq":3}}]},{"$or":[{"s_name":{"$eq":"Supplier#000000055"}},{"s_acctbal":{"$lt":-467.16}},{"s_acctbal":{"$gt":8512.48}}]},{"s_acctbal":{"$gte":6835.16}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[1,3]}},{"n_regionkey":{"$not":{"$eq":0}}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 128  
 Actual cardinality: 320  
@@ -10500,7 +10500,7 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ ps_partkey = p_partkey
+HJ partsupp.ps_partkey = p_partkey
   -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$eq":739.85}},{"ps_comment":{"$regex":"^ i"}}]},{"ps_comment":{"$not":{"$regex":"^si"}}}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"$and":[{"p_retailprice":{"$gt":1416.49}},{"p_size":{"$gt":22}}]}
 ```
@@ -10524,12 +10524,12 @@ db.partsupp.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_partkey = l_partkey, p_partkey = l_partkey
-  -> [none] HJ ps_partkey = p_partkey
+INLJ partsupp.ps_partkey = lineitem.l_partkey, p_partkey = lineitem.l_partkey
+  -> [none] HJ partsupp.ps_partkey = p_partkey
       -> [partsupp] COLLSCAN: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$eq":739.85}},{"ps_comment":{"$regex":"^ i"}}]},{"ps_comment":{"$not":{"$regex":"^si"}}}]} 
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"$and":[{"p_retailprice":{"$gt":1416.49}},{"p_size":{"$gt":22}}]} 
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"$and":[{"l_quantity":{"$gt":33}},{"l_shipinstruct":{"$in":["DELIVER IN PERSON","TAKE BACK RETURN"]}},{"$nor":[{"l_linenumber":{"$gt":3}},{"l_quantity":{"$gte":47}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 699  
 Actual cardinality: 508  
@@ -10581,7 +10581,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$in":[3,4]}}]},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"MIDDLE EAST"}}},{"r_regionkey":{"$not":{"$eq":2}}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":4}}},{"n_name":{"$not":{"$in":["IRAQ","MOROCCO","RUSSIA","VIETNAM"]}}},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":1}}]}]}
 ```
@@ -10605,8 +10605,8 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$in":[3,4]}}]},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"MIDDLE EAST"}}},{"r_regionkey":{"$not":{"$eq":2}}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":4}}},{"n_name":{"$not":{"$in":["IRAQ","MOROCCO","RUSSIA","VIETNAM"]}}},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":1}}]}]} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":958.07}},{"s_acctbal":{"$lte":-609.59}}]}
@@ -10635,13 +10635,13 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$in":[3,4]}}]},{"r_name":{"$not":{"$eq":"AMERICA"}}},{"r_name":{"$not":{"$eq":"MIDDLE EAST"}}},{"r_regionkey":{"$not":{"$eq":2}}}]} 
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":4}}},{"n_name":{"$not":{"$in":["IRAQ","MOROCCO","RUSSIA","VIETNAM"]}}},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":1}}]}]} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":958.07}},{"s_acctbal":{"$lte":-609.59}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$not":{"$regex":"^d"}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 511  
 Actual cardinality: 791  
@@ -10693,7 +10693,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$in":["ETHIOPIA","MOROCCO","ROMANIA"]}}},{"$nor":[{"n_name":{"$eq":"KENYA"}},{"n_regionkey":{"$eq":2}}]}]} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$gt":2152.23}},{"s_acctbal":{"$gte":167.56}}]},{"$nor":[{"s_nationkey":{"$eq":2}},{"s_acctbal":{"$lt":6741.18}},{"s_acctbal":{"$gt":7307.62}}]}]}
 ```
@@ -10717,12 +10717,12 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$in":["ETHIOPIA","MOROCCO","ROMANIA"]}}},{"$nor":[{"n_name":{"$eq":"KENYA"}},{"n_regionkey":{"$eq":2}}]}]} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$gt":2152.23}},{"s_acctbal":{"$gte":167.56}}]},{"$nor":[{"s_nationkey":{"$eq":2}},{"s_acctbal":{"$lt":6741.18}},{"s_acctbal":{"$gt":7307.62}}]}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$lt":4038}},{"ps_comment":{"$regex":"^ts i"}}]},{"ps_comment":{"$not":{"$regex":"^sly"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 921  
 Actual cardinality: 768  
@@ -10749,12 +10749,12 @@ Subjoin plan:
 ```
 HJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^ousl"}} 
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$in":["ETHIOPIA","MOROCCO","ROMANIA"]}}},{"$nor":[{"n_name":{"$eq":"KENYA"}},{"n_regionkey":{"$eq":2}}]}]} 
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$gt":2152.23}},{"s_acctbal":{"$gte":167.56}}]},{"$nor":[{"s_nationkey":{"$eq":2}},{"s_acctbal":{"$lt":6741.18}},{"s_acctbal":{"$gt":7307.62}}]}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$lt":4038}},{"ps_comment":{"$regex":"^ts i"}}]},{"ps_comment":{"$not":{"$regex":"^sly"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 4  
@@ -10803,10 +10803,10 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ r_regionkey = n_regionkey
+INLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":2}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
 ```
 Estimated cardinality: 3  
 Actual cardinality: 5  
@@ -10828,13 +10828,13 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] INLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":2}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_nationkey":{"$not":{"$eq":8}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 114  
 Actual cardinality: 179  
@@ -10860,15 +10860,15 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] INLJ r_regionkey = n_regionkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] INLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$not":{"$eq":1}}},{"n_regionkey":{"$not":{"$eq":2}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.nation n_regionkey_1
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_nationkey":{"$not":{"$eq":8}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^ly "}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 260  
 Actual cardinality: 355  
@@ -10914,10 +10914,10 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ n_nationkey = s_nationkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"ROMANIA"}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$gt":5364.99}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 17  
 Actual cardinality: 13  
@@ -10940,12 +10940,12 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ n_nationkey = s_nationkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"ROMANIA"}},{"n_regionkey":{"$not":{"$eq":4}}}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$gt":5364.99}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$gte":9209}},{"ps_supplycost":{"$gte":773.39}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 18  
 Actual cardinality: 18  
@@ -10998,7 +10998,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"EUROPE"}},{"$nor":[{"r_regionkey":{"$eq":0}},{"r_regionkey":{"$eq":1}}]},{"$nor":[{"r_regionkey":{"$eq":2}},{"r_regionkey":{"$eq":2}}]}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"IRAN"}}}
 ```
@@ -11022,8 +11022,8 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"EUROPE"}},{"$nor":[{"r_regionkey":{"$eq":0}},{"r_regionkey":{"$eq":1}}]},{"$nor":[{"r_regionkey":{"$eq":2}},{"r_regionkey":{"$eq":2}}]}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"IRAN"}}} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000390"}}}
@@ -11051,9 +11051,9 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ r_regionkey = n_regionkey
+HJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"EUROPE"}},{"$nor":[{"r_regionkey":{"$eq":0}},{"r_regionkey":{"$eq":1}}]},{"$nor":[{"r_regionkey":{"$eq":2}},{"r_regionkey":{"$eq":2}}]}]} 
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"IRAN"}}} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000390"}}} 
@@ -11086,9 +11086,9 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] HJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ nation_s.n_nationkey = s_nationkey
-          -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] HJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"EUROPE"}},{"$nor":[{"r_regionkey":{"$eq":0}},{"r_regionkey":{"$eq":1}}]},{"$nor":[{"r_regionkey":{"$eq":2}},{"r_regionkey":{"$eq":2}}]}]} 
               -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$eq":"IRAN"}}} 
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000390"}}} 
@@ -11140,7 +11140,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$in":["ETHIOPIA","FRANCE"]}}},{"n_name":{"$not":{"$in":["ETHIOPIA","JORDAN"]}}}]} 
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000558"}},{"s_acctbal":{"$gte":10.33}}]},{"$nor":[{"s_nationkey":{"$eq":11}},{"s_acctbal":{"$lte":9747.16}}]}]}
 ```
@@ -11165,11 +11165,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$in":["ETHIOPIA","FRANCE"]}}},{"n_name":{"$not":{"$in":["ETHIOPIA","JORDAN"]}}}]} 
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000558"}},{"s_acctbal":{"$gte":10.33}}]},{"$nor":[{"s_nationkey":{"$eq":11}},{"s_acctbal":{"$lte":9747.16}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$not":{"$gte":724}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 85  
 Actual cardinality: 136  
@@ -11255,7 +11255,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_regionkey":{"$eq":1}},{"r_name":{"$in":["AFRICA","EUROPE","MIDDLE EAST"]}}]},{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$not":{"$eq":2}}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_regionkey":{"$eq":0}},{"n_name":{"$in":["INDONESIA","JORDAN","KENYA"]}}]},{"n_name":{"$not":{"$eq":"IRAQ"}}}]}
 ```
@@ -11280,11 +11280,11 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_regionkey":{"$eq":1}},{"r_name":{"$in":["AFRICA","EUROPE","MIDDLE EAST"]}}]},{"r_name":{"$eq":"MIDDLE EAST"}},{"r_regionkey":{"$not":{"$eq":2}}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_regionkey":{"$eq":0}},{"n_name":{"$in":["INDONESIA","JORDAN","KENYA"]}}]},{"n_name":{"$not":{"$eq":"IRAQ"}}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 56  
 Actual cardinality: 28  
@@ -11332,11 +11332,11 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ n_nationkey = s_nationkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":3}}]},{"n_name":{"$eq":"JAPAN"}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000556"}}},{"s_acctbal":{"$not":{"$gt":1209.3}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 8  
 Actual cardinality: 9  
@@ -11359,13 +11359,13 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ n_nationkey = s_nationkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":3}}]},{"n_name":{"$eq":"JAPAN"}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000556"}}},{"s_acctbal":{"$not":{"$gt":1209.3}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^ar "}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 6  
@@ -11411,10 +11411,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_suppkey = ps_suppkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"o_totalprice":{"$not":{"$lte":47090.46}}},{"s_acctbal":{"$not":{"$gt":167.56}}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$gte":210.63}},{"ps_comment":{"$regex":"^ pac"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 23  
 Actual cardinality: 27  
@@ -11437,12 +11437,12 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ s_suppkey = ps_suppkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"o_totalprice":{"$not":{"$lte":47090.46}}},{"s_acctbal":{"$not":{"$gt":167.56}}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$gte":210.63}},{"ps_comment":{"$regex":"^ pac"}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"$nor":[{"p_mfgr":{"$eq":"Manufacturer#5"}},{"p_partkey":{"$eq":14703}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 19  
 Actual cardinality: 24  
@@ -11493,7 +11493,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ n_regionkey = r_regionkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[0,3,4]}},{"$nor":[{"n_name":{"$eq":"JAPAN"}},{"n_regionkey":{"$eq":1}}]},{"$nor":[{"n_regionkey":{"$eq":1}},{"n_name":{"$not":{"$in":["EGYPT","VIETNAM"]}}}]}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$in":[0,3,4]}},{"r_name":{"$not":{"$eq":"EUROPE"}}}]}
 ```
@@ -11517,12 +11517,12 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ n_regionkey = r_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[0,3,4]}},{"$nor":[{"n_name":{"$eq":"JAPAN"}},{"n_regionkey":{"$eq":1}}]},{"$nor":[{"n_regionkey":{"$eq":1}},{"n_name":{"$not":{"$in":["EGYPT","VIETNAM"]}}}]}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$in":[0,3,4]}},{"r_name":{"$not":{"$eq":"EUROPE"}}}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":-707.02}},{"$nor":[{"s_nationkey":{"$eq":22}},{"s_acctbal":{"$gt":747.88}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 2  
@@ -11548,14 +11548,14 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ n_regionkey = r_regionkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[0,3,4]}},{"$nor":[{"n_name":{"$eq":"JAPAN"}},{"n_regionkey":{"$eq":1}}]},{"$nor":[{"n_regionkey":{"$eq":1}},{"n_name":{"$not":{"$in":["EGYPT","VIETNAM"]}}}]}]} 
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$in":[0,3,4]}},{"r_name":{"$not":{"$eq":"EUROPE"}}}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$lte":-707.02}},{"$nor":[{"s_nationkey":{"$eq":22}},{"s_acctbal":{"$gt":747.88}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$not":{"$regex":"^fin"}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 64  
 Actual cardinality: 159  
@@ -11608,7 +11608,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$in":["IRAN","MOZAMBIQUE"]}}},{"$nor":[{"n_name":{"$eq":"ARGENTINA"}},{"n_regionkey":{"$eq":2}}]}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$gt":1432.69}},{"s_acctbal":{"$not":{"$gte":7448.46}}}]}
@@ -11633,13 +11633,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$in":["IRAN","MOZAMBIQUE"]}}},{"$nor":[{"n_name":{"$eq":"ARGENTINA"}},{"n_regionkey":{"$eq":2}}]}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$gt":1432.69}},{"s_acctbal":{"$not":{"$gte":7448.46}}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$lt":3930}},{"ps_supplycost":{"$gt":889.05}}]},{"$or":[{"ps_availqty":{"$gte":6415}},{"ps_comment":{"$regex":"^th"}}]},{"ps_supplycost":{"$not":{"$gt":670.76}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 40  
 Actual cardinality: 32  
@@ -11665,15 +11665,15 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] HJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$not":{"$in":["IRAN","MOZAMBIQUE"]}}},{"$nor":[{"n_name":{"$eq":"ARGENTINA"}},{"n_regionkey":{"$eq":2}}]}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$gt":1432.69}},{"s_acctbal":{"$not":{"$gte":7448.46}}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$lt":3930}},{"ps_supplycost":{"$gt":889.05}}]},{"$or":[{"ps_availqty":{"$gte":6415}},{"ps_comment":{"$regex":"^th"}}]},{"ps_supplycost":{"$not":{"$gt":670.76}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_name":{"$regex":"^bisq"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 1  
@@ -11732,7 +11732,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$not":{"$eq":"AFRICA"}}} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":2}}},{"$nor":[{"n_name":{"$eq":"CANADA"}},{"n_regionkey":{"$eq":1}}]}]}
 ```
@@ -11757,7 +11757,7 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_name":{"$not":{"$eq":"AFRICA"}}} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":2}}},{"$nor":[{"n_name":{"$eq":"CANADA"}},{"n_regionkey":{"$eq":1}}]}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000783"}},{"s_acctbal":{"$gt":-685.94}}]}
@@ -11806,7 +11806,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_regionkey":{"$eq":3}},{"r_name":{"$in":["MIDDLE EAST"]}}]},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_name":{"$eq":"MIDDLE EAST"}}]}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$not":{"$in":["FRANCE","INDONESIA","IRAQ"]}}}]}
 ```
@@ -11831,11 +11831,11 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"$or":[{"r_regionkey":{"$eq":3}},{"r_name":{"$in":["MIDDLE EAST"]}}]},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_name":{"$eq":"MIDDLE EAST"}}]}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$not":{"$in":["FRANCE","INDONESIA","IRAQ"]}}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000290"}},{"s_acctbal":{"$gt":7619.85}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 19  
 Actual cardinality: 29  
@@ -11883,7 +11883,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["FRANCE","KENYA"]}}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000103"}},{"s_nationkey":{"$eq":2}},{"s_acctbal":{"$lte":8561.72}}]},{"$nor":[{"s_name":{"$eq":"Supplier#000000928"}},{"s_acctbal":{"$gt":4327.86}},{"s_acctbal":{"$gte":-609.59}}]}]}
@@ -11909,12 +11909,12 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$not":{"$in":["FRANCE","KENYA"]}}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000103"}},{"s_nationkey":{"$eq":2}},{"s_acctbal":{"$lte":8561.72}}]},{"$nor":[{"s_name":{"$eq":"Supplier#000000928"}},{"s_acctbal":{"$gt":4327.86}},{"s_acctbal":{"$gte":-609.59}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 528  
 Actual cardinality: 640  
@@ -11968,7 +11968,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"EUROPE"}},{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["ROMANIA","RUSSIA"]}} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[3.0, 3.0]"]}
@@ -11993,13 +11993,13 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"EUROPE"}},{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["ROMANIA","RUSSIA"]}} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[3.0, 3.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":3580.35}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 7  
 Actual cardinality: 33  
@@ -12024,16 +12024,16 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"EUROPE"}},{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["ROMANIA","RUSSIA"]}} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[3.0, 3.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":3580.35}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lt":9806}},{"ps_supplycost":{"$gt":164.22}},{"$nor":[{"ps_availqty":{"$gte":5275}},{"ps_comment":{"$regex":"^fil"}},{"ps_comment":{"$regex":"^s"}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 221  
 Actual cardinality: 1012  
@@ -12062,16 +12062,16 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_nationkey = s_nationkey
-          -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"EUROPE"}},{"r_name":{"$eq":"EUROPE"}},{"r_regionkey":{"$eq":3}}]} 
               -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"n_name":{"$in":["ROMANIA","RUSSIA"]}} 
                   -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[3.0, 3.0]"]}
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":3580.35}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_availqty":{"$lt":9806}},{"ps_supplycost":{"$gt":164.22}},{"$nor":[{"ps_availqty":{"$gte":5275}},{"ps_comment":{"$regex":"^fil"}},{"ps_comment":{"$regex":"^s"}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_name":{"$regex":"^h"}}
 ```
 Estimated cardinality: 5  
@@ -12123,10 +12123,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^rio"}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_comment":{"$not":{"$regex":"^ si"}}},{"$nor":[{"ps_availqty":{"$eq":1972}},{"ps_availqty":{"$gte":9410}}]}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 354  
 Actual cardinality: 415  
@@ -12148,11 +12148,11 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ partsupp.ps_suppkey = s_suppkey
-  -> [none] INLJ p_partkey = ps_partkey
+HJ partsupp.ps_suppkey = supplier.s_suppkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^rio"}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_comment":{"$not":{"$regex":"^ si"}}},{"$nor":[{"ps_availqty":{"$eq":1972}},{"ps_availqty":{"$gte":9410}}]}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000904"}}},{"s_name":{"$not":{"$eq":"Supplier#000000162"}}}]}
 ```
 Estimated cardinality: 353  
@@ -12178,14 +12178,14 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = supplier.s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_regionkey":{"$eq":2}},{"n_regionkey":{"$eq":1}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
-  -> [none] HJ partsupp.ps_suppkey = s_suppkey
-      -> [none] INLJ p_partkey = ps_partkey
+  -> [none] HJ partsupp.ps_suppkey = supplier.s_suppkey
+      -> [none] INLJ p_partkey = partsupp.ps_partkey
           -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^rio"}} 
           -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_comment":{"$not":{"$regex":"^ si"}}},{"$nor":[{"ps_availqty":{"$eq":1972}},{"ps_availqty":{"$gte":9410}}]}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$not":{"$eq":"Supplier#000000904"}}},{"s_name":{"$not":{"$eq":"Supplier#000000162"}}}]}
 ```
 Estimated cardinality: 71  
@@ -12233,7 +12233,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_regionkey = r_regionkey
+HJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$in":["CANADA","ETHIOPIA","JAPAN"]}},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":0}}]}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$not":{"$eq":2}}},{"$nor":[{"r_regionkey":{"$eq":4}},{"r_regionkey":{"$eq":3}}]}]}
 ```
@@ -12258,11 +12258,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ n_regionkey = r_regionkey
+  -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$in":["CANADA","ETHIOPIA","JAPAN"]}},{"$nor":[{"n_regionkey":{"$eq":4}},{"n_regionkey":{"$eq":0}}]}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$not":{"$eq":2}}},{"$nor":[{"r_regionkey":{"$eq":4}},{"r_regionkey":{"$eq":3}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000920"}},{"s_acctbal":{"$gt":3222.71}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 13  
 Actual cardinality: 12  
@@ -12308,7 +12308,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_regionkey = r_regionkey
+HJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$in":["JAPAN","SAUDI ARABIA"]}},{"n_regionkey":{"$in":[2,4]}}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$in":[2,4]}},{"r_name":{"$not":{"$eq":"EUROPE"}}}]}
 ```
@@ -12333,11 +12333,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ n_regionkey = r_regionkey
+  -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$in":["JAPAN","SAUDI ARABIA"]}},{"n_regionkey":{"$in":[2,4]}}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$in":[2,4]}},{"r_name":{"$not":{"$eq":"EUROPE"}}}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_nationkey":{"$eq":15}},{"s_acctbal":{"$gte":-609.59}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 3  
@@ -12384,7 +12384,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_regionkey = r_regionkey
+HJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$in":["INDIA","JORDAN","KENYA"]}},{"$nor":[{"n_regionkey":{"$eq":1}},{"n_regionkey":{"$eq":4}}]}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"MIDDLE EAST"}}},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_name":{"$eq":"AFRICA"}}]}]}
 ```
@@ -12409,11 +12409,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ n_regionkey = r_regionkey
+  -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$in":["INDIA","JORDAN","KENYA"]}},{"$nor":[{"n_regionkey":{"$eq":1}},{"n_regionkey":{"$eq":4}}]}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$not":{"$eq":"MIDDLE EAST"}}},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_name":{"$eq":"AFRICA"}}]}]} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_name":{"$eq":"Supplier#000000517"}},{"s_acctbal":{"$gte":10.33}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 5  
@@ -12464,10 +12464,10 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ n_nationkey = s_nationkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"CHINA"}},{"n_name":{"$not":{"$in":["EGYPT","MOROCCO","UNITED KINGDOM"]}}}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":8436.92}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 34  
 Actual cardinality: 46  
@@ -12489,13 +12489,13 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ n_nationkey = s_nationkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"CHINA"}},{"n_name":{"$not":{"$in":["EGYPT","MOROCCO","UNITED KINGDOM"]}}}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":8436.92}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$lt":780.26}},{"ps_supplycost":{"$gte":636.17}},{"ps_comment":{"$in":[{"$regex":"^ f","$options":""},{"$regex":"^hin","$options":""}]}}]},{"$or":[{"ps_supplycost":{"$lt":977.14}},{"ps_comment":{"$regex":"^s "}}]},{"ps_supplycost":{"$not":{"$eq":184.87}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 2670  
 Actual cardinality: 3599  
@@ -12522,13 +12522,13 @@ Subjoin plan:
 ```
 HJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_brand":{"$eq":"Brand#22"}} 
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ n_nationkey = s_nationkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$eq":"CHINA"}},{"n_name":{"$not":{"$in":["EGYPT","MOROCCO","UNITED KINGDOM"]}}}]} 
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lte":8436.92}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$lt":780.26}},{"ps_supplycost":{"$gte":636.17}},{"ps_comment":{"$in":[{"$regex":"^ f","$options":""},{"$regex":"^hin","$options":""}]}}]},{"$or":[{"ps_supplycost":{"$lt":977.14}},{"ps_comment":{"$regex":"^s "}}]},{"ps_supplycost":{"$not":{"$eq":184.87}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 108  
 Actual cardinality: 121  
@@ -12574,10 +12574,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^usu"}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$not":{"$lt":3991}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 272  
 Actual cardinality: 94  
@@ -12599,12 +12599,12 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ s_suppkey = partsupp.ps_suppkey
+HJ supplier.s_suppkey = partsupp.ps_suppkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$gte":7337.45}},{"$nor":[{"s_name":{"$eq":"Supplier#000000478"}},{"s_nationkey":{"$eq":18}}]}]} 
-  -> [none] INLJ p_partkey = ps_partkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^usu"}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$not":{"$lt":3991}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 62  
 Actual cardinality: 16  
@@ -12652,10 +12652,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^lit"}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$eq":9578}},{"ps_availqty":{"$lt":8052}}]},{"ps_supplycost":{"$gt":587.19}},{"ps_comment":{"$regex":"^f"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 3  
 Actual cardinality: 3  
@@ -12677,13 +12677,13 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_partkey = l_partkey, p_partkey = l_partkey
-  -> [none] INLJ p_partkey = ps_partkey
+INLJ partsupp.ps_partkey = lineitem.l_partkey, p_partkey = lineitem.l_partkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_comment":{"$regex":"^lit"}} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_availqty":{"$eq":9578}},{"ps_availqty":{"$lt":8052}}]},{"ps_supplycost":{"$gt":587.19}},{"ps_comment":{"$regex":"^f"}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"$and":[{"l_shipinstruct":{"$eq":"TAKE BACK RETURN"}},{"l_shipdate":{"$gte":"1997-06-13T00:00:00.000Z"}},{"l_shipmode":{"$in":["AIR","FOB","MAIL","SHIP"]}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 2  
 Actual cardinality: 2  
@@ -12747,7 +12747,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ r_regionkey = n_regionkey
+HJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$not":{"$eq":4}}} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$in":["IRAQ","JAPAN","MOROCCO"]}}}]},{"$nor":[{"n_name":{"$eq":"MOZAMBIQUE"}},{"n_regionkey":{"$eq":1}}]},{"$nor":[{"n_name":{"$eq":"GERMANY"}},{"n_regionkey":{"$eq":2}}]}]}
 ```
@@ -12772,7 +12772,7 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ r_regionkey = n_regionkey
+  -> [none] HJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$not":{"$eq":4}}} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_regionkey":{"$eq":4}},{"n_name":{"$not":{"$in":["IRAQ","JAPAN","MOROCCO"]}}}]},{"$nor":[{"n_name":{"$eq":"MOZAMBIQUE"}},{"n_regionkey":{"$eq":1}}]},{"$nor":[{"n_name":{"$eq":"GERMANY"}},{"n_regionkey":{"$eq":2}}]}]} 
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000788"}}}
@@ -12836,7 +12836,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":2}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"VIETNAM"}},{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$eq":4}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
@@ -12861,13 +12861,13 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":2}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"VIETNAM"}},{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$eq":4}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000783"}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 32  
 Actual cardinality: 186  
@@ -12893,15 +12893,15 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_name":{"$eq":"ASIA"}},{"r_regionkey":{"$eq":2}},{"r_regionkey":{"$not":{"$eq":0}}}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$eq":"VIETNAM"}},{"n_regionkey":{"$eq":0}},{"n_regionkey":{"$eq":4}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[2.0, 2.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_name":{"$not":{"$eq":"Supplier#000000783"}}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^ bli"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 15  
 Actual cardinality: 54  
@@ -12955,7 +12955,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$in":[3,4]}}]} 
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[3,4]}},{"n_name":{"$not":{"$in":["GERMANY","KENYA","SAUDI ARABIA"]}}}]}
 ```
@@ -12979,12 +12979,12 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$in":[3,4]}}]} 
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[3,4]}},{"n_name":{"$not":{"$in":["GERMANY","KENYA","SAUDI ARABIA"]}}}]} 
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$eq":7844.41}},{"s_acctbal":{"$gte":8210.13}}]},{"s_name":{"$not":{"$eq":"Supplier#000000921"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 10  
 Actual cardinality: 21  
@@ -13009,15 +13009,15 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ r_regionkey = n_regionkey
+INLJ supplier.s_suppkey = partsupp.ps_suppkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$in":[3,4]}}]} 
           -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[3,4]}},{"n_name":{"$not":{"$in":["GERMANY","KENYA","SAUDI ARABIA"]}}}]} 
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$eq":7844.41}},{"s_acctbal":{"$gte":8210.13}}]},{"s_name":{"$not":{"$eq":"Supplier#000000921"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$not":{"$gte":587.19}}},{"ps_comment":{"$not":{"$regex":"^ula"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 461  
 Actual cardinality: 1004  
@@ -13046,15 +13046,15 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 HJ partsupp.ps_partkey = p_partkey
-  -> [none] INLJ supplier.s_suppkey = ps_suppkey
-      -> [none] INLJ nation_s.n_nationkey = s_nationkey
-          -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] INLJ supplier.s_suppkey = partsupp.ps_suppkey
+      -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+          -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
               -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":3}},{"r_regionkey":{"$in":[3,4]}}]} 
               -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$in":[3,4]}},{"n_name":{"$not":{"$in":["GERMANY","KENYA","SAUDI ARABIA"]}}}]} 
           -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_acctbal":{"$eq":7844.41}},{"s_acctbal":{"$gte":8210.13}}]},{"s_name":{"$not":{"$eq":"Supplier#000000921"}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"ps_supplycost":{"$not":{"$gte":587.19}}},{"ps_comment":{"$not":{"$regex":"^ula"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_name":{"$regex":"^li"}}
 ```
 Estimated cardinality: 14  
@@ -13119,11 +13119,11 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ n_nationkey = s_nationkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$eq":"ALGERIA"}},{"n_regionkey":{"$eq":0}}]},{"n_name":{"$in":["EGYPT","ETHIOPIA","INDONESIA"]}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lt":5364.99}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 23  
 Actual cardinality: 24  
@@ -13146,13 +13146,13 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ n_nationkey = s_nationkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$eq":"ALGERIA"}},{"n_regionkey":{"$eq":0}}]},{"n_name":{"$in":["EGYPT","ETHIOPIA","INDONESIA"]}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[0.0, 0.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$lt":5364.99}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$regex":"^hi"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 4  
 Actual cardinality: 2  
@@ -13348,7 +13348,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ n_regionkey = r_regionkey
+NLJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$eq":"ALGERIA"}},{"n_regionkey":{"$eq":1}}]},{"n_name":{"$eq":"PERU"}},{"n_regionkey":{"$in":[1,4]}}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,4]}}
 ```
@@ -13373,11 +13373,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ n_regionkey = r_regionkey
+  -> [none] NLJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"$or":[{"n_name":{"$eq":"ALGERIA"}},{"n_regionkey":{"$eq":1}}]},{"n_name":{"$eq":"PERU"}},{"n_regionkey":{"$in":[1,4]}}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,4]}} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$eq":7307.62}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 1  
@@ -13429,10 +13429,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_nationkey = c_nationkey
+INLJ supplier.s_nationkey = customer.c_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000766"}},{"o_clerk":{"$not":{"$eq":"Clerk#000000591"}}},{"$nor":[{"s_name":{"$eq":"Supplier#000000469"}},{"s_acctbal":{"$gte":10.33}}]}]} 
   -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_acctbal":{"$gte":-588.23}},{"c_acctbal":{"$gte":6089.13}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
 ```
 Estimated cardinality: 201  
 Actual cardinality: 229  
@@ -13454,11 +13454,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ customer.c_custkey = o_custkey
-  -> [none] INLJ s_nationkey = c_nationkey
+HJ customer.c_custkey = orders.o_custkey
+  -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000766"}},{"o_clerk":{"$not":{"$eq":"Clerk#000000591"}}},{"$nor":[{"s_name":{"$eq":"Supplier#000000469"}},{"s_acctbal":{"$gte":10.33}}]}]} 
       -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_acctbal":{"$gte":-588.23}},{"c_acctbal":{"$gte":6089.13}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$nor":[{"o_clerk":{"$eq":"Clerk#000000013"}},{"o_orderdate":{"$eq":"1995-07-14T00:00:00.000Z"}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.orders o_orderdate_1 {"o_orderdate":["[new Date(-9223372036854775808), new Date(695779200000))"]}
 ```
@@ -13486,15 +13486,15 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] HJ customer.c_custkey = o_custkey
-      -> [none] INLJ s_nationkey = c_nationkey
+  -> [none] HJ customer.c_custkey = orders.o_custkey
+      -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_name":{"$eq":"Supplier#000000766"}},{"o_clerk":{"$not":{"$eq":"Clerk#000000591"}}},{"$nor":[{"s_name":{"$eq":"Supplier#000000469"}},{"s_acctbal":{"$gte":10.33}}]}]} 
           -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_acctbal":{"$gte":-588.23}},{"c_acctbal":{"$gte":6089.13}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$nor":[{"o_clerk":{"$eq":"Clerk#000000013"}},{"o_orderdate":{"$eq":"1995-07-14T00:00:00.000Z"}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.orders o_orderdate_1 {"o_orderdate":["[new Date(-9223372036854775808), new Date(695779200000))"]}
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 79  
 Actual cardinality: 41  
@@ -13561,7 +13561,7 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-NLJ r_regionkey = n_regionkey
+NLJ region_s.r_regionkey = nation_s.n_regionkey
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}},{"r_regionkey":{"$eq":2}}]}]} 
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$not":{"$in":["EGYPT","PERU","SAUDI ARABIA"]}}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
@@ -13586,13 +13586,13 @@ db.region.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] NLJ r_regionkey = n_regionkey
+INLJ nation_s.n_nationkey = supplier.s_nationkey
+  -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}},{"r_regionkey":{"$eq":2}}]}]} 
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$not":{"$in":["EGYPT","PERU","SAUDI ARABIA"]}}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000690"}},{"s_nationkey":{"$eq":20}}]},{"$or":[{"s_nationkey":{"$eq":7}},{"s_acctbal":{"$lt":7619.85}}]},{"s_acctbal":{"$in":[-334.52,8724.42]}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 1  
@@ -13618,15 +13618,15 @@ db.region.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] INLJ nation_s.n_nationkey = s_nationkey
-      -> [none] NLJ r_regionkey = n_regionkey
+  -> [none] INLJ nation_s.n_nationkey = supplier.s_nationkey
+      -> [none] NLJ region_s.r_regionkey = nation_s.n_regionkey
           -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"$and":[{"r_regionkey":{"$eq":4}},{"$nor":[{"r_name":{"$eq":"AFRICA"}},{"r_name":{"$eq":"AFRICA"}},{"r_regionkey":{"$eq":0}},{"r_regionkey":{"$eq":2}}]}]} 
           -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$nor":[{"n_name":{"$not":{"$in":["EGYPT","PERU","SAUDI ARABIA"]}}}]} 
               -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_regionkey_1 {"n_regionkey":["[4.0, 4.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"$or":[{"s_name":{"$eq":"Supplier#000000690"}},{"s_nationkey":{"$eq":20}}]},{"$or":[{"s_nationkey":{"$eq":7}},{"s_acctbal":{"$lt":7619.85}}]},{"s_acctbal":{"$in":[-334.52,8724.42]}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$gte":27.55}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 2  
 Actual cardinality: 80  
@@ -13701,11 +13701,11 @@ db.lineitem.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ l_partkey = p_partkey
+INLJ lineitem.l_partkey = p_partkey
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.lineitem l_shipdate_1 {"l_shipdate":["[new Date(889574400000), new Date(889574400000)]"]}
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_container":{"$eq":"JUMBO CASE"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 6  
@@ -13727,14 +13727,14 @@ db.lineitem.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey, lineitem.l_partkey = ps_partkey
-  -> [none] INLJ l_partkey = p_partkey
+INLJ p_partkey = partsupp.ps_partkey, lineitem.l_partkey = partsupp.ps_partkey
+  -> [none] INLJ lineitem.l_partkey = p_partkey
       -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.lineitem l_shipdate_1 {"l_shipdate":["[new Date(889574400000), new Date(889574400000)]"]}
       -> [none] FETCH: plan_stability_subjoin_cardinality_md.part {"p_container":{"$eq":"JUMBO CASE"}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.part p_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.part p_partkey_1
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_comment":{"$not":{"$regex":"^ am"}}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 0  
 Actual cardinality: 24  
@@ -13780,7 +13780,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_regionkey = r_regionkey
+HJ nation_s.n_regionkey = region_s.r_regionkey
   -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$in":["EGYPT","ROMANIA"]}},{"n_regionkey":{"$in":[1,3]}}]} 
   -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,3]}}
 ```
@@ -13805,11 +13805,11 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ nation_s.n_nationkey = s_nationkey
-  -> [none] HJ n_regionkey = r_regionkey
+  -> [none] HJ nation_s.n_regionkey = region_s.r_regionkey
       -> [nation_s] COLLSCAN: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_name":{"$in":["EGYPT","ROMANIA"]}},{"n_regionkey":{"$in":[1,3]}}]} 
       -> [region_s] COLLSCAN: plan_stability_subjoin_cardinality_md.region {"r_regionkey":{"$in":[1,3]}} 
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.supplier {"$nor":[{"s_acctbal":{"$eq":9537.73}},{"s_name":{"$eq":"Supplier#000000924"}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1
 ```
 Estimated cardinality: 32  
 Actual cardinality: 33  
@@ -13869,10 +13869,10 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey
+INLJ p_partkey = partsupp.ps_partkey
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"$and":[{"p_type":{"$eq":"MEDIUM BRUSHED STEEL"}},{"p_mfgr":{"$in":["Manufacturer#1","Manufacturer#4"]}}]} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$gte":498.13}},{"ps_comment":{"$regex":"^t"}}]},{"ps_availqty":{"$lte":5420}},{"ps_comment":{"$regex":"^s. "}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 2  
@@ -13894,13 +13894,13 @@ db.part.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ partsupp.ps_partkey = l_partkey, p_partkey = l_partkey
-  -> [none] INLJ p_partkey = ps_partkey
+INLJ partsupp.ps_partkey = lineitem.l_partkey, p_partkey = lineitem.l_partkey
+  -> [none] INLJ p_partkey = partsupp.ps_partkey
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"$and":[{"p_type":{"$eq":"MEDIUM BRUSHED STEEL"}},{"p_mfgr":{"$in":["Manufacturer#1","Manufacturer#4"]}}]} 
       -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"$and":[{"$or":[{"ps_supplycost":{"$gte":498.13}},{"ps_comment":{"$regex":"^t"}}]},{"ps_availqty":{"$lte":5420}},{"ps_comment":{"$regex":"^s. "}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem {"l_shipmode":{"$eq":"MAIL"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_partkey_1
 ```
 Estimated cardinality: 2  
 Actual cardinality: 13  
@@ -13947,7 +13947,7 @@ db.lineitem.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ l_partkey = p_partkey
+HJ lineitem.l_partkey = p_partkey
   -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.lineitem l_suppkey_1 {"l_suppkey":["[646.0, 646.0]","[943.0, 943.0]"]}
   -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_mfgr":{"$not":{"$in":["Manufacturer#1","Manufacturer#2","Manufacturer#3"]}}}
@@ -13972,13 +13972,13 @@ db.lineitem.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ p_partkey = ps_partkey, lineitem.l_partkey = ps_partkey
-  -> [none] HJ l_partkey = p_partkey
+INLJ p_partkey = partsupp.ps_partkey, lineitem.l_partkey = partsupp.ps_partkey
+  -> [none] HJ lineitem.l_partkey = p_partkey
       -> [lineitem] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.lineitem l_suppkey_1 {"l_suppkey":["[646.0, 646.0]","[943.0, 943.0]"]}
       -> [none] COLLSCAN: plan_stability_subjoin_cardinality_md.part {"p_mfgr":{"$not":{"$in":["Manufacturer#1","Manufacturer#2","Manufacturer#3"]}}} 
   -> [partsupp] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_supplycost":{"$gte":587.19}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_partkey_1
 ```
 Estimated cardinality: 296  
 Actual cardinality: 708  
@@ -14027,7 +14027,7 @@ db.nation.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ n_nationkey = s_nationkey
+HJ nation_s.n_nationkey = supplier.s_nationkey
   -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":3}}},{"n_regionkey":{"$not":{"$eq":2}}},{"n_regionkey":{"$not":{"$eq":4}}},{"n_regionkey":{"$eq":1}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_nationkey_1 {"n_nationkey":["[2.0, 2.0]","[5.0, 5.0]"]}
   -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier 
@@ -14054,13 +14054,13 @@ db.nation.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ supplier.s_suppkey = ps_suppkey
-  -> [none] HJ n_nationkey = s_nationkey
+  -> [none] HJ nation_s.n_nationkey = supplier.s_nationkey
       -> [nation_s] FETCH: plan_stability_subjoin_cardinality_md.nation {"$and":[{"n_regionkey":{"$not":{"$eq":3}}},{"n_regionkey":{"$not":{"$eq":2}}},{"n_regionkey":{"$not":{"$eq":4}}},{"n_regionkey":{"$eq":1}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.nation n_nationkey_1 {"n_nationkey":["[2.0, 2.0]","[5.0, 5.0]"]}
       -> [supplier] FETCH: plan_stability_subjoin_cardinality_md.supplier 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.supplier s_nationkey_1 {"s_nationkey":["[2.0, 2.0]","[5.0, 5.0]"]}
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.partsupp {"ps_availqty":{"$lte":2592}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.partsupp ps_suppkey_1
 ```
 Estimated cardinality: 299  
 Actual cardinality: 847  
@@ -14128,10 +14128,10 @@ db.customer.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ c_custkey = o_custkey
+INLJ customer.c_custkey = orders.o_custkey
   -> [customer] COLLSCAN: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_mktsegment":{"$eq":"MACHINERY"}},{"c_name":{"$eq":"Customer#000012350"}}]} 
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_orderdate":{"$lt":"1992-08-16T00:00:00.000Z"}} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
 ```
 Estimated cardinality: 1  
 Actual cardinality: 3  
@@ -14154,12 +14154,12 @@ db.customer.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] INLJ c_custkey = o_custkey
+  -> [none] INLJ customer.c_custkey = orders.o_custkey
       -> [customer] COLLSCAN: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_mktsegment":{"$eq":"MACHINERY"}},{"c_name":{"$eq":"Customer#000012350"}}]} 
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_orderdate":{"$lt":"1992-08-16T00:00:00.000Z"}} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 5  
 Actual cardinality: 14  
@@ -14184,14 +14184,14 @@ db.customer.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ customer.c_nationkey = s_nationkey
+HJ customer.c_nationkey = supplier.s_nationkey
   -> [none] INLJ orders.o_orderkey = l_orderkey
-      -> [none] INLJ c_custkey = o_custkey
+      -> [none] INLJ customer.c_custkey = orders.o_custkey
           -> [customer] COLLSCAN: plan_stability_subjoin_cardinality_md.customer {"$and":[{"c_mktsegment":{"$eq":"MACHINERY"}},{"c_name":{"$eq":"Customer#000012350"}}]} 
           -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"o_orderdate":{"$lt":"1992-08-16T00:00:00.000Z"}} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.orders o_custkey_1
       -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"$and":[{"s_acctbal":{"$gte":1432.69}},{"$nor":[{"s_name":{"$eq":"Supplier#000000719"}},{"s_nationkey":{"$eq":1}}]}]}
 ```
 Estimated cardinality: 142  
@@ -14243,10 +14243,10 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-INLJ s_nationkey = c_nationkey
+INLJ supplier.s_nationkey = customer.c_nationkey
   -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$eq":7901.42}} 
   -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"$or":[{"c_mktsegment":{"$eq":"HOUSEHOLD"}},{"c_name":{"$eq":"Customer#000001342"}}]},{"c_acctbal":{"$lt":8496.37}},{"c_name":{"$not":{"$eq":"Customer#000011646"}}}]} 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
 ```
 Estimated cardinality: 91  
 Actual cardinality: 105  
@@ -14268,11 +14268,11 @@ db.supplier.aggregate(EJSON.deserialize(
 ```
 Subjoin plan:
 ```
-HJ customer.c_custkey = o_custkey
-  -> [none] INLJ s_nationkey = c_nationkey
+HJ customer.c_custkey = orders.o_custkey
+  -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
       -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$eq":7901.42}} 
       -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"$or":[{"c_mktsegment":{"$eq":"HOUSEHOLD"}},{"c_name":{"$eq":"Customer#000001342"}}]},{"c_acctbal":{"$lt":8496.37}},{"c_name":{"$not":{"$eq":"Customer#000011646"}}}]} 
-          -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+          -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
   -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$or":[{"o_orderstatus":{"$eq":"P"}},{"o_totalprice":{"$lt":34828.99}}]} 
       -> IXSCAN: plan_stability_subjoin_cardinality_md.orders o_orderdate_1 {"o_orderdate":["[MinKey, new Date(-9223372036854775808))","[new Date(873849600000), MaxKey]"]}
 ```
@@ -14300,15 +14300,15 @@ db.supplier.aggregate(EJSON.deserialize(
 Subjoin plan:
 ```
 INLJ orders.o_orderkey = l_orderkey
-  -> [none] HJ customer.c_custkey = o_custkey
-      -> [none] INLJ s_nationkey = c_nationkey
+  -> [none] HJ customer.c_custkey = orders.o_custkey
+      -> [none] INLJ supplier.s_nationkey = customer.c_nationkey
           -> [supplier] COLLSCAN: plan_stability_subjoin_cardinality_md.supplier {"s_acctbal":{"$eq":7901.42}} 
           -> [customer] FETCH: plan_stability_subjoin_cardinality_md.customer {"$and":[{"$or":[{"c_mktsegment":{"$eq":"HOUSEHOLD"}},{"c_name":{"$eq":"Customer#000001342"}}]},{"c_acctbal":{"$lt":8496.37}},{"c_name":{"$not":{"$eq":"Customer#000011646"}}}]} 
-              -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
+              -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.customer c_nationkey_1
       -> [orders] FETCH: plan_stability_subjoin_cardinality_md.orders {"$or":[{"o_orderstatus":{"$eq":"P"}},{"o_totalprice":{"$lt":34828.99}}]} 
           -> IXSCAN: plan_stability_subjoin_cardinality_md.orders o_orderdate_1 {"o_orderdate":["[MinKey, new Date(-9223372036854775808))","[new Date(873849600000), MaxKey]"]}
   -> [none] FETCH: plan_stability_subjoin_cardinality_md.lineitem 
-      -> INDEX_PROBE_NODE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
+      -> INDEX_PROBE: plan_stability_subjoin_cardinality_md.lineitem l_orderkey_1
 ```
 Estimated cardinality: 50  
 Actual cardinality: 15  

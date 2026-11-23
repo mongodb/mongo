@@ -10,6 +10,7 @@
  */
 
 import {getPlanStage} from "jstests/libs/query/analyze_plan.js";
+import {JoinOptStage} from "jstests/libs/query/join_utils.js";
 
 const conn = MongoRunner.runMongod({
     setParameter: {
@@ -117,9 +118,9 @@ function assertINLJFails(baseColl, foreignColl) {
  * Ensure we pick the "correct"/ "valid" index "a_1".
  */
 function validateINLJ(explain) {
-    const inlj = getPlanStage(explain, "INDEXED_NESTED_LOOP_JOIN_EMBEDDING");
+    const inlj = getPlanStage(explain, JoinOptStage.kIndexedNestedLoopJoin);
     assert(inlj);
-    const ixprobe = getPlanStage(explain, "INDEX_PROBE_NODE");
+    const ixprobe = getPlanStage(explain, JoinOptStage.kIndexProbe);
     assert(ixprobe);
     assert.eq(ixprobe.indexName, "a_1");
     assert.eq(ixprobe.isMultiKey, false);

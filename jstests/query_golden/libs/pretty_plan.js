@@ -15,13 +15,6 @@ import {joinStageAbbreviation} from "jstests/libs/query/join_utils.js";
 // Helpers used below to get an abbreviated join order.
 //
 
-function formatEmbeddingField(field) {
-    if (field && field !== "none") {
-        return field;
-    }
-    return "_";
-}
-
 function abbreviate(node) {
     const abbrev = joinStageAbbreviation(node);
     if (abbrev == node.stage) {
@@ -30,11 +23,10 @@ function abbreviate(node) {
         }
         return abbrev;
     }
-    const l = formatEmbeddingField(node.leftEmbeddingField);
-    const r = formatEmbeddingField(node.rightEmbeddingField);
-    const children = node.inputStages.map(abbreviate);
-    assert.eq(children.length, 2);
-    return `(${abbrev} ${l} = ${children[0]}, ${r} = ${children[1]})`;
+    assert.eq(node.inputStages.length, 2);
+    const [l, r] = node.inputStages.map((child) => child.embedAs ?? "_");
+    const [lChild, rChild] = node.inputStages.map(abbreviate);
+    return `(${abbrev} ${l} = ${lChild}, ${r} = ${rChild})`;
 }
 
 //
@@ -77,10 +69,10 @@ function printPlanNode(node) {
         ([f, v]) =>
             !bannedFieldNames.includes(f) && !(f == "filter" && Object.entries(v).length == 0),
     );
-    let str = `${node.stage}${shortenField(node, "nss")}${shortenField(node, "joinPredicates")}\n`;
+    let str = `${node.stage}${shortenField(node, "nss")}${shortenField(node, "joinPredicates")}`;
     for (let i = 0; i < entries.length; i++) {
         const [f, v] = entries[i];
-        str += `${f}: ${tojsononeline(v)}${i < entries.length - 1 ? "\n" : ""}`;
+        str += `\n${f}: ${tojsononeline(v)}`;
     }
     return str;
 }

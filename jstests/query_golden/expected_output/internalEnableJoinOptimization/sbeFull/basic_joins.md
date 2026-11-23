@@ -45,14 +45,13 @@
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } }, { "_id" : { "$gt" : 0 } } ] }
 ```
@@ -60,14 +59,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } }, { "_id" : { "$gt" : 0 } } ] }
 ```
@@ -75,14 +73,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } }, { "_id" : { "$gt" : 0 } } ] }
 ```
@@ -90,11 +87,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } }, { "_id" : { "$gt" : 0 } } ] }
   |
@@ -105,11 +101,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } }, { "_id" : { "$gt" : 0 } } ] }
   |
@@ -120,11 +115,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } }, { "_id" : { "$gt" : 0 } } ] }
   |
@@ -135,14 +129,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } }, { "_id" : { "$gt" : 0 } } ] }
 ```
@@ -196,102 +189,92 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.b = b]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With random order, seed 44
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -301,18 +284,16 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -322,21 +303,19 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ## 3. Basic example with two joins and suffix
@@ -385,18 +364,14 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -405,6 +380,7 @@ type: "default"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
@@ -417,15 +393,10 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.b = b]
   |  |  |
   |  |  PROJECTION_SIMPLE
   |  |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -434,9 +405,11 @@ type: "default"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
@@ -449,18 +422,14 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -469,6 +438,7 @@ type: "default"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With random order, seed 44
@@ -481,18 +451,14 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -501,6 +467,7 @@ type: "default"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, seed 45
@@ -513,20 +480,17 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -545,20 +509,17 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -577,18 +538,14 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -597,6 +554,7 @@ type: "default"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ## 4. Example with two joins, suffix, and sub-pipeline with un-correlated $match
@@ -664,19 +622,15 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -685,6 +639,7 @@ type: "default"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -698,15 +653,10 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.a = a]
   |  |  |
   |  |  PROJECTION_SIMPLE
   |  |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -715,10 +665,12 @@ type: "default"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
   filter: { "b" : { "$gt" : "aaa" } }
 ```
@@ -732,19 +684,15 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -753,6 +701,7 @@ type: "default"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -766,19 +715,15 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -787,6 +732,7 @@ type: "default"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -800,21 +746,18 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
@@ -834,21 +777,18 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
@@ -868,19 +808,15 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -889,6 +825,7 @@ type: "default"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -950,22 +887,20 @@ type: "default"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -973,22 +908,20 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.b = b]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.a = a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
   filter: { "b" : { "$gt" : "aaa" } }
 ```
@@ -996,22 +929,20 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -1019,22 +950,20 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -1042,19 +971,17 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
@@ -1065,19 +992,17 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
@@ -1088,22 +1013,20 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -1178,21 +1101,18 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
@@ -1213,17 +1133,13 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "x"
+  |  NESTED_LOOP_JOIN [a = x.a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |  filter: { "d" : { "$lt" : 3 } }
   |  |
@@ -1235,6 +1151,7 @@ type: "default"
   |  filter: { "a" : { "$gt" : 1 } }
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
   filter: { "b" : { "$gt" : "aaa" } }
 ```
@@ -1248,21 +1165,18 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
@@ -1283,19 +1197,15 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "b" : true, "_id" : false }
@@ -1305,6 +1215,7 @@ type: "default"
   |  filter: { "a" : { "$gt" : 1 } }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -1318,21 +1229,18 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
@@ -1353,21 +1261,18 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
@@ -1388,21 +1293,18 @@ memLimit: 104857600
 type: "default"
   |
   GROUP
-  
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
@@ -1476,19 +1378,17 @@ type: "default"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
@@ -1500,15 +1400,12 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.b = b]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "x"
+  |  NESTED_LOOP_JOIN [a = x.a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |  filter: { "d" : { "$lt" : 3 } }
   |  |
@@ -1517,6 +1414,7 @@ rightEmbeddingField: "none"
   |  filter: { "a" : { "$gt" : 1 } }
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
   filter: { "b" : { "$gt" : "aaa" } }
 ```
@@ -1524,19 +1422,17 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
@@ -1548,23 +1444,21 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |  filter: { "a" : { "$gt" : 1 } }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "d" : { "$lt" : 3 } }
 ```
@@ -1572,19 +1466,17 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
@@ -1596,19 +1488,17 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
@@ -1620,19 +1510,17 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : "aaa" } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
@@ -1684,39 +1572,35 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "z"
-  rightEmbeddingField: "x"
+  HASH_JOIN [z.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = x.a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [a = x.a]
   |  |
-  |  HASH_JOIN_EMBEDDING [c = c]
-  |  leftEmbeddingField: "z"
-  |  rightEmbeddingField: "x"
+  |  HASH_JOIN [z.c = x.c]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -1726,105 +1610,95 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "z"
-  rightEmbeddingField: "x"
+  HASH_JOIN [z.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With random order, seed 44
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [c = x.c]
-leftEmbeddingField: "z"
-rightEmbeddingField: "none"
+HASH_JOIN [z.c = x.c]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.a = a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "z"
+  NESTED_LOOP_JOIN [x.c = z.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, index join
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "z"
+  NESTED_LOOP_JOIN [x.c = z.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration and indexes
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "z"
-  rightEmbeddingField: "x"
+  HASH_JOIN [z.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ## 9. Basic example with 3 joins & subsequent join referencing fields from previous lookups
@@ -1888,155 +1762,138 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.c = c]
-leftEmbeddingField: "none"
-rightEmbeddingField: "z"
+HASH_JOIN [x.c = z.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [c = x.c]
-leftEmbeddingField: "z"
-rightEmbeddingField: "none"
+HASH_JOIN [z.c = x.c]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.a = a]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [b = b]
-  |  |  leftEmbeddingField: "y"
-  |  |  rightEmbeddingField: "none"
+  |  |  HASH_JOIN [y.b = b]
   |  |  |  |
   |  |  |  COLLSCAN [test.basic_joins_md]
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  |  embedAs: "y"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [c = x.c]
-leftEmbeddingField: "z"
-rightEmbeddingField: "none"
+HASH_JOIN [z.c = x.c]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "x"
+  |  HASH_JOIN [a = x.a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.b = b]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With random order, seed 44
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.b = b]
   |  |
-  |  HASH_JOIN_EMBEDDING [c = x.c]
-  |  leftEmbeddingField: "z"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [z.c = x.c]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [a = a]
-  |  |  leftEmbeddingField: "none"
-  |  |  rightEmbeddingField: "x"
+  |  |  HASH_JOIN [a = x.a]
   |  |  |  |
   |  |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  |  embedAs: "x"
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [x.a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "z"
+  NESTED_LOOP_JOIN [x.c = z.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, index join
 usedJoinOptimization: true
 
 ```
-INDEXED_NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+INDEXED_NESTED_LOOP_JOIN [b = y.b]
 probePredicates: [ "b = b" ]
   |  |
   |  FETCH [test.basic_joins_md_foreign2]
-  |  
+  |  embedAs: "y"
   |  |
-  |  INDEX_PROBE_NODE [test.basic_joins_md_foreign2]
+  |  INDEX_PROBE [test.basic_joins_md_foreign2]
   |  keyPattern: { "b" : 1 }
   |  indexName: "b_1"
   |  isMultiKey: false
@@ -2044,49 +1901,44 @@ probePredicates: [ "b = b" ]
   |  isSparse: false
   |  isPartial: false
   |
-  HASH_JOIN_EMBEDDING [x.a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "z"
+  NESTED_LOOP_JOIN [x.c = z.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration and indexes
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.c = c]
-leftEmbeddingField: "none"
-rightEmbeddingField: "z"
+HASH_JOIN [x.c = z.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ## 10. Basic example with 3 joins & subsequent join referencing nested paths
@@ -2137,53 +1989,47 @@ rightEmbeddingField: "z"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [w.y.c = c]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [w.y.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [d = d]
-  leftEmbeddingField: "w.y"
-  rightEmbeddingField: "k.y.z"
+  HASH_JOIN [w.y.d = k.y.z.d]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "k.y.z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "w.y"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = x.a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [a = x.a]
   |  |
-  |  HASH_JOIN_EMBEDDING [c = w.y.c]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.c = w.y.c]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [d = d]
-  |  |  leftEmbeddingField: "w.y"
-  |  |  rightEmbeddingField: "k.y.z"
+  |  |  HASH_JOIN [w.y.d = k.y.z.d]
   |  |  |  |
   |  |  |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  |  |  embedAs: "k.y.z"
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  |  embedAs: "w.y"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -2193,140 +2039,125 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [w.y.c = c]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [w.y.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [d = d]
-  leftEmbeddingField: "w.y"
-  rightEmbeddingField: "k.y.z"
+  HASH_JOIN [w.y.d = k.y.z.d]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "k.y.z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "w.y"
   direction: "forward"
 ```
 ### With random order, seed 44
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [d = w.y.d]
-leftEmbeddingField: "k.y.z"
-rightEmbeddingField: "none"
+HASH_JOIN [k.y.z.d = w.y.d]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [x.c = c]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "w.y"
+  |  NESTED_LOOP_JOIN [x.c = w.y.c]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  |  embedAs: "w.y"
   |  |  direction: "forward"
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "x"
+  |  HASH_JOIN [a = x.a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "k.y.z"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [w.y.c = c]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [w.y.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [d = d]
-  leftEmbeddingField: "w.y"
-  rightEmbeddingField: "k.y.z"
+  NESTED_LOOP_JOIN [w.y.d = k.y.z.d]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "k.y.z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "w.y"
   direction: "forward"
 ```
 ### With random order, index join
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [w.y.c = c]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [w.y.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [d = d]
-  leftEmbeddingField: "w.y"
-  rightEmbeddingField: "k.y.z"
+  NESTED_LOOP_JOIN [w.y.d = k.y.z.d]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "k.y.z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "w.y"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration and indexes
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [w.y.c = c]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [w.y.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [d = d]
-  leftEmbeddingField: "w.y"
-  rightEmbeddingField: "k.y.z"
+  HASH_JOIN [w.y.d = k.y.z.d]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "k.y.z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "w.y"
   direction: "forward"
 ```
 ## 11. Basic example with a $project including a field from the base collection
@@ -2385,16 +2216,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "_id" : true, "a" : true, "b" : true }
@@ -2403,19 +2231,16 @@ rightEmbeddingField: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.b = b]
   |  |  |
   |  |  PROJECTION_SIMPLE
   |  |  transformBy: { "_id" : true, "a" : true, "b" : true }
@@ -2424,25 +2249,24 @@ rightEmbeddingField: "none"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "_id" : true, "a" : true, "b" : true }
@@ -2451,22 +2275,20 @@ rightEmbeddingField: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With random order, seed 44
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "_id" : true, "a" : true, "b" : true }
@@ -2475,24 +2297,23 @@ rightEmbeddingField: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -2505,18 +2326,16 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -2529,16 +2348,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "_id" : true, "a" : true, "b" : true }
@@ -2547,6 +2363,7 @@ rightEmbeddingField: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ## 12. Basic example with a $project + rename adding synthetic fields
@@ -2599,9 +2416,7 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = extra]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = extra]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
@@ -2609,32 +2424,30 @@ rightEmbeddingField: "none"
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "z"
-  rightEmbeddingField: "x"
+  HASH_JOIN [z.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [extra = x.a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [extra = x.a]
   |  |
-  |  HASH_JOIN_EMBEDDING [c = c]
-  |  leftEmbeddingField: "z"
-  |  rightEmbeddingField: "x"
+  |  HASH_JOIN [z.c = x.c]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
@@ -2647,9 +2460,7 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = extra]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = extra]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
@@ -2657,27 +2468,23 @@ rightEmbeddingField: "none"
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "z"
-  rightEmbeddingField: "x"
+  HASH_JOIN [z.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With random order, seed 44
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [c = x.c]
-leftEmbeddingField: "z"
-rightEmbeddingField: "none"
+HASH_JOIN [z.c = x.c]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = extra]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.a = extra]
   |  |  |
   |  |  PROJECTION_DEFAULT
   |  |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
@@ -2686,18 +2493,18 @@ rightEmbeddingField: "none"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = extra]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = extra]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
@@ -2705,23 +2512,21 @@ rightEmbeddingField: "none"
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "z"
+  NESTED_LOOP_JOIN [x.c = z.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, index join
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = extra]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = extra]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
@@ -2729,23 +2534,21 @@ rightEmbeddingField: "none"
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "z"
+  NESTED_LOOP_JOIN [x.c = z.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration and indexes
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = extra]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = extra]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
@@ -2753,14 +2556,14 @@ rightEmbeddingField: "none"
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "z"
-  rightEmbeddingField: "x"
+  HASH_JOIN [z.c = x.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ## 13. Basic example with a $project + rename adding synthetic fields
@@ -2827,11 +2630,10 @@ unwinding: { "preserveNullAndEmptyArrays" : false, "includeArrayIndex" : "" }
   |  COLLSCAN [test.basic_joins_md_foreign3]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= extra]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a $= x.extra]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -2855,11 +2657,10 @@ unwinding: { "preserveNullAndEmptyArrays" : false, "includeArrayIndex" : "" }
   |  COLLSCAN [test.basic_joins_md_foreign3]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= extra]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a $= x.extra]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -2883,11 +2684,10 @@ unwinding: { "preserveNullAndEmptyArrays" : false, "includeArrayIndex" : "" }
   |  COLLSCAN [test.basic_joins_md_foreign3]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= extra]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a $= x.extra]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -2911,11 +2711,10 @@ unwinding: { "preserveNullAndEmptyArrays" : false, "includeArrayIndex" : "" }
   |  COLLSCAN [test.basic_joins_md_foreign3]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= extra]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a $= x.extra]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -2939,11 +2738,10 @@ unwinding: { "preserveNullAndEmptyArrays" : false, "includeArrayIndex" : "" }
   |  COLLSCAN [test.basic_joins_md_foreign3]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a $= extra]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a $= x.extra]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -2967,11 +2765,10 @@ unwinding: { "preserveNullAndEmptyArrays" : false, "includeArrayIndex" : "" }
   |  COLLSCAN [test.basic_joins_md_foreign3]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a $= extra]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a $= x.extra]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -2995,11 +2792,10 @@ unwinding: { "preserveNullAndEmptyArrays" : false, "includeArrayIndex" : "" }
   |  COLLSCAN [test.basic_joins_md_foreign3]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= extra]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a $= x.extra]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : { "$const" : "my-computed-field" }, "extra" : "$a" }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -3061,25 +2857,22 @@ unwinding: { "preserveNullAndEmptyArrays" : false, "includeArrayIndex" : "" }
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a,y._id = a,z._id = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a,y._id = x.a,z._id = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = _id,y._id = _id]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "z"
+  NESTED_LOOP_JOIN [a = z._id,y._id = z._id]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = _id]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [a = y._id]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -3090,19 +2883,14 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a,a = y._id,a = z._id]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a,x.a = y._id,x.a = z._id]
   |  |
-  |  HASH_JOIN_EMBEDDING [_id = a,_id = y._id]
-  |  leftEmbeddingField: "z"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [z._id = a,z._id = y._id]
   |  |  |
-  |  |  NESTED_LOOP_JOIN_EMBEDDING [a = _id]
-  |  |  leftEmbeddingField: "none"
-  |  |  rightEmbeddingField: "y"
+  |  |  NESTED_LOOP_JOIN [a = y._id]
   |  |  |  |
   |  |  |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  |  |  embedAs: "y"
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
@@ -3110,34 +2898,33 @@ rightEmbeddingField: "none"
   |  |  filter: { "b" : { "$eq" : "foo" } }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a,y._id = a,z._id = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a,y._id = x.a,z._id = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = _id,y._id = _id]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "z"
+  NESTED_LOOP_JOIN [a = z._id,y._id = z._id]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = _id]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [a = y._id]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -3148,19 +2935,15 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [_id = a,_id = x.a,_id = y._id]
-leftEmbeddingField: "z"
-rightEmbeddingField: "none"
+HASH_JOIN [z._id = a,z._id = x.a,z._id = y._id]
   |  |
-  |  INDEXED_NESTED_LOOP_JOIN_EMBEDDING [a = _id,x.a = _id]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "y"
+  |  INDEXED_NESTED_LOOP_JOIN [a = y._id,x.a = y._id]
   |  probePredicates: [ "a = _id" ]
   |  |  |
   |  |  FETCH [test.basic_joins_md_foreign2]
-  |  |  
+  |  |  embedAs: "y"
   |  |  |
-  |  |  INDEX_PROBE_NODE [test.basic_joins_md_foreign2]
+  |  |  INDEX_PROBE [test.basic_joins_md_foreign2]
   |  |  keyPattern: { "_id" : 1 }
   |  |  indexName: "_id_"
   |  |  isMultiKey: false
@@ -3168,101 +2951,92 @@ rightEmbeddingField: "none"
   |  |  isSparse: false
   |  |  isPartial: false
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  NESTED_LOOP_JOIN [x.a = a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |  filter: { "b" : { "$eq" : "foo" } }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a,y._id = a,z._id = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a,y._id = x.a,z._id = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = _id,z._id = _id]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [a = y._id,z._id = y._id]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [_id = a]
-  leftEmbeddingField: "z"
-  rightEmbeddingField: "none"
+  HASH_JOIN [z._id = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |  filter: { "b" : { "$eq" : "foo" } }
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With random order, index join
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a,y._id = a,z._id = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a,y._id = x.a,z._id = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = _id,z._id = _id]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [a = y._id,z._id = y._id]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [_id = a]
-  leftEmbeddingField: "z"
-  rightEmbeddingField: "none"
+  HASH_JOIN [z._id = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |  filter: { "b" : { "$eq" : "foo" } }
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration and indexes
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a,y._id = a,z._id = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a,y._id = x.a,z._id = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = _id,y._id = _id]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "z"
+  NESTED_LOOP_JOIN [a = z._id,y._id = z._id]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = _id]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [a = y._id]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -3352,25 +3126,22 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.c = c]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [x.c = y.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b $= b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "z"
+  HASH_JOIN [b $= z.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "z"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a $= x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -3380,127 +3151,113 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [c = x.c]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.c = x.c]
   |  |
-  |  HASH_JOIN_EMBEDDING [b $= b]
-  |  leftEmbeddingField: "z"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [z.b $= b]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [a $= a]
-  |  |  leftEmbeddingField: "none"
-  |  |  rightEmbeddingField: "x"
+  |  |  HASH_JOIN [a $= x.a]
   |  |  |  |
   |  |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  |  embedAs: "x"
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [c = x.c]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.c = x.c]
   |  |
-  |  HASH_JOIN_EMBEDDING [b $= b]
-  |  leftEmbeddingField: "z"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [z.b $= b]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [a $= a]
-  |  |  leftEmbeddingField: "none"
-  |  |  rightEmbeddingField: "x"
+  |  |  HASH_JOIN [a $= x.a]
   |  |  |  |
   |  |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  |  embedAs: "x"
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "z"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With random order, seed 44
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b $= b]
-leftEmbeddingField: "z"
-rightEmbeddingField: "none"
+HASH_JOIN [z.b $= b]
   |  |
-  |  HASH_JOIN_EMBEDDING [c = x.c]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.c = x.c]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [a $= a]
-  |  |  leftEmbeddingField: "none"
-  |  |  rightEmbeddingField: "x"
+  |  |  HASH_JOIN [a $= x.a]
   |  |  |  |
   |  |  |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  |  |  embedAs: "x"
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "z"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b $= b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "z"
+HASH_JOIN [b $= z.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "z"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [x.a $= a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a $= a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [x.c = y.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, index join
 usedJoinOptimization: true
 
 ```
-INDEXED_NESTED_LOOP_JOIN_EMBEDDING [b $= b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "z"
+INDEXED_NESTED_LOOP_JOIN [b $= z.b]
 probePredicates: [ "b $= b" ]
   |  |
   |  FETCH [test.basic_joins_md_foreign2]
-  |  
+  |  embedAs: "z"
   |  |
-  |  INDEX_PROBE_NODE [test.basic_joins_md_foreign2]
+  |  INDEX_PROBE [test.basic_joins_md_foreign2]
   |  keyPattern: { "b" : 1 }
   |  indexName: "b_1"
   |  isMultiKey: false
@@ -3508,46 +3265,41 @@ probePredicates: [ "b $= b" ]
   |  isSparse: false
   |  isPartial: false
   |
-  HASH_JOIN_EMBEDDING [x.a $= a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a $= a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [c = c]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [x.c = y.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration and indexes
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.c = c]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [x.c = y.c]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b $= b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "z"
+  HASH_JOIN [b $= z.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "z"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a $= x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -3613,147 +3365,133 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [coll13.a $= a,a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "coll12"
+HASH_JOIN [coll13.a $= coll12.a,a = coll12.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "coll12"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= a]
-  leftEmbeddingField: "coll13"
-  rightEmbeddingField: "none"
+  HASH_JOIN [coll13.a $= a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "coll13"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a $= coll13.a,a = a]
-leftEmbeddingField: "coll12"
-rightEmbeddingField: "none"
+HASH_JOIN [coll12.a $= coll13.a,coll12.a = a]
   |  |
-  |  HASH_JOIN_EMBEDDING [a $= a]
-  |  leftEmbeddingField: "coll13"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [coll13.a $= a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "coll13"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "coll12"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a $= coll13.a,a = a]
-leftEmbeddingField: "coll12"
-rightEmbeddingField: "none"
+HASH_JOIN [coll12.a $= coll13.a,coll12.a = a]
   |  |
-  |  HASH_JOIN_EMBEDDING [a $= a]
-  |  leftEmbeddingField: "coll13"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [coll13.a $= a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "coll13"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "coll12"
   direction: "forward"
 ```
 ### With random order, seed 44
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a $= a,a $= coll12.a]
-leftEmbeddingField: "coll13"
-rightEmbeddingField: "none"
+HASH_JOIN [coll13.a $= a,coll13.a $= coll12.a]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "coll12"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [coll12.a = a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "coll12"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "coll13"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [coll13.a $= a,coll12.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [coll13.a $= a,coll12.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= a]
-  leftEmbeddingField: "coll12"
-  rightEmbeddingField: "coll13"
+  HASH_JOIN [coll12.a $= coll13.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "coll13"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "coll12"
   direction: "forward"
 ```
 ### With random order, index join
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [coll13.a $= a,coll12.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [coll13.a $= a,coll12.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= a]
-  leftEmbeddingField: "coll12"
-  rightEmbeddingField: "coll13"
+  HASH_JOIN [coll12.a $= coll13.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "coll13"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "coll12"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration and indexes
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [coll13.a $= a,a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "coll12"
+HASH_JOIN [coll13.a $= coll12.a,a = coll12.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "coll12"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a $= a]
-  leftEmbeddingField: "coll13"
-  rightEmbeddingField: "none"
+  HASH_JOIN [coll13.a $= a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign3]
+  embedAs: "coll13"
   direction: "forward"
 ```
 ## 17. Projection on ambiguous field
@@ -3791,9 +3529,7 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "d" : true, "_id" : false }
   |
-  HASH_JOIN_EMBEDDING [d = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.d = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "d" : true, "_id" : false }
@@ -3802,6 +3538,7 @@ transformBy: { "d" : true, "_id" : false }
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
@@ -3811,9 +3548,7 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "d" : true, "_id" : false }
   |
-  HASH_JOIN_EMBEDDING [d = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.d = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "d" : true, "_id" : false }
@@ -3822,6 +3557,7 @@ transformBy: { "d" : true, "_id" : false }
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
@@ -3831,9 +3567,7 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "d" : true, "_id" : false }
   |
-  HASH_JOIN_EMBEDDING [d = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.d = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "d" : true, "_id" : false }
@@ -3842,6 +3576,7 @@ transformBy: { "d" : true, "_id" : false }
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, seed 44
@@ -3851,11 +3586,10 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "d" : true, "_id" : false }
   |
-  HASH_JOIN_EMBEDDING [a = d]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.d]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -3871,11 +3605,10 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "d" : true, "_id" : false }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = d]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a = x.d]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -3891,11 +3624,10 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "d" : true, "_id" : false }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = d]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [a = x.d]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -3911,9 +3643,7 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "d" : true, "_id" : false }
   |
-  HASH_JOIN_EMBEDDING [d = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.d = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "a" : true, "d" : true, "_id" : false }
@@ -3922,6 +3652,7 @@ transformBy: { "d" : true, "_id" : false }
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "x"
   direction: "forward"
 ```
 ## 18. Non-pipeline $lookup with single absorbed $match on as field
@@ -3957,14 +3688,13 @@ transformBy: { "d" : true, "_id" : false }
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -3972,14 +3702,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -3987,14 +3716,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4002,11 +3730,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -4017,11 +3744,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -4032,11 +3758,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -4047,14 +3772,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4098,14 +3822,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$eq" : 2 } } ] }
 ```
@@ -4113,14 +3836,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$eq" : 2 } } ] }
 ```
@@ -4128,14 +3850,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$eq" : 2 } } ] }
 ```
@@ -4143,11 +3864,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$eq" : 2 } } ] }
   |
@@ -4158,11 +3878,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$eq" : 2 } } ] }
   |
@@ -4173,11 +3892,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$eq" : 2 } } ] }
   |
@@ -4188,14 +3906,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$eq" : 2 } } ] }
 ```
@@ -4239,15 +3956,14 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |  filter: { "b" : { "$eq" : "bar" } }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4255,15 +3971,14 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |  filter: { "b" : { "$eq" : "bar" } }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4271,15 +3986,14 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |  filter: { "b" : { "$eq" : "bar" } }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4287,11 +4001,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -4303,11 +4016,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -4319,11 +4031,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -4335,15 +4046,14 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |  filter: { "b" : { "$eq" : "bar" } }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4397,21 +4107,19 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
   filter: { "d" : { "$gt" : 2 } }
 ```
@@ -4419,43 +4127,39 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.b = b]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "d" : { "$gt" : 2 } }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
   filter: { "d" : { "$gt" : 2 } }
 ```
@@ -4463,40 +4167,36 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "d" : { "$gt" : 2 } }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "d" : { "$gt" : 2 } }
   |
@@ -4507,18 +4207,16 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |  filter: { "d" : { "$gt" : 2 } }
   |
@@ -4529,21 +4227,19 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
   filter: { "d" : { "$gt" : 2 } }
 ```
@@ -4580,11 +4276,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -4595,11 +4290,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -4610,11 +4304,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -4625,11 +4318,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -4640,11 +4332,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -4655,11 +4346,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md]
@@ -4670,15 +4360,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-INDEXED_NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+INDEXED_NESTED_LOOP_JOIN [a = x.a]
 probePredicates: [ "a = a" ]
   |  |
   |  FETCH [test.basic_joins_md_foreign1]
-  |  
+  |  embedAs: "x"
   |  |
-  |  INDEX_PROBE_NODE [test.basic_joins_md_foreign1]
+  |  INDEX_PROBE [test.basic_joins_md_foreign1]
   |  keyPattern: { "a" : 1 }
   |  indexName: "a_1"
   |  isMultiKey: false
@@ -4724,14 +4412,13 @@ probePredicates: [ "a = a" ]
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4739,14 +4426,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4754,14 +4440,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4769,11 +4454,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -4784,11 +4468,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -4799,11 +4482,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -4814,14 +4496,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -4867,14 +4548,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } } ] }
 ```
@@ -4882,14 +4562,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } } ] }
 ```
@@ -4897,14 +4576,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } } ] }
 ```
@@ -4912,11 +4590,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } } ] }
   |
@@ -4927,11 +4604,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } } ] }
   |
@@ -4942,11 +4618,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } } ] }
   |
@@ -4957,14 +4632,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "$and" : [ { "c" : { "$eq" : "blah" } }, { "d" : { "$lt" : 3 } } ] }
 ```
@@ -5014,14 +4688,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a $= a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a $= a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -5029,14 +4702,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a $= a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a $= a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -5044,14 +4716,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a $= a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a $= a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -5059,11 +4730,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a $= a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a $= x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -5074,11 +4744,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a $= a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a $= x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -5089,11 +4758,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a $= a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a $= x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |  filter: { "c" : { "$eq" : "blah" } }
   |
@@ -5104,14 +4772,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a $= a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a $= a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
   filter: { "c" : { "$eq" : "blah" } }
 ```
@@ -5172,16 +4839,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "_id" : true, "a" : true, "b" : true, "notUsed" : true }
@@ -5190,19 +4854,16 @@ rightEmbeddingField: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (right-deep)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.b = b]
   |  |  |
   |  |  PROJECTION_SIMPLE
   |  |  transformBy: { "_id" : true, "a" : true, "b" : true, "notUsed" : true }
@@ -5211,25 +4872,24 @@ rightEmbeddingField: "none"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With bottom-up plan enumeration (zig-zag)
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "_id" : true, "a" : true, "b" : true, "notUsed" : true }
@@ -5238,22 +4898,20 @@ rightEmbeddingField: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ### With random order, seed 44
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "_id" : true, "a" : true, "b" : true, "notUsed" : true }
@@ -5262,24 +4920,23 @@ rightEmbeddingField: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign1]
+  embedAs: "x"
   direction: "forward"
 ```
 ### With random order, seed 45
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -5292,18 +4949,16 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -5316,16 +4971,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  PROJECTION_SIMPLE
   |  transformBy: { "_id" : true, "a" : true, "b" : true, "notUsed" : true }
@@ -5334,6 +4986,7 @@ rightEmbeddingField: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.basic_joins_md_foreign2]
+  embedAs: "y"
   direction: "forward"
 ```
 ## 27. Basic example with a $project including join-predicate fields from foreign collections
@@ -5401,24 +5054,22 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : true }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "y"
   transformBy: { "_id" : true, "b" : true, "c" : true }
   |
   COLLSCAN [test.basic_joins_md_foreign2]
@@ -5428,24 +5079,22 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.b = b]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : true, "b" : true, "c" : true }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : true, "a" : true }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -5455,24 +5104,22 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : true }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "y"
   transformBy: { "_id" : true, "b" : true, "c" : true }
   |
   COLLSCAN [test.basic_joins_md_foreign2]
@@ -5482,24 +5129,22 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : true, "b" : true, "c" : true }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : true, "a" : true }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -5509,21 +5154,19 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : true }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : true, "b" : true, "c" : true }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
@@ -5536,21 +5179,19 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : true }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : true, "b" : true, "c" : true }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
@@ -5563,24 +5204,22 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : true }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "y"
   transformBy: { "_id" : true, "b" : true, "c" : true }
   |
   COLLSCAN [test.basic_joins_md_foreign2]
@@ -5627,11 +5266,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -5644,11 +5282,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -5661,11 +5298,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -5678,11 +5314,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -5695,11 +5330,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -5712,11 +5346,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -5729,11 +5362,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -5781,11 +5413,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -5798,11 +5429,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -5815,11 +5445,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -5832,11 +5461,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -5849,11 +5477,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -5866,11 +5493,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -5883,11 +5509,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
@@ -5939,14 +5564,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : false, "c" : false }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -5957,14 +5581,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : false, "c" : false }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -5975,14 +5598,13 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : false, "c" : false }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -5993,11 +5615,10 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -6011,11 +5632,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -6029,11 +5649,10 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false, "c" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -6047,14 +5666,13 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : false, "c" : false }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -6123,24 +5741,22 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [b = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false, "d" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : false }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -6151,18 +5767,15 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.b = b]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.a = a]
   |  |  |
   |  |  COLLSCAN [test.basic_joins_md]
   |  |  direction: "forward"
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
@@ -6170,6 +5783,7 @@ rightEmbeddingField: "none"
   |  filter: { "d" : { "$lt" : 3 } }
   |
   PROJECTION_SIMPLE
+  embedAs: "y"
   transformBy: { "_id" : false, "d" : false }
   |
   COLLSCAN [test.basic_joins_md_foreign2]
@@ -6179,24 +5793,22 @@ rightEmbeddingField: "none"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [b = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false, "d" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : false }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -6207,24 +5819,22 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false, "d" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : false }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -6235,22 +5845,20 @@ rightEmbeddingField: "y"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false, "d" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
@@ -6263,22 +5871,20 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "x"
   |  transformBy: { "_id" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign1]
   |  direction: "forward"
   |  filter: { "d" : { "$lt" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false, "d" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
@@ -6291,24 +5897,22 @@ rightEmbeddingField: "x"
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [b = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false, "d" : false }
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign2]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "x"
   transformBy: { "_id" : false }
   |
   COLLSCAN [test.basic_joins_md_foreign1]
@@ -6391,18 +5995,16 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "_id" : false, "x" : { "_id" : false } }
   |
-  INDEXED_NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  INDEXED_NESTED_LOOP_JOIN [a = x.a]
   probePredicates: [ "a = a" ]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "a" : true, "computed" : { "$const" : "bar" } }
   |  |
   |  FETCH [test.basic_joins_md]
-  |  
   |  |
-  |  INDEX_PROBE_NODE [test.basic_joins_md]
+  |  INDEX_PROBE [test.basic_joins_md]
   |  keyPattern: { "a" : 1 }
   |  indexName: "a_1"
   |  isMultiKey: false
@@ -6492,18 +6094,15 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "_id" : false, "x" : { "_id" : false } }
   |
-  INDEXED_NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
-  probePredicates: [ "a = a" ]
+  INDEXED_NESTED_LOOP_JOIN [x.a = a]
+  probePredicates: [ "x.a = a" ]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "a" : true, "computed" : { "$const" : "y" } }
   |  |
   |  FETCH [test.basic_joins_md]
-  |  
   |  |
-  |  INDEX_PROBE_NODE [test.basic_joins_md]
+  |  INDEX_PROBE [test.basic_joins_md]
   |  keyPattern: { "a" : 1 }
   |  indexName: "a_1"
   |  isMultiKey: false
@@ -6512,6 +6111,7 @@ transformBy: { "_id" : false, "x" : { "_id" : false } }
   |  isPartial: false
   |
   PROJECTION_DEFAULT
+  embedAs: "x"
   transformBy: { "_id" : true, "a" : true, "computed" : { "$const" : "x" } }
   |
   COLLSCAN [test.basic_joins_md]
@@ -6591,18 +6191,16 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "_id" : false, "x" : { "_id" : false } }
   |
-  INDEXED_NESTED_LOOP_JOIN_EMBEDDING [m = n]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  INDEXED_NESTED_LOOP_JOIN [m = x.n]
   probePredicates: [ "m = a" ]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "n" : "$a" }
   |  |
   |  FETCH [test.basic_joins_md]
-  |  
   |  |
-  |  INDEX_PROBE_NODE [test.basic_joins_md]
+  |  INDEX_PROBE [test.basic_joins_md]
   |  keyPattern: { "a" : 1 }
   |  indexName: "a_1"
   |  isMultiKey: false
@@ -6690,18 +6288,15 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "_id" : false, "x" : { "_id" : false } }
   |
-  INDEXED_NESTED_LOOP_JOIN_EMBEDDING [n = m]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
-  probePredicates: [ "n = a" ]
+  INDEXED_NESTED_LOOP_JOIN [x.n = m]
+  probePredicates: [ "x.n = a" ]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "m" : "$a" }
   |  |
   |  FETCH [test.basic_joins_md]
-  |  
   |  |
-  |  INDEX_PROBE_NODE [test.basic_joins_md]
+  |  INDEX_PROBE [test.basic_joins_md]
   |  keyPattern: { "a" : 1 }
   |  indexName: "a_1"
   |  isMultiKey: false
@@ -6710,6 +6305,7 @@ transformBy: { "_id" : false, "x" : { "_id" : false } }
   |  isPartial: false
   |
   PROJECTION_DEFAULT
+  embedAs: "x"
   transformBy: { "_id" : true, "n" : "$a" }
   |
   COLLSCAN [test.basic_joins_md]
@@ -6795,18 +6391,16 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "_id" : false, "x" : { "_id" : false } }
   |
-  INDEXED_NESTED_LOOP_JOIN_EMBEDDING [m $= n]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  INDEXED_NESTED_LOOP_JOIN [m $= x.n]
   probePredicates: [ "m $= a" ]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "_id" : true, "n" : "$a" }
   |  |
   |  FETCH [test.basic_joins_md]
-  |  
   |  |
-  |  INDEX_PROBE_NODE [test.basic_joins_md]
+  |  INDEX_PROBE [test.basic_joins_md]
   |  keyPattern: { "a" : 1 }
   |  indexName: "a_1"
   |  isMultiKey: false
@@ -6900,18 +6494,15 @@ usedJoinOptimization: true
 PROJECTION_DEFAULT
 transformBy: { "_id" : false, "x" : { "_id" : false } }
   |
-  INDEXED_NESTED_LOOP_JOIN_EMBEDDING [n $= m]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
-  probePredicates: [ "n $= a" ]
+  INDEXED_NESTED_LOOP_JOIN [x.n $= m]
+  probePredicates: [ "x.n $= a" ]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "_id" : true, "m" : "$a" }
   |  |
   |  FETCH [test.basic_joins_md]
-  |  
   |  |
-  |  INDEX_PROBE_NODE [test.basic_joins_md]
+  |  INDEX_PROBE [test.basic_joins_md]
   |  keyPattern: { "a" : 1 }
   |  indexName: "a_1"
   |  isMultiKey: false
@@ -6920,6 +6511,7 @@ transformBy: { "_id" : false, "x" : { "_id" : false } }
   |  isPartial: false
   |
   PROJECTION_DEFAULT
+  embedAs: "x"
   transformBy: { "_id" : true, "n" : "$a" }
   |
   COLLSCAN [test.basic_joins_md]
@@ -7005,21 +6597,19 @@ transformBy: { "_id" : false, "x" : { "_id" : false } }
 usedJoinOptimization: true
 
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "z"
+HASH_JOIN [x.a = z.a]
   |  |
   |  COLLSCAN [test.basic_joins_md_foreign3]
+  |  embedAs: "z"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [d = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  NESTED_LOOP_JOIN [x.d = a]
   |  |
   |  COLLSCAN [test.basic_joins_md]
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "x"
   transformBy: { "_id" : true, "c" : true, "a" : "$d", "d" : "$a" }
   |
   COLLSCAN [test.basic_joins_md_foreign1]

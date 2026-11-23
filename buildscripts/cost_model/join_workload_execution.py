@@ -54,9 +54,9 @@ def load_execution_times(csv_paths: list[str]) -> CachedTimes:
 
 
 JOIN_STAGE_ABBREVIATIONS = {
-    "HASH_JOIN_EMBEDDING": "HJ",
-    "NESTED_LOOP_JOIN_EMBEDDING": "NLJ",
-    "INDEXED_NESTED_LOOP_JOIN_EMBEDDING": "INLJ",
+    "HASH_JOIN": "HJ",
+    "NESTED_LOOP_JOIN": "NLJ",
+    "INDEXED_NESTED_LOOP_JOIN": "INLJ",
 }
 
 
@@ -88,7 +88,9 @@ async def run_join_explain(
         used_disk = stats["inputStage"].get("usedDisk")
     join_cost_components = join_node.get("joinCostComponents", {})
 
-    assert join_node["leftEmbeddingField"] == "none", f"Expected {collection_name} as outer table"
+    assert (
+        "embedAs" not in join_node["inputStages"][0]
+    ), f"Expected {collection_name} as outer table"
 
     return JoinExplainResult(
         exec_time_ms=exec_time_ms,

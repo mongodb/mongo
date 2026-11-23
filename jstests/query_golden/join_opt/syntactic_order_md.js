@@ -80,12 +80,12 @@ joinTestWrapper(db, () => {
         {$unwind: "$a"},
     ]);
 
-    // Embeddings differ- strip the embedding names "a", "b", and and "_".
+    // Embeddings differ- strip the embedding names "a", "b", and and "_", as well as the embedding
+    // prefixes of the fields in the probe predicates.
     // We expect that equivalent join graphs (minus embeddings) will pick the same plan.
-    assert.eq(
-        order1.replace(/[ab_] = /g, "<> = "),
-        order2.replace(/[ab_] = /g, "<> = "),
-        "Join orders are not equivalent",
-        {order1, order2},
-    );
+    const stripEmbeddings = (order) => order.replace(/[ab_] = /g, "<> = ").replace(/\b[ab]\./g, "");
+    assert.eq(stripEmbeddings(order1), stripEmbeddings(order2), "Join orders are not equivalent", {
+        order1,
+        order2,
+    });
 });

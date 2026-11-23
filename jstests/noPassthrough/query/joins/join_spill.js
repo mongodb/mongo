@@ -14,7 +14,7 @@ import {
     getExecutionStages,
     getPlanStages,
 } from "jstests/libs/query/analyze_plan.js";
-import {setNonArrayValidator} from "jstests/libs/query/join_utils.js";
+import {JoinOptStage, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 
 function getHashJoinStages(explain) {
     const execStages = getExecutionStages(explain);
@@ -25,7 +25,7 @@ function getHashJoinStages(explain) {
 
 function joinOptimizerUsedHashJoin(explain) {
     const winningPlan = getWinningPlanFromExplain(explain);
-    const stages = getPlanStages(winningPlan, "HASH_JOIN_EMBEDDING");
+    const stages = getPlanStages(winningPlan, JoinOptStage.kHashJoin);
     return stages.length > 0;
 }
 

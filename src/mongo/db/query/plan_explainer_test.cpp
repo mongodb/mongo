@@ -1418,17 +1418,16 @@ TEST_F(PlanExplainerTest, HashJoinEmbeddingTest) {
     ASSERT_BSONOBJ_EQ_AUTO(
         R"({
             "inner": {},
-            "stage": "HASH_JOIN_EMBEDDING",
+            "stage": "HASH_JOIN",
             "planNodeId": 0,
-            "leftEmbeddingField": "xyz",
-            "rightEmbeddingField": "none",
             "joinPredicates": [
-                "a = b"
+                "xyz.a = b"
             ],
             "inputStages": [
                 {
                     "stage": "COLLSCAN",
                     "planNodeId": 0,
+                    "embedAs": "xyz",
                     "nss": "testdb.explain",
                     "direction": "forward"
                 },
@@ -1463,17 +1462,66 @@ TEST_F(PlanExplainerTest, NLJEmbeddingTest) {
     ASSERT_BSONOBJ_EQ_AUTO(
         R"({
             "inner": {},
-            "stage": "NESTED_LOOP_JOIN_EMBEDDING",
+            "stage": "NESTED_LOOP_JOIN",
             "planNodeId": 0,
-            "leftEmbeddingField": "none",
-            "rightEmbeddingField": "xyz",
             "joinPredicates": [
-                "x = y"
+                "x = xyz.y"
             ],
             "inputStages": [
                 {
                     "stage": "COLLSCAN",
                     "planNodeId": 0,
+                    "nss": "testdb.explain",
+                    "direction": "forward"
+                },
+                {
+                    "stage": "COLLSCAN",
+                    "planNodeId": 0,
+                    "embedAs": "xyz",
+                    "nss": "testdb.foreign_explain",
+                    "direction": "forward"
+                }
+            ]
+        })",
+        outerBob.obj());
+}
+
+TEST_F(PlanExplainerTest, INLJOuterEmbeddingTest) {
+    auto outerScanNode = makeCollScanNode("testdb.explain");
+    auto innerScanNode = makeCollScanNode("testdb.foreign_explain");
+    auto inljNode = std::make_unique<IndexedNestedLoopJoinEmbeddingNode>(
+        std::move(outerScanNode),
+        std::move(innerScanNode),
+        std::vector<QSNJoinPredicate>{QSNJoinPredicate{.op = QSNJoinPredicate::ComparisonOp::Eq,
+                                                       .leftField = FieldPath("x"),
+                                                       .rightField = FieldPath("y")}},
+        std::vector<QSNJoinPredicate>{QSNJoinPredicate{.op = QSNJoinPredicate::ComparisonOp::Eq,
+                                                       .leftField = FieldPath("x"),
+                                                       .rightField = FieldPath("y")}},
+        FieldPath(/*inputPath=*/"xyz"),
+        /*rightFieldEmbedding=*/boost::none);
+
+    BSONObjBuilder outerBob;
+    BSONObjBuilder innerBob(outerBob.subobjStart("inner"));
+    innerBob.done();
+    statsToBSON(inljNode.get(), &innerBob, &outerBob);
+
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({
+            "inner": {},
+            "stage": "INDEXED_NESTED_LOOP_JOIN",
+            "planNodeId": 0,
+            "joinPredicates": [
+                "xyz.x = y"
+            ],
+            "probePredicates": [
+                "xyz.x = y"
+            ],
+            "inputStages": [
+                {
+                    "stage": "COLLSCAN",
+                    "planNodeId": 0,
+                    "embedAs": "xyz",
                     "nss": "testdb.explain",
                     "direction": "forward"
                 },
@@ -1488,33 +1536,25 @@ TEST_F(PlanExplainerTest, NLJEmbeddingTest) {
         outerBob.obj());
 }
 
-TEST_F(PlanExplainerTest, INLJEmbeddingTest) {
-    auto outerScanNode = makeCollScanNode("testdb.explain");
-    auto innerScanNode = makeCollScanNode("testdb.foreign_explain");
+TEST_F(PlanExplainerTest, INLJInnerEmbeddingTest) {
+    const auto pred = QSNJoinPredicate{.op = QSNJoinPredicate::ComparisonOp::Eq,
+                                       .leftField = FieldPath("x"),
+                                       .rightField = FieldPath("y")};
     auto inljNode = std::make_unique<IndexedNestedLoopJoinEmbeddingNode>(
-        std::move(outerScanNode),
-        std::move(innerScanNode),
-        std::vector<QSNJoinPredicate>{QSNJoinPredicate{.op = QSNJoinPredicate::ComparisonOp::Eq,
-                                                       .leftField = FieldPath("x"),
-                                                       .rightField = FieldPath("xyz.y")}},
-        std::vector<QSNJoinPredicate>{QSNJoinPredicate{.op = QSNJoinPredicate::ComparisonOp::Eq,
-                                                       .leftField = FieldPath("x"),
-                                                       .rightField = FieldPath("y")}},
+        makeCollScanNode("testdb.explain"),
+        makeCollScanNode("testdb.foreign_explain"),
+        std::vector<QSNJoinPredicate>{pred},
+        std::vector<QSNJoinPredicate>{pred},
         /*leftFieldEmbedding=*/boost::none,
         FieldPath(/*inputPath=*/"xyz"));
 
-    BSONObjBuilder outerBob;
-    BSONObjBuilder innerBob(outerBob.subobjStart("inner"));
-    innerBob.done();
-    statsToBSON(inljNode.get(), &innerBob, &outerBob);
+    BSONObjBuilder bob;
+    statsToBSON(inljNode.get(), &bob, &bob);
 
     ASSERT_BSONOBJ_EQ_AUTO(
         R"({
-            "inner": {},
-            "stage": "INDEXED_NESTED_LOOP_JOIN_EMBEDDING",
+            "stage": "INDEXED_NESTED_LOOP_JOIN",
             "planNodeId": 0,
-            "leftEmbeddingField": "none",
-            "rightEmbeddingField": "xyz",
             "joinPredicates": [
                 "x = xyz.y"
             ],
@@ -1531,12 +1571,113 @@ TEST_F(PlanExplainerTest, INLJEmbeddingTest) {
                 {
                     "stage": "COLLSCAN",
                     "planNodeId": 0,
+                    "embedAs": "xyz",
                     "nss": "testdb.foreign_explain",
                     "direction": "forward"
                 }
             ]
         })",
-        outerBob.obj());
+        bob.obj());
+}
+
+TEST_F(PlanExplainerTest, NestedJoinEmbeddingTest) {
+    const auto eq = [](const char* left, const char* right) {
+        return QSNJoinPredicate{.op = QSNJoinPredicate::ComparisonOp::Eq,
+                                .leftField = FieldPath(left),
+                                .rightField = FieldPath(right)};
+    };
+    auto hjNode = std::make_unique<HashJoinEmbeddingNode>(
+        makeCollScanNode("testdb.base"),
+        makeCollScanNode("testdb.b"),
+        std::vector<QSNJoinPredicate>{eq("a", "b"), eq("c.d", "e.f")},
+        /*leftFieldEmbedding=*/boost::none,
+        FieldPath("bEmbed"));
+    auto fetchNode = std::make_unique<FetchNode>(
+        makeCollScanNode("testdb.c"), NamespaceString::createNamespaceString_forTest("testdb.c"));
+    auto nljNode = std::make_unique<NestedLoopJoinEmbeddingNode>(
+        std::move(hjNode),
+        std::move(fetchNode),
+        std::vector<QSNJoinPredicate>{eq("bEmbed.x", "y")},
+        /*leftFieldEmbedding=*/boost::none,
+        FieldPath("c.embed"));
+
+    BSONObjBuilder bob;
+    statsToBSON(nljNode.get(), &bob, &bob);
+
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({
+            "stage": "NESTED_LOOP_JOIN",
+            "planNodeId": 0,
+            "joinPredicates": [
+                "bEmbed.x = c.embed.y"
+            ],
+            "inputStages": [
+                {
+                    "stage": "HASH_JOIN",
+                    "planNodeId": 0,
+                    "joinPredicates": [
+                        "a = bEmbed.b",
+                        "c.d = bEmbed.e.f"
+                    ],
+                    "inputStages": [
+                        {
+                            "stage": "COLLSCAN",
+                            "planNodeId": 0,
+                            "nss": "testdb.base",
+                            "direction": "forward"
+                        },
+                        {
+                            "stage": "COLLSCAN",
+                            "planNodeId": 0,
+                            "embedAs": "bEmbed",
+                            "nss": "testdb.b",
+                            "direction": "forward"
+                        }
+                    ]
+                },
+                {
+                    "stage": "FETCH",
+                    "planNodeId": 0,
+                    "embedAs": "c.embed",
+                    "nss": "testdb.c",
+                    "inputStage": {
+                        "stage": "COLLSCAN",
+                        "planNodeId": 0,
+                        "nss": "testdb.c",
+                        "direction": "forward"
+                    }
+                }
+            ]
+        })",
+        bob.obj());
+}
+
+TEST_F(PlanExplainerTest, JoinPredicateDeeperThanMaxFieldPathTest) {
+    const auto makePath = [](char component, size_t depth) {
+        std::string path(1, component);
+        for (size_t i = 1; i < depth; ++i) {
+            path += '.';
+            path += component;
+        }
+        return path;
+    };
+    const auto embedding = makePath('e', BSONDepth::getMaxAllowableDepth() - 1);
+    const auto field = makePath('f', 2);
+    auto hjNode = std::make_unique<HashJoinEmbeddingNode>(
+        makeCollScanNode("testdb.explain"),
+        makeCollScanNode("testdb.foreign_explain"),
+        std::vector<QSNJoinPredicate>{QSNJoinPredicate{.op = QSNJoinPredicate::ComparisonOp::Eq,
+                                                       .leftField = FieldPath("x"),
+                                                       .rightField = FieldPath(field)}},
+        /*leftFieldEmbedding=*/boost::none,
+        FieldPath(embedding));
+
+    BSONObjBuilder bob;
+    statsToBSON(hjNode.get(), &bob, &bob);
+    const auto explain = bob.obj();
+
+    ASSERT_EQ(explain["joinPredicates"].Array()[0].String(),
+              fmt::format("x = {}.{}", embedding, field));
 }
 
 TEST_F(PlanExplainerTest, PlanExplainerDataMergeEmpty) {

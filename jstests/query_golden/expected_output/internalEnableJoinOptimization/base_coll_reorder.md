@@ -3,18 +3,16 @@
 ### Random reordering with seed 0
 `"HJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -23,18 +21,16 @@ rightEmbeddingField: "x"
 ### Random reordering with seed 1
 `"HJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -43,78 +39,70 @@ rightEmbeddingField: "y"
 ### Random reordering with seed 2
 `"HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.b = b]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.a = a]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 3
 `"HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( NLJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.b = b]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  NESTED_LOOP_JOIN [x.a = a]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 5
 `"HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  NESTED_LOOP_JOIN [y.b = b]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 6
 `"HJ( _ = ( NLJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -123,58 +111,52 @@ rightEmbeddingField: "x"
 ### Random reordering with seed 8
 `"HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( NLJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "y"
+  |  NESTED_LOOP_JOIN [b = y.b]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "y"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 10
 `"HJ( _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-HASH_JOIN_EMBEDDING [a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  NESTED_LOOP_JOIN [y.b = b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 11
 `"NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -186,78 +168,70 @@ rightEmbeddingField: "y"
 ### Random reordering with seed 0
 `"HJ( _ = ( HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) )"`
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "y"
+  HASH_JOIN [x.b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 1
 `"HJ( _ = ( HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-HASH_JOIN_EMBEDDING [x.b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [x.b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 2
 `"NLJ( _ = ( NLJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [x.b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [x.b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 3
 `"HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [a = x.a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [a = x.a]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "x"
+  |  NESTED_LOOP_JOIN [y.b = x.b]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -266,118 +240,106 @@ rightEmbeddingField: "none"
 ### Random reordering with seed 4
 `"NLJ( _ = ( NLJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [x.b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 6
 `"HJ( _ = ( NLJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) )"`
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [x.b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 8
 `"HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [b = x.b]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.b = x.b]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "x"
+  |  HASH_JOIN [a = x.a]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 9
 `"NLJ( _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [y.b = x.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 10
 `"HJ( _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) )"`
 ```
-HASH_JOIN_EMBEDDING [x.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [x.a = a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [y.b = x.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 11
 `"HJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-HASH_JOIN_EMBEDDING [x.b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [x.b = y.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [a = x.a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -389,78 +351,70 @@ rightEmbeddingField: "y"
 ### Random reordering with seed 0
 `"HJ( _ = ( HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base,y.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [base = x.base,y.base = x.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  HASH_JOIN [y.base = base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 1
 `"HJ( _ = ( HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base,x.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [base = y.base,x.base = y.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.base = base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 2
 `"HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base,base = x.base]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.base = base,y.base = x.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.base = base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 3
 `"HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = x.base,base = y.base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [base = x.base,base = y.base]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "x"
+  |  NESTED_LOOP_JOIN [y.base = x.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -469,38 +423,34 @@ rightEmbeddingField: "none"
 ### Random reordering with seed 4
 `"NLJ( _ = ( NLJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [x.base = base,y.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.base = base,y.base = base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [x.base = y.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 5
 `"HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( NLJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = x.base,base = y.base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [base = x.base,base = y.base]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "y"
+  |  NESTED_LOOP_JOIN [x.base = y.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "y"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -509,18 +459,16 @@ rightEmbeddingField: "none"
 ### Random reordering with seed 6
 `"NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [base = base,y.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [base = x.base,y.base = x.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [base = y.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -529,18 +477,16 @@ rightEmbeddingField: "x"
 ### Random reordering with seed 7
 `"HJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base,y.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [base = x.base,y.base = x.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [base = y.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -549,58 +495,52 @@ rightEmbeddingField: "x"
 ### Random reordering with seed 8
 `"HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( NLJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base,base = y.base]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.base = base,x.base = y.base]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "y"
+  |  NESTED_LOOP_JOIN [base = y.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "y"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 9
 `"NLJ( _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [x.base = base,y.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.base = base,y.base = base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "x"
+  NESTED_LOOP_JOIN [y.base = x.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 11
 `"NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [base = base,x.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [base = y.base,x.base = y.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [base = x.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -612,21 +552,19 @@ rightEmbeddingField: "y"
 ### Random reordering with seed 0
 `"HJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-HASH_JOIN_EMBEDDING [m = x]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [m = x.x]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "x" : "$a", "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [z = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [z = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
@@ -641,21 +579,19 @@ rightEmbeddingField: "x"
 ### Random reordering with seed 1
 `"HJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-HASH_JOIN_EMBEDDING [z = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+HASH_JOIN [z = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [m = x]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [m = x.x]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "x" : "$a", "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
@@ -670,13 +606,9 @@ rightEmbeddingField: "y"
 ### Random reordering with seed 2
 `"HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [b = z]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.b = z]
   |  |
-  |  HASH_JOIN_EMBEDDING [x = m]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.x = m]
   |  |  |
   |  |  PROJECTION_DEFAULT
   |  |  transformBy: { "m" : "$a", "z" : "$b", "_id" : false }
@@ -685,12 +617,14 @@ rightEmbeddingField: "none"
   |  |  direction: "forward"
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "x" : "$a", "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "y"
   transformBy: { "_id" : false }
   |
   COLLSCAN [test.base_coll_reorder_md_b]
@@ -699,13 +633,9 @@ rightEmbeddingField: "none"
 ### Random reordering with seed 3
 `"HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( NLJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [b = z]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.b = z]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [x = m]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  NESTED_LOOP_JOIN [x.x = m]
   |  |  |
   |  |  PROJECTION_DEFAULT
   |  |  transformBy: { "m" : "$a", "z" : "$b", "_id" : false }
@@ -714,12 +644,14 @@ rightEmbeddingField: "none"
   |  |  direction: "forward"
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "x" : "$a", "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "y"
   transformBy: { "_id" : false }
   |
   COLLSCAN [test.base_coll_reorder_md_b]
@@ -728,13 +660,9 @@ rightEmbeddingField: "none"
 ### Random reordering with seed 5
 `"HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [x = m]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.x = m]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [b = z]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  NESTED_LOOP_JOIN [y.b = z]
   |  |  |
   |  |  PROJECTION_DEFAULT
   |  |  transformBy: { "m" : "$a", "z" : "$b", "_id" : false }
@@ -743,12 +671,14 @@ rightEmbeddingField: "none"
   |  |  direction: "forward"
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "x"
   transformBy: { "x" : "$a", "_id" : false }
   |
   COLLSCAN [test.base_coll_reorder_md_a]
@@ -757,21 +687,19 @@ rightEmbeddingField: "none"
 ### Random reordering with seed 6
 `"HJ( _ = ( NLJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-HASH_JOIN_EMBEDDING [m = x]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [m = x.x]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "x" : "$a", "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [z = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  NESTED_LOOP_JOIN [z = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
@@ -786,15 +714,12 @@ rightEmbeddingField: "x"
 ### Random reordering with seed 8
 `"HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( NLJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [x = m]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.x = m]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [z = b]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "y"
+  |  NESTED_LOOP_JOIN [z = y.b]
   |  |  |
   |  |  PROJECTION_SIMPLE
+  |  |  embedAs: "y"
   |  |  transformBy: { "_id" : false }
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
@@ -807,6 +732,7 @@ rightEmbeddingField: "none"
   |  direction: "forward"
   |
   PROJECTION_DEFAULT
+  embedAs: "x"
   transformBy: { "x" : "$a", "_id" : false }
   |
   COLLSCAN [test.base_coll_reorder_md_a]
@@ -815,19 +741,16 @@ rightEmbeddingField: "none"
 ### Random reordering with seed 10
 `"HJ( _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-HASH_JOIN_EMBEDDING [m = x]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+HASH_JOIN [m = x.x]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "x" : "$a", "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = z]
-  leftEmbeddingField: "y"
-  rightEmbeddingField: "none"
+  NESTED_LOOP_JOIN [y.b = z]
   |  |
   |  PROJECTION_DEFAULT
   |  transformBy: { "m" : "$a", "z" : "$b", "_id" : false }
@@ -836,6 +759,7 @@ rightEmbeddingField: "x"
   |  direction: "forward"
   |
   PROJECTION_SIMPLE
+  embedAs: "y"
   transformBy: { "_id" : false }
   |
   COLLSCAN [test.base_coll_reorder_md_b]
@@ -844,21 +768,19 @@ rightEmbeddingField: "x"
 ### Random reordering with seed 11
 `"NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [z = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "y"
+NESTED_LOOP_JOIN [z = y.b]
   |  |
   |  PROJECTION_SIMPLE
+  |  embedAs: "y"
   |  transformBy: { "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [m = x]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "x"
+  HASH_JOIN [m = x.x]
   |  |
   |  PROJECTION_DEFAULT
+  |  embedAs: "x"
   |  transformBy: { "x" : "$a", "_id" : false }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
@@ -876,26 +798,23 @@ rightEmbeddingField: "y"
 ### Random reordering with seed 0
 `"NLJ( _ = ( HJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), z = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [base = base,y.base = base,z.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [base = x.base,y.base = x.base,z.base = x.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [y.base = base,base = base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "z"
+  HASH_JOIN [y.base = z.base,base = z.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  embedAs: "z"
   |  direction: "forward"
   |  filter: { "base" : { "$gt" : 3 } }
   |
-  HASH_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "y"
+  HASH_JOIN [base = y.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -905,80 +824,70 @@ rightEmbeddingField: "x"
 ### Random reordering with seed 1
 `"HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( NLJ( _ = ( HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), z = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base,base = z.base,base = x.base]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.base = base,y.base = z.base,y.base = x.base]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [base = base,x.base = base]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "z"
+  |  NESTED_LOOP_JOIN [base = z.base,x.base = z.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  |  embedAs: "z"
   |  |  direction: "forward"
   |  |  filter: { "base" : { "$gt" : 3 } }
   |  |
-  |  HASH_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.base = base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  direction: "forward"
   |  |  filter: { "b" : { "$eq" : 3 } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 2
 `"NLJ( _ = ( HJ( z = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [base = base,y.base = base,z.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [base = x.base,y.base = x.base,z.base = x.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [base = y.base,base = base]
-  leftEmbeddingField: "z"
-  rightEmbeddingField: "none"
+  HASH_JOIN [z.base = y.base,z.base = base]
   |  |
-  |  HASH_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.base = base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  direction: "forward"
   |  |  filter: { "b" : { "$eq" : 3 } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
+  embedAs: "z"
   direction: "forward"
   filter: { "base" : { "$gt" : 3 } }
 ```
 ### Random reordering with seed 3
 `"HJ( z = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = y.base,base = base,base = x.base]
-leftEmbeddingField: "z"
-rightEmbeddingField: "none"
+HASH_JOIN [z.base = y.base,z.base = base,z.base = x.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [base = base,y.base = base]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "x"
+  |  HASH_JOIN [base = x.base,y.base = x.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
-  |  HASH_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "y"
+  |  HASH_JOIN [base = y.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "y"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
@@ -986,32 +895,30 @@ rightEmbeddingField: "none"
   |  filter: { "b" : { "$eq" : 3 } }
   |
   COLLSCAN [test.base_coll_reorder_md_base]
+  embedAs: "z"
   direction: "forward"
   filter: { "base" : { "$gt" : 3 } }
 ```
 ### Random reordering with seed 4
 `"NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ) ) ), z = ( COLLSCAN [test.base_coll_reorder_md_base] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [y.base = base,base = base,x.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "z"
+NESTED_LOOP_JOIN [y.base = z.base,base = z.base,x.base = z.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  embedAs: "z"
   |  direction: "forward"
   |  filter: { "base" : { "$gt" : 3 } }
   |
-  HASH_JOIN_EMBEDDING [base = x.base,base = y.base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [base = x.base,base = y.base]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "x"
+  |  NESTED_LOOP_JOIN [y.base = x.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -1021,23 +928,19 @@ rightEmbeddingField: "z"
 ### Random reordering with seed 5
 `"HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), z = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base,base = z.base,base = x.base]
-leftEmbeddingField: "y"
-rightEmbeddingField: "none"
+HASH_JOIN [y.base = base,y.base = z.base,y.base = x.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [base = x.base,base = z.base]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [base = x.base,base = z.base]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [base = base]
-  |  |  leftEmbeddingField: "x"
-  |  |  rightEmbeddingField: "z"
+  |  |  HASH_JOIN [x.base = z.base]
   |  |  |  |
   |  |  |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  |  |  embedAs: "z"
   |  |  |  direction: "forward"
   |  |  |  filter: { "base" : { "$gt" : 3 } }
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "x"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
@@ -1045,30 +948,28 @@ rightEmbeddingField: "none"
   |  filter: { "b" : { "$eq" : 3 } }
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "y"
   direction: "forward"
 ```
 ### Random reordering with seed 6
 `"HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( z = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = x.base,base = y.base,base = z.base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+HASH_JOIN [base = x.base,base = y.base,base = z.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [base = y.base,base = x.base]
-  |  leftEmbeddingField: "z"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [z.base = y.base,z.base = x.base]
   |  |  |
-  |  |  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  |  |  leftEmbeddingField: "y"
-  |  |  rightEmbeddingField: "x"
+  |  |  NESTED_LOOP_JOIN [y.base = x.base]
   |  |  |  |
   |  |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  |  embedAs: "x"
   |  |  |  direction: "forward"
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "y"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  embedAs: "z"
   |  direction: "forward"
   |  filter: { "base" : { "$gt" : 3 } }
   |
@@ -1079,55 +980,49 @@ rightEmbeddingField: "none"
 ### Random reordering with seed 7
 `"NLJ( _ = ( HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( HJ( z = ( COLLSCAN [test.base_coll_reorder_md_base] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [x.base = base,y.base = base,z.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [x.base = base,y.base = base,z.base = base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |  filter: { "b" : { "$eq" : 3 } }
   |
-  HASH_JOIN_EMBEDDING [base = y.base,base = z.base]
-  leftEmbeddingField: "x"
-  rightEmbeddingField: "none"
+  HASH_JOIN [x.base = y.base,x.base = z.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "z"
-  |  rightEmbeddingField: "y"
+  |  HASH_JOIN [z.base = y.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "y"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  embedAs: "z"
   |  direction: "forward"
   |  filter: { "base" : { "$gt" : 3 } }
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 8
 `"NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), z = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) ) ), x = ( COLLSCAN [test.base_coll_reorder_md_a] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [base = base,y.base = base,z.base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "x"
+NESTED_LOOP_JOIN [base = x.base,y.base = x.base,z.base = x.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
-  HASH_JOIN_EMBEDDING [base = y.base,base = z.base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [base = y.base,base = z.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "z"
+  |  HASH_JOIN [y.base = z.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  |  embedAs: "z"
   |  |  direction: "forward"
   |  |  filter: { "base" : { "$gt" : 3 } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
@@ -1137,58 +1032,52 @@ rightEmbeddingField: "x"
 ### Random reordering with seed 9
 `"HJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( HJ( _ = ( NLJ( y = ( COLLSCAN [test.base_coll_reorder_md_b] ), z = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base,base = y.base,base = z.base]
-leftEmbeddingField: "x"
-rightEmbeddingField: "none"
+HASH_JOIN [x.base = base,x.base = y.base,x.base = z.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [y.base = base,z.base = base]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [y.base = base,z.base = base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  direction: "forward"
   |  |  filter: { "b" : { "$eq" : 3 } }
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "y"
-  |  rightEmbeddingField: "z"
+  |  NESTED_LOOP_JOIN [y.base = z.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  |  embedAs: "z"
   |  |  direction: "forward"
   |  |  filter: { "base" : { "$gt" : 3 } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "y"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_a]
+  embedAs: "x"
   direction: "forward"
 ```
 ### Random reordering with seed 10
 `"HJ( z = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( _ = ( NLJ( x = ( COLLSCAN [test.base_coll_reorder_md_a] ), y = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = y.base,base = base,base = x.base]
-leftEmbeddingField: "z"
-rightEmbeddingField: "none"
+HASH_JOIN [z.base = y.base,z.base = base,z.base = x.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [x.base = base,y.base = base]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [x.base = base,y.base = base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  direction: "forward"
   |  |  filter: { "b" : { "$eq" : 3 } }
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "x"
-  |  rightEmbeddingField: "y"
+  |  NESTED_LOOP_JOIN [x.base = y.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "y"
   |  |  direction: "forward"
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "x"
   |  direction: "forward"
   |
   COLLSCAN [test.base_coll_reorder_md_base]
+  embedAs: "z"
   direction: "forward"
   filter: { "base" : { "$gt" : 3 } }
 ```
@@ -1198,66 +1087,56 @@ rightEmbeddingField: "none"
 ### Random reordering with seed 0
 `"NLJ( _ = ( HJ( _ = ( HJ( _ = ( HJ( ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "bbb"
+NESTED_LOOP_JOIN [b = bbb.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "bbb"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |
-  HASH_JOIN_EMBEDDING [aaa.base = base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "ccc"
+  HASH_JOIN [aaa.base = ccc.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  embedAs: "ccc"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
   |
-  HASH_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "aaa"
+  HASH_JOIN [a = aaa.a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "aaa"
   |  direction: "forward"
   |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |
-  HASH_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "ddd"
-  rightEmbeddingField: "none"
+  HASH_JOIN [ddd.base = base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |  filter: { "b" : { "$eq" : 3 } }
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "ddd"
   direction: "forward"
   filter: { "b" : { "$gt" : 0 } }
 ```
 ### Random reordering with seed 1
 `"HJ( ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base]
-leftEmbeddingField: "ddd"
-rightEmbeddingField: "none"
+HASH_JOIN [ddd.base = base]
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "bbb"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [bbb.b = b]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [aaa.base = base]
-  |  |  leftEmbeddingField: "none"
-  |  |  rightEmbeddingField: "ccc"
+  |  |  HASH_JOIN [aaa.base = ccc.base]
   |  |  |  |
   |  |  |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  |  |  embedAs: "ccc"
   |  |  |  direction: "forward"
   |  |  |  filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [a = a]
-  |  |  leftEmbeddingField: "none"
-  |  |  rightEmbeddingField: "aaa"
+  |  |  HASH_JOIN [a = aaa.a]
   |  |  |  |
   |  |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  |  embedAs: "aaa"
   |  |  |  direction: "forward"
   |  |  |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |  |  |
@@ -1266,45 +1145,43 @@ rightEmbeddingField: "none"
   |  |  filter: { "b" : { "$eq" : 3 } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "bbb"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "ddd"
   direction: "forward"
   filter: { "b" : { "$gt" : 0 } }
 ```
 ### Random reordering with seed 2
 `"NLJ( _ = ( NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ), ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) ) ), bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "ddd"
+NESTED_LOOP_JOIN [base = ddd.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "ddd"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : 0 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "bbb"
+  NESTED_LOOP_JOIN [b = bbb.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "bbb"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |
-  HASH_JOIN_EMBEDDING [a = aaa.a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [a = aaa.a]
   |  |
-  |  HASH_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "aaa"
-  |  rightEmbeddingField: "ccc"
+  |  HASH_JOIN [aaa.base = ccc.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  |  embedAs: "ccc"
   |  |  direction: "forward"
   |  |  filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "aaa"
   |  direction: "forward"
   |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |
@@ -1315,140 +1192,121 @@ rightEmbeddingField: "ddd"
 ### Random reordering with seed 3
 `"HJ( _ = ( NLJ( _ = ( HJ( _ = ( NLJ( ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ), aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "ddd"
+HASH_JOIN [base = ddd.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "ddd"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : 0 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "bbb"
+  NESTED_LOOP_JOIN [b = bbb.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "bbb"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |
-  HASH_JOIN_EMBEDDING [aaa.a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [aaa.a = a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
   |  direction: "forward"
   |  filter: { "b" : { "$eq" : 3 } }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "ccc"
-  rightEmbeddingField: "aaa"
+  NESTED_LOOP_JOIN [ccc.base = aaa.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "aaa"
   |  direction: "forward"
   |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |
   COLLSCAN [test.base_coll_reorder_md_base]
+  embedAs: "ccc"
   direction: "forward"
   filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
 ```
 ### Random reordering with seed 4
 `"NLJ( _ = ( HJ( ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( HJ( bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) ) ) ) ), ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "ddd"
+NESTED_LOOP_JOIN [base = ddd.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "ddd"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : 0 } }
   |
-  HASH_JOIN_EMBEDDING [base = aaa.base]
-  leftEmbeddingField: "ccc"
-  rightEmbeddingField: "none"
+  HASH_JOIN [ccc.base = aaa.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "aaa"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [aaa.a = a]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [b = b]
-  |  |  leftEmbeddingField: "bbb"
-  |  |  rightEmbeddingField: "none"
+  |  |  HASH_JOIN [bbb.b = b]
   |  |  |  |
   |  |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  |  direction: "forward"
   |  |  |  filter: { "b" : { "$eq" : 3 } }
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "bbb"
   |  |  direction: "forward"
   |  |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "aaa"
   |  direction: "forward"
   |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |
   COLLSCAN [test.base_coll_reorder_md_base]
+  embedAs: "ccc"
   direction: "forward"
   filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
 ```
 ### Random reordering with seed 5
 `"NLJ( _ = ( HJ( bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( NLJ( _ = ( NLJ( ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ), aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) ) ), ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [base = base]
-leftEmbeddingField: "none"
-rightEmbeddingField: "ddd"
+NESTED_LOOP_JOIN [base = ddd.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "ddd"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : 0 } }
   |
-  HASH_JOIN_EMBEDDING [b = b]
-  leftEmbeddingField: "bbb"
-  rightEmbeddingField: "none"
+  HASH_JOIN [bbb.b = b]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [aaa.a = a]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "none"
+  |  NESTED_LOOP_JOIN [aaa.a = a]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  direction: "forward"
   |  |  filter: { "b" : { "$eq" : 3 } }
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "ccc"
-  |  rightEmbeddingField: "aaa"
+  |  NESTED_LOOP_JOIN [ccc.base = aaa.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "aaa"
   |  |  direction: "forward"
   |  |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  embedAs: "ccc"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "bbb"
   direction: "forward"
   filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
 ```
 ### Random reordering with seed 6
 `"HJ( ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ) ) ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base]
-leftEmbeddingField: "ddd"
-rightEmbeddingField: "none"
+HASH_JOIN [ddd.base = base]
   |  |
-  |  HASH_JOIN_EMBEDDING [base = aaa.base]
-  |  leftEmbeddingField: "ccc"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [ccc.base = aaa.base]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [a = a]
-  |  |  leftEmbeddingField: "aaa"
-  |  |  rightEmbeddingField: "none"
+  |  |  HASH_JOIN [aaa.a = a]
   |  |  |  |
-  |  |  |  HASH_JOIN_EMBEDDING [b = b]
-  |  |  |  leftEmbeddingField: "none"
-  |  |  |  rightEmbeddingField: "bbb"
+  |  |  |  HASH_JOIN [b = bbb.b]
   |  |  |  |  |
   |  |  |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  |  |  embedAs: "bbb"
   |  |  |  |  direction: "forward"
   |  |  |  |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |  |  |  |
@@ -1457,49 +1315,48 @@ rightEmbeddingField: "none"
   |  |  |  filter: { "b" : { "$eq" : 3 } }
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "aaa"
   |  |  direction: "forward"
   |  |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  embedAs: "ccc"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "ddd"
   direction: "forward"
   filter: { "b" : { "$gt" : 0 } }
 ```
 ### Random reordering with seed 7
 `"NLJ( _ = ( NLJ( _ = ( NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ), bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "bbb"
+NESTED_LOOP_JOIN [b = bbb.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "bbb"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [aaa.base = base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "ccc"
+  NESTED_LOOP_JOIN [aaa.base = ccc.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  embedAs: "ccc"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "aaa"
+  NESTED_LOOP_JOIN [a = aaa.a]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  embedAs: "aaa"
   |  direction: "forward"
   |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |
-  HASH_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "ddd"
+  HASH_JOIN [base = ddd.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "ddd"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : 0 } }
   |
@@ -1510,35 +1367,31 @@ rightEmbeddingField: "bbb"
 ### Random reordering with seed 8
 `"NLJ( _ = ( NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( NLJ( ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ), aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ) ) ), ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ) )"`
 ```
-NESTED_LOOP_JOIN_EMBEDDING [b = b]
-leftEmbeddingField: "none"
-rightEmbeddingField: "bbb"
+NESTED_LOOP_JOIN [b = bbb.b]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "bbb"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |
-  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "ddd"
+  NESTED_LOOP_JOIN [base = ddd.base]
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "ddd"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : 0 } }
   |
-  HASH_JOIN_EMBEDDING [a = aaa.a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "none"
+  HASH_JOIN [a = aaa.a]
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "ccc"
-  |  rightEmbeddingField: "aaa"
+  |  NESTED_LOOP_JOIN [ccc.base = aaa.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "aaa"
   |  |  direction: "forward"
   |  |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  embedAs: "ccc"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
   |
@@ -1549,70 +1402,61 @@ rightEmbeddingField: "bbb"
 ### Random reordering with seed 9
 `"HJ( ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( _ = ( HJ( bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) ) ), aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = aaa.base]
-leftEmbeddingField: "ccc"
-rightEmbeddingField: "none"
+HASH_JOIN [ccc.base = aaa.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "aaa"
+  |  HASH_JOIN [a = aaa.a]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "aaa"
   |  |  direction: "forward"
   |  |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "bbb"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [bbb.b = b]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [base = base]
-  |  |  leftEmbeddingField: "ddd"
-  |  |  rightEmbeddingField: "none"
+  |  |  HASH_JOIN [ddd.base = base]
   |  |  |  |
   |  |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  |  direction: "forward"
   |  |  |  filter: { "b" : { "$eq" : 3 } }
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "ddd"
   |  |  direction: "forward"
   |  |  filter: { "b" : { "$gt" : 0 } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "bbb"
   |  direction: "forward"
   |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |
   COLLSCAN [test.base_coll_reorder_md_base]
+  embedAs: "ccc"
   direction: "forward"
   filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
 ```
 ### Random reordering with seed 10
 `"HJ( ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( _ = ( NLJ( _ = ( HJ( _ = ( COLLSCAN [test.base_coll_reorder_md_base] ), bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ), aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ) ) ), ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = base]
-leftEmbeddingField: "ddd"
-rightEmbeddingField: "none"
+HASH_JOIN [ddd.base = base]
   |  |
-  |  HASH_JOIN_EMBEDDING [aaa.base = base]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "ccc"
+  |  HASH_JOIN [aaa.base = ccc.base]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_base]
+  |  |  embedAs: "ccc"
   |  |  direction: "forward"
   |  |  filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
   |  |
-  |  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "aaa"
+  |  NESTED_LOOP_JOIN [a = aaa.a]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "aaa"
   |  |  direction: "forward"
   |  |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "bbb"
+  |  HASH_JOIN [b = bbb.b]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "bbb"
   |  |  direction: "forward"
   |  |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |  |
@@ -1621,45 +1465,42 @@ rightEmbeddingField: "none"
   |  filter: { "b" : { "$eq" : 3 } }
   |
   COLLSCAN [test.base_coll_reorder_md_b]
+  embedAs: "ddd"
   direction: "forward"
   filter: { "b" : { "$gt" : 0 } }
 ```
 ### Random reordering with seed 11
 `"HJ( ccc = ( COLLSCAN [test.base_coll_reorder_md_base] ), _ = ( HJ( _ = ( HJ( ddd = ( COLLSCAN [test.base_coll_reorder_md_b] ), _ = ( HJ( aaa = ( COLLSCAN [test.base_coll_reorder_md_a] ), _ = ( COLLSCAN [test.base_coll_reorder_md_base] ) ) ) ) ), bbb = ( COLLSCAN [test.base_coll_reorder_md_b] ) ) ) )"`
 ```
-HASH_JOIN_EMBEDDING [base = aaa.base]
-leftEmbeddingField: "ccc"
-rightEmbeddingField: "none"
+HASH_JOIN [ccc.base = aaa.base]
   |  |
-  |  HASH_JOIN_EMBEDDING [b = b]
-  |  leftEmbeddingField: "none"
-  |  rightEmbeddingField: "bbb"
+  |  HASH_JOIN [b = bbb.b]
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  |  embedAs: "bbb"
   |  |  direction: "forward"
   |  |  filter: { "$and" : [ { "b" : { "$eq" : 3 } }, { "base" : { "$gt" : 20 } } ] }
   |  |
-  |  HASH_JOIN_EMBEDDING [base = base]
-  |  leftEmbeddingField: "ddd"
-  |  rightEmbeddingField: "none"
+  |  HASH_JOIN [ddd.base = base]
   |  |  |
-  |  |  HASH_JOIN_EMBEDDING [a = a]
-  |  |  leftEmbeddingField: "aaa"
-  |  |  rightEmbeddingField: "none"
+  |  |  HASH_JOIN [aaa.a = a]
   |  |  |  |
   |  |  |  COLLSCAN [test.base_coll_reorder_md_base]
   |  |  |  direction: "forward"
   |  |  |  filter: { "b" : { "$eq" : 3 } }
   |  |  |
   |  |  COLLSCAN [test.base_coll_reorder_md_a]
+  |  |  embedAs: "aaa"
   |  |  direction: "forward"
   |  |  filter: { "base" : { "$in" : [ 22, 33 ] } }
   |  |
   |  COLLSCAN [test.base_coll_reorder_md_b]
+  |  embedAs: "ddd"
   |  direction: "forward"
   |  filter: { "b" : { "$gt" : 0 } }
   |
   COLLSCAN [test.base_coll_reorder_md_base]
+  embedAs: "ccc"
   direction: "forward"
   filter: { "$and" : [ { "b" : { "$lt" : 0 } }, { "base" : { "$in" : [ 22, 33 ] } } ] }
 ```

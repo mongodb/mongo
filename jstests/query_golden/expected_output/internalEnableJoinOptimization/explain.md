@@ -4,25 +4,22 @@ usedJoinOptimization: true
 
 ### Winning plan
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a2.a = a,a = a,a1.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a3"
+NESTED_LOOP_JOIN [a2.a = a3.a,a = a3.a,a1.a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a1.a = a,a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a2"
+  NESTED_LOOP_JOIN [a1.a = a2.a,a = a2.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a1"
+  NESTED_LOOP_JOIN [a = a1.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a1"
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
@@ -30,25 +27,22 @@ rightEmbeddingField: "a3"
 ```
 ### Rejected plans (total: 1)
 ```
-HASH_JOIN_EMBEDDING [a2.a = a,a = a,a1.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a3"
+HASH_JOIN [a2.a = a3.a,a = a3.a,a1.a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a1.a = a,a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a2"
+  NESTED_LOOP_JOIN [a1.a = a2.a,a = a2.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a1"
+  NESTED_LOOP_JOIN [a = a1.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a1"
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
@@ -60,25 +54,22 @@ usedJoinOptimization: true
 
 ### Rejected plans (total: 1)
 ```
-HASH_JOIN_EMBEDDING [a2.a = a,a = a,a1.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a3"
+HASH_JOIN [a2.a = a3.a,a = a3.a,a1.a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a1.a = a,a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a2"
+  NESTED_LOOP_JOIN [a1.a = a2.a,a = a2.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a1"
+  NESTED_LOOP_JOIN [a = a1.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a1"
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
@@ -90,25 +81,22 @@ usedJoinOptimization: true
 
 ### Rejected plans (total: 1)
 ```
-HASH_JOIN_EMBEDDING [a2.a = a,a = a,a1.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a3"
+HASH_JOIN [a2.a = a3.a,a = a3.a,a1.a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a1.a = a,a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a2"
+  NESTED_LOOP_JOIN [a1.a = a2.a,a = a2.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a1"
+  NESTED_LOOP_JOIN [a = a1.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a1"
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
@@ -120,25 +108,22 @@ usedJoinOptimization: true
 
 ### Rejected plans (total: 1)
 ```
-HASH_JOIN_EMBEDDING [a2.a = a,a = a,a1.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a3"
+HASH_JOIN [a2.a = a3.a,a = a3.a,a1.a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a1.a = a,a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a2"
+  NESTED_LOOP_JOIN [a1.a = a2.a,a = a2.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a1"
+  NESTED_LOOP_JOIN [a = a1.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a1"
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
@@ -151,78 +136,69 @@ usedJoinOptimization: true
 ### Rejected plans (total: 23)
 Too many plans, printing only top 3 by cost.
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a1.a = a,a3.a = a,a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a2"
+NESTED_LOOP_JOIN [a1.a = a2.a,a3.a = a2.a,a = a2.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a,a1.a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a3"
+  NESTED_LOOP_JOIN [a = a3.a,a1.a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a1"
+  NESTED_LOOP_JOIN [a = a1.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a1"
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
   direction: "forward"
 ```
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a = a,a2.a = a,a3.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a1"
+NESTED_LOOP_JOIN [a = a1.a,a2.a = a1.a,a3.a = a1.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a1"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a2.a = a,a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a3"
+  NESTED_LOOP_JOIN [a2.a = a3.a,a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a2"
+  NESTED_LOOP_JOIN [a = a2.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
   direction: "forward"
 ```
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a1.a = a,a2.a = a,a3.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "none"
+NESTED_LOOP_JOIN [a1.a = a,a2.a = a,a3.a = a]
   |  |
   |  COLLSCAN [test.explain_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a2.a = a,a1.a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a3"
+  NESTED_LOOP_JOIN [a2.a = a3.a,a1.a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "a1"
-  rightEmbeddingField: "a2"
+  NESTED_LOOP_JOIN [a1.a = a2.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
+  embedAs: "a1"
   direction: "forward"
 ```
 
@@ -232,78 +208,69 @@ usedJoinOptimization: true
 ### Rejected plans (total: 431)
 Too many plans, printing only top 3 by cost.
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a2.a = a,a = a,a1.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a3"
+NESTED_LOOP_JOIN [a2.a = a3.a,a = a3.a,a1.a = a3.a]
+  |  |
+  |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
+  |  direction: "forward"
+  |
+  NESTED_LOOP_JOIN [a1.a = a2.a,a = a2.a]
+  |  |
+  |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
+  |  direction: "forward"
+  |
+  NESTED_LOOP_JOIN [a1.a = a]
   |  |
   |  COLLSCAN [test.explain_md]
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a1.a = a,a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a2"
+  COLLSCAN [test.explain_md]
+  embedAs: "a1"
+  direction: "forward"
+```
+```
+NESTED_LOOP_JOIN [a2.a = a3.a,a = a3.a,a1.a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "a1"
-  rightEmbeddingField: "none"
+  NESTED_LOOP_JOIN [a = a1.a,a2.a = a1.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a1"
+  |  direction: "forward"
+  |
+  NESTED_LOOP_JOIN [a = a2.a]
+  |  |
+  |  COLLSCAN [test.explain_md]
+  |  embedAs: "a2"
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
   direction: "forward"
 ```
 ```
-NESTED_LOOP_JOIN_EMBEDDING [a2.a = a,a = a,a1.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a3"
+NESTED_LOOP_JOIN [a2.a = a3.a,a = a3.a,a1.a = a3.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a3"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a,a2.a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a1"
+  NESTED_LOOP_JOIN [a = a1.a,a2.a = a1.a]
   |  |
   |  COLLSCAN [test.explain_md]
+  |  embedAs: "a1"
   |  direction: "forward"
   |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a2"
-  |  |
-  |  COLLSCAN [test.explain_md]
-  |  direction: "forward"
-  |
-  COLLSCAN [test.explain_md]
-  direction: "forward"
-```
-```
-NESTED_LOOP_JOIN_EMBEDDING [a2.a = a,a = a,a1.a = a]
-leftEmbeddingField: "none"
-rightEmbeddingField: "a3"
-  |  |
-  |  COLLSCAN [test.explain_md]
-  |  direction: "forward"
-  |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a,a2.a = a]
-  leftEmbeddingField: "none"
-  rightEmbeddingField: "a1"
-  |  |
-  |  COLLSCAN [test.explain_md]
-  |  direction: "forward"
-  |
-  NESTED_LOOP_JOIN_EMBEDDING [a = a]
-  leftEmbeddingField: "a2"
-  rightEmbeddingField: "none"
+  NESTED_LOOP_JOIN [a2.a = a]
   |  |
   |  COLLSCAN [test.explain_md]
   |  direction: "forward"
   |
   COLLSCAN [test.explain_md]
+  embedAs: "a2"
   direction: "forward"
 ```
 

@@ -127,12 +127,10 @@ Explain values that change between runs or are covered by other tests are replac
 			"stage" : "GROUP",
 			"planNodeId" : 11,
 			"inputStage" : {
-				"stage" : "NESTED_LOOP_JOIN_EMBEDDING",
+				"stage" : "NESTED_LOOP_JOIN",
 				"planNodeId" : 10,
-				"leftEmbeddingField" : "none",
-				"rightEmbeddingField" : "supp",
 				"joinPredicates" : [
-					"prod.supplierCode = code"
+					"prod.supplierCode = supp.code"
 				],
 				"costEstimate" : "<normalized>",
 				"cardinalityEstimate" : "<normalized>",
@@ -141,12 +139,10 @@ Explain values that change between runs or are covered by other tests are replac
 				},
 				"inputStages" : [
 					{
-						"stage" : "HASH_JOIN_EMBEDDING",
+						"stage" : "HASH_JOIN",
 						"planNodeId" : 8,
-						"leftEmbeddingField" : "none",
-						"rightEmbeddingField" : "prod",
 						"joinPredicates" : [
-							"productId = _id"
+							"productId = prod._id"
 						],
 						"costEstimate" : "<normalized>",
 						"cardinalityEstimate" : "<normalized>",
@@ -155,15 +151,13 @@ Explain values that change between runs or are covered by other tests are replac
 						},
 						"inputStages" : [
 							{
-								"stage" : "INDEXED_NESTED_LOOP_JOIN_EMBEDDING",
+								"stage" : "INDEXED_NESTED_LOOP_JOIN",
 								"planNodeId" : 6,
-								"leftEmbeddingField" : "cust",
-								"rightEmbeddingField" : "none",
 								"joinPredicates" : [
-									"_id = customerId"
+									"cust._id = customerId"
 								],
 								"probePredicates" : [
-									"_id = customerId"
+									"cust._id = customerId"
 								],
 								"costEstimate" : "<normalized>",
 								"cardinalityEstimate" : "<normalized>",
@@ -174,6 +168,7 @@ Explain values that change between runs or are covered by other tests are replac
 									{
 										"stage" : "FETCH",
 										"planNodeId" : 2,
+										"embedAs" : "cust",
 										"nss" : "shop.customers",
 										"filter" : {
 											"active" : {
@@ -237,7 +232,7 @@ Explain values that change between runs or are covered by other tests are replac
 												]
 											},
 											"inputStage" : {
-												"stage" : "INDEX_PROBE_NODE",
+												"stage" : "INDEX_PROBE",
 												"planNodeId" : 3,
 												"nss" : "shop.orders",
 												"keyPattern" : {
@@ -257,6 +252,7 @@ Explain values that change between runs or are covered by other tests are replac
 							{
 								"stage" : "COLLSCAN",
 								"planNodeId" : 7,
+								"embedAs" : "prod",
 								"nss" : "shop.products",
 								"direction" : "forward",
 								"filter" : {
@@ -278,6 +274,7 @@ Explain values that change between runs or are covered by other tests are replac
 					{
 						"stage" : "COLLSCAN",
 						"planNodeId" : 9,
+						"embedAs" : "supp",
 						"nss" : "shop.suppliers",
 						"direction" : "forward",
 						"filter" : {
@@ -301,12 +298,10 @@ Explain values that change between runs or are covered by other tests are replac
 			"isCached" : false,
 			"usedJoinOptimization" : true,
 			"queryPlan" : {
-				"stage" : "NESTED_LOOP_JOIN_EMBEDDING",
+				"stage" : "NESTED_LOOP_JOIN",
 				"planNodeId" : 9,
-				"leftEmbeddingField" : "none",
-				"rightEmbeddingField" : "supp",
 				"joinPredicates" : [
-					"prod.supplierCode = code"
+					"prod.supplierCode = supp.code"
 				],
 				"costEstimate" : "<normalized>",
 				"cardinalityEstimate" : "<normalized>",
@@ -315,12 +310,10 @@ Explain values that change between runs or are covered by other tests are replac
 				},
 				"inputStages" : [
 					{
-						"stage" : "HASH_JOIN_EMBEDDING",
+						"stage" : "HASH_JOIN",
 						"planNodeId" : 7,
-						"leftEmbeddingField" : "none",
-						"rightEmbeddingField" : "prod",
 						"joinPredicates" : [
-							"productId = _id"
+							"productId = prod._id"
 						],
 						"costEstimate" : "<normalized>",
 						"cardinalityEstimate" : "<normalized>",
@@ -329,12 +322,10 @@ Explain values that change between runs or are covered by other tests are replac
 						},
 						"inputStages" : [
 							{
-								"stage" : "INDEXED_NESTED_LOOP_JOIN_EMBEDDING",
+								"stage" : "INDEXED_NESTED_LOOP_JOIN",
 								"planNodeId" : 5,
-								"leftEmbeddingField" : "none",
-								"rightEmbeddingField" : "cust",
 								"joinPredicates" : [
-									"customerId = _id"
+									"customerId = cust._id"
 								],
 								"probePredicates" : [
 									"customerId = _id"
@@ -383,6 +374,7 @@ Explain values that change between runs or are covered by other tests are replac
 									{
 										"stage" : "FETCH",
 										"planNodeId" : 4,
+										"embedAs" : "cust",
 										"nss" : "shop.customers",
 										"filter" : {
 											"$and" : [
@@ -399,7 +391,7 @@ Explain values that change between runs or are covered by other tests are replac
 											]
 										},
 										"inputStage" : {
-											"stage" : "INDEX_PROBE_NODE",
+											"stage" : "INDEX_PROBE",
 											"planNodeId" : 3,
 											"nss" : "shop.customers",
 											"keyPattern" : {
@@ -418,6 +410,7 @@ Explain values that change between runs or are covered by other tests are replac
 							{
 								"stage" : "COLLSCAN",
 								"planNodeId" : 6,
+								"embedAs" : "prod",
 								"nss" : "shop.products",
 								"direction" : "forward",
 								"filter" : {
@@ -439,6 +432,7 @@ Explain values that change between runs or are covered by other tests are replac
 					{
 						"stage" : "COLLSCAN",
 						"planNodeId" : 8,
+						"embedAs" : "supp",
 						"nss" : "shop.suppliers",
 						"direction" : "forward",
 						"filter" : {
@@ -529,12 +523,10 @@ Explain values that change between runs or are covered by other tests are replac
 			"stage" : "GROUP",
 			"planNodeId" : 11,
 			"inputStage" : {
-				"stage" : "NESTED_LOOP_JOIN_EMBEDDING",
+				"stage" : "NESTED_LOOP_JOIN",
 				"planNodeId" : 10,
-				"leftEmbeddingField" : "none",
-				"rightEmbeddingField" : "supp",
 				"joinPredicates" : [
-					"prod.supplierCode = code"
+					"prod.supplierCode = supp.code"
 				],
 				"costEstimate" : "<normalized>",
 				"cardinalityEstimate" : "<normalized>",
@@ -564,12 +556,10 @@ Explain values that change between runs or are covered by other tests are replac
 				},
 				"inputStages" : [
 					{
-						"stage" : "HASH_JOIN_EMBEDDING",
+						"stage" : "HASH_JOIN",
 						"planNodeId" : 8,
-						"leftEmbeddingField" : "none",
-						"rightEmbeddingField" : "prod",
 						"joinPredicates" : [
-							"productId = _id"
+							"productId = prod._id"
 						],
 						"costEstimate" : "<normalized>",
 						"cardinalityEstimate" : "<normalized>",
@@ -599,15 +589,13 @@ Explain values that change between runs or are covered by other tests are replac
 						},
 						"inputStages" : [
 							{
-								"stage" : "INDEXED_NESTED_LOOP_JOIN_EMBEDDING",
+								"stage" : "INDEXED_NESTED_LOOP_JOIN",
 								"planNodeId" : 6,
-								"leftEmbeddingField" : "cust",
-								"rightEmbeddingField" : "none",
 								"joinPredicates" : [
-									"_id = customerId"
+									"cust._id = customerId"
 								],
 								"probePredicates" : [
-									"_id = customerId"
+									"cust._id = customerId"
 								],
 								"costEstimate" : "<normalized>",
 								"cardinalityEstimate" : "<normalized>",
@@ -641,6 +629,7 @@ Explain values that change between runs or are covered by other tests are replac
 									{
 										"stage" : "FETCH",
 										"planNodeId" : 2,
+										"embedAs" : "cust",
 										"nss" : "shop.customers",
 										"filter" : {
 											"active" : {
@@ -713,7 +702,7 @@ Explain values that change between runs or are covered by other tests are replac
 												]
 											},
 											"inputStage" : {
-												"stage" : "INDEX_PROBE_NODE",
+												"stage" : "INDEX_PROBE",
 												"planNodeId" : 3,
 												"nss" : "shop.orders",
 												"keyPattern" : {
@@ -733,6 +722,7 @@ Explain values that change between runs or are covered by other tests are replac
 							{
 								"stage" : "COLLSCAN",
 								"planNodeId" : 7,
+								"embedAs" : "prod",
 								"nss" : "shop.products",
 								"direction" : "forward",
 								"filter" : {
@@ -763,6 +753,7 @@ Explain values that change between runs or are covered by other tests are replac
 					{
 						"stage" : "COLLSCAN",
 						"planNodeId" : 9,
+						"embedAs" : "supp",
 						"nss" : "shop.suppliers",
 						"direction" : "forward",
 						"filter" : {
@@ -795,12 +786,10 @@ Explain values that change between runs or are covered by other tests are replac
 			"isCached" : false,
 			"usedJoinOptimization" : true,
 			"queryPlan" : {
-				"stage" : "NESTED_LOOP_JOIN_EMBEDDING",
+				"stage" : "NESTED_LOOP_JOIN",
 				"planNodeId" : 9,
-				"leftEmbeddingField" : "none",
-				"rightEmbeddingField" : "supp",
 				"joinPredicates" : [
-					"prod.supplierCode = code"
+					"prod.supplierCode = supp.code"
 				],
 				"costEstimate" : "<normalized>",
 				"cardinalityEstimate" : "<normalized>",
@@ -830,12 +819,10 @@ Explain values that change between runs or are covered by other tests are replac
 				},
 				"inputStages" : [
 					{
-						"stage" : "HASH_JOIN_EMBEDDING",
+						"stage" : "HASH_JOIN",
 						"planNodeId" : 7,
-						"leftEmbeddingField" : "none",
-						"rightEmbeddingField" : "prod",
 						"joinPredicates" : [
-							"productId = _id"
+							"productId = prod._id"
 						],
 						"costEstimate" : "<normalized>",
 						"cardinalityEstimate" : "<normalized>",
@@ -865,12 +852,10 @@ Explain values that change between runs or are covered by other tests are replac
 						},
 						"inputStages" : [
 							{
-								"stage" : "INDEXED_NESTED_LOOP_JOIN_EMBEDDING",
+								"stage" : "INDEXED_NESTED_LOOP_JOIN",
 								"planNodeId" : 5,
-								"leftEmbeddingField" : "none",
-								"rightEmbeddingField" : "cust",
 								"joinPredicates" : [
-									"customerId = _id"
+									"customerId = cust._id"
 								],
 								"probePredicates" : [
 									"customerId = _id"
@@ -951,6 +936,7 @@ Explain values that change between runs or are covered by other tests are replac
 									{
 										"stage" : "FETCH",
 										"planNodeId" : 4,
+										"embedAs" : "cust",
 										"nss" : "shop.customers",
 										"filter" : {
 											"$and" : [
@@ -967,7 +953,7 @@ Explain values that change between runs or are covered by other tests are replac
 											]
 										},
 										"inputStage" : {
-											"stage" : "INDEX_PROBE_NODE",
+											"stage" : "INDEX_PROBE",
 											"planNodeId" : 3,
 											"nss" : "shop.customers",
 											"keyPattern" : {
@@ -986,6 +972,7 @@ Explain values that change between runs or are covered by other tests are replac
 							{
 								"stage" : "COLLSCAN",
 								"planNodeId" : 6,
+								"embedAs" : "prod",
 								"nss" : "shop.products",
 								"direction" : "forward",
 								"filter" : {
@@ -1016,6 +1003,7 @@ Explain values that change between runs or are covered by other tests are replac
 					{
 						"stage" : "COLLSCAN",
 						"planNodeId" : 8,
+						"embedAs" : "supp",
 						"nss" : "shop.suppliers",
 						"direction" : "forward",
 						"filter" : {
