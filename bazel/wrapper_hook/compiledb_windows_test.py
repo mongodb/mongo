@@ -389,6 +389,45 @@ class WindowsCompileCommandTest(unittest.TestCase):
             )
             self.assertTrue(first[-1].startswith(config["shared_install_dir"]))
 
+    def test_replay_overlay_checks_existing_file_after_permission_error(self) -> None:
+        expected_contents = b'{"roots": []}\n'
+        for published_contents in (expected_contents, None, b'{"roots": [], "version": 0}\n'):
+            with (
+                self.subTest(published_contents=published_contents),
+                tempfile.TemporaryDirectory() as temp,
+            ):
+                root = pathlib.Path(temp)
+                workspace, compiler, config = self._fixture(root)
+                toolchain = compiler.parents[1]
+                overlay_path = toolchain / "case_insensitive_vfs.yaml"
+                overlay_path.write_bytes(expected_contents)
+                replay = wrapper.WindowsContainerCompile(
+                    str(workspace), str(compiler.parents[3]), "", config, str(toolchain)
+                )
+                args = [str(compiler), "-ivfsoverlay", str(overlay_path)]
+                error = PermissionError("Access is denied")
+
+                def deny_replace(_source: str, destination: str) -> None:
+                    self.assertFalse(pathlib.Path(destination).exists())
+                    if published_contents is not None:
+                        pathlib.Path(destination).write_bytes(published_contents)
+                    raise error
+
+                with mock.patch.object(wrapper.os, "replace", side_effect=deny_replace) as replace:
+                    if published_contents == expected_contents:
+                        result = replay.replay_overlay_args(args)
+                        self.assertEqual(result, [*args[:-1], replace.call_args.args[1]])
+                    else:
+                        with self.assertRaises(PermissionError) as raised:
+                            replay.replay_overlay_args(args)
+                        self.assertIs(raised.exception, error)
+
+                replace.assert_called_once()
+                temporary_path, replay_path = map(pathlib.Path, replace.call_args.args)
+                self.assertFalse(temporary_path.exists())
+                if published_contents is not None:
+                    self.assertEqual(replay_path.read_bytes(), published_contents)
+
     def test_wrapper_uses_a_temporary_container_response_file_for_long_child_command(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)

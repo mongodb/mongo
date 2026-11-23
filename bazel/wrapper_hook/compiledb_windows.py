@@ -224,8 +224,8 @@ class WindowsContainerCompile:
 
         for node in overlay["roots"]:
             rewrite_node(node, root=True)
-        contents = json.dumps(overlay, sort_keys=True) + "\n"
-        digest = hashlib.sha256(contents.encode("utf-8")).hexdigest()
+        contents = (json.dumps(overlay, sort_keys=True) + "\n").encode("utf-8")
+        digest = hashlib.sha256(contents).hexdigest()
         overlay_dir = os.path.join(self.shared_install_dir, "compiledb_vfs")
         os.makedirs(overlay_dir, exist_ok=True)
         replay_path = os.path.join(overlay_dir, digest + ".json")
@@ -234,9 +234,19 @@ class WindowsContainerCompile:
             # Publish a complete file atomically, so no compiler reads a partial copy.
             descriptor, temporary_path = tempfile.mkstemp(dir=overlay_dir)
             try:
-                with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                with os.fdopen(descriptor, "wb") as handle:
                     handle.write(contents)
-                os.replace(temporary_path, replay_path)
+                try:
+                    os.replace(temporary_path, replay_path)
+                except PermissionError:
+                    # Windows can deny replacement while another compiler reads the overlay.
+                    try:
+                        with open(replay_path, "rb") as handle:
+                            published_contents = handle.read()
+                    except OSError:
+                        published_contents = None
+                    if published_contents != contents:
+                        raise
             finally:
                 if os.path.exists(temporary_path):
                     os.unlink(temporary_path)
