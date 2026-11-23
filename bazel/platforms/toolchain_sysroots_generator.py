@@ -18,16 +18,19 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST = REPO_ROOT / "bazel/toolchains/target_sysroots.json"
 
 
-def build_sysroots(
-    distro: str, output: pathlib.Path, architectures: set[str] | None
-) -> dict[str, dict[str, str]]:
-    """Repin a runtime-only recipe, build local images, and export validated archives."""
-    recipes = output / "dockerfiles" / distro
+def repin_recipe(
+    distro: str, output: pathlib.Path, build_platform: str
+) -> tuple[pathlib.Path, dict[str, str]]:
+    """Resolve package pins using the same architecture and base image as the build."""
+    architecture = build_platform.split("/")[1]
+    recipes = output / "dockerfiles" / distro / architecture
     containers.log_subprocess_run(
         [
             "bash",
             str(REPO_ROOT / "bazel/remote_execution_container/repin_dockerfiles.sh"),
             "--toolchain-sysroots",
+            "--platform",
+            build_platform,
             "--output-dir",
             str(recipes),
         ],
@@ -47,6 +50,17 @@ def build_sysroots(
         raise ValueError(f"Expected one digest-pinned base image in {dockerfile}")
     base_image = base_images[0]
     recipe_sha256 = hashlib.sha256(recipe_bytes).hexdigest()
+    return dockerfile, {
+        "recipe": recipe,
+        "recipe-sha256": recipe_sha256,
+        "base-image": base_image,
+    }
+
+
+def build_sysroots(
+    distro: str, output: pathlib.Path, architectures: set[str] | None
+) -> dict[str, dict[str, str]]:
+    """Repin target recipes, build local images, and export validated archives."""
     builder = f"mongodb-toolchain-sysroots-{os.getpid()}"
     metadata = {}
     try:
@@ -58,6 +72,7 @@ def build_sysroots(
             tag = f"mongodb-toolchain-sysroot:{distro}-{architecture}-{os.getpid()}"
             container_id = ""
             try:
+                dockerfile, recipe_provenance = repin_recipe(distro, output, build_platform)
                 containers.log_subprocess_run(
                     [
                         "docker",
@@ -88,9 +103,7 @@ def build_sysroots(
                 provenance.update(
                     {
                         "purpose": "cross-toolchain-runtime",
-                        "recipe-sha256": recipe_sha256,
-                        "recipe": recipe,
-                        "base-image": base_image,
+                        **recipe_provenance,
                     }
                 )
                 container_id = containers.log_subprocess_run(
@@ -118,8 +131,8 @@ def build_sysroots(
                     "archive": filename,
                     "sha256": sha256,
                     "image-id": image_id,
-                    "base-image": base_image,
-                    "recipe-sha256": recipe_sha256,
+                    "base-image": recipe_provenance["base-image"],
+                    "recipe-sha256": recipe_provenance["recipe-sha256"],
                 }
                 print(f"Validated {distro}/{architecture}: {filename}")
             finally:
@@ -134,7 +147,13 @@ def build_sysroots(
 
 
 def publish_sysroots(
-    distro: str, output: pathlib.Path, metadata: dict[str, dict[str, str]], bucket: str, prefix: str
+    distro: str,
+    output: pathlib.Path,
+    metadata: dict[str, dict[str, str]],
+    bucket: str,
+    prefix: str,
+    *,
+    dry_run: bool = False,
 ) -> dict[str, dict[str, str]]:
     """Upload validated archives; only return pins after every target upload succeeds."""
     pins = {}
@@ -151,6 +170,9 @@ def publish_sysroots(
     )
     for architecture, artifact in metadata.items():
         key = "/".join(part for part in (prefix.strip("/"), artifact["archive"]) if part)
+        if dry_run:
+            print(f"Would upload {output / artifact['archive']} to s3://{bucket}/{key}")
+            continue
         containers.log_subprocess_run(
             [
                 "aws",
@@ -192,16 +214,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--architectures requires --no-push and --distro")
         if not architectures <= set(containers.PUBLISHED_ARCHITECTURES):
             parser.error(f"Unsupported architectures: {args.architectures}")
-    manifest = None
-    if args.publish:
-        try:
-            manifest = read_sysroot_manifest(
-                args.manifest.read_text(encoding="utf-8"),
-                source=str(args.manifest),
-                allow_empty=False,
-            )
-        except ValueError as exc:
-            parser.error(str(exc))
+    try:
+        manifest = read_sysroot_manifest(
+            args.manifest.read_text(encoding="utf-8"),
+            source=str(args.manifest),
+            allow_empty=False,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     if args.install_binfmt:
@@ -223,21 +243,30 @@ def main(argv: list[str] | None = None) -> int:
     for distro in (args.distro,) if args.distro else containers.TOOLCHAIN_SYSROOT_DISTROS:
         try:
             results[distro] = build_sysroots(distro, output, architectures)
-            if args.publish:
-                pins[distro] = publish_sysroots(
-                    distro, output, results[distro], args.s3_bucket, args.s3_prefix
-                )
+            pins[distro] = publish_sysroots(
+                distro,
+                output,
+                results[distro],
+                args.s3_bucket,
+                args.s3_prefix,
+                dry_run=args.no_push,
+            )
         except (subprocess.CalledProcessError, OSError, ValueError, tarfile.TarError) as exc:
             failed.append(distro)
             print(f"Failed {distro}: {exc}")
     (output / "validation.json").write_text(
-        json.dumps({"sysroots": results, "failed_distros": failed}, indent=2, sort_keys=True) + "\n"
+        json.dumps(
+            {"sysroots": results, "pins": pins, "failed_distros": failed}, indent=2, sort_keys=True
+        )
+        + "\n"
     )
     if failed:
         return 1
+    manifest["sysroots"].update(pins)
+    proposal = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    read_sysroot_manifest(proposal, source="Proposed sysroot pins", allow_empty=False)
+    (output / "target_sysroots.json").write_text(proposal)
     if args.publish:
-        assert manifest is not None
-        manifest["sysroots"].update(pins)
         with tempfile.NamedTemporaryFile(
             mode="w", dir=args.manifest.parent, delete=False
         ) as updated:

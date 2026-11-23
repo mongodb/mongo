@@ -459,6 +459,51 @@ class FileContentTest(unittest.TestCase):
 
 
 class ToolchainPublicationPRTest(unittest.TestCase):
+    def test_dry_run_validates_the_proposal_and_report_without_github_access(self) -> None:
+        for failure in ("", "manifest", "report", "distro"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                proposal = root / "target_sysroots.json"
+                proposal.write_text(
+                    '{"schema-version": 1, "sysroots": {"rhel8": []}}'
+                    if failure == "manifest"
+                    else MergeSysrootPinsTest._manifest({"rhel8": "new"})
+                )
+                report = root / "validation.json"
+                report.write_text(
+                    json.dumps(
+                        {
+                            "sysroots": {"rhel9" if failure == "distro" else "rhel8": {}},
+                            "failed_distros": ["rhel8"] if failure == "report" else [],
+                        }
+                    )
+                )
+                argv = [
+                    "remote_execution_containers_pr.py",
+                    "--github-owner=10gen",
+                    "--github-repo=mongo",
+                    "--base-branch=master",
+                    "--new-branch=codex/sysroot-test",
+                    "--pr-title=SERVER-XXXX Update toolchain sysroots",
+                    "--toolchain-sysroots",
+                    "--dry-run=true",
+                    f"--file={proposal}",
+                    f"--sysroot-report={report}",
+                ]
+                with (
+                    mock.patch.object(containers_pr, "chdir_to_workspace"),
+                    mock.patch.object(containers_pr, "get_repository") as github,
+                    mock.patch.object(sys, "argv", argv),
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                ):
+                    if failure:
+                        with self.assertRaises(ValueError):
+                            containers_pr.main()
+                    else:
+                        self.assertEqual(0, containers_pr.main())
+                        self.assertIn(proposal.read_text(), output.getvalue())
+                    github.assert_not_called()
+
     def test_failed_pin_reads_stop_before_github_mutations(self) -> None:
         for ref in ("refs/heads/master", "refs/heads/codex/toolchain-sysroots-master", "ancestor"):
             with self.subTest(ref=ref), tempfile.TemporaryDirectory() as temp_dir:

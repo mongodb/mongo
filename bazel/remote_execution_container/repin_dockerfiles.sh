@@ -18,6 +18,7 @@ fi
 # same, regardless of invocation location.
 toolchain_sysroots=false
 output_dir_set=false
+docker_platform_args=()
 output_root="$REPO_DIR/bazel/remote_execution_container"
 while (($#)); do
     case "$1" in
@@ -30,12 +31,29 @@ while (($#)); do
         output_dir_set=true
         shift 2
         ;;
+    --platform)
+        docker_platform_args=(--platform "$2")
+        shift 2
+        ;;
     *)
         echo "Unknown argument: $1" >&2
         exit 2
         ;;
     esac
 done
+if ((${#docker_platform_args[@]})); then
+    if [[ $toolchain_sysroots != true ]]; then
+        echo "--platform is only supported with --toolchain-sysroots" >&2
+        exit 2
+    fi
+    case "${docker_platform_args[1]}" in
+    linux/amd64 | linux/arm64/v8 | linux/ppc64le | linux/s390x) ;;
+    *)
+        echo "Unsupported toolchain sysroot platform: ${docker_platform_args[1]}" >&2
+        exit 2
+        ;;
+    esac
+fi
 if [[ $toolchain_sysroots == true && $output_dir_set == false ]]; then
     echo "--toolchain-sysroots requires --output-dir to keep container recipes unchanged" >&2
     exit 2
@@ -177,8 +195,36 @@ IMAGE_DIRS["ubuntu:26.04"]="ubuntu26"
 # Fetch the latest sha256:xxx hash for an image.
 get_latest_sha() {
     local attempt
+    local image="$1"
+    local registry_digest=""
+    if [[ $toolchain_sysroots == true ]]; then
+        # Docker's classic image store cannot keep several architectures under
+        # one index digest. Pin each target's manifest directly from the registry.
+        local target_architecture=""
+        if ((${#docker_platform_args[@]})); then
+            target_architecture="${docker_platform_args[1]#linux/}"
+            target_architecture="${target_architecture%%/*}"
+        fi
+        for attempt in 1 2 3; do
+            if registry_digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$1" |
+                jq -er --arg architecture "$target_architecture" '
+                    if $architecture == "" then .digest else
+                        [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $architecture)] |
+                        if length == 1 then .[0].digest else error("Expected one matching target image") end
+                    end') &&
+                [[ $registry_digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                break
+            fi
+            if ((attempt == 3)); then
+                echo "Failed to resolve the registry digest for $1" >&2
+                return 1
+            fi
+            sleep 2
+        done
+        image="$1@$registry_digest"
+    fi
     for attempt in 1 2 3; do
-        if docker pull "$1" >/dev/null; then
+        if docker pull "${docker_platform_args[@]}" "$image" >/dev/null; then
             break
         fi
         if ((attempt == 3)); then
@@ -188,7 +234,11 @@ get_latest_sha() {
         echo "Retrying pull of $1 after attempt $attempt" >&2
         sleep 2
     done
-    docker inspect --format='{{index .RepoDigests 0}}' "$1" | cut -d@ -f2
+    if [[ -n $registry_digest ]]; then
+        printf '%s\n' "$registry_digest"
+    else
+        docker inspect --format='{{index .RepoDigests 0}}' "$1" | cut -d@ -f2
+    fi
 }
 
 # Determine the package manager for the distribution.
@@ -222,14 +272,15 @@ get_distribution_family() {
 # Find the pinned package versions.
 get_package_versions() {
     local image="$1"
-    shift
+    local query_image="$2"
+    shift 2
     local packages=("$@")
     local pkg_manager
     pkg_manager=$(get_package_manager "$image")
 
     case "$pkg_manager" in
     yum)
-        docker run --rm "$image" bash -c "
+        docker run --rm "${docker_platform_args[@]}" "$query_image" bash -c "
                 ${PREPARE_COMMANDS[$image]:+${PREPARE_COMMANDS[$image]} && }
                 yum info ${packages[*]} 2>/dev/null | 
                 awk '/^Name/ {name=\$3} /^Version/ {version=\$3} /^Release/ {release=\$3} 
@@ -238,7 +289,7 @@ get_package_versions() {
             sed -E 's/(\.el[0-9]+(_[0-9]+)?)\.[0-9]+(\.[0-9]+)*$/\1*/'
         ;;
     apt)
-        docker run --rm "$image" bash -c "
+        docker run --rm "${docker_platform_args[@]}" "$query_image" bash -c "
                 ${PREPARE_COMMANDS[$image]:+${PREPARE_COMMANDS[$image]} && }
                 apt-get update >/dev/null 2>&1 && 
                 apt-cache policy ${packages[*]} | 
@@ -289,7 +340,11 @@ generate_dockerfile() {
     pkg_manager=$(get_package_manager "$image")
 
     local install_lines
-    install_lines=$(get_package_versions "$image" "${packages[@]}" |
+    local query_image="$image"
+    if [[ $toolchain_sysroots == true ]]; then
+        query_image="$image_with_sha"
+    fi
+    install_lines=$(get_package_versions "$image" "$query_image" "${packages[@]}" |
         sed -E "s/^(.*\*)$/'\1'/" | sed 's/^/        /' | sed 's/$/\ \\/')
 
     case "$pkg_manager" in

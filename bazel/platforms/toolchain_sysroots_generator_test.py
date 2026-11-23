@@ -21,6 +21,7 @@ class ToolchainSysrootsTest(unittest.TestCase):
         fail: str = "",
         omitted: str = "",
         architectures: str = "ppc64le,s390x",
+        s3_prefix: str = "toolchain-sysroots",
     ) -> tuple[int, list[list[str]], dict, dict]:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -80,6 +81,8 @@ class ToolchainSysrootsTest(unittest.TestCase):
                 str(output),
                 "--manifest",
                 str(manifest),
+                "--s3-prefix",
+                s3_prefix,
             ]
             if not publish:
                 argv += ["--architectures", architectures]
@@ -92,6 +95,10 @@ class ToolchainSysrootsTest(unittest.TestCase):
                 result = generator.main(argv)
             report = json.loads((output / "validation.json").read_text())
             pins = json.loads(manifest.read_text())
+            if result == 0:
+                proposal = json.loads((output / "target_sysroots.json").read_text())
+                self.assertEqual(original["sysroots"]["rhel9"], proposal["sysroots"]["rhel9"])
+                self.assertEqual(report["pins"]["rhel8"], proposal["sysroots"]["rhel8"])
             for metadata in report["sysroots"].get("rhel8", {}).values():
                 archive = output / metadata["archive"]
                 self.assertEqual(
@@ -140,6 +147,48 @@ class ToolchainSysrootsTest(unittest.TestCase):
                     for metadata in report["sysroots"]["rhel8"].values()
                 )
             )
+
+    def test_each_recipe_is_repinned_for_its_build_platform(self) -> None:
+        result, commands, _, _ = self._run(True)
+        self.assertEqual(0, result)
+        repins = [command for command in commands if command[0] == "bash"]
+        builds = [command for command in commands if command[:3] == ["docker", "buildx", "build"]]
+        self.assertEqual(4, len(repins))
+        self.assertEqual(
+            [command[command.index("--platform") + 1] for command in builds],
+            [command[command.index("--platform") + 1] for command in repins],
+        )
+
+    def test_no_push_prepares_the_same_publication_pins(self) -> None:
+        result, commands, report, _ = self._run(architectures="amd64,arm64,ppc64le,s390x")
+        self.assertEqual(0, result)
+        self.assertEqual({"amd64", "arm64", "ppc64le", "s390x"}, set(report["pins"]["rhel8"]))
+        for architecture, pin in report["pins"]["rhel8"].items():
+            self.assertIn(report["sysroots"]["rhel8"][architecture]["sha256"], pin["url"])
+        self.assertFalse(any(command[0] == "aws" for command in commands))
+
+    def test_invalid_publication_prefix_also_fails_no_push(self) -> None:
+        for publish in (False, True):
+            with self.subTest(publish=publish):
+                result, commands, report, _ = self._run(publish, s3_prefix="../invalid")
+                self.assertEqual(1, result)
+                self.assertEqual(["rhel8"], report["failed_distros"])
+                self.assertFalse(any(command[0] == "aws" for command in commands))
+
+    def test_no_push_rejects_a_malformed_existing_manifest_before_building(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            manifest = root / "pins.json"
+            manifest.write_text('{"schema-version": 1, "sysroots": {"rhel8": []}}')
+            with (
+                mock.patch.object(generator, "build_sysroots") as build,
+                mock.patch("sys.stderr", new_callable=io.StringIO),
+            ):
+                with self.assertRaises(SystemExit):
+                    generator.main(
+                        ["--no-push", "--manifest", str(manifest), "--output-dir", str(root)]
+                    )
+                build.assert_not_called()
 
     def test_upload_failure_preserves_manifest(self) -> None:
         result, _, report, _ = self._run(True, fail="upload")
@@ -398,7 +447,11 @@ class ToolchainRecipeTest(unittest.TestCase):
             self.assertEqual([], list(pathlib.Path(tmp).iterdir()))
 
     def _repin(
-        self, distro: str, pull_failures: int = 0
+        self,
+        distro: str,
+        pull_failures: int = 0,
+        platform: str = "",
+        registry_digest: str = "sha256:" + "0" * 64,
     ) -> tuple[subprocess.CompletedProcess[str], list[str], str]:
         source = (
             pathlib.Path(__file__).parents[1] / "remote_execution_container/repin_dockerfiles.sh"
@@ -413,6 +466,18 @@ class ToolchainRecipeTest(unittest.TestCase):
             (bindir / "docker").write_text("""#!/bin/bash
 printf '%s\\n' "$*" >> "$DOCKER_LOG"
 case $1 in
+buildx)
+    printf '{"digest":"%s","manifests":[' "$REGISTRY_DIGEST"
+    separator=
+    target_number=0
+    for architecture in amd64 arm64 ppc64le s390x; do
+        target_number=$((target_number + 1))
+        target_digest=$(printf 'sha256:%063d%d' 0 "$target_number")
+        printf '%s{"digest":"%s","platform":{"os":"linux","architecture":"%s"}}' "$separator" "$target_digest" "$architecture"
+        separator=,
+    done
+    printf ']}\\n'
+    ;;
 pull)
     attempts=$(cat "$PULL_COUNT" 2>/dev/null || echo 0)
     attempts=$((attempts + 1))
@@ -433,6 +498,7 @@ esac
                     "--toolchain-sysroots",
                     "--output-dir",
                     str(script.parent / "output"),
+                    *(["--platform", platform] if platform else []),
                 ],
                 env={
                     **os.environ,
@@ -442,6 +508,7 @@ esac
                     "DOCKER_LOG": str(root / "docker.log"),
                     "PULL_COUNT": str(root / "pull.count"),
                     "PULL_FAILURES": str(pull_failures),
+                    "REGISTRY_DIGEST": registry_digest,
                 },
                 capture_output=True,
                 text=True,
@@ -475,7 +542,30 @@ esac
                 self.assertEqual(failures < 3, result.returncode == 0)
                 if failures >= 3:
                     self.assertEqual([], recipes)
-                    self.assertNotIn("inspect ", log)
+                    self.assertNotIn("run --rm", log)
+
+    def test_package_queries_use_the_pinned_target_platform_image(self) -> None:
+        for index, platform in enumerate(
+            ("linux/amd64", "linux/arm64/v8", "linux/ppc64le", "linux/s390x"), 1
+        ):
+            with self.subTest(platform=platform):
+                result, _, log = self._repin("rhel8", platform=platform)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn(f"pull --platform {platform} redhat/ubi8:8.9", log)
+                self.assertIn(f"run --rm --platform {platform} redhat/ubi8:8.9@sha256:", log)
+                self.assertNotIn("inspect --format=", log)
+                self.assertIn("buildx imagetools inspect", log)
+                target = f"redhat/ubi8:8.9@sha256:{'0' * 63}{index}"
+                self.assertIn(f"pull --platform {platform} {target}", log)
+                self.assertIn(f"run --rm --platform {platform} {target}", log)
+
+    def test_missing_registry_digest_fails_before_pull_or_package_queries(self) -> None:
+        result, recipes, log = self._repin("rhel8", registry_digest="")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual([], recipes)
+        self.assertEqual(3, log.count("buildx imagetools inspect"))
+        self.assertNotIn("pull ", log)
+        self.assertNotIn("run --rm", log)
 
     def test_unknown_distro_fails_before_container_operations(self) -> None:
         result, recipes, log = self._repin("rhle8")

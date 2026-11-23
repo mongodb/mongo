@@ -75,7 +75,7 @@ def print_dry_run(files: list[str], toolchain_sysroots: bool = False) -> None:
     print("Dry run, not opening a PR.\n")
 
     if toolchain_sysroots:
-        print(pathlib.Path(TOOLCHAIN_SYSROOT_FILE).read_text(encoding="utf-8"))
+        print(pathlib.Path(files[0]).read_text(encoding="utf-8"))
         return
 
     container_file = pathlib.Path(CONTAINER_FILE)
@@ -274,6 +274,22 @@ def main() -> int:
     chdir_to_workspace()
     files = args.file or default_files(args.toolchain_sysroots)
 
+    published_distros: set[str] = set()
+    if args.toolchain_sysroots:
+        report = json.loads(pathlib.Path(args.sysroot_report).read_text(encoding="utf-8"))
+        if report.get("failed_distros") or not report.get("sysroots"):
+            raise ValueError("Cannot propose pins without a successful sysroot publication report")
+        published_distros = set(report["sysroots"])
+        for path in files:
+            proposal = read_sysroot_manifest(
+                pathlib.Path(path).read_text(encoding="utf-8"), source=path, allow_empty=False
+            )
+            missing = published_distros - set(proposal["sysroots"])
+            if missing:
+                raise ValueError(
+                    f"{path}: Missing published distros in proposal: {sorted(missing)}"
+                )
+
     if is_truthy(args.dry_run):
         print_dry_run(files, args.toolchain_sysroots)
         return 0
@@ -286,14 +302,9 @@ def main() -> int:
 
     repo = get_repository(args.github_owner, args.github_repo, args.app_id, args.private_key)
     pulls = None
-    published_distros: set[str] = set()
     pending_content = ""
     pending_base_content = ""
     if args.toolchain_sysroots:
-        report = json.loads(pathlib.Path(args.sysroot_report).read_text(encoding="utf-8"))
-        if report.get("failed_distros") or not report.get("sysroots"):
-            raise ValueError("Cannot propose pins without a successful sysroot publication report")
-        published_distros = set(report["sysroots"])
         pulls = repo.get_pulls(
             state="open", head=f"{args.github_owner}:{args.new_branch}", base=args.base_branch
         )
