@@ -83,12 +83,30 @@ last-patch:
       ticket: SERVER-138665
     - test_file: jstests/core/timeseries/ddl/timeseries_split_vector.js
       ticket: SERVER-127074
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_compound_sort_on_point_queries.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_extended_range.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_multiple_point_queries.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_negative.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_on_multiple_fields_point_queries.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_on_single_field_point_queries.js
+      ticket: SERVER-139176
     - test_file: jstests/core/timeseries/query/timeseries_bucket_level_filter.js
       ticket: SERVER-131544
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield.js
       ticket: SERVER-121084
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield_subfield.js
       ticket: SERVER-135492
+    - test_file: jstests/core/timeseries/query/timeseries_internal_bounded_sort.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/timeseries_internal_bounded_sort_compound.js
+      ticket: SERVER-139176
     - test_file: jstests/core/timeseries/write/timeseries_empty_metafield_write.js
       ticket: SERVER-134555
     - test_file: jstests/core/txns/multi_statement_transaction_command_args.js
@@ -234,12 +252,30 @@ last-continuous:
       ticket: SERVER-130247
     - test_file: jstests/core/timeseries/ddl/timeseries_create_simple_collation.js
       ticket: SERVER-138665
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_compound_sort_on_point_queries.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_extended_range.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_multiple_point_queries.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_negative.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_on_multiple_fields_point_queries.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_on_single_field_point_queries.js
+      ticket: SERVER-139176
     - test_file: jstests/core/timeseries/query/timeseries_bucket_level_filter.js
       ticket: SERVER-131544
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield.js
       ticket: SERVER-121084
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield_subfield.js
       ticket: SERVER-135492
+    - test_file: jstests/core/timeseries/query/timeseries_internal_bounded_sort.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/timeseries_internal_bounded_sort_compound.js
+      ticket: SERVER-139176
     - test_file: jstests/core/timeseries/write/timeseries_empty_metafield_write.js
       ticket: SERVER-134555
     - test_file: jstests/core/txns/multi_statement_transaction_command_args.js
@@ -453,12 +489,30 @@ last-lts:
       ticket: SERVER-130247
     - test_file: jstests/core/timeseries/ddl/timeseries_create_simple_collation.js
       ticket: SERVER-138665
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_compound_sort_on_point_queries.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_extended_range.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_multiple_point_queries.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_negative.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_on_multiple_fields_point_queries.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/bucket_unpacking_with_sort_on_single_field_point_queries.js
+      ticket: SERVER-139176
     - test_file: jstests/core/timeseries/query/timeseries_bucket_level_filter.js
       ticket: SERVER-131544
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield.js
       ticket: SERVER-121084
     - test_file: jstests/core/timeseries/query/timeseries_empty_metafield_subfield.js
       ticket: SERVER-135492
+    - test_file: jstests/core/timeseries/query/timeseries_internal_bounded_sort.js
+      ticket: SERVER-139176
+    - test_file: jstests/core/timeseries/query/timeseries_internal_bounded_sort_compound.js
+      ticket: SERVER-139176
     - test_file: jstests/core/timeseries/write/timeseries_empty_metafield_write.js
       ticket: SERVER-134555
     - test_file: jstests/core/txns/multi_statement_transaction_command_args.js
