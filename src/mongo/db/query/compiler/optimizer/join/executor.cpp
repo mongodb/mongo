@@ -85,6 +85,23 @@ boost::optional<JoinMethod> getJoinMethod(ForcedJoinMethodEnum algorithm) {
     }
 }
 
+EnabledJoinMethods getEnabledJoinMethods(const QueryKnobConfiguration& qkc) {
+    if (auto joinMethod = getJoinMethod(qkc.getJoinMethod())) {
+        return EnabledJoinMethods::only(*joinMethod);
+    }
+    EnabledJoinMethods enabledJoinMethods;
+    if (!qkc.getEnableHashJoin()) {
+        enabledJoinMethods.unset(JoinMethod::HJ);
+    }
+    if (!qkc.getEnableNestedLoopJoin()) {
+        enabledJoinMethods.unset(JoinMethod::NLJ);
+    }
+    if (!qkc.getEnableIndexedNestedLoopJoin()) {
+        enabledJoinMethods.unset(JoinMethod::INLJ);
+    }
+    return enabledJoinMethods;
+}
+
 PerSubsetLevelEnumerationMode getMode(size_t minLevel,
                                       size_t maxLevel,
                                       boost::optional<JoinHint> hint = boost::none) {
@@ -107,14 +124,14 @@ EnumerationStrategy getEnumerationStrategy(const QueryKnobConfiguration& qkc) {
     auto maxLevel = qkc.getInternalMaxAllPlansEnumerationSubsetLevel();
     auto joinMethod = getJoinMethod(qkc.getJoinMethod());
 
-    // Override the join method for all joins if specified by the 'internalJoinMethod' query knob.
     auto methodHint = joinMethod
         ? boost::optional<JoinHint>(JoinHint{boost::none, *joinMethod, boost::none})
         : boost::none;
 
-    return {.planShape = getPlanTreeShape(qkc.getJoinPlanTreeShape()),
-            .mode = getMode(minLevel, maxLevel, methodHint),
-            .enableHJOrderPruning = qkc.getEnableJoinEnumerationHJOrderPruning()};
+    return EnumerationStrategy::make(getPlanTreeShape(qkc.getJoinPlanTreeShape()),
+                                     getMode(minLevel, maxLevel, methodHint),
+                                     getEnabledJoinMethods(qkc),
+                                     qkc.getEnableJoinEnumerationHJOrderPruning());
 }
 
 JoinExplainMode getExplainMode(const ExpressionContext& expCtx, const QueryKnobConfiguration& qkc) {
@@ -628,16 +645,16 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
 
     auto yieldPolicy = PlanYieldPolicy::YieldPolicy::YIELD_AUTO;
 
-    // Retrieve a copy of the hint if present.
+    // Retrieve a copy of the hint if present. Note: this overrides anything specified in
+    // querySettings.
     boost::optional<EnumerationStrategy> hintedStrat;
     if (auto hintStage =
             dynamic_cast<DocumentSourceInternalJoinHint*>(model.getPrefix()->peekFront());
         hintStage) {
-        hintedStrat = hintStage->getStrategy();
+        hintedStrat.emplace(hintStage->getStrategy());
     }
 
     const auto qkc = expCtx->getQueryKnobConfiguration();
-
     const auto eligibleIdxs = extractINLJEligibleIndexes(model.getGraph(), graphOnlyMca);
 
     // Consult the join plan cache before running single-table access planning. Set iff the cache

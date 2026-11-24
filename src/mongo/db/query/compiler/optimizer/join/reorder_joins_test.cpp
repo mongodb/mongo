@@ -401,14 +401,14 @@ protected:
         FakeJoinCardinalityEstimator cardEstimator(jCtx);
         JoinCostEstimatorImpl costEstimator(jCtx, cardEstimator);
         OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;
-        return uassertStatusOK(constructSolutionBottomUp(jCtx,
-                                                         cardEstimator,
-                                                         costEstimator,
-                                                         {.planShape = PlanTreeShape::ZIG_ZAG,
-                                                          .mode = PlanEnumerationMode::CHEAPEST,
-                                                          .enableHJOrderPruning = true},
-                                                         /*populateCachedPlan=*/false,
-                                                         metrics));
+        return uassertStatusOK(constructSolutionBottomUp(
+            jCtx,
+            cardEstimator,
+            costEstimator,
+            EnumerationStrategy::make(
+                PlanTreeShape::ZIG_ZAG, PlanEnumerationMode::CHEAPEST, {}, true),
+            /*populateCachedPlan=*/false,
+            metrics));
     }
 };
 
@@ -1070,15 +1070,13 @@ TEST_F(CachedJoinPlanTest, ConstructSolutionBottomUpPopulatesCachedJoinPlan) {
     JoinCostEstimatorImpl costEstimator(jCtx, cardEstimator);
 
     OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;  // Unused for testing.
-    auto swResult =
-        constructSolutionBottomUp(jCtx,
-                                  cardEstimator,
-                                  costEstimator,
-                                  EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                                      .mode = PlanEnumerationMode::CHEAPEST,
-                                                      .enableHJOrderPruning = true},
-                                  true,
-                                  metrics);
+    auto swResult = constructSolutionBottomUp(
+        jCtx,
+        cardEstimator,
+        costEstimator,
+        EnumerationStrategy::make(PlanTreeShape::ZIG_ZAG, PlanEnumerationMode::CHEAPEST, {}, true),
+        true,
+        metrics);
 
     ASSERT_OK(swResult.getStatus());
     ASSERT_NE(nullptr, swResult.getValue().cachedJoinPlan);

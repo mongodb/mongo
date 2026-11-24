@@ -93,9 +93,8 @@ public:
             *jCtx,
             cardEstimator.get(),
             costEstimator.get(),
-            EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                .mode = PlanEnumerationMode::CHEAPEST,
-                                .enableHJOrderPruning = true});
+            EnumerationStrategy::make(
+                PlanTreeShape::ZIG_ZAG, PlanEnumerationMode::CHEAPEST, {}, true));
     }
 
     EdgeId getEdge(NodeId left, NodeId right) const {

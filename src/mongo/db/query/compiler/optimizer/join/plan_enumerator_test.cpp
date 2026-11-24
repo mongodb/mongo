@@ -77,8 +77,7 @@ public:
     static EnumerationStrategy strategy(PlanTreeShape shape,
                                         bool enableHJPrune = false,
                                         PlanEnumerationMode mode = PlanEnumerationMode::CHEAPEST) {
-        return EnumerationStrategy{
-            .planShape = shape, .mode = mode, .enableHJOrderPruning = enableHJPrune};
+        return EnumerationStrategy::make(shape, mode, {}, enableHJPrune);
     }
 
     PlanEnumeratorContext makeEnumeratorContext(const JoinReorderingContext& ctx,
@@ -115,9 +114,7 @@ public:
                          bool withIndexes = false) {
         // Note: Golden tests run with pruning enabled to keep the large output understandable.
         testLargeSubset(goldenCtx,
-                        EnumerationStrategy{.planShape = shape,
-                                            .mode = PlanEnumerationMode::CHEAPEST,
-                                            .enableHJOrderPruning = true},
+                        EnumerationStrategy::make(shape, PlanEnumerationMode::CHEAPEST, {}, true),
                         numNodes,
                         withIndexes);
     }
@@ -460,12 +457,11 @@ TEST_F(JoinPlanEnumeratorTest, ZigZag8NodesINLJ) {
 TEST_F(JoinPlanEnumeratorTest, ZigZag3NodesINLJ) {
     // Validate that we correctly handle INLJ nodes in all plans enumeration.
     unittest::GoldenTestContext goldenCtx(&goldenTestConfig);
-    testLargeSubset(&goldenCtx,
-                    EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                        .mode = PlanEnumerationMode::ALL,
-                                        .enableHJOrderPruning = false},
-                    3,
-                    /*withIndexes=*/true);
+    testLargeSubset(
+        &goldenCtx,
+        EnumerationStrategy::make(PlanTreeShape::ZIG_ZAG, PlanEnumerationMode::ALL, {}, false),
+        3,
+        /*withIndexes=*/true);
 }
 
 TEST_F(JoinPlanEnumeratorTest, InitialzeLargeSubsets) {
@@ -481,10 +477,9 @@ TEST_F(JoinPlanEnumeratorTest, DumpToBSON) {
 
     auto jCtx = makeContext();
     // Enumerate via ALL to test the serialization for multiple plans per level.
-    auto ctx = makeEnumeratorContext(jCtx,
-                                     EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                                         .mode = PlanEnumerationMode::ALL,
-                                                         .enableHJOrderPruning = false});
+    auto ctx = makeEnumeratorContext(
+        jCtx,
+        EnumerationStrategy::make(PlanTreeShape::ZIG_ZAG, PlanEnumerationMode::ALL, {}, false));
     ctx.enumerateJoinSubsets();
 
     // Emit one record per subset to mirror how the plan enumerator logs subsets.

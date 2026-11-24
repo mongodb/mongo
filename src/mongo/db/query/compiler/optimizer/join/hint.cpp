@@ -4,7 +4,9 @@
 #include "mongo/db/query/compiler/optimizer/join/hint.h"
 
 #include "mongo/db/query/compiler/optimizer/join/join_graph.h"
+#include "mongo/db/query/compiler/optimizer/join/join_method.h"
 
+#define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQueryJoin
 namespace mongo::join_ordering {
 namespace {
 bool isHintValid(const JoinHint& hint) {
@@ -232,14 +234,53 @@ PerSubsetLevelEnumerationMode PerSubsetLevelEnumerationMode::fromBSON(const BSON
     return {modes};
 }
 
+EnumerationStrategy EnumerationStrategy::make(PlanTreeShape planShape,
+                                              PerSubsetLevelEnumerationMode mode,
+                                              EnabledJoinMethods joinMethods,
+                                              bool enableHJOrderPruning) {
+    static Rarely sampler;
+    if (!joinMethods.any()) {
+        if (sampler.tick()) {
+            LOGV2_WARNING(13827600,
+                          "Conflicting join method settings; at least one join method must be "
+                          "enabled, ignoring join method setting.");
+        }
+        joinMethods = EnabledJoinMethods{};
+    }
+
+    if (!joinMethods.enabled(JoinMethod::HJ) && planShape == PlanTreeShape::RIGHT_DEEP) {
+        if (sampler.tick()) {
+            LOGV2_WARNING(
+                13827601,
+                "Conflicting join method & shape settings; cannot generate a tree with "
+                "no hash joins that is right-deep. Ignoring tree shape & join method settings.");
+        }
+        joinMethods = EnabledJoinMethods{};
+        planShape = PlanTreeShape::ZIG_ZAG;
+    }
+
+    return EnumerationStrategy(
+        std::move(planShape), std::move(mode), std::move(joinMethods), enableHJOrderPruning);
+}
+
 BSONObj EnumerationStrategy::toBSON() const {
-    return BSON("planShape" << planShapeToString(planShape) << "perSubsetLevelMode" << mode.toBSON()
-                            << "enableHJOrderPruning" << enableHJOrderPruning);
+    BSONObjBuilder bob;
+    bob << "planShape" << planShapeToString(planShape) << "perSubsetLevelMode" << mode.toBSON()
+        << "enableHJOrderPruning" << enableHJOrderPruning;
+    if (!joinMethods.all()) {
+        BSONObjBuilder joinMethodsBob = bob.subobjStart("joinMethods");
+        joinMethodsBob << "hashJoin" << joinMethods.enabled(JoinMethod::HJ) << "nestedLoopJoin"
+                       << joinMethods.enabled(JoinMethod::NLJ) << "indexedNestedLoopJoin"
+                       << joinMethods.enabled(JoinMethod::INLJ);
+        joinMethodsBob.done();
+    }
+    return bob.obj();
 }
 
 EnumerationStrategy EnumerationStrategy::fromBSON(const BSONObj& obj) {
     PlanTreeShape planShape = PlanTreeShape::ZIG_ZAG;
     bool enableHJOrderPruning = false;
+    EnabledJoinMethods joinMethods;
     boost::optional<PerSubsetLevelEnumerationMode> mode;
 
     uassert(12016312, "Expected field to be set in enumeration strategy", !obj.isEmpty());
@@ -258,6 +299,33 @@ EnumerationStrategy EnumerationStrategy::fromBSON(const BSONObj& obj) {
                     "Expected 'enableHJOrderPruning' value to be a boolean",
                     elem.type() == BSONType::boolean);
             enableHJOrderPruning = elem.boolean();
+        } else if (elem.fieldNameStringData() == "joinMethods") {
+            uassert(12380760,
+                    "Expected 'joinMethods' to be an object",
+                    elem.type() == BSONType::object);
+            for (auto&& methodElem : elem.Obj()) {
+                uassert(12380761,
+                        str::stream() << "Expected '" << methodElem.fieldNameStringData()
+                                      << "' to be a boolean",
+                        methodElem.type() == BSONType::boolean);
+                if (methodElem.fieldNameStringData() == "hashJoin") {
+                    if (!methodElem.boolean()) {
+                        joinMethods.unset(JoinMethod::HJ);
+                    }
+                } else if (methodElem.fieldNameStringData() == "nestedLoopJoin") {
+                    if (!methodElem.boolean()) {
+                        joinMethods.unset(JoinMethod::NLJ);
+                    }
+                } else if (methodElem.fieldNameStringData() == "indexedNestedLoopJoin") {
+                    if (!methodElem.boolean()) {
+                        joinMethods.unset(JoinMethod::INLJ);
+                    }
+                } else {
+                    uasserted(12380763,
+                              str::stream() << "Unexpected join method '"
+                                            << methodElem.fieldNameStringData() << "'");
+                }
+            }
         } else {
             uasserted(12016314,
                       str::stream() << "Unexpected field '" << elem.fieldNameStringData()
@@ -269,7 +337,8 @@ EnumerationStrategy EnumerationStrategy::fromBSON(const BSONObj& obj) {
         mode = PerSubsetLevelEnumerationMode(PlanEnumerationMode::CHEAPEST);
     }
 
-    return EnumerationStrategy{planShape, std::move(*mode), enableHJOrderPruning};
+    return EnumerationStrategy(
+        planShape, std::move(*mode), std::move(joinMethods), enableHJOrderPruning);
 }
 
 }  // namespace mongo::join_ordering

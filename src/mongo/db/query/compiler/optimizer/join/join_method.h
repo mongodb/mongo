@@ -3,8 +3,11 @@
 
 #pragma once
 
+#include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
 
+#include <bitset>
+#include <cstddef>
 #include <string>
 
 namespace mongo::join_ordering {
@@ -18,7 +21,53 @@ enum class JoinMethod {
     // Index-nested loop join.
     INLJ,
     // Nested loop join.
-    NLJ
+    NLJ,
+};
+
+constexpr std::size_t kNumJoinMethods = 3;
+constexpr unsigned long long kAllJoinMethodsMask = (1ULL << kNumJoinMethods) - 1;
+
+/**
+ * Tracks which join methods are enabled. All methods are enabled by default.
+ */
+class EnabledJoinMethods {
+public:
+    EnabledJoinMethods() = default;
+
+    static EnabledJoinMethods only(JoinMethod method) {
+        EnabledJoinMethods methods;
+        methods._bits.reset();
+        methods._bits.set(indexOf(method));
+        return methods;
+    }
+
+    inline bool enabled(JoinMethod method) const {
+        return _bits[indexOf(method)];
+    }
+
+    inline bool all() const {
+        return _bits.all();
+    }
+
+    inline bool any() const {
+        return _bits.any();
+    }
+
+    inline EnabledJoinMethods& unset(JoinMethod method) {
+        _bits[indexOf(method)] = false;
+        return *this;
+    }
+
+    bool operator==(const EnabledJoinMethods& other) const = default;
+
+private:
+    inline static std::size_t indexOf(JoinMethod method) {
+        auto index = static_cast<std::size_t>(method);
+        tassert(13827602, "Invalid join method", index < kNumJoinMethods);
+        return index;
+    }
+
+    std::bitset<kNumJoinMethods> _bits{kAllJoinMethodsMask};
 };
 
 /**

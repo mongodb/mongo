@@ -28,6 +28,10 @@ bool PlanEnumeratorContext::canPlanBeEnumerated(JoinMethod method,
         return false;
     }
 
+    if (!_strategy.joinMethods.enabled(method)) {
+        return false;
+    }
+
     if ((_strategy.planShape == PlanTreeShape::LEFT_DEEP || method == JoinMethod::NLJ ||
          method == JoinMethod::INLJ) &&
         !right.isBaseCollectionAccess()) {
@@ -360,8 +364,8 @@ void PlanEnumeratorContext::enumerateJoinSubsets() {
         }
     }
 
-    // Log each subset separately to avoid logging too much in one line.
     if (logv2::shouldLog(logv2::LogComponent::kQueryJoin, logv2::LogSeverity::Debug(5))) {
+        // Log each subset separately to avoid logging too much in one line.
         for (size_t level = 0; level < _joinSubsets.size(); level++) {
             for (auto&& subset : _joinSubsets[level]) {
                 LOGV2_DEBUG(13200900,
@@ -372,12 +376,18 @@ void PlanEnumeratorContext::enumerateJoinSubsets() {
             }
         }
 
-        // Log entire winning plan & its cost.
-        LOGV2_DEBUG(13200901,
-                    5,
-                    "Winning join-optimized plan",
-                    "plan"_attr = _registry.joinPlanNodeToBSON(
-                        getBestFinalPlan(), _ctx.joinGraph, /*brief=*/false));
+        if (enumerationSuccessful()) {
+            // Log entire winning plan & its cost.
+            LOGV2_DEBUG(13200901,
+                        5,
+                        "Winning join-optimized plan",
+                        "plan"_attr = _registry.joinPlanNodeToBSON(
+                            getBestFinalPlan(), _ctx.joinGraph, /*brief=*/false));
+        } else {
+            // No final plan!
+            LOGV2_DEBUG(
+                13827603, 5, "No complete join plan was found", "strategy"_attr = _strategy);
+        }
     }
 }
 

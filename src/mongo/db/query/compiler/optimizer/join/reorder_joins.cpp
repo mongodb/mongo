@@ -573,9 +573,11 @@ StatusWith<ReorderedJoinSolution> constructSolutionWithRandomOrder(
             ctx,
             estimator,
             coster,
-            EnumerationStrategy{.planShape = planShape,
-                                .mode = std::move(mode),
-                                .enableHJOrderPruning = enableHJOrderPruning});
+            EnumerationStrategy::make(planShape,
+                                      std::move(mode),
+                                      method ? EnabledJoinMethods::only(*method)
+                                             : EnabledJoinMethods{},
+                                      enableHJOrderPruning));
         peCtx.enumerateJoinSubsets();
 
         if (peCtx.enumerationSuccessful()) {

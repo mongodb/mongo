@@ -115,6 +115,91 @@ TEST(JoinHintParseTest, OutOfRangeNodeInEnumerationStrategyFailsToParse) {
     ASSERT_THROWS_CODE(EnumerationStrategy::fromBSON(spec), DBException, 12016305);
 }
 
+TEST(JoinHintParseTest, JoinMethodsRoundTrip) {
+    EnabledJoinMethods enabledJoinMethods = EnabledJoinMethods::only(JoinMethod::NLJ);
+    EnumerationStrategy strat =
+        EnumerationStrategy::make(PlanTreeShape::ZIG_ZAG,
+                                  PerSubsetLevelEnumerationMode(PlanEnumerationMode::CHEAPEST),
+                                  enabledJoinMethods,
+                                  /*enableHJOrderPruning=*/false);
+
+    // 'joinMethods' is only serialized when some method is disabled, and round-trips.
+    auto bson = strat.toBSON();
+    ASSERT_BSONOBJ_EQ(bson, EnumerationStrategy::fromBSON(bson).toBSON());
+    ASSERT_EQ(EnumerationStrategy::fromBSON(bson).joinMethods, enabledJoinMethods);
+
+    // All methods enabled by default: the field is omitted entirely.
+    EnabledJoinMethods allEnabled;
+    ASSERT_EQ(EnumerationStrategy::fromBSON(BSON("planShape" << "zigZag")).joinMethods, allEnabled);
+
+    // The 'joinMethods' field must be an object of booleans.
+    ASSERT_THROWS_CODE(
+        EnumerationStrategy::fromBSON(BSON("joinMethods" << 1)), DBException, 12380760);
+    ASSERT_THROWS_CODE(EnumerationStrategy::fromBSON(BSON("joinMethods" << BSON("hashJoin" << 1))),
+                       DBException,
+                       12380761);
+    ASSERT_THROWS_CODE(
+        EnumerationStrategy::fromBSON(BSON("joinMethods" << BSON("sortMergeJoin" << true))),
+        DBException,
+        12380763);
+}
+
+TEST(JoinHintParseTest, EnumerationStrategyDropsAllJoinMethodsDisabled) {
+    EnabledJoinMethods allDisabled;
+    allDisabled.unset(JoinMethod::HJ).unset(JoinMethod::NLJ).unset(JoinMethod::INLJ);
+    auto strat =
+        EnumerationStrategy::make(PlanTreeShape::LEFT_DEEP,
+                                  PerSubsetLevelEnumerationMode(PlanEnumerationMode::CHEAPEST),
+                                  allDisabled,
+                                  /*enableHJOrderPruning=*/false);
+    ASSERT(strat.joinMethods.all());
+    ASSERT_EQ(planShapeToString(strat.planShape), "leftDeep");
+}
+
+TEST(JoinHintParseTest, EnumerationStrategyDropsDisabledHJWithRightDeepShape) {
+    EnabledJoinMethods noHJ;
+    noHJ.unset(JoinMethod::HJ);
+    auto strat =
+        EnumerationStrategy::make(PlanTreeShape::RIGHT_DEEP,
+                                  PerSubsetLevelEnumerationMode(PlanEnumerationMode::CHEAPEST),
+                                  noHJ,
+                                  /*enableHJOrderPruning=*/false);
+    ASSERT(strat.joinMethods.all());
+    ASSERT_EQ(planShapeToString(strat.planShape), "zigZag");
+}
+
+TEST(JoinHintParseTest, EnumerationStrategyDropsDisabledHJAndINLJWithRightDeepShape) {
+    auto strat =
+        EnumerationStrategy::make(PlanTreeShape::RIGHT_DEEP,
+                                  PerSubsetLevelEnumerationMode(PlanEnumerationMode::CHEAPEST),
+                                  EnabledJoinMethods::only(JoinMethod::NLJ),
+                                  /*enableHJOrderPruning=*/false);
+    ASSERT(strat.joinMethods.all());
+    ASSERT_EQ(planShapeToString(strat.planShape), "zigZag");
+}
+
+TEST(JoinHintParseTest, EnumerationStrategyDropsDisabledHJAndNLJWithRightDeepShape) {
+    auto strat =
+        EnumerationStrategy::make(PlanTreeShape::RIGHT_DEEP,
+                                  PerSubsetLevelEnumerationMode(PlanEnumerationMode::CHEAPEST),
+                                  EnabledJoinMethods::only(JoinMethod::INLJ),
+                                  /*enableHJOrderPruning=*/false);
+    ASSERT(strat.joinMethods.all());
+    ASSERT_EQ(planShapeToString(strat.planShape), "zigZag");
+}
+
+TEST(JoinHintParseTest, EnumerationStrategyKeepsNonConflictingSettings) {
+    EnabledJoinMethods noHJ;
+    noHJ.unset(JoinMethod::HJ);
+    auto strat =
+        EnumerationStrategy::make(PlanTreeShape::LEFT_DEEP,
+                                  PerSubsetLevelEnumerationMode(PlanEnumerationMode::CHEAPEST),
+                                  noHJ,
+                                  /*enableHJOrderPruning=*/false);
+    ASSERT_EQ(strat.joinMethods, noHJ);
+    ASSERT_EQ(planShapeToString(strat.planShape), "leftDeep");
+}
+
 class JoinPlanEnumeratorHintingTest : public JoinOrderingTestFixture {
 public:
     void validateEnumerationStrategySerialization(const EnumerationStrategy& strat) {
@@ -227,12 +312,13 @@ TEST_F(JoinPlanEnumeratorHintingTest, MultiEnumerationModes) {
     {
         auto ctx =
             makeEnumeratorContext(jCtx,
-                                  EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                                      .mode = PerSubsetLevelEnumerationMode(
-                                                          {{0, PlanEnumerationMode::ALL},
-                                                           {1, PlanEnumerationMode::CHEAPEST},
-                                                           {2, PlanEnumerationMode::ALL}}),
-                                                      .enableHJOrderPruning = false});
+                                  EnumerationStrategy::make(PlanTreeShape::ZIG_ZAG,
+                                                            PerSubsetLevelEnumerationMode(
+                                                                {{0, PlanEnumerationMode::ALL},
+                                                                 {1, PlanEnumerationMode::CHEAPEST},
+                                                                 {2, PlanEnumerationMode::ALL}}),
+                                                            {},
+                                                            false));
         ctx.enumerateJoinSubsets();
         ASSERT_TRUE(ctx.enumerationSuccessful());
 
@@ -264,14 +350,15 @@ TEST_F(JoinPlanEnumeratorHintingTest, MultiEnumerationModes) {
     }
 
     {
-        auto ctx =
-            makeEnumeratorContext(jCtx,
-                                  EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                                      .mode = PerSubsetLevelEnumerationMode(
-                                                          {{0, PlanEnumerationMode::CHEAPEST},
-                                                           {1, PlanEnumerationMode::ALL},
-                                                           {2, PlanEnumerationMode::CHEAPEST}}),
-                                                      .enableHJOrderPruning = false});
+        auto ctx = makeEnumeratorContext(
+            jCtx,
+            EnumerationStrategy::make(
+                PlanTreeShape::ZIG_ZAG,
+                PerSubsetLevelEnumerationMode({{0, PlanEnumerationMode::CHEAPEST},
+                                               {1, PlanEnumerationMode::ALL},
+                                               {2, PlanEnumerationMode::CHEAPEST}}),
+                {},
+                false));
         ctx.enumerateJoinSubsets();
         ASSERT_TRUE(ctx.enumerationSuccessful());
 
@@ -298,11 +385,12 @@ TEST_F(JoinPlanEnumeratorHintingTest, MultiEnumerationModes) {
     {
         auto ctx =
             makeEnumeratorContext(jCtx,
-                                  EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                                      .mode = PerSubsetLevelEnumerationMode(
-                                                          {{0, PlanEnumerationMode::CHEAPEST},
-                                                           {2, PlanEnumerationMode::ALL}}),
-                                                      .enableHJOrderPruning = false});
+                                  EnumerationStrategy::make(PlanTreeShape::ZIG_ZAG,
+                                                            PerSubsetLevelEnumerationMode(
+                                                                {{0, PlanEnumerationMode::CHEAPEST},
+                                                                 {2, PlanEnumerationMode::ALL}}),
+                                                            {},
+                                                            false));
         ctx.enumerateJoinSubsets();
         ASSERT_TRUE(ctx.enumerationSuccessful());
 
@@ -330,13 +418,14 @@ TEST_F(JoinPlanEnumeratorHintingTest, MultiEnumerationModes) {
     }
 
     {
-        auto ctx =
-            makeEnumeratorContext(jCtx,
-                                  EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                                      .mode = PerSubsetLevelEnumerationMode(
-                                                          {{0, PlanEnumerationMode::ALL},
-                                                           {2, PlanEnumerationMode::CHEAPEST}}),
-                                                      .enableHJOrderPruning = false});
+        auto ctx = makeEnumeratorContext(
+            jCtx,
+            EnumerationStrategy::make(
+                PlanTreeShape::ZIG_ZAG,
+                PerSubsetLevelEnumerationMode(
+                    {{0, PlanEnumerationMode::ALL}, {2, PlanEnumerationMode::CHEAPEST}}),
+                {},
+                false));
         ctx.enumerateJoinSubsets();
 
         auto& level0 = ctx.getSubsets(0);
@@ -369,9 +458,9 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumeration) {
     auto jCtx = makeContext();
     validatePlanWasHintedCorrectly(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::ZIG_ZAG,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::ZIG_ZAG,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 1, .method = JoinMethod::HJ, .isLeftChild = true}},
@@ -382,13 +471,14 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumeration) {
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 0, .method = JoinMethod::HJ, .isLeftChild = true}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
 
     validatePlanWasHintedCorrectly(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::LEFT_DEEP,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::LEFT_DEEP,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 0, .method = JoinMethod::NLJ, .isLeftChild = false}},
@@ -399,14 +489,15 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumeration) {
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 1, .method = JoinMethod::NLJ, .isLeftChild = false}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
 
     // Can't enumerate INLJ without index information.
     assertFailsToEnumerate(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::LEFT_DEEP,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::LEFT_DEEP,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 0, .method = JoinMethod::NLJ, .isLeftChild = false}},
@@ -417,14 +508,15 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumeration) {
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 1, .method = JoinMethod::INLJ, .isLeftChild = false}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
 
     // Can't enumerate a LEFT_DEEP plan in RIGHT_DEEP mode.
     assertFailsToEnumerate(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::RIGHT_DEEP,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::RIGHT_DEEP,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 0, .method = JoinMethod::NLJ, .isLeftChild = false}},
@@ -435,7 +527,8 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumeration) {
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 1, .method = JoinMethod::NLJ, .isLeftChild = false}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
 }
 
 TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumerationINLJ) {
@@ -445,9 +538,9 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumerationINLJ) {
     auto jCtx = makeContext();
     validatePlanWasHintedCorrectly(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::ZIG_ZAG,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::ZIG_ZAG,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 0, .method = JoinMethod::INLJ, .isLeftChild = true}},
@@ -455,12 +548,13 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumerationINLJ) {
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 1, .method = JoinMethod::INLJ, .isLeftChild = false}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
     validatePlanWasHintedCorrectly(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::RIGHT_DEEP,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::RIGHT_DEEP,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 1, .method = JoinMethod::INLJ, .isLeftChild = false}},
@@ -468,13 +562,14 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumerationINLJ) {
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 0, .method = JoinMethod::INLJ, .isLeftChild = false}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
 
     assertFailsToEnumerate(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::LEFT_DEEP,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::LEFT_DEEP,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 0, .method = JoinMethod::NLJ, .isLeftChild = false}},
@@ -485,7 +580,8 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumerationINLJ) {
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 1, .method = JoinMethod::NLJ, .isLeftChild = false}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
 }
 
 TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumerationNoContradictoryShapes) {
@@ -498,9 +594,9 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumerationNoContradictoryShapes) {
     // Can't enumerate an INLJ-only plan if base nodes all on left.
     assertFailsToEnumerate(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::ZIG_ZAG,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::ZIG_ZAG,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 0, .method = JoinMethod::INLJ, .isLeftChild = true}},
@@ -511,13 +607,14 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumerationNoContradictoryShapes) {
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 1, .method = JoinMethod::INLJ, .isLeftChild = true}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
     // If we set the shape, we still can't enumerate if contradicts with 'isLeftChild'.
     assertFailsToEnumerate(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::LEFT_DEEP,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::LEFT_DEEP,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 0, .method = JoinMethod::HJ, .isLeftChild = true}},
@@ -528,7 +625,8 @@ TEST_F(JoinPlanEnumeratorHintingTest, HintedEnumerationNoContradictoryShapes) {
                  PlanEnumerationMode::CHEAPEST,
                  JoinHint{.node = 1, .method = JoinMethod::HJ, .isLeftChild = true}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
 }
 
 template <typename LeftNodeType, typename RightNodeType>
@@ -564,16 +662,17 @@ TEST_F(JoinPlanEnumeratorHintingTest, WildcardEnumerationHinting) {
 
     auto jCtx = makeContext();
     {
-        auto ctx =
-            makeEnumeratorContext(jCtx,
-                                  EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                                      .mode = PerSubsetLevelEnumerationMode(
-                                                          {{0,
-                                                            PlanEnumerationMode::ALL,
-                                                            JoinHint{.node = boost::none,
-                                                                     .method = JoinMethod::INLJ,
-                                                                     .isLeftChild = boost::none}}}),
-                                                      .enableHJOrderPruning = false});
+        auto ctx = makeEnumeratorContext(
+            jCtx,
+            EnumerationStrategy::make(
+                PlanTreeShape::ZIG_ZAG,
+                PerSubsetLevelEnumerationMode({{0,
+                                                PlanEnumerationMode::ALL,
+                                                JoinHint{.node = boost::none,
+                                                         .method = JoinMethod::INLJ,
+                                                         .isLeftChild = boost::none}}}),
+                {},
+                false));
         ctx.enumerateJoinSubsets();
         ASSERT_TRUE(ctx.enumerationSuccessful());
 
@@ -595,16 +694,17 @@ TEST_F(JoinPlanEnumeratorHintingTest, WildcardEnumerationHinting) {
 
     // HJ version.
     {
-        auto ctx =
-            makeEnumeratorContext(jCtx,
-                                  EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                                      .mode = PerSubsetLevelEnumerationMode(
-                                                          {{0,
-                                                            PlanEnumerationMode::ALL,
-                                                            JoinHint{.node = boost::none,
-                                                                     .method = JoinMethod::HJ,
-                                                                     .isLeftChild = boost::none}}}),
-                                                      .enableHJOrderPruning = false});
+        auto ctx = makeEnumeratorContext(
+            jCtx,
+            EnumerationStrategy::make(
+                PlanTreeShape::ZIG_ZAG,
+                PerSubsetLevelEnumerationMode({{0,
+                                                PlanEnumerationMode::ALL,
+                                                JoinHint{.node = boost::none,
+                                                         .method = JoinMethod::HJ,
+                                                         .isLeftChild = boost::none}}}),
+                {},
+                false));
         ctx.enumerateJoinSubsets();
         ASSERT_TRUE(ctx.enumerationSuccessful());
 
@@ -626,16 +726,17 @@ TEST_F(JoinPlanEnumeratorHintingTest, WildcardEnumerationHinting) {
 
     // NLJ version.
     {
-        auto ctx =
-            makeEnumeratorContext(jCtx,
-                                  EnumerationStrategy{.planShape = PlanTreeShape::ZIG_ZAG,
-                                                      .mode = PerSubsetLevelEnumerationMode(
-                                                          {{0,
-                                                            PlanEnumerationMode::ALL,
-                                                            JoinHint{.node = boost::none,
-                                                                     .method = JoinMethod::NLJ,
-                                                                     .isLeftChild = boost::none}}}),
-                                                      .enableHJOrderPruning = false});
+        auto ctx = makeEnumeratorContext(
+            jCtx,
+            EnumerationStrategy::make(
+                PlanTreeShape::ZIG_ZAG,
+                PerSubsetLevelEnumerationMode({{0,
+                                                PlanEnumerationMode::ALL,
+                                                JoinHint{.node = boost::none,
+                                                         .method = JoinMethod::NLJ,
+                                                         .isLeftChild = boost::none}}}),
+                {},
+                false));
         ctx.enumerateJoinSubsets();
         ASSERT_TRUE(ctx.enumerationSuccessful());
 
@@ -657,16 +758,17 @@ TEST_F(JoinPlanEnumeratorHintingTest, WildcardEnumerationHinting) {
 
     // Choosing a different shape won't matter for the first subset level.
     {
-        auto ctx =
-            makeEnumeratorContext(jCtx,
-                                  EnumerationStrategy{.planShape = PlanTreeShape::LEFT_DEEP,
-                                                      .mode = PerSubsetLevelEnumerationMode(
-                                                          {{0,
-                                                            PlanEnumerationMode::ALL,
-                                                            JoinHint{.node = boost::none,
-                                                                     .method = JoinMethod::NLJ,
-                                                                     .isLeftChild = boost::none}}}),
-                                                      .enableHJOrderPruning = false});
+        auto ctx = makeEnumeratorContext(
+            jCtx,
+            EnumerationStrategy::make(
+                PlanTreeShape::LEFT_DEEP,
+                PerSubsetLevelEnumerationMode({{0,
+                                                PlanEnumerationMode::ALL,
+                                                JoinHint{.node = boost::none,
+                                                         .method = JoinMethod::NLJ,
+                                                         .isLeftChild = boost::none}}}),
+                {},
+                false));
         ctx.enumerateJoinSubsets();
         ASSERT_TRUE(ctx.enumerationSuccessful());
 
@@ -690,16 +792,17 @@ TEST_F(JoinPlanEnumeratorHintingTest, WildcardEnumerationHinting) {
     {
         auto ctx = makeEnumeratorContext(
             jCtx,
-            EnumerationStrategy{
-                .planShape = PlanTreeShape::LEFT_DEEP,
-                .mode = PerSubsetLevelEnumerationMode(
+            EnumerationStrategy::make(
+                PlanTreeShape::LEFT_DEEP,
+                PerSubsetLevelEnumerationMode(
                     {{0,
                       PlanEnumerationMode::ALL,
                       JoinHint{.node = 1, .method = boost::none, .isLeftChild = boost::none}},
                      {1,
                       PlanEnumerationMode::ALL,
                       JoinHint{.node = 0, .method = boost::none, .isLeftChild = true}}}),
-                .enableHJOrderPruning = false});
+                {},
+                false));
         ctx.enumerateJoinSubsets();
         ASSERT_TRUE(ctx.enumerationSuccessful());
 
@@ -735,9 +838,9 @@ TEST_F(JoinPlanEnumeratorHintingTest, WildcardEnumeration3Node) {
     {
         auto ctx = makeEnumeratorContext(
             jCtx,
-            EnumerationStrategy{
-                .planShape = PlanTreeShape::LEFT_DEEP,
-                .mode = PerSubsetLevelEnumerationMode({
+            EnumerationStrategy::make(
+                PlanTreeShape::LEFT_DEEP,
+                PerSubsetLevelEnumerationMode({
                     {0,
                      PlanEnumerationMode::ALL,
                      JoinHint{.node = 2, .method = JoinMethod::HJ, .isLeftChild = boost::none}},
@@ -748,7 +851,8 @@ TEST_F(JoinPlanEnumeratorHintingTest, WildcardEnumeration3Node) {
                      PlanEnumerationMode::ALL,
                      JoinHint{.node = 0, .method = JoinMethod::HJ, .isLeftChild = boost::none}},
                 }),
-                .enableHJOrderPruning = false});
+                {},
+                false));
         ctx.enumerateJoinSubsets();
         ASSERT_TRUE(ctx.enumerationSuccessful());
 
@@ -786,9 +890,9 @@ TEST_F(JoinPlanEnumeratorHintingTest, WildcardEnumeration3Node) {
     // Show we can't enumerate right-deep INLJ plan even with a hint + indexes.
     assertFailsToEnumerate(
         jCtx,
-        EnumerationStrategy{
-            .planShape = PlanTreeShape::RIGHT_DEEP,
-            .mode = PerSubsetLevelEnumerationMode({
+        EnumerationStrategy::make(
+            PlanTreeShape::RIGHT_DEEP,
+            PerSubsetLevelEnumerationMode({
                 {0,
                  PlanEnumerationMode::ALL,
                  JoinHint{.node = 2, .method = JoinMethod::INLJ, .isLeftChild = boost::none}},
@@ -799,7 +903,8 @@ TEST_F(JoinPlanEnumeratorHintingTest, WildcardEnumeration3Node) {
                  PlanEnumerationMode::ALL,
                  JoinHint{.node = 0, .method = JoinMethod::INLJ, .isLeftChild = boost::none}},
             }),
-            .enableHJOrderPruning = false});
+            {},
+            false));
 }
 
 }  // namespace mongo::join_ordering

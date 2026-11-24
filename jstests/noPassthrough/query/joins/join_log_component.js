@@ -22,18 +22,18 @@ describe("query.join log component", function () {
         this.foreignColl = this.db.foreign;
         assert.commandWorked(
             this.baseColl.insertMany([
-                {_id: 0, a: 1},
-                {_id: 1, a: 2},
+                {_id: 0, a: 1, b: 1},
+                {_id: 1, a: 2, b: 1},
             ]),
         );
         assert.commandWorked(
             this.foreignColl.insertMany([
-                {_id: 0, a: 1},
-                {_id: 1, a: 2},
+                {_id: 0, a: 1, b: 1},
+                {_id: 1, a: 2, b: 2},
             ]),
         );
-        assert.commandWorked(this.baseColl.createIndex({a: 1}));
-        assert.commandWorked(this.foreignColl.createIndex({a: 1}));
+        assert.commandWorked(this.baseColl.createIndex({a: 1, b: 1}));
+        assert.commandWorked(this.foreignColl.createIndex({a: 1, b: 1}));
     });
 
     after(function () {
@@ -77,5 +77,37 @@ describe("query.join log component", function () {
         const globalLog = assert.commandWorked(this.db.adminCommand({getLog: "global"}));
         const line = findMatchingLogLine(globalLog.log, {id: 11179802, c: "Q_JOIN"});
         assert.neq(line, null, "no 'Winning join plan' log line with component Q_JOIN");
+    });
+
+    it("emits join optimization logs with the Q_JOIN component when no plan found", function () {
+        assert.commandWorked(this.db.setLogLevel(5, "query.join"));
+        assert.throwsWithCode(
+            () =>
+                this.baseColl
+                    .aggregate(
+                        [
+                            {
+                                $lookup: {
+                                    from: this.foreignColl.getName(),
+                                    localField: "b",
+                                    foreignField: "b",
+                                    as: "joined",
+                                },
+                            },
+                            {$unwind: "$joined"},
+                        ],
+                        {
+                            querySettings: {
+                                queryKnobs: {enableNestedLoopJoin: false, enableHashJoin: false},
+                            },
+                        },
+                    )
+                    .toArray(),
+            ErrorCodes.QueryRejectedBySettings,
+        );
+
+        const globalLog = assert.commandWorked(this.db.adminCommand({getLog: "global"}));
+        const line = findMatchingLogLine(globalLog.log, {id: 13827603, c: "Q_JOIN"});
+        assert.neq(line, null, "no log line saying no plan found with component Q_JOIN");
     });
 });

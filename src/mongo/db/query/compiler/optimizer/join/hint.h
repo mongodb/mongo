@@ -6,6 +6,7 @@
 #include "mongo/db/query/compiler/optimizer/join/join_method.h"
 #include "mongo/db/query/compiler/optimizer/join/logical_defs.h"
 #include "mongo/util/modules.h"
+
 namespace mongo::join_ordering {
 
 /**
@@ -227,13 +228,32 @@ private:
  * This configures the kinds of plans we're generating and how we're choosing between them during
  * enumeration.
  */
-struct EnumerationStrategy {
-    PlanTreeShape planShape;
-    PerSubsetLevelEnumerationMode mode;
-    bool enableHJOrderPruning;
+class EnumerationStrategy {
+public:
+    const PlanTreeShape planShape;
+    const PerSubsetLevelEnumerationMode mode;
+    const EnabledJoinMethods joinMethods;
+    const bool enableHJOrderPruning;
+
+    // For conflicting 'planShape'/'joinMethods', we drop the offending setting and continue
+    // planning without it.
+    static EnumerationStrategy make(PlanTreeShape planShape,
+                                    PerSubsetLevelEnumerationMode mode,
+                                    EnabledJoinMethods joinMethods,
+                                    bool enableHJOrderPruning);
 
     static EnumerationStrategy fromBSON(const BSONObj& obj);
     BSONObj toBSON() const;
+
+private:
+    EnumerationStrategy(PlanTreeShape planShape,
+                        PerSubsetLevelEnumerationMode mode,
+                        EnabledJoinMethods joinMethods,
+                        bool enableHJOrderPruning)
+        : planShape{planShape},
+          mode{std::move(mode)},
+          joinMethods{std::move(joinMethods)},
+          enableHJOrderPruning{enableHJOrderPruning} {}
 };
 
 }  // namespace mongo::join_ordering
