@@ -1,7 +1,8 @@
 /**
  * Verify that $search with 'returnStoredSource' returns both metadata and full documents.
- * TODO SERVER-131069: Mocked-only coverage not in e2e: malformed mongot
- * responses (missing storedSource field), engine-specific behavior.
+ * Mock-only: storedSource documents without _id or empty, a missing storedSource field (SBE
+ * errors, classic falls back to {_id, score, meta}). Standard success-path coverage lives in
+ * e2e/search/search_stored_fields.js.
  */
 import {arrayEq} from "jstests/aggregation/extras/utils.js";
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";

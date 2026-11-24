@@ -1,8 +1,9 @@
 /**
  * Sharding tests for the `$search` aggregation pipeline stage.
  *
- * TODO (SERVER-131069): Ordering and re-sort covered by e2e/search/search.js in sharded
- * passthroughs. Remaining mock-only: error injection, uneven batches, misbehaving mongot.
+ * Mock-only: error injection, uneven batches, misbehaving mongot (real mongot cannot produce
+ * these responses). Re-sort on a non-score key is covered by e2e/views/search/identity_view.js
+ * and e2e/sharding_no_passthrough/search_shard_filtering.js.
  */
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {
@@ -76,79 +77,6 @@ function runTestOnSecondaries(testFn) {
     testDB.getMongo().setReadPref("secondary");
     testFn(st.rs0.getSecondary(), st.rs1.getSecondary());
 }
-
-// Tests that $search returns documents in descending $meta: searchScore.
-function testBasicCase(shard0Conn, shard1Conn) {
-    const responseOk = 1;
-
-    const mongot0ResponseBatch = [
-        {_id: 3, $searchScore: 100},
-        {_id: 2, $searchScore: 10},
-        {_id: 4, $searchScore: 1},
-        {_id: 1, $searchScore: 0.99},
-    ];
-    const history0 = [
-        {
-            expectedCommand: expectedMongotCommand,
-            response: mongotMultiCursorResponseForBatch(
-                mongot0ResponseBatch,
-                NumberLong(0),
-                [{val: 1}],
-                NumberLong(0),
-                collNS,
-                responseOk,
-            ),
-        },
-    ];
-
-    const s0Mongot = stWithMock.getMockConnectedToHost(shard0Conn);
-    s0Mongot.setMockResponses(history0, cursorId, secondCursorId);
-
-    const mongot1ResponseBatch = [
-        {_id: 11, $searchScore: 111},
-        {_id: 13, $searchScore: 30},
-        {_id: 12, $searchScore: 29},
-        {_id: 14, $searchScore: 28},
-    ];
-    const history1 = [
-        {
-            expectedCommand: expectedMongotCommand,
-            response: mongotMultiCursorResponseForBatch(
-                mongot1ResponseBatch,
-                NumberLong(0),
-                [{val: 1}],
-                NumberLong(0),
-                collNS,
-                responseOk,
-            ),
-        },
-    ];
-    const s1Mongot = stWithMock.getMockConnectedToHost(shard1Conn);
-    s1Mongot.setMockResponses(history1, cursorId, secondCursorId);
-
-    const expectedDocs = [
-        {_id: 11, x: "brown", y: "ipsum"},
-        {_id: 3, x: "brown", y: "ipsum"},
-        {_id: 13, x: "brown", y: "ipsum"},
-        {_id: 12, x: "cow", y: "lorem ipsum"},
-        {_id: 14, x: "cow", y: "lorem ipsum"},
-        {_id: 2, x: "now", y: "lorem"},
-        {_id: 4, x: "cow", y: "lorem ipsum"},
-        {_id: 1, x: "ow"},
-    ];
-
-    mockPlanShardedSearchResponse(
-        testColl.getName(),
-        mongotQuery,
-        dbName,
-        undefined /*sortSpec*/,
-        stWithMock,
-    );
-
-    assert.eq(testColl.aggregate(pipeline).toArray(), expectedDocs);
-}
-runTestOnPrimaries(testBasicCase);
-runTestOnSecondaries(testBasicCase);
 
 // Tests the case where there's an error from one mongot, which should get propagated to
 // mongod, then to mongos.
@@ -291,7 +219,6 @@ function testUnevenResultDistributionCase(shard0Conn, shard1Conn) {
 
     assert.eq(testColl.aggregate(pipeline).toArray(), expectedDocs);
 }
-// >> problemaic
 runTestOnPrimaries(testUnevenResultDistributionCase);
 runTestOnSecondaries(testUnevenResultDistributionCase);
 
@@ -371,77 +298,5 @@ function testMisbehavingMongot(shard0Conn, shard1Conn) {
 }
 runTestOnPrimaries(testMisbehavingMongot);
 runTestOnSecondaries(testMisbehavingMongot);
-
-// Tests that correct results are returned when $search is followed by a $sort on a
-// different key.
-function testSearchFollowedBySortOnDifferentKey(shard0Conn, shard1Conn) {
-    const responseOk = 1;
-
-    const mongot0ResponseBatch = [
-        {_id: 3, $searchScore: 100},
-        {_id: 2, $searchScore: 10},
-        {_id: 4, $searchScore: 1},
-        {_id: 1, $searchScore: 0.99},
-    ];
-    const history0 = [
-        {
-            expectedCommand: expectedMongotCommand,
-            response: mongotMultiCursorResponseForBatch(
-                mongot0ResponseBatch,
-                NumberLong(0),
-                [{val: 1}],
-                NumberLong(0),
-                collNS,
-                responseOk,
-            ),
-        },
-    ];
-    const s0Mongot = stWithMock.getMockConnectedToHost(shard0Conn);
-    s0Mongot.setMockResponses(history0, cursorId, secondCursorId);
-
-    const mongot1ResponseBatch = [
-        {_id: 11, $searchScore: 111},
-        {_id: 13, $searchScore: 30},
-        {_id: 12, $searchScore: 29},
-        {_id: 14, $searchScore: 28},
-    ];
-    const history1 = [
-        {
-            expectedCommand: expectedMongotCommand,
-            response: mongotMultiCursorResponseForBatch(
-                mongot1ResponseBatch,
-                NumberLong(0),
-                [{val: 1}],
-                NumberLong(0),
-                collNS,
-                responseOk,
-            ),
-        },
-    ];
-    const s1Mongot = stWithMock.getMockConnectedToHost(shard1Conn);
-    s1Mongot.setMockResponses(history1, cursorId, secondCursorId);
-
-    const expectedDocs = [
-        {_id: 1, x: "ow"},
-        {_id: 2, x: "now", y: "lorem"},
-        {_id: 3, x: "brown", y: "ipsum"},
-        {_id: 4, x: "cow", y: "lorem ipsum"},
-        {_id: 11, x: "brown", y: "ipsum"},
-        {_id: 12, x: "cow", y: "lorem ipsum"},
-        {_id: 13, x: "brown", y: "ipsum"},
-        {_id: 14, x: "cow", y: "lorem ipsum"},
-    ];
-
-    mockPlanShardedSearchResponse(
-        testColl.getName(),
-        mongotQuery,
-        dbName,
-        undefined /*sortSpec*/,
-        stWithMock,
-    );
-    assert.eq(testColl.aggregate(pipeline.concat([{$sort: {_id: 1}}])).toArray(), expectedDocs);
-}
-runTestOnPrimaries(testSearchFollowedBySortOnDifferentKey);
-runTestOnSecondaries(testSearchFollowedBySortOnDifferentKey);
 
 stWithMock.stop();

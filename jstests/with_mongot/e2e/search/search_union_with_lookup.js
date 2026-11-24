@@ -302,4 +302,44 @@ describe("$search and $searchMeta in $lookup and $unionWith", function () {
             }
         }
     });
+
+    it("runs $search inside nested $lookup with a correlated $match after it", function () {
+        const results = baseColl
+            .aggregate([
+                {$project: {_id: 1, localField: 1}},
+                {
+                    $lookup: {
+                        from: baseColl.getName(),
+                        let: {local: "$localField"},
+                        pipeline: [
+                            {$project: {_id: 1}},
+                            {
+                                $lookup: {
+                                    from: searchColl.getName(),
+                                    pipeline: [
+                                        {$search: cakeQuery},
+                                        {$project: {_id: 1, title: 1}},
+                                    ],
+                                    as: "searchResults",
+                                },
+                            },
+                            {$unwind: "$searchResults"},
+                            {$match: {$expr: {$eq: ["$searchResults.title", "$$local"]}}},
+                        ],
+                        as: "outer",
+                    },
+                },
+            ])
+            .toArray();
+
+        assert.eq(results.length, 3, {results});
+        for (const doc of results) {
+            if (doc._id === 100) {
+                assert.eq(doc.outer.length, 3, {doc});
+                doc.outer.forEach((d) => assert.eq(d.searchResults._id, 1, {doc}));
+            } else {
+                assert.eq(doc.outer.length, 0, {doc});
+            }
+        }
+    });
 });

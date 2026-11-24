@@ -1,8 +1,9 @@
 /**
  * Test of `$search` aggregation stage within $unionWith and $lookup stages.
  *
- * TODO (SERVER-131069): E2E coverage added by SERVER-131287. Remaining mock-only: command counts,
- * lookup caching, routing, injected explain responses.
+ * Mock-only: command counts, lookup caching, routing, injected explain responses (real mongot
+ * cannot be controlled at this level). The success-path coverage added by SERVER-131287 lives in
+ * e2e/search/search_union_with_lookup.js.
  */
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getAggPlanStage} from "jstests/libs/query/analyze_plan.js";
@@ -26,9 +27,6 @@ coll.drop();
 const collBase = db.base;
 collBase.drop();
 
-const collBase2 = db.base2;
-collBase2.drop();
-
 const view1 = db.view1;
 view1.drop();
 
@@ -43,9 +41,6 @@ assert.commandWorked(coll.insert({"_id": 8, "title": "cakes and kale"}));
 
 assert.commandWorked(collBase.insert({"_id": 100, "localField": "cakes", "weird": false}));
 assert.commandWorked(collBase.insert({"_id": 101, "localField": "cakes and kale", "weird": true}));
-
-assert.commandWorked(collBase2.insert({"_id": 200, "ref_id": 1}));
-assert.commandWorked(collBase2.insert({"_id": 201, "ref_id": 8}));
 
 const collUUID = getUUIDFromListCollections(db, coll.getName());
 
@@ -224,135 +219,8 @@ searchWithLookup({localField: false, times: 1});
 // Cache optimization doesn't apply when $lookup contains local/foreignField.
 searchWithLookup({localField: true, times: 2});
 
-// $search with $lookup with a correlated part of the sub-pipeline ($match).
-const lookupWithMatch = setupSearchQuery(
-    "cakes",
-    1,
-    [
-        {_id: 1, $searchScore: 0.99},
-        {_id: 2, $searchScore: 0.2},
-        {_id: 5, $searchScore: 0.33},
-        {_id: 6, $searchScore: 0.38},
-        {_id: 8, $searchScore: 0.45},
-    ],
-    ["lookup"],
-);
-
-let result = assert.commandWorked(
-    db.runCommand({
-        aggregate: collBase.getName(),
-        pipeline: [
-            {$project: {"_id": 0}},
-            {
-                $lookup: {
-                    from: coll.getName(),
-                    let: {local_title: "$localField"},
-                    pipeline: [
-                        {$search: lookupWithMatch},
-                        {
-                            $match: {
-                                $expr: {
-                                    $eq: ["$title", "$$local_title"],
-                                },
-                            },
-                        },
-                        {
-                            $project: {
-                                "_id": 0,
-                                "ref_id": "$_id",
-                                "searchMeta": "$$SEARCH_META",
-                            },
-                        },
-                    ],
-                    as: "cake_data",
-                },
-            },
-        ],
-        cursor: {},
-    }),
-);
-
-const lookupWithMatchExpected = [
-    {
-        "localField": "cakes",
-        "weird": false,
-        "cake_data": [{"ref_id": 1, "searchMeta": {value: "lookup"}}],
-    },
-    {
-        "localField": "cakes and kale",
-        "weird": true,
-        "cake_data": [{"ref_id": 8, "searchMeta": {value: "lookup"}}],
-    },
-];
-
-assert.sameMembers(result.cursor.firstBatch, lookupWithMatchExpected);
-
-const unionSearchQuery = setupSearchQuery(
-    "cakes",
-    1,
-    [
-        {_id: 1, $searchScore: 0.9},
-        {_id: 2, $searchScore: 0.8},
-        {_id: 5, $searchScore: 0.7},
-        {_id: 6, $searchScore: 0.6},
-        {_id: 8, $searchScore: 0.5},
-    ],
-    1,
-);
-
-const unionCursor = collBase.aggregate([
-    {$project: {"localField": 1, "_id": 0}},
-    {$unionWith: {coll: coll.getName(), pipeline: [{$search: unionSearchQuery}]}},
-]);
-
-const unionExpected = [
-    {"localField": "cakes"},
-    {"localField": "cakes and kale"},
-    {"_id": 1, "title": "cakes"},
-    {"_id": 2, "title": "cookies and cakes"},
-    {"_id": 5, "title": "cakes and oranges"},
-    {"_id": 6, "title": "cakes and apples"},
-    {"_id": 8, "title": "cakes and kale"},
-];
-assert.sameMembers(unionExpected, unionCursor.toArray());
-
-const multiUnionSearch = setupSearchQuery(
-    "cakes",
-    2,
-    [
-        {_id: 1, $searchScore: 0.9},
-        {_id: 2, $searchScore: 0.8},
-    ],
-    ["outer", "inner"],
-);
-
-// Multiple $search commands with $$SEARCH_META are allowed in a pipeline.
-result = assert.commandWorked(
-    db.runCommand({
-        aggregate: coll.getName(),
-        pipeline: [
-            {$search: multiUnionSearch},
-            {$project: {_id: 1, meta: "$$SEARCH_META"}},
-            {
-                $unionWith: {
-                    coll: coll.getName(),
-                    pipeline: [{$search: multiUnionSearch}, {$addFields: {meta: "$$SEARCH_META"}}],
-                },
-            },
-        ],
-        cursor: {},
-    }),
-);
-
-const multiUnionExpected = [
-    {_id: 1, meta: {value: "outer"}},
-    {_id: 2, meta: {value: "outer"}},
-    {_id: 1, title: "cakes", meta: {value: "inner"}},
-    {_id: 2, title: "cookies and cakes", meta: {value: "inner"}},
-];
-
-assert.sameMembers(result.cursor.firstBatch, multiUnionExpected);
-
+// $search followed by $lookup whose sub-pipeline reads $$SEARCH_META: the sub-pipeline's
+// SEARCH_META is distinct from the outer query's.
 const multiLookupSearch = setupSearchQuery(
     "cakes",
     2,
@@ -362,7 +230,7 @@ const multiLookupSearch = setupSearchQuery(
     ],
     ["outer", "inner"],
 );
-result = assert.commandWorked(
+let result = assert.commandWorked(
     db.runCommand({
         aggregate: coll.getName(),
         pipeline: [
@@ -508,180 +376,8 @@ assert.commandFailedWithCode(
     6347901,
 );
 
-// Test with $lookup ($searchMeta in pipeline).
-const lookupSubSearchMeta = setupSearchQuery(
-    "cakes",
-    1,
-    [
-        {_id: 1, $searchScore: 0.9},
-        {_id: 2, $searchScore: 0.8},
-    ],
-    "metaVal",
-    true /*hasSearchMetaStage*/,
-);
-result = assert.commandWorked(
-    db.runCommand({
-        aggregate: coll.getName(),
-        pipeline: [
-            {$match: {_id: 1}}, // Match one document.
-            {
-                $lookup: {
-                    from: coll.getName(),
-                    pipeline: [{$searchMeta: lookupSubSearchMeta}],
-                    as: "arr",
-                },
-            },
-        ],
-        cursor: {},
-    }),
-);
-
-const lookupSubSearchMeta2 = [{_id: 1, title: "cakes", arr: [{value: "metaVal"}]}];
-
-assert.sameMembers(result.cursor.firstBatch, lookupSubSearchMeta2);
-
-// Reset the history for the next test.
-let cookiesQuery = setupSearchQuery("cookies", 1, [{_id: 2, $searchScore: 0.6}], 2);
-// This is used in 'unionSearchQuery' in the next test.
-setupSearchQuery(
-    "cakes",
-    1,
-    [
-        {_id: 1, $searchScore: 0.9},
-        {_id: 2, $searchScore: 0.8},
-        {_id: 5, $searchScore: 0.7},
-        {_id: 6, $searchScore: 0.6},
-        {_id: 8, $searchScore: 0.5},
-    ],
-    1,
-);
-// Assert multiple search-type stages are allowed.
-const union2Result = coll
-    .aggregate([
-        {$search: cookiesQuery},
-        {$unionWith: {coll: coll.getName(), pipeline: [{$search: unionSearchQuery}]}},
-    ])
-    .toArray();
-const union2SearchExpected = [
-    {
-        "_id": 2,
-        "title": "cookies and cakes",
-    },
-    {
-        "_id": 1,
-        "title": "cakes",
-    },
-    {
-        "_id": 2,
-        "title": "cookies and cakes",
-    },
-    {
-        "_id": 5,
-        "title": "cakes and oranges",
-    },
-    {
-        "_id": 6,
-        "title": "cakes and apples",
-    },
-    {
-        "_id": 8,
-        "title": "cakes and kale",
-    },
-];
-assert.sameMembers(union2SearchExpected, union2Result);
-
-// $searchMeta in a sub-pipeline is allowed.
-const unionSubSearchMeta = setupSearchQuery(
-    "cakes",
-    1,
-    [
-        {_id: 1, $searchScore: 0.9},
-        {_id: 2, $searchScore: 0.8},
-    ],
-    "metaVal",
-    true /*hasSearchMetaStage*/,
-);
-result = assert.commandWorked(
-    db.runCommand({
-        aggregate: coll.getName(),
-        cursor: {},
-        pipeline: [
-            {$match: {_id: 1}},
-            {$unionWith: {coll: coll.getName(), pipeline: [{$searchMeta: unionSubSearchMeta}]}},
-        ],
-    }),
-);
-
-const unionSubSearchMetaResults = [{_id: 1, title: "cakes"}, {value: "metaVal"}];
-
-assert.sameMembers(result.cursor.firstBatch, unionSubSearchMetaResults);
-
-// $searchMeta works in a sub-pipeline with a top-level search.
-const searchMetaTestGenericQuery = setupSearchQuery(
-    "cakes",
-    2,
-    [
-        {_id: 1, $searchScore: 0.9},
-        {_id: 2, $searchScore: 0.8},
-    ],
-    ["outer", "inner"],
-    [false, true],
-);
-result = assert.commandWorked(
-    db.runCommand({
-        aggregate: coll.getName(),
-        pipeline: [
-            {$search: searchMetaTestGenericQuery},
-            {$project: {_id: 1, meta: "$$SEARCH_META"}},
-            {
-                $unionWith: {
-                    coll: coll.getName(),
-                    pipeline: [{$searchMeta: searchMetaTestGenericQuery}],
-                },
-            },
-        ],
-        cursor: {},
-    }),
-);
-
-const searchMetaTestExpected1 = [
-    {_id: 1, meta: {value: "outer"}},
-    {_id: 2, meta: {value: "outer"}},
-    {value: "inner"},
-];
-assert.sameMembers(result.cursor.firstBatch, searchMetaTestExpected1);
-
-// Same query as last test.
-setupSearchQuery(
-    "cakes",
-    2,
-    [
-        {_id: 1, $searchScore: 0.9},
-        {_id: 2, $searchScore: 0.8},
-    ],
-    ["outer", "inner"],
-    [true, true] /*hasSearchMetaStage*/,
-);
-// Multiple $searchMeta in the pipeline works.
-result = assert.commandWorked(
-    db.runCommand({
-        aggregate: coll.getName(),
-        pipeline: [
-            {$searchMeta: searchMetaTestGenericQuery},
-            {
-                $unionWith: {
-                    coll: coll.getName(),
-                    pipeline: [{$searchMeta: searchMetaTestGenericQuery}],
-                },
-            },
-        ],
-        cursor: {},
-    }),
-);
-const searchMetaTestExpected2 = [{value: "outer"}, {value: "inner"}];
-assert.sameMembers(result.cursor.firstBatch, searchMetaTestExpected2);
-
 // Multiple sub-pipelines with $$SEARCH_META are ok.
+const searchMetaTestGenericQuery = {query: "cakes", path: "title"};
 setupSearchQuery(
     "cakes",
     3,
@@ -809,52 +505,6 @@ const lookupViewSearchExpected = [
     {"localField": "cakes and kale", "weird": true, "cake_data": [{"ref_id": 8}]},
 ];
 assert.sameMembers(lookupViewSearchExpected, lookupViewSearchCursor.toArray());
-
-// $lookup (with $search) within $lookup.
-const nestedLookupQuery = setupSearchQuery(
-    "cakes",
-    1,
-    [
-        {_id: 1, $searchScore: 0.9},
-        {_id: 2, $searchScore: 0.8},
-        {_id: 5, $searchScore: 0.7},
-        {_id: 6, $searchScore: 0.6},
-        {_id: 8, $searchScore: 0.5},
-    ],
-    1,
-);
-
-const nestedInternalPipeline = makeLookupSearchPipeline(coll.getName(), nestedLookupQuery);
-nestedInternalPipeline.push(
-    {$unwind: "$cake_data"},
-    {$match: {$expr: {$eq: ["$cake_data.ref_id", "$$local_ref_id"]}}},
-);
-const nestedLookupPipeline = [
-    {
-        $lookup: {
-            from: collBase.getName(),
-            let: {local_ref_id: "$ref_id"},
-            pipeline: nestedInternalPipeline,
-            as: "refs",
-        },
-    },
-    {$unwind: "$refs"},
-];
-
-const nested = collBase2.aggregate(nestedLookupPipeline);
-const nestedLookupExpected = [
-    {
-        "_id": 200,
-        "ref_id": 1,
-        "refs": {"localField": "cakes", "weird": false, "cake_data": {"ref_id": 1}},
-    },
-    {
-        "_id": 201,
-        "ref_id": 8,
-        "refs": {"localField": "cakes and kale", "weird": true, "cake_data": {"ref_id": 8}},
-    },
-];
-assert.sameMembers(nestedLookupExpected, nested.toArray());
 
 // $lookup against trivial view($search) works.
 const lookupSearchViewQuery = setupSearchQuery(

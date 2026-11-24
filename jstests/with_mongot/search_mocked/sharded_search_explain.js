@@ -1,7 +1,7 @@
 /**
  * Sharding tests for using "explain" with the $search aggregation stage for queries that do not
  * contain meaningful executionStats. This tests "queryPlanner" verbosity (no execution stats).
- * TODO SERVER-131069: Mocked-only coverage not in e2e: per-shard mongot
+ * Mock-only coverage (not in e2e): per-shard mongot
  * commands, planShardedSearch metadata, primary-vs-secondary routing,
  * injected explain payloads.
  */

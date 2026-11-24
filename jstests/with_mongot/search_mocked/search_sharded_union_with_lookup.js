@@ -2,8 +2,9 @@
  * Sharding test of `$search` aggregation stage within $unionWith and $lookup stages. Also checks
  * explain results.
  *
- * TODO (SERVER-131069): E2E coverage added by SERVER-131287. Remaining mock-only:
- * planShardedSearch routing, per-shard dispatch, injected explain responses.
+ * Mock-only: planShardedSearch routing, per-shard dispatch, injected explain responses (real mongot
+ * cannot be controlled at this level). Success-path $lookup/$unionWith coverage added by
+ * SERVER-131287 lives in e2e/search/search_union_with_lookup.js.
  */
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {
@@ -211,7 +212,7 @@ function shard1HistoryUnsharded(explainVerbosity = null) {
 }
 
 //--------------
-// $lookup tests
+// $lookup explain helpers
 //--------------
 const makeLookupPipeline = (searchColl) => [
     {$project: {"_id": 0}},
@@ -240,15 +241,6 @@ const makeLookupPipeline = (searchColl) => [
             ],
             as: "cake_data",
         },
-    },
-];
-
-const expectedLookupResults = [
-    {"localField": "cakes", "weird": false, "cake_data": [{"ref_id": 0, "searchMeta": {count: 5}}]},
-    {
-        "localField": "cakes and kale",
-        "weird": true,
-        "cake_data": [{"ref_id": 7, "searchMeta": {count: 5}}],
     },
 ];
 
@@ -320,38 +312,8 @@ function setupAllMockRequests(searchColl, mockResponses, explainVerbosity = null
     }
 }
 
-function lookupTest(baseColl, searchColl, mockResponses) {
-    // Before running the test, make sure shard1 has up-to-date routing information.
-    baseColl.aggregate([{$lookup: {from: searchColl.getName(), pipeline: [], as: "out"}}]);
-
-    setupAllMockRequests(searchColl, mockResponses);
-    assert.sameMembers(
-        expectedLookupResults,
-        baseColl.aggregate(makeLookupPipeline(searchColl)).toArray(),
-    );
-    stWithMock.assertEmptyMocks();
-}
-
-// Test all combinations of sharded/unsharded base/search collection.
-lookupTest(unshardedBaseColl, unshardedSearchColl, {mongos: [], primary: [kSearch], secondary: []});
-
-lookupTest(unshardedBaseColl, shardedSearchColl, {
-    mongos: [],
-    primary: [kPlan, kSearch],
-    secondary: [kSearch],
-});
-
-lookupTest(shardedBaseColl, unshardedSearchColl, {mongos: [], primary: [kSearch], secondary: []});
-
-lookupTest(shardedBaseColl, shardedSearchColl, {
-    mongos: [],
-    // There's one doc per shard, but each shard will dispatch the $search to all shards.
-    primary: [kPlan, kSearch, kSearch],
-    secondary: [kPlan, kSearch, kSearch],
-});
-
 // ----------------
-// $unionWith tests
+// $unionWith explain helpers
 // ----------------
 const makeUnionWithPipeline = (searchColl) => [
     {
@@ -372,44 +334,6 @@ const makeUnionWithPipeline = (searchColl) => [
     },
 ];
 
-const expectedUnionWithResult = [
-    {_id: 100, "localField": "cakes", "weird": false},
-    {_id: 101, "localField": "cakes and kale", "weird": true},
-    {"ref_id": 0, "title": "cakes", "searchMeta": {"count": 5}},
-    {"ref_id": 1, "title": "cookies and cakes", "searchMeta": {"count": 5}},
-    {"ref_id": 4, "title": "cakes and oranges", "searchMeta": {"count": 5}},
-    {"ref_id": 5, "title": "cakes and apples", "searchMeta": {"count": 5}},
-    {"ref_id": 7, "title": "cakes and kale", "searchMeta": {"count": 5}},
-];
-
-function unionTest(baseColl, searchColl, mockResponses) {
-    setupAllMockRequests(searchColl, mockResponses);
-    assert.sameMembers(
-        baseColl.aggregate(makeUnionWithPipeline(searchColl)).toArray(),
-        expectedUnionWithResult,
-    );
-    stWithMock.assertEmptyMocks();
-}
-
-// Test all combinations of sharded/unsharded base/search collection.
-unionTest(unshardedBaseColl, unshardedSearchColl, {mongos: [], primary: [kSearch], secondary: []});
-
-unionTest(unshardedBaseColl, shardedSearchColl, {
-    mongos: [],
-    primary: [kPlan, kSearch],
-    secondary: [kSearch],
-});
-
-unionTest(shardedBaseColl, unshardedSearchColl, {mongos: [], primary: [kSearch], secondary: []});
-
-// The $unionWith is dispatched to shards randomly instead of always primary, so planShardedSearch
-// may be issued in either shard.
-unionTest(shardedBaseColl, shardedSearchColl, {
-    mongos: [],
-    primary: [kPlanMaybe, kSearch],
-    secondary: [kPlanMaybe, kSearch],
-});
-
 // ----------------------
 // $lookup explain tests
 // ----------------------
@@ -429,6 +353,11 @@ function lookupWithExplainExecStatsDoesNotThrow(
     let result = baseColl.explain("executionStats").aggregate(makeLookupPipeline(searchColl));
     stWithMock.assertEmptyMocks();
     return result;
+}
+
+// Make sure shards have up-to-date routing information before the explain tests.
+for (const searchColl of [shardedSearchColl, unshardedSearchColl]) {
+    shardedBaseColl.aggregate([{$lookup: {from: searchColl.getName(), pipeline: [], as: "out"}}]);
 }
 
 // Query is run to completion, so $lookup should return two documents.

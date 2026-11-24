@@ -1,6 +1,6 @@
 /**
  * Test the basic operation of a `$search` aggregation stage.
- * TODO (SERVER-131069): Remove this mocked test file now that this test has been migrated to an e2e suite.
+ * TODO (SERVER-139692): Remove this mocked test file now that this test has been migrated to an e2e suite.
  */
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";

@@ -1,7 +1,7 @@
 /**
  * Test that a $limit gets pushed to the shards.
  *
- * TODO (SERVER-131069): Mock-only explain format (limit absorption). Cannot migrate to
+ * Mock-only explain format (limit absorption). Cannot migrate to
  * real-mongot E2E.
  */
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
