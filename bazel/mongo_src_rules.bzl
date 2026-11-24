@@ -24,7 +24,7 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_shared_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_shared_library", "rust_test")
 load("//bazel/toolchains/rust:mongo_rust_toolchain.bzl", "MONGO_RUSTC_FIRST_PARTY_FLAGS")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 load(
@@ -35,6 +35,7 @@ load(
     "extract_debuginfo",
     "extract_debuginfo_binary",
     "extract_debuginfo_rust",
+    "extract_debuginfo_rust_binary",
     "extract_debuginfo_test",
 )
 load("@local_host_values//:local_host_values_set.bzl", "NUM_CPUS")
@@ -1978,4 +1979,65 @@ def mongo_rust_shared_library(name, rustc_flags = [], target_compatible_with = [
         }),
         enabled = SEPARATE_DEBUG_ENABLED,
         target_compatible_with = target_compatible_with,
+    )
+
+def mongo_rust_binary(name, rustc_flags = [], target_compatible_with = [], tags = [], visibility = None, **kwargs):
+    """A rust_binary built the way first party rust code is, with its debug info split out.
+
+    `name` is the program to run and to package. When separate debug is enabled it has no
+    debug info, which is in `<name>.debug` next to it. The rust_binary itself is
+    `<name>_with_debug`, which is the target to give to `crate` of a rust_test.
+
+    Unlike mongo_rust_library and mongo_rust_shared_library this creates no `<name>_test`,
+    because the tests of a program usually need dependencies, data and a working directory
+    of their own.
+
+    Args:
+        name: Name of the program.
+        rustc_flags: Flags for rustc, in addition to the first party ones.
+        target_compatible_with: Forwarded to every target.
+        tags: Forwarded to every target.
+        visibility: Forwarded to every target.
+        **kwargs: Forwarded to rust_binary.
+    """
+    compile_data = kwargs.pop("compile_data", []) + LIBVOIDSTAR_INPUTS
+    features = kwargs.pop("features", [])
+
+    # The crate is not named after the rust_binary target, which carries the suffix.
+    crate_name = kwargs.pop("crate_name", name.replace("-", "_"))
+    rustc_flags = rustc_flags + MONGO_RUSTC_FIRST_PARTY_FLAGS
+    with_debug_name = name + WITH_DEBUG_SUFFIX
+    rust_binary(
+        name = with_debug_name,
+        compile_data = compile_data,
+        crate_name = crate_name,
+        # CI links stripped binaries and debug symbols separately. Use the same
+        # explicit build ID in both modes, as the C++ binary rule does.
+        rustc_flags = rustc_flags + select({
+            "//bazel/config:simple_build_id_enabled_linux": ["-Clink-arg=-Wl,--build-id=0x" +
+                                                             hex32(hash(name)) +
+                                                             hex32(hash(name)) +
+                                                             hex32(hash(str(UNSAFE_VERSION_ID) + str(UNSAFE_COMPILE_VARIANT) + str(UNSAFE_COMPILE_TASK_TYPE)))],
+            "//conditions:default": [],
+        }),
+        features = features + select({
+            "//bazel/config:simple_build_id_enabled_linux": ["-build_id"],
+            "//conditions:default": [],
+        }),
+        tags = tags,
+        target_compatible_with = target_compatible_with,
+        visibility = visibility,
+        **kwargs
+    )
+    extract_debuginfo_rust_binary(
+        name = name,
+        binary_with_debug = ":" + with_debug_name,
+        binary_ext = select({
+            "@platforms//os:windows": ".exe",
+            "//conditions:default": "",
+        }),
+        enabled = SEPARATE_DEBUG_ENABLED,
+        tags = tags,
+        target_compatible_with = target_compatible_with,
+        visibility = visibility,
     )

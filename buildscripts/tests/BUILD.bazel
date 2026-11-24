@@ -69,6 +69,7 @@ py_test(
         "test_sync_repo_with_copybara.py",
     ],
     data = [
+        "//:MODULE.bazel",
         "//buildscripts/copybara:copybara_config_files",
         "//etc:evergreen_yml_components/copybara/copybara_gen.yml",
     ],

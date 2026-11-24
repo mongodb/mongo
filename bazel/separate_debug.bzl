@@ -894,51 +894,61 @@ extract_debuginfo_test = rule(
     test = True,
 )
 
-def _extract_debuginfo_rust_impl(ctx):
-    """Split debug info out of a rust shared library.
+def _split_rust_debuginfo(ctx, with_debug, ext, is_executable):
+    """Split debug info out of what a rust rule linked.
 
     The cc extraction rules above are shaped around CcInfo/CcSharedLibraryInfo and the
-    static/shared archive pairs that mongo_cc_library produces. A rust cdylib has none of
-    that - nothing links against it, it is dlopen'd at runtime - so this rule only needs to
-    run the same objcopy steps and hand back the resulting files.
+    static/shared archive pairs that mongo_cc_library produces. A rust cdylib or binary has
+    none of that - nothing links against it - so this only needs to run the same objcopy
+    steps and hand back the resulting files.
+
+    Args:
+        ctx: The rule context.
+        with_debug: The rust target that linked a '<name>_with_debug<ext>' file.
+        ext: The platform extension of that file, e.g. '.so' ('' for a linux program).
+        is_executable: Whether that file is a program.
+
+    Returns:
+        A struct with `output`, the file named '<name><ext>', and `debug_info`, the
+        '<name><ext>.debug' file split out of it, or None if nothing was split out.
     """
     cc_toolchain = find_cc_toolchain(ctx)
 
-    shared_input = None
-    for file in ctx.attr.shared_library_with_debug.files.to_list():
-        if file.basename.endswith(WITH_DEBUG_SUFFIX + ctx.attr.shared_ext):
-            shared_input = file
-    if shared_input == None:
+    input_bin = None
+    for file in with_debug.files.to_list():
+        if file.basename.endswith(WITH_DEBUG_SUFFIX + ext):
+            input_bin = file
+    if input_bin == None:
         fail("Expected a '{}{}' file from {}".format(
             WITH_DEBUG_SUFFIX,
-            ctx.attr.shared_ext,
-            ctx.attr.shared_library_with_debug.label,
+            ext,
+            with_debug.label,
         ))
 
-    basename = shared_input.basename[:-len(WITH_DEBUG_SUFFIX + ctx.attr.shared_ext)]
-    output_bin = ctx.actions.declare_file(basename + ctx.attr.shared_ext)
+    basename = input_bin.basename[:-len(WITH_DEBUG_SUFFIX + ext)]
+    output_bin = ctx.actions.declare_file(basename + ext)
 
-    # The objcopy steps below are ELF specific. Rust shared libraries are currently
-    # linux only, so rather than guess at the mac/windows equivalents, pass the
-    # library through untouched there and leave that for whoever needs it first.
+    # The objcopy steps below are ELF specific. Rust shared libraries and binaries are
+    # currently linux only, so rather than guess at the mac/windows equivalents, pass the
+    # file through untouched there and leave that for whoever needs it first.
     linux_constraint = ctx.attr._linux_constraint[platform_common.ConstraintValueInfo]
     if not ctx.attr.enabled or not ctx.target_platform_has_constraint(linux_constraint):
-        ctx.actions.symlink(output = output_bin, target_file = shared_input)
-        return [
-            DefaultInfo(files = depset([output_bin])),
-            OutputGroupInfo(shared_library = depset([output_bin])),
-            TagInfo(tags = ctx.attr.tags),
-        ]
+        ctx.actions.symlink(
+            output = output_bin,
+            target_file = input_bin,
+            is_executable = is_executable,
+        )
+        return struct(output = output_bin, debug_info = None)
 
-    debug_info = ctx.actions.declare_file(basename + ctx.attr.shared_ext + ".debug")
+    debug_info = ctx.actions.declare_file(basename + ext + ".debug")
 
     ctx.actions.run(
         executable = cc_toolchain.objcopy_executable,
         outputs = [debug_info],
-        inputs = depset([shared_input], transitive = [cc_toolchain.all_files]),
+        inputs = depset([input_bin], transitive = [cc_toolchain.all_files]),
         arguments = [
             "--only-keep-debug",
-            shared_input.path,
+            input_bin.path,
             debug_info.path,
         ],
         mnemonic = "ExtractDebugInfo",
@@ -947,29 +957,43 @@ def _extract_debuginfo_rust_impl(ctx):
     ctx.actions.run(
         executable = cc_toolchain.objcopy_executable,
         outputs = [output_bin],
-        inputs = depset([shared_input, debug_info], transitive = [cc_toolchain.all_files]),
+        inputs = depset([input_bin, debug_info], transitive = [cc_toolchain.all_files]),
         arguments = [
             "--strip-debug",
             "--add-gnu-debuglink",
             debug_info.path,
-            shared_input.path,
+            input_bin.path,
             output_bin.path,
         ],
         mnemonic = "StripDebugInfo",
     )
 
+    return struct(output = output_bin, debug_info = debug_info)
+
+def _extract_debuginfo_rust_impl(ctx):
+    """Split debug info out of a rust shared library."""
+    split = _split_rust_debuginfo(ctx, ctx.attr.shared_library_with_debug, ctx.attr.shared_ext, is_executable = False)
+    output_groups = {"shared_library": depset([split.output])}
+    files = [split.output]
+    if split.debug_info != None:
+        output_groups["debug_file"] = depset([split.debug_info])
+        files.append(split.debug_info)
+
     return [
-        DefaultInfo(files = depset([output_bin, debug_info])),
-        OutputGroupInfo(
-            shared_library = depset([output_bin]),
-            debug_file = depset([debug_info]),
-        ),
+        DefaultInfo(files = depset(files)),
+        OutputGroupInfo(**output_groups),
         TagInfo(tags = ctx.attr.tags),
     ]
 
+_EXTRACT_DEBUGINFO_RUST_ATTRS = {
+    "enabled": attr.bool(default = False, doc = "Flag to enable/disable separate debug generation."),
+    "_cc_toolchain": attr.label(default = "@rules_cc//cc:current_cc_toolchain"),
+    "_linux_constraint": attr.label(default = "@platforms//os:linux"),
+}
+
 extract_debuginfo_rust = rule(
     _extract_debuginfo_rust_impl,
-    attrs = {
+    attrs = _EXTRACT_DEBUGINFO_RUST_ATTRS | {
         "shared_library_with_debug": attr.label(
             doc = "The rust shared library to extract debuginfo from.",
             allow_files = True,
@@ -977,11 +1001,48 @@ extract_debuginfo_rust = rule(
         "shared_ext": attr.string(
             doc = "Platform extension for shared libraries, e.g. '.so'.",
         ),
-        "enabled": attr.bool(default = False, doc = "Flag to enable/disable separate debug generation."),
-        "_cc_toolchain": attr.label(default = "@rules_cc//cc:current_cc_toolchain"),
-        "_linux_constraint": attr.label(default = "@platforms//os:linux"),
     },
     doc = "Extract debuginfo from a rust shared library into a separate file",
     toolchains = ["@bazel_tools//tools/cpp:toolchain_type"],
     fragments = ["cpp"],
+)
+
+def _extract_debuginfo_rust_binary_impl(ctx):
+    """Split debug info out of a rust binary, and stay runnable like the binary is."""
+    with_debug = ctx.attr.binary_with_debug
+    split = _split_rust_debuginfo(ctx, with_debug, ctx.attr.binary_ext, is_executable = True)
+    output_groups = {"binary": depset([split.output])}
+    files = [split.output]
+    if split.debug_info != None:
+        output_groups["debug_file"] = depset([split.debug_info])
+        files.append(split.debug_info)
+
+    providers = [
+        DefaultInfo(
+            executable = split.output,
+            files = depset(files),
+            runfiles = ctx.runfiles(files = [split.output]).merge(with_debug[DefaultInfo].default_runfiles),
+        ),
+        OutputGroupInfo(**output_groups),
+        TagInfo(tags = ctx.attr.tags),
+    ]
+    if RunEnvironmentInfo in with_debug:
+        providers.append(with_debug[RunEnvironmentInfo])
+    return providers
+
+extract_debuginfo_rust_binary = rule(
+    _extract_debuginfo_rust_binary_impl,
+    attrs = _EXTRACT_DEBUGINFO_RUST_ATTRS | {
+        "binary_with_debug": attr.label(
+            doc = "The rust binary to extract debuginfo from.",
+            allow_files = True,
+        ),
+        "binary_ext": attr.string(
+            doc = "Platform extension for programs, e.g. '.exe'.",
+        ),
+    },
+    doc = "Extract debuginfo from a rust binary into a separate file",
+    toolchains = ["@bazel_tools//tools/cpp:toolchain_type"],
+    fragments = ["cpp"],
+    executable = True,
 )

@@ -28,8 +28,8 @@ filegroup(
     srcs = [
         "evergreen.yml",
         "evergreen_nightly.yml",
-        "//:monguard/.evergreen/config_mongodb_master.yml",
-        "//:monguard/.evergreen/config_tasks.yml",
+        "//monguard:.evergreen/config_mongodb_master.yml",
+        "//monguard:.evergreen/config_tasks.yml",
         "//src/mongo/db/modules/atlas:evergreen_config",
     ] + glob(["evergreen_yml_components/**"]),
 )

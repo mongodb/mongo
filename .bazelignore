@@ -36,8 +36,12 @@ venv
 .ijwb
 .git
 
-# This is not run by bazel at the moment
-monguard
+# Cargo output and non-bazel test trees under monguard. These can hold third party
+# source trees (with their own BUILD files) and node_modules.
+monguard/target
+monguard/fuzz
+monguard/driver_tests
+monguard/mdb-binaries
 
 # Nested worktrees should be ignored
 .claude/worktrees
