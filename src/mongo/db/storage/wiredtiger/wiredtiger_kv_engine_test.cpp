@@ -996,6 +996,15 @@ TEST_F(WiredTigerKVEngineTest, TestReconfigureLog) {
     }
 }
 
+TEST_F(WiredTigerKVEngineTest, RejectsReconfigurationDuringShutdown) {
+    auto* engine = _helper->getWiredTigerKVEngine();
+    engine->getConnection().shuttingDown(WiredTigerConnection::ShutdownReason::kCleanShutdown);
+
+    ASSERT_EQ(engine->reconfigure("eviction_target=81").getStatus().code(),
+              ErrorCodes::ShutdownInProgress);
+    ASSERT_EQ(engine->reconfigureLogging().code(), ErrorCodes::ShutdownInProgress);
+}
+
 TEST_F(WiredTigerKVEngineTest, RollbackToStableEBUSY) {
     auto opCtxPtr = _makeOperationContext();
     _helper->getWiredTigerKVEngine()->setInitialDataTimestamp(Timestamp(1, 1));

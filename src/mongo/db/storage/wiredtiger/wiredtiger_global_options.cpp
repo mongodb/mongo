@@ -125,7 +125,11 @@ template <typename T>
 Status setFromStringImpl(T& data, std::string_view str) {
     invariant(data.second);
 
-    int ret = data.second->reconfigure(std::string(str).c_str());
+    auto reconfigureResult = data.second->reconfigure(std::string(str).c_str());
+    if (!reconfigureResult.isOK()) {
+        return reconfigureResult.getStatus();
+    }
+    int ret = reconfigureResult.getValue();
     if (ret != 0) {
         const char* errorStr = wiredtiger_strerror(ret);
         std::string result = (str::stream() << "WiredTiger reconfiguration failed with error code ("

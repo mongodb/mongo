@@ -267,8 +267,8 @@ public:
 
     Status reconfigureLogging() override;
 
-    // Calls WT_CONNECTION::reconfigure on the underlying WT_CONNECTION held by this class.
-    int reconfigure(const char* str);
+    // Returns the WiredTiger result code, or ShutdownInProgress if the call cannot run.
+    StatusWith<int> reconfigure(const char* str);
 
     /**
      * Flushes any WiredTigerSizeStorer updates to the storage engine if necessary.

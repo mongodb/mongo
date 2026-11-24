@@ -508,10 +508,15 @@ std::unique_ptr<KVEngineDirectCrudCursor> WiredTigerKVEngineBase::getDirectCurso
 
 Status WiredTigerKVEngineBase::reconfigureLogging() {
     auto verboseConfig = WiredTigerUtil::generateWTVerboseConfiguration();
-    return wtRCToStatus(_conn->reconfigure(_conn, verboseConfig.c_str()), nullptr);
+    auto result = reconfigure(verboseConfig.c_str());
+    return result.isOK() ? wtRCToStatus(result.getValue(), nullptr) : result.getStatus();
 }
 
-int WiredTigerKVEngineBase::reconfigure(const char* str) {
+StatusWith<int> WiredTigerKVEngineBase::reconfigure(const char* str) {
+    WiredTigerConnection::BlockShutdown blockShutdown(_connection.get());
+    if (blockShutdown.isShuttingDown()) {
+        return {ErrorCodes::ShutdownInProgress, "Cannot reconfigure WiredTiger during shutdown"};
+    }
     LOGV2_DEBUG(10724800, 1, "Reconfiguring", "params"_attr = str);
     return _conn->reconfigure(_conn, str);
 }
@@ -930,7 +935,9 @@ void WiredTigerKVEngine::cleanShutdown(bool memLeakAllowed) {
         logv2::LogManager::global().getGlobalSettings().setMinimumLoggedSeverity(
             logv2::LogComponent::kWiredTigerCheckpoint,
             logv2::LogSeverity::Debug(logv2::LogSeverity::kMaxDebugLevel));
-        reconfigureLogging().ignore();  // Best-effort.
+        auto verboseConfig = WiredTigerUtil::generateWTVerboseConfiguration();
+        // reconfigureLogging() would reject the call because shutdown has already started.
+        wtRCToStatus(_conn->reconfigure(_conn, verboseConfig.c_str()), nullptr).ignore();
     }
 
     auto startTime = Date_t::now();
@@ -3455,7 +3462,8 @@ Status WiredTigerKVEngine::updateEvictionThreadsMax(const int32_t& threadsMax) {
 
         std::stringstream ss;
         ss << "eviction=(threads_max=" << threadsMax << ")";
-        uassertStatusOK(wtRCToStatus(kvEngine->reconfigure(ss.str().c_str()), nullptr));
+        const int ret = uassertStatusOK(kvEngine->reconfigure(ss.str().c_str()));
+        uassertStatusOK(wtRCToStatus(ret, nullptr));
     }
 
     return Status::OK();
@@ -3472,7 +3480,8 @@ Status WiredTigerKVEngine::updateEvictionThreadsMin(const int32_t& threadsMin) {
 
         std::stringstream ss;
         ss << "eviction=(threads_min=" << threadsMin << ")";
-        uassertStatusOK(wtRCToStatus(kvEngine->reconfigure(ss.str().c_str()), nullptr));
+        const int ret = uassertStatusOK(kvEngine->reconfigure(ss.str().c_str()));
+        uassertStatusOK(wtRCToStatus(ret, nullptr));
     }
 
     return Status::OK();
