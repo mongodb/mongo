@@ -4,6 +4,12 @@
 #pragma once
 
 #include "mongo/base/status_with.h"
+#include "mongo/db/query/psame_parameters_gen.h"
+#include "mongo/db/query/query_feature_flags_gen.h"
+#include "mongo/db/server_options.h"
+#include "mongo/db/server_parameter.h"
+#include "mongo/db/server_parameter_with_storage.h"
+#include "mongo/db/version_context.h"
 #include "mongo/util/modules.h"
 
 #include <boost/optional/optional.hpp>
@@ -12,6 +18,21 @@ namespace mongo {
 
 class MultipleCollectionAccessor;
 class OperationContext;
+
+/**
+ * Returns whether PSAME and persistent statistics are enabled for this operation and PSAME is
+ * enabled in the cluster configuration.
+ */
+[[MONGO_MOD_OPEN]] inline bool isPSAMEEnabled(OperationContext* opCtx) {
+    return feature_flags::gFeatureFlagPSAME.checkEnabled() &&
+        feature_flags::gFeatureFlagPersistentStats.isEnabled(
+            VersionContext::getDecoration(opCtx),
+            serverGlobalParams.featureCompatibility.acquireFCVSnapshot()) &&
+        ServerParameterSet::getClusterParameterSet()
+            ->get<ClusterParameterWithStorage<PSAMEConfiguration>>("persistentStatsAutomation")
+            ->getValue()
+            .getEnabled();
+}
 
 /**
  * API between PSAME and the specifics of each persistent statistic, with one implementation per

@@ -542,6 +542,15 @@ feature_flags:
         default: false
         fcv_gated: true
 
+    featureFlagPSAME:
+        description:
+            "Feature flag to enable the Persistent Statistics Automation Management Engine (PSAME)
+            independently of persistent statistics."
+        cpp_varname: gFeatureFlagPSAME
+        default: false
+        fcv_gated: false
+        incremental_rollout_phase: in_development
+
     featureFlagFixedBucketingOptimizations:
         description: "Enable query optimizations relying on the fixed bucketing property of time-series collections."
         cpp_varname: gFixedBucketingOptimizations

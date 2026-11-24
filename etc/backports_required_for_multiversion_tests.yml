@@ -45,6 +45,8 @@ last-patch:
       ticket: SERVER-121079
     - test_file: jstests/core/administrative/block_replica_set_writes.js
       ticket: SERVER-121079
+    - test_file: jstests/core/cluster_parameters/cluster_parameter_commands.js
+      ticket: SERVER-137524
     - test_file: jstests/core/index/express_write.js
       ticket: SERVER-126499
     - test_file: jstests/core/index/index_for_sort.js

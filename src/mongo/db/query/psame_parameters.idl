@@ -1,0 +1,33 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+imports:
+    - "mongo/db/topology/cluster_parameters/cluster_server_parameter.idl"
+
+global:
+    cpp_namespace: mongo
+    mod_visibility: public
+
+structs:
+    PSAMEConfiguration:
+        description: "Cluster-wide configuration for the Persistent Statistics Automation Management Engine (PSAME)."
+        inline_chained_structs: true
+        chained_structs:
+            ClusterServerParameter: clusterServerParameter
+        fields:
+            enabled:
+                description: "Whether PSAME automatically generates and refreshes persistent statistics."
+                type: bool
+                # TODO SERVER-135439: Enable this with the feature flag.
+                default: false
+
+server_parameters:
+    persistentStatsAutomation:
+        description: "Cluster-wide configuration for the Persistent Statistics Automation Management Engine (PSAME)."
+        set_at: cluster
+        cpp_vartype: PSAMEConfiguration
+        cpp_varname: gPSAMEConfiguration
+        condition:
+            min_fcv: 9.1
+        redact: false
+        omit_in_ftdc: false

@@ -97,6 +97,11 @@ export const kNonTestOnlyClusterParameters = {
         ],
         minFCV: "8.1",
     },
+    persistentStatsAutomation: {
+        default: {enabled: false},
+        testValues: [{enabled: true}, {enabled: false}],
+        minFCV: "9.1",
+    },
 };
 
 export const kTestOnlyClusterParameters = {

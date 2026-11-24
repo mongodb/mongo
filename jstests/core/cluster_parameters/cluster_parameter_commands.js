@@ -55,11 +55,10 @@ function runSetClusterParameter(conn, name, value) {
 
 let conn = db.getMongo();
 
-// Check if we are running in a multiversion suite and, if so, get the FCV of the cluster, which is
-// the bin version of the LTS/latest binary.
-const currentFCVInMultiversion = TestData.multiversionBinVersion
-    ? MongoRunner.getBinVersionFor(TestData.multiversionBinVersion)
-    : null;
+// Read the actual FCV because suites can use a downgraded FCV without mixed-version binaries.
+const currentFCV = conn
+    .getDB("admin")
+    .system.version.findOne({_id: "featureCompatibilityVersion"}).version;
 
 // For each parameter, run setClusterParameter and verify that getClusterParameter
 // returns the updated value.
@@ -70,7 +69,7 @@ for (const [name, data] of Object.entries(kAllClusterParameters)) {
     jsTest.log.info("Running test for cluster parameter", {
         parameterName: name,
         parameterData: data,
-        currentFCVInMultiversion: currentFCVInMultiversion,
+        currentFCV: currentFCV,
     });
 
     if (data.hasOwnProperty("featureFlag")) {
@@ -88,9 +87,8 @@ for (const [name, data] of Object.entries(kAllClusterParameters)) {
     }
 
     if (
-        currentFCVInMultiversion &&
         data.hasOwnProperty("minFCV") &&
-        MongoRunner.compareBinVersions(data["minFCV"], currentFCVInMultiversion) > 0
+        MongoRunner.compareBinVersions(data["minFCV"], currentFCV) > 0
     ) {
         // This parameter is not supported in the current FCV or binary. FCV incompatibility
         // will throw BadValue, while binary incompatibility will throw NoSuchKey.
