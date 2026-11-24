@@ -3,12 +3,8 @@
 # not toy test extensions -- so these suites run on signature secure-mode builds with
 # featureFlagExtensionsApiSignatureValidation enabled.
 #
-# There are 4 families of suites (each run in 4 topologies) that fix a different extension feature-flag
-# configuration:
-#   - with_mongot_extension_hybridSearch_disabled_*
-#   - with_mongot_extension_search_disabled_*
-#   - with_mongot_extension_vectorSearch_disabled_*
-#   - with_mongot_extension_fully_enabled_*
+# The with_mongot_extension_fully_enabled_* suites run in 4 topologies with every extension feature
+# flag on.
 
 # Adds the search-extension-only test root, which lives outside the base-suite roots so it is
 # picked up only by the suites that enable the mongot SEARCH extension.
@@ -46,120 +42,6 @@
         load_extensions:
           - "mongot-extension"
 
-# TODO SERVER-132622. Remove this exclusion.
-# 'featureFlagExtensionsInsideHybridSearch' solves a timeseries bug. Exclude when the flag is disabled.
-- name: hybrid_search_sharded_cluster_excludes
-  value:
-    exclude_files:
-      - jstests/with_mongot/e2e/sharding_no_passthrough/hybrid_search_in_union_with_lookup_ts_sharding.js
-      - jstests/with_mongot/e2e/hybridSearch/hybrid_search_in_union_with_lookup_on_ts_rejected.js
-
-# ---------------------------------------------------------------------------------------------
-# with_mongot_extension_hybridSearch_disabled_* family: every extension flag on except
-# featureFlagExtensionsInsideHybridSearch. $search/$searchMeta and $vectorSearch run through the
-# Extensions API; hybrid search ($rankFusion/$scoreFusion) exercises the IFR kickback to the
-# legacy stages.
-# ---------------------------------------------------------------------------------------------
-
-- name: extension_flags_hybridSearch_disabled
-  value:
-    executor:
-      fixture:
-        # The mongot-extension is production-signed, so we run it in secure-mode builds that expect
-        # production signatures. Non-secure builds use server parameter
-        # extensionsSignaturePublicKeyPath for test signatures, but that parameter is compiled out
-        # of secure builds. For that reason, we must set skip_extensions_signature_verification to
-        # skip setting that parameter. It will invoke real signature verification.
-        skip_extensions_signature_verification: true
-        mongod_options:
-          set_parameters: &hybridSearch_disabled_set_parameters
-            featureFlagExtensionsAPI: true
-            featureFlagExtensionsApiSignatureValidation: true
-            featureFlagVectorSearchExtension: true
-            featureFlagSearchExtension: true
-            featureFlagExtensionsInsideHybridSearch: false
-            featureFlagEgressGrpcForSearch: true
-            useGrpcForSearch: 1
-            skipAuthenticationToMongot: true
-
-- name: extension_flags_hybridSearch_disabled_sharded
-  value:
-    executor:
-      fixture:
-        skip_extensions_signature_verification: true
-        mongod_options:
-          set_parameters: *hybridSearch_disabled_set_parameters
-        mongos_options:
-          set_parameters: *hybridSearch_disabled_set_parameters
-
-# ---------------------------------------------------------------------------------------------
-# with_mongot_extension_search_disabled_* family: every extension flag on except
-# featureFlagSearchExtension. $search/$searchMeta use the server's legacy implementation while
-# $vectorSearch and hybrid search run through the Extensions API.
-# ---------------------------------------------------------------------------------------------
-
-- name: extension_flags_search_disabled
-  value:
-    executor:
-      fixture:
-        # See the note on skip_extensions_signature_verification in
-        # extension_flags_hybridSearch_disabled above.
-        skip_extensions_signature_verification: true
-        mongod_options:
-          set_parameters: &search_disabled_set_parameters
-            featureFlagExtensionsAPI: true
-            featureFlagExtensionsApiSignatureValidation: true
-            featureFlagVectorSearchExtension: true
-            featureFlagSearchExtension: false
-            featureFlagExtensionsInsideHybridSearch: true
-            featureFlagEgressGrpcForSearch: true
-            useGrpcForSearch: 1
-            skipAuthenticationToMongot: true
-
-- name: extension_flags_search_disabled_sharded
-  value:
-    executor:
-      fixture:
-        skip_extensions_signature_verification: true
-        mongod_options:
-          set_parameters: *search_disabled_set_parameters
-        mongos_options:
-          set_parameters: *search_disabled_set_parameters
-
-# ---------------------------------------------------------------------------------------------
-# with_mongot_extension_vectorSearch_disabled_* family: every extension flag on except
-# featureFlagVectorSearchExtension. $vectorSearch uses the server's legacy implementation while
-# $search/$searchMeta and hybrid search run through the Extensions API.
-# ---------------------------------------------------------------------------------------------
-
-- name: extension_flags_vectorSearch_disabled
-  value:
-    executor:
-      fixture:
-        # See the note on skip_extensions_signature_verification in
-        # extension_flags_hybridSearch_disabled above.
-        skip_extensions_signature_verification: true
-        mongod_options:
-          set_parameters: &vectorSearch_disabled_set_parameters
-            featureFlagExtensionsAPI: true
-            featureFlagExtensionsApiSignatureValidation: true
-            featureFlagVectorSearchExtension: false
-            featureFlagSearchExtension: true
-            featureFlagExtensionsInsideHybridSearch: true
-            featureFlagEgressGrpcForSearch: true
-            useGrpcForSearch: 1
-            skipAuthenticationToMongot: true
-
-- name: extension_flags_vectorSearch_disabled_sharded
-  value:
-    executor:
-      fixture:
-        skip_extensions_signature_verification: true
-        mongod_options:
-          set_parameters: *vectorSearch_disabled_set_parameters
-        mongos_options:
-          set_parameters: *vectorSearch_disabled_set_parameters
-
 # ---------------------------------------------------------------------------------------------
 # with_mongot_extension_fully_enabled_* family: every extension feature flag on. $search,
 # $searchMeta, $vectorSearch, and extension stages inside hybrid search all run through the
@@ -170,8 +52,11 @@
   value:
     executor:
       fixture:
-        # See the note on skip_extensions_signature_verification in
-        # extension_flags_hybridSearch_disabled above.
+        # The mongot-extension is production-signed, so we run it in secure-mode builds that expect
+        # production signatures. Non-secure builds use server parameter
+        # extensionsSignaturePublicKeyPath for test signatures, but that parameter is compiled out
+        # of secure builds. For that reason, we must set skip_extensions_signature_verification to
+        # skip setting that parameter. It will invoke real signature verification.
         skip_extensions_signature_verification: true
         mongod_options:
           set_parameters: &fully_enabled_set_parameters
