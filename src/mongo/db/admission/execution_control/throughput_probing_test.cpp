@@ -179,6 +179,7 @@ protected:
                     [this](Client* client) { throughputProbing()._run(client); },
                     Milliseconds{throughput_probing::gConcurrencyAdjustmentIntervalMillis.load()},
                     true /* isKillableByStepdown */});
+            throughputProbing()._job.start();
             throughputProbing()._initState();
             throughputProbing()._resetConcurrency(opCtx.get());
         }

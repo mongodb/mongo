@@ -265,9 +265,6 @@ TEST_F(
     // (Generic FCV reference): feature flag test
     ServerGlobalParams::FCVSnapshot newFcvSnapshot(multiversion::GenericFCV::kLatest);
 
-    // Flush the current job in the job runner because otherwise the mock is not prepared to start
-    // more than one job in its entire lifetime.
-    static_cast<MockPeriodicRunner*>(getServiceContext()->getPeriodicRunner())->resetJob();
     _preImagesRemover->onFCVChange(_opCtx.get(), newFcvSnapshot);
 
     // Job should be running, but now using replicated truncates.
@@ -298,7 +295,6 @@ TEST_F(
     // Change FCV to latest.
     // (Generic FCV reference): feature flag test
     ServerGlobalParams::FCVSnapshot newFcvSnapshot(multiversion::GenericFCV::kLatest);
-    static_cast<MockPeriodicRunner*>(getServiceContext()->getPeriodicRunner())->resetJob();
     _preImagesRemover->onFCVChange(_opCtx.get(), newFcvSnapshot);
 
     // Same job should be still running, and still not use replicated truncates.
@@ -379,9 +375,6 @@ TEST_F(
     // (Generic FCV reference): feature flag test
     ServerGlobalParams::FCVSnapshot newFcvSnapshot(multiversion::GenericFCV::kLatest);
 
-    // Flush the current job in the job runner because otherwise the mock is not prepared to start
-    // more than one job in its entire lifetime.
-    static_cast<MockPeriodicRunner*>(getServiceContext()->getPeriodicRunner())->resetJob();
     _preImagesRemover->onFCVChange(_opCtx.get(), newFcvSnapshot);
 
     // Job should be running, but now using replicated truncates.
@@ -412,7 +405,6 @@ TEST_F(
     // Change FCV to latest.
     // (Generic FCV reference): feature flag test
     ServerGlobalParams::FCVSnapshot newFcvSnapshot(multiversion::GenericFCV::kLatest);
-    static_cast<MockPeriodicRunner*>(getServiceContext()->getPeriodicRunner())->resetJob();
     _preImagesRemover->onFCVChange(_opCtx.get(), newFcvSnapshot);
 
     // Same job should be still running, and still not use replicated truncates.
@@ -483,10 +475,7 @@ TEST_F(
     ASSERT_EQ((PreImagesRemovalJobContext{.id = 1, .usesReplicatedTruncates = true}),
               _preImagesRemover->getJobContext_forTest());
 
-    // Downgrade FCV. Flush the current job in the job runner because otherwise the mock is not
-    // prepared to start more than one job in its entire lifetime.
-    static_cast<MockPeriodicRunner*>(getServiceContext()->getPeriodicRunner())->resetJob();
-
+    // Downgrade FCV.
     // (Generic FCV reference): feature flag test
     ServerGlobalParams::FCVSnapshot newFcvSnapshot(multiversion::GenericFCV::kLastLTS);
     _preImagesRemover->onFCVChange(_opCtx.get(), newFcvSnapshot);
@@ -584,10 +573,7 @@ TEST_F(
     ASSERT_EQ((PreImagesRemovalJobContext{.id = 1, .usesReplicatedTruncates = true}),
               _preImagesRemover->getJobContext_forTest());
 
-    // Downgrade FCV. Flush the current job in the job runner because otherwise the mock is not
-    // prepared to start more than one job in its entire lifetime.
-    static_cast<MockPeriodicRunner*>(getServiceContext()->getPeriodicRunner())->resetJob();
-
+    // Downgrade FCV.
     // (Generic FCV reference): feature flag test
     ServerGlobalParams::FCVSnapshot newFcvSnapshot(multiversion::GenericFCV::kLastContinuous);
     _preImagesRemover->onFCVChange(_opCtx.get(), newFcvSnapshot);

@@ -44,10 +44,10 @@ PeriodicRunnerImpl::PeriodicJobImpl::PeriodicJobImpl(PeriodicJob job,
 void PeriodicRunnerImpl::PeriodicJobImpl::_run() {
     {
         std::lock_guard lk(_mutex);
-        if (MONGO_unlikely(_execStatus == ExecutionStatus::CANCELED))
+        if (MONGO_unlikely(_execStatus == ExecutionStatus::canceled))
             uasserted(ErrorCodes::PeriodicJobIsStopped,
                       "Attempted to start an already stopped job");
-        invariant(_execStatus == ExecutionStatus::NOT_SCHEDULED);
+        invariant(_execStatus == ExecutionStatus::notScheduled);
     }
 
     auto [startPromise, startFuture] = makePromiseFuture<void>();
@@ -70,15 +70,15 @@ void PeriodicRunnerImpl::PeriodicJobImpl::_run() {
             {
                 std::lock_guard lk(_mutex);
                 _client = client.get();
-                _execStatus = PeriodicJobImpl::ExecutionStatus::RUNNING;
+                _execStatus = PeriodicJobImpl::ExecutionStatus::running;
             }
             startPromise.emplaceValue();
 
             std::unique_lock<std::mutex> lk(_mutex);
-            while (_execStatus != ExecutionStatus::CANCELED) {
+            while (_execStatus != ExecutionStatus::canceled) {
                 // Wait until it's unpaused or canceled
-                _condvar.wait(lk, [&] { return _execStatus != ExecutionStatus::PAUSED; });
-                if (_execStatus == ExecutionStatus::CANCELED) {
+                _condvar.wait(lk, [&] { return _execStatus != ExecutionStatus::paused; });
+                if (_execStatus == ExecutionStatus::canceled) {
                     return;
                 }
 
@@ -97,10 +97,10 @@ void PeriodicRunnerImpl::PeriodicJobImpl::_run() {
                     auto deadline = getDeadlineFromInterval();
 
                     if (_clockSource->waitForConditionUntil(_condvar, lk, deadline, [&] {
-                            return _execStatus == ExecutionStatus::CANCELED ||
+                            return _execStatus == ExecutionStatus::canceled ||
                                 getDeadlineFromInterval() != deadline;
                         })) {
-                        if (_execStatus == ExecutionStatus::CANCELED) {
+                        if (_execStatus == ExecutionStatus::canceled) {
                             return;
                         }
                     }
@@ -121,20 +121,20 @@ void PeriodicRunnerImpl::PeriodicJobImpl::start() {
 
 void PeriodicRunnerImpl::PeriodicJobImpl::pause() {
     std::lock_guard<std::mutex> lk(_mutex);
-    if (MONGO_unlikely(_execStatus == ExecutionStatus::CANCELED))
+    if (MONGO_unlikely(_execStatus == ExecutionStatus::canceled))
         uasserted(ErrorCodes::PeriodicJobIsStopped, "Attempted to pause an already stopped job");
-    invariant(_execStatus == PeriodicJobImpl::ExecutionStatus::RUNNING);
-    _execStatus = PeriodicJobImpl::ExecutionStatus::PAUSED;
+    invariant(_execStatus == PeriodicJobImpl::ExecutionStatus::running);
+    _execStatus = PeriodicJobImpl::ExecutionStatus::paused;
 }
 
 void PeriodicRunnerImpl::PeriodicJobImpl::resume() {
     {
         std::lock_guard<std::mutex> lk(_mutex);
-        if (MONGO_unlikely(_execStatus == ExecutionStatus::CANCELED))
+        if (MONGO_unlikely(_execStatus == ExecutionStatus::canceled))
             uasserted(ErrorCodes::PeriodicJobIsStopped,
                       "Attempted to resume an already stopped job");
-        invariant(_execStatus == PeriodicJobImpl::ExecutionStatus::PAUSED);
-        _execStatus = PeriodicJobImpl::ExecutionStatus::RUNNING;
+        invariant(_execStatus == PeriodicJobImpl::ExecutionStatus::paused);
+        _execStatus = PeriodicJobImpl::ExecutionStatus::running;
     }
     _condvar.notify_one();
 }
@@ -143,18 +143,18 @@ void PeriodicRunnerImpl::PeriodicJobImpl::stop() {
     auto lastExecStatus = [&] {
         std::lock_guard<std::mutex> lk(_mutex);
 
-        return std::exchange(_execStatus, ExecutionStatus::CANCELED);
+        return std::exchange(_execStatus, ExecutionStatus::canceled);
     }();
 
     // If we never started, then nobody should wait
-    if (lastExecStatus == ExecutionStatus::NOT_SCHEDULED) {
+    if (lastExecStatus == ExecutionStatus::notScheduled) {
         return;
     }
 
     auto stopFuture = _stopPromise.getFuture();
 
     // Only join once
-    if (lastExecStatus != ExecutionStatus::CANCELED) {
+    if (lastExecStatus != ExecutionStatus::canceled) {
         LOGV2_DEBUG(23324, 2, "Stopping periodic job {job_name}", "job_name"_attr = _job.name);
 
         _condvar.notify_one();
@@ -185,7 +185,7 @@ void PeriodicRunnerImpl::PeriodicJobImpl::setPeriod(Milliseconds ms) {
     std::lock_guard<std::mutex> lk(_mutex);
     _job.interval = ms;
 
-    if (_execStatus == PeriodicJobImpl::ExecutionStatus::RUNNING) {
+    if (_execStatus == PeriodicJobImpl::ExecutionStatus::running) {
         _condvar.notify_one();
     }
 }

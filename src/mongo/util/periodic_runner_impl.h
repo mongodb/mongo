@@ -37,6 +37,8 @@ public:
 private:
     class PeriodicJobImpl : public ControllableJob {
     public:
+        enum class ExecutionStatus { notScheduled, running, paused, canceled };
+
         friend class PeriodicRunnerImpl;
         PeriodicJobImpl(PeriodicJob job, ClockSource* source, ServiceContext* svc);
         PeriodicJobImpl(const PeriodicJobImpl&) = delete;
@@ -48,8 +50,6 @@ private:
         void stop() override;
         Milliseconds getPeriod() const override;
         void setPeriod(Milliseconds ms) override;
-
-        enum class ExecutionStatus { NOT_SCHEDULED, RUNNING, PAUSED, CANCELED };
 
     private:
         void _run();
@@ -67,7 +67,7 @@ private:
         /**
          * The current execution status of the job.
          */
-        ExecutionStatus _execStatus{ExecutionStatus::NOT_SCHEDULED};
+        ExecutionStatus _execStatus{ExecutionStatus::notScheduled};
     };
 
     std::shared_ptr<PeriodicRunnerImpl::PeriodicJobImpl> createAndAddJob(PeriodicJob job);

@@ -32,7 +32,7 @@ class PeriodicJobAnchor;
  */
 class [[MONGO_MOD_OPEN]] PeriodicRunner {
 public:
-    using Job = std::function<void(Client* client)>;
+    using Job = std::function<void(Client*)>;
     using JobAnchor = PeriodicJobAnchor;
 
     struct PeriodicJob {
@@ -42,24 +42,9 @@ public:
               interval(period),
               isKillableByStepdown(isKillableByStepdown) {}
 
-        /**
-         * name of the job
-         */
         std::string name;
-
-        /**
-         * A task to be run at regular intervals by the runner.
-         */
         Job job;
-
-        /**
-         * An interval at which the job should be run.
-         */
         Milliseconds interval;
-
-        /**
-         * Whether this job is killable during stepdown.
-         */
         bool isKillableByStepdown;
     };
 

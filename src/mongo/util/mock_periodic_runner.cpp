@@ -9,13 +9,17 @@ namespace periodic_runner_detail {
 
 MockPeriodicJob::MockPeriodicJob(PeriodicRunner::PeriodicJob job) : _job(std::move(job)) {}
 
-void MockPeriodicJob::start() {}
+void MockPeriodicJob::start() {
+    _started = true;
+}
 
 void MockPeriodicJob::pause() {}
 
 void MockPeriodicJob::resume() {}
 
-void MockPeriodicJob::stop() {}
+void MockPeriodicJob::stop() {
+    _started = false;
+}
 
 Milliseconds MockPeriodicJob::getPeriod() const {
     return _job.interval;
@@ -32,16 +36,21 @@ void MockPeriodicJob::run(Client* client) {
 }  // namespace periodic_runner_detail
 
 PeriodicRunner::JobAnchor MockPeriodicRunner::makeJob(PeriodicJob job) {
-    invariant(!_job);
     auto mockJob = std::make_shared<periodic_runner_detail::MockPeriodicJob>(std::move(job));
-    _job = mockJob;
+    _jobs.push_back(mockJob);
     return JobAnchor{std::move(mockJob)};
 }
 
 void MockPeriodicRunner::run(Client* client) {
-    invariant(_job);
-    _job->run(client);
+    invariant(!_jobs.empty());
+    // Jobs made by a running job wait for the next call.
+    auto n = _jobs.size();
+    for (size_t i = 0; i < n; ++i) {
+        auto& job = _jobs[i];
+        if (job->isStarted()) {
+            job->run(client);
+        }
+    }
 }
-
 
 }  // namespace mongo
