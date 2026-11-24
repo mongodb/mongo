@@ -1064,6 +1064,11 @@ def _impl(ctx):
 
         no_windows_export_all_symbols_feature = feature(name = "no_windows_export_all_symbols")
 
+        system_include_flags = ["/I%{system_include_paths}"]
+        if ctx.attr.system_include_flag == "-imsvc":
+            # The compilation database rewrites these paths as separate arguments.
+            system_include_flags = ["-imsvc", "%{system_include_paths}"]
+
         include_paths_feature = feature(
             name = "include_paths",
             enabled = True,
@@ -1088,7 +1093,7 @@ def _impl(ctx):
                             iterate_over = "include_paths",
                         ),
                         flag_group(
-                            flags = ["/I%{system_include_paths}"],
+                            flags = system_include_flags,
                             iterate_over = "system_include_paths",
                         ),
                     ],
@@ -2066,6 +2071,7 @@ mongo_windows_cc_toolchain_config = rule(
         "msvc_link_path": attr.string(default = "vc_installation_error.bat"),
         "msvc_ml_path": attr.string(default = "vc_installation_error.bat"),
         "supports_parse_showincludes": attr.bool(),
+        "system_include_flag": attr.string(default = "/I", values = ["/I", "-imsvc"]),
         "target_libc": attr.string(),
         "target_system_name": attr.string(),
         "tool_bin_path": attr.string(default = "not_found"),

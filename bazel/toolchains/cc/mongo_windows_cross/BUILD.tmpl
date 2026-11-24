@@ -228,6 +228,7 @@ mongo_windows_cc_toolchain_config(
     global_defines = MONGO_GLOBAL_DEFINES,
     smaller_binary = SMALLER_BINARY,
     supports_parse_showincludes = True,
+    system_include_flag = "-imsvc",
     target_libc = "msvcrt",
     target_system_name = "windows",
     tool_paths = {
@@ -298,6 +299,7 @@ mongo_windows_cc_toolchain_config(
     global_defines = MONGO_GLOBAL_DEFINES,
     smaller_binary = SMALLER_BINARY,
     supports_parse_showincludes = True,
+    system_include_flag = "-imsvc",
     target_libc = "msvcrt",
     target_system_name = "windows",
     tool_paths = {
