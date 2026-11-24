@@ -537,6 +537,7 @@ for (let command of commands) {
             writeConcern: {w: 2},
         }),
     );
+    st.awaitReplicationOnShards();
 
     let res = staleMongos.getDB(test.runsAgainstAdminDb ? "admin" : db).runCommand(
         Object.assign({}, test.command, {

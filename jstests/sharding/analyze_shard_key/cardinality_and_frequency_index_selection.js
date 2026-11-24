@@ -8,6 +8,7 @@
  *   requires_fcv_70,
  * ]
  */
+import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {extractUUIDFromObject} from "jstests/libs/uuid_util.js";
@@ -43,6 +44,7 @@ function testAnalyzeShardKey(conn, {docs, indexSpecs, shardKeys, metrics, collec
         assert.commandWorked(db.runCommand({createIndexes: collName, indexes: indexSpecs}));
     }
     assert.commandWorked(coll.insert(docs, {writeConcern}));
+    FixtureHelpers.awaitReplication(db);
 
     for (let shardKey of shardKeys) {
         const res = assert.commandWorked(
@@ -74,6 +76,7 @@ function testAnalyzeShardKeyFails(
 
     assert.commandWorked(db.runCommand({createIndexes: collName, indexes: indexSpecs}));
     assert.commandWorked(coll.insert(docs, {writeConcern}));
+    FixtureHelpers.awaitReplication(db);
 
     const res = assert.commandFailedWithCode(
         conn.adminCommand({

@@ -20,6 +20,7 @@ function createUser(rst) {
     rst.getPrimary()
         .getDB("admin")
         .createUser({user: "root", pwd: "root", roles: ["root"]}, {w: rst.nodes.length});
+    rst.awaitReplication();
 }
 
 function authUser(node) {

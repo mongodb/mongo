@@ -56,6 +56,7 @@ function setUpCollection() {
     // Waiting for the documents to get replicated to all nodes is necessary since the test later
     // runs the analyzeShardKey commands on secondaries.
     assert.commandWorked(coll.insert(docs, {writeConcern: {w: 3}}));
+    st.awaitReplicationOnShards();
 
     return {dbName, collName};
 }

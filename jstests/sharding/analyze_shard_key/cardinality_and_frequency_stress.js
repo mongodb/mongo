@@ -4,6 +4,7 @@
  *
  * @tags: [requires_fcv_70, requires_profiling]
  */
+import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {AnalyzeShardKeyUtil} from "jstests/sharding/analyze_shard_key/libs/analyze_shard_key_util.js";
@@ -97,6 +98,7 @@ function testAnalyzeShardKeysUnshardedCollection(conn, mongodConns) {
         });
     }
     assert.commandWorked(coll.insert(docs, {writeConcern}));
+    FixtureHelpers.awaitReplication(db);
 
     AnalyzeShardKeyUtil.enableProfiler(mongodConns, dbName);
 
@@ -170,6 +172,7 @@ function testAnalyzeShardKeysShardedCollection(st, mongodConns) {
         sign *= -1;
     }
     assert.commandWorked(coll.insert(docs, {writeConcern}));
+    FixtureHelpers.awaitReplication(db);
 
     AnalyzeShardKeyUtil.enableProfiler(mongodConns, dbName);
 

@@ -633,6 +633,7 @@ for (let command of commands) {
             writeConcern: {w: 2},
         }),
     );
+    st.awaitReplicationOnShards();
 
     let cmdReadPrefSecondary =
         Object.assign({}, test.command, {$readPreference: {mode: "secondary"}});

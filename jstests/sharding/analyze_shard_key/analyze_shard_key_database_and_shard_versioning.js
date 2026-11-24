@@ -40,6 +40,7 @@ function runTest(readPreference) {
     const mongos0Coll = st.s0.getCollection(ns);
     assert.commandWorked(mongos0Coll.createIndex({x: 1}));
     assert.commandWorked(mongos0Coll.insert([{x: -1}, {x: 1}], {writeConcern}));
+    st.awaitReplicationOnShards();
 
     const analyzeShardKeyCmdObj = {
         analyzeShardKey: ns,

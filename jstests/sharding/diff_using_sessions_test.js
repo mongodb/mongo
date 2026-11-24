@@ -34,6 +34,7 @@ assert.commandWorked(
         {writeConcern: {w: 2}},
     ),
 );
+rst.awaitReplication();
 
 // There should be no missing or mismatched documents after having waited for replication.
 let diff = DataConsistencyChecker.getCollectionDiffUsingSessions(

@@ -17,6 +17,7 @@ assert.commandWorked(
 );
 
 assert.commandWorked(db.foo.insert({a: [1, 2]}, {writeConcern: {w: 3}}));
+st.awaitReplicationOnShards();
 
 let res = db.runCommand({
     aggregate: "foo",

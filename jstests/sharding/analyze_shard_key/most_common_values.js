@@ -4,6 +4,7 @@
  *
  * @tags: [requires_fcv_70]
  */
+import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {AnalyzeShardKeyUtil} from "jstests/sharding/analyze_shard_key/libs/analyze_shard_key_util.js";
@@ -122,6 +123,7 @@ function runTest(conn, {isHashed, isUnique, isShardedColl, st, rst}) {
             {writeConcern},
         ),
     );
+    FixtureHelpers.awaitReplication(db);
 
     const testCases = [];
 

@@ -5,6 +5,7 @@
  * @tags: [requires_fcv_70]
  */
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {AnalyzeShardKeyUtil} from "jstests/sharding/analyze_shard_key/libs/analyze_shard_key_util.js";
@@ -29,6 +30,7 @@ function testAnalyzeShardKeyUnshardedCollection(conn) {
     assert.commandWorked(coll.createIndex(candidateKey));
     const docs = [{candidateKey: 1}];
     assert.commandWorked(coll.insert(docs, {writeConcern}));
+    FixtureHelpers.awaitReplication(conn.getDB(dbName));
 
     const res = assert.commandWorked(
         conn.adminCommand({
@@ -73,6 +75,7 @@ function testAnalyzeShardKeyShardedCollection(st) {
     assert.commandWorked(coll.createIndex(currentKey));
     assert.commandWorked(coll.createIndex(candidateKey));
     assert.commandWorked(coll.insert(docs, {writeConcern}));
+    st.awaitReplicationOnShards();
 
     assert.commandWorked(st.s.adminCommand({shardCollection: ns, key: currentKey}));
 

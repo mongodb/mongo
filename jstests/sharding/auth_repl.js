@@ -43,6 +43,7 @@ assert.eq(1, testDB.auth("a", "a"));
 
 jsTest.log("Sending an authorized query that should be ok");
 assert.commandWorked(testColl.insert({x: 1}, {writeConcern: {w: nodeCount}}));
+replTest.awaitReplication();
 
 conn.setSecondaryOk();
 let doc = testColl.findOne();

@@ -46,6 +46,7 @@ assert.commandWorked(
         writeConcern: {w: 2},
     }),
 );
+replTest.awaitReplication();
 
 let secConn = replTest.getSecondary();
 secConn.setSecondaryOk();

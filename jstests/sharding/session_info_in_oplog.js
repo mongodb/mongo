@@ -3,6 +3,7 @@
  * statement id after executing a write command. Also tests that the session table is properly
  * updated after the write operations.
  */
+import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 const kNodes = 2;
@@ -65,6 +66,7 @@ let runTests = function (mainConn, priConn, secConn) {
     };
 
     assert.commandWorked(mainConn.getDB("test").runCommand(cmd));
+    FixtureHelpers.awaitReplication(mainConn.getDB("test"));
 
     let oplog = priConn.getDB("local").oplog.rs;
 
@@ -88,6 +90,7 @@ let runTests = function (mainConn, priConn, secConn) {
     };
 
     assert.commandWorked(mainConn.getDB("test").runCommand(cmd));
+    FixtureHelpers.awaitReplication(mainConn.getDB("test"));
 
     oplog = priConn.getDB("local").oplog.rs;
 
@@ -123,6 +126,7 @@ let runTests = function (mainConn, priConn, secConn) {
     };
 
     assert.commandWorked(mainConn.getDB("test").runCommand(cmd));
+    FixtureHelpers.awaitReplication(mainConn.getDB("test"));
 
     firstDoc = oplog.findOne({ns: "test.user", op: "u", "o2._id": 10});
     checkOplog(firstDoc, lsid, uid, txnNumber, 0, Timestamp(0, 0), -1);
@@ -153,6 +157,7 @@ let runTests = function (mainConn, priConn, secConn) {
     };
 
     assert.commandWorked(mainConn.getDB("test").runCommand(cmd));
+    FixtureHelpers.awaitReplication(mainConn.getDB("test"));
 
     firstDoc = oplog.findOne({ns: "test.user", op: "d", "o._id": 10});
     checkOplog(firstDoc, lsid, uid, txnNumber, 0, Timestamp(0, 0), -1);
@@ -179,6 +184,7 @@ let runTests = function (mainConn, priConn, secConn) {
     };
 
     assert.commandWorked(mainConn.getDB("test").runCommand(cmd));
+    FixtureHelpers.awaitReplication(mainConn.getDB("test"));
 
     firstDoc = oplog.findOne({ns: "test.user", op: "i", "o._id": 40});
     checkOplog(firstDoc, lsid, uid, txnNumber, 0, Timestamp(0, 0), -1);
@@ -206,6 +212,7 @@ let runTests = function (mainConn, priConn, secConn) {
     };
 
     assert.commandWorked(mainConn.getDB("test").runCommand(cmd));
+    FixtureHelpers.awaitReplication(mainConn.getDB("test"));
 
     firstDoc = oplog.findOne({ns: "test.user", op: "u", "o2._id": 40, ts: {$gt: lastTs}});
     checkOplog(firstDoc, lsid, uid, txnNumber, 0, Timestamp(0, 0), -1);
@@ -230,6 +237,7 @@ let runTests = function (mainConn, priConn, secConn) {
     };
 
     assert.commandWorked(mainConn.getDB("test").runCommand(cmd));
+    FixtureHelpers.awaitReplication(mainConn.getDB("test"));
 
     firstDoc = oplog.findOne({ns: "test.user", op: "u", "o2._id": 40, ts: {$gt: lastTs}});
     checkOplog(firstDoc, lsid, uid, txnNumber, 0, Timestamp(0, 0), -1);
@@ -253,6 +261,7 @@ let runTests = function (mainConn, priConn, secConn) {
     };
 
     assert.commandWorked(mainConn.getDB("test").runCommand(cmd));
+    FixtureHelpers.awaitReplication(mainConn.getDB("test"));
 
     firstDoc = oplog.findOne({ns: "test.user", op: "d", "o._id": 40, ts: {$gt: lastTs}});
     checkOplog(firstDoc, lsid, uid, txnNumber, 0, Timestamp(0, 0), -1);
