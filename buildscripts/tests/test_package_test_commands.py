@@ -1,4 +1,8 @@
+import shlex
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from buildscripts.package_test import package_test_commands as under_test
 
@@ -21,15 +25,25 @@ class PackageTestCommandsTest(unittest.TestCase):
         self.assertIn("Required Python interpreter", commands[0])
         self.assertEqual(f"ln -s {python_command} /usr/bin/python3", commands[1])
 
-    def test_apt_commands_retry_transient_download_failures(self) -> None:
-        apt_commands = under_test.PACKAGE_MANAGER_COMMANDS["apt"]
+    def test_apt_setup_configures_retries_for_all_apt_processes(self) -> None:
+        (config_command,) = under_test.build_os_setup_commands("apt", "ubuntu2004")
+        config_path = "/etc/apt/apt.conf.d/99-mongodb-package-test"
+        self.assertIn(config_path, config_command)
 
-        self.assertIn(
-            f"apt-get -o Acquire::Retries={under_test.APT_RETRIES}", apt_commands["update"]
-        )
-        self.assertIn(
-            f"apt-get -o Acquire::Retries={under_test.APT_RETRIES}", apt_commands["install"]
-        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_file = Path(temp_dir) / "apt.conf"
+            subprocess.run(
+                ["bash", "-c", config_command.replace(config_path, shlex.quote(str(config_file)))],
+                check=True,
+            )
+            self.assertEqual(
+                config_file.read_text().splitlines(),
+                [
+                    "Acquire::Retries 3;",
+                    "Acquire::http::Timeout 20;",
+                    "Acquire::https::Timeout 20;",
+                ],
+            )
 
     def test_debian11_update_disables_expired_release_metadata_check(self) -> None:
         update_command = under_test.build_update_command("apt", "debian11")
@@ -43,6 +57,8 @@ class PackageTestCommandsTest(unittest.TestCase):
         )
 
     def test_debian11_setup_uses_complete_security_repository_fallback(self) -> None:
+        config_command, *repository_commands = under_test.build_os_setup_commands("apt", "debian11")
+        self.assertIn("Acquire::Retries", config_command)
         self.assertEqual(
             [
                 "sed -i 's|deb.debian.org/debian-security|"
@@ -55,11 +71,12 @@ class PackageTestCommandsTest(unittest.TestCase):
                 f"{under_test.DEBIAN11_SNAPSHOT_SECURITY_REPOSITORY}"
                 "|g' /etc/apt/sources.list; fi",
             ],
-            under_test.build_os_setup_commands("debian11"),
+            repository_commands,
         )
 
-    def test_other_os_repository_setup_is_unchanged(self) -> None:
-        self.assertEqual([], under_test.build_os_setup_commands("debian12"))
+    def test_apt_configuration_is_omitted_for_other_package_managers(self) -> None:
+        self.assertEqual([], under_test.build_os_setup_commands("yum", "rhel90"))
+        self.assertEqual([], under_test.build_os_setup_commands("zypper", "suse15"))
 
     def test_release_package_test_args_include_system_library_skip(self):
         self.assertEqual(

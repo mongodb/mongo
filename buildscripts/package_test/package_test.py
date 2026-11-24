@@ -736,7 +736,7 @@ def run_test(test: Test, runtime: ContainerRuntime) -> Result:
                 -e '/stretch-updates/d' /etc/apt/sources.list",
         ]
 
-    commands += build_os_setup_commands(test.os_name)
+    commands += build_os_setup_commands(test.package_manager, test.os_name)
 
     commands += [
         test.update_command,
