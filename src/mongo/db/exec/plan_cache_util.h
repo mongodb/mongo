@@ -6,21 +6,17 @@
 #include "mongo/db/curop.h"
 #include "mongo/db/exec/classic/plan_stage.h"
 #include "mongo/db/exec/plan_stats.h"
-#include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/canonical_query.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
-#include "mongo/db/query/multiple_collection_accessor.h"
 #include "mongo/db/query/plan_cache/plan_cache.h"
 #include "mongo/db/query/plan_cache/plan_cache_debug_info.h"
 #include "mongo/db/query/plan_ranker.h"
 #include "mongo/db/query/plan_ranking_decision.h"
-#include "mongo/db/query/stage_builder/sbe/builder_data.h"
-#include "mongo/db/shard_role/shard_catalog/collection.h"
+#include "mongo/db/shard_role/shard_role.h"
 #include "mongo/util/modules.h"
 
 #include <memory>
-#include <utility>
 #include <vector>
 
 
@@ -58,39 +54,6 @@ void updateClassicPlanCacheFromClassicCandidates(
     PlanCacheDecisionMetrics planCacheDecisionMetrics,
     std::unique_ptr<plan_ranker::PlanRankingDecision> ranking,
     std::vector<plan_ranker::CandidatePlan>& candidates);
-
-/**
- * Caches the best candidate execution plan for 'query' in SBE plan cache, chosen from the given
- * 'candidates' based on the 'ranking' decision, if the 'query' is of a type that can be cached.
- * Otherwise, does nothing.
- *
- * The 'cachingMode' specifies whether the query should be:
- *    * Always cached.
- *    * Never cached.
- *    * Cached, except in certain special cases.
- */
-void updateSbePlanCacheWithPlanCacheDecisionMetrics(
-    OperationContext* opCtx,
-    const MultipleCollectionAccessor& collections,
-    const CanonicalQuery& query,
-    PlanCacheDecisionMetrics planCacheDecisionMetrics,
-    const std::pair<std::unique_ptr<sbe::PlanStage>, stage_builder::PlanStageData>& sbePlanAndData,
-    const QuerySolution* winningSolution);
-
-/**
- * Caches the plan 'root' along with its accompanying 'data' if the 'query' is of a type that can be
- * cached. Otherwise, does nothing.
- *
- * The given plan will be "pinned" to the cache and will not be subject to replanning. Once put into
- * the cache, the plan immediately becomes "active".
- */
-void updateSbePlanCacheWithPinnedEntry(OperationContext* opCtx,
-                                       const MultipleCollectionAccessor& collections,
-                                       const CanonicalQuery& query,
-                                       const QuerySolution& solution,
-                                       const sbe::PlanStage& root,
-                                       stage_builder::PlanStageData stageData);
-
 
 /**
  * A function object compatible with 'MultiPlanStage::OnPickBestPlan' which does nothing, leaving

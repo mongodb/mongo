@@ -14,21 +14,16 @@
 #include "mongo/db/exec/plan_cache_callbacks_impl.h"
 #include "mongo/db/exec/plan_cache_util.h"
 #include "mongo/db/exec/plan_stats.h"
-#include "mongo/db/exec/sbe/expressions/runtime_environment.h"
-#include "mongo/db/exec/sbe/stages/co_scan.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
 #include "mongo/db/query/canonical_query.h"
-#include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/stage_types.h"
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/query/plan_cache/plan_cache.h"
 #include "mongo/db/query/plan_cache/plan_cache_debug_info.h"
 #include "mongo/db/query/plan_cache/plan_cache_key_factory.h"
-#include "mongo/db/query/plan_cache/sbe_plan_cache.h"
 #include "mongo/db/query/plan_ranking_decision.h"
 #include "mongo/db/query/query_test_service_context.h"
-#include "mongo/db/query/stage_builder/sbe/builder.h"
 #include "mongo/db/shard_role/shard_catalog/collection_mock.h"
 #include "mongo/db/shard_role/shard_role_mock.h"
 #include "mongo/unittest/unittest.h"
@@ -59,11 +54,9 @@ protected:
             std::make_unique<CollectionAcquisition>(shard_role_mock::acquireCollectionMocked(
                 _operationContext.get(), _nss, std::move(collptr)));
         _classicPlanCache = std::make_unique<PlanCache>(5000);
-        _sbePlanCache = std::make_unique<sbe::PlanCache>(5000);
     }
 
     void tearDown() override {
-        _sbePlanCache.reset();
         _classicPlanCache.reset();
 
         _collectionAcq.reset();
@@ -76,18 +69,13 @@ protected:
         return plan_cache_key_factory::make<PlanCacheKey>(cq, *_collectionAcq);
     }
 
-    sbe::PlanCacheKey makeSbeKey(const CanonicalQuery& cq) {
-        ASSERT_TRUE(cq.isSbeCompatible());
-        return plan_cache_key_factory::make<sbe::PlanCacheKey>(cq, *_collectionAcq);
-    }
-
     Status clearIndexFilter(const std::string& cmdJson) {
         return ClearFilters::clear(_operationContext.get(),
                                    _collectionAcq->getCollectionPtr(),
                                    fromjson(cmdJson),
                                    &_querySettings,
                                    _classicPlanCache.get(),
-                                   _sbePlanCache.get());
+                                   /*planCacheSBE=*/nullptr);
     }
 
     /**
@@ -95,12 +83,7 @@ protected:
      * that the command works.
      */
     void clearIndexFilterAndAssert(const std::string& cmdJson) {
-        ASSERT_OK(ClearFilters::clear(_operationContext.get(),
-                                      _collectionAcq->getCollectionPtr(),
-                                      fromjson(cmdJson),
-                                      &_querySettings,
-                                      _classicPlanCache.get(),
-                                      _sbePlanCache.get()));
+        ASSERT_OK(clearIndexFilter(cmdJson));
     }
 
     Status setIndexFilter(const std::string& cmdJson) {
@@ -109,7 +92,7 @@ protected:
                               fromjson(cmdJson),
                               &_querySettings,
                               _classicPlanCache.get(),
-                              _sbePlanCache.get());
+                              /*planCacheSBE=*/nullptr);
     }
 
     /**
@@ -136,15 +119,13 @@ protected:
     }
 
     /**
-     * Injects an entry into classic and SBE plan caches for query shape. And asserts that the
-     * function calls succeeds.
+     * Injects an entry into the plan cache for the given query shape and asserts success.
      */
     void addQueryShapeToPlanCacheAndAssert(const char* queryStr,
                                            const char* sortStr,
                                            const char* projectionStr,
                                            const char* collationStr) {
         addQueryShapeToClassicPlanCache(queryStr, sortStr, projectionStr, collationStr);
-        addQueryShapeToSbePlanCache(queryStr, sortStr, projectionStr, collationStr);
 
         assertPlanCacheContains(queryStr, sortStr, projectionStr, collationStr);
     }
@@ -154,7 +135,6 @@ protected:
                                  const char* projectionStr,
                                  const char* collationStr) {
         ASSERT_TRUE(classicPlanCacheContains(queryStr, sortStr, projectionStr, collationStr));
-        ASSERT_TRUE(sbePlanCacheContains(queryStr, sortStr, projectionStr, collationStr));
     }
 
     void assertPlanCacheDoesNotContain(const char* queryStr,
@@ -162,7 +142,6 @@ protected:
                                        const char* projectionStr,
                                        const char* collationStr) {
         ASSERT_FALSE(classicPlanCacheContains(queryStr, sortStr, projectionStr, collationStr));
-        ASSERT_FALSE(sbePlanCacheContains(queryStr, sortStr, projectionStr, collationStr));
     }
 
     /**
@@ -177,21 +156,6 @@ protected:
         auto inputKey = makeClassicKey(*inputQuery);
 
         return _classicPlanCache->getEntry(inputKey).isOK();
-    }
-
-    /**
-     * Checks if SBE plan cache contains query shape.
-     */
-    bool sbePlanCacheContains(const char* queryStr,
-                              const char* sortStr,
-                              const char* projectionStr,
-                              const char* collationStr) {
-        // Create canonical query.
-        auto inputQuery = makeCQ(queryStr, sortStr, projectionStr, collationStr);
-        inputQuery->setSbeCompatible(true);
-        auto inputKey = makeSbeKey(*inputQuery);
-
-        return _sbePlanCache->getEntry(inputKey).isOK();
     }
 
     /**
@@ -298,53 +262,6 @@ private:
             /*worksGrowthCoefficient=*/boost::none));
     }
 
-    /**
-     * Injects an entry into SBE plan cache for query shape.
-     */
-    void addQueryShapeToSbePlanCache(const char* queryStr,
-                                     const char* sortStr,
-                                     const char* projectionStr,
-                                     const char* collationStr) {
-        // Create canonical query.
-        std::unique_ptr<CanonicalQuery> cq = makeCQ(queryStr, sortStr, projectionStr, collationStr);
-        cq->setSbeCompatible(true);
-
-        // This "sbe::CachedSbePlan" is working only as a placeholder plan. The contents of it don't
-        // matter to the tests.
-        auto cacheData = std::make_unique<sbe::CachedSbePlan>(
-            std::make_unique<sbe::CoScanStage>(PlanNodeId{}),
-            stage_builder::PlanStageData(
-                stage_builder::Environment(std::make_unique<sbe::RuntimeEnvironment>()),
-                std::make_unique<stage_builder::PlanStageStaticData>()),
-            /*hash=*/0);
-        const size_t nWorks = 1;
-        auto decision = createDecision(nWorks);
-        auto querySolution = std::make_unique<QuerySolution>();
-
-        auto buildDebugInfoFn =
-            [nss = cq->nss(), soln = querySolution.get()]() -> plan_cache_debug_info::DebugInfoSBE {
-            return plan_cache_util::buildDebugInfo(nss, soln);
-        };
-        auto printCachedPlanFn = [](const sbe::CachedSbePlan& plan) {
-            sbe::DebugPrinter p;
-            sbe::DebugPrintInfo debugPrintInfo{};
-            return p.print(*plan.root.get(), debugPrintInfo);
-        };
-        PlanCacheCallbacksImpl<sbe::PlanCacheKey,
-                               sbe::CachedSbePlan,
-                               plan_cache_debug_info::DebugInfoSBE>
-            callbacks{*cq, buildDebugInfoFn, printCachedPlanFn, _collectionAcq->getCollectionPtr()};
-
-        ASSERT_OK(_sbePlanCache->set(
-            makeSbeKey(*cq),
-            std::move(cacheData),
-            {NumReads{nWorks}, NumWorks{nWorks}},
-            _operationContext.get()->getServiceContext()->getPreciseClockSource()->now(),
-            &callbacks,
-            PlanSecurityLevel::kNotSensitive,
-            /*worksGrowthCoefficient=*/boost::none));
-    }
-
     std::unique_ptr<QueryTestServiceContext> _queryTestServiceContext;
 
     ServiceContext::UniqueOperationContext _operationContext;
@@ -352,7 +269,6 @@ private:
     std::unique_ptr<CollectionAcquisition> _collectionAcq;
 
     std::unique_ptr<PlanCache> _classicPlanCache;
-    std::unique_ptr<sbe::PlanCache> _sbePlanCache;
 
     QuerySettings _querySettings;
 };
@@ -507,7 +423,7 @@ TEST_F(IndexFilterCommandsTest, SetAndClearFilters) {
     filters = getFilters();
     ASSERT_TRUE(filters.empty());
 
-    // {b: 1} should be gone from both of the two plan caches after flushing query settings.
+    // {b: 1} should be gone from the plan cache after flushing query settings.
     assertPlanCacheDoesNotContain("{b: 1}", "{}", "{}", "{}");
 }
 

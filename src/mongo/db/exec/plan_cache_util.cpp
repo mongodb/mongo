@@ -9,7 +9,6 @@
 #include "mongo/db/basic_types_gen.h"
 #include "mongo/db/exec/classic/multi_plan.h"
 #include "mongo/db/exec/plan_cache_callbacks_impl.h"
-#include "mongo/db/query/canonical_query_encoder.h"
 #include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/collection_query_info.h"
 #include "mongo/db/query/compiler/metadata/index_entry.h"
@@ -17,7 +16,6 @@
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/query/plan_cache/classic_plan_cache.h"
 #include "mongo/db/query/plan_cache/plan_cache_key_factory.h"
-#include "mongo/db/query/plan_cache/sbe_plan_cache.h"
 #include "mongo/db/query/plan_explainer_factory.h"
 #include "mongo/db/query/plan_explainer_impl.h"
 #include "mongo/db/service_context.h"
@@ -26,6 +24,7 @@
 
 #include <queue>
 #include <string>
+#include <utility>
 
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
@@ -98,38 +97,6 @@ bool shouldCacheBasedOnQueryAndPlan(const CanonicalQuery& query, const QuerySolu
     return false;
 }
 
-void updateSbePlanCache(OperationContext* opCtx,
-                        const MultipleCollectionAccessor& collections,
-                        const CanonicalQuery& query,
-                        PlanCacheDecisionMetrics planCacheDecisionMetrics,
-                        const QuerySolution* soln,
-                        std::unique_ptr<sbe::CachedSbePlan> cachedPlan) {
-    auto buildDebugInfoFn = [soln, nss = query.nss()]() -> plan_cache_debug_info::DebugInfoSBE {
-        return buildDebugInfo(nss, soln);
-    };
-    auto printCachedPlanFn = [](const sbe::CachedSbePlan& plan) {
-        sbe::DebugPrinter p;
-        sbe::DebugPrintInfo debugPrintInfo{};
-        return p.print(*plan.root.get(), debugPrintInfo);
-    };
-    PlanCacheCallbacksImpl<sbe::PlanCacheKey,
-                           sbe::CachedSbePlan,
-                           plan_cache_debug_info::DebugInfoSBE>
-        callbacks{query, buildDebugInfoFn, printCachedPlanFn, collections.getMainCollection()};
-
-    auto isSensitive = CurOp::get(opCtx)->getShouldOmitDiagnosticInformation();
-
-    size_t evictedCount = uassertStatusOK(sbe::getPlanCache(opCtx).set(
-        plan_cache_key_factory::make(query, collections),
-        std::move(cachedPlan),
-        planCacheDecisionMetrics,
-        opCtx->getServiceContext()->getPreciseClockSource()->now(),
-        &callbacks,
-        isSensitive ? PlanSecurityLevel::kSensitive : PlanSecurityLevel::kNotSensitive,
-        /*worksGrowthCoefficient=*/boost::none));
-    planCacheCounters.incrementSbeCachedPlansEvictedCounter(evictedCount);
-}
-
 }  // namespace
 
 void updateClassicPlanCacheFromClassicCandidates(
@@ -172,59 +139,6 @@ void updateClassicPlanCacheFromClassicCandidates(
                   isSensitive ? PlanSecurityLevel::kSensitive : PlanSecurityLevel::kNotSensitive,
                   /*worksGrowthCoefficient=*/boost::none));
     planCacheCounters.incrementClassicCachedPlansEvictedCounter(evictedCount);
-}
-
-void updateSbePlanCacheWithPlanCacheDecisionMetrics(
-    OperationContext* opCtx,
-    const MultipleCollectionAccessor& collections,
-    const CanonicalQuery& query,
-    PlanCacheDecisionMetrics planCacheDecisionMetrics,
-    const std::pair<std::unique_ptr<sbe::PlanStage>, stage_builder::PlanStageData>& sbePlanAndData,
-    const QuerySolution* winningSolution) {
-    if (!shouldCacheBasedOnQueryAndPlan(query, winningSolution)) {
-        return;
-    }
-
-    // Clone the winning SBE plan and its auxiliary data.
-    auto cachedPlan = std::make_unique<sbe::CachedSbePlan>(
-        sbePlanAndData.first->clone(), sbePlanAndData.second, winningSolution->hash());
-    cachedPlan->indexFilterApplied = winningSolution->indexFilterApplied;
-
-    updateSbePlanCache(opCtx,
-                       collections,
-                       query,
-                       planCacheDecisionMetrics,
-                       winningSolution,
-                       std::move(cachedPlan));
-}
-
-void updateSbePlanCacheWithPinnedEntry(OperationContext* opCtx,
-                                       const MultipleCollectionAccessor& collections,
-                                       const CanonicalQuery& query,
-                                       const QuerySolution& solution,
-                                       const sbe::PlanStage& root,
-                                       stage_builder::PlanStageData stageData) {
-    const CollectionPtr& collection = collections.getMainCollection();
-    if (collection && shouldCacheQuery(query) && solution.isEligibleForPlanCache()) {
-        sbe::PlanCacheKey key = plan_cache_key_factory::make(query, collections);
-        // Store a copy of the root and corresponding data, as well as the hash of the QuerySolution
-        // that led to this cache entry.
-        auto plan = std::make_unique<sbe::CachedSbePlan>(
-            root.clone(), std::move(stageData), solution.hash());
-        plan->indexFilterApplied = solution.indexFilterApplied;
-
-        bool shouldOmitDiagnosticInformation =
-            CurOp::get(opCtx)->getShouldOmitDiagnosticInformation();
-        size_t evictedCount = sbe::getPlanCache(opCtx).setPinned(
-            key,
-            canonical_query_encoder::computeHash(
-                canonical_query_encoder::encodeForPlanCacheCommand(query)),
-            std::move(plan),
-            opCtx->getServiceContext()->getPreciseClockSource()->now(),
-            buildDebugInfo(query.nss(), &solution),
-            shouldOmitDiagnosticInformation);
-        planCacheCounters.incrementSbeCachedPlansEvictedCounter(evictedCount);
-    }
 }
 
 plan_cache_debug_info::DebugInfo buildDebugInfo(

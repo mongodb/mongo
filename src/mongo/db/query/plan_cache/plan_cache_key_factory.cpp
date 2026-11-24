@@ -3,25 +3,18 @@
 
 #include "mongo/db/query/plan_cache/plan_cache_key_factory.h"
 
-#include "mongo/db/operation_context.h"
-#include "mongo/db/pipeline/document_source_match.h"
+#include "mongo/bson/util/builder.h"
 #include "mongo/db/query/canonical_query_encoder.h"
 #include "mongo/db/query/collection_query_info.h"
 #include "mongo/db/query/indexability.h"
 #include "mongo/db/query/plan_cache/plan_cache_key_info.h"
 #include "mongo/db/query/planner_ixselect.h"
 #include "mongo/db/query/query_settings/query_settings_gen.h"
-#include "mongo/db/shard_role/shard_catalog/operation_sharding_state.h"
-#include "mongo/db/versioning_protocol/chunk_version.h"
-#include "mongo/db/versioning_protocol/shard_version.h"
 
 #include <cstddef>
-#include <map>
+#include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
-
-#include <boost/optional/optional.hpp>
 
 namespace mongo {
 namespace plan_cache_detail {
@@ -165,29 +158,6 @@ PlanCacheKeyInfo makePlanCacheKeyInfo(CanonicalQuery::QueryShapeString&& shapeSt
     return PlanCacheKeyInfo(std::move(shapeString), indexabilityKeyBuilder.str(), querySettings);
 }
 
-namespace {
-sbe::PlanCacheKeyCollectionState computeCollectionState(OperationContext* opCtx,
-                                                        const CollectionAcquisition& collection,
-                                                        bool isSecondaryColl) {
-    boost::optional<sbe::PlanCacheKeyShardingEpoch> keyShardingEpoch;
-    // We don't version secondary collections in the current shard versioning protocol. Also, since
-    // currently we only push down $lookup to SBE when secondary collections (and main collection)
-    // are unsharded, it's OK to not encode the sharding information here.
-    if (!isSecondaryColl) {
-        const auto& shardVersion = collection.getShardVersion();
-        if (shardVersion) {
-            keyShardingEpoch =
-                sbe::PlanCacheKeyShardingEpoch{shardVersion->placementVersion().epoch(),
-                                               shardVersion->placementVersion().getTimestamp()};
-        }
-    }
-    return {
-        collection.uuid(),
-        CollectionQueryInfo::get(collection.getCollectionPtr()).getPlanCacheInvalidatorVersion(),
-        keyShardingEpoch};
-}
-}  // namespace
-
 PlanCacheKey make(const CanonicalQuery& query,
                   const CollectionAcquisition& collection,
                   PlanCacheKeyTag<PlanCacheKey> tag) {
@@ -199,69 +169,6 @@ PlanCacheKey make(const CanonicalQuery& query,
                                                 query.getExpCtx()->getQuerySettings()),
     };
 }
-
-sbe::PlanCacheKey make(const CanonicalQuery& query,
-                       const CollectionAcquisition& collection,
-                       PlanCacheKeyTag<sbe::PlanCacheKey> tag) {
-    return plan_cache_key_factory::make(query, MultipleCollectionAccessor(collection));
-}
 }  // namespace plan_cache_detail
-
-namespace plan_cache_key_factory {
-
-std::tuple<sbe::PlanCacheKeyCollectionState, std::vector<sbe::PlanCacheKeyCollectionState>>
-getCollectionState(OperationContext* opCtx, const MultipleCollectionAccessor& collections) {
-    auto mainCollectionState = plan_cache_detail::computeCollectionState(
-        opCtx, collections.getMainCollectionAcquisition(), /*isSecondaryColl=*/false);
-    std::vector<sbe::PlanCacheKeyCollectionState> secondaryCollectionStates;
-    secondaryCollectionStates.reserve(collections.getSecondaryCollectionAcquisitions().size());
-    // We always use the collection order saved in MultipleCollectionAccessor to populate the plan
-    // cache key, which is ordered by the secondary collection namespaces.
-    for (auto& [_, collectionOrView] : collections.getSecondaryCollectionAcquisitions()) {
-        if (collectionOrView.collectionExists()) {
-            secondaryCollectionStates.emplace_back(plan_cache_detail::computeCollectionState(
-                opCtx, collectionOrView.getCollection(), /*isSecondaryColl=*/true));
-        }
-    }
-    secondaryCollectionStates.shrink_to_fit();
-    return {mainCollectionState, secondaryCollectionStates};
-}
-
-sbe::PlanCacheKey make(const CanonicalQuery& query,
-                       const MultipleCollectionAccessor& collections,
-                       const bool requiresSbeCompatibility) {
-    OperationContext* opCtx = query.getOpCtx();
-    auto [mainCollectionState, secondaryCollectionStates] = getCollectionState(opCtx, collections);
-    auto shapeString = canonical_query_encoder::encodeSBE(query, requiresSbeCompatibility);
-    return {plan_cache_detail::makePlanCacheKeyInfo(std::move(shapeString),
-                                                    query.getPrimaryMatchExpression(),
-                                                    collections.getMainCollection(),
-                                                    query.getExpCtx()->getQuerySettings()),
-            std::move(mainCollectionState),
-            std::move(secondaryCollectionStates)};
-}
-
-sbe::PlanCacheKey make(const Pipeline& query, const MultipleCollectionAccessor& collections) {
-    OperationContext* opCtx = query.getContext()->getOperationContext();
-    auto [mainCollectionState, secondaryCollectionStates] = getCollectionState(opCtx, collections);
-
-    std::vector<boost::intrusive_ptr<DocumentSource>> stages;
-    for (auto&& source : query.getSources()) {
-        stages.emplace_back(source);
-    }
-
-    tassert(8180900, "makePlanCacheKey expects pipeline is non-empty", !stages.empty());
-
-    auto matchStage = dynamic_cast<DocumentSourceMatch*>(stages.front().get());
-
-    auto shapeString = canonical_query_encoder::encodePipeline(query.getContext().get(), stages);
-    return {plan_cache_detail::makePlanCacheKeyInfo(std::move(shapeString),
-                                                    matchStage->getMatchExpression(),
-                                                    collections.getMainCollection(),
-                                                    query.getContext()->getQuerySettings()),
-            std::move(mainCollectionState),
-            std::move(secondaryCollectionStates)};
-}
-}  // namespace plan_cache_key_factory
 
 }  // namespace mongo

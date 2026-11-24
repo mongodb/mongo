@@ -32,7 +32,6 @@
 #include "mongo/db/query/plan_cache/plan_cache_key_factory.h"
 #include "mongo/db/query/plan_cache/plan_cache_key_info.h"
 #include "mongo/db/query/plan_cache/plan_cache_test_util.h"
-#include "mongo/db/query/plan_cache/sbe_plan_cache.h"
 #include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
 #include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
@@ -43,9 +42,6 @@
 #include "mongo/db/query/query_request_helper.h"
 #include "mongo/db/query/query_test_service_context.h"
 #include "mongo/db/service_context.h"
-#include "mongo/db/shard_role/shard_catalog/collection.h"
-#include "mongo/db/shard_role/shard_catalog/collection_mock.h"
-#include "mongo/db/shard_role/shard_role_mock.h"
 #include "mongo/idl/server_parameter_test_util.h"
 #include "mongo/logv2/log.h"
 #include "mongo/unittest/server_parameter_guard.h"
@@ -2146,131 +2142,6 @@ TEST_F(CachePlanSelectionTest,
 
     auto planSoln = planQueryFromCache(query, {}, {}, {}, *bestSoln);
     ASSERT_EQ(bestSoln->taggedMatchExpressionHash, planSoln->taggedMatchExpressionHash);
-}
-
-/**
- * Tests specifically for SBE plan cache.
- */
-class SbePlanCacheTest : public unittest::Test {
-protected:
-    void setUp() override {
-        _queryTestServiceContext = std::make_unique<QueryTestServiceContext>();
-        _operationContext = _queryTestServiceContext->makeOperationContext();
-        auto collection = std::make_shared<CollectionMock>(_nss);
-        auto catalog = CollectionCatalog::get(_operationContext.get());
-        catalog->onCreateCollection(_operationContext.get(), collection);
-        auto consistentColl = catalog->establishConsistentCollection(
-            _operationContext.get(), _nss, /*readTimestamp=*/boost::none);
-        _collectionAcq =
-            std::make_unique<CollectionAcquisition>(shard_role_mock::acquireCollectionMocked(
-                _operationContext.get(), _nss, consistentColl));
-    }
-
-    void tearDown() override {
-        _collectionAcq.reset();
-        _operationContext.reset();
-        _queryTestServiceContext.reset();
-    }
-
-    sbe::PlanCacheKey makeSbeKey(const CanonicalQuery& cq) {
-        ASSERT_TRUE(cq.isSbeCompatible());
-        return plan_cache_key_factory::make<sbe::PlanCacheKey>(cq, *_collectionAcq);
-    }
-
-    /**
-     * Checks if plan cache size calculation returns expected result.
-     */
-    void assertSbePlanCacheKeySize(const char* queryStr,
-                                   const char* sortStr,
-                                   const char* projectionStr,
-                                   const char* collationStr) {
-        // Create canonical query.
-        std::unique_ptr<CanonicalQuery> cq = makeCQ(queryStr, sortStr, projectionStr, collationStr);
-        cq->setSbeCompatible(true);
-
-        auto sbeKey = makeSbeKey(*cq);
-
-        // The static size of the key structure.
-        const size_t staticSize = sizeof(sbeKey);
-
-        // The actual key representation is encoded as a string.
-        const size_t keyRepresentationSize = sbeKey.toString().size();
-
-        // The tests are setup for a single collection.
-        const size_t additionalCollectionSize = 0;
-
-        ASSERT_TRUE(sbeKey.estimatedKeySizeBytes() ==
-                    staticSize + keyRepresentationSize + additionalCollectionSize);
-    }
-
-
-    std::unique_ptr<CanonicalQuery> makeCQ(const BSONObj& query,
-                                           const BSONObj& sort,
-                                           const BSONObj& projection,
-                                           const BSONObj& collation) {
-        auto findCommand = std::make_unique<FindCommandRequest>(_nss);
-        findCommand->setFilter(query);
-        findCommand->setSort(sort);
-        findCommand->setProjection(projection);
-        findCommand->setCollation(collation);
-        return std::make_unique<CanonicalQuery>(
-            CanonicalQueryParams{.expCtx = ExpressionContextBuilder{}
-                                               .fromRequest(_operationContext.get(), *findCommand)
-                                               .build(),
-                                 .parsedFind = ParsedFindCommandParams{std::move(findCommand)}});
-    }
-
-    std::unique_ptr<CanonicalQuery> makeCQ(const char* queryStr,
-                                           const char* sortStr,
-                                           const char* projectionStr,
-                                           const char* collationStr) {
-        BSONObj query = fromjson(queryStr);
-        BSONObj sort = fromjson(sortStr);
-        BSONObj projection = fromjson(projectionStr);
-        BSONObj collation = fromjson(collationStr);
-
-        auto findCommand = std::make_unique<FindCommandRequest>(_nss);
-        findCommand->setFilter(query);
-        findCommand->setSort(sort);
-        findCommand->setProjection(projection);
-        findCommand->setCollation(collation);
-        return std::make_unique<CanonicalQuery>(
-            CanonicalQueryParams{.expCtx = ExpressionContextBuilder{}
-                                               .fromRequest(_operationContext.get(), *findCommand)
-                                               .build(),
-                                 .parsedFind = ParsedFindCommandParams{std::move(findCommand)}});
-    }
-
-private:
-    static const NamespaceString _nss;
-    std::unique_ptr<QueryTestServiceContext> _queryTestServiceContext;
-
-    ServiceContext::UniqueOperationContext _operationContext;
-    std::unique_ptr<CollectionAcquisition> _collectionAcq;
-};
-
-const NamespaceString SbePlanCacheTest::_nss(
-    NamespaceString::createNamespaceString_forTest("test.collection"));
-
-TEST_F(SbePlanCacheTest, SBEPlanCacheBudgetTest) {
-    assertSbePlanCacheKeySize("{a: 2}", "{}", "{_id: 1, a: 1}", "{}");
-
-    assertSbePlanCacheKeySize(
-        "{b: 'foo'}", "{}", "{_id: 1, b: 1}", "{locale: 'mock_reverse_string'}");
-
-    assertSbePlanCacheKeySize(
-        "{a: 1, b: 1}", "{a: -1}", "{_id: 0, a: 1}", "{locale: 'mock_reverse_string'}");
-}
-
-TEST_F(SbePlanCacheTest, SBEPlanCacheKeyMakeAndCompare) {
-    std::unique_ptr<CanonicalQuery> cq1 = makeCQ("{a: 5}", "{}", "{_id: 1, a: 1}", "{}");
-    cq1->setSbeCompatible(true);
-    auto sbeKey1 = makeSbeKey(*cq1);
-    std::unique_ptr<CanonicalQuery> cq2 = makeCQ("{a: 5}", "{}", "{_id: 0, a: 1}", "{}");
-    cq2->setSbeCompatible(true);
-    auto sbeKey2 = makeSbeKey(*cq2);
-    ASSERT_NE(sbeKey1, sbeKey2);
-    ASSERT_NE(sbeKey1.planCacheKeyHash(), sbeKey2.planCacheKeyHash());
 }
 
 }  // namespace
