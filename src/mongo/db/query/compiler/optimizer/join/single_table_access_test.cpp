@@ -9,6 +9,8 @@
 #include "mongo/db/query/compiler/ce/sampling/sampling_test_utils.h"
 #include "mongo/db/query/compiler/optimizer/join/unit_test_helpers.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/stage_types.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
+#include "mongo/db/query/query_settings/query_settings_context_test_util.h"
 #include "mongo/unittest/unittest.h"
 
 namespace mongo::join_ordering {
@@ -177,6 +179,102 @@ TEST_F(SingleTableAccessTestFixture, SoleUnestimablePlanFails) {
     OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;  // Unused for testing.
     auto swRes = singleTableAccessPlans(opCtx, mca, graph, estimators, metrics);
     ASSERT_EQ(ErrorCodes::NoQueryExecutionPlans, swRes.getStatus().code());
+}
+
+// Query settings for 'test.coll' allowing only index {a: 1}.
+BSONObj indexHintsOnlyA() {
+    return fromjson(
+        R"({indexHints: [{ns: {db: "test", coll: "coll"}, allowedIndexes: [{a: 1}]}]})");
+}
+
+struct SingleNodePlanOutcome {
+    Status status = Status::OK();
+    bool usesCollScan = false;
+    bool usesIndexScan = false;
+};
+
+// Plans a single-node join graph over 'test.coll' (10 docs, indexes {a: 1} and {b: 1}) for
+// 'filter', under whichever query settings and knobs are installed at the call.
+SingleNodePlanOutcome planSingleNode(SingleTableAccessTestFixture& fixture, BSONObj filter) {
+    auto opCtx = fixture.operationContext();
+    auto nss = NamespaceString::createNamespaceString_forTest("test", "coll");
+
+    // A test may plan more than once, so create the collection only the first time.
+    if (!multipleCollectionAccessor(opCtx, {nss}).lookupCollection(nss)) {
+        std::vector<BSONObj> docs;
+        for (int i = 0; i < 10; ++i) {
+            docs.push_back(BSON("_id" << i << "a" << i << "b" << i));
+        }
+        ce::createCollAndInsertDocuments(opCtx, nss, docs);
+        auto mca = multipleCollectionAccessor(opCtx, {nss});
+        auto uuid = mca.lookupCollection(nss)->uuid();
+        fixture.createIndex(uuid, fromjson("{a: 1}"), "a_1");
+        fixture.createIndex(uuid, fromjson("{b: 1}"), "b_1");
+    }
+
+    // Get new MultiCollectionAccessor after all DDLs are done.
+    auto mca = multipleCollectionAccessor(opCtx, {nss});
+    SamplingEstimatorMap estimators;
+    estimators[nss] = fixture.samplingEstimator(mca, nss, 1.0);
+
+    MutableJoinGraph mgraph;
+    auto node = mgraph.addNode(nss, fixture.makeCanonicalQuery(nss, filter), boost::none);
+    ASSERT(node);
+    JoinGraph graph(std::move(mgraph));
+
+    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;  // Unused for testing.
+    auto swRes = singleTableAccessPlans(opCtx, mca, graph, estimators, metrics);
+
+    SingleNodePlanOutcome outcome;
+    outcome.status = swRes.getStatus();
+    if (swRes.isOK()) {
+        const auto* soln = swRes.getValue().cbrCqQsns.at(graph.accessPathAt(*node)).get();
+        ASSERT(soln);
+        outcome.usesCollScan = soln->getFirstNodeByType(STAGE_COLLSCAN).second > 0;
+        outcome.usesIndexScan = soln->getFirstNodeByType(STAGE_IXSCAN).second > 0;
+    }
+    return outcome;
+}
+
+// Settings only allow {a: 1}, so a filter on 'b' cannot use the {b: 1} index and falls back to
+// collscan.
+TEST_F(SingleTableAccessTestFixture, IndexHintsExcludeUnhintedIndex) {
+    query_settings::QuerySettingsGuardForTest guard(operationContext(), indexHintsOnlyA());
+    auto outcome = planSingleNode(*this, fromjson("{b: 5}"));
+    ASSERT_OK(outcome.status);
+    ASSERT_TRUE(outcome.usesCollScan);
+    ASSERT_FALSE(outcome.usesIndexScan);
+}
+
+// Index hints without $natural forbid collection scans, but join optimization lifts this
+// restriction so every node gets a plan. A collection scan is therefore available, unless
+// 'notablescan' applies to the query (some queries exempt, see 'noTableScanKnobApplies').
+
+// Collection scans are available when hint doesn't include $natural.
+TEST_F(SingleTableAccessTestFixture, IndexHintsWithoutNaturalAllowCollScan) {
+    query_settings::QuerySettingsGuardForTest guard(operationContext(), indexHintsOnlyA());
+    auto outcome = planSingleNode(*this, BSONObj());
+    ASSERT_OK(outcome.status);
+    ASSERT_TRUE(outcome.usesCollScan);
+}
+
+// Collection scans are unavailable when 'notablescan' is set.
+TEST_F(SingleTableAccessTestFixture, IndexHintsDoNotOverrideNoTableScan) {
+    QueryKnobGuardForTest noTableScan(operationContext(), "notablescan", true);
+    query_settings::QuerySettingsGuardForTest guard(operationContext(), indexHintsOnlyA());
+    // Must include a filter for 'notablescan' to apply.
+    auto outcome = planSingleNode(*this, fromjson("{b: 5}"));
+    // Index hint on {a: 1} excludes index {b: 1}, and the collection scan fallback is forbidden.
+    ASSERT_EQ(ErrorCodes::NoQueryExecutionPlans, outcome.status.code());
+}
+
+// Collection scans are available when 'notablescan' is set but the filter is empty.
+TEST_F(SingleTableAccessTestFixture, EmptyFilterCollScanAllowedUnderNoTableScanWithIndexHints) {
+    QueryKnobGuardForTest noTableScan(operationContext(), "notablescan", true);
+    query_settings::QuerySettingsGuardForTest guard(operationContext(), indexHintsOnlyA());
+    auto outcome = planSingleNode(*this, BSONObj());
+    ASSERT_OK(outcome.status);
+    ASSERT_TRUE(outcome.usesCollScan);
 }
 
 }  // namespace mongo::join_ordering

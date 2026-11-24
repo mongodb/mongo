@@ -533,4 +533,29 @@ IndexEntry indexEntryFromIndexCatalogEntry(OperationContext* opCtx,
                                            std::shared_ptr<const IndexCatalogEntry> ice,
                                            const CanonicalQuery& canonicalQuery);
 
+/**
+ * Returns the indexes that query settings allow for the collection 'nss', or boost::none if
+ * settings don't constrain this collection. In this case, callers must not filter its indexes.
+ *
+ * 'timeseriesOptions' is the collection's time-series options, if any, so hints written
+ * against a time-series view apply to its buckets namespace.
+ */
+boost::optional<std::vector<IndexHint>> getAllowedIndexesForCollection(
+    const NamespaceString& nss,
+    const query_settings::IndexHintSpecs& hintSpecs,
+    const boost::optional<TimeseriesOptions>& timeseriesOptions);
+
+/**
+ * Returns whether the index with 'keyPattern' or 'indexName' appears in 'allowedIndexes'.
+ */
+bool indexAllowedByQuerySettings(const std::vector<IndexHint>& allowedIndexes,
+                                 const BSONObj& keyPattern,
+                                 const std::string& indexName);
+
+/**
+ * True if the 'notablescan' knob forbids collection scans for the main collection of this
+ * query, after applying the knob's exemptions (empty query, system or internal namespaces).
+ */
+bool noTableScanKnobApplies(const CanonicalQuery& canonicalQuery);
+
 }  // namespace mongo
