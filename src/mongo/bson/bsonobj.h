@@ -877,7 +877,7 @@ public:
     /**
      * pre-increment
      */
-    BSONObjStlIterator& operator++() {
+    MONGO_COMPILER_ALWAYS_INLINE BSONObjStlIterator& operator++() {
         _advanceTo(_cur._data + _curValueSize + 1 + _cur._fieldNameSize);
         return *this;
     }
@@ -885,7 +885,7 @@ public:
     /**
      * post-increment
      */
-    BSONObjStlIterator operator++(int) {
+    MONGO_COMPILER_ALWAYS_INLINE BSONObjStlIterator operator++(int) {
         BSONObjStlIterator oldPos = *this;
         ++*this;
         return oldPos;
@@ -911,7 +911,7 @@ private:
     /**
      * Positions the iterator at the element starting at `start`, updating _cur and _curValueSize.
      */
-    void _advanceTo(const char* start) {
+    MONGO_COMPILER_ALWAYS_INLINE void _advanceTo(const char* start) {
         std::span buffer{start, _end};
         // If the iterator passes end, empty buffer detection in fieldNameSizeFromBuffer
         // will trigger.
@@ -1000,7 +1000,7 @@ public:
         return _pos < _eoo;
     }
 
-    BSONElement next() {
+    MONGO_COMPILER_ALWAYS_INLINE BSONElement next() {
         // Ensure we're creating a valid span.
         bson_details::tassertBSONOverread(_pos && _pos <= _eoo);
         auto buffer = std::span{_pos, _eoo + 1};
