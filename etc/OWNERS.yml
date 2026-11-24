@@ -14,11 +14,13 @@ filters:
       - 10gen/devprod-test-infrastructure
       - jbergler
       - mickgraham-mongodb
+      - 10gen/server-release
   - "code_lockdown.yml":
     approvers:
       - 10gen/devprod-test-infrastructure
       - jbergler
       - mickgraham-mongodb
+      - 10gen/server-release
   - "coverity*":
     approvers:
       - 10gen/server-programmability

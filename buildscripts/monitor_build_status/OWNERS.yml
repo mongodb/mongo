@@ -3,6 +3,7 @@ filters:
   - "*":
     approvers:
       - 10gen/devprod-test-infrastructure
+      - 10gen/server-release
     metadata:
       emeritus_approvers:
         - MikhailShchatko
