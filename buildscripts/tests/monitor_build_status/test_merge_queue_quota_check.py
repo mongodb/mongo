@@ -70,11 +70,20 @@ class TestPullRequestFromSubject(unittest.TestCase):
             65719,
         )
 
-    def test_takes_the_first_match_only(self):
+    def test_a_trailing_revision_is_not_a_pull_request(self):
         self.assertEqual(
             under_test.pull_request_from_subject("GitHub Merge Queue: SERVER-1 x (#100) (3dfea65)"),
             100,
         )
+
+    def test_takes_the_last_reference_not_one_in_the_title(self):
+        self.assertEqual(
+            under_test.pull_request_from_subject("SERVER-123 Fix regression in (#111) (#222)"),
+            222,
+        )
+
+    def test_no_reference(self):
+        self.assertIsNone(under_test.pull_request_from_subject("SERVER-1 no pr"))
 
 
 class TestTicketFromSubject(unittest.TestCase):
@@ -318,6 +327,153 @@ class TestEnforceRequested(unittest.TestCase):
     def test_anything_else_enforces(self):
         with patch.dict(os.environ, {"MERGE_QUEUE_QUOTA_ENFORCE": "yes"}):
             self.assertTrue(under_test.enforce_requested())
+
+
+BOT = "svc-auto-approve-bot"
+HEAD = "abc123"
+
+
+def review(user=BOT, body="Approving override from @alice", state="APPROVED", commit=HEAD):
+    return {"user": {"login": user}, "body": body, "state": state, "commit_id": commit}
+
+
+class TestBreakGlassFromReviews(unittest.TestCase):
+    """Only the bot's override review, on the commit being merged, counts."""
+
+    def test_the_bots_override_approval_counts(self):
+        result = under_test.break_glass_from_reviews([review()], HEAD)
+        self.assertTrue(result.approved)
+        self.assertEqual(result.by, "alice")
+
+    def test_no_reviews(self):
+        self.assertFalse(under_test.break_glass_from_reviews([], HEAD).approved)
+
+    def test_a_person_quoting_the_text_does_not_count(self):
+        reviews = [review(user="mallory")]
+        self.assertFalse(under_test.break_glass_from_reviews(reviews, HEAD).approved)
+
+    def test_the_bots_other_approvals_do_not_count(self):
+        """The bot also approves for CODEOWNERS and backport auto-merge."""
+        reviews = [review(body="Approving on behalf of Server Release")]
+        self.assertFalse(under_test.break_glass_from_reviews(reviews, HEAD).approved)
+        self.assertFalse(under_test.break_glass_from_reviews([review(body="")], HEAD).approved)
+        self.assertFalse(under_test.break_glass_from_reviews([review(body=None)], HEAD).approved)
+
+    def test_an_approval_on_an_older_commit_does_not_count(self):
+        reviews = [review(commit="old")]
+        self.assertFalse(under_test.break_glass_from_reviews(reviews, HEAD).approved)
+
+    def test_a_dismissed_override_does_not_count(self):
+        reviews = [review(state="DISMISSED")]
+        self.assertFalse(under_test.break_glass_from_reviews(reviews, HEAD).approved)
+
+    def test_the_latest_override_review_decides(self):
+        dismissed_last = [review(), review(state="DISMISSED")]
+        self.assertFalse(under_test.break_glass_from_reviews(dismissed_last, HEAD).approved)
+        approved_last = [review(state="DISMISSED"), review(body="Approving override from @bob")]
+        result = under_test.break_glass_from_reviews(approved_last, HEAD)
+        self.assertTrue(result.approved)
+        self.assertEqual(result.by, "bob")
+
+    def test_a_review_without_a_user_is_skipped(self):
+        reviews = [{"user": None, "body": "Approving override from @x", "state": "APPROVED"}]
+        self.assertFalse(under_test.break_glass_from_reviews(reviews, HEAD).approved)
+
+
+class TestBreakGlassDecision(unittest.TestCase):
+    def over_quota(self, **overrides):
+        return under_test.Facts(ticket="SERVER-1", team="Query", over_quota=True, **overrides)
+
+    def test_an_override_passes_an_over_quota_team(self):
+        finding = under_test.decide(self.over_quota(break_glass=True))
+        self.assertIs(finding.verdict, under_test.Verdict.PASS)
+        self.assertEqual(finding.rule, "break-glass")
+
+    def test_no_override_still_blocks(self):
+        self.assertIs(under_test.decide(self.over_quota()).verdict, under_test.Verdict.BLOCK)
+
+
+class TestEvaluateBreakGlass(unittest.TestCase):
+    """The GitHub lookup only runs when the gate would otherwise block."""
+
+    SUBJECT = "SERVER-1 Do a thing (#123)"
+
+    def evaluate(self, facts, lookup):
+        with patch.object(under_test, "gather", return_value=facts):
+            return under_test.evaluate(
+                self.SUBJECT, MagicMock(), MagicMock(), frozenset(), break_glass_lookup=lookup
+            )
+
+    @staticmethod
+    def blocked_facts():
+        return under_test.Facts(ticket="SERVER-1", team="Query", over_quota=True)
+
+    def test_an_override_turns_a_block_into_a_pass(self):
+        lookup = MagicMock(return_value=under_test.BreakGlass(approved=True, by="alice"))
+        finding, facts = self.evaluate(self.blocked_facts(), lookup)
+        lookup.assert_called_once_with(123)
+        self.assertIs(finding.verdict, under_test.Verdict.PASS)
+        self.assertEqual(finding.rule, "break-glass")
+        self.assertEqual(facts.break_glass_by, "alice")
+
+    def test_no_override_stays_blocked(self):
+        lookup = MagicMock(return_value=under_test.NO_OVERRIDE)
+        finding, _ = self.evaluate(self.blocked_facts(), lookup)
+        self.assertIs(finding.verdict, under_test.Verdict.BLOCK)
+
+    def test_no_lookup_when_the_gate_already_passes(self):
+        lookup = MagicMock()
+        facts = under_test.Facts(ticket="SERVER-1", team="Query", over_quota=False)
+        finding, _ = self.evaluate(facts, lookup)
+        self.assertIs(finding.verdict, under_test.Verdict.PASS)
+        lookup.assert_not_called()
+
+    def test_no_lookup_without_a_pull_request_number(self):
+        lookup = MagicMock()
+        with patch.object(under_test, "gather", return_value=self.blocked_facts()):
+            finding, _ = under_test.evaluate(
+                "SERVER-1 Do a thing", MagicMock(), MagicMock(), frozenset(), None, lookup
+            )
+        self.assertIs(finding.verdict, under_test.Verdict.BLOCK)
+        lookup.assert_not_called()
+
+    def test_a_failing_lookup_is_ignored_and_the_block_stands(self):
+        lookup = MagicMock(side_effect=RuntimeError("github is down"))
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            finding, facts = self.evaluate(self.blocked_facts(), lookup)
+        self.assertIs(finding.verdict, under_test.Verdict.BLOCK)
+        self.assertFalse(facts.break_glass)
+        self.assertIn("break-glass lookup failed, ignoring it", output.getvalue())
+
+
+class TestFetchBreakGlass(unittest.TestCase):
+    def response(self, payload):
+        return MagicMock(json=MagicMock(return_value=payload))
+
+    def test_reads_the_head_and_every_page_of_reviews(self):
+        full_page = [review(user="someone", body="lgtm")] * 100
+        responses = [
+            self.response({"head": {"sha": HEAD}}),
+            self.response(full_page),
+            self.response([review()]),
+        ]
+        env = {"GITHUB_TOKEN": "t", "GITHUB_ORG": "10gen", "GITHUB_REPO": "mongo"}
+        with (
+            patch.dict(os.environ, env),
+            patch.object(under_test.requests, "get", side_effect=responses) as get,
+        ):
+            result = under_test.fetch_break_glass(123)
+        self.assertTrue(result.approved)
+        urls = [call.args[0] for call in get.call_args_list]
+        self.assertEqual(urls[0], "https://api.github.com/repos/10gen/mongo/pulls/123")
+        self.assertTrue(urls[1].endswith("/pulls/123/reviews"))
+        self.assertEqual(get.call_args_list[2].kwargs["params"]["page"], 2)
+
+    def test_a_missing_token_raises(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError):
+                under_test.fetch_break_glass(123)
 
 
 class TestVerdictRecord(unittest.TestCase):
