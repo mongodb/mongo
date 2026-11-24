@@ -543,6 +543,16 @@ void SizeCountCheckpointValidator::reset() {
     _checkpoints.clear();
 }
 
+bool SizeCountCheckpointValidator::hasBaseline() const {
+    std::lock_guard lk(_mutex);
+    return _baseline.has_value();
+}
+
+bool SizeCountCheckpointValidator::hasPendingCheckpointThrough(Timestamp batchEnd) const {
+    std::lock_guard lk(_mutex);
+    return !_checkpoints.empty() && _checkpoints.front().getTimestamp() <= batchEnd;
+}
+
 void SizeCountCheckpointValidator::merge(const ValidatorBuffers& threadRecords) {
     for (const auto& records : threadRecords) {
         for (const auto& rec : records) {

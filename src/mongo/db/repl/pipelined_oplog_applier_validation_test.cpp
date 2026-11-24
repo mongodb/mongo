@@ -75,7 +75,6 @@ protected:
             });
 
         // Establish the baseline with a drained batch before testing pipelined validation.
-        // TODO SERVER-139269: Add adoption, reset, and restart coverage.
         const auto watermark = makeWatermarkEntry(nextOpTime().getTimestamp());
         auto checkpoint = checkpointEntry(watermark.getTimestamp(), {0, 0}, 0);
         applyAndValidate({watermark, checkpoint});
@@ -179,7 +178,6 @@ protected:
 
     // Validates a completed batch and finishes its publication barrier.
     void validateAndPublish(const InflightBatch& batch) {
-        // TODO SERVER-139269: Test validation ordering through the run loop.
         validatePipelinedBatch(_opCtx.get(), batch, _validator, _oplogUuid);
         shard_role_details::getRecoveryUnit(_opCtx.get())->abandonSnapshot();
         _tracker.onBatchPublished();
@@ -629,7 +627,6 @@ TEST_F(PipelinedCheckpointValidationTest, FailureClearsThreadBufferBeforeOperati
 }
 
 TEST_F(PipelinedCheckpointValidationTest, WorkItemsWithoutBuffersDoNotRecordDeltas) {
-    // TODO SERVER-139269: Test production validation controls.
     const auto op = insert(1);
     auto batch = applyAndPop({op}, /*validation=*/false);
     ASSERT_FALSE(batch.validatorBuffers);

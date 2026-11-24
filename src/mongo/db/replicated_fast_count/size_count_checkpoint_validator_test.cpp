@@ -19,10 +19,13 @@
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/otel/metrics/metric_names.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
+#include "mongo/stdx/thread.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/concurrency/notification.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/uuid.h"
 
 #include <algorithm>
@@ -793,6 +796,33 @@ protected:
         "fassertOnPerCollectionContinuousInternodeValidationFailure", true};
 };
 
+TEST_F(SizeCountCheckpointValidatorRecoveryTest,
+       PendingCheckpointQueryRespectsBatchBoundaryAndReset) {
+    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
+    const auto entry =
+        makeCheckpointEntry(kT1, {{UUID::gen(), CollectionReplicatedMetadata{{10, 1}, 7}}});
+    BSONObjBuilder builder;
+    builder.append("ts", kT3);
+    builder.appendElementsUnique(entry.getEntry().toBSON());
+    const repl::OplogEntry checkpoint(builder.obj());
+    validator.preprocessOplogEntry(makeWatermarkEntry(kT1));
+    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
+    validator.preprocessOplogEntry(checkpoint);
+    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kT1));
+    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kT2));
+    ASSERT_TRUE(validator.hasPendingCheckpointThrough(checkpoint.getTimestamp()));
+    validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT1);
+    ASSERT_FALSE(validator.hasBaseline());
+    ASSERT_TRUE(validator.hasPendingCheckpointThrough(checkpoint.getTimestamp()));
+    validator.mergeAndValidate(operationContext(), {}, oplogUuid, checkpoint.getTimestamp());
+    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
+    validator.preprocessOplogEntry(
+        makeCheckpointEntry(kT4, {{UUID::gen(), CollectionReplicatedMetadata{{20, 2}, 9}}}));
+    ASSERT_TRUE(validator.hasPendingCheckpointThrough(kEnd));
+    validator.reset();
+    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
+}
+
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, BatchWithNoCheckpointNotAdopted) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
@@ -814,17 +844,18 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, BatchWithNoCheckpointNotAdopted
 }
 
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, CheckpointWithoutWatermarkNotAdopted) {
+    ASSERT_FALSE(validator.hasBaseline());
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
-    applyBatch(
-        validator,
-        {makeCheckpointEntry(kT1,
-                             {{uuid,
-                               CollectionReplicatedMetadata{
-                                   .sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}})},
-        {});
+    const auto checkpoint = makeCheckpointEntry(
+        kT1, {{uuid, CollectionReplicatedMetadata{.sizeCount = {.size = 10, .count = 1}}}});
+    validator.preprocessOplogEntry(checkpoint);
+    ASSERT_TRUE(validator.hasPendingCheckpointThrough(checkpoint.getTimestamp()));
+    validator.mergeAndValidate(operationContext(), {}, oplogUuid, checkpoint.getTimestamp());
+    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
     // The checkpoint is skipped, and with no watermark nothing is recorded or evicted.
     expectValidatorMetrics(capturer, {.recorded = 0, .evicted = 0, .skipped = 1, .validated = 0});
+    ASSERT_FALSE(validator.hasBaseline());
     applyBatch(
         validator,
         {makeWatermarkEntry(kT2),
@@ -834,9 +865,11 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, CheckpointWithoutWatermarkNotAd
                                    .sizeCount = CollectionSizeCount{.size = 999, .count = 9}}}})},
         {});
     expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 2, .validated = 0});
+    ASSERT_TRUE(validator.hasBaseline());
 }
 
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointBatchAdopted) {
+    ASSERT_FALSE(validator.hasBaseline());
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     test_helpers::insertSizeCountEntry(
@@ -858,6 +891,7 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointBatchAdopted) {
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 7, .count = 3},
                                   .hash = 0b1111}}}});
     expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .validated = 0});
+    ASSERT_TRUE(validator.hasBaseline());
     applyBatch(validator,
                {makeWatermarkEntry(kEnd),
                 makeCheckpointEntry(kEnd,
@@ -1025,6 +1059,62 @@ TEST_F(SizeCountCheckpointValidatorTest, NoWatermarkNoCheckpointPasses) {
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}}});
     expectValidatorMetrics(capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .validated = 0});
+}
+
+TEST_F(SizeCountCheckpointValidatorTest, RepairPreprocessingCanRunConcurrentlyWithWorkerMerges) {
+    const auto uuid = UUID::gen();
+    constexpr uint32_t kRecords = 1000;
+    constexpr int64_t kRepairedHash = 0b0100;
+    constexpr int64_t kLaterHash = 0b1000;
+    validator.preprocessOplogEntry(makeWatermarkEntry(kEnd));
+    // hSet must replace this already-merged hash, not XOR with it.
+    validator.mergeAndValidate(
+        operationContext(),
+        {{{kT0, uuid, ReplicatedMetadataDelta{.metadata = {{1, 1}, 0b0001}}}}},
+        oplogUuid,
+        kT0);
+    Notification<void> repairRecorded;
+    stdx::thread dispatcher([&] {
+        validator.preprocessOplogEntry(
+            makeRepairNoopEntry(kT2, uuid, BSON("hSet" << kRepairedHash)));
+        repairRecorded.set();
+        for (uint32_t i = 1; i <= kRecords; ++i) {
+            validator.preprocessOplogEntry(makeRepairNoopEntry(
+                Timestamp(kT2.getSecs(), i), uuid, BSON("sz" << 1 << "ct" << 1 << "hDiff" << 1)));
+        }
+    });
+    ON_BLOCK_EXIT([&] {
+        if (dispatcher.joinable()) {
+            dispatcher.join();
+        }
+    });
+    repairRecorded.get();
+    // Both threads update the same interval and UUID. This also exercises the repair branch under
+    // TSAN; preprocessing must take the same mutex as the advancer's merges.
+    for (uint32_t i = 1; i <= kRecords; ++i) {
+        const Timestamp ts(kT1.getSecs(), i);
+        // This older hash arrives after hSet and must be ignored. Keep it nonzero only once so
+        // incorrect folding cannot cancel itself out across the loop.
+        const int64_t hash = i == 1 ? 0b0010 : 0;
+        validator.mergeAndValidate(
+            operationContext(),
+            {{{ts, uuid, ReplicatedMetadataDelta{.metadata = {{1, 1}, hash}}}}},
+            oplogUuid,
+            ts);
+    }
+    dispatcher.join();
+    // A newer hash must fold on top of hSet, rather than being overwritten by it.
+    validator.mergeAndValidate(
+        operationContext(),
+        {{{kT3, uuid, ReplicatedMetadataDelta{.metadata = {{1, 1}, kLaterHash}}}}},
+        oplogUuid,
+        kT3);
+    validator.preprocessOplogEntry(
+        makeCheckpointEntry(kEnd,
+                            {{uuid,
+                              CollectionReplicatedMetadata{{2 * kRecords + 2, 2 * kRecords + 2},
+                                                           kRepairedHash ^ kLaterHash}}}));
+    validator.mergeAndValidate(operationContext(), {}, oplogUuid, kEnd);
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, FutureCheckpointWaitsForAppliedThroughTimestamp) {
@@ -1496,7 +1586,9 @@ TEST_F(SizeCountCheckpointValidatorTest, ResetBetweenSecondaryTermsAdoptsFreshHa
 
     // Between secondary terms, reset clears the validator's in-memory baseline, watermarks, and
     // deltas, not the persisted metadata. Validation must adopt a fresh checkpoint before resuming.
+    ASSERT_TRUE(validator.hasBaseline());
     validator.reset();
+    ASSERT_FALSE(validator.hasBaseline());
     expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 0});
     test_helpers::insertSizeCountEntry(
         operationContext(),

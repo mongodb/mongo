@@ -158,6 +158,14 @@ public:
      */
     void reset();
 
+    // May be queried concurrently with dispatcher preprocessing. Reset still requires a drained
+    // applier so that no batch from the previous secondary term can repopulate the validator.
+    bool hasBaseline() const;
+
+    // Whether preprocessing recorded a checkpoint at or before this batch boundary that has not
+    // yet been processed by mergeAndValidate().
+    bool hasPendingCheckpointThrough(Timestamp batchEnd) const;
+
 private:
     /**
      * Combines the provided `threadRecords` into one `ValidatorInterval` per recorded watermark. If
@@ -209,7 +217,7 @@ private:
     void recordRepairDelta(const BSONObj& o2, Timestamp ts);
 
     // Protects validator state shared by preprocessing, merging, and reset.
-    std::mutex _mutex;
+    mutable std::mutex _mutex;
 
     /**
      * Absolute replicated metadata values since the last `mergeAndValidate()`. Checkpoints in the

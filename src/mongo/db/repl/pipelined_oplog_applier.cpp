@@ -17,6 +17,7 @@
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/pipelined_applier_otel_metrics.h"
 #include "mongo/db/repl/repl_worker_pool_thread_count.h"
+#include "mongo/db/replicated_fast_count/size_count_checkpoint_validator.h"
 #include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/db/storage/recovery_unit.h"
@@ -41,6 +42,7 @@ namespace {
 
 MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierPublish);
 MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierDrain);
+MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierSerializedBatchDrain);
 MONGO_FAIL_POINT_DEFINE(pausePipelinedApplierWorkerBeforeNextBatch);
 
 /**
@@ -130,6 +132,11 @@ PipelinedOplogApplier::PipelinedOplogApplier(executor::TaskExecutor* executor,
 
 PipelinedOplogApplier::~PipelinedOplogApplier() = default;
 
+void PipelinedOplogApplier::resetCheckpointValidator() {
+    OplogApplier::resetCheckpointValidator();
+    _checkpointBaselineAdopted.store(false);
+}
+
 void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
     // The batcher may stop producing work before the workers shut down, so worker shutdown should
     // be last.
@@ -217,6 +224,8 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
 
         const auto numOpsInBatch = batch.count();
         try {
+            // Resize before dispatch so validation buffers use the current worker count.
+            _workerPool.resizeWorkers(getThreadCountForReplWorkerPool());
             _dispatchBatch(opCtx, batch.releaseBatch());
             lastDispatchedOpTime = lastOpTimeInBatch;
         } catch (const DBException& ex) {
@@ -253,7 +262,8 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
     PipelinedApplierBatchTracker::InflightBatch batch{
         .lastOpTime = {ops.back().getOpTime(), ops.back().getWallClockTime()},
         .ops = std::move(ops)};
-    // TODO SERVER-139269: Add adoption barriers and call preparePipelinedBatchValidation() here.
+    // Allocate worker buffers if validation is enabled for this batch.
+    preparePipelinedBatchValidation(opCtx, getOptions(), batch, _workerPool.numWorkers());
 
     // A batch containing any entry that must apply alone — e.g. DDL, the new-primary
     // noop, or a truncate — is applied serialized. This is done through a "drain, dispatch, drain"
@@ -286,6 +296,9 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
             }
         }
         _dispatchBatchToWorkers(opCtx, std::move(batch));
+        if (MONGO_unlikely(hangBeforePipelinedApplierSerializedBatchDrain.shouldFail())) {
+            hangBeforePipelinedApplierSerializedBatchDrain.pauseWhileSet();
+        }
         if (!_drainWorkers()) {
             return;
         }
@@ -300,7 +313,6 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
 void PipelinedOplogApplier::_dispatchBatchToWorkers(
     OperationContext* opCtx, PipelinedApplierBatchTracker::InflightBatch batch) {
     using WorkItem = PipelinedApplierWorkerPool::WorkItem;
-    _workerPool.resizeWorkers(getThreadCountForReplWorkerPool());
     const size_t numWorkers = _workerPool.numWorkers();
     invariant(!batch.ops.empty());
     // Routing is timed separately from the backpressure wait in addBatch, so the two never overlap.
@@ -314,7 +326,6 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
 
     // Writer vectors hold pointers to entries owned by batch.ops and batch.derivedOps.
     std::vector<std::vector<ApplierOperation>> writerVectors(numWorkers);
-    // Preprocessing records checkpoints ahead of the advancer's applied-through frontier.
     fillWriterVectors(getOptions(),
                       _disableTransactionUpdateCoalescing,
                       opCtx,
@@ -323,6 +334,10 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
                       &batch.derivedOps,
                       batch.validatorBuffers ? &_checkpointValidator : nullptr);
 
+    // TODO(SERVER-139729): Fold this adoption decision into _dispatchBatch().
+    const bool needsAdoptionBarrier = batch.validatorBuffers &&
+        !_checkpointBaselineAdopted.load() &&
+        _checkpointValidator.hasPendingCheckpointThrough(batch.lastOpTime.opTime.getTimestamp());
     std::vector<WorkItem> items(numWorkers);
     uint32_t participatingWorkers = 0;
     int64_t opsDispatched = 0;
@@ -367,6 +382,16 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
             _workerPool.enqueue(workerIdx, std::move(items[workerIdx]));
         }
     }
+    // TODO(SERVER-139729): Remove this drain once _dispatchBatch() owns adoption serialization.
+    if (needsAdoptionBarrier) {
+        // Wait through baseline adoption and publication before dispatching another batch.
+        if (MONGO_unlikely(hangBeforePipelinedApplierSerializedBatchDrain.shouldFail())) {
+            hangBeforePipelinedApplierSerializedBatchDrain.pauseWhileSet();
+        }
+        if (!_drainWorkers()) {
+            return;
+        }
+    }
 }
 
 bool PipelinedOplogApplier::_drainWorkers() {
@@ -404,11 +429,16 @@ void PipelinedOplogApplier::_publishBatch(
     UnreplicatedWritesBlock noRep(opCtx.get());
     setWorkerOpCtxStates(opCtx.get());
     if (batch.validatorBuffers) {
+        const bool hadBaseline = _checkpointBaselineAdopted.load();
         if (!_oplogUuid) {
             _oplogUuid = getOplogUuid(opCtx.get());
         }
         validatePipelinedBatch(opCtx.get(), batch, _checkpointValidator, *_oplogUuid);
-        // TODO SERVER-139269: Assert serialized adoption and update its flag.
+        if (!hadBaseline && _checkpointValidator.hasBaseline()) {
+            _checkpointBaselineAdopted.store(true);
+            // Release adoption's read snapshot before the multikey writes.
+            shard_role_details::getRecoveryUnit(opCtx.get())->abandonSnapshot();
+        }
     }
     const Timestamp lastApplied = _replCoord->getMyLastAppliedOpTime().getTimestamp();
     for (const auto& infoVector : *batch.multikeyMetadata) {

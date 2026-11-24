@@ -2278,6 +2278,7 @@ mongo_cc_unit_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
+        ":internode_validation_hash_utils",
         ":oplog",
         ":oplog_application",
         ":oplog_application_interface",

@@ -14,6 +14,7 @@
 #include "mongo/db/multi_key_path_tracker.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/repl/apply_ops_command_info.h"
+#include "mongo/db/repl/internode_validation_hash_utils.h"
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/repl/oplog_applier.h"
 #include "mongo/db/repl/oplog_applier_batcher_test_fixture.h"
@@ -24,9 +25,11 @@
 #include "mongo/db/repl/oplog_entry_test_helpers.h"
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/pipelined_applier_otel_metrics.h"
+#include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/repl/replication_coordinator_mock.h"
 #include "mongo/db/repl/storage_interface_impl.h"
+#include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/session/logical_session_id_helpers.h"
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
@@ -48,6 +51,7 @@
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/concurrency/notification.h"
 #include "mongo/util/concurrency/thread_name.h"
@@ -1826,6 +1830,413 @@ protected:
     const NamespaceString kOtherNss =
         NamespaceString::createNamespaceString_forTest("test.poa_run_other");
 };
+
+// Model the synchronous validator reset performed during the step-up drain callback.
+class CheckpointResetReplicationCoordinatorMock : public ReplicationCoordinatorMock {
+public:
+    using ReplicationCoordinatorMock::ReplicationCoordinatorMock;
+
+    void signalApplierDrainComplete(OperationContext* opCtx, long long term) noexcept override {
+        if (getOplogSyncState() == OplogSyncState::ApplierDraining) {
+            invariant(applier);
+            applier->resetCheckpointValidator();
+        }
+        ReplicationCoordinatorMock::signalApplierDrainComplete(opCtx, term);
+    }
+
+    OplogApplier* applier = nullptr;
+};
+
+// Unlike the buffer-level validation harness, these tests exercise production dispatch, adoption
+// bookkeeping, and the advancer's publication barrier through the real run loop.
+class PipelinedCheckpointAdoptionTest : public PipelinedOplogApplierRunTest {
+protected:
+    Options makeServiceContextOptions() override {
+        return PipelinedOplogApplierRunTest::makeServiceContextOptions().setPersistenceProvider(
+            std::make_unique<replicated_fast_count::test_helpers::
+                                 ContinuousInternodeValidationTestPersistenceProvider>());
+    }
+
+    std::unique_ptr<ReplicationCoordinator> makeReplCoord(ServiceContext* service) override {
+        return std::make_unique<CheckpointResetReplicationCoordinatorMock>(service);
+    }
+
+    void setUp() override {
+        PipelinedOplogApplierRunTest::setUp();
+        _stores = replicated_fast_count::test_helpers::createContainerFastCountStores(_opCtx.get());
+        {
+            UnreplicatedWritesBlock noRep(_opCtx.get());
+            _uuid = createCollectionWithUuid(_opCtx.get(), kNss);
+        }
+        setServerParameter("replBatchLimitOperations", 1);
+    }
+
+    void tearDown() override {
+        // Destroy the internal stores before the base fixture tears down the storage engine,
+        // but only after all workers and publication have stopped using them.
+        for (auto& [id, gate] : _gates) {
+            if (!gate.release) {
+                gate.release.set();
+            }
+        }
+        if (_finished) {
+            finishApplier();
+        }
+        _applier.reset();
+        _stores = {};
+        PipelinedOplogApplierRunTest::tearDown();
+    }
+
+    void startValidatingApplier() {
+        startApplier();
+        // The buffer starts in Running state; the callback is only used once the test asks for
+        // step-up, after this pointer is installed.
+        static_cast<CheckpointResetReplicationCoordinatorMock*>(
+            ReplicationCoordinator::get(serviceContext))
+            ->applier = _applier.get();
+    }
+
+    OplogEntry validatingInsert(int id) {
+        const auto doc = BSON("_id" << id << "x" << id);
+        return makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+            nextOpTime(), kNss, _uuid, doc, RecordId(id + 1), computeDocValidationHash(doc));
+    }
+
+    OplogEntry watermark() {
+        return replicated_fast_count::test_helpers::makeWatermarkEntry(nextOpTime().getTimestamp());
+    }
+
+    OplogEntry checkpoint(Timestamp validAsOf, const std::vector<OplogEntry>& inserts = {}) {
+        int64_t size = 0;
+        int64_t hash = 0;
+        for (const auto& op : inserts) {
+            size += op.getObject().objsize();
+            hash ^= computeDocValidationHash(op.getObject());
+        }
+        const auto entry = replicated_fast_count::test_helpers::makeCheckpointEntry(
+            validAsOf,
+            {{_uuid,
+              CollectionReplicatedMetadata{{size, static_cast<int64_t>(inserts.size())}, hash}}});
+        BSONObjBuilder builder;
+        builder.append("ts", nextOpTime().getTimestamp());
+        builder.appendElementsUnique(entry.getEntry().toBSON());
+        return OplogEntry(builder.obj());
+    }
+
+    void awaitPublished(const OplogEntry& op) {
+        auto* replCoord = ReplicationCoordinator::get(serviceContext);
+        const auto deadline = Date_t::now() + Seconds(60);
+        while (replCoord->getMyLastAppliedOpTime() < op.getOpTime()) {
+            ASSERT_LT(Date_t::now(), deadline);
+            sleepmillis(1);
+        }
+    }
+
+    void adoptEmptyBaseline() {
+        const auto mark = watermark();
+        const auto cp = checkpoint(mark.getTimestamp());
+        pushToBuffer({mark, cp});
+        startValidatingApplier();
+        awaitPublished(cp);
+    }
+
+    UUID _uuid = UUID::gen();
+    replicated_fast_count::test_helpers::ContainerFastCountStores _stores;
+
+private:
+    unittest::ServerParameterGuard _recordIdsFlag{"featureFlagRecordIdsReplicated", true};
+    unittest::ServerParameterGuard _fastCountFlag{"featureFlagReplicatedFastCount", true};
+    unittest::ServerParameterGuard _containerWritesFlag{"featureFlagContainerWrites", true};
+    unittest::ServerParameterGuard _perDocumentFlag{
+        "featureFlagContinuousInternodeValidationPerDocument", true};
+    unittest::ServerParameterGuard _fassert{
+        "fassertOnPerCollectionContinuousInternodeValidationFailure", true};
+};
+
+TEST_F(PipelinedCheckpointAdoptionTest, OrdinaryAndAdoptionBatchesPipelineBehindEarlierWork) {
+    unittest::ServerParameterGuard batchLimit{"replBatchLimitOperations", 100};
+    const int heldId = idRoutedTo(0);
+    const int laterId = idRoutedTo(1, heldId + 1);
+    const int adoptionId = idRoutedTo(1, laterId + 1);
+    auto& held = watchWriteOf(heldId, true);
+    auto& later = watchWriteOf(laterId, false);
+    auto& adoption = watchWriteOf(adoptionId, false);
+    const auto first = validatingInsert(heldId);
+    const auto second = validatingInsert(laterId);
+    pushToBuffer({first});
+    startValidatingApplier();
+    waitForGate(held);
+    pushToBuffer({second});
+    waitForGate(later);
+    ASSERT_LT(ReplicationCoordinator::get(serviceContext)->getMyLastAppliedOpTime(),
+              first.getOpTime());
+    const auto mark = watermark();
+    const auto adoptionInsert = validatingInsert(adoptionId);
+    const auto cp = checkpoint(mark.getTimestamp(), {first, second});
+    otel::metrics::OtelMetricsCapturer metrics;
+    pushToBuffer({mark, adoptionInsert, cp});
+    waitForGate(adoption);
+    // The adoption batch can apply on a free worker, but FIFO publication waits for the earlier
+    // held batch. Its post-watermark delta must survive adoption and validate afterward.
+    ASSERT_LT(ReplicationCoordinator::get(serviceContext)->getMyLastAppliedOpTime(),
+              first.getOpTime());
+    held.release.set();
+    awaitPublished(cp);
+    const auto nextMark = watermark();
+    const auto nextCp = checkpoint(nextMark.getTimestamp(), {first, second, adoptionInsert});
+    pushToBuffer({nextMark, nextCp});
+    awaitPublished(nextCp);
+    finishApplier();
+    assertPublished(nextCp);
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        metrics, {.recorded = 2, .evicted = 2, .skipped = 1, .validated = 1});
+}
+
+TEST_F(PipelinedCheckpointAdoptionTest, AdoptionReleasesSnapshotBeforeMultikeyPublication) {
+    {
+        UnreplicatedWritesBlock noRep(_opCtx.get());
+        createIndex(_opCtx.get(),
+                    kNss,
+                    _uuid,
+                    BSON("v" << 2 << "name" << "idx" << "key" << BSON("x" << 1)));
+    }
+    unittest::ServerParameterGuard batchLimit{"replBatchLimitOperations", 100};
+    const auto mark = watermark();
+    const auto doc = BSON("_id" << 1 << "x" << BSON_ARRAY(1 << 2));
+    const auto insert = makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), kNss, _uuid, doc, RecordId(1), computeDocValidationHash(doc));
+    const auto cp = checkpoint(mark.getTimestamp());
+    otel::metrics::OtelMetricsCapturer metrics;
+    {
+        FailPointEnableBlock publishing("hangBeforePipelinedApplierPublish");
+        FailPointEnableBlock trailingDrain("hangBeforePipelinedApplierSerializedBatchDrain");
+        pushToBuffer({mark, insert, cp});
+        startValidatingApplier();
+        publishing.wait();
+        // Reaching the trailing drain while the first publish is held proves the checkpoint and
+        // multikey-producing write belong to the same batch, rather than two separate publishes.
+        trailingDrain.wait();
+    }
+    awaitPublished(cp);
+    assertIndexMultikey(_opCtx.get(), kNss, "idx", true, MultikeyPaths{{0U}});
+    const auto nextMark = watermark();
+    const auto nextCp = checkpoint(nextMark.getTimestamp(), {insert});
+    pushToBuffer({nextMark, nextCp});
+    awaitPublished(nextCp);
+    finishApplier();
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        metrics, {.recorded = 2, .evicted = 2, .skipped = 1, .validated = 1});
+}
+
+TEST_F(PipelinedCheckpointAdoptionTest, AdoptionBlocksLaterDispatchThroughScanAndPublication) {
+    const int laterId = idRoutedTo(1);
+    auto& later = watchWriteOf(laterId, false);
+    const auto mark = watermark();
+    pushToBuffer({mark});
+    startValidatingApplier();
+    awaitPublished(mark);
+    const auto cp = checkpoint(mark.getTimestamp());
+    const auto insert = validatingInsert(laterId);
+    const auto nextMark = watermark();
+    const auto nextCp = checkpoint(nextMark.getTimestamp(), {insert});
+    otel::metrics::OtelMetricsCapturer metrics;
+    {
+        FailPointEnableBlock publishing("hangBeforePipelinedApplierPublish");
+        {
+            // Arm a trailing-drain-only hook before dispatch. The idle-wait hook can either miss
+            // a dispatcher already asleep on its CV, or catch the previous batch's leading drain.
+            FailPointEnableBlock waiting("hangBeforePipelinedApplierSerializedBatchDrain");
+            pushToBuffer({cp});
+            publishing.wait();
+            waiting.wait();
+            pushToBuffer({insert, nextMark, nextCp});
+        }
+        // The dispatcher is released to execute the real trailing drain. Workers have finished,
+        // and the FIFO may be empty, but the held scan/publication must still block dispatch.
+        ASSERT_FALSE(later.reached.waitFor(_opCtx.get(), Milliseconds(500)));
+        assertPublished(mark);
+    }
+    waitForGate(later);
+    finishApplier();
+    assertPublished(nextCp);
+    // If the scan saw nextCp's later metadata, this validation would double-count the insert.
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        metrics, {.recorded = 1, .evicted = 2, .skipped = 1, .validated = 1});
+}
+
+TEST_F(PipelinedCheckpointAdoptionTest, MissedWatermarkDoesNotRemoveBarrierAndLaterDeltasSurvive) {
+    const int laterId = idRoutedTo(1, 2);
+    auto& later = watchWriteOf(laterId, false);
+    const auto missedMark = watermark();  // Not sent to the standby.
+    const auto missedCp = checkpoint(missedMark.getTimestamp());
+    otel::metrics::OtelMetricsCapturer metrics;
+    pushToBuffer({missedCp});
+    startValidatingApplier();
+    awaitPublished(missedCp);
+    const auto mark = watermark();
+    pushToBuffer({mark});
+    awaitPublished(mark);
+    // This delta follows the adopted watermark, but precedes the checkpoint entry itself.
+    const auto insert = validatingInsert(1);
+    pushToBuffer({insert});
+    awaitPublished(insert);
+    const auto cp = checkpoint(mark.getTimestamp());
+    const auto secondInsert = validatingInsert(laterId);
+    const auto nextMark = watermark();
+    const auto nextCp = checkpoint(nextMark.getTimestamp(), {insert, secondInsert});
+    {
+        FailPointEnableBlock publishing("hangBeforePipelinedApplierPublish");
+        {
+            FailPointEnableBlock waiting("hangBeforePipelinedApplierSerializedBatchDrain");
+            pushToBuffer({cp});
+            publishing.wait();
+            waiting.wait();
+            pushToBuffer({secondInsert, nextMark, nextCp});
+        }
+        ASSERT_FALSE(later.reached.waitFor(_opCtx.get(), Milliseconds(500)));
+    }
+    finishApplier();
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        metrics, {.recorded = 2, .evicted = 2, .skipped = 2, .validated = 1});
+}
+
+TEST_F(PipelinedCheckpointAdoptionTest, CheckpointBatchesPipelineAfterAdoption) {
+    const int laterId = idRoutedTo(1);
+    auto& later = watchWriteOf(laterId, false);
+    adoptEmptyBaseline();
+    const auto firstInsert = validatingInsert(laterId + 1);
+    const auto mark = watermark();
+    pushToBuffer({firstInsert, mark});
+    awaitPublished(mark);
+    const auto cp = checkpoint(mark.getTimestamp(), {firstInsert});
+    const auto insert = validatingInsert(laterId);
+    const auto nextMark = watermark();
+    const auto nextCp = checkpoint(nextMark.getTimestamp(), {firstInsert, insert});
+    otel::metrics::OtelMetricsCapturer metrics;
+    {
+        FailPointEnableBlock publishing("hangBeforePipelinedApplierPublish");
+        pushToBuffer({cp});
+        publishing.wait();
+        pushToBuffer({insert, nextMark, nextCp});
+        waitForGate(later);
+        assertPublished(mark);
+    }
+    finishApplier();
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        metrics, {.recorded = 1, .evicted = 2, .skipped = 0, .validated = 2});
+}
+
+TEST_F(PipelinedCheckpointAdoptionTest, DisabledValidationAddsNoCheckpointBarrier) {
+    const int laterId = idRoutedTo(1);
+    auto& later = watchWriteOf(laterId, false);
+    // Runtime re-enablement is forbidden, so restore the atomic without the parameter setter.
+    const bool previous = disableContinuousInternodeValidationPerCollection.load();
+    disableContinuousInternodeValidationPerCollection.store(true);
+    ON_BLOCK_EXIT(
+        [previous] { disableContinuousInternodeValidationPerCollection.store(previous); });
+    const auto mark = watermark();
+    pushToBuffer({mark});
+    startValidatingApplier();
+    awaitPublished(mark);
+    const auto cp = checkpoint(mark.getTimestamp());
+    const auto insert = validatingInsert(laterId);
+    otel::metrics::OtelMetricsCapturer metrics;
+    {
+        FailPointEnableBlock publishing("hangBeforePipelinedApplierPublish");
+        pushToBuffer({cp});
+        publishing.wait();
+        pushToBuffer({insert});
+        waitForGate(later);
+    }
+    finishApplier();
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        metrics, {.recorded = 0, .evicted = 0, .skipped = 0, .validated = 0});
+}
+
+TEST_F(PipelinedCheckpointAdoptionTest, DispatchedBatchRetainsValidationAfterDisablement) {
+    const auto mark = watermark();
+    pushToBuffer({mark});
+    startValidatingApplier();
+    awaitPublished(mark);
+    const auto cp = checkpoint(mark.getTimestamp());
+    const bool previous = disableContinuousInternodeValidationPerCollection.load();
+    ON_BLOCK_EXIT(
+        [previous] { disableContinuousInternodeValidationPerCollection.store(previous); });
+    otel::metrics::OtelMetricsCapturer metrics;
+    {
+        FailPointEnableBlock publishing("hangBeforePipelinedApplierPublish");
+        pushToBuffer({cp});
+        publishing.wait();
+        // Disabling validation must not change this batch's decision while it awaits publication.
+        disableContinuousInternodeValidationPerCollection.store(true);
+    }
+    finishApplier();
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        metrics, {.recorded = 0, .evicted = 1, .skipped = 1, .validated = 0});
+}
+
+TEST_F(PipelinedCheckpointAdoptionTest, StepUpDrainResetsBaselineAndRestoresAdoptionBarrier) {
+    const int laterId = idRoutedTo(1);
+    auto& later = watchWriteOf(laterId, false);
+    adoptEmptyBaseline();
+    auto* mock = static_cast<CheckpointResetReplicationCoordinatorMock*>(
+        ReplicationCoordinator::get(serviceContext));
+    mock->setOplogSyncState(ReplicationCoordinator::OplogSyncState::ApplierDraining);
+    ASSERT_TRUE(mock->applierDrainCompleteNotification().waitFor(_opCtx.get(), Seconds(60)));
+    mock->setOplogSyncState(ReplicationCoordinator::OplogSyncState::Running);
+    const auto mark = watermark();
+    pushToBuffer({mark});
+    awaitPublished(mark);
+    const auto cp = checkpoint(mark.getTimestamp());
+    const auto insert = validatingInsert(laterId);
+    otel::metrics::OtelMetricsCapturer metrics;
+    {
+        FailPointEnableBlock publishing("hangBeforePipelinedApplierPublish");
+        {
+            FailPointEnableBlock waiting("hangBeforePipelinedApplierSerializedBatchDrain");
+            pushToBuffer({cp});
+            publishing.wait();
+            waiting.wait();
+            pushToBuffer({insert});
+        }
+        ASSERT_FALSE(later.reached.waitFor(_opCtx.get(), Milliseconds(500)));
+    }
+    finishApplier();
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        metrics, {.recorded = 0, .evicted = 1, .skipped = 1, .validated = 0});
+}
+
+TEST_F(PipelinedCheckpointAdoptionTest, ValidationBuffersFollowLiveWorkerResize) {
+    CachedCollectionProperties cache;
+    int id = 1;
+    for (;; ++id) {
+        auto op = makeInsertDocumentOplogEntry(
+            OpTime(Timestamp(1, 1), 1), kNss, BSON("_id" << id << "x" << id));
+        std::vector<std::vector<ApplierOperation>> writers(4);
+        if (OplogApplierUtils::addToWriterVector(_opCtx.get(), &op, &writers, &cache) == 3) {
+            break;
+        }
+    }
+    auto& addedWorker = watchWriteOf(id, false);
+    // The applier is constructed with four workers, but the first batch resizes to two.
+    unittest::ServerParameterGuard workerCount{"replWriterThreadCount", 2};
+    adoptEmptyBaseline();
+    // Four workers also fit the pool's limit when CI exposes only one CPU.
+    unittest::ServerParameterGuard expandedWorkers{"replWriterThreadCount", 4};
+    const auto insert = validatingInsert(id);
+    const auto mark = watermark();
+    const auto cp = checkpoint(mark.getTimestamp(), {insert});
+    otel::metrics::OtelMetricsCapturer metrics;
+    pushToBuffer({insert, mark, cp});
+    waitForGate(addedWorker);
+    const auto writes = writesTo(kNss);
+    ASSERT_EQ(writes.size(), 1U);
+    ASSERT_EQ(writes.front().workerIdx, 3U);
+    awaitPublished(cp);
+    finishApplier();
+    replicated_fast_count::test_helpers::expectValidatorMetrics(
+        metrics, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+}
 
 TEST_F(PipelinedOplogApplierRunTest, AppliesEveryBatchInTheBufferOnTheWorkers) {
     createCollectionWithUuid(_opCtx.get(), kNss);

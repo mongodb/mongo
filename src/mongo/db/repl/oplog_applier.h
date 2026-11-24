@@ -171,13 +171,14 @@ public:
     void setMinValid(const OpTime& minValid);
 
     /**
-     * Assigns the `_checkpointValidator` to a new `SizeCountCheckpointValidator` instance.
+     * Clears the `_checkpointValidator`'s internal state.
      *
      * This function must be called while the applier is drained, before oplog application
      * begins, to ensure the `_checkpointValidator` does not contain stale state from a previous
-     * secondary term.
+     * secondary term. The caller must keep dispatch paused throughout reset, not merely
+     * observe an idle applier.
      */
-    void resetCheckpointValidator();
+    virtual void resetCheckpointValidator();
 
 private:
     /**

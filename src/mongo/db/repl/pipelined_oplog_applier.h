@@ -15,6 +15,7 @@
 #include "mongo/db/repl/pipelined_applier_worker_pool.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/repl/storage_interface.h"
+#include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
 
 #include <vector>
@@ -42,8 +43,9 @@ public:
 
     ~PipelinedOplogApplier() override;
 
-    // TODO SERVER-139269: Reset the baseline adoption flag alongside the validator during step-up.
-    // Clearing the flag restores adoption barriers for the next secondary term.
+    // Requires a drained pipeline with dispatch paused throughout reset, normally in the
+    // synchronous drain-complete callback. Restores adoption barriers for the next secondary term.
+    void resetCheckpointValidator() override;
 
 private:
     void _run(OplogBuffer* oplogBuffer) override;
@@ -88,6 +90,12 @@ private:
     bool _disableTransactionUpdateCoalescing = false;
 
     boost::optional<UUID> _oplogUuid;
+
+    // Before adoption, validation-enabled checkpoint batches wait through publication so later
+    // writes cannot affect the baseline scan. Other batches pipeline normally. The advancer sets
+    // this after adoption, allowing checkpoint batches to pipeline too. A drained reset clears it
+    // for the next secondary term.
+    Atomic<bool> _checkpointBaselineAdopted{false};
 
     // Tracks dispatched batches in FIFO order and signals when their workers finish.
     PipelinedApplierBatchTracker _batchTracker;
