@@ -84,9 +84,6 @@ value::TagValueMaybeOwned CompactCountHashAggAccumulatorPartial::finalizeState(
 void CompactPushHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
                                                     CompactPushState& state) const {
     auto input = runInput(bytecode);
-    if (input.tag() == value::TypeTags::Nothing) {
-        return;
-    }
     vm::ByteCode::addToArrayCapped(state.values, state.valuesSize, std::move(input), _sizeCap);
 }
 

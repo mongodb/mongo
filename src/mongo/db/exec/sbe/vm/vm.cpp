@@ -550,7 +550,7 @@ value::TagValueMaybeOwned ByteCode::addToSetCappedImpl(value::TagValueOwned accu
                                                        CollatorInterface* collator) {
 
     // The capped addToSet accumulator holds a value of Nothing at first and gets initialized on
-    // demand when the first value gets added. Once initialized, the state is a two-element array
+    // demand on the first input. Once initialized, the state is a two-element array
     // containing the set and its size in bytes, which is necessary to enforce the memory cap.
     if (accumulatorStateTagVal.tag() == value::TypeTags::Nothing) {
         accumulatorStateTagVal = value::TagValueOwned::fromRaw(value::makeNewArray());
@@ -564,6 +564,9 @@ value::TagValueMaybeOwned ByteCode::addToSetCappedImpl(value::TagValueOwned accu
         accumulatorState->push_back_raw(tagAccSet, valAccSet);
         accumulatorState->push_back_raw(value::TypeTags::NumberInt64,
                                         value::bitcastFrom<int64_t>(0));
+    }
+    if (newElem.tag() == value::TypeTags::Nothing) {
+        return accumulatorStateTagVal;
     }
     tassert(10936800,
             "Expected array for set accumulator state",
@@ -603,7 +606,6 @@ value::TagValueMaybeOwned ByteCode::addToSetCappedImpl(value::TagValueOwned accu
                                 value::TypeTags::NumberInt64,
                                 value::bitcastFrom<int64_t>(newSize));
 
-        // Insert the new value. Note that array will ignore Nothing.
         if (newElem.owned()) {
             accSet->push_back_raw(newElem.releaseToOwnedRaw());
         } else {

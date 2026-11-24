@@ -1167,6 +1167,56 @@ TEST_F(HashAggAccumulatorTest, PushHashAggAccumulatorEnforcesCap) {
                        ErrorCodes::ExceededMemoryLimit);
 }
 
+TEST_F(HashAggAccumulatorTest, PushHashAggAccumulatorIgnoresMissingInputsUnderCap) {
+    constexpr int64_t sizeCap = 32;
+    PushHashAggAccumulator accumulator(
+        outSlot(), spillSlot(), makeVariable(inSlot()), boost::none, sizeCap);
+
+    vm::ByteCode bytecode;
+    accumulator.prepare(compileContext(), &accumulatorState());
+    accumulator.initialize(bytecode, accumulatorState());
+
+    inAccessor().reset(value::TagValueView::numberInt32(1));
+    accumulator.accumulate(bytecode, accumulatorState());
+    inAccessor().reset(value::TagValueView::nothing());
+    for (int i = 0; i < 100; ++i) {
+        accumulator.accumulate(bytecode, accumulatorState());
+    }
+    inAccessor().reset(value::TagValueView::numberInt32(2));
+    accumulator.accumulate(bytecode, accumulatorState());
+
+    accumulator.finalize(bytecode, accumulatorState());
+    auto [tag, val] = accumulatorState().getViewOfValue();
+    ASSERT_EQ(tag, value::TypeTags::Array);
+    BSONArrayBuilder result;
+    bson::convertToBsonArr(result, value::ArrayEnumerator(tag, val));
+    ASSERT_BSONOBJ_EQ(BSON_ARRAY(1 << 2), result.arr());
+}
+
+TEST_F(HashAggAccumulatorTest, AddToSetHashAggAccumulatorIgnoresMissingInputsUnderCap) {
+    constexpr int64_t sizeCap = 32;
+    AddToSetHashAggAccumulator accumulator(
+        outSlot(), spillSlot(), makeVariable(inSlot()), boost::none, sizeCap);
+
+    vm::ByteCode bytecode;
+    accumulator.prepare(compileContext(), &accumulatorState());
+    accumulator.initialize(bytecode, accumulatorState());
+
+    inAccessor().reset(value::TagValueView::numberInt32(1));
+    accumulator.accumulate(bytecode, accumulatorState());
+    inAccessor().reset(value::TagValueView::nothing());
+    for (int i = 0; i < 100; ++i) {
+        accumulator.accumulate(bytecode, accumulatorState());
+    }
+    inAccessor().reset(value::TagValueView::numberInt32(2));
+    accumulator.accumulate(bytecode, accumulatorState());
+
+    accumulator.finalize(bytecode, accumulatorState());
+    auto [tag, val] = accumulatorState().getViewOfValue();
+    ASSERT_EQ(tag, value::TypeTags::Array);
+    ASSERT_BSONOBJ_EQ(BSON_ARRAY(1 << 2), sortSbeArray(tag, val));
+}
+
 TEST_F(HashAggAccumulatorTest, PushHashAggAccumulatorEnforcesCapSpilled) {
     int64_t sizeCap = 192;
     PushHashAggAccumulator accumulator(

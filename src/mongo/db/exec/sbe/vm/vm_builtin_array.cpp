@@ -177,6 +177,9 @@ void ByteCode::addToArrayCapped(value::Array& values,
                                 int64_t& valuesSize,
                                 value::TagValueMaybeOwned newElem,
                                 int32_t sizeCap) {
+    if (newElem.tag() == value::TypeTags::Nothing) {
+        return;
+    }
     int newElemSize = value::getApproximateSize(newElem.tag(), newElem.value());
     int64_t newSize = valuesSize + newElemSize;
     uassert(ErrorCodes::ExceededMemoryLimit,
