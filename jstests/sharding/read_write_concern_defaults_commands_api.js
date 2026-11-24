@@ -135,12 +135,16 @@ function verifyDefaultRWCommandsInvalidInput(conn) {
         }),
         ErrorCodes.BadValue,
     );
+    // 'afterOpTime' is no longer a supported readConcern field. On the current version it is
+    // rejected as an unknown field (IDLUnknownField). On last_lts it was a known field but
+    // rejected as a default read concern (BadValue).
+    // TODO SERVER-139102: Remove the BadValue fallback once v9.0 is no longer last-lts.
     assert.commandFailedWithCode(
         conn.adminCommand({
             setDefaultRWConcern: 1,
             defaultReadConcern: {level: "local", afterOpTime: {ts: Timestamp(50, 1), t: 1}},
         }),
-        ErrorCodes.BadValue,
+        [ErrorCodes.IDLUnknownField, ErrorCodes.BadValue],
     );
 }
 

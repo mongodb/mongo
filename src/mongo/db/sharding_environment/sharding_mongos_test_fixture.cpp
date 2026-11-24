@@ -238,9 +238,7 @@ void ShardingTestFixture::expectGetShards(const std::vector<ShardType>& shards) 
         ASSERT_BSONOBJ_EQ(query->getSort(), BSONObj());
         ASSERT_FALSE(query->getLimit().has_value());
 
-        checkReadConcern(request.cmdObj,
-                         VectorClock::kInitialComponentTime.asTimestamp(),
-                         repl::OpTime::kUninitializedTerm);
+        checkReadConcern(request.cmdObj, VectorClock::kInitialComponentTime.asTimestamp());
 
         std::vector<BSONObj> shardsToReturn;
 
@@ -343,9 +341,7 @@ void ShardingTestFixture::expectCount(const HostAndPort& configHost,
             return BSON("ok" << 1 << "n" << response.getValue());
         }
 
-        checkReadConcern(request.cmdObj,
-                         VectorClock::kInitialComponentTime.asTimestamp(),
-                         repl::OpTime::kUninitializedTerm);
+        checkReadConcern(request.cmdObj, VectorClock::kInitialComponentTime.asTimestamp());
 
         BSONObjBuilder responseBuilder;
         CommandHelpers::appendCommandStatusNoThrow(responseBuilder, response.getStatus());
@@ -363,8 +359,7 @@ void ShardingTestFixture::expectFindSendBSONObjVector(const HostAndPort& configH
 }
 
 void ShardingTestFixture::checkReadConcern(const BSONObj& cmdObj,
-                                           const Timestamp& expectedTS,
-                                           long long expectedTerm) const {
+                                           const Timestamp& expectedTS) const {
     auto readConcernElem = cmdObj[repl::ReadConcernArgs::kReadConcernFieldName];
     ASSERT_EQ(BSONType::object, readConcernElem.type());
 
@@ -373,24 +368,10 @@ void ShardingTestFixture::checkReadConcern(const BSONObj& cmdObj,
     ASSERT_THAT(readConcernObj[repl::ReadConcernArgs::kLevelFieldName].str(),
                 AnyOf(Eq("majority"), Eq("snapshot")));
 
-    auto afterOpTimeElem = readConcernObj[repl::ReadConcernArgs::kAfterOpTimeFieldName];
     auto afterClusterTimeElem = readConcernObj[repl::ReadConcernArgs::kAfterClusterTimeFieldName];
-    if (afterOpTimeElem.type() != BSONType::eoo) {
-        ASSERT_EQ(BSONType::eoo, afterClusterTimeElem.type());
-        ASSERT_EQ(BSONType::object, afterOpTimeElem.type());
+    ASSERT_EQ(BSONType::timestamp, afterClusterTimeElem.type());
 
-        auto afterOpTimeObj = afterOpTimeElem.Obj();
-
-        ASSERT_TRUE(afterOpTimeObj.hasField(repl::OpTime::kTimestampFieldName));
-        ASSERT_EQ(expectedTS, afterOpTimeObj[repl::OpTime::kTimestampFieldName].timestamp());
-        ASSERT_TRUE(afterOpTimeObj.hasField(repl::OpTime::kTermFieldName));
-        ASSERT_EQ(expectedTerm, afterOpTimeObj[repl::OpTime::kTermFieldName].numberLong());
-    } else {
-        ASSERT_EQ(BSONType::eoo, afterOpTimeElem.type());
-        ASSERT_EQ(BSONType::timestamp, afterClusterTimeElem.type());
-
-        ASSERT_EQ(expectedTS, afterClusterTimeElem.timestamp());
-    }
+    ASSERT_EQ(expectedTS, afterClusterTimeElem.timestamp());
 }
 
 std::unique_ptr<ShardingCatalogClient> ShardingTestFixture::makeShardingCatalogClient() {

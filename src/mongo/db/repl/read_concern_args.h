@@ -32,7 +32,9 @@ using namespace std::literals::string_view_literals;
 class [[MONGO_MOD_PUBLIC]] ReadConcernArgs {
 public:
     static constexpr std::string_view kReadConcernFieldName = "readConcern"sv;
-    static constexpr std::string_view kAfterOpTimeFieldName = ReadConcernIdl::kAfterOpTimeFieldName;
+    // Note: afterOpTime is no longer part of the wire protocol (removed from read_concern.idl), but
+    // the field name is retained for internal ReadConcernArgs usage and BSON construction.
+    static constexpr std::string_view kAfterOpTimeFieldName = "afterOpTime"sv;
     static constexpr std::string_view kAfterClusterTimeFieldName =
         ReadConcernIdl::kAfterClusterTimeFieldName;
     static constexpr std::string_view kAtClusterTimeFieldName =
@@ -100,11 +102,13 @@ public:
      *    filter: <Query Object>,
      *    readConcern: { // optional
      *      level: "[majority|local|linearizable|available|snapshot]",
-     *      afterOpTime: { ts: <timestamp>, term: <NumberLong> },
      *      afterClusterTime: <timestamp>,
      *      atClusterTime: <timestamp>
      *    }
      * }
+     *
+     * Note: 'afterOpTime' is no longer accepted on the wire, but ReadConcernArgs still temporarily
+     * supports it internally for read-your-writes style waits that need a real term.
      */
     Status initialize(const BSONObj& cmdObj) {
         return initialize(cmdObj[kReadConcernFieldName]);
@@ -139,7 +143,7 @@ public:
     MajorityReadMechanism getMajorityReadMechanism() const;
 
     /**
-     * Appends level, afterOpTime, and any other sub-fields in a 'readConcern' sub-object.
+     * Appends level and any other sub-fields in a 'readConcern' sub-object.
      */
     void appendInfo(BSONObjBuilder* builder) const;
 
@@ -185,7 +189,9 @@ public:
     }
 
     /**
-     * Returns the opTime. Deprecated: will be replaced with getArgsAfterClusterTime.
+     * Returns the opTime. Internal only: afterOpTime is no longer on the wire protocol, but
+     * ReadConcernArgs temporarily retains this for internal callers that need to wait on a real
+     * OpTime (with term).
      */
     boost::optional<OpTime> getArgsOpTime() const {
         return _opTime;
@@ -283,13 +289,14 @@ public:
 
 private:
     /**
-     * Appends level, afterOpTime, and the other "inner" fields of the read concern args.
+     * Appends level and the other "inner" fields of the read concern args.
      */
     void _appendInfoInner(BSONObjBuilder* builder) const;
 
     /**
-     *  Read data after the OpTime of an operation on this replica set. Deprecated.
-     *  The only user is for read-after-optime calls using the config server optime.
+     *  Read data after the OpTime of an operation on this replica set. Internal only:
+     *  afterOpTime is no longer on the wire protocol, but temporarily retained for internal callers
+     * that need a real term.
      */
     boost::optional<OpTime> _opTime;
     /**

@@ -15,22 +15,6 @@ namespace mongo {
 namespace repl {
 namespace {
 
-TEST(ReadAfterParse, OpTimeOnly) {
-    ReadConcernArgs readConcern;
-    ASSERT_OK(readConcern.initialize(
-        BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
-                    << BSON(ReadConcernArgs::kAfterOpTimeFieldName
-                            << BSON(OpTime::kTimestampFieldName << Timestamp(20, 30)
-                                                                << OpTime::kTermFieldName << 2)))));
-
-    ASSERT_TRUE(readConcern.getArgsOpTime());
-    ASSERT_TRUE(!readConcern.getArgsAfterClusterTime());
-    auto argsOpTime = readConcern.getArgsOpTime();
-    ASSERT_EQ(Timestamp(20, 30), argsOpTime->getTimestamp());
-    ASSERT_EQ(2, argsOpTime->getTerm());
-    ASSERT(ReadConcernLevel::kLocalReadConcern == readConcern.getLevel());
-}
-
 TEST(ReadAfterParse, AfterClusterTimeOnly) {
     ReadConcernArgs readConcern;
     auto afterClusterTime = LogicalTime(Timestamp(20, 30));
@@ -175,30 +159,15 @@ TEST(ReadAfterParse, LevelSnapshotOnly) {
         BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
                     << BSON(ReadConcernArgs::kLevelFieldName << "snapshot"))));
 
-    ASSERT_TRUE(!readConcern.getArgsOpTime());
     ASSERT_TRUE(!readConcern.getArgsAfterClusterTime());
     ASSERT_TRUE(!readConcern.getArgsAtClusterTime());
     ASSERT_TRUE(ReadConcernLevel::kSnapshotReadConcern == readConcern.getLevel());
-}
-
-TEST(ReadAfterParse, ReadCommittedFullSpecification) {
-    ReadConcernArgs readConcern;
-    auto afterClusterTime = LogicalTime(Timestamp(100, 200));
-    ASSERT_NOT_OK(readConcern.initialize(
-        BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
-                    << BSON(ReadConcernArgs::kAfterOpTimeFieldName
-                            << BSON(OpTime::kTimestampFieldName << Timestamp(20, 30)
-                                                                << OpTime::kTermFieldName << 2)
-                            << ReadConcernArgs::kAfterClusterTimeFieldName
-                            << afterClusterTime.asTimestamp() << ReadConcernArgs::kLevelFieldName
-                            << "majority"))));
 }
 
 TEST(ReadAfterParse, Empty) {
     ReadConcernArgs readConcern;
     ASSERT_OK(readConcern.initialize(BSON("find" << "test")));
 
-    ASSERT_TRUE(!readConcern.getArgsOpTime());
     ASSERT_TRUE(!readConcern.getArgsAfterClusterTime());
     ASSERT(ReadConcernLevel::kLocalReadConcern == readConcern.getLevel());
 }
@@ -228,51 +197,10 @@ TEST(ReadAfterParse, BadAtClusterTimeValue) {
                                       << ReadConcernArgs::kLevelFieldName << "snapshot"))));
 }
 
-TEST(ReadAfterParse, BadOpTimeType) {
-    ReadConcernArgs readConcern;
-    ASSERT_NOT_OK(
-        readConcern.initialize(BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
-                                           << BSON(ReadConcernArgs::kAfterOpTimeFieldName << 2))));
-}
-
 TEST(ReadAfterParse, OpTimeNotNeededForValidReadConcern) {
     ReadConcernArgs readConcern;
     ASSERT_OK(readConcern.initialize(
         BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName << BSONObj())));
-}
-
-TEST(ReadAfterParse, NoOpTimeTS) {
-    ReadConcernArgs readConcern;
-    ASSERT_NOT_OK(
-        readConcern.initialize(BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
-                                           << BSON(ReadConcernArgs::kAfterOpTimeFieldName
-                                                   << BSON(OpTime::kTimestampFieldName << 2)))));
-}
-
-TEST(ReadAfterParse, NoOpTimeTerm) {
-    ReadConcernArgs readConcern;
-    ASSERT_NOT_OK(
-        readConcern.initialize(BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
-                                           << BSON(ReadConcernArgs::kAfterOpTimeFieldName
-                                                   << BSON(OpTime::kTermFieldName << 2)))));
-}
-
-TEST(ReadAfterParse, BadOpTimeTSType) {
-    ReadConcernArgs readConcern;
-    ASSERT_NOT_OK(readConcern.initialize(
-        BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
-                    << BSON(ReadConcernArgs::kAfterOpTimeFieldName
-                            << BSON(OpTime::kTimestampFieldName << BSON("x" << 1)
-                                                                << OpTime::kTermFieldName << 2)))));
-}
-
-TEST(ReadAfterParse, BadOpTimeTermType) {
-    ReadConcernArgs readConcern;
-    ASSERT_NOT_OK(readConcern.initialize(
-        BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
-                    << BSON(ReadConcernArgs::kAfterOpTimeFieldName
-                            << BSON(OpTime::kTimestampFieldName
-                                    << Timestamp(1, 0) << OpTime::kTermFieldName << "y")))));
 }
 
 TEST(ReadAfterParse, BadLevelType) {
@@ -295,6 +223,37 @@ TEST(ReadAfterParse, BadOption) {
         BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName << BSON("asdf" << 1))));
 }
 
+TEST(ReadAfterParse, AfterOpTimeRejected) {
+    // 'afterOpTime' was removed from the IDL (SERVER-29729). It must be rejected as an unknown
+    // field at parse time, regardless of what other valid fields are present.
+    ReadConcernArgs readConcern;
+    ASSERT_EQ(ErrorCodes::IDLUnknownField,
+              readConcern.initialize(
+                  BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
+                              << BSON("afterOpTime"
+                                      << BSON(OpTime::kTimestampFieldName
+                                              << Timestamp(20, 30) << OpTime::kTermFieldName << 2)
+                                      << ReadConcernArgs::kLevelFieldName << "majority"))));
+}
+
+TEST(ReadAfterParse, InternalOpTimeConstructorRoundTrip) {
+    // afterOpTime is no longer on the wire protocol, but ReadConcernArgs still supports it
+    // internally for callers that need a real term. Verify the constructor and getTargetOpTime()
+    // preserve the term.
+    ReadConcernArgs readConcern(OpTime(Timestamp(20, 30), 2),
+                                ReadConcernLevel::kMajorityReadConcern);
+    ASSERT_TRUE(readConcern.getArgsOpTime());
+    ASSERT_TRUE(!readConcern.getArgsAfterClusterTime());
+    auto argsOpTime = readConcern.getArgsOpTime();
+    ASSERT_EQ(Timestamp(20, 30), argsOpTime->getTimestamp());
+    ASSERT_EQ(2, argsOpTime->getTerm());
+    ASSERT(ReadConcernLevel::kMajorityReadConcern == readConcern.getLevel());
+
+    auto targetOpTime = readConcern.getTargetOpTime();
+    ASSERT_EQ(Timestamp(20, 30), targetOpTime.getTimestamp());
+    ASSERT_EQ(2, targetOpTime.getTerm());
+}
+
 TEST(ReadAfterParse, AtClusterTimeAndAfterClusterTime) {
     ReadConcernArgs readConcern;
     auto clusterTime = LogicalTime(Timestamp(20, 30));
@@ -305,17 +264,6 @@ TEST(ReadAfterParse, AtClusterTimeAndAfterClusterTime) {
                                       << clusterTime.asTimestamp()
                                       << ReadConcernArgs::kAfterClusterTimeFieldName
                                       << clusterTime.asTimestamp()
-                                      << ReadConcernArgs::kLevelFieldName << "snapshot"))));
-}
-
-TEST(ReadAfterParse, AfterOpTimeAndLevelSnapshot) {
-    ReadConcernArgs readConcern;
-    ASSERT_EQ(ErrorCodes::InvalidOptions,
-              readConcern.initialize(
-                  BSON("find" << "test" << ReadConcernArgs::kReadConcernFieldName
-                              << BSON(ReadConcernArgs::kAfterOpTimeFieldName
-                                      << BSON(OpTime::kTimestampFieldName
-                                              << Timestamp(20, 30) << OpTime::kTermFieldName << 2)
                                       << ReadConcernArgs::kLevelFieldName << "snapshot"))));
 }
 
@@ -338,19 +286,6 @@ TEST(ReadAfterSerialize, AfterClusterTimeOnly) {
     BSONObj expectedObj(BSON(
         ReadConcernArgs::kReadConcernFieldName
         << BSON(ReadConcernArgs::kAfterClusterTimeFieldName << afterClusterTime.asTimestamp())));
-
-    ASSERT_BSONOBJ_EQ(expectedObj, builder.done());
-}
-
-TEST(ReadAfterSerialize, AfterOpTimeOnly) {
-    BSONObjBuilder builder;
-    ReadConcernArgs readConcern(OpTime(Timestamp(20, 30), 2), boost::none);
-    readConcern.appendInfo(&builder);
-
-    BSONObj expectedObj(BSON(ReadConcernArgs::kReadConcernFieldName
-                             << BSON(ReadConcernArgs::kAfterOpTimeFieldName << BSON(
-                                         OpTime::kTimestampFieldName
-                                         << Timestamp(20, 30) << OpTime::kTermFieldName << 2))));
 
     ASSERT_BSONOBJ_EQ(expectedObj, builder.done());
 }
@@ -380,21 +315,6 @@ TEST(ReadAfterSerialize, iAfterCLusterTimeAndLevel) {
     ASSERT_BSONOBJ_EQ(expectedObj, builder.done());
 }
 
-TEST(ReadAfterSerialize, AfterOpTimeAndLevel) {
-    BSONObjBuilder builder;
-    ReadConcernArgs readConcern(OpTime(Timestamp(20, 30), 2),
-                                ReadConcernLevel::kMajorityReadConcern);
-    readConcern.appendInfo(&builder);
-
-    BSONObj expectedObj(BSON(ReadConcernArgs::kReadConcernFieldName << BSON(
-                                 ReadConcernArgs::kLevelFieldName
-                                 << "majority" << ReadConcernArgs::kAfterOpTimeFieldName
-                                 << BSON(OpTime::kTimestampFieldName
-                                         << Timestamp(20, 30) << OpTime::kTermFieldName << 2))));
-
-    ASSERT_BSONOBJ_EQ(expectedObj, builder.done());
-}
-
 TEST(ReadAfterSerialize, AtClusterTimeAndLevelSnapshot) {
     BSONObjBuilder builder;
     ReadConcernArgs readConcern;
@@ -414,7 +334,6 @@ TEST(ReadAfterSerialize, AtClusterTimeAndLevelSnapshot) {
 
     ASSERT_BSONOBJ_EQ(expectedObj, builder.done());
 }
-
 
 }  // unnamed namespace
 }  // namespace repl

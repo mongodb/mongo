@@ -817,14 +817,6 @@ TEST_F(ReadWriteConcernDefaultsTestWithClusterTime,
 
 TEST_F(ReadWriteConcernDefaultsTestWithClusterTime,
        TestGenerateNewCWRWCToBeSavedOnDiskInvalidReadConcernFields) {
-    ASSERT_THROWS_CODE(
-        rwcd().generateNewCWRWCToBeSavedOnDisk(
-            operationContext(),
-            repl::ReadConcernArgs::fromBSONThrows(BSON("level" << "local"
-                                                               << "afterOpTime" << repl::OpTime())),
-            boost::none),
-        AssertionException,
-        ErrorCodes::BadValue);
     ASSERT_THROWS_CODE(rwcd().generateNewCWRWCToBeSavedOnDisk(
                            operationContext(),
                            repl::ReadConcernArgs::fromBSONThrows(BSON("level" << "local"

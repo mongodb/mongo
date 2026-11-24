@@ -121,11 +121,9 @@ protected:
     void shutdownExecutor();
 
     /**
-     * Checks that the given command has the expected settings for read after opTime.
+     * Checks that the given command has the expected settings for read after clusterTime.
      */
-    void checkReadConcern(const BSONObj& cmdObj,
-                          const Timestamp& expectedTS,
-                          long long expectedTerm) const;
+    void checkReadConcern(const BSONObj& cmdObj, const Timestamp& expectedTS) const;
 
     /**
      * Mocks an error cursor response from a remote with the given 'status'.

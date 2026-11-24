@@ -92,16 +92,18 @@ let badCmd = assert.commandFailed(
 assert.eq(badCmd.errmsg, "cannot satisfy linearizable read concern on non-primary node");
 assert.eq(badCmd.code, ErrorCodes.NotWritablePrimary);
 
-// This fails because you cannot specify 'afterOpTime' for linearizable read.
-let opTimeCmd = assert.commandFailed(
+// This fails because 'afterOpTime' is no longer a supported readConcern field. On the current
+// version it is rejected as an unknown field (IDLUnknownField). On last_lts it was a known field
+// but rejected when combined with linearizable (FailedToParse).
+// TODO SERVER-139102: Remove the FailedToParse fallback once v9.0 is no longer last-lts.
+assert.commandFailedWithCode(
     primary.getDB("test").runCommand({
         "find": "foo",
         readConcern: {level: "linearizable", "afterOpTime": {ts: Timestamp(1, 2), t: 1}},
         "maxTimeMS": 60000,
     }),
+    [ErrorCodes.IDLUnknownField, ErrorCodes.FailedToParse],
 );
-assert.eq(opTimeCmd.errmsg, "afterOpTime not compatible with linearizable read concern");
-assert.eq(opTimeCmd.code, ErrorCodes.FailedToParse);
 
 // A $out aggregation is not allowed with readConcern level "linearizable".
 assert.throwsWithCode(

@@ -1,7 +1,7 @@
 /**
  * Test basic read committed maxTimeMS timeout while waiting for a committed snapshot:
- *  - Reads with an 'afterOpTime' snapshot >= current time should be able to see things that
- *    happened before or at that opTime.
+ *  - Reads with an 'afterClusterTime' snapshot >= current time should be able to see things that
+ *    happened before or at that clusterTime.
  *  - Reads should time out if there are no snapshots available on secondary.
  *
  * @tags: [requires_majority_read_concern]
@@ -53,14 +53,18 @@ let res = primary.getDB(name).runCommand(
 );
 assert.commandWorked(res);
 
-// We need to propagate the lastOpVisible from the primary as afterOpTime in the secondaries to
-// ensure we wait for the write to be in the majority committed view.
+// We need to propagate the lastOpVisible from the primary as afterClusterTime in the secondaries
+// to ensure we wait for the write to be in the majority committed view.
 let lastOp = res["$replData"].lastOpVisible;
+
+// Wait for replication to ensure the secondary's gossiped clusterTime has caught up to the
+// primary's lastOpVisible timestamp.
+replTest.awaitReplication();
 
 // Timeout is based on heartbeat timeout.
 assert.commandWorked(
     healthySecondary.getDB(name).foo.runCommand("find", {
-        "readConcern": {"level": "majority", "afterOpTime": lastOp},
+        "readConcern": {"level": "majority", "afterClusterTime": lastOp.ts},
         "maxTimeMS": 10 * 1000,
     }),
 );

@@ -1614,11 +1614,6 @@ StatusWith<repl::ReadConcernArgs> ExecCommandDatabase::_extractReadConcern(
                     "'snapshot' in "
                     "order to run in a transaction"};
         }
-        if (readConcernArgs.getArgsOpTime()) {
-            return {ErrorCodes::InvalidOptions,
-                    fmt::format("The readConcern cannot specify '{}' in a transaction",
-                                repl::ReadConcernArgs::kAfterOpTimeFieldName)};
-        }
     }
 
     // Otherwise, if there is a read concern present - either user-specified or from the default -

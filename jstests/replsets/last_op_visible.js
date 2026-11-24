@@ -1,7 +1,7 @@
 // Test the populating lastOpVisible field of the ReplSetMetadata.
 // First we do a writeConcern-free write and ensure that a local read will return the same
-// lastOpVisible, and that majority read with afterOpTime of lastOpVisible will return it as well.
-// We then confirm that a writeConcern majority write will be seen as the lastVisibleOp by a
+// lastOpVisible, and that majority read with afterClusterTime of lastOpVisible will return it as
+// well. We then confirm that a writeConcern majority write will be seen as the lastVisibleOp by a
 // majority read.
 // @tags: [requires_majority_read_concern]
 import {ReplSetTest} from "jstests/libs/replsettest.js";
@@ -23,11 +23,11 @@ res = primary.getDB(name).runCommand({find: name, readConcern: {level: "local"},
 assert.commandWorked(res);
 assert.eq(last_op_visible, res["$replData"].lastOpVisible);
 
-// A majority readConcern with afterOpTime: lastOpVisible should also return the same
+// A majority readConcern with afterClusterTime: lastOpVisible should also return the same
 // lastVisibleOp.
 res = primary.getDB(name).runCommand({
     find: name,
-    readConcern: {level: "majority", afterOpTime: last_op_visible},
+    readConcern: {level: "majority", afterClusterTime: last_op_visible.ts},
     $replData: 1,
 });
 assert.commandWorked(res);

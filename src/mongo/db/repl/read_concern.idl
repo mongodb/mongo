@@ -31,13 +31,6 @@ structs:
             level:
                 type: ReadConcernLevel
                 optional: true
-            afterOpTime:
-                description:
-                    "Read data after the OpTime of an operation on this replica set.
-                    Deprecated. The only user is for read-after-optime calls using the
-                    config server optime."
-                type: optime
-                optional: true
             afterClusterTime:
                 description: Read data after cluster-wide cluster time.
                 type: logicalTime
@@ -60,15 +53,3 @@ structs:
                 type: bool
                 cpp_name: waitLastStableRecoveryTimestamp
                 optional: true
-
-server_parameters:
-    allowDeprecatedAfterOpTimeReadConcern:
-        description: >-
-            Permit clients to send the deprecated readConcern.afterOpTime argument. When false,
-            the server rejects that argument on requests received from clients. Intended only as a
-            temporary escape hatch for deployments that still depend on it.
-        set_at: [startup, runtime]
-        cpp_vartype: AtomicWord<bool>
-        cpp_varname: gAllowDeprecatedAfterOpTimeReadConcern
-        default: false
-        redact: false

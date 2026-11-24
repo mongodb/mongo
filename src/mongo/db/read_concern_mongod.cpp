@@ -311,11 +311,6 @@ Status waitForReadConcernImpl(OperationContext* opCtx,
                     "node needs to be a replica set member to use read concern"};
         }
 
-        if (readConcernArgs.getArgsOpTime()) {
-            return {ErrorCodes::FailedToParse,
-                    "afterOpTime not compatible with linearizable read concern"};
-        }
-
         if (!replCoord->getMemberState().primary()) {
             return {ErrorCodes::NotWritablePrimary,
                     "cannot satisfy linearizable read concern on non-primary node"};

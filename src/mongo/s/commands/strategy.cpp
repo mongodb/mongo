@@ -905,13 +905,6 @@ Status ParseAndRunCommand::RunInvocation::_setup() {
             return appendStatusToReplyAndSkipCommandExecution(
                 {ErrorCodes::InvalidOptions, errorMsg});
         }
-        if (readConcernArgs.getArgsOpTime()) {
-            const std::string errorMsg =
-                fmt::format("The readConcern cannot specify '{}' in a transaction",
-                            repl::ReadConcernArgs::kAfterOpTimeFieldName);
-            return appendStatusToReplyAndSkipCommandExecution(
-                {ErrorCodes::InvalidOptions, errorMsg});
-        }
     }
 
     // Otherwise, if there is a read concern present - either user-specified or the default - then

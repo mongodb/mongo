@@ -91,11 +91,17 @@ assert.commandWorked(
 );
 assert.commandWorked(session.commitTransaction_forTesting());
 
-// readConcern 'snapshot' is not allowed with 'afterOpTime'.
+// readConcern 'snapshot' with the now-removed 'afterOpTime' field is rejected at parse time.
+// On the current version it is rejected as an unknown field (IDLUnknownField). On last_lts it
+// was a known field but rejected when combined with snapshot (InvalidOptions).
+// TODO SERVER-139102: Remove the InvalidOptions fallback once v9.0 is no longer last-lts.
 session.startTransaction({
     readConcern: {level: "snapshot", afterOpTime: {ts: Timestamp(1, 2), t: 1}},
 });
-assert.commandFailedWithCode(sessionDb.runCommand({find: collName}), ErrorCodes.InvalidOptions);
+assert.commandFailedWithCode(sessionDb.runCommand({find: collName}), [
+    ErrorCodes.IDLUnknownField,
+    ErrorCodes.InvalidOptions,
+]);
 assert.commandFailedWithCode(session.abortTransaction_forTesting(), ErrorCodes.NoSuchTransaction);
 session.endSession();
 

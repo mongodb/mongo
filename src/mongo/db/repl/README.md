@@ -709,12 +709,6 @@ chunk that has been moved a long time ago and modified on another shard.
 
 Available read concern is not allowed to be used with causally consistent sessions or transactions.
 
-**afterOpTime** is another read concern option, only used internally, only for config servers as
-replica sets. **Read after optime** means that the read will block until the node has replicated
-writes after a certain OpTime. This means that if read concern local is specified it will wait until
-the local snapshot is beyond the specified OpTime. If read concern majority is specified it will
-wait until the committed snapshot is beyond the specified OpTime.
-
 **afterClusterTime** is a read concern option used for supporting **causal consistency**.
 
 <!-- TODO: link to the Causal Consistency section of the Sharding Architecture Guide -->

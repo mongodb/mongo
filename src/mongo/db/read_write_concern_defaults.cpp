@@ -70,10 +70,6 @@ void ReadWriteConcernDefaults::checkSuitabilityAsDefault(const ReadConcern& rc) 
                           << "' is not suitable for the default read concern",
             isSuitableReadConcernLevel(rc.getLevel()));
     uassert(ErrorCodes::BadValue,
-            str::stream() << "'" << ReadConcern::kAfterOpTimeFieldName
-                          << "' is not suitable for the default read concern",
-            !rc.getArgsOpTime());
-    uassert(ErrorCodes::BadValue,
             str::stream() << "'" << ReadConcern::kAfterClusterTimeFieldName
                           << "' is not suitable for the default read concern",
             !rc.getArgsAfterClusterTime());

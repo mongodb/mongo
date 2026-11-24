@@ -7,7 +7,6 @@
 #include "mongo/bson/bsontypes.h"
 #include "mongo/bson/util/bson_extract.h"
 #include "mongo/db/logical_time.h"
-#include "mongo/db/repl/bson_extract_optime.h"
 #include "mongo/db/repl/read_concern_gen.h"
 #include "mongo/db/repl/read_concern_level.h"
 #include "mongo/idl/idl_parser.h"
@@ -54,9 +53,6 @@ ReadConcernArgs::ReadConcernArgs(boost::optional<LogicalTime> afterClusterTime,
       _specified(_afterClusterTime || _level) {}
 
 Status ReadConcernArgs::parse(ReadConcernIdl inner) {
-    if (auto& opTime = inner.getAfterOpTime()) {
-        _opTime = *opTime;
-    }
     _afterClusterTime = inner.getAfterClusterTime();
     _atClusterTime = inner.getAtClusterTime();
     if (auto level = inner.getLevel()) {
@@ -83,9 +79,8 @@ Status ReadConcernArgs::parse(ReadConcernIdl inner) {
 Status ReadConcernArgs::validate() const {
     if (_afterClusterTime && _opTime) {
         return Status(ErrorCodes::InvalidOptions,
-                      str::stream()
-                          << "Can not specify both " << ReadConcernIdl::kAfterClusterTimeFieldName
-                          << " and " << ReadConcernIdl::kAfterOpTimeFieldName);
+                      str::stream() << "Can not specify both " << kAfterClusterTimeFieldName
+                                    << " and " << kAfterOpTimeFieldName);
     }
 
     if (_afterClusterTime && _atClusterTime) {
@@ -242,7 +237,6 @@ ReadConcernArgs::MajorityReadMechanism ReadConcernArgs::getMajorityReadMechanism
 ReadConcernIdl ReadConcernArgs::toReadConcernIdl() const {
     ReadConcernIdl rc;
     rc.setLevel(_level);
-    rc.setAfterOpTime(_opTime);
     rc.setAfterClusterTime(_afterClusterTime);
     rc.setAtClusterTime(_atClusterTime);
     if (_allowTransactionTableSnapshot) {

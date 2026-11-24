@@ -85,7 +85,10 @@ session.startTransaction({readConcern: {atClusterTime: clusterTime}});
 assert.commandFailedWithCode(sessionDb.runCommand({find: collName}), ErrorCodes.InvalidOptions);
 assert.commandFailedWithCode(session.abortTransaction_forTesting(), ErrorCodes.NoSuchTransaction);
 
-// 'atClusterTime' cannot be used with 'afterOpTime'.
+// 'atClusterTime' cannot be used with the now-removed 'afterOpTime' field.
+// On the current version 'afterOpTime' is rejected as an unknown field (IDLUnknownField). On
+// last_lts it was a known field but rejected when combined with snapshot (InvalidOptions).
+// TODO SERVER-139102: Remove the InvalidOptions fallback once v9.0 is no longer last-lts.
 session.startTransaction({
     readConcern: {
         level: "snapshot",
@@ -93,7 +96,10 @@ session.startTransaction({
         afterOpTime: {ts: Timestamp(1, 2), t: 1},
     },
 });
-assert.commandFailedWithCode(sessionDb.runCommand({find: collName}), ErrorCodes.InvalidOptions);
+assert.commandFailedWithCode(sessionDb.runCommand({find: collName}), [
+    ErrorCodes.IDLUnknownField,
+    ErrorCodes.InvalidOptions,
+]);
 assert.commandFailedWithCode(session.abortTransaction_forTesting(), ErrorCodes.NoSuchTransaction);
 
 // 'atClusterTime' cannot be used with 'afterClusterTime'.

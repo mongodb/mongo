@@ -74,7 +74,7 @@ function saveDoc(state) {
 function doDirtyRead(lastOp) {
     log("doing dirty read for lastOp:" + tojson(lastOp));
     let res = collSecondary.runCommand("find", {
-        "readConcern": {"level": "local", "afterOpTime": lastOp},
+        "readConcern": {"level": "local", "afterClusterTime": lastOp.ts},
         "maxTimeMS": replTest.timeoutMS,
     });
     assert.commandWorked(res);
@@ -85,7 +85,7 @@ function doDirtyRead(lastOp) {
 function doCommittedRead(lastOp) {
     log("doing committed read for optime: " + tojson(lastOp));
     let res = collSecondary.runCommand("find", {
-        "readConcern": {"level": "majority", "afterOpTime": lastOp},
+        "readConcern": {"level": "majority", "afterClusterTime": lastOp.ts},
         "maxTimeMS": replTest.timeoutMS,
     });
     assert.commandWorked(res);

@@ -77,9 +77,7 @@ protected:
                       NamespaceString::kConfigSettingsNamespace);
             ASSERT_BSONOBJ_EQ(findCommand->getFilter(), BSON("_id" << key));
 
-            checkReadConcern(request.cmdObj,
-                             VectorClock::kInitialComponentTime.asTimestamp(),
-                             repl::OpTime::kUninitializedTerm);
+            checkReadConcern(request.cmdObj, VectorClock::kInitialComponentTime.asTimestamp());
 
             if (!result.isOK()) {
                 return StatusWith<vector<BSONObj>>(result.getStatus());
