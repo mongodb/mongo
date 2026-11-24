@@ -832,8 +832,6 @@ common:windows-cross-x86_64 --remote_download_regex=.*\.(a|exe|dll|lib|rlib|rmet
 # Keep source-warning compatibility limited to Windows cross builds. Benchmark range-loop
 # variables only advance the iterator; keep unused-variable diagnostics enabled in server code.
 build:windows-cross-x86_64 --per_file_copt=src/mongo/.*_bm(_fixture)?[.]cpp$@-Wno-unused-variable
-# Google Benchmark intentionally checks non-standard-layout offsets and retains a dead sum.
-build:windows-cross-x86_64 --per_file_copt=src/third_party/benchmark/dist/src/.*[.]cc$@-Wno-invalid-offsetof
 
 # Cross-compile Linux s390x/ppc64le from the host Bazel process. Compile and
 # tool-generation actions execute on Linux x86_64/aarch64 RBE workers; the

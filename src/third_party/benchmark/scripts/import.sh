@@ -7,18 +7,16 @@ IFS=$'\n\t'
 
 NAME="benchmark"
 
-VERSION="mongo/v1.5.2"
+VERSION="mongo/v1.5.3"
 
 LIB_GIT_URL="https://github.com/mongodb-forks/benchmark.git"
 LIB_GIT_DIR=$(mktemp -d /tmp/import-benchmark.XXXXXX)
 
-trap "rm -rf $LIB_GIT_DIR" EXIT
-
-DIST=$(git rev-parse --show-toplevel)/src/third_party/$NAME/dist
-git clone "$LIB_GIT_URL" $LIB_GIT_DIR
-git -C $LIB_GIT_DIR checkout $VERSION
+trap 'rm -rf "$LIB_GIT_DIR"' EXIT
 
 DEST_DIR=$(git rev-parse --show-toplevel)/src/third_party/$NAME
+DIST=$DEST_DIR/dist
+git clone --depth 1 --branch "$VERSION" "$LIB_GIT_URL" "$LIB_GIT_DIR"
 
 SUBDIR_WHITELIST=(
     src
@@ -29,6 +27,9 @@ SUBDIR_WHITELIST=(
 
 for subdir in ${SUBDIR_WHITELIST[@]}
 do
-    [[ -d $LIB_GIT_DIR/$subdir ]] && mkdir -p $DIST/$subdir
-    cp -Trp $LIB_GIT_DIR/$subdir $DIST/$subdir
+    parent="$(dirname "$subdir")"
+    mkdir -p "$DIST/$parent"
+    cp -Rp "$LIB_GIT_DIR/$subdir" "$DIST/$parent/"
 done
+
+find "$DIST" -name CMakeLists.txt -delete
