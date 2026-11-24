@@ -42,6 +42,38 @@ function target_prefix() {
     jq --raw-output '.id.testResult as $id | .testResult | "\(($id.label | ltrimstr("//") | gsub(":";"\/")))/shard_\($id.shard)"' <<<$1
 }
 
+# Downloads one blob from EngFlow, retrying on any curl failure.
+#
+# A single transient network error (e.g. "curl: (35) Send failure: Connection reset by peer") would
+# otherwise leave the shard without its test.outputs zip and report, so the shard is recorded as
+# NO_REPORT and the target's result task fails even though every test passed. curl's own --retry
+# does not cover connection resets, and --retry-all-errors needs curl >= 7.71 (RHEL 8 has 7.61),
+# so retry in bash instead.
+function download_with_retry() {
+    local output=$1
+    local uri=$2
+    local max_attempts=5
+    local attempt=1
+    local delay=2
+
+    while true; do
+        # --fail turns HTTP errors into a non-zero exit instead of saving the error body as the file.
+        if curl --silent --show-error --fail --connect-timeout 10 \
+            --cert "$ENGFLOW_CERT" --key "$ENGFLOW_KEY" --output "$output" "$uri"; then
+            return 0
+        fi
+        rm -f "$output"
+        if [[ "$attempt" -ge "$max_attempts" ]]; then
+            echo "  Giving up on $output after $max_attempts attempts" >&2
+            return 1
+        fi
+        echo "  Download of $output failed (attempt $attempt of $max_attempts), retrying in ${delay}s" >&2
+        sleep "$delay"
+        attempt=$((attempt + 1))
+        delay=$((delay * 2))
+    done
+}
+
 # Downloads the test outputs from EngFlow for a given test result record.
 function download_outputs() {
     local test_result=$1
@@ -76,7 +108,7 @@ function download_outputs() {
                 https_uri="$uri"
             fi
             echo "  Downloading: $name"
-            curl --silent --show-error --cert "$ENGFLOW_CERT" --key "$ENGFLOW_KEY" --output "$name" "$https_uri"
+            download_with_retry "$name" "$https_uri"
         fi
     done
 }
