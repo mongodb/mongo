@@ -797,7 +797,6 @@ TEST_F(TsSbeValueTest, VerifyDecompressedBlockType) {
 
         auto decompressedInternalBlock = tsBlock->decompressedBlock_forTest();
         ASSERT(decompressedInternalBlock);
-        std::cout << "ian: " << typeid(*decompressedInternalBlock).name() << std::endl;
         ASSERT(dynamic_cast<value::Int32Block*>(decompressedInternalBlock));
     }
 }
