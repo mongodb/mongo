@@ -225,6 +225,9 @@ function bazel_test_results::display_test_summary() {
         "NO_REPORT")
             echo "  ✗ ${shard}: NO REPORT (no tests may have been run)"
             ;;
+        "DOWNLOAD_FAILED")
+            echo "  ✗ ${shard}: DOWNLOAD FAILED (could not fetch its results from EngFlow, its tests may have passed)"
+            ;;
         esac
     done
 
@@ -279,6 +282,9 @@ function bazel_test_results::record_shard_status() {
     else
         if [[ "${is_timeout_flag}" -eq 1 ]]; then
             _statuses+=("TIMEOUT")
+            _counts+=("0/0")
+        elif [[ -e download_failed ]]; then
+            _statuses+=("DOWNLOAD_FAILED")
             _counts+=("0/0")
         else
             _statuses+=("NO_REPORT")

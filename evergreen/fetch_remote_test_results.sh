@@ -108,7 +108,11 @@ function download_outputs() {
                 https_uri="$uri"
             fi
             echo "  Downloading: $name"
-            download_with_retry "$name" "$https_uri"
+            # Flag a lost outputs zip, which holds the report, for record_shard_status. In a file, as
+            # this loop is a pipeline subshell.
+            if ! download_with_retry "$name" "$https_uri" && [[ "$name" == *.zip ]]; then
+                touch download_failed
+            fi
         fi
     done
 }
@@ -295,16 +299,24 @@ bazel_test_results::display_test_summary shard_names shard_statuses shard_test_c
 
 bazel_test_results::combine_metrics
 
+# A shard whose results couldn't be downloaded says nothing about its tests, so report it as a
+# failing test of its own: the task then shows why it failed, rather than failing with no failed test.
+if printf '%s\n' "${shard_statuses[@]}" | grep -qx DOWNLOAD_FAILED; then
+    jq --null-input 'now as $t | {results: [{status: "fail", exit_code: 1, start: $t, end: $t,
+        test_file: "INFRASTRUCTURE FAILURE: could not download test results from EngFlow"}]}' \
+        >"${workdir}/results/report_download_failed.json"
+fi
+
 failures=$(bazel_test_results::combine_reports)
 
 write_bazel_invocation
 
 write_engflow_links
 
-# Check for system-level failures (TIMEOUT or NO_REPORT)
+# Check for system-level failures (TIMEOUT, NO_REPORT or DOWNLOAD_FAILED)
 for status in "${shard_statuses[@]}"; do
-    if [[ "$status" == "TIMEOUT" || "$status" == "NO_REPORT" ]]; then
-        echo "Error: One or more shards had TIMEOUT or NO_REPORT status. Not all tests ran or were reported." >&2
+    if [[ "$status" == "TIMEOUT" || "$status" == "NO_REPORT" || "$status" == "DOWNLOAD_FAILED" ]]; then
+        echo "Error: One or more shards had TIMEOUT, NO_REPORT or DOWNLOAD_FAILED status. Not all tests ran or were reported." >&2
         bazel_test_results::write_test_failures_expansion
         exit 1
     fi
