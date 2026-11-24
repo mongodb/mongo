@@ -24,8 +24,31 @@ Config = namedtuple(
         "run_powercycle_vars",
         "build_variant",
         "distro",
+        "assignment_tag",
     ],
 )
+
+DEFAULT_ASSIGNMENT_TAG = "assigned_to_jira_team_devprod_test_infrastructure"
+
+
+class TaggedTask(Task):
+    """A shrub Task that also emits evergreen tags."""
+
+    def __init__(
+        self,
+        name: str,
+        commands: list,
+        dependencies: set[TaskDependency] | None = None,
+        tags: list[str] | None = None,
+    ) -> None:
+        super().__init__(name, commands, dependencies)
+        self.tags = tags or []
+
+    def as_dict(self) -> dict[str, Any]:
+        obj = super().as_dict()
+        if self.tags:
+            obj["tags"] = self.tags
+        return obj
 
 
 def make_config(expansions_file: Any) -> Config:
@@ -54,7 +77,7 @@ def make_config(expansions_file: Any) -> Config:
     }
     build_variant = expansions.get("build_variant")
     distro = expansions.get("distro_id")
-
+    assignment_tag = DEFAULT_ASSIGNMENT_TAG
     return Config(
         current_task_name,
         task_names,
@@ -65,6 +88,7 @@ def make_config(expansions_file: Any) -> Config:
         run_powercycle_vars,
         build_variant,
         distro,
+        assignment_tag,
     )
 
 
@@ -120,10 +144,11 @@ def main(
 
         sub_tasks.update(
             {
-                Task(
+                TaggedTask(
                     name_generated_task(task_name, index, config.num_tasks, config.build_variant),
                     commands,
                     task_dependency,
+                    tags=[config.assignment_tag],
                 )
                 for index in range(config.num_tasks)
             }
