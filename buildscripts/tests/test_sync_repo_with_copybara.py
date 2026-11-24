@@ -3704,6 +3704,7 @@ class TestCopybaraConfigHelpers(CopybaraTestCase):
             )
             self.assertIn("--entrypoint", prepared.docker_command)
             self.assertIn("/bin/sh", prepared.docker_command)
+            self.assertIn(sync_repo_with_copybara.COPYBARA_DOCKER_IMAGE, prepared.docker_command)
             self.assertIn("-c", prepared.docker_command)
             self.assertIn(
                 sync_repo_with_copybara.shell_quote(
@@ -5034,7 +5035,7 @@ class TestBlockedBranches(CopybaraTestCase):
 
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_evergreen_api")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_copybara_tokens")
-    @patch("buildscripts.copybara.sync_repo_with_copybara.ensure_copybara_checkout_and_image")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.pull_copybara_image")
     @patch("buildscripts.copybara.sync_repo_with_copybara.read_config_file")
     def test_main_returns_success_before_sync_setup_when_all_requests_are_blocked(
         self, mock_read_config, mock_image, mock_tokens, mock_get_api
@@ -5063,7 +5064,7 @@ class TestBlockedBranches(CopybaraTestCase):
                     patch(f"{module}.get_copybara_tokens") as mock_tokens,
                     patch(f"{module}.get_local_copybara_config_bundle") as mock_bundle,
                     patch(f"{module}.ensure_generated_copybara_evergreen_is_current"),
-                    patch(f"{module}.ensure_copybara_checkout_and_image") as mock_image,
+                    patch(f"{module}.pull_copybara_image") as mock_image,
                     patch(f"{module}.create_mongodb_bot_gitconfig"),
                     patch(f"{module}.get_test_workflow_base_revision", return_value="base-sha"),
                     patch(f"{module}.resolve_test_workflow_baseline") as mock_baseline,
@@ -5148,7 +5149,7 @@ class TestBlockedBranches(CopybaraTestCase):
                 patch(f"{module}.get_local_copybara_config_bundle") as mock_bundle,
                 patch(f"{module}.get_configured_copybara_urls") as mock_urls,
                 patch(f"{module}.ensure_generated_copybara_evergreen_is_current"),
-                patch(f"{module}.ensure_copybara_checkout_and_image"),
+                patch(f"{module}.pull_copybara_image") as mock_pull_image,
                 patch(f"{module}.create_mongodb_bot_gitconfig"),
                 patch(f"{module}.get_remote_branch_head", return_value="source-sha") as mock_head,
                 patch(f"{module}.get_sync_branch_target_ref", return_value=None),
@@ -5189,6 +5190,7 @@ class TestBlockedBranches(CopybaraTestCase):
 
                 sync_repo_with_copybara.main()
 
+                mock_pull_image.assert_called_once_with()
                 mock_prepare.assert_called_once()
                 self.assertEqual(mock_prepare.call_args.kwargs["branch"], "master")
                 mock_sync.assert_called_once()
@@ -5202,6 +5204,18 @@ class TestBlockedBranches(CopybaraTestCase):
 
 
 class TestMainWorkflow(CopybaraTestCase):
+    @patch("buildscripts.copybara.sync_repo_with_copybara.run_command")
+    def test_pulls_published_copybara_image(self, mock_run_command):
+        sync_repo_with_copybara.pull_copybara_image()
+
+        mock_run_command.assert_called_once_with(
+            f"docker pull {sync_repo_with_copybara.COPYBARA_DOCKER_IMAGE}"
+        )
+        self.assertRegex(
+            sync_repo_with_copybara.COPYBARA_DOCKER_IMAGE,
+            r"\Apublic\.ecr\.aws/w3i8j1a8/devprod-build@sha256:[0-9a-f]{64}\Z",
+        )
+
     @patch(
         "buildscripts.copybara.sync_repo_with_copybara.ensure_generated_copybara_evergreen_is_current"
     )
@@ -5217,14 +5231,14 @@ class TestMainWorkflow(CopybaraTestCase):
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_test_workflow_base_revision")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_copybara_tokens")
     @patch("buildscripts.copybara.sync_repo_with_copybara.create_mongodb_bot_gitconfig")
-    @patch("buildscripts.copybara.sync_repo_with_copybara.ensure_copybara_checkout_and_image")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.pull_copybara_image")
     @patch("buildscripts.copybara.sync_repo_with_copybara.read_config_file")
     @patch("buildscripts.copybara.sync_repo_with_copybara.os.getcwd")
     def test_main_runs_test_migration_after_successful_dry_run(
         self,
         mock_getcwd,
         mock_read_config_file,
-        mock_ensure_copybara_checkout_and_image,
+        mock_pull_copybara_image,
         mock_create_mongodb_bot_gitconfig,
         mock_get_copybara_tokens,
         mock_get_test_workflow_base_revision,
@@ -5359,14 +5373,14 @@ class TestMainWorkflow(CopybaraTestCase):
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_test_workflow_base_revision")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_copybara_tokens")
     @patch("buildscripts.copybara.sync_repo_with_copybara.create_mongodb_bot_gitconfig")
-    @patch("buildscripts.copybara.sync_repo_with_copybara.ensure_copybara_checkout_and_image")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.pull_copybara_image")
     @patch("buildscripts.copybara.sync_repo_with_copybara.read_config_file")
     @patch("buildscripts.copybara.sync_repo_with_copybara.os.getcwd")
     def test_main_adds_synthetic_test_tag_when_requested(
         self,
         mock_getcwd,
         mock_read_config_file,
-        mock_ensure_copybara_checkout_and_image,
+        mock_pull_copybara_image,
         mock_create_mongodb_bot_gitconfig,
         mock_get_copybara_tokens,
         mock_get_test_workflow_base_revision,
@@ -5491,14 +5505,14 @@ class TestMainWorkflow(CopybaraTestCase):
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_local_copybara_config_bundle")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_copybara_tokens")
     @patch("buildscripts.copybara.sync_repo_with_copybara.create_mongodb_bot_gitconfig")
-    @patch("buildscripts.copybara.sync_repo_with_copybara.ensure_copybara_checkout_and_image")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.pull_copybara_image")
     @patch("buildscripts.copybara.sync_repo_with_copybara.read_config_file")
     @patch("buildscripts.copybara.sync_repo_with_copybara.os.getcwd")
     def test_main_runs_prod_release_tag_request_against_test_repo(
         self,
         mock_getcwd,
         mock_read_config_file,
-        mock_ensure_copybara_checkout_and_image,
+        mock_pull_copybara_image,
         mock_create_mongodb_bot_gitconfig,
         mock_get_copybara_tokens,
         mock_get_local_copybara_config_bundle,
@@ -5621,14 +5635,14 @@ class TestMainWorkflow(CopybaraTestCase):
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_local_copybara_config_bundle")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_copybara_tokens")
     @patch("buildscripts.copybara.sync_repo_with_copybara.create_mongodb_bot_gitconfig")
-    @patch("buildscripts.copybara.sync_repo_with_copybara.ensure_copybara_checkout_and_image")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.pull_copybara_image")
     @patch("buildscripts.copybara.sync_repo_with_copybara.read_config_file")
     @patch("buildscripts.copybara.sync_repo_with_copybara.os.getcwd")
     def test_main_runs_prod_branch_request_against_test_repo_with_local_config(
         self,
         mock_getcwd,
         mock_read_config_file,
-        mock_ensure_copybara_checkout_and_image,
+        mock_pull_copybara_image,
         mock_create_mongodb_bot_gitconfig,
         mock_get_copybara_tokens,
         mock_get_local_copybara_config_bundle,
@@ -5733,14 +5747,14 @@ class TestMainWorkflow(CopybaraTestCase):
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_local_copybara_config_bundle")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_copybara_tokens")
     @patch("buildscripts.copybara.sync_repo_with_copybara.create_mongodb_bot_gitconfig")
-    @patch("buildscripts.copybara.sync_repo_with_copybara.ensure_copybara_checkout_and_image")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.pull_copybara_image")
     @patch("buildscripts.copybara.sync_repo_with_copybara.read_config_file")
     @patch("buildscripts.copybara.sync_repo_with_copybara.os.getcwd")
     def test_main_uses_sync_branch_target_ref_for_prod_branch_request(
         self,
         mock_getcwd,
         mock_read_config_file,
-        mock_ensure_copybara_checkout_and_image,
+        mock_pull_copybara_image,
         mock_create_mongodb_bot_gitconfig,
         mock_get_copybara_tokens,
         mock_get_local_copybara_config_bundle,
@@ -5840,14 +5854,14 @@ class TestMainWorkflow(CopybaraTestCase):
     @patch("buildscripts.copybara.sync_repo_with_copybara.fetch_remote_copybara_config_bundle")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_copybara_tokens")
     @patch("buildscripts.copybara.sync_repo_with_copybara.create_mongodb_bot_gitconfig")
-    @patch("buildscripts.copybara.sync_repo_with_copybara.ensure_copybara_checkout_and_image")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.pull_copybara_image")
     @patch("buildscripts.copybara.sync_repo_with_copybara.read_config_file")
     @patch("buildscripts.copybara.sync_repo_with_copybara.os.getcwd")
     def test_main_runs_prod_release_tag_sync_and_publishes_tag(
         self,
         mock_getcwd,
         mock_read_config_file,
-        mock_ensure_copybara_checkout_and_image,
+        mock_pull_copybara_image,
         mock_create_mongodb_bot_gitconfig,
         mock_get_copybara_tokens,
         mock_fetch_remote_copybara_config_bundle,
@@ -5947,14 +5961,14 @@ class TestMainWorkflow(CopybaraTestCase):
     @patch("buildscripts.copybara.sync_repo_with_copybara.fetch_remote_copybara_config_bundle")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_copybara_tokens")
     @patch("buildscripts.copybara.sync_repo_with_copybara.create_mongodb_bot_gitconfig")
-    @patch("buildscripts.copybara.sync_repo_with_copybara.ensure_copybara_checkout_and_image")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.pull_copybara_image")
     @patch("buildscripts.copybara.sync_repo_with_copybara.read_config_file")
     @patch("buildscripts.copybara.sync_repo_with_copybara.os.getcwd")
     def test_main_rejects_existing_public_release_tag_with_different_origin(
         self,
         mock_getcwd,
         mock_read_config_file,
-        mock_ensure_copybara_checkout_and_image,
+        mock_pull_copybara_image,
         mock_create_mongodb_bot_gitconfig,
         mock_get_copybara_tokens,
         mock_fetch_remote_copybara_config_bundle,
@@ -6026,14 +6040,14 @@ class TestMainWorkflow(CopybaraTestCase):
     @patch("buildscripts.copybara.sync_repo_with_copybara.fetch_remote_copybara_config_bundle")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_copybara_tokens")
     @patch("buildscripts.copybara.sync_repo_with_copybara.create_mongodb_bot_gitconfig")
-    @patch("buildscripts.copybara.sync_repo_with_copybara.ensure_copybara_checkout_and_image")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.pull_copybara_image")
     @patch("buildscripts.copybara.sync_repo_with_copybara.read_config_file")
     @patch("buildscripts.copybara.sync_repo_with_copybara.os.getcwd")
     def test_main_skips_existing_public_release_tag_with_matching_origin(
         self,
         mock_getcwd,
         mock_read_config_file,
-        mock_ensure_copybara_checkout_and_image,
+        mock_pull_copybara_image,
         mock_create_mongodb_bot_gitconfig,
         mock_get_copybara_tokens,
         mock_fetch_remote_copybara_config_bundle,
@@ -6452,6 +6466,22 @@ class TestMainWorkflow(CopybaraTestCase):
                 mock_run_command.assert_called_once()
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
+
+    @unittest.skipUnless(
+        get_current_evergreen_build_variant() == "copybara-test-sync-between-repos",
+        "Requires Docker on the Copybara test sync worker",
+    )
+    def test_published_container_cleans_bind_mounted_preview(self):
+        with tempfile.TemporaryDirectory(prefix="copybara-preview-") as tmpdir:
+            preview_dir = Path(tmpdir)
+            checkout_dir = preview_dir / "checkout"
+            checkout_dir.mkdir()
+            (checkout_dir / "stale.txt").write_text("stale")
+
+            sync_repo_with_copybara.pull_copybara_image()
+            sync_repo_with_copybara.run_container_preview_cleanup(preview_dir)
+
+            self.assertEqual(list(preview_dir.iterdir()), [])
 
     @patch("buildscripts.copybara.sync_repo_with_copybara.run_git_remote_command")
     @patch("buildscripts.copybara.sync_repo_with_copybara.run_command")
