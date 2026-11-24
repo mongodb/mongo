@@ -40,7 +40,6 @@
 #include <utility>
 #include <vector>
 
-#include <boost/core/swap.hpp>
 #include <boost/iterator/iterator_facade.hpp>
 #include <boost/move/utility_core.hpp>
 #include <boost/operators.hpp>
