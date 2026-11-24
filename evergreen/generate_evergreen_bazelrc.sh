@@ -111,8 +111,17 @@ uri="https://spruce.mongodb.com/task/${task_id:?}?execution=${execution:?}"
 
 echo "common --tls_client_certificate=./engflow.cert" >>.bazelrc.evergreen
 echo "common --tls_client_key=./engflow.key" >>.bazelrc.evergreen
-echo "common:public-release --tls_client_certificate=./.tmp/engflow_release.cert" >>.bazelrc.evergreen
-echo "common:public-release --tls_client_key=./.tmp/engflow_release.key" >>.bazelrc.evergreen
+# Public releases authenticate to the release instance with a JWT instead of the mTLS pair above.
+# Bazel fetches the token through a credential helper so it never appears in a flag (and thus never
+# in the BEP). The client certificate cannot be cleared for this config: Bazel treats an empty
+# --tls_client_certificate as a file path and fails to initialize TLS.
+# Bazel on Windows hosts starts credential helpers directly rather than through Bash, so it needs the
+# .cmd launcher there; everywhere else it runs the shell helper.
+engflow_jwt_helper="engflow_jwt_credential_helper.sh"
+if [[ "$OSTYPE" == "cygwin" ]] || [[ "$OSTYPE" == "win32" ]]; then
+    engflow_jwt_helper="engflow_jwt_credential_helper.cmd"
+fi
+echo "common:public-release --credential_helper=sodalite.cluster.engflow.com=%workspace%/evergreen/${engflow_jwt_helper}" >>.bazelrc.evergreen
 echo "common --bes_keywords=engflow:CiCdPipelineName=${build_variant:?}" >>.bazelrc.evergreen
 echo "common --bes_keywords=engflow:CiCdJobName=${task_name:?}" >>.bazelrc.evergreen
 echo "common --bes_keywords=engflow:CiCdUri=${uri:?}" >>.bazelrc.evergreen
