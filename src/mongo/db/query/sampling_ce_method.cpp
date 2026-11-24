@@ -27,16 +27,6 @@ Status CBRSamplingCEMethod::setFromString(std::string_view value) {
     return Status::OK();
 }
 
-void PersistentSampleCEMethod::append(OperationContext*, BSONObjBuilder* b, std::string_view name) {
-    *b << name << idl::serialize(_data.get());
-}
-
-Status PersistentSampleCEMethod::setFromString(std::string_view value) {
-    _data = idl::deserialize<SamplingCEMethodEnum>(
-        value, IDLParserContext("internalQuerySamplingCEMethodForPersistentSamples"));
-    return Status::OK();
-}
-
 void JoinSamplingCEMethod::append(OperationContext*, BSONObjBuilder* b, std::string_view name) {
     *b << name << idl::serialize(_data.get());
 }

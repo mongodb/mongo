@@ -244,10 +244,6 @@ inline Atomic<bool>& gKnobNoTableScan = storageGlobalParams.noTableScan;
          kInternalQuerySamplingCEMethodName,                                              \
          CBRSamplingCEMethod,                                                             \
          getInternalQuerySamplingCEMethod)                                                \
-    KNOB(kSamplingCEMethodForPersistentSamples,                                           \
-         kInternalQuerySamplingCEMethodForPersistentSamplesName,                          \
-         PersistentSampleCEMethod,                                                        \
-         getInternalQuerySamplingCEMethodForPersistentSamples)                            \
     /* Boolean simplification */                                                          \
     KNOB(kEnableBooleanExpressionsSimplifier,                                             \
          kInternalQueryEnableBooleanExpressionsSimplifierName,                            \

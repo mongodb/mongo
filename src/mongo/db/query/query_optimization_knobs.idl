@@ -1054,25 +1054,6 @@ server_parameters:
                 fcv:
                     min: "9.0"
 
-    # TODO SERVER-139266: Remove this knob
-    internalQuerySamplingCEMethodForPersistentSamples:
-        mod_visibility: public
-        description: >-
-            Controls which sampling method the persistent samples are generated with by default.
-        set_at: [startup, runtime]
-        cpp_class:
-            name: PersistentSampleCEMethod
-            data: WithOnUpdateHook<synchronized_value<SamplingCEMethodEnum>>
-        default:
-            expr: SamplingCEMethodEnum::kRandom
-        redact: false
-        annotations:
-            query_knob:
-                wire_name: samplingCEMethodForPersistentSamples
-                pqs_settable: true
-                fcv:
-                    min: "9.0"
-
     internalQueryNumChunksForChunkBasedSampling:
         mod_visibility: needs_replacement
         description: >-
