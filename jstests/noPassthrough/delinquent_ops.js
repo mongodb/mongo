@@ -19,7 +19,7 @@
  */
 
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
-import {findMatchingLogLine, getMatchingLoglinesCount} from "jstests/libs/log.js";
+import {findMatchingLogLine} from "jstests/libs/log.js";
 import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
 import {isSlowBuild} from "jstests/libs/query/aggregation_pipeline_utils.js";
 import {getQueryExecMetrics, getQueryStats} from "jstests/libs/query/query_stats_utils.js";
@@ -389,11 +389,30 @@ function testDelinquencyOnShard(routerDb, shardDb) {
 }
 
 function testInterruptedWhereNotOverdue(db) {
-    const overdueThresholdMs = 500;
-    setOverdueThreshold(db, overdueThresholdMs);
+    // First run a "throwaway" $where query to ensure that the JS engine is initialized and warmed up.
+    // This is to avoid the first $where query being marked as delinquent due to the JS engine initialization
+    // time, which can vary significantly on different systems.
+    assert.commandWorked(
+        db.runCommand({
+            find: "testColl",
+            filter: {
+                $where: function () {
+                    return true;
+                },
+            },
+        }),
+    );
+
+    const kOverdueThresholdMs = 200;
+    setOverdueThreshold(db, kOverdueThresholdMs);
 
     const whereComment = "interrupted_where";
-    const maxTimeMS = overdueThresholdMs * 3;
+
+    // This number needs to be smaller than the sleep time, to ensure that the query is interrupted
+    // as expected by the test, but enough larger than the overdue threshold to ensure that we are
+    // giving the query chances to become overdue, so that we are actually testing what we are
+    // intending to test.
+    const maxTimeMS = kOverdueThresholdMs * 5;
     runWithParamsAllNonConfigNodes(db, {scriptingEngineInterruptIntervalMS: 50}, () => {
         assert.commandFailedWithCode(
             db.runCommand({
