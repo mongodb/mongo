@@ -160,6 +160,35 @@ mongo_cc_unit_test(
 )
 
 mongo_cc_library(
+    name = "system_network_metrics",
+    hdrs = ["system_network_metrics.h"],
+    srcs_select = [{
+        "@platforms//os:linux": ["system_network_metrics_linux.cpp"],
+        "//conditions:default": ["system_network_metrics_noop.cpp"],
+    }],
+    deps = select({
+        "@platforms//os:linux": [
+            "//src/mongo/db:cluster_role",
+            "//src/mongo/otel/metrics:otel_metrics_service",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+mongo_cc_unit_test(
+    name = "system_network_metrics_test",
+    srcs = ["system_network_metrics_test.cpp"],
+    tags = ["mongo_unittest_third_group"],
+    deps = [
+        ":system_network_metrics",
+        "//src/mongo/db:service_context_test_fixture",
+        "//src/mongo/db/auth:authmocks",
+        "//src/mongo/db/shard_role:service_context_non_d",
+        "//src/mongo/otel/metrics:metrics_test_util",
+    ],
+)
+
+mongo_cc_library(
     name = "replication_session_metrics",
     hdrs = ["replication_session_metrics.h"],
     srcs_select = [{

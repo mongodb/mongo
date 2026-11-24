@@ -910,6 +910,22 @@ public:
     static constexpr MetricName kSystemHealthCollectErrors =
         MetricNameMaker::make("mongodb.systemHealth.collectErrors");
 
+    // Host-wide TCP loss counters
+    static constexpr MetricName kTcpRetransmittedSegments =
+        MetricNameMaker::make("mongodb.system.network.tcp.retransmitted_segments");
+    static constexpr MetricName kTcpFastRetransmits =
+        MetricNameMaker::make("mongodb.system.network.tcp.fast_retransmits");
+    static constexpr MetricName kTcpRetransmitTimeouts =
+        MetricNameMaker::make("mongodb.system.network.tcp.retransmit_timeouts");
+    static constexpr MetricName kTcpLostRetransmits =
+        MetricNameMaker::make("mongodb.system.network.tcp.lost_retransmits");
+    static constexpr MetricName kTcpSackRecoveries =
+        MetricNameMaker::make("mongodb.system.network.tcp.sack_recoveries");
+    static constexpr MetricName kTcpDelayedAckLost =
+        MetricNameMaker::make("mongodb.system.network.tcp.delayed_ack_lost");
+    static constexpr MetricName kTcpListenOverflows =
+        MetricNameMaker::make("mongodb.system.network.tcp.listen_overflows");
+
     static constexpr MetricName kProcessCpuTime = MetricNameMaker::make("mongodb.process.cpu.time");
     static constexpr MetricName kProcessCpuUtilization =
         MetricNameMaker::make("mongodb.process.cpu.utilization");
