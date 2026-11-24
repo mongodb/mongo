@@ -3325,30 +3325,18 @@ export class ReplSetTest {
             options.setParameter.featureFlagAllMongodsAreSharded = true;
         }
 
-        const olderThan73 =
-            MongoRunner.compareBinVersions(
-                MongoRunner.getBinVersionFor("7.3"),
-                MongoRunner.getBinVersionFor(options.binVersion),
-            ) === 1;
+        const olderThan73 = MongoRunner.compareBinVersions("7.3", options.binVersion) === 1;
         if (olderThan73) {
             delete options.setParameter.featureFlagClusteredConfigTransactions;
         }
 
-        const olderThan81 =
-            MongoRunner.compareBinVersions(
-                MongoRunner.getBinVersionFor(options.binVersion),
-                MongoRunner.getBinVersionFor("8.1"),
-            ) === -1;
+        const olderThan81 = MongoRunner.compareBinVersions(options.binVersion, "8.1") === -1;
         if (olderThan81) {
             delete options.setParameter
                 .performTimeseriesCompressionIntermediateDataIntegrityCheckOnInsert;
         }
 
-        const olderThan90 =
-            MongoRunner.compareBinVersions(
-                MongoRunner.getBinVersionFor(options.binVersion),
-                MongoRunner.getBinVersionFor("9.0"),
-            ) === -1;
+        const olderThan90 = MongoRunner.compareBinVersions(options.binVersion, "9.0") === -1;
         if (olderThan90) {
             // The MaxKey scan failpoints and the featureFlagMaxKeyDetection parameter were
             // introduced in 9.0. Older binaries do not know them and would fail to start if they

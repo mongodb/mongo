@@ -25,6 +25,9 @@ let numVersionsSinceLastLTS = fcvConstants.numSinceLastLTS;
  * eg. An input of 'last-lts' will return lastLTSFCV.
  */
 function binVersionToFCV(binVersion) {
+    if (binVersion === "last-patch") {
+        return MongoRunner.getLastPatchBinary().fcv;
+    }
     if (binVersion === "latest") {
         return latestFCV;
     }

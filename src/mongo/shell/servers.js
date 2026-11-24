@@ -187,6 +187,7 @@ MongoRunner.VersionSub = function (pattern, version) {
  * 3 -> exception: versions must have at least two components.
  */
 let convertVersionStringToArray = function (versionString) {
+    versionString = getVersionForBinSuffix(versionString);
     assert("" !== versionString, "Version strings must not be empty");
     let versionArray = versionString.split(".");
 
@@ -220,11 +221,53 @@ let convertVersionStringToInteger = function (versionString) {
 // the dev/stable MongoDB release cycle.
 let fcvConstants = getFCVConstants();
 
+/**
+ * Returns resmoke's last-patch executable suffix, requested release, and FCV.
+ * TestData is populated after the shell libraries load, so selection is read on demand.
+ */
+MongoRunner.getLastPatchBinary = function () {
+    const selection = globalThis.TestData?.lastPatchBinary;
+    assert(selection, "last-patch requires selected-binary metadata from resmoke");
+    assert(!selection.error, "last-patch selection failed", {selection});
+
+    const {binSuffix, fcv, version} = selection;
+    const releaseSeries = typeof version === "string" && version.match(/^(\d+\.\d+)\.\d+(?:-.+)?$/);
+    const suffixSeries = typeof binSuffix === "string" && binSuffix.match(/^\d+\.\d+/);
+    assert(
+        typeof binSuffix === "string" &&
+            /^[a-zA-Z0-9_.-]+$/.test(binSuffix) &&
+            typeof fcv === "string" &&
+            /^\d+\.\d+$/.test(fcv) &&
+            releaseSeries &&
+            releaseSeries[1] === fcv &&
+            (!suffixSeries || suffixSeries[0] === fcv),
+        "Invalid last-patch selected-binary metadata",
+        {selection},
+    );
+    return selection;
+};
+
+function getVersionForBinSuffix(suffix) {
+    if (
+        typeof suffix === "string" &&
+        !/^\d+\.\d+(?:\.\d+(?:-[a-zA-Z0-9_.-]+)?)?$/.test(suffix) &&
+        suffix === globalThis.TestData?.lastPatchBinary?.binSuffix
+    ) {
+        return MongoRunner.getLastPatchBinary().fcv;
+    }
+    return suffix;
+}
+
 MongoRunner.binVersionSubs = [
     new MongoRunner.VersionSub("latest", shellVersion()),
     new MongoRunner.VersionSub("last-continuous", fcvConstants.lastContinuous),
     new MongoRunner.VersionSub("last-lts", fcvConstants.lastLTS),
-    new MongoRunner.VersionSub("last-patch", fcvConstants.latest),
+    {
+        pattern: "last-patch",
+        get version() {
+            return MongoRunner.getLastPatchBinary().binSuffix;
+        },
+    },
 ];
 
 MongoRunner.getBinVersionFor = function (version) {
@@ -247,6 +290,24 @@ MongoRunner.getBinVersionFor = function (version) {
 
     return version;
 };
+
+function normalizeBinVersion(opts) {
+    const requestedVersion = opts.binVersion?.trim() || "latest";
+    const resolvedVersion = MongoRunner.getBinVersionFor(requestedVersion);
+    if (requestedVersion === "last-patch") {
+        opts.binSuffix = resolvedVersion;
+        opts.binVersion = getVersionForBinSuffix(resolvedVersion);
+        return;
+    }
+    if (
+        MongoRunner.binVersionSubs.some((sub) => sub.pattern === requestedVersion) ||
+        requestedVersion !== getVersionForBinSuffix(opts.binSuffix)
+    ) {
+        // Preserve identity on re-normalization, but clear it for an explicit version switch.
+        delete opts.binSuffix;
+    }
+    opts.binVersion = resolvedVersion;
+}
 
 /**
  * Returns true if two version strings could represent the same *version*. This is true
@@ -378,6 +439,7 @@ MongoRunner.logicalOptions = {
     forgetPort: true,
     arbiter: true,
     binVersion: true,
+    binSuffix: true,
     waitForConnect: true,
     waitForConnectTimeoutMS: true,
     bridgeOptions: true,
@@ -482,9 +544,11 @@ MongoRunner.arrOptions = function (binaryName, args) {
     if (isObject(args) || (args.length == 1 && isObject(args[0]))) {
         let o = isObject(args) ? args : args[0];
 
-        // If we've specified a particular binary version, use that
-        if (o.binVersion && o.binVersion != "" && o.binVersion != shellVersion()) {
-            binaryName += "-" + o.binVersion;
+        // An explicit executable suffix takes precedence over the current-version shorthand.
+        const binSuffix =
+            o.binSuffix ?? (o.binVersion !== shellVersion() ? o.binVersion : undefined);
+        if (binSuffix) {
+            binaryName += "-" + binSuffix;
         } else {
             binaryName = getMongoSuffixPath(binaryName);
         }
@@ -621,13 +685,12 @@ MongoRunner.mongoOptions = function (opts) {
     // Normalize and get the binary version to use
     if (opts.hasOwnProperty("binVersion")) {
         if (opts.binVersion instanceof MongoRunner.versionIterator.iterator) {
-            // Advance the version iterator so that subsequent calls to
-            // MongoRunner.mongoOptions() use the next version in the list.
+            // Consume this invocation's version and advance the shared iterator for the next one.
             const iterator = opts.binVersion;
             opts.binVersion = iterator.current();
             iterator.advance();
         }
-        opts.binVersion = MongoRunner.getBinVersionFor(opts.binVersion);
+        normalizeBinVersion(opts);
     }
 
     // Default for waitForConnect is true
@@ -949,7 +1012,13 @@ MongoRunner.mongosOptions = function (opts) {
     }
 
     if (!opts.hasOwnProperty("binVersion") && testOptions.mongosBinVersion) {
-        opts.binVersion = MongoRunner.getBinVersionFor(testOptions.mongosBinVersion);
+        opts.binVersion = testOptions.mongosBinVersion;
+        if (opts.binVersion instanceof MongoRunner.versionIterator.iterator) {
+            const iterator = opts.binVersion;
+            opts.binVersion = iterator.current();
+            iterator.advance();
+        }
+        normalizeBinVersion(opts);
     }
 
     if (opts.hasOwnProperty("auditPath")) {
@@ -1344,7 +1413,8 @@ function appendSetParameterArgs(argArray) {
         programName = pathElements[pathElements.length - 1];
     }
 
-    let [baseProgramName, programVersion] = programName.split("-");
+    const [baseProgramName, ...versionParts] = programName.replace(/\.exe$/, "").split("-");
+    const programVersion = versionParts.join("-");
 
     // Setting programMajorMinorVersion to the maximum value for the latest binary version
     // simplifies version checks below.

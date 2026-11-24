@@ -14,6 +14,23 @@
 
 load("//bazel/resmoke:resmoke.bzl", "resmoke_suite_test")
 
+resmoke_suite_test(
+    name = "last_patch_startup",
+    config = "//buildscripts/resmokeconfig:suites/last_patch_startup.yml",
+    multiversion_deps = [
+        "//bazel/resmoke/multiversion:last-patch",
+    ],
+    tags = [
+        "ci-default",
+        "future_git_tag_incompatible",
+        "multiversion",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
 [
     resmoke_suite_test(
         name = suite_name,
