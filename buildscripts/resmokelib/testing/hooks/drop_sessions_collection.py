@@ -197,6 +197,27 @@ class _DropSessionsCollectionThread(threading.Thread):
         primary = rs_fixture.get_primary().mongo_client()
         primary.config.system.sessions.drop()
 
+    @staticmethod
+    def _set_sessions_refresh_blocked(
+        sc_fixture: shardedcluster.ShardedClusterFixture, blocked: bool
+    ) -> None:
+        cmd = {
+            "configureFailPoint": "preventSessionsCollectionSharding",
+            "mode": "alwaysOn" if blocked else "off",
+        }
+        for node in sc_fixture.configsvr.nodes:
+            node.mongo_client().admin.command(cmd)
+
+    def _sc_block_sessions_refresh(self, sc_fixture: shardedcluster.ShardedClusterFixture) -> None:
+        self._set_sessions_refresh_blocked(sc_fixture, True)
+        # A manual refresh takes the same mutex as the periodic refresh, so it drains any
+        # in-flight refresh on the config primary before failing on the failpoint.
+        try:
+            with_naive_retry(lambda: self._refresh_sessions_collection(sc_fixture))
+        except pymongo.errors.OperationFailure as err:
+            if err.code != 117:  # ConflictingOperationInProgress
+                raise
+
     def _sc_drop_collection(self, sc_fixture):
         try:
             self._set_allow_drop(sc_fixture, True)
@@ -219,20 +240,28 @@ class _DropSessionsCollectionThread(threading.Thread):
         # collection; this hook deliberately exercises it. Since checkMetadataConsistency does not
         # serialize with the drop, bracket the operation with consistency checks. The independent
         # background CMC hook ignores transient sessions inconsistencies during the drop.
-        self._check_metadata_consistency(fixture, "beforeDrop")
-        self.logger.info(
-            "Starting sessions collection drop (cluster=%s).",
-            fixture.get_driver_connection_url(),
-        )
-        if isinstance(fixture, replicaset.ReplicaSetFixture):
-            with_naive_retry(lambda: self._rs_drop_collection(fixture))
-        elif isinstance(fixture, shardedcluster.ShardedClusterFixture):
-            with_naive_retry(lambda: self._sc_drop_collection(fixture))
-        self.logger.info(
-            "Finished sessions collection drop (cluster=%s).",
-            fixture.get_driver_connection_url(),
-        )
-        self._check_metadata_consistency(fixture, "afterDrop")
+        # Keep refreshes blocked through the post-drop check so it sees the result of the drop.
+        is_sharded = isinstance(fixture, shardedcluster.ShardedClusterFixture)
+        try:
+            if is_sharded:
+                self._sc_block_sessions_refresh(fixture)
+            self._check_metadata_consistency(fixture, "beforeDrop")
+            self.logger.info(
+                "Starting sessions collection drop (cluster=%s).",
+                fixture.get_driver_connection_url(),
+            )
+            if isinstance(fixture, replicaset.ReplicaSetFixture):
+                with_naive_retry(lambda: self._rs_drop_collection(fixture))
+            elif is_sharded:
+                with_naive_retry(lambda: self._sc_drop_collection(fixture))
+            self.logger.info(
+                "Finished sessions collection drop (cluster=%s).",
+                fixture.get_driver_connection_url(),
+            )
+            self._check_metadata_consistency(fixture, "afterDrop")
+        finally:
+            if is_sharded:
+                self._set_sessions_refresh_blocked(fixture, False)
 
     def _check_metadata_consistency(self, fixture, when):
         """Run cluster-level checkMetadataConsistency, including config.system.sessions."""
