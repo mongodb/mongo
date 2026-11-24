@@ -111,6 +111,17 @@ IncrementalRolloutFeatureFlag* IncrementalRolloutFeatureFlag::findByName(
     return nullptr;
 }
 
+std::vector<std::string> IncrementalRolloutFeatureFlag::enableAllRolloutPhaseFlags() {
+    std::vector<std::string> enabled;
+    for (auto* flag : getMutableAllIncrementalRolloutFeatureFlags()) {
+        if (flag->getPhase() == RolloutPhase::rollout) {
+            flag->setForServerParameter(true);
+            enabled.push_back(flag->getName());
+        }
+    }
+    return enabled;
+}
+
 IncrementalRolloutFeatureFlag::IncrementalRolloutFeatureFlag(
     std::string_view flagName,
     RolloutPhase phase,

@@ -49,9 +49,11 @@ _HEADER = textwrap.dedent("""\
     # What IFR is
     # -----------
     # Incremental Feature Rollout is MongoDB's mechanism for shipping a feature
-    # as on-by-default while still allowing it to be toggled at runtime, so
-    # operators can disable it without a server restart if something goes wrong.
-    #   - 'rollout':  actively being rolled out; on by default, kill-switchable.
+    # as a runtime-toggleable flag, so operators can enable or disable it without a
+    # server restart.
+    #   - 'rollout':  actively being rolled out; off by default and enabled only by the
+    #                  rollout process or explicit configuration (see
+    #                  --enableUnreleasedRolloutFlags).
     #   - 'release': rollout complete; retained here as a historical record.
 """)
 

@@ -134,7 +134,9 @@ DEFAULTS = {
     "additional_feature_flags": None,
     "additional_feature_flags_file": None,
     "excluded_feature_flags": None,
+    # TODO(SERVER-138989): Remove this deprecated option.
     "disable_unreleased_ifr_flags": False,
+    "enable_unreleased_rollout_flags": False,
     "seed": int(time.time() * 256),  # Taken from random.py code in Python 2.7.
     "service_executor": None,
     "shard_count": None,

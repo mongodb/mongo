@@ -3310,6 +3310,20 @@ class TestBinder(testcase.IDLTestcase):
             idl.errors.ERROR_ID_INCREMENTAL_FEATURE_FLAG_DEFAULT_VALUE,
         )
 
+        # A 'rollout' flag is disabled by default, so it must not specify 'default: true'
+        self.assert_bind_fail(
+            textwrap.dedent("""
+            feature_flags:
+                featureFlagToaster:
+                    description: "Make toast"
+                    cpp_varname: gToaster
+                    incremental_rollout_phase: rollout
+                    default: true
+                    fcv_gated: false
+            """),
+            idl.errors.ERROR_ID_INCREMENTAL_FEATURE_FLAG_DEFAULT_VALUE,
+        )
+
         # default required for non-IFR feature flag
         self.assert_bind_fail(
             textwrap.dedent("""
@@ -3321,6 +3335,33 @@ class TestBinder(testcase.IDLTestcase):
             """),
             idl.errors.ERROR_ID_FEATURE_FLAG_WITHOUT_DEFAULT_VALUE,
         )
+
+    def test_ifr_phase_helpers(self):
+        # type: () -> None
+        """Test the phase predicates used by resmoke to classify IFR feature flags."""
+        expected = {
+            # phase: (enabled by default, unreleased, rollout phase, IFR)
+            "in_development": (False, True, False, True),
+            "rollout": (False, True, True, True),
+            "release": (True, False, False, True),
+        }
+        for phase, (enabled, unreleased, rollout, ifr) in expected.items():
+            with self.subTest(phase=phase):
+                flag = idl.syntax.FeatureFlag("test.idl", 1, 1)
+                flag.incremental_rollout_phase = phase
+                self.assertEqual(idl.binder.is_feature_flag_enabled_by_default(flag), enabled)
+                self.assertEqual(
+                    bool(idl.binder.is_unreleased_incremental_rollout_feature_flag(flag)),
+                    unreleased,
+                )
+                self.assertEqual(
+                    idl.binder.is_rollout_phase_incremental_rollout_feature_flag(flag), rollout
+                )
+                self.assertEqual(idl.binder.is_incremental_feature_rollout_flag(flag), ifr)
+
+        # Non-IFR flags are not in the rollout phase.
+        flag = idl.syntax.FeatureFlag("test.idl", 1, 1)
+        self.assertFalse(idl.binder.is_rollout_phase_incremental_rollout_feature_flag(flag))
 
     def test_access_check(self):
         # type: () -> None

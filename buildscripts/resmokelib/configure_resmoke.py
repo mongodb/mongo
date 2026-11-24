@@ -48,7 +48,18 @@ COLLECTOR_ENDPOINT = "otel-collector.prod.corp.mongodb.com:443"
 BAZEL_GENERATED_OFF_FEATURE_FLAGS = "bazel/resmoke/off_feature_flags.txt"
 BAZEL_GENERATED_UNRELEASED_IFR_FEATURE_FLAGS = "bazel/resmoke/unreleased_ifr_feature_flags.txt"
 BAZEL_GENERATED_ALL_IFR_FEATURE_FLAGS = "bazel/resmoke/all_ifr_flags.txt"
+BAZEL_GENERATED_ROLLOUT_IFR_FEATURE_FLAGS = "bazel/resmoke/rollout_ifr_flags.txt"
 EVERGREEN_EXPANSIONS_FILE = "../expansions.yml"
+
+
+def _load_force_disabled_feature_flags() -> set:
+    """Load the flags that must stay disabled in testing even under --runAllFeatureFlagTests or
+    --enableUnreleasedRolloutFlags."""
+    fully_disabled_path = os.path.join(
+        _config.RESMOKE_ROOT, "buildscripts/resmokeconfig/fully_disabled_feature_flags.yml"
+    )
+    with open(fully_disabled_path, encoding="utf8") as fully_disabled_ffs:
+        return set(yaml.safe_load(fully_disabled_ffs))
 
 
 def validate_and_update_config(
@@ -501,16 +512,11 @@ be invoked as either:
         # These logging messages start with # because the output of this file must produce
         # valid yaml. This comments out these print statements when the output is parsed.
         print("# Fetching feature flags...")
+        force_disabled_flags = _load_force_disabled_feature_flags()
         if os.path.exists(BAZEL_GENERATED_OFF_FEATURE_FLAGS):
-            fully_disabled_path = os.path.join(
-                _config.RESMOKE_ROOT, "buildscripts/resmokeconfig/fully_disabled_feature_flags.yml"
-            )
-            with open(fully_disabled_path, encoding="utf8") as fully_disabled_ffs:
-                force_disabled_flags = yaml.safe_load(fully_disabled_ffs)
-
             default_disabled_feature_flags = list(
                 set(process_feature_flag_file(BAZEL_GENERATED_OFF_FEATURE_FLAGS))
-                - set(force_disabled_flags)
+                - force_disabled_flags
             )
         else:
             default_disabled_feature_flags = set(
@@ -537,12 +543,43 @@ flags in common: {common_set}
 """)
             raise ValueError(err)
 
+        if _config.ENABLE_UNRELEASED_ROLLOUT_FLAGS:
+            # An explicitly disabled flag stays disabled, matching how an explicit setParameter
+            # takes precedence over --enableUnreleasedRolloutFlags on the server.
+            print("# Fetching rollout phase incremental rollout feature flags...")
+            if os.path.exists(BAZEL_GENERATED_ROLLOUT_IFR_FEATURE_FLAGS):
+                rollout_ifr_flags = set(
+                    process_feature_flag_file(BAZEL_GENERATED_ROLLOUT_IFR_FEATURE_FLAGS)
+                )
+            else:
+                rollout_ifr_flags = set(
+                    gen_all_feature_flag_list.get_all_rollout_ifr_feature_flags()
+                )
+            print("# Fetched rollout phase incremental rollout feature flags...")
+
+            # The server's --enableUnreleasedRolloutFlags enables every 'rollout' phase flag, so a
+            # flag that fully_disabled_feature_flags.yml keeps off would make resmoke and mongod
+            # disagree about which flags are enabled.
+            fully_disabled_rollout_flags = rollout_ifr_flags & force_disabled_flags
+            if fully_disabled_rollout_flags:
+                raise ValueError(
+                    "The following feature flags are in the 'rollout' phase but are also listed as "
+                    "fully disabled in buildscripts/resmokeconfig/fully_disabled_feature_flags.yml: "
+                    f"{', '.join(sorted(fully_disabled_rollout_flags))}. Remove them from that file: "
+                    "the server's --enableUnreleasedRolloutFlags enables every 'rollout' phase flag, "
+                    "so resmoke and mongod would otherwise disagree about which flags are enabled."
+                )
+
+            added_set |= rollout_ifr_flags - excluded_set
+
         enabled_feature_flags_set = (
             (default_disabled_set - excluded_set) | added_set
             if _config.RUN_ALL_FEATURE_FLAG_TESTS
             else added_set
         )
 
+        # TODO(SERVER-138989): Remove this deprecated option and the unreleased-IFR-flag list
+        # pipeline that only it consumes.
         if _config.DISABLE_UNRELEASED_IFR_FLAGS:
             print("# Fetching unreleased incremental rollout feature flags...")
             if os.path.exists(BAZEL_GENERATED_UNRELEASED_IFR_FEATURE_FLAGS):
@@ -584,6 +621,19 @@ flags in common: {common_set}
     _config.RUN_ALL_FEATURE_FLAG_TESTS = config.pop("run_all_feature_flag_tests")
     _config.RUN_NO_FEATURE_FLAG_TESTS = config.pop("run_no_feature_flag_tests")
     _config.DISABLE_UNRELEASED_IFR_FLAGS = config.pop("disable_unreleased_ifr_flags")
+    _config.ENABLE_UNRELEASED_ROLLOUT_FLAGS = config.pop("enable_unreleased_rollout_flags")
+    # TODO(SERVER-138989): Remove this deprecated option and its conflict check.
+    if _config.DISABLE_UNRELEASED_IFR_FLAGS:
+        if _config.ENABLE_UNRELEASED_ROLLOUT_FLAGS:
+            raise ValueError(
+                "The --disableUnreleasedIFRFlags and --enableUnreleasedRolloutFlags arguments "
+                "cannot be used together."
+            )
+        print(
+            "WARNING: --disableUnreleasedIFRFlags is deprecated; use --enableUnreleasedRolloutFlags "
+            "to control 'rollout' flags instead.",
+            file=sys.stderr,
+        )
     _config.ADDITIONAL_FEATURE_FLAGS_FILE = config.pop("additional_feature_flags_file")
     _config.ENABLED_FEATURE_FLAGS = []
     _config.DISABLED_FEATURE_FLAGS = []

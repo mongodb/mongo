@@ -522,6 +522,7 @@ def resmoke_suite_test(
         "//bazel/resmoke:off_feature_flags",
         "//bazel/resmoke:unreleased_ifr_flags",
         "//bazel/resmoke:all_ifr_flags",
+        "//bazel/resmoke:rollout_ifr_flags",
         "//bazel/resmoke:volatile_status",
         "//bazel/resmoke:resource_monitor",
         ":%s" % historic_runtimes,

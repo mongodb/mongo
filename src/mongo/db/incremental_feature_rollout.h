@@ -48,6 +48,14 @@ public:
     static IncrementalRolloutFeatureFlag* findByName(std::string_view flagName);
 
     /**
+     * Enables every registered IFR flag in the 'rollout' phase. This implements the
+     * --enableUnreleasedRolloutFlags startup option. It must be called before any explicit
+     * --setParameter values are applied so that an explicitly configured flag value, whether true
+     * or false, always takes precedence. Returns the names of the flags that were enabled.
+     */
+    static std::vector<std::string> enableAllRolloutPhaseFlags();
+
+    /**
      * Returns every registered IFR flag whose declared `serialize_on_outgoing_requests` version is
      * greater than `multiversion::GenericFCV::kLastLTS`, i.e. flags first introduced after our last
      * supported mixed-version release.
@@ -130,6 +138,10 @@ public:
 
     const std::string& getName() const {
         return _flagName;
+    }
+
+    RolloutPhase getPhase() const {
+        return _phase;
     }
 
     /**

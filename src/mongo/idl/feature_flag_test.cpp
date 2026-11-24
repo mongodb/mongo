@@ -18,6 +18,7 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/scopeguard.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 
@@ -477,6 +478,55 @@ TEST(IDLFeatureFlag, IncrementalRolloutFeatureFlag) {
     // (I.e, 'appendFlagStats()' should not change the 'falseChecks' and 'trueChecks' values.)
     auto secondFlagStats = readStatsFromFlag(feature_flags::gFeatureFlagInDevelopmentForTest);
     ASSERT_BSONOBJ_EQ_UNORDERED(firstFlagStats, secondFlagStats);
+}
+
+TEST(IDLFeatureFlag, RolloutIncrementalRolloutFeatureFlag) {
+    // Because it is in the "rollout" state, "featureFlagRolloutForTest" should be disabled by
+    // default, like a flag in the "in_development" state.
+    ASSERT(!feature_flags::gFeatureFlagRolloutForTest.checkEnabled());
+    ASSERT(feature_flags::gFeatureFlagRolloutForTest.getPhase() == RolloutPhase::rollout);
+
+    // Verify that it can still be toggled explicitly.
+    auto* featureFlagRolloutForTest = getServerParameter("featureFlagRolloutForTest");
+    ASSERT_OK(featureFlagRolloutForTest->setFromString("true"));
+    ASSERT(feature_flags::gFeatureFlagRolloutForTest.checkEnabled());
+    ASSERT_OK(featureFlagRolloutForTest->setFromString("false"));
+    ASSERT(!feature_flags::gFeatureFlagRolloutForTest.checkEnabled());
+}
+
+TEST(IDLFeatureFlag, EnableAllRolloutPhaseFlags) {
+    // Other tests toggle the in_development and release test flags and assert on their stats, so
+    // observe those two flags with 'getForServerParameter()', which does not bump any counters, and
+    // never modify them here.
+    const bool inDevelopmentBefore =
+        feature_flags::gFeatureFlagInDevelopmentForTest.getForServerParameter();
+    const bool releaseBefore = feature_flags::gFeatureFlagReleaseForTest.getForServerParameter();
+
+    feature_flags::gFeatureFlagRolloutForTest.setForServerParameter(false);
+    ScopeGuard restore(
+        [] { feature_flags::gFeatureFlagRolloutForTest.setForServerParameter(false); });
+
+    auto enabled = IncrementalRolloutFeatureFlag::enableAllRolloutPhaseFlags();
+
+    // Only the flags in the "rollout" phase are enabled; the other phases are left alone.
+    ASSERT(feature_flags::gFeatureFlagRolloutForTest.getForServerParameter());
+    ASSERT_EQ(feature_flags::gFeatureFlagInDevelopmentForTest.getForServerParameter(),
+              inDevelopmentBefore);
+    ASSERT_EQ(feature_flags::gFeatureFlagReleaseForTest.getForServerParameter(), releaseBefore);
+    ASSERT_NE(std::find(enabled.begin(), enabled.end(), "featureFlagRolloutForTest"),
+              enabled.end());
+    ASSERT_EQ(std::find(enabled.begin(), enabled.end(), "featureFlagInDevelopmentForTest"),
+              enabled.end());
+    ASSERT_EQ(std::find(enabled.begin(), enabled.end(), "featureFlagReleaseForTest"),
+              enabled.end());
+
+    // Applying an explicit value afterwards, as --setParameter does at startup, wins in both
+    // directions.
+    auto* featureFlagRolloutForTest = getServerParameter("featureFlagRolloutForTest");
+    ASSERT_OK(featureFlagRolloutForTest->setFromString("false"));
+    ASSERT(!feature_flags::gFeatureFlagRolloutForTest.getForServerParameter());
+    ASSERT_OK(featureFlagRolloutForTest->setFromString("true"));
+    ASSERT(feature_flags::gFeatureFlagRolloutForTest.getForServerParameter());
 }
 
 TEST(IDLFeatureFlag, ReleaseIncrementalRolloutFeatureFlag) {

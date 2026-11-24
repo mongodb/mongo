@@ -61,6 +61,13 @@ def print_feature_flag_status():
     ]
     print_stable_key("unreleased_ifr_flags", " ".join(unreleased_ifr_flags))
 
+    rollout_ifr_flags = [
+        name
+        for name, flag in all_flags.items()
+        if idl_binder.is_rollout_phase_incremental_rollout_feature_flag(flag)
+    ]
+    print_stable_key("rollout_ifr_flags", " ".join(rollout_ifr_flags))
+
     all_ifr_flags = [
         name
         for name, flag in all_flags.items()

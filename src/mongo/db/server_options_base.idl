@@ -116,6 +116,15 @@ configs:
         arg_vartype: StringMap
         duplicate_behavior: append
 
+    enableUnreleasedRolloutFlags:
+        description: >-
+            Enable every Incremental Feature Rollout (IFR) feature flag in the 'rollout' phase.
+            Flags in the 'in_development' phase stay disabled. An explicit --setParameter for an
+            individual flag takes precedence over this option, whether it enables or disables
+            the flag.
+        arg_vartype: Bool
+        implicit: true
+
     # -vvvvv
 
     "systemLog.traceAllExceptions":

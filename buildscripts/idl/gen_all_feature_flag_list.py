@@ -63,6 +63,17 @@ def get_all_unreleased_ifr_feature_flags(idl_dirs: list[str] = DEFAULT_IDL_DIRS)
     ]
 
 
+def get_all_rollout_ifr_feature_flags(idl_dirs: list[str] = DEFAULT_IDL_DIRS):
+    """Generate a list of all feature flags in the 'rollout' incremental rollout phase."""
+    all_flags = lib.get_all_feature_flags(idl_dirs)
+
+    return [
+        name
+        for name, flag in all_flags.items()
+        if binder.is_rollout_phase_incremental_rollout_feature_flag(flag)
+    ]
+
+
 def get_all_ifr_feature_flags(idl_dirs: list[str] = DEFAULT_IDL_DIRS):
     """Generate a list of all IFR feature flags regardless of phase."""
     all_flags = lib.get_all_feature_flags(idl_dirs)

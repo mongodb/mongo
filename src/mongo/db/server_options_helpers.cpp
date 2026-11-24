@@ -17,6 +17,7 @@
 #include "mongo/bson/util/builder.h"
 #include "mongo/bson/util/builder_fwd.h"
 #include "mongo/config.h"  // IWYU pragma: keep
+#include "mongo/db/incremental_feature_rollout.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/logv2/log.h"
@@ -446,6 +447,20 @@ Status storeBaseOptions(const moe::Environment& params) {
     if (params.count("processManagement.timeZoneInfo")) {
         serverGlobalParams.timeZoneInfoPath =
             params["processManagement.timeZoneInfo"].as<std::string>();
+    }
+
+    // This must run before the --setParameter values are applied below so that an explicit value
+    // for an individual flag, whether true or false, takes precedence over this option.
+    // Check the value as well as the presence: the option is a Bool, so an explicit false on the
+    // command line or in a config file is present in the environment and must not enable the
+    // flags.
+    if (params.count("enableUnreleasedRolloutFlags") &&
+        params["enableUnreleasedRolloutFlags"].as<bool>()) {
+        auto enabledFlags = IncrementalRolloutFeatureFlag::enableAllRolloutPhaseFlags();
+        LOGV2(1384001,
+              "Enabled all feature flags in the 'rollout' phase due to "
+              "--enableUnreleasedRolloutFlags",
+              "flags"_attr = enabledFlags);
     }
 
     if (params.count("setParameter")) {

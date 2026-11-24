@@ -1791,7 +1791,7 @@ class TestGenerator(testcase.IDLTestcase):
             source,
             [
                 "mongo::IncrementalRolloutFeatureFlag gToaster{"
-                + '"featureFlagToaster", RolloutPhase::rollout, true};',
+                + '"featureFlagToaster", RolloutPhase::rollout, false};',
                 '<FeatureFlagServerParameter>("featureFlagToaster", &gToaster);',
             ],
         )

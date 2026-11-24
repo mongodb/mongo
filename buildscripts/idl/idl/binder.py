@@ -1569,7 +1569,15 @@ def _bind_feature_flag_phase(ctxt, param):
 
 def _is_ifr_feature_flag_enabled_by_default(feature_flag_phase):
     # type: (ast.FeatureFlagRolloutPhase) -> bool
-    return feature_flag_phase != ast.FeatureFlagRolloutPhase.IN_DEVELOPMENT
+    # Only 'release' flags are on by default. 'rollout' flags are enabled only through the Incremental
+    # Feature Rollout process or by explicit configuration (e.g. --enableUnreleasedRolloutFlags).
+    # Note this is not simply `phase == RELEASE`: is_feature_flag_enabled_by_default() can pass
+    # NOT_FOR_INCREMENTAL_ROLLOUT when a flag explicitly declares that phase, which the schema
+    # allows, and such flags keep their previous (enabled) treatment here.
+    return feature_flag_phase not in (
+        ast.FeatureFlagRolloutPhase.IN_DEVELOPMENT,
+        ast.FeatureFlagRolloutPhase.ROLLOUT,
+    )
 
 
 def _is_ifr_feature_flag_unreleased(feature_flag_phase):
@@ -1901,6 +1909,18 @@ def is_unreleased_incremental_rollout_feature_flag(feature_flag):
 
     return feature_flag.incremental_rollout_phase and _is_ifr_feature_flag_unreleased(
         ast.FeatureFlagRolloutPhase.bind(feature_flag.incremental_rollout_phase)
+    )
+
+
+def is_rollout_phase_incremental_rollout_feature_flag(feature_flag):
+    """Determine if an idl.FeatureFlag is an Incremental Feature Rollout (IFR) flag in the
+    'rollout' phase without validating its syntax.
+    """
+    # type: (syntax.FeatureFlag) -> bool
+
+    return (
+        ast.FeatureFlagRolloutPhase.bind(feature_flag.incremental_rollout_phase)
+        == ast.FeatureFlagRolloutPhase.ROLLOUT
     )
 
 

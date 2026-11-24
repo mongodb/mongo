@@ -89,6 +89,12 @@ feature_flags:
       incremental_rollout_phase: in_development
       fcv_gated: false
 
+    featureFlagRolloutForTest:
+      description: "Incremental feature rollout flag in the 'rollout' phase"
+      cpp_varname: gFeatureFlagRolloutForTest
+      incremental_rollout_phase: rollout
+      fcv_gated: false
+
     featureFlagReleaseForTest:
       description: "Incremental feature rollout flag in the 'release' phase"
       cpp_varname: gFeatureFlagReleaseForTest

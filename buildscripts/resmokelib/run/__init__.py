@@ -1959,11 +1959,23 @@ class RunPlugin(PluginInterface):
             help="Explicitly disable feature flags, even if they wouold be enabled by --runAllFeatureFlagTests.",
         )
 
+        # TODO(SERVER-138989): Remove this deprecated option.
         parser.add_argument(
             "--disableUnreleasedIFRFlags",
             dest="disable_unreleased_ifr_flags",
             action="store_true",
-            help="Explicitly disable Incremental Rollout Feature (IFR) flags in the 'in_development' or 'rollout' state, even if they would be enabled by --runAllFeatureFlagTests.",
+            help="DEPRECATED. Explicitly disable Incremental Feature Rollout (IFR) flags in the 'in_development' or 'rollout' state, even if they would be enabled by --runAllFeatureFlagTests. Cannot be combined with --enableUnreleasedRolloutFlags.",
+        )
+
+        parser.add_argument(
+            "--enableUnreleasedRolloutFlags",
+            dest="enable_unreleased_rollout_flags",
+            type=lambda v: v.lower() == "true",
+            nargs="?",
+            const=True,
+            metavar="{true,false}",
+            default=None,
+            help="Enable (true) or disable (false) all Incremental Feature Rollout (IFR) flags in the 'rollout' state, which are disabled by default, without having to name them. Given with no value it enables (true), matching the mongod startup option. When omitted, the value from the resmoke configuration is used, so a single global default can be overridden per build variant. Flags in the 'in_development' state are unaffected, and a flag named in --disableFeatureFlags stays disabled. Cannot be combined with --disableUnreleasedIFRFlags.",
         )
 
         parser.add_argument(

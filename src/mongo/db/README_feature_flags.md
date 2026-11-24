@@ -246,14 +246,16 @@ A feature flag has the following properties:
     binary-compatible feature flags.
   - To define an IFR flag, specify a value other than the default.
     - `in_development`: The flag will be disabled by default in testing and production.
-    - `rollout`: The flag will be enabled by default at startup. In production, the incremental
-      rollout procedure may temporarily disable the feature.
+    - `rollout`: The flag will be disabled by default at startup. In production, the incremental
+      rollout procedure enables the feature. Start `mongod` or `mongos` with
+      `--enableUnreleasedRolloutFlags` to enable every flag in this phase without naming them. Flags
+      in the `in_development` phase are unaffected by the option.
     - `release`: The flag will be enabled by default in testing and production.
   - Only the default value `not_for_incremental_rollout` is valid when `fcv_gated` is true. A
     feature flag cannot be both an IFR flag and an FCV-gated flag.
   - The `default` property is optional for IFR feature flags. It is an error to specify a `default`
-    value that does not match the rollout phase (`false` for `in_development` and `true` for
-    `rollout` or `release`).
+    value that does not match the rollout phase (`false` for `in_development` and `rollout`, and
+    `true` for `release`).
 - enable_on_transitional_fcv_UNSAFE: boolean
   - Optional. Can only be specified for FCV-gated feature flags (`fcv_gated: true`). Default value
     is `false`.
@@ -557,7 +559,10 @@ if (FeatureFlagUtil.isPresentAndEnabled(db, "Toaster")) {
 
 - If a feature flag needs to be disabled on an "all feature flags" build variant, you can add it to
   the escape hatch here: buildscripts/resmokeconfig/fully_disabled_feature_flags.yml
-  ([master branch link](/buildscripts/resmokeconfig/fully_disabled_feature_flags.yml)).
+  ([master branch link](/buildscripts/resmokeconfig/fully_disabled_feature_flags.yml)). A flag in
+  the `rollout` phase must not be listed there: the server's `--enableUnreleasedRolloutFlags`
+  enables every `rollout` phase flag, so resmoke rejects a `rollout` flag that is also fully
+  disabled.
 - It is not advisable to override the server parameter in the test (e.g. through the nodeOptions
   parameter of a ReplSetTest configuration) because this will make it inconvenient to control the
   feature flag through the CI configuration.
