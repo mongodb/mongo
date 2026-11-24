@@ -224,9 +224,11 @@ mongo_cc_unit_test(
     ],
 )
 
-# These tests write 4GB+ per run and have a multi-GB memory peak, so they get their own target
-# with an enormous test size. Sanitizer builds multiply memory use beyond what fits, so the
-# target is excluded there entirely.
+# These tests write 4GB+ per run and have a ~13GB memory peak, so they get their own target with
+# an enormous test size. That peak is too close to the memory limit of the largest remote
+# execution test pool (14GB nominal), where the kernel OOM-kills the test, so the target only
+# runs in tasks that execute tests locally. Sanitizer builds multiply memory use beyond what
+# fits, so the target is excluded there entirely.
 mongo_cc_unit_test(
     name = "wiredtiger_recovery_unit_large_txn_test",
     size = "enormous",
@@ -234,6 +236,7 @@ mongo_cc_unit_test(
         "wiredtiger_recovery_unit_large_txn_test.cpp",
     ],
     tags = [
+        "incompatible_with_bazel_remote_test",
         "mongo_unittest_third_group",
         "server-storage-engine-integration",
     ],
