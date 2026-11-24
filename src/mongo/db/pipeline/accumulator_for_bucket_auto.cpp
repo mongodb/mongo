@@ -489,11 +489,13 @@ void AccumulatorMergeObjectsForBucketAuto::processInternal(const Value& compound
         auto largestPositionIter = _fieldPositions.find(inputFieldName);
         if (largestPositionIter == _fieldPositions.cend() ||
             largestPositionIter->second < inputPosition) {
-            // Remember this new position, and track memory usage. Only a new field name is
-            // inserted (and charged); 'emplace' leaves an existing entry untouched.
-            if (_fieldPositions.emplace(inputFieldName, inputPosition).second) {
+            // Remember this new position, and track memory usage.
+            if (largestPositionIter == _fieldPositions.cend()) {
                 _memUsage += sizeof(inputPosition) + inputFieldValue.getApproximateSize() +
                     2 * inputFieldName.size();
+                _fieldPositions.emplace(inputFieldName, inputPosition);
+            } else {
+                largestPositionIter->second = inputPosition;
             }
 
             // Update the output.

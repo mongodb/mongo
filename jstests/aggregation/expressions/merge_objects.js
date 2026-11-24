@@ -1,6 +1,11 @@
 // Tests for the $mergeObjects aggregation expression.
 import {assertErrorCode} from "jstests/aggregation/extras/utils.js";
 
+// TODO(SERVER-139291): Remove this multiversion check once 10.0 is last LTS.
+const isMultiversion =
+    Boolean(jsTest.options().useRandomBinVersionsWithinReplicaSet) ||
+    Boolean(TestData.multiversionBinVersion);
+
 let coll = db.merge_object_expr;
 coll.drop();
 
@@ -239,4 +244,59 @@ assert.eq(result, [{_id: 17, mergedDocument: {b: 2}}]);
         {_id: {min: 1, max: 100}, result: {a: 4}},
         {_id: {min: 100, max: 103}, result: {a: 101}},
     ]);
+}
+
+// Test that a field's winner is the document with the greatest input position, even when a document
+// with a smaller position arrives after one with a larger position (documents are processed in
+// 'groupBy' order), and that each field is resolved independently.
+if (!isMultiversion) {
+    coll.drop();
+    assert.commandWorked(
+        coll.insert([
+            // With a single bucket the documents arrive in 'key' order: _id 0, 3, 2, 1, i.e. with the
+            // positions 0, 3, 2, 1.
+            {_id: 0, key: 1, obj: {x: "a", y: "a"}},
+            {_id: 1, key: 4, obj: {x: "b", y: "b"}},
+            {_id: 2, key: 3, obj: {x: "c"}},
+            {_id: 3, key: 2, obj: {y: "d"}},
+        ]),
+    );
+    const bucketAutoResult = coll
+        .aggregate([
+            {$sort: {_id: 1}},
+            {
+                $bucketAuto: {
+                    groupBy: "$key",
+                    buckets: 1,
+                    output: {result: {$mergeObjects: "$obj"}},
+                },
+            },
+        ])
+        .toArray();
+    // 'x' is set by _id 0, 2 and 1, so _id 2 (the last of them in the input) wins. 'y' is set by
+    // _id 0, 3 and 1, so _id 3 wins.
+    assert.eq(bucketAutoResult, [{_id: {min: 1, max: 4}, result: {x: "c", y: "d"}}]);
+
+    // $bucket with explicit boundaries covering the same range puts all documents in a single
+    // bucket. It processes documents in input order, so the last document in the input wins for
+    // each field, which must agree with the position-based resolution of $bucketAuto.
+    const bucketResult = coll
+        .aggregate([
+            {$sort: {_id: 1}},
+            {
+                $bucket: {
+                    groupBy: "$key",
+                    boundaries: [1, 5],
+                    output: {result: {$mergeObjects: "$obj"}},
+                },
+            },
+        ])
+        .toArray();
+    assert.eq(bucketResult, [{_id: 1, result: {x: "c", y: "d"}}]);
+
+    // The two stages only differ in the format of '_id'.
+    assert.eq(
+        bucketAutoResult.map((doc) => doc.result),
+        bucketResult.map((doc) => doc.result),
+    );
 }

@@ -19,7 +19,7 @@ filegroup(
 """
 
 # The commit the deterministic fuzzer suites pin:
-_DETERMINISTIC_COMMIT = "0584b664536e552181f7b085dd10e43ad0047678"
+_DETERMINISTIC_COMMIT = "2614593be921ebe0b81205aa7a09965d1974ee6a"
 
 def _fetch(name, branch, commit):
     git_repository(
