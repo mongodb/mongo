@@ -172,6 +172,21 @@ const cases = [
             "B": "B",
         },
     },
+    {
+        uri: "index-stringkeys-multiupdate",
+        cfg: "key_format=u,value_format=u",
+        ops: [
+            (uri) => ci(ns, uri, [binA, binB, binC, binD], binA),
+            (uri) => cu(ns, uri, [binB, binC], binC),
+            (uri) => cu(ns, uri, [binB, binD], [binB, binD]),
+        ],
+        expected: {
+            "A": "A",
+            "B": "B",
+            "C": "C",
+            "D": "D",
+        },
+    },
 ];
 
 for (const t of cases) {

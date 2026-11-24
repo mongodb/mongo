@@ -225,6 +225,14 @@ BSONObj makeSingleContainerInsertO(ContainerKey key, boost::optional<ContainerVa
     return insertO.toBSON();
 }
 
+BSONObj makeSingleContainerUpdateO(ContainerKey key, ContainerVal value, int64_t version) {
+    ContainerUpdateOplogEntryO updateO;
+    updateO.setKey(std::move(key));
+    updateO.setValue(std::move(value));
+    updateO.setVersion(version);
+    return updateO.toBSON();
+}
+
 /**
  * Returns the ID of the writer thread that this op will be assigned to, determined by the
  * namespace string (and document key if exists) of the op.
@@ -404,12 +412,61 @@ bool appendExpandedContainerOp(const OplogEntry& op, std::vector<OplogEntry>& ex
                 [&](const auto&) -> bool { MONGO_UNREACHABLE_TASSERT(13181604); },
             });
         }
-        case OpTypeEnum::kContainerUpdate:
-            // Container updates are always a single key and a single value, enforced by
-            // DurableOplogEntry's constructor.
-            //
-            // TODO SERVER-131747 Support container updates with multiple kvs
-            MONGO_UNREACHABLE_TASSERT(13230702);
+        case OpTypeEnum::kContainerUpdate: {
+            const auto updateO = ContainerUpdateOplogEntryO::parse(
+                o, IDLParserContext("ContainerUpdateOplogEntryO"));
+            const auto& key = updateO.getKey();
+            const auto& val = updateO.getValue();
+
+            return key.visit(OverloadedVisitor{
+                [&](int64_t baseKey) -> bool {
+                    if (!val.isArrayVal()) {
+                        MONGO_UNREACHABLE_TASSERT(13174703);
+                    }
+                    // A single int key with an array of values updates at the consecutive keys
+                    // starting at that key, matching applyContainerOperations().
+                    const auto& values = val.getArrayVal();
+                    reserveAdditional(expanded, values.size());
+                    for (size_t i = 0; i < values.size(); ++i) {
+                        expanded.emplace_back(
+                            withObject(rawWithoutO,
+                                       makeSingleContainerUpdateO(
+                                           ContainerKey(baseKey + static_cast<int64_t>(i)),
+                                           ContainerVal(values[i]),
+                                           updateO.getVersion())));
+                    }
+                    return true;
+                },
+                [&]<typename KeyT>(const std::vector<KeyT>& keys) -> bool {
+                    if (val.isArrayVal()) {
+                        // Keys and values are paired off; DurableOplogEntry's constructor has
+                        // already checked that the two arrays are the same length.
+                        const auto& values = val.getArrayVal();
+                        invariant(keys.size() == values.size(), op.toStringForLogging());
+                        reserveAdditional(expanded, keys.size());
+                        for (size_t i = 0; i < keys.size(); ++i) {
+                            expanded.emplace_back(
+                                withObject(rawWithoutO,
+                                           makeSingleContainerUpdateO(ContainerKey(keys[i]),
+                                                                      ContainerVal(values[i]),
+                                                                      updateO.getVersion())));
+                        }
+                        return true;
+                    } else {
+                        // An array of keys sharing one value.
+                        reserveAdditional(expanded, keys.size());
+                        for (auto&& singleKey : keys) {
+                            expanded.emplace_back(withObject(
+                                rawWithoutO,
+                                makeSingleContainerUpdateO(
+                                    ContainerKey(singleKey), val, updateO.getVersion())));
+                        }
+                        return true;
+                    }
+                },
+                [&](std::span<const char>) -> bool { MONGO_UNREACHABLE_TASSERT(13174704); },
+            });
+        }
         default:
             MONGO_UNREACHABLE_TASSERT(13230703);
     }

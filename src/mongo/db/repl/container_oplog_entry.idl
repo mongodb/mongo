@@ -53,11 +53,11 @@ structs:
             k:
                 cpp_name: key
                 type: containerKey
-                description: "The container key (NumberLong or BinData)"
+                description: "The container key (NumberLong, BinData, or an array of NumberLong or BinData)"
             v:
                 cpp_name: value
                 type: containerVal
-                description: "The new value"
+                description: "The new value (BinData, or an array of BinData)"
             "$v":
                 cpp_name: version
                 type: safeInt64

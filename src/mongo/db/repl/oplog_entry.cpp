@@ -362,9 +362,17 @@ DurableOplogEntry::DurableOplogEntry(BSONObj rawInput) : _raw(std::move(rawInput
                     o, IDLParserContext("ContainerUpdateOplogEntryO"));
                 const auto& key = containerUpdateEntryO.getKey();
                 const auto& val = containerUpdateEntryO.getValue();
-                uassert(13064101,
-                        "One key and one value must be specified for container update",
-                        !key.isArrayKey() && !val.isArrayVal());
+                uassert(13174701,
+                        "updates must specify key with type array, bytes, or integer",
+                        key.isArrayKey() || key.isBytesKey() || key.isIntKey());
+                if (val.isArrayVal()) {
+                    uassert(13174702,
+                            "array-valued updates must specify a single int key or an equivalent "
+                            "length array of keys",
+                            key.isIntKey() ||
+                                (key.isArrayKey() &&
+                                 key.getArrayKeySize() == val.getArrayVal().size()));
+                }
             } break;
             case OpTypeEnum::kContainerDelete: {
                 ContainerDeleteOplogEntryO::parse(o,

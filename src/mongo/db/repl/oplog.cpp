@@ -3926,15 +3926,75 @@ Status applyContainerOperations(OperationContext* opCtx,
                 break;
             }
             case repl::OpTypeEnum::kContainerUpdate: {
-                // Updates are single-key by design (validated at oplog-entry construction), so
-                // neither the key nor the value is ever an array here.
                 auto parsed = repl::ContainerUpdateOplogEntryO::parse(
                     o, IDLParserContext("ContainerUpdateOplogEntryO"));
-                invariant(!parsed.getValue().isArrayVal() && !parsed.getKey().isArrayKey());
-                auto valSpan = parsed.getValue().data();
+                const auto& val = parsed.getValue();
                 s = parsed.getKey().visit(OverloadedVisitor{
-                    [&]<typename KeyT>(const std::vector<KeyT>&) -> Status { MONGO_UNREACHABLE; },
-                    [&](auto key) -> Status {
+                    [&]<typename KeyT>(const std::vector<KeyT>& keys) -> Status {
+                        // Range write (int or bytes keys): supports a single value for all keys or
+                        // an array of values, with one for each key. The batch commits together
+                        // with the enclosing wuow.
+                        if (val.isArrayVal()) {
+                            const auto& values = val.getArrayVal();
+                            uassert(13174700,
+                                    "A container update with arrays of keys and values must be of "
+                                    "matching length",
+                                    keys.size() == values.size());
+                            for (size_t i = 0; i < keys.size(); i++) {
+                                auto k = keys[i];
+                                auto v = values[i];
+                                auto status = cursor->update(*ru, k, v);
+                                if (!status.isOK()) {
+                                    return status;
+                                }
+                                opObserver->onContainerUpdate(opCtx, ident, k, v);
+                            }
+                            return Status::OK();
+                        }
+
+                        const auto valSpan = val.data();
+                        for (auto key : keys) {
+                            if (auto status = cursor->update(*ru, key, valSpan); !status.isOK()) {
+                                return status;
+                            }
+                        }
+                        for (const auto& k : keys) {
+                            opObserver->onContainerUpdate(opCtx, ident, k, valSpan);
+                        }
+                        return Status::OK();
+                    },
+                    [&](int64_t key) -> Status {
+                        if (val.isArrayVal()) {
+                            // Int-keyed range update: the i-th value is written at key (base + i),
+                            // so keys auto-increment.
+                            const auto& values = val.getArrayVal();
+                            int64_t i = 0;
+                            for (const auto& v : values) {
+                                auto status = cursor->update(*ru, key + i, v);
+                                if (!status.isOK()) {
+                                    return status;
+                                }
+                                opObserver->onContainerUpdate(opCtx, ident, key + i, v);
+                                ++i;
+                            }
+                            return Status::OK();
+                        }
+                        // Single int-keyed update.
+                        const auto valSpan = val.data();
+                        auto status = cursor->update(*ru, key, valSpan);
+                        // Initial sync may have seeded a store that is missing an entry the sync
+                        // source flushed later; promote the update to an insert.
+                        if (status == ErrorCodes::NoSuchKey && allowFastCountSelfHealing &&
+                            ident::isReplicatedFastCountIdent(ident)) {
+                            status = cursor->insert(*ru, key, valSpan);
+                        }
+                        if (status.isOK()) {
+                            opObserver->onContainerUpdate(opCtx, ident, key, valSpan);
+                        }
+                        return status;
+                    },
+                    [&](std::span<const char> key) -> Status {
+                        const auto valSpan = val.data();
                         auto status = cursor->update(*ru, key, valSpan);
                         // Initial sync may have seeded a store that is missing an entry the sync
                         // source flushed later; promote the update to an insert.
