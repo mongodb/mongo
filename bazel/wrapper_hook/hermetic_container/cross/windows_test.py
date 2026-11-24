@@ -62,6 +62,37 @@ class CrossPlanningTestCase(unittest.TestCase):
 
 
 class WindowsUnittestPolicyTest(unittest.TestCase):
+    def test_cross_build_job_limits(self):
+        source = constants.REPO_ROOT / ".bazelrc"
+        containers = {"ubuntu24": {"container-url": "docker://example.com/image@sha256:abc"}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / ".bazelrc").write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+            evergreen_rc = root / ".bazelrc.evergreen"
+            for rc, flags, expected in [
+                ("", [], "--jobs=300"),
+                ("common --jobs=1600\n", [], "--jobs=1600"),
+                ("common --jobs=1600\n", ["--jobs=600"], "--jobs=600"),
+                ("common --jobs=1600\n", ["--config=public-release-local"], "--jobs=auto"),
+            ]:
+                with self.subTest(rc=rc, flags=flags):
+                    evergreen_rc.write_text(rc, encoding="utf-8")
+                    args = cross_windows._bazel_args_with_default_windows_cross_config(
+                        ["--nosystem_rc", "--nohome_rc", "build", "//target", *flags],
+                        {},
+                        "Windows",
+                        root,
+                    )
+                    with mock.patch.object(cross_windows, "REPO_ROOT", root):
+                        args = cross_windows._windows_cross_host_wrapper_action_args(
+                            args, {}, containers
+                        )
+                    options = bazelrc._bazel_effective_options(
+                        args, {}, root, platform_specific_config="windows"
+                    )
+                    jobs = [option for option in options if option.startswith("--jobs=")]
+                    self.assertEqual(jobs[-1], expected)
+
     def test_repository_local_and_native_policies_are_independent(self):
         source = constants.REPO_ROOT / ".bazelrc"
         with tempfile.TemporaryDirectory() as directory:

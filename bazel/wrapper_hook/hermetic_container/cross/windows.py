@@ -252,12 +252,16 @@ def _windows_cross_user_options(
     repo_root: pathlib.Path,
     *,
     platform_specific_only: bool = False,
+    exclude_native_job_limit: bool = False,
 ) -> list[str]:
+    excluded_options = WINDOWS_NATIVE_DEFAULT_RC_OPTIONS
+    if exclude_native_job_limit:
+        excluded_options |= {("common:windows", "--jobs=auto")}
     return _bazel_effective_options(
         args,
         env,
         repo_root,
-        excluded_workspace_options=WINDOWS_NATIVE_DEFAULT_RC_OPTIONS,
+        excluded_workspace_options=excluded_options,
         platform_specific_config="windows",
         platform_specific_only=platform_specific_only,
     )
@@ -333,11 +337,6 @@ def _bazel_args_with_default_windows_cross_config(
     system: str | None = None,
     repo_root: pathlib.Path = REPO_ROOT,
 ) -> list[str]:
-    automatic_options = (
-        _windows_cross_user_options(args, env, repo_root, platform_specific_only=True)
-        if (system or platform.system()) == "Windows"
-        else []
-    )
     if not _windows_cross_config_requested(
         args, env=env, repo_root=repo_root, system=system
     ) and not _should_default_windows_cross_config(
@@ -348,6 +347,19 @@ def _bazel_args_with_default_windows_cross_config(
     command_index = _bazel_command_index(args)
     if command_index is None:
         return list(args)
+
+    automatic_options = []
+    if (system or platform.system()) == "Windows":
+        automatic_options = _windows_cross_user_options(
+            args,
+            env,
+            repo_root,
+            platform_specific_only=True,
+            # The native job limit would override both RBE's default and explicit flags.
+            exclude_native_job_limit=not _windows_cross_remote_execution_disabled(
+                args, env, repo_root
+            ),
+        )
 
     # Materialize automatic Windows options before the cross route disables host
     # configs, preserving aliases and local cache/auth policies as well as cross selection.
