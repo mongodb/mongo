@@ -394,20 +394,23 @@ protected:
                                   value::AssignableSlotAccessor& result) const final;
 };
 
-class AddToSetHashAggAccumulator : public SinglePurposeHashAggAccumulator {
+enum class CappedSetOperation { kAddToSet, kSetUnion };
+
+template <CappedSetOperation Op>
+class CappedSetHashAggAccumulator : public SinglePurposeHashAggAccumulator {
 public:
-    AddToSetHashAggAccumulator(value::SlotId outSlot,
-                               value::SlotId spillSlot,
-                               std::unique_ptr<EExpression> transformExpr,
-                               boost::optional<value::SlotId> collatorSlot,
-                               int64_t sizeCap)
+    CappedSetHashAggAccumulator(value::SlotId outSlot,
+                                value::SlotId spillSlot,
+                                std::unique_ptr<EExpression> transformExpr,
+                                boost::optional<value::SlotId> collatorSlot,
+                                int64_t sizeCap)
         : SinglePurposeHashAggAccumulator(
               outSlot, spillSlot, std::move(transformExpr), collatorSlot),
           _collatorSlot(collatorSlot),
           _sizeCap(sizeCap) {}
 
     std::unique_ptr<HashAggAccumulator> clone() const final {
-        return std::make_unique<AddToSetHashAggAccumulator>(
+        return std::make_unique<CappedSetHashAggAccumulator>(
             _outSlot, _spillSlot, _transformExpr->clone(), _collatorSlot, _sizeCap);
     }
 
@@ -428,7 +431,7 @@ protected:
                                   value::AssignableSlotAccessor& result) const final;
 
     std::string getDebugName() const final {
-        return "_internalAddToSet";
+        return Op == CappedSetOperation::kSetUnion ? "_internalSetUnion" : "_internalAddToSet";
     }
 
 private:
@@ -437,6 +440,9 @@ private:
 
     int64_t _sizeCap;
 };
+
+using AddToSetHashAggAccumulator = CappedSetHashAggAccumulator<CappedSetOperation::kAddToSet>;
+using SetUnionHashAggAccumulator = CappedSetHashAggAccumulator<CappedSetOperation::kSetUnion>;
 
 class PushHashAggAccumulator : public SinglePurposeHashAggAccumulator {
 public:

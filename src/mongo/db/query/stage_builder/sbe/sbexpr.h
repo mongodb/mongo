@@ -761,6 +761,7 @@ struct SbHashAggAccumulator {
     std::variant<
         SbHashAggCompiledAccumulator,
         SbHashAggSinglePurposeScalarAccumulator<sbe::AddToSetHashAggAccumulator>,
+        SbHashAggSinglePurposeScalarAccumulator<sbe::SetUnionHashAggAccumulator>,
         SbHashAggSinglePurposeScalarAccumulator<sbe::ArithmeticAverageHashAggAccumulatorTerminal>,
         SbHashAggSinglePurposeScalarAccumulator<sbe::ArithmeticAverageHashAggAccumulatorPartial>,
         SbHashAggSinglePurposeScalarAccumulator<sbe::CountHashAggAccumulatorTerminal>,

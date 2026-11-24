@@ -1339,6 +1339,20 @@ TEST_F(SbeStageBuilderGroupTest, SetUnionAccumulatorTranslationWithCollation) {
         std::make_unique<CollatorInterfaceMock>(CollatorInterfaceMock::MockType::kAlwaysEqual));
 }
 
+TEST_F(SbeStageBuilderGroupTest, SetUnionAccumulatorRejectsNonArrayInput) {
+    for (const auto& doc : {BSON_ARRAY(BSON("a" << 1)), BSON_ARRAY(BSON("a" << BSONNULL))}) {
+        runGroupAggregationToFail(
+            "{_id: null, x: {$setUnion: '$a'}}", {doc}, {ErrorCodes::TypeMismatch});
+    }
+}
+
+TEST_F(SbeStageBuilderGroupTest, SetUnionAccumulatorEnforcesItsOwnMemoryLimit) {
+    unittest::ServerParameterGuard cap("internalQueryMaxSetUnionBytes", 8);
+    runGroupAggregationToFail("{_id: null, x: {$setUnion: '$a'}}",
+                              {BSON_ARRAY(BSON("a" << BSON_ARRAY(1 << 2 << 3)))},
+                              {ErrorCodes::ExceededMemoryLimit});
+}
+
 TEST_F(SbeStageBuilderGroupTest, ConcatArraysAccumulatorTranslationSingleDoc) {
     auto docs = std::vector<BSONArray>{BSON_ARRAY(fromjson("{a: [1, 2, 3], b: 1}"))};
     runArrayOutputAccumulatorTest(

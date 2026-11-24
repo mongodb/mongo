@@ -104,6 +104,15 @@ struct Lowerer {
                             collatorSlot,
                             knobConfig.getMaxAddToSetBytes());
                     },
+                    [&](SbHashAggSinglePurposeScalarAccumulator<sbe::SetUnionHashAggAccumulator>&
+                            impl) -> std::unique_ptr<sbe::HashAggAccumulator> {
+                        return std::make_unique<sbe::SetUnionHashAggAccumulator>(
+                            acc.outSlot,
+                            acc.spillSlot,
+                            le(impl.transform),
+                            collatorSlot,
+                            knobConfig.getMaxSetUnionBytes());
+                    },
                     [&](SbHashAggSinglePurposeScalarAccumulator<sbe::PushHashAggAccumulator>& impl)
                         -> std::unique_ptr<sbe::HashAggAccumulator> {
                         return std::make_unique<sbe::PushHashAggAccumulator>(

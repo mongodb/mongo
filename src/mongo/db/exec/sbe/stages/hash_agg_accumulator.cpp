@@ -378,17 +378,20 @@ void ArithmeticAverageHashAggAccumulatorPartial::finalizePartialAggregate(
     result.reset(std::move(resultObj));
 }
 
-void AddToSetHashAggAccumulator::singlePurposePrepare(CompileCtx& ctx) {
+template <CappedSetOperation Op>
+void CappedSetHashAggAccumulator<Op>::singlePurposePrepare(CompileCtx& ctx) {
     _collatorAccessor = _collatorSlot ? ctx.getAccessor(*_collatorSlot) : nullptr;
 }
 
-void AddToSetHashAggAccumulator::initialize(vm::ByteCode& bytecode,
-                                            value::AssignableSlotAccessor& accumulatorState,
-                                            Interruptible*) const {
+template <CappedSetOperation Op>
+void CappedSetHashAggAccumulator<Op>::initialize(vm::ByteCode& bytecode,
+                                                 value::AssignableSlotAccessor& accumulatorState,
+                                                 Interruptible*) const {
     accumulatorState.reset(value::TagValueView::nothing());
 }
 
-void AddToSetHashAggAccumulator::accumulateTransformedValue(
+template <CappedSetOperation Op>
+void CappedSetHashAggAccumulator<Op>::accumulateTransformedValue(
     value::TagValueMaybeOwned field, value::AssignableSlotAccessor& accState) const {
     CollatorInterface* collator = nullptr;
     if (_collatorAccessor != nullptr) {
@@ -397,13 +400,23 @@ void AddToSetHashAggAccumulator::accumulateTransformedValue(
         collator = value::getCollatorView(valCollator);
     }
 
+    if constexpr (Op == CappedSetOperation::kSetUnion) {
+        uassert(ErrorCodes::TypeMismatch,
+                "Expected new value for $setUnion to be an array",
+                field.tag() == value::TypeTags::Nothing || value::isArray(field.tag()));
+    }
     value::TagValueOwned accumulatorState = accState.copyOrMoveValue();
-    value::TagValueMaybeOwned updatedState = vm::ByteCode::addToSetCappedImpl(
-        std::move(accumulatorState), std::move(field), _sizeCap, collator);
-    accState.reset(std::move(updatedState));
+    if constexpr (Op == CappedSetOperation::kSetUnion) {
+        accState.reset(vm::ByteCode::setUnionAccumImpl(
+            std::move(accumulatorState), field.moveToOwned(), _sizeCap, collator));
+    } else {
+        accState.reset(vm::ByteCode::addToSetCappedImpl(
+            std::move(accumulatorState), std::move(field), _sizeCap, collator));
+    }
 }
 
-void AddToSetHashAggAccumulator::mergeRecoveredState(
+template <CappedSetOperation Op>
+void CappedSetHashAggAccumulator<Op>::mergeRecoveredState(
     value::TagValueMaybeOwned recoveredState,
     value::MaterializedSingleRowAccessor& accumulatorState) const {
     if (recoveredState.tag() == value::TypeTags::Nothing) {
@@ -419,7 +432,7 @@ void AddToSetHashAggAccumulator::mergeRecoveredState(
     }
 
     tassert(10936808,
-            "Expected $addToSet recovered state to be an array",
+            "Expected capped set accumulator recovered state to be an array",
             recoveredState.tag() == value::TypeTags::Array);
     auto recoveredStateArr = value::getArrayView(recoveredState.value());
 
@@ -438,7 +451,8 @@ void AddToSetHashAggAccumulator::mergeRecoveredState(
     accumulatorState.reset(std::move(result));
 }
 
-void AddToSetHashAggAccumulator::finalizePartialAggregate(
+template <CappedSetOperation Op>
+void CappedSetHashAggAccumulator<Op>::finalizePartialAggregate(
     value::TagValueOwned partialAggregate, value::AssignableSlotAccessor& result) const {
     if (partialAggregate.tag() == value::TypeTags::Nothing) {
         result.reset(value::TagValueView::nothing());
@@ -455,10 +469,13 @@ void AddToSetHashAggAccumulator::finalizePartialAggregate(
             ->swapAt(static_cast<size_t>(vm::AggArrayWithSize::kValues), value::TypeTags::Null, 0);
 
     tassert(13990203,
-            "Expected an ArraySet before finalizing $addToSet",
+            "Expected an ArraySet before finalizing a capped set accumulator",
             valueArrSet.tag() == value::TypeTags::ArraySet);
     result.reset(value::setToArray(value::getArraySetView(valueArrSet.value())));
 }
+
+template class CappedSetHashAggAccumulator<CappedSetOperation::kAddToSet>;
+template class CappedSetHashAggAccumulator<CappedSetOperation::kSetUnion>;
 
 void PushHashAggAccumulator::initialize(vm::ByteCode& bytecode,
                                         value::AssignableSlotAccessor& accumulatorState,

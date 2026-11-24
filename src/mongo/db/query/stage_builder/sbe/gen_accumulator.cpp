@@ -1677,7 +1677,9 @@ static const StringDataMap<AccumOpInfo> accumOpInfoMap = {
 
     // SetUnion
     {AccumulatorSetUnion::kName,
-     AccumOpInfo{.buildAddAggs = makeBuildFn(&buildAccumAggsSetUnion),
+     AccumOpInfo{.buildSinglePurposeAccum =
+                     makeBuildFn(&buildSinglePurposeAccum<sbe::SetUnionHashAggAccumulator>),
+                 .buildAddAggs = makeBuildFn(&buildAccumAggsSetUnion),
                  .buildFinalize = makeBuildFn(&buildFinalizeCappedAccumulator),
                  .buildCombineAggs = makeBuildFn(&buildCombineAggsSetUnion)}},
 

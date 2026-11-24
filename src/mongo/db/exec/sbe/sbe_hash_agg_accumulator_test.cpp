@@ -590,6 +590,23 @@ TEST_F(HashAggAccumulatorTest, AddToSetHashAggAccumulatorEmpty) {
     ASSERT_EQ(tagResult, value::TypeTags::Nothing);
 }
 
+TEST_F(HashAggAccumulatorTest, SetUnionHashAggAccumulator) {
+    SetUnionHashAggAccumulator accumulator(
+        outSlot(), spillSlot(), makeVariable(inSlot()), boost::none, kDefaultCap);
+    vm::ByteCode bytecode;
+    accumulator.prepare(compileContext(), &accumulatorState());
+    accumulator.initialize(bytecode, accumulatorState());
+    auto input = BSON("values" << BSON_ARRAY(1 << 2 << 1 << "a heap-allocated string"));
+    inAccessor().reset(bson::convertToOwned(input.firstElement()));
+    accumulator.accumulate(bytecode, accumulatorState());
+
+    accumulator.finalize(bytecode, accumulatorState());
+    auto result = accumulatorState().getViewOfValue();
+    ASSERT_EQ(result.tag, value::TypeTags::Array);
+    ASSERT_BSONOBJ_EQ(BSON_ARRAY(1 << 2 << "a heap-allocated string"),
+                      sortSbeArray(result.tag, result.value));
+}
+
 TEST_F(HashAggAccumulatorTest, AddToSetHashAggAccumulatorWithCollator) {
     AddToSetHashAggAccumulator accumulator(
         outSlot(), spillSlot(), makeVariable(inSlot()), collatorSlot(), kDefaultCap);
