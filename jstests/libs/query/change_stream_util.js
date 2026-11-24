@@ -10,6 +10,7 @@ import {it} from "jstests/libs/mochalite.js";
 import {getCollectionNameFromFullNamespace} from "jstests/libs/namespace_utils.js";
 import {getFirstOplogEntry} from "jstests/replsets/rslib.js";
 import {removeShard} from "jstests/sharding/libs/remove_shard_util.js";
+import {isTimestamp} from "jstests/libs/timestamp_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
 // The resume-token monotonicity checks in this file assume a consistent v2 change stream
@@ -352,6 +353,18 @@ export function assertEndOfTransaction(changes) {
                 );
             }
         }
+    }
+}
+
+/**
+ * Asserts whether an endOfTransaction event carries a commit timestamp, which only cross-shard
+ * transactions have.
+ */
+export function assertCommitTimestamp(eot, expected) {
+    if (expected) {
+        assert(isTimestamp(eot.commitTimestamp), "expected a commitTimestamp", {eot});
+    } else {
+        assert(!eot.hasOwnProperty("commitTimestamp"), "unexpected commitTimestamp", {eot});
     }
 }
 
