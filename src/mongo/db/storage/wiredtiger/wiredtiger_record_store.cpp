@@ -67,28 +67,6 @@ namespace mongo {
 
 namespace {
 
-/**
- * TODO SERVER-139932 replace with WT api call when available.
- * This shim is a placeholder for the anticipated WT_CURSOR::next_raw_key_value_batch API. When
- * that API is provided, remove this function and replace it with the WT API call. This function
- * will only return a maximum of 1 record per batch regardless of the batch_size argument.
- */
-int next_raw_key_value_batch(
-    WT_CURSOR* cursor, WT_ITEM* keys, WT_ITEM* values, size_t count, size_t* returned_count) {
-    *returned_count = 0;
-    if (count == 0) {
-        return 0;
-    }
-    if (int ret = cursor->next(cursor); ret != 0) {
-        return ret;
-    }
-    if (int ret = cursor->get_raw_key_value(cursor, keys, values); ret != 0) {
-        return ret;
-    }
-    *returned_count = 1;
-    return 0;
-}
-
 WiredTigerRecordStore::CursorKey makeCursorKey(const RecordId& rid, KeyFormat format) {
     if (format == KeyFormat::Long) {
         return rid.getLong();
@@ -1881,7 +1859,7 @@ size_t WiredTigerRecordStoreCursorBase::_refreshBatch() {
     size_t returnedCount{0};
     const int advanceRet = wiredTigerPrepareConflictRetry(
         *_opCtx, StorageExecutionContext::get(_opCtx)->getPrepareConflictTracker(), *_ru, [&] {
-            return next_raw_key_value_batch(
+            return c->next_raw_key_value_batch(
                 c, _wtKeys.data(), _wtValues.data(), _maxBatch, &returnedCount);
         });
     if (advanceRet == WT_NOTFOUND) {

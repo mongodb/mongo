@@ -72,28 +72,6 @@ constexpr std::string_view kExactKeyWithRecordIdAlreadyExists =
     "exact key, including RecordId, already exists in the index"sv;
 
 /**
- * TODO SERVER-139932 replace with WT api call when available.
- * This shim is a placeholder for the anticipated WT_CURSOR::next_raw_key_value_batch API. When
- * that API is provided, remove this function and replace it with the WT API call. This function
- * will only return a maximum of 1 record per batch regardless of the batch_size argument.
- */
-int next_raw_key_value_batch(
-    WT_CURSOR* cursor, WT_ITEM* keys, WT_ITEM* values, size_t count, size_t* returned_count) {
-    *returned_count = 0;
-    if (count == 0) {
-        return 0;
-    }
-    if (int ret = cursor->next(cursor); ret != 0) {
-        return ret;
-    }
-    if (int ret = cursor->get_raw_key_value(cursor, keys, values); ret != 0) {
-        return ret;
-    }
-    *returned_count = 1;
-    return 0;
-}
-
-/**
  * Returns the logv2::LogOptions controlling the behaviour after logging a data corruption error.
  * When the TestingProctor is enabled we will fatally assert. When the testing proctor is disabled
  * or when 'forceUassert' is specified (for instance because a failpoint is enabled), we should log
@@ -1299,7 +1277,7 @@ protected:
         size_t returnedCount{0};
         const int ret = wiredTigerPrepareConflictRetry(
             *_opCtx, StorageExecutionContext::get(_opCtx)->getPrepareConflictTracker(), ru, [&] {
-                return next_raw_key_value_batch(
+                return c->next_raw_key_value_batch(
                     c, _wtKeys.data(), _wtValues.data(), _maxBatch, &returnedCount);
             });
         if (ret == WT_NOTFOUND) {
