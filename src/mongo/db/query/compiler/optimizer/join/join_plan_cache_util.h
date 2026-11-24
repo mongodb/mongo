@@ -35,9 +35,10 @@ struct JoinPlanCacheMiss {
 
 /** A cached entry validated against the current catalog. */
 struct JoinPlanCacheHit {
-    // TODO(SERVER-136738): use the key to replace the entry when replanning on a hit.
     JoinPlanCacheKey key;
     std::shared_ptr<JoinPlanCacheEntry> entry;
+    // Snapshot of the join-graph collections taken at the hit, before its trial can yield.
+    std::vector<CollectionTag> collectionTags;
 };
 
 using JoinPlanCacheLookupResult = std::variant<JoinPlanCacheHit, JoinPlanCacheMiss>;
@@ -45,7 +46,7 @@ using JoinPlanCacheLookupResult = std::variant<JoinPlanCacheHit, JoinPlanCacheMi
 /** Whether a query may consult and populate the join plan cache. */
 bool canUseJoinPlanCache(const QueryKnobConfiguration& qkc, bool hasHint, bool isExplain);
 
-/** Returns a validated hit, or a miss after evicting a stale entry and snapshotting the tags. */
+/** Returns a validated hit or a miss (evicting a stale entry). */
 JoinPlanCacheLookupResult lookupInJoinPlanCache(OperationContext* opCtx,
                                                 const MultipleCollectionAccessor& graphOnlyMca,
                                                 const AggJoinModel& model,
@@ -54,6 +55,14 @@ JoinPlanCacheLookupResult lookupInJoinPlanCache(OperationContext* opCtx,
 
 /** Increments the join plan cache hits counter. */
 void recordJoinPlanCacheHit();
+
+/** Increments the join plan cache misses counter, including for a hit evicted to replan. */
+void recordJoinPlanCacheMiss();
+
+/** Evicts a hit whose trial breached its budget so the query can be replanned. */
+void evictForReplanning(OperationContext* opCtx,
+                        const JoinPlanCacheHit& hit,
+                        const TrialRunTracker& trialTracker);
 
 /** Whether a plan that ran its baseline trial is inserted into the join plan cache, and why not. */
 enum class JoinPlanCacheInsertResult {
@@ -96,6 +105,24 @@ JoinTrialResult runJoinTrial(
     std::pair<std::unique_ptr<sbe::PlanStage>, stage_builder::PlanStageData> planStagesAndData,
     std::unique_ptr<TrialRunTracker> tracker,
     size_t maxNumResults,
+    bool hasDocumentSourceSuffix);
+
+/** A cache hit's trialed plan, and whether its trial breached the replanning budget. */
+struct JoinReplanningTrialResult {
+    sbe::plan_ranker::CandidatePlan candidate;
+    bool breachedBudget;
+};
+
+/** Runs a cache hit's trial against a budget of its baseline times the replan ratio. */
+JoinReplanningTrialResult runReplanningTrial(
+    OperationContext* opCtx,
+    const MultipleCollectionAccessor& mca,
+    const CanonicalQuery& baseCQ,
+    PlanYieldPolicySBE* yieldPolicy,
+    std::unique_ptr<QuerySolution> soln,
+    std::pair<std::unique_ptr<sbe::PlanStage>, stage_builder::PlanStageData> planStagesAndData,
+    const JoinPlanCacheEntry& entry,
+    const QueryKnobConfiguration& qkc,
     bool hasDocumentSourceSuffix);
 
 /** Whether a plan that ran its baseline trial can be inserted into the join plan cache. */

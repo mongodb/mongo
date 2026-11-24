@@ -121,14 +121,22 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
                 this.db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
             );
         });
-        assert.eq(delta, {hitDelta: 0, missDelta: 1, invalidationDelta: 0}, {delta});
+        assert.eq(
+            delta,
+            {hitDelta: 0, missDelta: 1, invalidationDelta: 0, replanDelta: 0},
+            {delta},
+        );
 
         delta = joinPlanCacheStatsDelta(this.db, () => {
             assert.commandWorked(
                 this.db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
             );
         });
-        assert.eq(delta, {hitDelta: 1, missDelta: 0, invalidationDelta: 0}, {delta});
+        assert.eq(
+            delta,
+            {hitDelta: 1, missDelta: 0, invalidationDelta: 0, replanDelta: 0},
+            {delta},
+        );
     });
 
     // Concurrent createIndex case: Test that the query runs successfully but avoids being cached if
@@ -206,14 +214,22 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
                 this.db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
             );
         });
-        assert.eq(delta, {hitDelta: 0, missDelta: 1, invalidationDelta: 0}, {delta});
+        assert.eq(
+            delta,
+            {hitDelta: 0, missDelta: 1, invalidationDelta: 0, replanDelta: 0},
+            {delta},
+        );
 
         delta = joinPlanCacheStatsDelta(this.db, () => {
             assert.commandWorked(
                 this.db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
             );
         });
-        assert.eq(delta, {hitDelta: 1, missDelta: 0, invalidationDelta: 0}, {delta});
+        assert.eq(
+            delta,
+            {hitDelta: 1, missDelta: 0, invalidationDelta: 0, replanDelta: 0},
+            {delta},
+        );
     });
 
     // Runs 'pipeline' in a parallel shell and calls 'ddlFn' while the query is paused in a yield
@@ -281,14 +297,22 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
                 db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
             );
         });
-        assert.eq(delta, {hitDelta: 0, missDelta: 1, invalidationDelta: 0}, {delta});
+        assert.eq(
+            delta,
+            {hitDelta: 0, missDelta: 1, invalidationDelta: 0, replanDelta: 0},
+            {delta},
+        );
 
         delta = joinPlanCacheStatsDelta(db, () => {
             assert.commandWorked(
                 db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
             );
         });
-        assert.eq(delta, {hitDelta: 1, missDelta: 0, invalidationDelta: 0}, {delta});
+        assert.eq(
+            delta,
+            {hitDelta: 1, missDelta: 0, invalidationDelta: 0, replanDelta: 0},
+            {delta},
+        );
     }
 
     const kTrialPipeline = [

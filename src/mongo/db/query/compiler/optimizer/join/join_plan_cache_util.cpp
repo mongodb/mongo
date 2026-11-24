@@ -11,13 +11,20 @@
 #include "mongo/logv2/log.h"
 #include "mongo/logv2/redaction.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/scopeguard.h"
 
 #include <algorithm>
+#include <limits>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQueryJoin
 
 namespace mongo::join_ordering {
+
+// Forces a cache-hit trial to breach its budget on the first tracked unit of work so that
+// replanning can be triggered deterministically in tests. Checked once when the trial is set up,
+// never on the hot path.
+MONGO_FAIL_POINT_DEFINE(joinPlanCacheTrialForceBreach);
 
 namespace {
 /**
@@ -46,6 +53,12 @@ auto& joinPlanCacheBaselineOverThreshold =
 /** Number of plans not cached because their baseline trial hit the stash byte cap. */
 auto& joinPlanCacheBaselineOverStashMemoryLimit =
     *MetricBuilder<Counter64>{"query.planCache.join.baselineOverStashMemoryLimit"};
+
+/**
+ * Number of times a cached plan breached its trial budget on a cache hit and was evicted, causing
+ * the query to be re-optimized. Exposed in serverStatus as 'metrics.query.planCache.join.replans'.
+ */
+auto& joinPlanCacheReplans = *MetricBuilder<Counter64>{"query.planCache.join.replans"};
 
 /**
  * Returns true if the cached entry 'hit' can still be used against the current catalog, and false
@@ -179,6 +192,29 @@ std::shared_ptr<JoinPlanCacheEntry> lookupValidEntry(OperationContext* opCtx,
     }
     return nullptr;
 }
+
+std::unique_ptr<TrialRunTracker> makeReplanningTracker(const JoinPlanBaseline& baseline,
+                                                       double replanRatio) {
+    const auto budgetFor = [&](size_t observedWork) {
+        return static_cast<size_t>(static_cast<double>(observedWork) * replanRatio);
+    };
+
+    constexpr auto kUncapped = std::numeric_limits<size_t>::max();
+    auto tracker = std::make_unique<TrialRunTracker>(
+        /*maxNumResults=*/boost::none,
+        /*maxNumReads=*/budgetFor(baseline.numReads),
+        /*maxNumIntermediateRows=*/budgetFor(baseline.numIntermediateRows),
+        // Setting maxNumSpills to 0 means it will breach on the first spill since the cached plan
+        // did not spill whereas uncapped means spilling is allowed since the cached plan did spill.
+        /*maxNumSpills=*/baseline.spilled ? kUncapped : 0);
+
+    if (MONGO_unlikely(joinPlanCacheTrialForceBreach.shouldFail())) {
+        // Clamp the budget to 0 so the first read or intermediate row produced breaches.
+        tracker->updateMaxMetric<TrialRunTracker::kNumReads>(0);
+        tracker->updateMaxMetric<TrialRunTracker::kNumIntermediateRows>(0);
+    }
+    return tracker;
+}
 }  // namespace
 
 bool canUseJoinPlanCache(const QueryKnobConfiguration& qkc, bool hasHint, bool isExplain) {
@@ -194,20 +230,44 @@ JoinPlanCacheLookupResult lookupInJoinPlanCache(
     const query_settings::QuerySettings& querySettings) {
     auto cacheKey = makeJoinPlanCacheKey(
         opCtx, model.getGraph(), model.getResolvedPaths(), graphOnlyMca, querySettings);
-    if (auto entry = lookupValidEntry(opCtx, cacheKey, graphOnlyMca, model, perCollIdxs)) {
-        return JoinPlanCacheHit{.key = std::move(cacheKey), .entry = std::move(entry)};
-    }
-    // Capture the tags before sampling: a yield re-acquires collections from the latest
-    // catalog, which would tag the entry with a newer state than the plan is built from.
+    auto entry = lookupValidEntry(opCtx, cacheKey, graphOnlyMca, model, perCollIdxs);
+    // Capture the tags before sampling or a trial can yield: a yield re-acquires collections from
+    // the latest catalog, which would tag the entry with a newer state than the plan is built from.
     auto collectionTags = makeCollectionTags(graphOnlyMca);
-    joinPlanCacheMisses.increment(1);
-    LOGV2_DEBUG(11083907, 5, "Join plan cache miss, running optimization");
+    if (entry) {
+        return JoinPlanCacheHit{.key = std::move(cacheKey),
+                                .entry = std::move(entry),
+                                .collectionTags = std::move(collectionTags)};
+    }
     return JoinPlanCacheMiss{.key = std::move(cacheKey),
                              .collectionTags = std::move(collectionTags)};
 }
 
 void recordJoinPlanCacheHit() {
     joinPlanCacheHits.increment(1);
+}
+
+void recordJoinPlanCacheMiss() {
+    joinPlanCacheMisses.increment(1);
+    LOGV2_DEBUG(11083907, 5, "Join plan cache miss, running optimization");
+}
+
+void evictForReplanning(OperationContext* opCtx,
+                        const JoinPlanCacheHit& hit,
+                        const TrialRunTracker& trialTracker) {
+    const auto planCacheKeyHex = joinPlanCacheKeyForLog(hit.key);
+    if (JoinPlanCache::get(opCtx->getServiceContext()).removeIfMatches(hit.key, hit.entry)) {
+        joinPlanCacheReplans.increment(1);
+    }
+    LOGV2_DEBUG(13673800,
+                2,
+                "Join plan cache entry evicted: the cached plan breached its trial budget",
+                "planCacheKey"_attr = planCacheKeyHex,
+                "baseline"_attr = hit.entry->baseline.toBSON(),
+                "numReads"_attr = trialTracker.getMetric<TrialRunTracker::kNumReads>(),
+                "numIntermediateRows"_attr =
+                    trialTracker.getMetric<TrialRunTracker::kNumIntermediateRows>(),
+                "numSpills"_attr = trialTracker.getMetric<TrialRunTracker::kNumSpills>());
 }
 
 bool canCacheAccessPlans(const SingleTableAccessPlansResult& singleTableAccess) {
@@ -270,6 +330,31 @@ JoinTrialResult runJoinTrial(
     uassertStatusOK(candidate.status);
     auto baseline = baselineFromTrial(*candidate.data.tracker, candidate.results.size());
     return {.candidate = std::move(candidate), .baseline = baseline};
+}
+
+JoinReplanningTrialResult runReplanningTrial(
+    OperationContext* opCtx,
+    const MultipleCollectionAccessor& mca,
+    const CanonicalQuery& baseCQ,
+    PlanYieldPolicySBE* yieldPolicy,
+    std::unique_ptr<QuerySolution> soln,
+    std::pair<std::unique_ptr<sbe::PlanStage>, stage_builder::PlanStageData> planStagesAndData,
+    const JoinPlanCacheEntry& entry,
+    const QueryKnobConfiguration& qkc,
+    bool hasDocumentSourceSuffix) {
+    auto trial =
+        runJoinTrial(opCtx,
+                     mca,
+                     baseCQ,
+                     yieldPolicy,
+                     std::move(soln),
+                     std::move(planStagesAndData),
+                     makeReplanningTracker(entry.baseline, qkc.getJoinPlanCacheReplanRatio()),
+                     static_cast<size_t>(qkc.getJoinPlanCacheTrialWindow()),
+                     hasDocumentSourceSuffix);
+    const bool breachedBudget =
+        trial.candidate.stopCondition == MultiPlannerStopCondition::kExhaustedBudget;
+    return {.candidate = std::move(trial.candidate), .breachedBudget = breachedBudget};
 }
 
 JoinPlanCacheInsertResult checkCanInsertIntoJoinPlanCache(bool collectionsUnchanged,

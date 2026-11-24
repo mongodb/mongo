@@ -23,6 +23,8 @@ before(function () {
             featureFlagQueryTypeInference: true,
             internalEnableJoinOptimization: true,
             internalEnableJoinPlanCache: true,
+            // Pinned: the drift scenario's growth factor is sized against this value.
+            internalQueryJoinPlanCacheReplanRatio: 2,
         },
     });
 
@@ -42,6 +44,7 @@ before(function () {
     setNonArrayValidator(this.baseColl, ["a", "b"]);
     setNonArrayValidator(this.foreignColl, ["b", "c"]);
 
+    // 9 base documents (a in 91..99) each match 50 foreign documents.
     this.pipeline = [
         {$match: {a: {$gt: 90}}},
         {
@@ -73,6 +76,41 @@ function entries(db) {
 
 function joinMetrics(db) {
     return db.serverStatus().metrics.query.planCache.join;
+}
+
+function suffixLoweringMetrics(db) {
+    const {numSuffixSourcesPushedToSbe, numResidualClassicSources} =
+        db.serverStatus().metrics.query.joinOptimization;
+    return {pushedToSbe: numSuffixSourcesPushedToSbe, residualClassic: numResidualClassicSources};
+}
+
+// Runs 'fn' and returns its result with the suffix lowering counters it incremented.
+function withSuffixLoweringDelta(db, fn) {
+    const before = suffixLoweringMetrics(db);
+    const result = fn();
+    const after = suffixLoweringMetrics(db);
+    return {
+        result,
+        pushedToSbe: after.pushedToSbe - before.pushedToSbe,
+        residualClassic: after.residualClassic - before.residualClassic,
+    };
+}
+
+// Grows both join collections by 'growthFactor' and returns a function that undoes it. The extra
+// base documents fail the pipeline's $match, so the results only grow with the foreign side.
+function growJoinCollections(test, growthFactor) {
+    const extraForeign = [];
+    const extraBase = [];
+    for (let i = 0; i < 100 * (growthFactor - 1); ++i) {
+        extraForeign.push({b: i % 2, c: "extra" + i});
+        extraBase.push({a: -1, b: i % 2});
+    }
+    assert.commandWorked(test.foreignColl.insertMany(extraForeign));
+    assert.commandWorked(test.baseColl.insertMany(extraBase));
+    return () => {
+        assert.commandWorked(test.foreignColl.deleteMany({c: /^extra/}));
+        assert.commandWorked(test.baseColl.deleteMany({a: -1}));
+    };
 }
 
 describe("baseline and cache eligibility", function () {
@@ -206,5 +244,289 @@ describe("baseline and cache eligibility", function () {
         );
         assert.gt(expected.length, 101, "result set must exceed the trial window");
         assertArrayEq({actual, expected});
+    });
+});
+
+describe("replanning on a cache hit", function () {
+    // Runs the pipeline once so the winning plan is cached, and returns its recorded baseline.
+    function primeCache(coll, pipeline) {
+        coll.aggregate(pipeline).toArray();
+        const stats = entries(coll.getDB());
+        assert.eq(1, stats.length, "expected the first run to cache a plan", {stats});
+        assert(stats[0].baseline !== undefined, "cache entry missing baseline", {stats});
+        return stats[0].baseline;
+    }
+
+    it("replans and returns correct results when the trial budget is breached", function () {
+        primeCache(this.baseColl, this.pipeline);
+
+        runWithKnobs(
+            this.db,
+            () => {
+                const replansBefore = joinMetrics(this.db).replans;
+
+                // The forced breach evicts the entry mid-trial. The query must fall back to full
+                // optimization and still return the correct results.
+                assert.eq(450, this.baseColl.aggregate(this.pipeline).toArray().length);
+                assert.gt(joinMetrics(this.db).replans, replansBefore, {replansBefore});
+
+                // Re-optimizing re-cached the plan.
+                assert.eq(1, entries(this.db).length, "expected the replanned plan to be cached");
+            },
+            {},
+            {joinPlanCacheTrialForceBreach: "alwaysOn"},
+        );
+    });
+
+    it("replans when the cached plan starts spilling", function () {
+        runWithKnobs(
+            this.db,
+            () => {
+                // Prime with a comfortable memory limit so the baseline records no spill.
+                assertAllJoinsUseMethod(this.baseColl.explain().aggregate(this.pipeline), "HJ");
+                const baseline = primeCache(this.baseColl, this.pipeline);
+                assert.eq(false, baseline.spilled, {baseline});
+
+                // Now make the same plan spill. A plan that did not spill when it was cached is not
+                // allowed to spill on a hit, so the trial breaches and the entry is evicted.
+                runWithKnobs(
+                    this.db,
+                    () => {
+                        const replansBefore = joinMetrics(this.db).replans;
+                        assert.eq(450, this.baseColl.aggregate(this.pipeline).toArray().length);
+                        assert.gt(joinMetrics(this.db).replans, replansBefore, {replansBefore});
+                    },
+                    {
+                        internalQuerySlotBasedExecutionHashJoinApproxMemoryUseInBytesBeforeSpill: 1,
+                    },
+                );
+            },
+            {internalJoinMethod: "HJ"},
+        );
+    });
+
+    it("replans when data drift inflates the cached plan's work", function () {
+        primeCache(this.baseColl, this.pipeline);
+
+        // Grow both collections 4x, past the 2x trial budget, so the hash join's build side
+        // reads more than the budget whichever collection it builds on.
+        const kGrowthFactor = 4;
+        const undoGrowth = growJoinCollections(this, kGrowthFactor);
+        try {
+            const replansBefore = joinMetrics(this.db).replans;
+            // 9 base documents each match 50 * kGrowthFactor foreign documents now.
+            assert.eq(450 * kGrowthFactor, this.baseColl.aggregate(this.pipeline).toArray().length);
+            assert.gt(joinMetrics(this.db).replans, replansBefore, {replansBefore});
+        } finally {
+            undoGrowth();
+        }
+    });
+});
+
+describe("replanning on a cache hit with a pipeline suffix", function () {
+    // Runs 'pipeline' with the cache off for the expected results, then once more to cache it.
+    // Returns the expected results and the suffix lowering counters of the caching run.
+    function expectedAndPrime(test, pipeline) {
+        const expected = runWithKnobs(test.db, () => test.baseColl.aggregate(pipeline).toArray(), {
+            internalEnableJoinPlanCache: false,
+        });
+        const prime = withSuffixLoweringDelta(test.db, () =>
+            test.baseColl.aggregate(pipeline).toArray(),
+        );
+        assertArrayEq({actual: prime.result, expected});
+        assert.eq(1, entries(test.db).length, "expected the first run to cache a plan");
+        return {expected, prime};
+    }
+
+    // Forces the next run's cache-hit trial to breach, then returns that run's results and the
+    // suffix lowering counters it incremented.
+    function runWithForcedReplan(test, pipeline) {
+        return runWithKnobs(
+            test.db,
+            () => {
+                const replansBefore = joinMetrics(test.db).replans;
+                const run = withSuffixLoweringDelta(test.db, () =>
+                    test.baseColl.aggregate(pipeline).toArray(),
+                );
+                assert.gt(joinMetrics(test.db).replans, replansBefore, {replansBefore});
+                return run;
+            },
+            {},
+            {joinPlanCacheTrialForceBreach: "alwaysOn"},
+        );
+    }
+
+    // The replan's pushdown, not the abandoned hit's, must determine the recorded counters.
+    function assertSameSuffixLowering(replan, prime) {
+        assert.eq(replan.pushedToSbe, prime.pushedToSbe, {replan, prime});
+        assert.eq(replan.residualClassic, prime.residualClassic, {replan, prime});
+    }
+
+    it("returns correct results for a fully SBE-eligible suffix", function () {
+        const pipeline = [...this.pipeline, {$group: {_id: "$foreignColl.c", n: {$sum: 1}}}];
+        const {expected, prime} = expectedAndPrime(this, pipeline);
+        assert.gt(prime.pushedToSbe, 0, {prime});
+
+        const replan = runWithForcedReplan(this, pipeline);
+        assertArrayEq({actual: replan.result, expected});
+        assertSameSuffixLowering(replan, prime);
+    });
+
+    it("returns correct results for a partially SBE-eligible suffix", function () {
+        // '$_internalInhibitOptimization' is not SBE-eligible, so it and the '$sort' stay in classic.
+        const pipeline = [
+            ...this.pipeline,
+            {$group: {_id: "$foreignColl.c", n: {$sum: 1}}},
+            {$_internalInhibitOptimization: {}},
+            {$sort: {_id: 1}},
+        ];
+        const {expected, prime} = expectedAndPrime(this, pipeline);
+        assert.gt(prime.pushedToSbe, 0, {prime});
+        assert.gt(prime.residualClassic, 0, {prime});
+
+        const replan = runWithForcedReplan(this, pipeline);
+        assert.eq(replan.result, expected);
+        assertSameSuffixLowering(replan, prime);
+    });
+
+    it("returns correct results when data drift breaches the trial of a plan with a suffix", function () {
+        const pipeline = [...this.pipeline, {$group: {_id: "$foreignColl.c", n: {$sum: 1}}}];
+        expectedAndPrime(this, pipeline);
+
+        // Grown past the 2x trial budget, as in the drift test above.
+        const undoGrowth = growJoinCollections(this, 4);
+        try {
+            const expected = runWithKnobs(
+                this.db,
+                () => this.baseColl.aggregate(pipeline).toArray(),
+                {
+                    internalEnableJoinPlanCache: false,
+                },
+            );
+            const replansBefore = joinMetrics(this.db).replans;
+            assertArrayEq({actual: this.baseColl.aggregate(pipeline).toArray(), expected});
+            assert.gt(joinMetrics(this.db).replans, replansBefore, {replansBefore});
+        } finally {
+            undoGrowth();
+        }
+    });
+
+    it("returns correct results for a suffix $lookup on a collection outside the join graph", function () {
+        const otherColl = this.db[jsTestName() + "_other"];
+        const otherDocs = [];
+        for (let i = 0; i < 100; ++i) {
+            otherDocs.push({c: "c" + i, d: i});
+        }
+        assert.commandWorked(otherColl.insertMany(otherDocs));
+        try {
+            // A $lookup without an $unwind is not join-eligible, so it stays in the suffix.
+            const pipeline = [
+                ...this.pipeline,
+                {
+                    $lookup: {
+                        from: otherColl.getName(),
+                        localField: "foreignColl.c",
+                        foreignField: "c",
+                        as: "other",
+                    },
+                },
+                {$project: {_id: 0, a: 1, c: "$foreignColl.c", d: "$other.d"}},
+            ];
+            const {expected} = expectedAndPrime(this, pipeline);
+
+            const hitsBefore = joinMetrics(this.db).hits;
+            assertArrayEq({actual: this.baseColl.aggregate(pipeline).toArray(), expected});
+            assert.eq(joinMetrics(this.db).hits, hitsBefore + 1, {hitsBefore});
+
+            assertArrayEq({actual: runWithForcedReplan(this, pipeline).result, expected});
+        } finally {
+            assert(otherColl.drop());
+        }
+    });
+});
+
+describe("replanning on a cache hit that moves the base node", function () {
+    before(function () {
+        this.flipBase = this.db[jsTestName() + "_flip_base"];
+        this.flipForeign = this.db[jsTestName() + "_flip_foreign"];
+        this.flipPipeline = [
+            {$match: {a: {$gt: 90}}},
+            {
+                $lookup: {
+                    from: this.flipForeign.getName(),
+                    localField: "b",
+                    foreignField: "b",
+                    as: "f",
+                },
+            },
+            {$unwind: "$f"},
+            {$group: {_id: "$f.c", n: {$sum: 1}}},
+        ];
+    });
+
+    after(function () {
+        assert(this.flipBase.drop());
+        assert(this.flipForeign.drop());
+    });
+
+    it("returns correct results when the replanned plan has a different base node", function () {
+        // Few base matches against a large foreign collection: the base collection leads the plan.
+        const baseDocs = [];
+        for (let i = 0; i < 100; ++i) {
+            baseDocs.push({a: i, b: i % 2});
+        }
+        const foreignDocs = [];
+        for (let i = 0; i < 2000; ++i) {
+            foreignDocs.push({b: i % 2, c: "c" + (i % 50)});
+        }
+        assert.commandWorked(this.flipBase.insertMany(baseDocs));
+        assert.commandWorked(this.flipForeign.insertMany(foreignDocs));
+        setNonArrayValidator(this.flipBase, ["a", "b"]);
+        setNonArrayValidator(this.flipForeign, ["b", "c"]);
+
+        this.flipBase.aggregate(this.flipPipeline).toArray();
+        const primed = entries(this.db);
+        assert.eq(1, primed.length, {primed});
+
+        // Many base matches against a tiny foreign collection: the foreign collection now leads.
+        const moreBase = [];
+        for (let i = 0; i < 2000; ++i) {
+            moreBase.push({a: 95, b: i % 2});
+        }
+        assert.commandWorked(this.flipBase.insertMany(moreBase));
+        assert.commandWorked(this.flipForeign.deleteMany({c: {$ne: "c0"}}));
+
+        const expected = runWithKnobs(
+            this.db,
+            () => this.flipBase.aggregate(this.flipPipeline).toArray(),
+            {
+                internalEnableJoinPlanCache: false,
+            },
+        );
+        runWithKnobs(
+            this.db,
+            () => {
+                const replansBefore = joinMetrics(this.db).replans;
+                assertArrayEq({
+                    actual: this.flipBase.aggregate(this.flipPipeline).toArray(),
+                    expected,
+                });
+                assert.gt(joinMetrics(this.db).replans, replansBefore, {replansBefore});
+            },
+            {},
+            {joinPlanCacheTrialForceBreach: "alwaysOn"},
+        );
+
+        const replanned = entries(this.db);
+        assert.eq(1, replanned.length, {replanned});
+        assert.neq(
+            primed[0].baseNode,
+            replanned[0].baseNode,
+            "expected the replan to move the base node",
+            {
+                primed,
+                replanned,
+            },
+        );
     });
 });

@@ -102,6 +102,10 @@
          kInternalQueryJoinPlanCacheMaxReadsAndIntermediateRowsName,                      \
          internalQueryJoinPlanCacheMaxReadsAndIntermediateRows,                           \
          getJoinPlanCacheMaxReadsAndIntermediateRows)                                     \
+    KNOB(kJoinPlanCacheReplanRatio,                                                       \
+         kInternalQueryJoinPlanCacheReplanRatioName,                                      \
+         internalQueryJoinPlanCacheReplanRatio,                                           \
+         getJoinPlanCacheReplanRatio)                                                     \
     /* End MONGO_EXPAND_QUERY_KNOBS_JOIN_OPTIMIZATION */
 // clang-format on
 

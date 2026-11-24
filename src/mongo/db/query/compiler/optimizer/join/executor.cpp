@@ -408,67 +408,95 @@ void recordSuffixLoweringMetrics(const Pipeline* suffix,
 
 /**
  * Identifies the portion of the pipeline not pushed down into the join optimizer, but eligible to
- * pushdown into SBE. Pushes that portion into SBE, and removes those stages from the pipeline so
- * they are not executed twice. Also records the resulting lowering metrics.
+ * pushdown into SBE, and pushes that portion into SBE. Returns the number of stages pushed.
+ *
+ * The pushed stages stay in the suffix until finalizeSuffixPushdown() removes them. A cache hit
+ * whose trial breaches its budget abandons 'soln' and replans from the full suffix, so its
+ * undoSuffixPushdown() only has to clear the base node's 'cqPipeline'.
  *
  * Shared by the join plan cache hit path and the full optimization path so that recovering a plan
  * from the cache produces the same executor as the query that populated the cache.
  */
-void pushDownSbeEligibleSuffix(OperationContext* opCtx,
+size_t attachSbeEligibleSuffix(OperationContext* opCtx,
                                const MultipleCollectionAccessor& mca,
                                const AggJoinModel& model,
                                NodeId baseNode,
-                               std::unique_ptr<QuerySolution>& soln,
-                               OpDebug::JoinOptimizationMetrics& metrics) {
+                               std::unique_ptr<QuerySolution>& soln) {
     auto* suffix = model.getSuffix();
-    size_t numPushedToSbe = 0;
-    if (suffix && suffix->peekFront()) {
-        auto& prefix = *model.getGraph().getNode(baseNode).accessPath;
-        // This helper identifies the stages in the 'suffix' pipeline that are eligible for running
-        // in SBE and prepend them to prefix.cqPipeline.
-
-        // When we call extendWithAggPipeline() below, it will mutate the existing join reordered
-        // query solution such that the stages in prefix.cqPipeline are placed above the join
-        // optimized stages. Any stages not eligible for join reordering or SBE pushdown remain
-        // in the `suffix` pipeline.
-        attachPipelineStages(
-            mca,
-            suffix,
-            /*needsMerge=*/false,
-            &prefix,
-            std::make_unique<QueryPlannerParams>(QueryPlannerParams::ArgsForPushDownStagesDecision{
-                .opCtx = opCtx,
-                .canonicalQuery = prefix,
-                .collections = mca,
-                .plannerOptions = QueryPlannerParams::DEFAULT,
-            }));
-
-        // 'attachPipelineStages()' prepends the SBE-eligible suffix stages onto
-        // 'prefix.cqPipeline()', so its size is exactly the number of stages we lowered.
-        numPushedToSbe = prefix.cqPipeline().size();
-
-        if (!prefix.cqPipeline().empty()) {
-            QueryPlannerParams plannerParams(QueryPlannerParams::ArgsForSingleCollectionQuery{
-                .opCtx = opCtx,
-                .canonicalQuery = prefix,
-                .collections = mca,
-                .plannerOptions = QueryPlannerParams::DEFAULT,
-            });
-
-            plannerParams.fillOutSecondaryCollectionsPlannerParams(opCtx, prefix, mca);
-            plannerParams.setTargetSbeStageBuilder(prefix, mca);
-            // Create the query solution
-            soln = QueryPlanner::extendWithAggPipeline(prefix,
-                                                       std::move(soln),
-                                                       plannerParams.secondaryCollectionsInfo,
-                                                       /*skipProjectGroupOptimization=*/false);
-        }
-        // Remove any of the stages pushed down via attachPipelineStages, from the pipeline 'suffix'
-        // so they are not executed twice (once in SBE and again in classic). Only the remaining
-        // stages in suffix will be executed in classic.
-        finalizePipelineStages(suffix, &prefix);
+    if (!suffix || !suffix->peekFront()) {
+        return 0;
     }
+    auto& prefix = *model.getGraph().getNode(baseNode).accessPath;
+    // This helper identifies the stages in the 'suffix' pipeline that are eligible for running
+    // in SBE and prepend them to prefix.cqPipeline.
+
+    // When we call extendWithAggPipeline() below, it will mutate the existing join reordered
+    // query solution such that the stages in prefix.cqPipeline are placed above the join
+    // optimized stages. Any stages not eligible for join reordering or SBE pushdown remain
+    // in the `suffix` pipeline.
+    attachPipelineStages(
+        mca,
+        suffix,
+        /*needsMerge=*/false,
+        &prefix,
+        std::make_unique<QueryPlannerParams>(QueryPlannerParams::ArgsForPushDownStagesDecision{
+            .opCtx = opCtx,
+            .canonicalQuery = prefix,
+            .collections = mca,
+            .plannerOptions = QueryPlannerParams::DEFAULT,
+        }));
+
+    // 'attachPipelineStages()' prepends the SBE-eligible suffix stages onto
+    // 'prefix.cqPipeline()', so its size is exactly the number of stages we lowered.
+    const size_t numPushedToSbe = prefix.cqPipeline().size();
+
+    if (!prefix.cqPipeline().empty()) {
+        QueryPlannerParams plannerParams(QueryPlannerParams::ArgsForSingleCollectionQuery{
+            .opCtx = opCtx,
+            .canonicalQuery = prefix,
+            .collections = mca,
+            .plannerOptions = QueryPlannerParams::DEFAULT,
+        });
+
+        plannerParams.fillOutSecondaryCollectionsPlannerParams(opCtx, prefix, mca);
+        plannerParams.setTargetSbeStageBuilder(prefix, mca);
+        // Create the query solution
+        soln = QueryPlanner::extendWithAggPipeline(prefix,
+                                                   std::move(soln),
+                                                   plannerParams.secondaryCollectionsInfo,
+                                                   /*skipProjectGroupOptimization=*/false);
+    }
+    return numPushedToSbe;
+}
+
+/** Removes the stages attachSbeEligibleSuffix() pushed from the suffix, and records metrics. */
+void finalizeSuffixPushdown(const AggJoinModel& model,
+                            NodeId baseNode,
+                            size_t numPushedToSbe,
+                            OpDebug::JoinOptimizationMetrics& metrics) {
+    // Remove any of the stages pushed down via attachPipelineStages, from the pipeline 'suffix'
+    // so they are not executed twice (once in SBE and again in classic). Only the remaining
+    // stages in suffix will be executed in classic.
+    auto* suffix = model.getSuffix();
+    finalizePipelineStages(suffix, model.getGraph().getNode(baseNode).accessPath.get());
     recordSuffixLoweringMetrics(suffix, numPushedToSbe, metrics);
+}
+
+/** Undoes attachSbeEligibleSuffix() so that the query can be replanned from the full suffix. */
+void undoSuffixPushdown(const AggJoinModel& model, NodeId baseNode) {
+    auto& prefix = *model.getGraph().getNode(baseNode).accessPath;
+    const auto* suffix = model.getSuffix();
+    const size_t numPushedToSbe = prefix.cqPipeline().size();
+    // attachPipelineStages() copies the pushed stages, so the suffix must still hold all of them.
+    tassert(13673801,
+            "Join plan cache replanning requires the suffix to still hold its pushed-down stages",
+            numPushedToSbe == 0 ||
+                (suffix && suffix->getSources().size() >= numPushedToSbe &&
+                 std::all_of(suffix->getSources().begin(),
+                             std::next(suffix->getSources().begin(),
+                                       static_cast<std::ptrdiff_t>(numPushedToSbe)),
+                             [](const auto& stage) { return stage != nullptr; })));
+    prefix.clearCqPipeline();
 }
 
 /**
@@ -494,95 +522,113 @@ MultipleCollectionAccessor makeGraphOnlyCollectionAccessor(const MultipleCollect
     return MultipleCollectionAccessor(std::move(mainAcq), std::move(secondaries), false);
 }
 
-struct LoweredJoinPlan {
-    std::pair<std::unique_ptr<sbe::PlanStage>, stage_builder::PlanStageData> planStagesAndData;
-    std::unique_ptr<PlanYieldPolicySBE> sbeYieldPolicy;
-    size_t plannerOptions;
-};
+/**
+ * If there is a pipeline suffix, then that suffix will execute inside a PlanExecutorPipeline,
+ * which expects to received owned BSON objects from the inner PlanExecutor.
+ */
+size_t plannerOptionsForSuffix(const AggJoinModel& model) {
+    size_t plannerOptions = QueryPlannerParams::DEFAULT;
+    if (model.getSuffix() && model.getSuffix()->peekFront()) {
+        plannerOptions |= QueryPlannerParams::RETURN_OWNED_DATA;
+    }
+    return plannerOptions;
+}
 
 /**
  * Lowers a winning join plan rooted at 'baseNode' to SBE, shared by the cache hit and miss paths.
  */
-LoweredJoinPlan lowerWinningJoinPlan(OperationContext* opCtx,
-                                     const AggJoinModel& model,
-                                     const MultipleCollectionAccessor& mca,
-                                     PlanYieldPolicy::YieldPolicy yieldPolicy,
-                                     NodeId baseNode,
-                                     const QuerySolution& soln,
-                                     const cost_based_ranker::EstimateMap* estimates,
-                                     bool prepare,
-                                     OpDebug::JoinOptimizationMetrics& metrics) {
+std::pair<std::pair<std::unique_ptr<sbe::PlanStage>, stage_builder::PlanStageData>,
+          std::unique_ptr<PlanYieldPolicySBE>>
+lowerWinningJoinPlan(OperationContext* opCtx,
+                     const AggJoinModel& model,
+                     const MultipleCollectionAccessor& mca,
+                     PlanYieldPolicy::YieldPolicy yieldPolicy,
+                     NodeId baseNode,
+                     const QuerySolution& soln,
+                     const cost_based_ranker::EstimateMap* estimates,
+                     bool prepare,
+                     OpDebug::JoinOptimizationMetrics& metrics) {
     // Merge join-field non-array path learnings into the chosen base node's expCtx so the
     // PathArraynessChecker monitors them during execution yields.
     auto* baseExpCtx = model.getGraph().accessPathAt(baseNode)->getExpCtx().get();
     baseExpCtx->mergeNonArrayPathsForNss(model.getJoinExpCtx()->getNonArrayPathsForNss());
     baseExpCtx->mergeSchemaTypeInfoUsageFrom(*model.getJoinExpCtx());
 
-    auto [planStagesAndData, sbeYieldPolicy] = lowerToSbePlanStageTree(
+    return lowerToSbePlanStageTree(
         opCtx, model.getGraph(), yieldPolicy, mca, baseNode, soln, estimates, prepare, metrics);
-
-    // If there is a pipeline suffix, then that suffix will execute inside a
-    // PlanExecutorPipeline, which expects to received owned BSON objects from the inner
-    // PlanExecutor.
-    size_t plannerOptions = QueryPlannerParams::DEFAULT;
-    if (model.getSuffix() && model.getSuffix()->peekFront()) {
-        plannerOptions |= QueryPlannerParams::RETURN_OWNED_DATA;
-    }
-    return LoweredJoinPlan{.planStagesAndData = std::move(planStagesAndData),
-                           .sbeYieldPolicy = std::move(sbeYieldPolicy),
-                           .plannerOptions = plannerOptions};
 }
 
 /**
- * Builds an executor for a join plan cache hit whose entry was validated against the catalog.
+ * Builds an executor for a validated cache hit after its trial. Returns nullptr if the trial
+ * breached its budget, in which case the entry has been evicted and the query must be replanned.
  */
 std::unique_ptr<PlanExecutor, PlanExecutor::Deleter> buildExecutorFromCachedPlan(
     OperationContext* opCtx,
-    const JoinPlanCacheEntry& hit,
+    const JoinPlanCacheHit& hit,
     const MultipleCollectionAccessor& mca,
     const MultipleCollectionAccessor& graphOnlyMca,
     const AggJoinModel& model,
     const AvailableIndexes& perCollIdxs,
     PlanYieldPolicy::YieldPolicy yieldPolicy,
     OpDebug::JoinOptimizationMetrics& metrics) {
+    const auto& entry = *hit.entry;
     LOGV2_DEBUG(11083906, 5, "Join plan cache hit, skipping join optimization");
     auto qsn =
-        fromCachedJoinPlan(opCtx, model.getGraph(), graphOnlyMca, perCollIdxs, *hit.joinTree);
+        fromCachedJoinPlan(opCtx, model.getGraph(), graphOnlyMca, perCollIdxs, *entry.joinTree);
     auto winnerSoln = std::make_unique<QuerySolution>();
     winnerSoln->setRoot(std::move(qsn));
 
     // Use 'mca' instead of 'graphOnlyMca' for SBE lowering because non-join eligible stages may
-    // reference other collections.
-    pushDownSbeEligibleSuffix(opCtx, mca, model, hit.baseNode, winnerSoln, metrics);
+    // reference other collections. The suffix keeps the pushed stages until the trial passes.
+    const size_t numPushedToSbe =
+        attachSbeEligibleSuffix(opCtx, mca, model, entry.baseNode, winnerSoln);
 
-    auto [planStagesAndData, sbeYieldPolicy, plannerOptions] =
-        lowerWinningJoinPlan(opCtx,
-                             model,
-                             mca,
-                             yieldPolicy,
-                             hit.baseNode,
-                             *winnerSoln,
-                             /*estimates=*/nullptr,
-                             /*prepare=*/true,
-                             metrics);
-    auto exec = plan_executor_factory::make(opCtx,
-                                            /*cq=*/nullptr,
-                                            std::move(winnerSoln),
-                                            std::move(planStagesAndData),
-                                            mca,
-                                            plannerOptions,
-                                            mca.getMainCollection()->ns(),
-                                            std::move(sbeYieldPolicy),
-                                            /*isFromPlanCache=*/true,
-                                            /*cachedPlanHash=*/false,
-                                            /*usedJoinOpt=*/true,
-                                            /*rejectedJoinPlans=*/{},
-                                            /*remoteCursors=*/nullptr,
-                                            /*remoteExplains=*/nullptr,
-                                            /*classicRuntimePlannerStage=*/nullptr,
-                                            /*maybeExplainData=*/boost::none,
-                                            PlanSelectionStrategy::kJoinCachedPlan);
-    return exec;
+    // A cache hit always runs a trial, which prepares the plan.
+    auto [planStagesAndData, sbeYieldPolicy] = lowerWinningJoinPlan(opCtx,
+                                                                    model,
+                                                                    mca,
+                                                                    yieldPolicy,
+                                                                    entry.baseNode,
+                                                                    *winnerSoln,
+                                                                    /*estimates=*/nullptr,
+                                                                    /*prepare=*/false,
+                                                                    metrics);
+
+    // Unlike after finalizing, the suffix here still holds the pushed stages, so look past them.
+    const auto* suffix = model.getSuffix();
+    const bool hasDocumentSourceSuffix = suffix && suffix->getSources().size() > numPushedToSbe;
+
+    // Replan if the cached plan does substantially more work than it did when it was cached.
+    auto trial = runReplanningTrial(opCtx,
+                                    mca,
+                                    *model.getGraph().accessPathAt(entry.baseNode),
+                                    sbeYieldPolicy.get(),
+                                    std::move(winnerSoln),
+                                    std::move(planStagesAndData),
+                                    entry,
+                                    model.getJoinExpCtx()->getQueryKnobConfiguration(),
+                                    hasDocumentSourceSuffix);
+    auto& candidate = trial.candidate;
+    if (trial.breachedBudget) {
+        undoSuffixPushdown(model, entry.baseNode);
+        evictForReplanning(opCtx, hit, *candidate.data.tracker);
+        return nullptr;
+    }
+    finalizeSuffixPushdown(model, entry.baseNode, numPushedToSbe, metrics);
+
+    // The executor serves the results buffered during the trial before pulling more from the plan.
+    candidate.fromPlanCache = true;
+    return plan_executor_factory::make(opCtx,
+                                       /*cq=*/nullptr,
+                                       std::move(candidate),
+                                       mca,
+                                       plannerOptionsForSuffix(model),
+                                       mca.getMainCollection()->ns(),
+                                       std::move(sbeYieldPolicy),
+                                       /*remoteCursors=*/nullptr,
+                                       /*remoteExplains=*/nullptr,
+                                       /*cachedPlanHash=*/boost::none,
+                                       PlanSelectionStrategy::kJoinCachedPlan);
 }
 
 }  // namespace
@@ -697,13 +743,19 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
         auto lookup =
             lookupInJoinPlanCache(opCtx, graphOnlyMca, model, eligibleIdxs, querySettings);
         if (auto* hit = std::get_if<JoinPlanCacheHit>(&lookup)) {
-            auto exec = buildExecutorFromCachedPlan(
-                opCtx, *hit->entry, mca, graphOnlyMca, model, eligibleIdxs, yieldPolicy, metrics);
-            recordJoinPlanCacheHit();
-            return JoinReorderedExecutorResult{.executor = std::move(exec),
-                                               .model = std::move(model)};
+            if (auto exec = buildExecutorFromCachedPlan(
+                    opCtx, *hit, mca, graphOnlyMca, model, eligibleIdxs, yieldPolicy, metrics)) {
+                recordJoinPlanCacheHit();
+                return JoinReorderedExecutorResult{.executor = std::move(exec),
+                                                   .model = std::move(model)};
+            }
+            // Replan from the hit's pre-trial tags: the trial may have yielded past index DDL.
+            cacheMiss = JoinPlanCacheMiss{.key = std::move(hit->key),
+                                          .collectionTags = std::move(hit->collectionTags)};
+        } else {
+            cacheMiss = std::get<JoinPlanCacheMiss>(std::move(lookup));
         }
-        cacheMiss = std::get<JoinPlanCacheMiss>(std::move(lookup));
+        recordJoinPlanCacheMiss();
     }
 
     // Initialize enumeration metrics if we're here- we don't want to do this on cache hits/
@@ -816,7 +868,9 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     // SBE executor with the join-reordered prefix.
     // Note: this uses the original MCA with all collections, not just the join-graph collections in
     // 'graphOnlyMca' because the SBE executor needs access to all collections pushed down to SBE.
-    pushDownSbeEligibleSuffix(opCtx, mca, model, reordered.baseNode, reordered.soln, metrics);
+    const size_t numPushedToSbe =
+        attachSbeEligibleSuffix(opCtx, mca, model, reordered.baseNode, reordered.soln);
+    finalizeSuffixPushdown(model, reordered.baseNode, numPushedToSbe, metrics);
 
     // Test hook: all sampling and join reordering is complete at this point.
     hangAfterJoinModelConstruction.pauseWhileSet(opCtx);
@@ -825,16 +879,16 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     const bool runBaselineTrial = cacheWinningPlan && reordered.cachedJoinPlan;
 
     // Lower to SBE. A plan that will run a trial is prepared by the trial instead.
-    auto [planStagesAndData, sbeYieldPolicy, plannerOptions] =
-        lowerWinningJoinPlan(opCtx,
-                             model,
-                             mca,
-                             yieldPolicy,
-                             reordered.baseNode,
-                             *reordered.soln,
-                             &reordered.estimates,
-                             /*prepare=*/!runBaselineTrial,
-                             metrics);
+    auto [planStagesAndData, sbeYieldPolicy] = lowerWinningJoinPlan(opCtx,
+                                                                    model,
+                                                                    mca,
+                                                                    yieldPolicy,
+                                                                    reordered.baseNode,
+                                                                    *reordered.soln,
+                                                                    &reordered.estimates,
+                                                                    /*prepare=*/!runBaselineTrial,
+                                                                    metrics);
+    const size_t plannerOptions = plannerOptionsForSuffix(model);
     auto& baseNodeCQ = *model.getGraph().accessPathAt(reordered.baseNode);
 
     sbe::DebugPrintInfo debugPrintInfo{};

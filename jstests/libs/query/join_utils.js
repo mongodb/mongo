@@ -64,18 +64,23 @@ export function setNonArrayValidator(coll, paths) {
 }
 
 /**
- * Returns {hits, misses, invalidations} from serverStatus.metrics.query.planCache.join.
+ * Returns {hits, misses, invalidations, replans} from serverStatus.metrics.query.planCache.join.
  */
 export function joinPlanCacheStats(db) {
     const planCache = db.serverStatus().metrics.query.planCache;
     assert(planCache.hasOwnProperty("join"), "missing metrics.query.planCache.join", {planCache});
     const join = planCache.join;
-    return {hits: join.hits, misses: join.misses, invalidations: join.invalidations};
+    return {
+        hits: join.hits,
+        misses: join.misses,
+        invalidations: join.invalidations,
+        replans: join.replans,
+    };
 }
 
 /**
  * Runs 'fn' and returns the change in the join plan cache counters during its execution:
- * {hitDelta, missDelta, invalidationDelta}.
+ * {hitDelta, missDelta, invalidationDelta, replanDelta}.
  */
 export function joinPlanCacheStatsDelta(db, fn) {
     const before = joinPlanCacheStats(db);
@@ -85,6 +90,7 @@ export function joinPlanCacheStatsDelta(db, fn) {
         hitDelta: after.hits - before.hits,
         missDelta: after.misses - before.misses,
         invalidationDelta: after.invalidations - before.invalidations,
+        replanDelta: after.replans - before.replans,
     };
 }
 

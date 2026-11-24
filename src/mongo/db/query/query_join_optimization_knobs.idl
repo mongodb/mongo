@@ -365,14 +365,31 @@ server_parameters:
         set_at: [startup, runtime]
         cpp_varname: "internalQueryJoinPlanCacheMaxReadsAndIntermediateRows"
         cpp_vartype: Atomic<long long>
-        # TODO(SERVER-136738) : calibrate this default with replanning.
-        default: 10000000
+        default: 150000
         validator:
             gte: 0
         redact: false
         annotations:
             query_knob:
                 wire_name: joinPlanCacheMaxReadsAndIntermediateRows
+
+    internalQueryJoinPlanCacheReplanRatio:
+        description: >-
+            Multiplier applied to a cached join plan's recorded baseline to form the budget for the
+            trial run performed on a cache hit. If the trial observes more reads or intermediate
+            rows than this multiple of the baseline (or spills when the baseline did not), the entry
+            is evicted and the query is re-optimized from scratch.
+        set_at: [startup, runtime]
+        cpp_varname: "internalQueryJoinPlanCacheReplanRatio"
+        cpp_vartype: Atomic<double>
+        default: 25.0
+        validator:
+            gte: 1.0
+            lte: 1000.0
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: joinPlanCacheReplanRatio
 
     internalQueryJoinPlanCacheSize:
         # Marked as public as this knob cannot be accessed via the QueryKnobConfiguration framework.

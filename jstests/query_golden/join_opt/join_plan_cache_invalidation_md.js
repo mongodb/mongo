@@ -60,7 +60,8 @@ function checkCacheInvalidation({case: testCaseName, adminDDLs, ddls, baseObject
         );
         assert.commandWorked(db[collection].hideIndex({single_table_predicate: 1, hidden_idx: 1}));
 
-        assert.commandWorked(db[collection].insertOne({a: 1, b: 1}));
+        // Matches the query so its cached baseline records nonzero join work to avoid 0 work cache entry.
+        assert.commandWorked(db[collection].insertOne({a: 1, b: 1, single_table_predicate: 1}));
     }
 
     assert.commandWorked(db.createView("base_v", "base_coll", []));
@@ -923,12 +924,22 @@ const cacheInvalidationExpected = [
     },
 ];
 
-print("## Cache invalidation NOT expected for those scenarios:");
-for (const test of cacheInvalidationNotExpected) {
-    assertCacheNotInvalidated(test);
-}
+// A high replan ratio keeps the DDLs' data changes from triggering a replan on a cache hit.
+const {was: priorReplanRatio} = assert.commandWorked(
+    db.adminCommand({setParameter: 1, internalQueryJoinPlanCacheReplanRatio: 1000}),
+);
+try {
+    print("## Cache invalidation NOT expected for those scenarios:");
+    for (const test of cacheInvalidationNotExpected) {
+        assertCacheNotInvalidated(test);
+    }
 
-print("## Cache invalidation expected for those scenarios:");
-for (const test of cacheInvalidationExpected) {
-    assertCacheInvalidated(test);
+    print("## Cache invalidation expected for those scenarios:");
+    for (const test of cacheInvalidationExpected) {
+        assertCacheInvalidated(test);
+    }
+} finally {
+    assert.commandWorked(
+        db.adminCommand({setParameter: 1, internalQueryJoinPlanCacheReplanRatio: priorReplanRatio}),
+    );
 }
