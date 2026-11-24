@@ -44,54 +44,51 @@ struct TypeSignature {
 
     static_assert(8 * sizeof(MaskType) > static_cast<size_t>(sbe::value::TypeTags::TypeTagsMax));
 
-    // The mask holding every known type.
-    static constexpr MaskType kAnyTypeMask =
-        (1ull << static_cast<size_t>(sbe::value::TypeTags::TypeTagsMax)) - 1u;
-
     // Predefined constants for common types.
-    static TypeSignature kAnyType, kBlockType, kCellType, kAnyScalarType, kAnyBSONType, kArrayType,
-        kBooleanType, kDateTimeType, kNothingType, kNullishType, kNumericType, kObjectType,
-        kStringType, kCollatableType;
+    static const TypeSignature kAnyType, kBlockType, kCellType, kAnyScalarType, kAnyBSONType,
+        kArrayType, kBooleanType, kDateTimeType, kNothingType, kNullishType, kNumericType,
+        kObjectType, kStringType, kCollatableType;
 
     // The bottom of the lattice, the empty set. Used for an expression that never returns, such as
     // a call to fail(). It is also the identity element of 'include()'.
     static const TypeSignature kNoType;
 
-    TypeSignature() noexcept = default;
+    constexpr TypeSignature() noexcept;
 
-    TypeSignature(MaskType mask) noexcept : typesMask(mask) {}
+    constexpr TypeSignature(MaskType mask) noexcept : typesMask(mask) {}
 
-    TypeSignature(AllTypesTag) noexcept : typesMask(kAnyTypeMask) {}
+    constexpr TypeSignature(AllTypesTag) noexcept
+        : typesMask((1ull << static_cast<size_t>(sbe::value::TypeTags::TypeTagsMax)) - 1u) {}
 
-    bool operator==(const TypeSignature& o) const {
+    constexpr bool operator==(const TypeSignature& o) const {
         return o.typesMask == typesMask;
     }
 
     // Return whether this signature is a strict subset of the other signature.
-    bool isSubset(TypeSignature other) const {
+    constexpr bool isSubset(TypeSignature other) const {
         return (typesMask & other.typesMask) == typesMask;
     }
     // Return whether this signature shares at least one type with the other signature.
-    bool containsAny(TypeSignature other) const {
+    constexpr bool containsAny(TypeSignature other) const {
         return (typesMask & other.typesMask) != 0;
     }
     // Return whether no type is encoded in the signature.
-    bool isEmpty() const {
+    constexpr bool isEmpty() const {
         return typesMask == 0;
     }
     // Return a new signature containing all the types of this signature plus the ones from the
     // other signature.
-    TypeSignature include(TypeSignature other) const {
+    constexpr TypeSignature include(TypeSignature other) const {
         return TypeSignature{typesMask | other.typesMask};
     }
     // Return a new signature containing all the types of this signature minus the ones from the
     // other signature.
-    TypeSignature exclude(TypeSignature other) const {
+    constexpr TypeSignature exclude(TypeSignature other) const {
         return TypeSignature{typesMask & ~other.typesMask};
     }
     // Return a new signature containing all the types in common between this signature and the
     // other signature.
-    TypeSignature intersect(TypeSignature other) const {
+    constexpr TypeSignature intersect(TypeSignature other) const {
         return TypeSignature{typesMask & other.typesMask};
     }
     // Return whether all the types in this signature can be safely compared with all the types in
@@ -102,8 +99,87 @@ struct TypeSignature {
 
     // Simple bitmask using one bit for each enum in the TypeTags definition. Defaults to every
     // type, which is 'kAnyType'.
-    MaskType typesMask = kAnyTypeMask;
+    MaskType typesMask;
 };
+
+// Return the signature corresponding to the given SBE type.
+constexpr TypeSignature getTypeSignature(sbe::value::TypeTags type) {
+    uint8_t tagIndex = static_cast<uint8_t>(type);
+    return TypeSignature{1ull << tagIndex};
+}
+
+template <typename Head, typename... Tail>
+constexpr TypeSignature getTypeSignature(Head type, Tail... tail) {
+    return getTypeSignature(type).include(getTypeSignature(tail...));
+}
+
+inline constexpr TypeSignature TypeSignature::kAnyType{TypeSignature::AllTypesTag{}};
+inline constexpr TypeSignature TypeSignature::kNoType{0};
+inline constexpr TypeSignature TypeSignature::kBlockType =
+    getTypeSignature(sbe::value::TypeTags::valueBlock);
+inline constexpr TypeSignature TypeSignature::kCellType =
+    getTypeSignature(sbe::value::TypeTags::cellBlock);
+inline constexpr TypeSignature TypeSignature::kAnyScalarType = TypeSignature::kAnyType.exclude(
+    getTypeSignature(sbe::value::TypeTags::cellBlock, sbe::value::TypeTags::valueBlock));
+
+// Types that can represent a value stored in the database, excluding internal types.
+inline constexpr TypeSignature TypeSignature::kAnyBSONType =
+    getTypeSignature(sbe::value::TypeTags::Nothing,
+                     sbe::value::TypeTags::NumberInt32,
+                     sbe::value::TypeTags::NumberInt64,
+                     sbe::value::TypeTags::NumberDouble,
+                     sbe::value::TypeTags::NumberDecimal,
+                     sbe::value::TypeTags::Date,
+                     sbe::value::TypeTags::Timestamp,
+                     sbe::value::TypeTags::Boolean,
+                     sbe::value::TypeTags::Null,
+                     sbe::value::TypeTags::StringSmall,
+                     sbe::value::TypeTags::StringBig,
+                     sbe::value::TypeTags::Array,
+                     sbe::value::TypeTags::ArraySet,
+                     sbe::value::TypeTags::Object,
+                     sbe::value::TypeTags::ObjectId,
+                     sbe::value::TypeTags::MinKey,
+                     sbe::value::TypeTags::MaxKey,
+                     sbe::value::TypeTags::bsonObject,
+                     sbe::value::TypeTags::bsonArray,
+                     sbe::value::TypeTags::bsonString,
+                     sbe::value::TypeTags::bsonSymbol,
+                     sbe::value::TypeTags::bsonObjectId,
+                     sbe::value::TypeTags::bsonBinData,
+                     sbe::value::TypeTags::bsonUndefined,
+                     sbe::value::TypeTags::bsonRegex,
+                     sbe::value::TypeTags::bsonJavascript,
+                     sbe::value::TypeTags::bsonDBPointer,
+                     sbe::value::TypeTags::bsonCodeWScope);
+
+inline constexpr TypeSignature TypeSignature::kArrayType = getTypeSignature(
+    sbe::value::TypeTags::Array, sbe::value::TypeTags::ArraySet, sbe::value::TypeTags::bsonArray);
+inline constexpr TypeSignature TypeSignature::kBooleanType =
+    getTypeSignature(sbe::value::TypeTags::Boolean);
+inline constexpr TypeSignature TypeSignature::kDateTimeType =
+    getTypeSignature(sbe::value::TypeTags::Date, sbe::value::TypeTags::Timestamp);
+inline constexpr TypeSignature TypeSignature::kNothingType =
+    getTypeSignature(sbe::value::TypeTags::Nothing);
+inline constexpr TypeSignature TypeSignature::kNullishType = getTypeSignature(
+    sbe::value::TypeTags::Nothing, sbe::value::TypeTags::Null, sbe::value::TypeTags::bsonUndefined);
+inline constexpr TypeSignature TypeSignature::kNumericType =
+    getTypeSignature(sbe::value::TypeTags::NumberInt32,
+                     sbe::value::TypeTags::NumberInt64,
+                     sbe::value::TypeTags::NumberDecimal,
+                     sbe::value::TypeTags::NumberDouble);
+inline constexpr TypeSignature TypeSignature::kObjectType =
+    getTypeSignature(sbe::value::TypeTags::Object, sbe::value::TypeTags::bsonObject);
+inline constexpr TypeSignature TypeSignature::kStringType =
+    getTypeSignature(sbe::value::TypeTags::StringSmall,
+                     sbe::value::TypeTags::StringBig,
+                     sbe::value::TypeTags::bsonString);
+inline constexpr TypeSignature TypeSignature::kCollatableType =
+    TypeSignature::kStringType.include(getTypeSignature(sbe::value::TypeTags::bsonSymbol))
+        .include(TypeSignature::kArrayType)
+        .include(TypeSignature::kObjectType);
+
+constexpr TypeSignature::TypeSignature() noexcept : typesMask(kAnyType.typesMask) {}
 
 // An alternative to 'boost::optional<TypeSignature>' that is more compact.
 class OptTypeSignature {
@@ -146,16 +222,8 @@ private:
     TypeSignature _ts{sentinelMaskVal};
 };
 
-static_assert(TypeSignature::kAnyTypeMask != OptTypeSignature::sentinelMaskVal,
+static_assert(TypeSignature::kAnyType.typesMask != OptTypeSignature::sentinelMaskVal,
               "kAnyType must be distinguishable from OptTypeSignature's sentinel value");
-
-// Return the signature corresponding to the given SBE type.
-TypeSignature getTypeSignature(sbe::value::TypeTags type);
-
-template <typename Head, typename... Tail>
-TypeSignature getTypeSignature(Head type, Tail... tail) {
-    return getTypeSignature(type).include(getTypeSignature(tail...));
-}
 
 // Return the set of SBE types encoded in the provided signature that can be stored in a BSON
 // object.

@@ -8,6 +8,22 @@
 namespace mongo::stage_builder {
 namespace {
 
+static_assert(TypeSignature{} == TypeSignature::kAnyType);
+static_assert(TypeSignature{TypeSignature::AllTypesTag{}} == TypeSignature::kAnyType);
+static_assert(TypeSignature::kNoType.isEmpty());
+static_assert(
+    getTypeSignature(sbe::value::TypeTags::NumberInt32).isSubset(TypeSignature::kNumericType));
+static_assert(getTypeSignature(sbe::value::TypeTags::NumberInt32,
+                               sbe::value::TypeTags::NumberInt64,
+                               sbe::value::TypeTags::NumberDouble,
+                               sbe::value::TypeTags::NumberDecimal) == TypeSignature::kNumericType);
+static_assert(TypeSignature::kNumericType.include(TypeSignature::kNoType) ==
+              TypeSignature::kNumericType);
+static_assert(TypeSignature::kAnyType.exclude(TypeSignature::kAnyScalarType) ==
+              TypeSignature::kBlockType.include(TypeSignature::kCellType));
+static_assert(TypeSignature::kNumericType.intersect(TypeSignature::kStringType).isEmpty());
+static_assert(TypeSignature::kCollatableType.containsAny(TypeSignature::kStringType));
+
 TEST(TypeSignatureTest, DefaultConstructedIsAnyType) {
     TypeSignature defaultInitialized;
     ASSERT_EQ(defaultInitialized, TypeSignature::kAnyType);
