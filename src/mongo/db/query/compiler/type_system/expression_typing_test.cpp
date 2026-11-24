@@ -201,6 +201,157 @@ TEST(ExpressionTypingTest, EqualityNarrowingIntersectsWithExistingFieldType) {
     ASSERT_EQ(narrowedDebugString("{$eq: ['$a', 1]}", doubleInput), "{a: double(S), ...}");
 }
 
+TEST(ExpressionTypingTest, EqualityNarrowsBothFieldOperands) {
+    const Type nonArrayInput = openObject({{"a", complement(Type::anyArray())}});
+    for (const auto& spec : {"{$eq: ['$a', '$b']}", "{$eq: ['$b', '$a']}"}) {
+        auto expCtx = make_intrusive<ExpressionContextForTest>();
+        auto expr = parseExpr(fromjson(spec), *expCtx);
+        const auto narrowed = narrowType(nonArrayInput, expr.get(), true);
+        ASSERT_EQ(
+            narrowed.toDebugString(),
+            "{a: ~array, b: "
+            "~(number(S)|string(S)|symbol(S)|object(S)|array|binData(S)|objectId(S)|bool(S)|"
+            "date(S)|timestamp(S)|regex(S)|dbPointer(S)|javascript(S)|javascriptWithScope(S)), "
+            "...}")
+            << spec;
+        for (const auto& value : extendedRepresentatives()) {
+            if (!nonArrayInput.getField("a").hasValue(value)) {
+                continue;
+            }
+            ASSERT_TRUE(narrowed.hasValue(Value(Document{{"a", value}, {"b", value}})))
+                << spec << ", value " << value.toString();
+        }
+    }
+
+    const Type input =
+        openObject({{"a", complement(Type::anyArray())},
+                    {"b", unionType(Type::anyArray(), allValues(BSONType::string))}});
+    for (const auto& [spec, assumeTrue] : {std::pair{"{$eq: ['$a', '$b']}", true},
+                                           std::pair{"{$eq: ['$b', '$a']}", true},
+                                           std::pair{"{$ne: ['$a', '$b']}", false},
+                                           std::pair{"{$ne: ['$b', '$a']}", false}}) {
+        auto expCtx = make_intrusive<ExpressionContextForTest>();
+        auto expr = parseExpr(fromjson(spec), *expCtx);
+        const auto narrowed = narrowType(input, expr.get(), assumeTrue);
+        ASSERT_EQ(narrowed.toDebugString(), "{a: string(S)|symbol(S), b: string(S), ...}") << spec;
+    }
+}
+
+TEST(ExpressionTypingTest, OrderedComparisonNarrowsBothFieldOperands) {
+    const Type input =
+        openObject({{"a", unionType(allValues(BSONType::numberInt), allValues(BSONType::boolean))},
+                    {"b", unionType(Type::null(), allValues(BSONType::string))}});
+    for (const auto& [spec, assumeTrue] : {std::pair{"{$lt: ['$a', '$b']}", true},
+                                           std::pair{"{$gt: ['$b', '$a']}", true},
+                                           std::pair{"{$gte: ['$a', '$b']}", false},
+                                           std::pair{"{$lte: ['$b', '$a']}", false}}) {
+        auto expCtx = make_intrusive<ExpressionContextForTest>();
+        auto expr = parseExpr(fromjson(spec), *expCtx);
+        const auto narrowed = narrowType(input, expr.get(), assumeTrue);
+        ASSERT_EQ(narrowed.toDebugString(), "{a: int, b: string, ...}") << spec;
+    }
+}
+
+TEST(ExpressionTypingTest, OrderedComparisonNarrowsBothFieldsForGreaterRelation) {
+    const Type input = openObject(
+        {{"a", unionType(Type::null(), allValues(BSONType::string))},
+         {"b", unionType(allValues(BSONType::numberInt), allValues(BSONType::boolean))}});
+    for (const auto& [spec, assumeTrue] : {std::pair{"{$gt: ['$a', '$b']}", true},
+                                           std::pair{"{$lt: ['$b', '$a']}", true},
+                                           std::pair{"{$lte: ['$a', '$b']}", false},
+                                           std::pair{"{$gte: ['$b', '$a']}", false}}) {
+        ASSERT_EQ(narrowedDebugString(spec, input, assumeTrue), "{a: string, b: int, ...}") << spec;
+    }
+}
+
+TEST(ExpressionTypingTest, OrderedFieldComparisonsRespectSingletonBoundaries) {
+    const Type input = openObject({{"a", unionType(Type::null(), allValues(BSONType::boolean))},
+                                   {"b", unionType(Type::null(), allValues(BSONType::numberInt))}});
+    // BSON orders null < number < bool, so a < b can only hold for a=null and b=int.
+    for (const auto& [spec, assumeTrue, expected] :
+         {std::tuple{"{$lt: ['$a', '$b']}", true, "{a: null, b: int, ...}"},
+          std::tuple{"{$gt: ['$b', '$a']}", true, "{a: null, b: int, ...}"},
+          std::tuple{"{$gte: ['$a', '$b']}", false, "{a: null, b: int, ...}"},
+          std::tuple{"{$lte: ['$b', '$a']}", false, "{a: null, b: int, ...}"},
+          std::tuple{"{$lte: ['$a', '$b']}", true, "{a: null, b: null|int, ...}"},
+          std::tuple{"{$gte: ['$b', '$a']}", true, "{a: null, b: null|int, ...}"},
+          std::tuple{"{$gt: ['$a', '$b']}", false, "{a: null, b: null|int, ...}"},
+          std::tuple{"{$lt: ['$b', '$a']}", false, "{a: null, b: null|int, ...}"},
+          std::tuple{"{$gt: ['$a', '$b']}", true, "{a: bool, b: null|int, ...}"},
+          std::tuple{"{$lt: ['$b', '$a']}", true, "{a: bool, b: null|int, ...}"},
+          std::tuple{"{$lte: ['$a', '$b']}", false, "{a: bool, b: null|int, ...}"},
+          std::tuple{"{$gte: ['$b', '$a']}", false, "{a: bool, b: null|int, ...}"},
+          std::tuple{"{$gte: ['$a', '$b']}", true, "{a: null|bool, b: null|int, ...}"},
+          std::tuple{"{$lte: ['$b', '$a']}", true, "{a: null|bool, b: null|int, ...}"},
+          std::tuple{"{$lt: ['$a', '$b']}", false, "{a: null|bool, b: null|int, ...}"},
+          std::tuple{"{$gt: ['$b', '$a']}", false, "{a: null|bool, b: null|int, ...}"}}) {
+        ASSERT_EQ(narrowedDebugString(spec, input, assumeTrue), expected)
+            << spec << ", assumption " << assumeTrue;
+    }
+}
+
+TEST(ExpressionTypingTest, FieldComparisonsPreserveDottedPathEvaluationResults) {
+    auto expCtx = make_intrusive<ExpressionContextForTest>();
+    const auto corpus = generateDocumentCorpus("a.b");
+    for (const auto& spec : {"{$eq: ['$a', '$a.b']}",
+                             "{$eq: ['$a.b', '$a']}",
+                             "{$ne: ['$a', '$a.b']}",
+                             "{$lt: ['$a', '$a.b']}",
+                             "{$gte: ['$a.b', '$a']}"}) {
+        auto expr = parseExpr(fromjson(spec), *expCtx);
+        for (const auto& input :
+             {Type::anyObject(), openObject({{"a", complement(Type::anyArray())}})}) {
+            const auto narrowedTrue = narrowType(input, expr.get(), true);
+            const auto narrowedFalse = narrowType(input, expr.get(), false);
+            for (const auto& bson : corpus) {
+                const Document doc(bson);
+                if (!input.hasValue(Value(doc))) {
+                    continue;
+                }
+                const bool result = expr->evaluate(doc, &expCtx->variables, {}).getBool();
+                const auto& narrowed = result ? narrowedTrue : narrowedFalse;
+                ASSERT_TRUE(narrowed.hasValue(Value(doc)))
+                    << spec << ", document " << doc.toString() << ", result " << result << ", type "
+                    << narrowed.toDebugString();
+            }
+        }
+    }
+}
+
+TEST(ExpressionTypingTest, FieldComparisonsPreserveDisjointDottedPathEvaluationResults) {
+    auto expCtx = make_intrusive<ExpressionContextForTest>();
+    const Type input = openObject({{"c", complement(Type::anyArray())}});
+    const auto corpus = generateDocumentCorpus("a.b");
+    const auto values = extendedRepresentatives();
+    for (const auto& spec : {"{$eq: ['$a.b', '$c']}",
+                             "{$eq: ['$c', '$a.b']}",
+                             "{$ne: ['$a.b', '$c']}",
+                             "{$ne: ['$c', '$a.b']}",
+                             "{$lt: ['$a.b', '$c']}",
+                             "{$lte: ['$c', '$a.b']}",
+                             "{$gt: ['$a.b', '$c']}",
+                             "{$gte: ['$c', '$a.b']}"}) {
+        auto expr = parseExpr(fromjson(spec), *expCtx);
+        const auto narrowedTrue = narrowType(input, expr.get(), true);
+        const auto narrowedFalse = narrowType(input, expr.get(), false);
+        for (const auto& bson : corpus) {
+            for (const auto& value : values) {
+                MutableDocument mutableDoc{Document(bson)};
+                mutableDoc.setField("c", value);
+                const Document doc = mutableDoc.freeze();
+                if (!input.hasValue(Value(doc))) {
+                    continue;
+                }
+                const bool result = expr->evaluate(doc, &expCtx->variables, {}).getBool();
+                const auto& narrowed = result ? narrowedTrue : narrowedFalse;
+                ASSERT_TRUE(narrowed.hasValue(Value(doc)))
+                    << spec << ", document " << doc.toString() << ", result " << result << ", type "
+                    << narrowed.toDebugString();
+            }
+        }
+    }
+}
+
 TEST(ExpressionTypingTest, EqualityNarrowingKeepsUnequalValuesOfTheSameType) {
     auto expCtx = make_intrusive<ExpressionContextForTest>();
     auto expr = parseExpr(fromjson("{$eq: ['$a', 1]}"), *expCtx);

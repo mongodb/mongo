@@ -6,6 +6,7 @@
 #include "mongo/db/pipeline/expression.h"
 #include "mongo/util/assert_util.h"
 
+#include <array>
 #include <utility>
 
 #include <boost/optional/optional.hpp>
@@ -225,8 +226,10 @@ struct NarrowTypeExpressionVisitor final
         // Under negated equality, only a singleton type identifies the other operand's value.
         const bool requireSingleton =
             isEquality && (op == ExpressionCompare::EQ ? !assumeTrue : assumeTrue);
-        for (size_t pathIndex : {0, 1}) {
-            auto operands = findComparisonOperands(children, type, pathIndex);
+        // Infer both constraints from the same input so neither depends on operand order.
+        std::array operandsByPath{findComparisonOperands(children, type, 0),
+                                  findComparisonOperands(children, type, 1)};
+        for (auto& operands : operandsByPath) {
             if (!operands || (requireSingleton && !operands->otherType.isSingletonType())) {
                 continue;
             }
@@ -236,7 +239,9 @@ struct NarrowTypeExpressionVisitor final
                                           expression::PathSemantics::kFieldPath,
                                           std::move(constraint),
                                           true);
-            return;
+            if (type.isNever()) {
+                return;
+            }
         }
     }
 
