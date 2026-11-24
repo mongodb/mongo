@@ -57,6 +57,12 @@ class TestBuildMap(unittest.TestCase):
         result = under_test.build_map({"10gen/query-integration"}, mothra_teams, {})
         self.assertEqual(result["10gen/query-integration"][0], ["DB Integration & Observability"])
 
+    def test_overridden_team_ignores_mothra(self):
+        mothra_teams = {"10gen/server-transactions": "Replication"}
+        result = under_test.build_map({"10gen/server-transactions"}, mothra_teams, {})
+        self.assertEqual(result["10gen/server-transactions"][0], ["Storage Execution"])
+        self.assertIn("Overridden by hand", result["10gen/server-transactions"][1])
+
     def test_hand_mapped_team_missing_from_mothra_is_kept(self):
         previous = {"10gen/server-rss": ["Replication"]}
         result = under_test.build_map({"10gen/server-rss"}, MOTHRA_TEAMS, previous)

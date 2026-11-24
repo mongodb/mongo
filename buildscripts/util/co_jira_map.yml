@@ -157,8 +157,8 @@
   - ~
 10gen/server-tracking-allocators:
   - Storage Execution
-10gen/server-transactions:
-  - Replication
+10gen/server-transactions: # Overridden by hand; mothra YAML is stale.
+  - Storage Execution
 10gen/server-ttl:
   - Storage Execution
 10gen/server-validate:
