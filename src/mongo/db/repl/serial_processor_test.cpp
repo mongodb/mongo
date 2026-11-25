@@ -274,7 +274,7 @@ TEST(SerialProcessor, ConcurrentPushRaceWithEarlyConsumerStop) {
         if (static_cast<int>(seen.size()) == kConsumerLimit) {
             ASSERT_FALSE(bool(consumerStopped));
             consumerStopped.set();
-            while (static_cast<size_t>(enqueueAttempts.load()) <= kConsumerLimit) {
+            while (static_cast<size_t>(enqueued.load()) <= kConsumerLimit) {
                 std::this_thread::yield();
             }
             return kStop;
