@@ -97,8 +97,10 @@ class TestTicketFromSubject(unittest.TestCase):
     def test_referenced_ticket_is_ignored(self):
         """A subject naming a second ticket in passing must not decide the gate."""
         self.assertEqual(
-            under_test.ticket_from_subject("SERVER-132793: Update TODO listed in SERVER-130659"),
-            "SERVER-132793",
+            under_test.ticket_from_subject(
+                "SERVER-999999: refresh the data named in SERVER-888888"
+            ),
+            "SERVER-999999",
         )
 
     def test_placeholder_has_no_digits(self):

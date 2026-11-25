@@ -195,11 +195,12 @@ def pull_request_from_subject(subject: str) -> int | None:
 
 
 def ticket_from_subject(subject: str) -> str | None:
-    """The ticket the change is for — the leading key in the subject.
+    """The Jira ticket in a commit subject.
 
-    Only the first is taken. A subject may name another ticket in passing
-    ("Update TODO listed in SERVER-130659"), and that one is not the change's,
-    so deciding on it would block or pass the wrong merge.
+    A subject can carry more than one ticket key, for example when a PR
+    title mentions another ticket. We take the first one. The others are
+    just mentions, and using them would look up the wrong team and block
+    or pass the wrong merge.
     """
     keys = TICKET.findall(subject)
     return keys[0] if keys else None
