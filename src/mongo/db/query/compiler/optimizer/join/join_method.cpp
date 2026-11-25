@@ -31,4 +31,22 @@ JoinMethod joinMethodFromString(const std::string& mode) {
     return JoinMethod::INLJ;
 }
 
+JoinMethod EnabledJoinMethods::pickRandom(random_utils::PseudoRandomGenerator& rand) const {
+    tassert(13974700, "Expected at least one enabled join method", any());
+
+    const auto v =
+        static_cast<size_t>(rand.generateUniformInt(0, static_cast<int>(numEnabled()) - 1));
+    size_t index = 0;
+    for (size_t methodIdx = 0; methodIdx < kNumJoinMethods; ++methodIdx) {
+        auto method = static_cast<JoinMethod>(methodIdx);
+        if (enabled(method)) {
+            if (index == v) {
+                return method;
+            }
+            ++index;
+        }
+    }
+    MONGO_UNREACHABLE_TASSERT(13974701);
+}
+
 }  // namespace mongo::join_ordering
