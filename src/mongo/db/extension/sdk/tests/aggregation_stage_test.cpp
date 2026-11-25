@@ -31,6 +31,7 @@
 #include "mongo/db/extension/shared/handle/aggregation_stage/stage_descriptor.h"
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/pipeline/pipeline.h"
+#include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 
@@ -1279,6 +1280,87 @@ TEST_F(AggStageTest, TestDPLArrayContainerRoundTrip) {
 
     ASSERT_EQ(shared_test_stages::CountingLogicalStage::alive, 1);
     ASSERT_EQ(shared_test_stages::CountingParse::alive, 1);
+}
+
+/**
+ * A parse node whose vtable is missing every entry except 'destroy'. It stands in for an extension
+ * that hands back a node which fails the host's vtable check, while still being destroyable.
+ */
+class BadVTableParseNode : public ::MongoExtensionAggStageParseNode {
+public:
+    static inline int alive = 0;
+
+    BadVTableParseNode() : ::MongoExtensionAggStageParseNode{&kVTable} {
+        ++alive;
+    }
+
+    ~BadVTableParseNode() {
+        --alive;
+    }
+
+private:
+    static void _destroy(::MongoExtensionAggStageParseNode* parseNode) {
+        delete static_cast<BadVTableParseNode*>(parseNode);
+    }
+
+    static const ::MongoExtensionAggStageParseNodeVTable kVTable;
+};
+
+const ::MongoExtensionAggStageParseNodeVTable BadVTableParseNode::kVTable{
+    .destroy = &BadVTableParseNode::_destroy};
+
+TEST_F(AggStageTest, ExpandedArrayTransferDestroysElementsExactlyOnceOnInvalidVTable) {
+    BadVTableParseNode::alive = 0;
+    shared_test_stages::CountingParse::alive = 0;
+
+    std::vector<::MongoExtensionExpandedArrayElement> abiArray{2};
+    abiArray[0].type = ::MongoExtensionAggStageNodeType::kParseNode;
+    abiArray[0].parseOrAst.parse = new BadVTableParseNode();
+    abiArray[1].type = ::MongoExtensionAggStageNodeType::kParseNode;
+    abiArray[1].parseOrAst.parse =
+        new sdk::ExtensionAggStageParseNodeAdapter(shared_test_stages::CountingParse::make());
+
+    ASSERT_EQ(BadVTableParseNode::alive, 1);
+    ASSERT_EQ(shared_test_stages::CountingParse::alive, 1);
+
+    ::MongoExtensionExpandedArray abiArr{abiArray.size(), abiArray.data()};
+
+    // The handle adopts the element before the vtable is validated, so the bad element is destroyed
+    // by the handle while unwinding. Its array slot must already be null by then, otherwise the
+    // scope guard in abiArrayToRaiiVector() destroys it a second time.
+    ASSERT_TASSERT_CODE(extension::expandedArrayToRaiiVector(abiArr, kTestCapability),
+                        ErrorCodes::InvalidExtensionVTable);
+
+    // Both elements are destroyed exactly once: 'alive' would go negative on a double destroy.
+    ASSERT_EQ(BadVTableParseNode::alive, 0);
+    ASSERT_EQ(shared_test_stages::CountingParse::alive, 0);
+    ASSERT_EQ(abiArray[0].parseOrAst.parse, nullptr);
+    ASSERT_EQ(abiArray[1].parseOrAst.parse, nullptr);
+}
+
+TEST_F(AggStageTest, DPLArrayTransferDestroysElementsExactlyOnceOnInvalidVTable) {
+    BadVTableParseNode::alive = 0;
+    shared_test_stages::CountingLogicalStage::alive = 0;
+
+    std::vector<::MongoExtensionDPLArrayElement> abiArray{2};
+    abiArray[0].type = ::MongoExtensionDPLArrayElementType::kParse;
+    abiArray[0].element.parseNode = new BadVTableParseNode();
+    abiArray[1].type = ::MongoExtensionDPLArrayElementType::kLogical;
+    abiArray[1].element.logicalStage =
+        new sdk::ExtensionLogicalAggStageAdapter(shared_test_stages::CountingLogicalStage::make());
+
+    ASSERT_EQ(BadVTableParseNode::alive, 1);
+    ASSERT_EQ(shared_test_stages::CountingLogicalStage::alive, 1);
+
+    ::MongoExtensionDPLArray abiArr{abiArray.size(), abiArray.data()};
+
+    ASSERT_TASSERT_CODE(extension::dplArrayToRaiiVector(abiArr, kTestCapability),
+                        ErrorCodes::InvalidExtensionVTable);
+
+    ASSERT_EQ(BadVTableParseNode::alive, 0);
+    ASSERT_EQ(shared_test_stages::CountingLogicalStage::alive, 0);
+    ASSERT_EQ(abiArray[0].element.parseNode, nullptr);
+    ASSERT_EQ(abiArray[1].element.logicalStage, nullptr);
 }
 
 sdk::DistributedPlanLogic makeTestDistributedPlanLogic() {

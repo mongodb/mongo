@@ -9,6 +9,8 @@
 #include "mongo/util/fail_point.h"
 #include "mongo/util/scopeguard.h"
 
+#include <utility>
+
 namespace mongo::extension {
 
 MONGO_FAIL_POINT_DEFINE(failExtensionExpand);
@@ -46,14 +48,13 @@ struct ArrayElemAsRaii<::MongoExtensionExpandedArrayElement> {
         }
         switch (elt.type) {
             case kParseNode: {
-                handle =
-                    VariantNodeHandle(AggStageParseNodeHandle{elt.parseOrAst.parse, capability});
-                elt.parseOrAst.parse = nullptr;
+                handle = VariantNodeHandle(AggStageParseNodeHandle{
+                    std::exchange(elt.parseOrAst.parse, nullptr), capability});
                 break;
             }
             case kAstNode: {
-                handle = VariantNodeHandle(AggStageAstNodeHandle{elt.parseOrAst.ast, capability});
-                elt.parseOrAst.ast = nullptr;
+                handle = VariantNodeHandle(
+                    AggStageAstNodeHandle{std::exchange(elt.parseOrAst.ast, nullptr), capability});
                 break;
             }
             default:
@@ -120,15 +121,13 @@ struct ArrayElemAsRaii<::MongoExtensionDPLArrayElement> {
         }
         switch (elt.type) {
             case kParse: {
-                handle =
-                    VariantDPLHandle(AggStageParseNodeHandle{elt.element.parseNode, capability});
-                elt.element.parseNode = nullptr;
+                handle = VariantDPLHandle(AggStageParseNodeHandle{
+                    std::exchange(elt.element.parseNode, nullptr), capability});
                 break;
             }
             case kLogical: {
-                handle =
-                    VariantDPLHandle(LogicalAggStageHandle{elt.element.logicalStage, capability});
-                elt.element.logicalStage = nullptr;
+                handle = VariantDPLHandle(LogicalAggStageHandle{
+                    std::exchange(elt.element.logicalStage, nullptr), capability});
                 break;
             }
             default:
