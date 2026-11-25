@@ -2036,6 +2036,24 @@ TEST(Accumulators, AccumulatorExpMovingAvg) {
         0, ValueComparator().compare(acc.getValue(/*toBeMerged=*/false), Value(Decimal128{3.25})))
         << " acc: " << acc.getValue(false);
 
+    acc.processInternal(Value(5), /*merging=*/false);
+    ASSERT_EQ(
+        0, ValueComparator().compare(acc.getValue(/*toBeMerged=*/false), Value(Decimal128{4.5625})))
+        << " acc: " << acc.getValue(false);
+
+    // After reset the result should not be decimal if there are no decimal values in the input.
+    acc.reset();
+
+    acc.processInternal(Value(1), /*merging=*/false);
+    ASSERT_EQ(BSONType::numberDouble, acc.getValue(/*toBeMerged=*/false).getType());
+    ASSERT_EQ(0, ValueComparator().compare(acc.getValue(/*toBeMerged=*/false), Value(1)))
+        << " acc: " << acc.getValue(false);
+
+    acc.processInternal(Value(5), /*merging=*/false);
+    ASSERT_EQ(BSONType::numberDouble, acc.getValue(/*toBeMerged=*/false).getType());
+    ASSERT_EQ(0, ValueComparator().compare(acc.getValue(/*toBeMerged=*/false), Value(4)))
+        << " acc: " << acc.getValue(false);
+
     // Back to uninitialized after reset().
     acc.reset();
     ASSERT_EQ(BSONType::null, acc.getValue(/*toBeMerged=*/false).getType());

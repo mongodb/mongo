@@ -53,5 +53,6 @@ AccumulatorExpMovingAvg::AccumulatorExpMovingAvg(ExpressionContext* const expCtx
 void AccumulatorExpMovingAvg::reset() {
     _memUsage = sizeof(*this);
     _init = false;
+    _isDecimal = false;
 }
 }  // namespace mongo

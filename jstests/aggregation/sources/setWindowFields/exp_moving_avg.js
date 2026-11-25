@@ -3,6 +3,11 @@
  */
 import {seedWithTickerData} from "jstests/aggregation/extras/window_function_helpers.js";
 
+// TODO(SERVER-139291): Remove this multiversion check once 10.0 is last LTS.
+const isMultiversion =
+    Boolean(jsTest.options().useRandomBinVersionsWithinReplicaSet) ||
+    Boolean(TestData.multiversionBinVersion);
+
 const coll = db[jsTestName()];
 coll.drop();
 
@@ -313,3 +318,52 @@ assert.commandWorked(
         cursor: {},
     }),
 );
+
+// The output type of $expMovingAvg within a partition depends only on the inputs of that
+// partition. Verify that a Decimal128 input in one partition does not change the output type of
+// another partition that only has doubles.
+if (!isMultiversion) {
+    const typeColl = db[jsTestName() + "_types"];
+    typeColl.drop();
+    assert.commandWorked(
+        typeColl.insert([
+            {_id: 1, p: "a", t: 1, x: NumberDecimal("1")},
+            {_id: 2, p: "b", t: 1, x: 2.0},
+            {_id: 3, p: "b", t: 2, x: 4.0},
+        ]),
+    );
+
+    function emaTypesByPartition(extraStages) {
+        const res = typeColl
+            .aggregate([
+                ...extraStages,
+                {
+                    $setWindowFields: {
+                        partitionBy: "$p",
+                        sortBy: {t: 1, _id: 1},
+                        output: {ema: {$expMovingAvg: {input: "$x", alpha: 0.5}}},
+                    },
+                },
+                {$project: {_id: 1, p: 1, emaType: {$type: "$ema"}}},
+                {$sort: {_id: 1}},
+            ])
+            .toArray();
+        const types = {};
+        for (const doc of res) {
+            (types[doc.p] = types[doc.p] || []).push(doc.emaType);
+        }
+        return types;
+    }
+
+    // Partition "b" alone only sees doubles, so its results are doubles.
+    assert.eq({b: ["double", "double"]}, emaTypesByPartition([{$match: {p: "b"}}]));
+
+    // With both partitions, partition "a" yields a decimal and "b" is unaffected.
+    const bothTypes = emaTypesByPartition([]);
+    assert.eq(["decimal"], bothTypes.a, bothTypes);
+
+    // Partition "b" only has double inputs, so its output type must not depend on the decimal
+    // input in partition "a", regardless of the order in which the partitions are processed.
+    assert.eq({a: ["decimal"], b: ["double", "double"]}, bothTypes);
+    typeColl.drop();
+}
