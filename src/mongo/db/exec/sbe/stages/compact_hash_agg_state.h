@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <absl/container/flat_hash_map.h>
+#include <absl/container/inlined_vector.h>
 
 namespace mongo::sbe {
 
@@ -70,8 +71,8 @@ private:
 /**
  * This class defines the in-memory schema of a $group stage's accumulator states. This object
  * exists once per $group stage, not once per distinct group. New state entries are added with
- * add<T>(). Once every state is added, the layout moves into the CompactStateTable, which creates
- * and destroys each group's states from it.
+ * add<T>(). Once every state is added, the layout moves into a CompactStateTable or
+ * CompactStateVector, which creates and destroys each group's states from it.
  */
 class CompactStateLayout {
 public:
@@ -113,6 +114,7 @@ public:
 
 private:
     friend class CompactStateTable;
+    friend class CompactStateVector;
 
     struct Deleter;
     using OwnedStates = std::unique_ptr<std::byte, Deleter>;
@@ -133,15 +135,46 @@ private:
         void (*destroyFn)(std::byte*, size_t);
     };
 
+    /**
+     * Allocates a buffer and constructs its states. If a constructor throws, frees the buffer.
+     */
     OwnedStates create() const;
 
-    void destroy(std::byte* buffer) const {
-        if (buffer) {
-            destroy(buffer, _entries.size());
-        }
+    /**
+     * Allocates an uninitialized buffer. Returns nullptr when there are no accumulators.
+     */
+    std::byte* allocate() const;
+
+    /**
+     * Frees a buffer from allocate() whose states are already destroyed. Accepts nullptr.
+     */
+    void deallocate(std::byte* buffer) const;
+
+    /**
+     * Constructs states in an allocated buffer. If one of the state constructors throws, destroys
+     * the states constructed so far but leaves the buffer allocated.
+     */
+    void construct(std::byte* buffer) const;
+
+    /**
+     * Destroys the accumulator states without freeing the buffer.
+     */
+    void destroyStates(std::byte* buffer) const {
+        destroyStates(buffer, _entries.size());
     }
 
-    void destroy(std::byte* buffer, size_t built) const;
+    /**
+     * Destroys the first 'built' accumulator states in reverse order.
+     */
+    void destroyStates(std::byte* buffer, size_t built) const;
+
+    /**
+     * Destroys the accumulator states and frees the buffer.
+     */
+    void destroy(std::byte* buffer) const {
+        destroyStates(buffer);
+        deallocate(buffer);
+    }
 
     std::vector<Entry> _entries;
     size_t _size = 0;
@@ -204,6 +237,81 @@ public:
 private:
     const CompactStateLayout _layout;
     Map _map;
+};
+
+/**
+ * A vector-backed structure used by SBE streaming group to store accumulator states with a lookup
+ * by group-by key. Intended for repeatedly accumulating a small number of groups, emitting them as
+ * a batch, and reusing the allocated buffers for a new batch of groups. Once allocated, key and
+ * accumulator buffers are saved and reused until the vector is cleared.
+ *
+ * The vector stores up to kInlineCapacity elements inline, then may require allocating from the
+ * heap, so this should be enough to hold the typical number of in-flight groups.
+ */
+class CompactStateVector {
+public:
+    // Size based on the max number of parallel groups expected by StreamingAggStage,
+    // 2^4 + 1 (at most 2^4 groups in a cluster + 1 group from the next)
+    static constexpr size_t kInlineCapacity = 17;
+
+    using Entry = std::pair<value::MaterializedRow, std::byte*>;
+    using Vector = absl::InlinedVector<Entry, kInlineCapacity>;
+    using iterator = Vector::iterator;
+
+    explicit CompactStateVector(CompactStateLayout layout) : _layout(std::move(layout)) {}
+
+    CompactStateVector(const CompactStateVector&) = delete;
+    CompactStateVector& operator=(const CompactStateVector&) = delete;
+
+    ~CompactStateVector() {
+        clear();
+    }
+
+    const CompactStateLayout& layout() const {
+        return _layout;
+    }
+
+    /**
+     * Returns the live entry whose key equals 'key' under 'eq', if present, or adds a new live
+     * entry holding an owned copy of 'key' and newly constructed states. Returns true if a new
+     * entry was inserted. Reuses the storage of erased entries if any is available. If this
+     * throws, the live entries are unchanged.
+     */
+    std::pair<iterator, bool> findOrInsert(const value::MaterializedRow& key,
+                                           const value::MaterializedRowEq& eq);
+
+    /**
+     * Erases the live entries in [first, last) and moves the live entries after them forward, as
+     * std::vector::erase does. The erased entries have their states destroyed and key values
+     * freed, but their key rows and buffers are kept for later findOrInsert() calls. Invalidates
+     * iterators at or after 'first'.
+     */
+    void erase(iterator first, iterator last);
+
+    iterator begin() {
+        return _entries.begin();
+    }
+
+    iterator end() {
+        return _entries.begin() + _size;
+    }
+
+    /** The number of live entries (may be smaller than the total size of the vector) */
+    size_t size() const {
+        return _size;
+    }
+
+    /**
+     * Removes every entry, freeing all key rows and accumulator buffers.
+     */
+    void clear();
+
+private:
+    const CompactStateLayout _layout;
+    // Entries [0, _size) are live and hold constructed states. The rest are unused: their states
+    // are destroyed, and their key rows and buffers (which may be null) are reused by later inserts
+    Vector _entries;
+    size_t _size = 0;
 };
 
 }  // namespace mongo::sbe
