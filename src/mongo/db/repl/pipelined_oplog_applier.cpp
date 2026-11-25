@@ -43,6 +43,7 @@ namespace {
 
 MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierPublish);
 MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierDrain);
+MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierSplitTransactionApply);
 MONGO_FAIL_POINT_DEFINE(hangBeforePipelinedApplierSerializedBatchDrain);
 MONGO_FAIL_POINT_DEFINE(pausePipelinedApplierWorkerBeforeNextBatch);
 
@@ -551,6 +552,23 @@ void consumeWorkItem(size_t workerIdx,
     }
     Status status = Status::OK();
     try {
+        hangBeforePipelinedApplierSplitTransactionApply.executeIf(
+            [&](const BSONObj&) {
+                LOGV2(13927801,
+                      "Holding pipelined oplog applier split transaction work",
+                      "workerIdx"_attr = workerIdx);
+                hangBeforePipelinedApplierSplitTransactionApply.pauseWhileSet();
+            },
+            [&](const BSONObj& data) {
+                const auto requestedWorker = data.getIntField("workerIdx");
+                return (requestedWorker < 0 || workerIdx == static_cast<size_t>(requestedWorker)) &&
+                    std::any_of(item.ops.begin(), item.ops.end(), [&](const auto& op) {
+                           return op.instruction ==
+                               ApplicationInstruction::applySplitPreparedTxnOp &&
+                               (data.getBoolField("prepare") ? op->shouldPrepare()
+                                                             : op->isPreparedCommitOrAbort());
+                       });
+            });
         auto opCtx = cc().makeOperationContext();
         status = opCtx->runWithoutInterruptionExceptAtGlobalShutdown(
             [&] { return applyWorkItem(opCtx.get(), options, item, item.multikeyPathInfo); });
