@@ -18,6 +18,7 @@ enums:
             kSample: "sample"
             kHistograms: "histograms"
             kFieldStats: "fieldStats"
+            kCompoundNdv: "compoundNdv"
 
 commands:
     analyze:
@@ -38,8 +39,9 @@ commands:
             key:
                 description: >-
                     The possibly dotted field path for which to create or update stats. Mode
-                    "fieldStats" also accepts an array of paths, building one composite NDV statistic
-                    over the tuple of fields.
+                    "fieldStats" also accepts an array of paths, building independent statistics
+                    for each path. Mode "compoundNdv" requires an array of 2 or 3 paths, building
+                    one compound NDV statistic over the tuple of fields.
                 type:
                     variant: [string, array<string>]
                 optional: true
@@ -64,6 +66,6 @@ commands:
                 optional: true
             mode:
                 description: >-
-                    Whether to collect a persistent sample, build histograms, or collect
-                    number of distinct values (NDV) statistics.
+                    Whether to collect a persistent sample, build histograms, collect
+                    single-field statistics, or collect compound NDV statistics.
                 type: AnalyzeMode

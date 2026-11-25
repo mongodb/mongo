@@ -58,26 +58,26 @@ TEST(FieldStatsIdTest, CompositeIdsStayInjectiveUnderEscaping) {
     ASSERT_NE(makeFieldStatsId(uuid, {"a|b", "c"}), makeFieldStatsId(uuid, {"a", "b|c"}));
 }
 
-FieldStatsDoc makeStatsDoc() {
+SingleFieldStatsDoc makeStatsDoc() {
     const UUID uuid = uassertStatusOK(UUID::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"));
 
     NdvSketch sketch;
     sketch.setNdv(3);
     sketch.setRegisters(std::vector<std::uint8_t>{0, 1, 2});
     sketch.setPrecision(14);
-    NdvStats ndvStats;
-    ndvStats.setSketches({std::move(sketch)});
 
-    FieldStatsDoc doc;
-    doc.set_id(makeFieldStatsId(uuid, {"a.b"}));
-    doc.setSchemaVersion(kFieldStatsSchemaVersion);
-    doc.setCollectedAt(Date_t::fromMillisSinceEpoch(1000));
-    doc.setTotalDocs(10);
-    doc.setNonScalarDocs(2);
-    doc.setNullDocs(1);
-    doc.setMissingDocs(3);
-    doc.setUndefinedDocs(1);
-    doc.setNdv(std::move(ndvStats));
+    TypeFrequency doubles;
+    doubles.setTypeName("NumberDouble");
+    doubles.setCount(4);
+    BasicStatistics basic;
+    basic.setDocumentCount(10);
+    basic.setTrueCount(1);
+    basic.setFalseCount(2);
+    basic.setNanCount(0);
+    basic.setEmptyArrayCount(1);
+    basic.setMissingCount(3);
+    basic.setNonScalarCount(2);
+    basic.setTypeCount({std::move(doubles)});
 
     McvEntry entry;
     entry.setValue(IDLAnyTypeOwned(BSON("value" << 1.5).firstElement()));
@@ -85,14 +85,39 @@ FieldStatsDoc makeStatsDoc() {
     entry.setErr(2);
     McvSketch mcvSketch;
     mcvSketch.setEntries({std::move(entry)});
-    McvStats mcvStats;
-    mcvStats.setSketches({std::move(mcvSketch)});
-    doc.setMcv(std::move(mcvStats));
 
+    SingleFieldStatsDoc doc;
+    doc.set_id(makeFieldStatsId(uuid, {"a.b"}));
+    doc.setSchemaVersion(kFieldStatsSchemaVersion);
+    doc.setCollectedAt(Date_t::fromMillisSinceEpoch(1000));
+    doc.setBasicStatistics(std::move(basic));
+    doc.setNdvSketch(std::move(sketch));
+    doc.setMcvSketch(std::move(mcvSketch));
     return doc;
 }
 
-TEST(FieldStatsDocTest, SerializationGolden) {
+CompoundFieldStatsDoc makeCompoundStatsDoc() {
+    const UUID uuid = uassertStatusOK(UUID::parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"));
+
+    std::vector<NdvSketch> sketches;
+    for (int i = 0; i < 4; ++i) {
+        NdvSketch sketch;
+        sketch.setNdv(3 + i);
+        sketch.setRegisters(std::vector<std::uint8_t>{0, 1, 2});
+        sketch.setPrecision(14);
+        sketches.push_back(std::move(sketch));
+    }
+
+    CompoundFieldStatsDoc doc;
+    doc.set_id(makeFieldStatsId(uuid, {"a", "b"}));
+    doc.setSchemaVersion(kFieldStatsSchemaVersion);
+    doc.setCollectedAt(Date_t::fromMillisSinceEpoch(1000));
+    doc.setDocumentCount(10);
+    doc.setNdvSketches(std::move(sketches));
+    return doc;
+}
+
+TEST(SingleFieldStatsDocTest, SerializationGolden) {
     const auto doc = makeStatsDoc();
 
     ASSERT_BSONOBJ_EQ_AUTO(  // NOLINT
@@ -100,30 +125,32 @@ TEST(FieldStatsDocTest, SerializationGolden) {
             "_id": "1|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|a.b",
             "schemaVersion": 1,
             "collectedAt": {"$date":"1970-01-01T00:00:01.000Z"},
-            "totalDocs": 10,
-            "nonScalarDocs": 2,
-            "nullDocs": 1,
-            "missingDocs": 3,
-            "undefinedDocs": 1,
-            "ndv": {
-                "sketches": [
+            "basicStatistics": {
+                "documentCount": 10,
+                "trueCount": 1,
+                "falseCount": 2,
+                "nanCount": 0,
+                "emptyArrayCount": 1,
+                "missingCount": 3,
+                "nonScalarCount": 2,
+                "typeCount": [
                     {
-                        "ndv": 3,
-                        "registers": {"$binary":{"base64":"AAEC","subType":"0"}},
-                        "precision": 14
+                        "typeName": "NumberDouble",
+                        "count": 4
                     }
                 ]
             },
-            "mcv": {
-                "sketches": [
+            "ndvSketch": {
+                "ndv": 3,
+                "registers": {"$binary":{"base64":"AAEC","subType":"0"}},
+                "precision": 14
+            },
+            "mcvSketch": {
+                "entries": [
                     {
-                        "entries": [
-                            {
-                                "value": 1.5,
-                                "estFreq": 5,
-                                "err": 2
-                            }
-                        ]
+                        "value": 1.5,
+                        "estFreq": 5,
+                        "err": 2
                     }
                 ]
             }
@@ -131,7 +158,26 @@ TEST(FieldStatsDocTest, SerializationGolden) {
         doc.toBSON());
 }
 
-TEST(FieldStatsDocTest, McvEntriesRejectInvalidCounts) {
+TEST(CompoundFieldStatsDocTest, SerializationGolden) {
+    const auto doc = makeCompoundStatsDoc();
+
+    ASSERT_BSONOBJ_EQ_AUTO(  // NOLINT
+        R"({
+            "_id": "1|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|a|b",
+            "schemaVersion": 1,
+            "collectedAt": {"$date":"1970-01-01T00:00:01.000Z"},
+            "documentCount": 10,
+            "ndvSketches": [
+                {"ndv": 3, "registers": {"$binary":{"base64":"AAEC","subType":"0"}}, "precision": 14},
+                {"ndv": 4, "registers": {"$binary":{"base64":"AAEC","subType":"0"}}, "precision": 14},
+                {"ndv": 5, "registers": {"$binary":{"base64":"AAEC","subType":"0"}}, "precision": 14},
+                {"ndv": 6, "registers": {"$binary":{"base64":"AAEC","subType":"0"}}, "precision": 14}
+            ]
+        })",
+        doc.toBSON());
+}
+
+TEST(SingleFieldStatsDocTest, McvEntriesRejectInvalidCounts) {
     for (const auto& entry : {BSON("value" << BSONObj() << "estFreq" << 0LL << "err" << 0LL),
                               BSON("value" << BSONObj() << "estFreq" << 1LL << "err" << -1LL)}) {
         ASSERT_THROWS_CODE(McvEntry::parse(entry, IDLParserContext("McvEntry")),
@@ -140,17 +186,36 @@ TEST(FieldStatsDocTest, McvEntriesRejectInvalidCounts) {
     }
 }
 
-TEST(FieldStatsDocTest, RoundTripsThroughIdl) {
+TEST(SingleFieldStatsDocTest, RoundTripsThroughIdl) {
     const auto doc = makeStatsDoc();
 
     const BSONObj serialized = doc.toBSON();
-    const auto parsed = FieldStatsDoc::parse(serialized, IDLParserContext("FieldStatsDoc"));
+    const auto parsed =
+        SingleFieldStatsDoc::parse(serialized, IDLParserContext("SingleFieldStatsDoc"));
     // Serialize -> parse -> serialize must be the identity.
     ASSERT_BSONOBJ_EQ(parsed.toBSON(), serialized);
     ASSERT_EQ(parsed.get_id(), doc.get_id());
     ASSERT_EQ(parsed.getSchemaVersion(), kFieldStatsSchemaVersion);
-    ASSERT_EQ(parsed.getNdv().getSketches().size(), 1u);
-    ASSERT_EQ(parsed.getNdv().getSketches().front().getNdv(), 3);
+    ASSERT_EQ(parsed.getBasicStatistics().getDocumentCount(), 10);
+    ASSERT_EQ(parsed.getNdvSketch()->getNdv(), 3);
+}
+
+TEST(SingleFieldStatsDocTest, SketchesAreOptional) {
+    const auto bson = makeStatsDoc().toBSON().removeFields(StringDataSet{"ndvSketch", "mcvSketch"});
+    const auto parsed = SingleFieldStatsDoc::parse(bson, IDLParserContext("SingleFieldStatsDoc"));
+    ASSERT_FALSE(parsed.getNdvSketch().has_value());
+    ASSERT_FALSE(parsed.getMcvSketch().has_value());
+}
+
+TEST(CompoundFieldStatsDocTest, RoundTripsThroughIdl) {
+    const auto doc = makeCompoundStatsDoc();
+
+    const BSONObj serialized = doc.toBSON();
+    const auto parsed =
+        CompoundFieldStatsDoc::parse(serialized, IDLParserContext("CompoundFieldStatsDoc"));
+    ASSERT_BSONOBJ_EQ(parsed.toBSON(), serialized);
+    ASSERT_EQ(parsed.getDocumentCount(), 10);
+    ASSERT_EQ(parsed.getNdvSketches().size(), 4u);
 }
 
 TEST(SingleFieldStatsValidateTest, ApproximateEstimatesAreNotBounded) {
@@ -288,24 +353,39 @@ NdvSketch makeNdvSketch(std::int64_t ndv) {
     return sketch;
 }
 
-FieldStatsDoc makeSingleFieldDoc(std::vector<McvEntry> entries,
-                                 std::int64_t ndv,
-                                 const DocCounters& counters = {}) {
-    FieldStatsDoc doc;
+TypeFrequency makeTypeFrequency(sbe::value::TypeTags tag, std::int64_t count) {
+    TypeFrequency frequency;
+    frequency.setTypeName(stats::serialize(tag));
+    frequency.setCount(count);
+    return frequency;
+}
+
+// Null and undefined documents are recorded in the type counts.
+BasicStatistics makeBasicStatistics(const DocCounters& counters) {
+    BasicStatistics basic;
+    basic.setDocumentCount(counters.totalDocs);
+    basic.setTrueCount(0);
+    basic.setFalseCount(0);
+    basic.setNanCount(0);
+    basic.setEmptyArrayCount(0);
+    basic.setMissingCount(counters.missingDocs);
+    basic.setNonScalarCount(counters.nonScalarDocs);
+    basic.setTypeCount(
+        {makeTypeFrequency(sbe::value::TypeTags::Null, counters.nullDocs),
+         makeTypeFrequency(sbe::value::TypeTags::bsonUndefined, counters.undefinedDocs)});
+    return basic;
+}
+
+SingleFieldStatsDoc makeSingleFieldDoc(std::vector<McvEntry> entries,
+                                       std::int64_t ndv,
+                                       const DocCounters& counters = {}) {
+    SingleFieldStatsDoc doc;
     doc.set_id(makeFieldStatsId(UUID::gen(), {"a"}));
     doc.setSchemaVersion(kFieldStatsSchemaVersion);
     doc.setCollectedAt(Date_t::now());
-    doc.setTotalDocs(counters.totalDocs);
-    doc.setNonScalarDocs(counters.nonScalarDocs);
-    doc.setNullDocs(counters.nullDocs);
-    doc.setMissingDocs(counters.missingDocs);
-    doc.setUndefinedDocs(counters.undefinedDocs);
-    NdvStats ndvStats;
-    ndvStats.setSketches({makeNdvSketch(ndv)});
-    doc.setNdv(std::move(ndvStats));
-    std::vector<McvSketch> mcvSketches;
-    mcvSketches.emplace_back(std::move(entries));
-    doc.setMcv(McvStats(std::move(mcvSketches)));
+    doc.setBasicStatistics(makeBasicStatistics(counters));
+    doc.setNdvSketch(makeNdvSketch(ndv));
+    doc.setMcvSketch(McvSketch(std::move(entries)));
     return doc;
 }
 
@@ -342,32 +422,48 @@ TEST(MakeFieldStatsFromDocTest, ConvertsSingleFieldDoc) {
     ASSERT_EQ(entry->estFreq, 100U);
 }
 
+TEST(MakeFieldStatsFromDocTest, TreatsAbsentTypeCountsAsZero) {
+    auto doc = makeSingleFieldDoc({}, 5, {.totalDocs = 100});
+    auto basic = doc.getBasicStatistics();
+    basic.setTypeCount({});
+    doc.setBasicStatistics(std::move(basic));
+    auto stats = makeSingleFieldStatsFromDoc(doc);
+    ASSERT_OK(stats.getStatus());
+    ASSERT_EQ(stats.getValue().nullDocsNum, 0U);
+    ASSERT_EQ(stats.getValue().undefinedDocsNum, 0U);
+}
+
+TEST(MakeFieldStatsFromDocTest, TreatsAbsentMcvSketchAsEmpty) {
+    auto doc = makeSingleFieldDoc({}, 5, {.totalDocs = 100});
+    doc.setMcvSketch(boost::none);
+    auto stats = makeSingleFieldStatsFromDoc(doc);
+    ASSERT_OK(stats.getStatus());
+    ASSERT_TRUE(stats.getValue().mcv.empty());
+    ASSERT_EQ(stats.getValue().headDocsNum, 0U);
+}
+
 // Returns a statistics document over 'fieldPaths' with one NDV sketch per value of 'ndvs'.
-FieldStatsDoc makeCompositeDoc(std::vector<std::string> fieldPaths,
-                               std::vector<std::int64_t> ndvs,
-                               const DocCounters& counters = {}) {
-    auto doc = makeSingleFieldDoc({}, 1, counters);
-    std::vector<McvSketch> mcvSketches(fieldPaths.size());
-    doc.set_id(makeFieldStatsId(UUID::gen(), std::move(fieldPaths)));
+CompoundFieldStatsDoc makeCompositeDoc(std::vector<std::string> fieldPaths,
+                                       std::vector<std::int64_t> ndvs,
+                                       const DocCounters& counters = {}) {
     std::vector<NdvSketch> sketches;
     for (const auto ndv : ndvs) {
         sketches.push_back(makeNdvSketch(ndv));
     }
-    NdvStats ndvStats;
-    ndvStats.setSketches(std::move(sketches));
-    doc.setNdv(std::move(ndvStats));
-    doc.setMcv(McvStats(std::move(mcvSketches)));
+    CompoundFieldStatsDoc doc;
+    doc.set_id(makeFieldStatsId(UUID::gen(), std::move(fieldPaths)));
+    doc.setSchemaVersion(kFieldStatsSchemaVersion);
+    doc.setCollectedAt(Date_t::now());
+    doc.setDocumentCount(counters.totalDocs);
+    doc.setNdvSketches(std::move(sketches));
     return doc;
 }
 
 TEST(MakeFieldStatsFromDocTest, ConvertsCompoundDoc) {
-    // Three fields persist 5 NDV sketches, kept in sketch order. Of the document counters only
-    // totalDocs is carried over.
+    // Three fields persist 5 NDV sketches, kept in sketch order. Only the document count is
+    // carried over.
     auto stats = makeCompoundFieldStatsFromDoc(
-        makeCompositeDoc({"a", "b", "c"},
-                         {50, 48, 49, 47, 45},
-                         {.totalDocs = 100, .nonScalarDocs = 4, .nullDocs = 6, .missingDocs = 8}),
-        3);
+        makeCompositeDoc({"a", "b", "c"}, {50, 48, 49, 47, 45}, {.totalDocs = 100}), 3);
     ASSERT_OK(stats.getStatus());
     ASSERT_EQ(stats.getValue().totalDocsNum, 100U);
     ASSERT_EQ(stats.getValue().ndvs.size(), 5U);
@@ -400,8 +496,11 @@ TEST(MakeFieldStatsFromDocTest, RejectsInvalidDocs) {
 
     // A compound document needs n + 2 NDV sketches for the requested n fields.
     ASSERT_NOT_OK(makeCompoundFieldStatsFromDoc(twoFields, 3).getStatus());
-    // A single-field document has one NDV and one MCV sketch.
-    ASSERT_NOT_OK(makeSingleFieldStatsFromDoc(twoFields).getStatus());
+
+    // A single-field document needs an NDV sketch.
+    auto noNdv = makeSingleFieldDoc({}, 1);
+    noNdv.setNdvSketch(boost::none);
+    ASSERT_NOT_OK(makeSingleFieldStatsFromDoc(noNdv).getStatus());
 
     // An err above estFreq is not a valid MCV entry.
     ASSERT_NOT_OK(
@@ -416,44 +515,101 @@ TEST(MakeFieldStatsFromDocTest, RejectsInvalidDocs) {
             .getStatus());
 }
 
-class FieldStatsCounterTest : public ::testing::TestWithParam<const char*> {};
+// The counters of BasicStatistics, which must not be negative.
+const char* const kBasicCounters[] = {"documentCount",
+                                      "trueCount",
+                                      "falseCount",
+                                      "nanCount",
+                                      "emptyArrayCount",
+                                      "missingCount",
+                                      "nonScalarCount"};
 
-TEST_P(FieldStatsCounterTest, RejectsNegativeCount) {
-    const auto bson = makeStatsDoc()
-                          .toBSON()
-                          .removeField(GetParam())
-                          .addField(BSON(GetParam() << -1LL).firstElement());
-    ASSERT_THROWS_CODE(FieldStatsDoc::parse(bson, IDLParserContext("FieldStatsDoc")),
+// Returns a serialized document with 'basicStatistics' replaced by the given sub-document.
+BSONObj withBasicStatistics(const BSONObj& basic) {
+    return makeStatsDoc()
+        .toBSON()
+        .removeField("basicStatistics")
+        .addField(BSON("basicStatistics" << basic).firstElement());
+}
+
+class BasicStatisticsCounterTest : public ::testing::TestWithParam<const char*> {};
+
+TEST_P(BasicStatisticsCounterTest, RejectsNegativeCount) {
+    const auto basic = makeStatsDoc()
+                           .getBasicStatistics()
+                           .toBSON()
+                           .removeField(GetParam())
+                           .addField(BSON(GetParam() << -1LL).firstElement());
+    ASSERT_THROWS_CODE(SingleFieldStatsDoc::parse(withBasicStatistics(basic),
+                                                  IDLParserContext("SingleFieldStatsDoc")),
                        DBException,
                        ErrorCodes::BadValue);
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    DocumentCounters,
-    FieldStatsCounterTest,
-    ::testing::Values("totalDocs", "nonScalarDocs", "nullDocs", "missingDocs", "undefinedDocs"));
-
-class FieldStatsRequiredFieldTest : public ::testing::TestWithParam<const char*> {};
-
-TEST_P(FieldStatsRequiredFieldTest, RejectsMissingField) {
-    ASSERT_THROWS_CODE(FieldStatsDoc::parse(makeStatsDoc().toBSON().removeField(GetParam()),
-                                            IDLParserContext("FieldStatsDoc")),
+TEST_P(BasicStatisticsCounterTest, RejectsMissingCount) {
+    const auto basic = makeStatsDoc().getBasicStatistics().toBSON().removeField(GetParam());
+    ASSERT_THROWS_CODE(SingleFieldStatsDoc::parse(withBasicStatistics(basic),
+                                                  IDLParserContext("SingleFieldStatsDoc")),
                        DBException,
                        ErrorCodes::IDLFailedToParse);
 }
 
-INSTANTIATE_TEST_SUITE_P(RequiredFields,
-                         FieldStatsRequiredFieldTest,
-                         ::testing::Values("_id",
-                                           "schemaVersion",
-                                           "collectedAt",
-                                           "totalDocs",
-                                           "nonScalarDocs",
-                                           "nullDocs",
-                                           "missingDocs",
-                                           "undefinedDocs",
-                                           "ndv",
-                                           "mcv"));
+INSTANTIATE_TEST_SUITE_P(BasicCounters,
+                         BasicStatisticsCounterTest,
+                         ::testing::ValuesIn(kBasicCounters));
+
+TEST(SingleFieldStatsDocTest, RejectsNegativeTypeCount) {
+    const auto frequency = BSON("typeName" << "Null" << "count" << -1LL);
+    const auto basic = makeStatsDoc()
+                           .getBasicStatistics()
+                           .toBSON()
+                           .removeField("typeCount")
+                           .addField(BSON("typeCount" << BSON_ARRAY(frequency)).firstElement());
+    ASSERT_THROWS_CODE(SingleFieldStatsDoc::parse(withBasicStatistics(basic),
+                                                  IDLParserContext("SingleFieldStatsDoc")),
+                       DBException,
+                       ErrorCodes::BadValue);
+}
+
+class SingleFieldRequiredFieldTest : public ::testing::TestWithParam<const char*> {};
+
+TEST_P(SingleFieldRequiredFieldTest, RejectsMissingField) {
+    ASSERT_THROWS_CODE(SingleFieldStatsDoc::parse(makeStatsDoc().toBSON().removeField(GetParam()),
+                                                  IDLParserContext("SingleFieldStatsDoc")),
+                       DBException,
+                       ErrorCodes::IDLFailedToParse);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    RequiredFields,
+    SingleFieldRequiredFieldTest,
+    ::testing::Values("_id", "schemaVersion", "collectedAt", "basicStatistics"));
+
+class CompoundRequiredFieldTest : public ::testing::TestWithParam<const char*> {};
+
+TEST_P(CompoundRequiredFieldTest, RejectsMissingField) {
+    ASSERT_THROWS_CODE(
+        CompoundFieldStatsDoc::parse(makeCompoundStatsDoc().toBSON().removeField(GetParam()),
+                                     IDLParserContext("CompoundFieldStatsDoc")),
+        DBException,
+        ErrorCodes::IDLFailedToParse);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    RequiredFields,
+    CompoundRequiredFieldTest,
+    ::testing::Values("_id", "schemaVersion", "collectedAt", "documentCount", "ndvSketches"));
+
+TEST(CompoundFieldStatsDocTest, RejectsNegativeDocumentCount) {
+    const auto bson = makeCompoundStatsDoc()
+                          .toBSON()
+                          .removeField("documentCount")
+                          .addField(BSON("documentCount" << -1LL).firstElement());
+    ASSERT_THROWS_CODE(
+        CompoundFieldStatsDoc::parse(bson, IDLParserContext("CompoundFieldStatsDoc")),
+        DBException,
+        ErrorCodes::BadValue);
+}
 
 }  // namespace
 }  // namespace mongo::ce

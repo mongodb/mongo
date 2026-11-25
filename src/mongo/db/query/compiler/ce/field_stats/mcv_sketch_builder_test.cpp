@@ -26,13 +26,21 @@ void accumulateTuple(McvSketchBuilder& builder, const BSONObj& tuple) {
     builder.accumulate(values);
 }
 
+// Serializes every sketch so two snapshots can be compared byte for byte.
+std::vector<BSONObj> toBSONs(const std::vector<McvSketch>& sketches) {
+    std::vector<BSONObj> out;
+    for (const auto& sketch : sketches) {
+        out.push_back(sketch.toBSON());
+    }
+    return out;
+}
+
 BSONObj makeEntry(const BSONObj& value, long long estFreq = 1) {
     return BSON("value" << value.firstElement() << "estFreq" << estFreq << "err" << 0LL);
 }
 
-void assertSketches(const McvStats& stats,
+void assertSketches(const std::vector<McvSketch>& sketches,
                     const std::vector<std::vector<BSONObj>>& expectedSketches) {
-    const auto& sketches = stats.getSketches();
     ASSERT_EQ(sketches.size(), expectedSketches.size());
 
     for (size_t fieldIndex = 0; fieldIndex < sketches.size(); ++fieldIndex) {
@@ -98,7 +106,7 @@ TEST(McvSketchBuilderTest, CapsCountersPerField) {
     for (int i = 0; i < 101; ++i) {
         accumulateTuple(builder, BSON("a" << i));
     }
-    ASSERT_EQ(builder.getStats().getSketches()[0].getEntries().size(), 100u);
+    ASSERT_EQ(builder.getStats()[0].getEntries().size(), 100u);
 }
 
 TEST(McvSketchBuilderTest, MismatchedTupleSizesLeaveExistingSketchesUnchanged) {
@@ -108,9 +116,13 @@ TEST(McvSketchBuilderTest, MismatchedTupleSizesLeaveExistingSketchesUnchanged) {
         McvSketchBuilder builder(2);
         accumulateTuple(builder, BSON("a" << 1 << "b" << 2));
 
-        const auto before = builder.getStats().toBSON();
+        const auto before = toBSONs(builder.getStats());
         ASSERT_TASSERT_CODE(accumulateTuple(builder, tuple), 13794504);
-        ASSERT_BSONOBJ_BINARY_EQ(builder.getStats().toBSON(), before);
+        const auto after = toBSONs(builder.getStats());
+        ASSERT_EQ(after.size(), before.size());
+        for (size_t i = 0; i < after.size(); ++i) {
+            ASSERT_BSONOBJ_BINARY_EQ(after[i], before[i]);
+        }
     }
 }
 

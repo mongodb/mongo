@@ -6,199 +6,329 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/json.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
+#include "mongo/db/query/compiler/stats/value_utils.h"
 #include "mongo/unittest/unittest.h"
 
-#include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
 namespace mongo::ce {
 namespace {
 
-TEST(FieldStatsBuilderTest, RejectsEmptyFieldPathList) {
+using sbe::value::TypeTags;
+
+// Returns the recorded count of 'tag' in the type counts, or 0 if the type was never seen.
+std::int64_t typeCountOf(const SingleFieldStatsDoc& doc, TypeTags tag) {
+    const auto name = stats::serialize(tag);
+    for (const auto& frequency : doc.getBasicStatistics().getTypeCount()) {
+        if (frequency.getTypeName() == name) {
+            return frequency.getCount();
+        }
+    }
+    return 0;
+}
+
+std::int64_t ndvOf(const SingleFieldStatsDoc& doc) {
+    ASSERT_TRUE(doc.getNdvSketch().has_value());
+    return doc.getNdvSketch()->getNdv();
+}
+
+TEST(SingleFieldStatsBuilderTest, RejectsEmptyFieldPathList) {
     ASSERT_THROWS_CODE(
-        FieldStatsBuilder(std::vector<std::string>{}, UUID::gen()), DBException, 13176201);
+        SingleFieldStatsBuilder(std::vector<std::string>{}, UUID::gen()), DBException, 13176201);
 }
 
-TEST(FieldStatsBuilderTest, RejectsTooManyFieldPaths) {
+TEST(SingleFieldStatsBuilderTest, RejectsTooManyFieldPaths) {
     const std::vector<std::string> paths{"a", "b", "c", "d"};
-    ASSERT_THROWS_CODE(FieldStatsBuilder(paths, UUID::gen()), DBException, 13176201);
+    ASSERT_THROWS_CODE(SingleFieldStatsBuilder(paths, UUID::gen()), DBException, 13176201);
 }
 
-TEST(FieldStatsBuilderTest, RejectsDuplicateFieldPaths) {
+TEST(SingleFieldStatsBuilderTest, RejectsDuplicateFieldPaths) {
     const std::vector<std::string> paths{"a", "a"};
-    ASSERT_THROWS_CODE(FieldStatsBuilder(paths, UUID::gen()), DBException, 13176202);
+    ASSERT_THROWS_CODE(SingleFieldStatsBuilder(paths, UUID::gen()), DBException, 14001804);
 }
 
-TEST(FieldStatsBuilderTest, RejectsOverlappingFieldPathsInReverseOrder) {
+TEST(SingleFieldStatsBuilderTest, AcceptsOverlappingFieldPaths) {
     const std::vector<std::string> paths{"a.b", "a"};
-    ASSERT_THROWS_CODE(FieldStatsBuilder(paths, UUID::gen()), DBException, 13176203);
+    SingleFieldStatsBuilder builder(paths, UUID::gen());
+    builder.accumulate(BSON("a" << BSON("b" << 1)));
+    ASSERT_EQ(2, builder.getStats().size());
 }
 
-TEST(FieldStatsBuilderTest, RejectsNonAdjacentOverlappingFieldPaths) {
-    const std::vector<std::string> paths{"a", "a-b", "a.b"};
-    ASSERT_THROWS_CODE(FieldStatsBuilder(paths, UUID::gen()), DBException, 13176203);
-}
-
-TEST(FieldStatsBuilderTest, OwnsFieldPaths) {
+TEST(SingleFieldStatsBuilderTest, OwnsFieldPaths) {
     std::vector<std::string> paths{"a.b"};
     const auto uuid = UUID::gen();
-    FieldStatsBuilder builder(paths, uuid);
+    SingleFieldStatsBuilder builder(paths, uuid);
     paths[0] = "other";
 
-    const auto stats = builder.getStats();
-    ASSERT_EQ(stats.get_id(), makeFieldStatsId(uuid, {"a.b"}));
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs.size(), 1u);
+    ASSERT_EQ(docs[0].get_id(), makeFieldStatsId(uuid, {"a.b"}));
 }
 
-TEST(FieldStatsBuilderTest, CanonicalizesPathsAndAlignsSketches) {
+TEST(SingleFieldStatsBuilderTest, ProducesOneDocumentPerCanonicallyOrderedPath) {
     const auto uuid = UUID::gen();
-    FieldStatsBuilder builder(std::vector<std::string>{"b", "a"}, uuid);
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"b", "a"}, uuid);
     builder.accumulate(BSON("a" << 1 << "b" << 2));
     builder.accumulate(BSON("a" << 1 << "b" << 3));
 
-    const auto stats = builder.getStats();
-    ASSERT_EQ(stats.get_id(), makeFieldStatsId(uuid, {"a", "b"}));
-    ASSERT_EQ(stats.getNdv().getSketches().front().getNdv(), 2);
-
-    const auto& sketches = stats.getMcv().getSketches();
-    ASSERT_EQ(sketches.size(), 2u);
-    ASSERT_EQ(sketches[0].getEntries().size(), 1u);
-    ASSERT_BSONELT_EQ(sketches[0].getEntries()[0].getValue().getElement(),
-                      BSON("value" << 1).firstElement());
-    ASSERT_EQ(sketches[0].getEntries()[0].getEstFreq(), 2);
-    ASSERT_EQ(sketches[1].getEntries().size(), 2u);
-    ASSERT_BSONELT_EQ(sketches[1].getEntries()[0].getValue().getElement(),
-                      BSON("value" << 2).firstElement());
-    ASSERT_BSONELT_EQ(sketches[1].getEntries()[1].getValue().getElement(),
-                      BSON("value" << 3).firstElement());
-    ASSERT_EQ(sketches[1].getEntries()[0].getEstFreq(), 1);
-    ASSERT_EQ(sketches[1].getEntries()[1].getEstFreq(), 1);
-}
-
-TEST(FieldStatsBuilderTest, StartsWithNoDocumentObservations) {
-    FieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
-    const auto stats = builder.getStats();
-    ASSERT_EQ(stats.getTotalDocs(), 0);
-    ASSERT_EQ(stats.getNonScalarDocs(), 0);
-    ASSERT_EQ(stats.getNullDocs(), 0);
-    ASSERT_EQ(stats.getMissingDocs(), 0);
-    ASSERT_EQ(stats.getUndefinedDocs(), 0);
-}
-
-TEST(FieldStatsBuilderTest, CountsDuplicateDocumentObservations) {
-    FieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
-    builder.accumulate(BSON("a" << 1));
-    builder.accumulate(BSON("a" << 1));
-
-    ASSERT_EQ(builder.getStats().getTotalDocs(), 2);
-}
-
-TEST(FieldStatsBuilderTest, SkipsFlaggedDocumentsWithoutSkippingObservations) {
-    FieldStatsBuilder builder(std::vector<std::string>{"a.b", "c"}, UUID::gen());
-    builder.accumulate(fromjson("{a: {b: 7}, c: 8}"));
-    const auto before = builder.getStats();
-    builder.accumulate(fromjson("{a: [{b: 1}, {b: 2}], c: 9}"));
-
-    const auto stats = builder.getStats();
-    ASSERT_BSONOBJ_BINARY_EQ(stats.getNdv().toBSON(), before.getNdv().toBSON());
-    ASSERT_BSONOBJ_BINARY_EQ(stats.getMcv().toBSON(), before.getMcv().toBSON());
-    ASSERT_EQ(stats.getTotalDocs(), 2);
-}
-
-struct DocumentCategoryCase {
-    BSONObj document;
-    std::vector<std::string> paths;
-    // Non-scalar, null, missing, Undefined, in getter order below.
-    std::array<std::int64_t, 4> counters;
-};
-
-class FieldStatsDocumentCategoryTest : public ::testing::TestWithParam<DocumentCategoryCase> {};
-
-TEST_P(FieldStatsDocumentCategoryTest, CountsEachObservationInItsCategories) {
-    const auto& param = GetParam();
-    SCOPED_TRACE(param.document);
-    FieldStatsBuilder builder(param.paths, UUID::gen());
-    builder.accumulate(param.document);
-    builder.accumulate(param.document);
-    const auto stats = builder.getStats();
-    ASSERT_EQ(stats.getTotalDocs(), 2);
-    ASSERT_EQ((std::array{stats.getNonScalarDocs(),
-                          stats.getNullDocs(),
-                          stats.getMissingDocs(),
-                          stats.getUndefinedDocs()}),
-              param.counters);
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    DocumentCategories,
-    FieldStatsDocumentCategoryTest,
-    ::testing::Values(
-        DocumentCategoryCase{BSON("a" << 1), {"a"}, {0, 0, 0, 0}},
-        DocumentCategoryCase{BSON("a" << BSONNULL), {"a"}, {0, 2, 0, 0}},
-        DocumentCategoryCase{BSONObj{}, {"a"}, {0, 0, 2, 0}},
-        DocumentCategoryCase{BSON("a" << BSONUndefined), {"a"}, {0, 0, 0, 2}},
-        DocumentCategoryCase{fromjson("{a: []}"), {"a"}, {2, 0, 0, 0}},
-        DocumentCategoryCase{fromjson("{a: {}}"), {"a"}, {2, 0, 0, 0}},
-        DocumentCategoryCase{BSON("a" << 1), {"a.b"}, {0, 0, 2, 0}},
-        DocumentCategoryCase{BSON("a" << std::string(1024, 'x')), {"a"}, {0, 0, 0, 0}},
-        DocumentCategoryCase{fromjson("{a: null, b: null}"), {"a", "b"}, {0, 2, 0, 0}},
-        DocumentCategoryCase{
-            BSON("a" << BSONUndefined << "b" << BSONUndefined), {"a", "b"}, {0, 0, 0, 2}},
-        DocumentCategoryCase{BSONObj{}, {"a", "b"}, {0, 0, 2, 0}},
-        DocumentCategoryCase{BSON("a" << BSONNULL), {"a", "b"}, {0, 2, 2, 0}},
-        DocumentCategoryCase{
-            BSON("a" << BSONNULL << "b" << BSONUndefined), {"a", "b"}, {0, 2, 0, 2}},
-        DocumentCategoryCase{BSON("a" << BSONUndefined), {"a", "b"}, {0, 0, 2, 2}},
-        DocumentCategoryCase{
-            BSON("a" << BSONNULL << "b" << BSONUndefined), {"a", "b", "c"}, {0, 2, 2, 2}},
-        DocumentCategoryCase{
-            BSON("a" << BSONNULL << "b" << BSONUndefined << "c" << BSON_ARRAY(BSON("d" << 1))),
-            {"a", "b", "c.e"},
-            {2, 0, 0, 0}}));
-
-TEST(FieldStatsBuilderTest, RetainsCategoryCountsAcrossDifferentObservations) {
-    FieldStatsBuilder builder(std::vector<std::string>{"a", "b", "c"}, UUID::gen());
-    builder.accumulate(BSON("a" << BSONNULL << "b" << BSONUndefined));
-    builder.accumulate(BSON("a" << 1 << "b" << 2 << "c" << 3));
-    builder.accumulate(fromjson("{a: [1]}"));
-
-    const auto stats = builder.getStats();
-    ASSERT_EQ(stats.getTotalDocs(), 3);
-    ASSERT_EQ((std::array{stats.getNonScalarDocs(),
-                          stats.getNullDocs(),
-                          stats.getMissingDocs(),
-                          stats.getUndefinedDocs()}),
-              (std::array<std::int64_t, 4>{1, 1, 1, 1}));
-}
-
-TEST(FieldStatsBuilderTest, IncludesOversizedScalarValuesInNdv) {
-    FieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
-    builder.accumulate(BSON("a" << std::string(1024, 'x')));
-    ASSERT_EQ(builder.getStats().getNdv().getSketches().front().getNdv(), 1);
-}
-
-TEST(FieldStatsBuilderTest, CountsDocumentsExceedingTupleLimitAsNonScalar) {
-    FieldStatsBuilder builder(std::vector<std::string>{"a", "b", "c"}, UUID::gen());
-    builder.accumulate(BSON("a" << 1 << "b" << 2 << "c" << 3));
-    const auto before = builder.getStats();
-    BSONArrayBuilder values;
-    // 317 squared exceeds the 100,000-tuple extraction limit.
-    values.appendNull();
-    values.appendUndefined();
-    for (int i = 2; i < 317; ++i) {
-        values.append(i);
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs.size(), 2u);
+    ASSERT_EQ(docs[0].get_id(), makeFieldStatsId(uuid, {"a"}));
+    ASSERT_EQ(docs[1].get_id(), makeFieldStatsId(uuid, {"b"}));
+    for (const auto& doc : docs) {
+        ASSERT_EQ(doc.getSchemaVersion(), kFieldStatsSchemaVersion);
+        ASSERT_EQ(doc.getBasicStatistics().getDocumentCount(), 2);
     }
-    const auto array = values.arr();
-    builder.accumulate(BSON("a" << array << "b" << array));
-    const auto stats = builder.getStats();
-    ASSERT_EQ(stats.getTotalDocs(), 2);
-    ASSERT_EQ(stats.getNonScalarDocs(), 1);
-    ASSERT_EQ(stats.getNullDocs(), 0);
-    ASSERT_EQ(stats.getMissingDocs(), 0);
-    ASSERT_EQ(stats.getUndefinedDocs(), 0);
-    ASSERT_BSONOBJ_BINARY_EQ(stats.getNdv().toBSON(), before.getNdv().toBSON());
-    ASSERT_BSONOBJ_BINARY_EQ(stats.getMcv().toBSON(), before.getMcv().toBSON());
+
+    // Each field has its own NDV and MCV, independent of the other fields.
+    ASSERT_EQ(ndvOf(docs[0]), 1);
+    ASSERT_EQ(ndvOf(docs[1]), 2);
+
+    ASSERT_TRUE(docs[0].getMcvSketch().has_value());
+    const auto& aEntries = docs[0].getMcvSketch()->getEntries();
+    ASSERT_EQ(aEntries.size(), 1u);
+    ASSERT_BSONELT_EQ(aEntries[0].getValue().getElement(), BSON("value" << 1).firstElement());
+    ASSERT_EQ(aEntries[0].getEstFreq(), 2);
+
+    ASSERT_TRUE(docs[1].getMcvSketch().has_value());
+    const auto& bEntries = docs[1].getMcvSketch()->getEntries();
+    ASSERT_EQ(bEntries.size(), 2u);
+    ASSERT_BSONELT_EQ(bEntries[0].getValue().getElement(), BSON("value" << 2).firstElement());
+    ASSERT_BSONELT_EQ(bEntries[1].getValue().getElement(), BSON("value" << 3).firstElement());
+    ASSERT_EQ(bEntries[0].getEstFreq(), 1);
+    ASSERT_EQ(bEntries[1].getEstFreq(), 1);
+}
+
+TEST(SingleFieldStatsBuilderTest, StartsWithNoDocumentObservations) {
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs.size(), 1u);
+    const auto& basic = docs[0].getBasicStatistics();
+    ASSERT_EQ(basic.getDocumentCount(), 0);
+    ASSERT_EQ(basic.getTrueCount(), 0);
+    ASSERT_EQ(basic.getFalseCount(), 0);
+    ASSERT_EQ(basic.getNanCount(), 0);
+    ASSERT_EQ(basic.getEmptyArrayCount(), 0);
+    ASSERT_EQ(basic.getMissingCount(), 0);
+    ASSERT_EQ(basic.getNonScalarCount(), 0);
+    ASSERT_TRUE(basic.getTypeCount().empty());
+    ASSERT_EQ(ndvOf(docs[0]), 0);
+}
+
+TEST(SingleFieldStatsBuilderTest, CountsDuplicateDocumentObservations) {
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    builder.accumulate(BSON("a" << 1));
+    builder.accumulate(BSON("a" << 1));
+
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs[0].getBasicStatistics().getDocumentCount(), 2);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::NumberInt32), 2);
+    ASSERT_EQ(ndvOf(docs[0]), 1);
+}
+
+TEST(SingleFieldStatsBuilderTest, CountsTypesBooleansAndNaNs) {
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    builder.accumulate(BSON("a" << 1));
+    builder.accumulate(BSON("a" << 2));
+    builder.accumulate(BSON("a" << true));
+    builder.accumulate(BSON("a" << true));
+    builder.accumulate(BSON("a" << false));
+    builder.accumulate(BSON("a" << std::numeric_limits<double>::quiet_NaN()));
+    builder.accumulate(BSON("a" << BSONNULL));
+    builder.accumulate(BSON("a" << BSONUndefined));
+
+    const auto docs = builder.getStats();
+    const auto& basic = docs[0].getBasicStatistics();
+    ASSERT_EQ(basic.getDocumentCount(), 8);
+    ASSERT_EQ(basic.getTrueCount(), 2);
+    ASSERT_EQ(basic.getFalseCount(), 1);
+    ASSERT_EQ(basic.getNanCount(), 1);
+    ASSERT_EQ(basic.getMissingCount(), 0);
+
+    // Booleans and NaNs are counted in the type counts as well as in their own counters.
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::NumberInt32), 2);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::Boolean), 3);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::NumberDouble), 1);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::Null), 1);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::bsonUndefined), 1);
+}
+
+TEST(SingleFieldStatsBuilderTest, CountsMissingValuesSeparatelyFromTypes) {
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a.b"}, UUID::gen());
+    builder.accumulate(BSONObj{});
+    builder.accumulate(BSON("a" << 1));  // 'a.b' does not resolve through a scalar
+    builder.accumulate(fromjson("{a: {b: null}}"));
+    builder.accumulate(fromjson("{a: {b: 5}}"));
+
+    const auto docs = builder.getStats();
+    const auto& basic = docs[0].getBasicStatistics();
+    ASSERT_EQ(basic.getDocumentCount(), 4);
+    ASSERT_EQ(basic.getMissingCount(), 2);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::Nothing), 0);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::Null), 1);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::NumberInt32), 1);
+
+    // Missing is a distinct NDV value from null: {missing, null, 5}.
+    ASSERT_EQ(ndvOf(docs[0]), 3);
+    // Null and missing are excluded from the MCV; only the value 5 is retained.
+    ASSERT_EQ(docs[0].getMcvSketch()->getEntries().size(), 1u);
+}
+
+TEST(SingleFieldStatsBuilderTest, ExcludesNonScalarObservationsFromTypesAndSketches) {
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    builder.accumulate(BSON("a" << 7));
+    const auto before = builder.getStats();
+
+    builder.accumulate(fromjson("{a: [1, 2]}"));
+    builder.accumulate(fromjson("{a: []}"));
+    builder.accumulate(fromjson("{a: {x: 1}}"));
+
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs[0].getBasicStatistics().getDocumentCount(), 4);
+    ASSERT_EQ(docs[0].getBasicStatistics().getNonScalarCount(), 3);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::NumberInt32), 1);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::Array), 0);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::Object), 0);
+    ASSERT_BSONOBJ_BINARY_EQ(docs[0].getNdvSketch()->toBSON(), before[0].getNdvSketch()->toBSON());
+    ASSERT_BSONOBJ_BINARY_EQ(docs[0].getMcvSketch()->toBSON(), before[0].getMcvSketch()->toBSON());
+}
+
+TEST(SingleFieldStatsBuilderTest, CountsEmptyArraysAtThePath) {
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a", "x.y"}, UUID::gen());
+    builder.accumulate(fromjson("{a: [], x: {y: []}}"));
+    builder.accumulate(fromjson("{a: [1], x: {y: [1]}}"));
+    builder.accumulate(fromjson("{a: {}, x: {y: {}}}"));
+    // An array along the path is not an empty array at the path.
+    builder.accumulate(fromjson("{a: 1, x: [{y: []}]}"));
+    builder.accumulate(fromjson("{a: [[]], x: 5}"));
+
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs[0].getBasicStatistics().getEmptyArrayCount(), 1);
+    ASSERT_EQ(docs[0].getBasicStatistics().getNonScalarCount(), 4);
+    ASSERT_EQ(docs[1].getBasicStatistics().getEmptyArrayCount(), 1);
+    // {y: []}, {y: [1]}, {y: {}} and the array along the path 'x'.
+    ASSERT_EQ(docs[1].getBasicStatistics().getNonScalarCount(), 4);
+}
+
+TEST(SingleFieldStatsBuilderTest, FieldsAreObservedIndependently) {
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a", "b"}, UUID::gen());
+    // 'a' is an array in this document, which must not affect the statistics of 'b'.
+    builder.accumulate(fromjson("{a: [1, 2], b: 5}"));
+    builder.accumulate(fromjson("{a: 3, b: 5}"));
+
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs[0].getBasicStatistics().getDocumentCount(), 2);
+    ASSERT_EQ(typeCountOf(docs[0], TypeTags::NumberInt32), 1);
+    ASSERT_EQ(ndvOf(docs[0]), 1);
+
+    ASSERT_EQ(docs[1].getBasicStatistics().getDocumentCount(), 2);
+    ASSERT_EQ(typeCountOf(docs[1], TypeTags::NumberInt32), 2);
+    ASSERT_EQ(ndvOf(docs[1]), 1);
+    ASSERT_EQ(docs[1].getMcvSketch()->getEntries().front().getEstFreq(), 2);
+}
+
+TEST(SingleFieldStatsBuilderTest, IncludesOversizedScalarValuesInNdvButNotMcv) {
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    builder.accumulate(BSON("a" << std::string(1024, 'x')));
+
+    const auto docs = builder.getStats();
+    ASSERT_EQ(ndvOf(docs[0]), 1);
+    // Values with an estimated memory size above 1 KiB are skipped by the MCV sketch.
+    ASSERT_TRUE(docs[0].getMcvSketch()->getEntries().empty());
+    ASSERT_EQ(docs[0].getBasicStatistics().getDocumentCount(), 1);
+}
+
+TEST(CompoundFieldStatsBuilderTest, RejectsInvalidFieldPathLists) {
+    const auto uuid = UUID::gen();
+    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({}, uuid), DBException, 13176201);
+    ASSERT_THROWS_CODE(
+        CompoundFieldStatsBuilder({"a", "b", "c", "d"}, uuid), DBException, 13176201);
+    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({"a", "a"}, uuid), DBException, 13176202);
+    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({"a", "a.b"}, uuid), DBException, 13176203);
+}
+
+TEST(CompoundFieldStatsBuilderTest, RejectsASinglePath) {
+    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({"a"}, UUID::gen()), DBException, 14001802);
+}
+
+TEST(CompoundFieldStatsBuilderTest, ProducesCanonicallyIdentifiedDocument) {
+    const auto uuid = UUID::gen();
+    // Deliberately unsorted: the document is identified by the sorted paths.
+    CompoundFieldStatsBuilder builder({"other", "a"}, uuid);
+    const auto doc = builder.getStats();
+    ASSERT_EQ(doc.get_id(), makeFieldStatsId(uuid, {"a", "other"}));
+    ASSERT_EQ(doc.getSchemaVersion(), kFieldStatsSchemaVersion);
+    ASSERT_EQ(doc.getDocumentCount(), 0);
+    // n + 2 sketches for n = 2 fields, even without observations.
+    ASSERT_EQ(doc.getNdvSketches().size(), 4u);
+    for (const auto& sketch : doc.getNdvSketches()) {
+        ASSERT_EQ(sketch.getNdv(), 0);
+        ASSERT_EQ(sketch.getPrecision(), NdvSketchBuilder::kPrecision);
+    }
+}
+
+TEST(CompoundFieldStatsBuilderTest, CountsTupleNdvsPerFoldingVariant) {
+    CompoundFieldStatsBuilder builder({"other", "a"}, UUID::gen());
+    // Tuples of (a, other): (7, missing) x2, (8, missing), (missing, true), (null, missing),
+    // (missing, missing), (7, null) and (null, true); the object is a non-scalar.
+    for (const auto& json : {"{a: 7}",
+                             "{a: 7}",
+                             "{a: 8}",
+                             "{a: {b: 1}}",
+                             "{other: true}",
+                             "{a: null}",
+                             "{x: 1}",
+                             "{a: 7, other: null}",
+                             "{a: null, other: true}"}) {
+        builder.accumulate(fromjson(json));
+    }
+
+    const auto doc = builder.getStats();
+    ASSERT_EQ(doc.getDocumentCount(), 9);
+    const auto& sketches = doc.getNdvSketches();
+    ASSERT_EQ(sketches.size(), 4u);
+    ASSERT_EQ(sketches[0].getNdv(), 7);  // strict tuple
+    ASSERT_EQ(sketches[1].getNdv(), 5);  // folding missing into null for 'a'
+    ASSERT_EQ(sketches[2].getNdv(), 6);  // folding missing into null for 'other'
+    ASSERT_EQ(sketches[3].getNdv(), 4);  // all-match
+}
+
+TEST(CompoundFieldStatsBuilderTest, ExcludesNonScalarObservationsFromSketches) {
+    CompoundFieldStatsBuilder builder({"a", "b"}, UUID::gen());
+    builder.accumulate(fromjson("{a: 1, b: 2}"));
+    builder.accumulate(fromjson("{a: [1, 2], b: 3}"));
+    builder.accumulate(fromjson("{a: {x: 1}, b: 4}"));
+    builder.accumulate(fromjson("{a: 5, b: []}"));
+
+    const auto doc = builder.getStats();
+    ASSERT_EQ(doc.getDocumentCount(), 4);
+    ASSERT_EQ(doc.getNdvSketches()[0].getNdv(), 1);
+}
+
+TEST(CompoundFieldStatsBuilderTest, SupportsThreePaths) {
+    CompoundFieldStatsBuilder builder({"a", "b", "c"}, UUID::gen());
+    builder.accumulate(fromjson("{a: 1, b: 1, c: 1}"));
+    builder.accumulate(fromjson("{a: 1, b: 1, c: 2}"));
+    const auto doc = builder.getStats();
+    ASSERT_EQ(doc.getNdvSketches().size(), 5u);
+    ASSERT_EQ(doc.getNdvSketches()[0].getNdv(), 2);
+}
+
+TEST(CompoundFieldStatsBuilderTest, DocumentRoundTripsThroughTheConverter) {
+    CompoundFieldStatsBuilder builder({"a", "b"}, UUID::gen());
+    builder.accumulate(fromjson("{a: 1, b: 1}"));
+    builder.accumulate(fromjson("{a: 1, b: 2}"));
+    builder.accumulate(fromjson("{a: 2, b: 2}"));
+
+    const auto doc = CompoundFieldStatsDoc::parse(builder.getStats().toBSON(),
+                                                  IDLParserContext("CompoundFieldStatsDoc"));
+    const auto stats = uassertStatusOK(makeCompoundFieldStatsFromDoc(doc, 2));
+    ASSERT_EQ(stats.totalDocsNum, 3u);
+    ASSERT_EQ(stats.ndvs.size(), 4u);
+    ASSERT_EQ(stats.ndvs[0], 3.0);
 }
 
 }  // namespace

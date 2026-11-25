@@ -67,7 +67,7 @@ describe("analyze fieldStats direct scan", function () {
         assert.commandWorked(
             this.db.runCommand({analyze: this.coll.getName(), mode: "fieldStats", key: "_id"}),
         );
-        assert.eq(this.fieldStats.findOne().ndv.sketches[0].ndv, NumberLong(2));
+        assert.eq(this.fieldStats.findOne().ndvSketch.ndv, NumberLong(2));
     });
 
     it("validates path depth before returning from an empty scan", function () {
@@ -151,7 +151,7 @@ describe("analyze fieldStats direct scan", function () {
         }
 
         assert.gt(
-            this.fieldStats.findOne().ndv.sketches[0].ndv,
+            this.fieldStats.findOne().ndvSketch.ndv,
             NumberLong(1),
             "Analyze must release its snapshot and observe updated values",
         );

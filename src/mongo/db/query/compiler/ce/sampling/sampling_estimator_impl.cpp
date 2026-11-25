@@ -736,6 +736,32 @@ const boost::optional<PersistedNDVEntry>& PersistedNDVStatsCache::getOrLoadDoc(
     return _docs.emplace(sortedPaths, load()).first->second;
 }
 
+namespace {
+template <typename Doc>
+boost::optional<Doc> checkPersistedNDVDoc(StatusWith<Doc> swDoc,
+                                          const NamespaceString& nss,
+                                          const SortedFieldPaths& sortedPaths) {
+    if (!swDoc.isOK()) {
+        LOGV2_DEBUG(13176000,
+                    5,
+                    "Found no usable persisted NDV statistics",
+                    logAttrs(nss),
+                    "paths"_attr = sortedPaths,
+                    "reason"_attr = swDoc.getStatus());
+        return boost::none;
+    }
+    if (swDoc.getValue().getSchemaVersion() != kFieldStatsSchemaVersion) {
+        LOGV2_DEBUG(13176601,
+                    5,
+                    "Ignoring persisted NDV statistics document with inconsistent schema version",
+                    logAttrs(nss),
+                    "paths"_attr = sortedPaths);
+        return boost::none;
+    }
+    return std::move(swDoc.getValue());
+}
+}  // namespace
+
 boost::optional<PersistedNDVEntry> SamplingEstimatorImpl::loadPersistedNDVStats(
     const SortedFieldPaths& sortedPaths, size_t numFields) const {
     const CollectionPtr& collection = _collections.lookupCollection(_nss);
@@ -743,50 +769,67 @@ boost::optional<PersistedNDVEntry> SamplingEstimatorImpl::loadPersistedNDVStats(
         return boost::none;
     }
 
-    auto swDoc = loadFieldStats(_opCtx, _nss.dbName(), collection->uuid(), sortedPaths);
-    if (!swDoc.isOK()) {
-        LOGV2_DEBUG(13176000,
-                    5,
-                    "Found no usable persisted NDV statistics",
-                    logAttrs(_nss),
-                    "paths"_attr = sortedPaths,
-                    "reason"_attr = swDoc.getStatus());
-        return boost::none;
-    }
-
-    if (swDoc.getValue().getSchemaVersion() != kFieldStatsSchemaVersion) {
-        LOGV2_DEBUG(13176601,
-                    5,
-                    "Ignoring persisted NDV statistics document with inconsistent schema version",
-                    logAttrs(_nss),
-                    "paths"_attr = sortedPaths);
-        return boost::none;
-    }
-
-    // A single-field statistic carries exactly one sketch, a composite one carries n+2.
-    // Fall back to the sample rather than asserting on stored data with any other shape.
-    const auto& sketches = swDoc.getValue().getNdv().getSketches();
-    const size_t expectedNumSketches = numFields == 1 ? 1 : numFields + 2;
-    if (sketches.size() != expectedNumSketches) {
-        LOGV2_DEBUG(13176002,
-                    5,
-                    "Ignoring unusable persisted NDV statistics document",
-                    logAttrs(_nss),
-                    "paths"_attr = sortedPaths,
-                    "expectedNumSketches"_attr = expectedNumSketches,
-                    "numSketches"_attr = sketches.size());
-        return boost::none;
-    }
-
-    // Keep only what serving needs; the sketch registers (16KB each) are dropped here
-    // rather than staying resident in the planner for its lifetime.
     PersistedNDVEntry summary;
     summary.sortedFieldPaths = sortedPaths;
-    summary.collectedAt = swDoc.getValue().getCollectedAt();
-    summary.ndvPerSketch.reserve(sketches.size());
-    for (const auto& sketch : sketches) {
-        summary.ndvPerSketch.push_back(sketch.getNdv());
+
+    if (numFields == 1) {
+        auto doc = checkPersistedNDVDoc(
+            loadSingleFieldStats(_opCtx, _nss.dbName(), collection->uuid(), sortedPaths.front()),
+            _nss,
+            sortedPaths);
+        if (!doc) {
+            return boost::none;
+        }
+
+        auto&& ndvSketch = doc->getNdvSketch();
+
+        if (!ndvSketch.has_value()) {
+            LOGV2_DEBUG(13176002,
+                        5,
+                        "Ignoring unusable persisted NDV statistics document",
+                        logAttrs(_nss),
+                        "paths"_attr = sortedPaths,
+                        "expectedNumSketches"_attr = 1,
+                        "numSketches"_attr = 0);
+            return boost::none;
+        }
+
+        summary.collectedAt = doc->getCollectedAt();
+        summary.ndvPerSketch.push_back(ndvSketch->getNdv());
+    } else {
+        auto doc = checkPersistedNDVDoc(
+            loadCompoundFieldStats(_opCtx, _nss.dbName(), collection->uuid(), sortedPaths),
+            _nss,
+            sortedPaths);
+        if (!doc) {
+            return boost::none;
+        }
+
+        summary.collectedAt = doc->getCollectedAt();
+
+        // A compound statistic carries n+2 sketches. Fall back to the sample rather than
+        // asserting on stored data with any other shape.
+        const auto& sketches = doc->getNdvSketches();
+        const size_t expectedNumSketches = numFields + 2;
+        if (sketches.size() != expectedNumSketches) {
+            LOGV2_DEBUG(13176012,
+                        5,
+                        "Ignoring unusable persisted NDV statistics document",
+                        logAttrs(_nss),
+                        "paths"_attr = sortedPaths,
+                        "expectedNumSketches"_attr = expectedNumSketches,
+                        "numSketches"_attr = sketches.size());
+            return boost::none;
+        }
+
+        // Keep only what serving needs; the sketch registers (16KB each) are dropped here
+        // rather than staying resident in the planner for its lifetime.
+        summary.ndvPerSketch.reserve(sketches.size());
+        for (const auto& sketch : sketches) {
+            summary.ndvPerSketch.push_back(sketch.getNdv());
+        }
     }
+
     return summary;
 }
 

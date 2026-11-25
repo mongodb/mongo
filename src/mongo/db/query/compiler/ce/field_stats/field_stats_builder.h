@@ -12,36 +12,78 @@
 #include "mongo/util/uuid.h"
 
 #include <cstdint>
+#include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace mongo::ce {
 
 /**
- * Collects composite NDV and independent per-field MCVs from the same document observations.
- * Excludes documents with arrays along or objects at any analyzed path from both statistics.
- * Validates and normalizes field paths before constructing the sketch builders.
+ * Collects independent per-field statistics (basic counters, type counts, one NDV sketch and one
+ * MCV sketch) from the same document observations, and produces one SingleFieldStatsDoc per
+ * path. Documents with arrays along or objects at a path are excluded from that field's type
+ * counts, NDV and MCV. Validates and normalizes field paths before constructing the builders.
  */
-class FieldStatsBuilder {
+class SingleFieldStatsBuilder {
 public:
-    explicit FieldStatsBuilder(const std::vector<std::string>& fieldPaths,
-                               const UUID& collectionUuid);
+    explicit SingleFieldStatsBuilder(const std::vector<std::string>& fieldPaths,
+                                     const UUID& collectionUuid);
 
     void accumulate(const BSONObj& document);
 
-    FieldStatsDoc getStats() const;
+    /** Returns one document per path, in canonical (sorted) path order. */
+    std::vector<SingleFieldStatsDoc> getStats() const;
+
+private:
+    struct FieldState {
+        std::int64_t documentCount = 0;
+        std::int64_t trueCount = 0;
+        std::int64_t falseCount = 0;
+        std::int64_t nanCount = 0;
+        // Documents whose value at the path is an empty array; also counted in nonScalarCount.
+        std::int64_t emptyArrayCount = 0;
+        std::int64_t missingCount = 0;
+        // Arrays/objects: excluded from the type counts and sketches.
+        std::int64_t nonScalarCount = 0;
+        std::map<sbe::value::TypeTags, std::int64_t> typeCounts;
+        NdvSketchBuilder ndv{1};
+        McvSketchBuilder mcv{1};
+    };
+
+    const std::vector<FieldPath> _parsedPaths;
+    const UUID _collectionUuid;
+    const Date_t _collectedAt = Date_t::now();
+    // Same order as '_parsedPaths'. A deque constructs elements in place without relocating.
+    std::deque<FieldState> _fields;
+    // The oversized-product warning is logged once per builder, not once per document.
+    bool _loggedMemoryLimitExceeded = false;
+};
+
+/**
+ * Collects the NDV of tuples over 2 to kMaxFieldStatsFields paths from the same document
+ * observations and produces one CompoundFieldStatsDoc: n + 2 NDV sketches positionally keyed off
+ * the canonically sorted paths (see NdvSketchBuilder). Documents with arrays along or objects at
+ * any path are excluded from the sketches and counted only in the document count. Validates and
+ * normalizes field paths before constructing the builder.
+ */
+class CompoundFieldStatsBuilder {
+public:
+    CompoundFieldStatsBuilder(const std::vector<std::string>& fieldPaths,
+                              const UUID& collectionUuid);
+
+    void accumulate(const BSONObj& document);
+
+    CompoundFieldStatsDoc getStats() const;
 
 private:
     const std::vector<FieldPath> _parsedPaths;
     const UUID _collectionUuid;
     const Date_t _collectedAt = Date_t::now();
-    NdvSketchBuilder _ndvBuilder{_parsedPaths.size()};
-    McvSketchBuilder _mcvBuilder{_parsedPaths.size()};
-    std::int64_t _numDocumentsObserved = 0;
-    std::int64_t _nonScalarDocs = 0;
-    std::int64_t _nullDocs = 0;
-    std::int64_t _missingDocs = 0;
-    std::int64_t _undefinedDocs = 0;
+    std::int64_t _documentCount = 0;
+    // The oversized-product warning is logged once per builder, not once per document.
+    bool _loggedMemoryLimitExceeded = false;
+    NdvSketchBuilder _ndv;
 };
 
 }  // namespace mongo::ce

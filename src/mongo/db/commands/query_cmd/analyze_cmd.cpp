@@ -162,10 +162,14 @@ CollectionAcquisition acquireAndValidateCollection(OperationContext* opCtx,
 }
 
 /**
- * Releases the source acquisition and executor before the caller persists statistics.
+ * Validates the collection and scans it, feeding every document to a 'Builder' constructed with
+ * 'paths' and the collection UUID. Releases the source acquisition and executor before returning
+ * so the caller can persist statistics.
  */
-std::pair<UUID, ce::FieldStatsDoc> collectFieldStatsDocument(
-    OperationContext* opCtx, const NamespaceString& nss, const std::vector<std::string>& paths) {
+template <class Builder>
+std::pair<UUID, Builder> scanCollectionForFieldStats(OperationContext* opCtx,
+                                                     const NamespaceString& nss,
+                                                     const std::vector<std::string>& paths) {
     auto coll = acquireAndValidateCollection(opCtx, nss, 13175802);
     const auto& collectionPtr = coll.getCollectionPtr();
     uassert(13175804,
@@ -180,7 +184,7 @@ std::pair<UUID, ce::FieldStatsDoc> collectFieldStatsDocument(
             !coll.getShardingDescription().isSharded());
 
     const auto collUuid = coll.uuid();
-    ce::FieldStatsBuilder statsBuilder(paths, collUuid);
+    Builder builder(paths, collUuid);
 
     // TODO SERVER-132681: Consider using a covered IXSCAN instead of the collection scan.
     // Full scans can exceed five minutes, so periodically release the source snapshot.
@@ -190,38 +194,83 @@ std::pair<UUID, ce::FieldStatsDoc> collectFieldStatsDocument(
 
     for (BSONObj doc; exec->getNext(&doc, nullptr) == PlanExecutor::ADVANCED;
          opCtx->checkForInterrupt()) {
-        statsBuilder.accumulate(doc);
+        builder.accumulate(doc);
     }
-    return std::pair{collUuid, statsBuilder.getStats()};
+    return std::pair<UUID, Builder>{collUuid, std::move(builder)};
 }
 
-void runFieldStatsMode(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
+/** Collects one single-field statistics document per path. */
+std::pair<UUID, std::vector<BSONObj>> collectSingleFieldStatsDocuments(
+    OperationContext* opCtx, const NamespaceString& nss, const std::vector<std::string>& paths) {
+    const auto [collUuid, builder] =
+        scanCollectionForFieldStats<ce::SingleFieldStatsBuilder>(opCtx, nss, paths);
+    std::vector<BSONObj> documents;
+    for (const auto& document : builder.getStats()) {
+        documents.push_back(document.toBSON());
+    }
+    return {collUuid, std::move(documents)};
+}
+
+/** Collects one compound statistics document over the tuple of paths. */
+std::pair<UUID, std::vector<BSONObj>> collectCompoundFieldStatsDocuments(
+    OperationContext* opCtx, const NamespaceString& nss, const std::vector<std::string>& paths) {
+    const auto [collUuid, builder] =
+        scanCollectionForFieldStats<ce::CompoundFieldStatsBuilder>(opCtx, nss, paths);
+    return {collUuid, std::vector<BSONObj>{builder.getStats().toBSON()}};
+}
+
+/** Rejects the command unless persistent statistics are enabled. */
+void uassertFieldStatsModeEnabled(OperationContext* opCtx, std::string_view modeName) {
     uassert(ErrorCodes::CommandNotSupported,
-            "The analyze command with fieldStats mode requires featureFlagPersistentStats to be "
-            "enabled",
+            str::stream() << "The analyze command with " << modeName
+                          << " mode requires featureFlagPersistentStats to be enabled",
             feature_flags::gFeatureFlagPersistentStats.isEnabled(
                 VersionContext::getDecoration(opCtx),
                 serverGlobalParams.featureCompatibility.acquireFCVSnapshot()));
     // The knob gates the whole persistent-NDV feature: while it is off, statistics are neither
     // collected nor consumed.
-    uassert(
-        ErrorCodes::CommandNotSupported,
-        "The analyze command with fieldStats mode requires internalQueryEnablePersistentNDVStats "
-        "to be enabled",
-        QueryKnobConfiguration(query_settings::QuerySettings{}).getEnablePersistentNDVStats());
+    uassert(ErrorCodes::CommandNotSupported,
+            str::stream() << "The analyze command with " << modeName
+                          << " mode requires internalQueryEnablePersistentNDVStats to be enabled",
+            QueryKnobConfiguration(query_settings::QuerySettings{}).getEnablePersistentNDVStats());
+}
 
-    const auto& nss = cmd.getNamespace();
+/** Returns the key of the command as a list of paths, requiring that a key was specified. */
+std::vector<std::string> getFieldStatsKeyPaths(const AnalyzeCommandRequest& cmd,
+                                               std::string_view modeName) {
     const auto& key = cmd.getKey();
-    uassert(13175800, "fieldStats mode requires a key to be specified", key);
-    const auto paths = std::visit(OverloadedVisitor{[](const std::string& single) {
-                                                        return std::vector<std::string>{single};
-                                                    },
-                                                    [](const std::vector<std::string>& multiple) {
-                                                        return multiple;
-                                                    }},
-                                  *key);
+    uassert(13175800, str::stream() << modeName << " mode requires a key to be specified", key);
+    return std::visit(OverloadedVisitor{[](const std::string& single) {
+                                            return std::vector<std::string>{single};
+                                        },
+                                        [](const std::vector<std::string>& multiple) {
+                                            return multiple;
+                                        }},
+                      *key);
+}
 
-    const auto [collUuid, document] = collectFieldStatsDocument(opCtx, nss, paths);
+/**
+ * Upserts the statistics documents, replacing earlier ones with the same _id, after verifying that
+ * the source collection was not dropped or recreated since the scan.
+ */
+void persistFieldStatsDocuments(OperationContext* opCtx,
+                                const NamespaceString& nss,
+                                const UUID& collUuid,
+                                const std::vector<BSONObj>& documents) {
+    const auto statsNss = NamespaceStringUtil::deserialize(
+        nss.dbName(), NamespaceString::kStatsFieldStatsCollectionName);
+
+    write_ops::UpdateCommandRequest request(statsNss);
+    std::vector<write_ops::UpdateOpEntry> entries;
+    for (const auto& document : documents) {
+        write_ops::UpdateOpEntry entry;
+        entry.setQ(BSON("_id" << document["_id"]));
+        entry.setU(write_ops::UpdateModification::parseFromClassicUpdate(document));
+        entry.setUpsert(true);
+        entries.push_back(std::move(entry));
+    }
+    request.setUpdates(std::move(entries));
+    request.setOrdered(false);  // keep going if one entry fails; all errors are reported
 
     hangBeforePersistingFieldStats.pauseWhileSet(opCtx);
 
@@ -229,9 +278,6 @@ void runFieldStatsMode(OperationContext* opCtx, const AnalyzeCommandRequest& cmd
     acquireCollectionMaybeLockFree(opCtx,
                                    CollectionAcquisitionRequest::fromOpCtx(
                                        opCtx, nss, AcquisitionPrerequisites::kRead, collUuid));
-
-    const auto statsNss = NamespaceStringUtil::deserialize(
-        nss.dbName(), NamespaceString::kStatsFieldStatsCollectionName);
 
     const bool wasInternalClient = isInternalClient(opCtx->getClient());
     if (!wasInternalClient) {
@@ -244,8 +290,25 @@ void runFieldStatsMode(OperationContext* opCtx, const AnalyzeCommandRequest& cmd
     });
 
     DBDirectClient client(opCtx);
-    uassertStatusOK(getStatusFromWriteCommandReply(client.updateAcknowledged(
-        statsNss, BSON("_id" << document.get_id()), document.toBSON(), /*upsert=*/true)));
+    BSONObj reply;
+    client.runCommand(statsNss.dbName(), request.toBSON(), reply);
+    uassertStatusOK(getStatusFromWriteCommandReply(reply));
+}
+
+void runFieldStatsMode(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
+    uassertFieldStatsModeEnabled(opCtx, "fieldStats");
+    const auto paths = getFieldStatsKeyPaths(cmd, "fieldStats");
+    const auto [collUuid, documents] =
+        collectSingleFieldStatsDocuments(opCtx, cmd.getNamespace(), paths);
+    persistFieldStatsDocuments(opCtx, cmd.getNamespace(), collUuid, documents);
+}
+
+void runCompoundNdvMode(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
+    uassertFieldStatsModeEnabled(opCtx, "compoundNdv");
+    const auto paths = getFieldStatsKeyPaths(cmd, "compoundNdv");
+    const auto [collUuid, documents] =
+        collectCompoundFieldStatsDocuments(opCtx, cmd.getNamespace(), paths);
+    persistFieldStatsDocuments(opCtx, cmd.getNamespace(), collUuid, documents);
 }
 
 void runSampleMode(OperationContext* opCtx, const NamespaceString& nss) {
@@ -442,11 +505,13 @@ public:
             // implementation per mode instead of dispatching here.
             const auto mode = cmd.getMode();
             const auto& key = cmd.getKey();
-            // Only fieldStats mode gives the array form of 'key' a meaning.
+            // Only the field statistics modes give the array form of 'key' a meaning.
             uassert(13176200,
-                    "an array of key paths is only supported with mode: \"fieldStats\"",
+                    "an array of key paths is only supported with mode: \"fieldStats\" or "
+                    "\"compoundNdv\"",
                     !key || std::holds_alternative<std::string>(*key) ||
-                        mode == AnalyzeModeEnum::kFieldStats);
+                        mode == AnalyzeModeEnum::kFieldStats ||
+                        mode == AnalyzeModeEnum::kCompoundNdv);
 
             switch (mode) {
                 case AnalyzeModeEnum::kSample:
@@ -457,6 +522,9 @@ public:
                     break;
                 case AnalyzeModeEnum::kFieldStats:
                     runFieldStatsMode(opCtx, cmd);
+                    break;
+                case AnalyzeModeEnum::kCompoundNdv:
+                    runCompoundNdvMode(opCtx, cmd);
                     break;
                 case AnalyzeModeEnum::kHistograms:
                     runHistogramsMode(

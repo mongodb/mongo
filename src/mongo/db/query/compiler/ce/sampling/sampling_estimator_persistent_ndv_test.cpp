@@ -78,35 +78,55 @@ protected:
         insertDocuments(statsNss(), {doc});
     }
 
+    static NdvSketch makeSketch(long long ndv) {
+        NdvSketch sketch;
+        sketch.setNdv(ndv);
+        sketch.setRegisters(std::vector<std::uint8_t>(1 << 14));
+        sketch.setPrecision(14);
+        return sketch;
+    }
+
+    static BasicStatistics makeBasicStatistics() {
+        BasicStatistics basic;
+        basic.setDocumentCount(kCollCard);
+        basic.setTrueCount(0);
+        basic.setFalseCount(0);
+        basic.setNanCount(0);
+        basic.setEmptyArrayCount(0);
+        basic.setMissingCount(0);
+        basic.setNonScalarCount(0);
+        basic.setTypeCount({});
+        return basic;
+    }
+
+    /**
+     * Builds a well-formed single-field document for 'path' of the test collection. A 'ndv' of
+     * boost::none leaves out the NDV sketch.
+     */
+    SingleFieldStatsDoc makeSingleFieldDoc(boost::optional<long long> ndv,
+                                           const std::string& path,
+                                           const UUID& collUuid) {
+        SingleFieldStatsDoc doc;
+        doc.set_id(makeFieldStatsId(collUuid, {path}));
+        doc.setSchemaVersion(kFieldStatsSchemaVersion);
+        doc.setCollectedAt(kCollectedAt);
+        doc.setBasicStatistics(makeBasicStatistics());
+        if (ndv) {
+            doc.setNdvSketch(makeSketch(*ndv));
+        }
+        McvSketch mcvSketch;
+        mcvSketch.setEntries({});
+        doc.setMcvSketch(std::move(mcvSketch));
+        return doc;
+    }
+
     /**
      * Persists a well-formed field-stats document for 'path' of the test collection.
      */
     BSONObj makeStatsDoc(long long ndv,
                          const std::string& path = "a",
                          boost::optional<UUID> uuid = boost::none) {
-        const UUID collUuid = uuid.value_or(collectionUuid());
-
-        NdvSketch sketch;
-        sketch.setNdv(ndv);
-        sketch.setRegisters(std::vector<std::uint8_t>(1 << 14));
-        sketch.setPrecision(14);
-        NdvStats ndvStats;
-        ndvStats.setSketches({std::move(sketch)});
-        McvStats mcvStats;
-        mcvStats.setSketches({});
-
-        FieldStatsDoc doc;
-        doc.set_id(makeFieldStatsId(collUuid, {path}));
-        doc.setSchemaVersion(kFieldStatsSchemaVersion);
-        doc.setCollectedAt(kCollectedAt);
-        doc.setTotalDocs(kCollCard);
-        doc.setNonScalarDocs(0);
-        doc.setNullDocs(0);
-        doc.setMissingDocs(0);
-        doc.setUndefinedDocs(0);
-        doc.setNdv(std::move(ndvStats));
-        doc.setMcv(std::move(mcvStats));
-        return doc.toBSON();
+        return makeSingleFieldDoc(ndv, path, uuid.value_or(collectionUuid())).toBSON();
     }
 
     void persistNDV(long long ndv,
@@ -116,37 +136,11 @@ protected:
     }
 
     /**
-     * Persists a document for path "a" whose ndv section carries 'sketchCount' sketches. A
-     * single-field statistic must carry exactly one; other counts are malformed.
+     * Persists a single-field document for path "a" that has no NDV sketch, which is not usable
+     * for an NDV estimate.
      */
-    void persistWithSketchCount(int sketchCount) {
-        const UUID collUuid = collectionUuid();
-
-        NdvStats ndvStats;
-        std::vector<NdvSketch> sketches;
-        for (int i = 0; i < sketchCount; ++i) {
-            NdvSketch sketch;
-            sketch.setNdv(kPersistedNDV);
-            sketch.setRegisters(std::vector<std::uint8_t>(1 << 14));
-            sketch.setPrecision(14);
-            sketches.push_back(std::move(sketch));
-        }
-        ndvStats.setSketches(std::move(sketches));
-        McvStats mcvStats;
-        mcvStats.setSketches({});
-
-        FieldStatsDoc doc;
-        doc.set_id(makeFieldStatsId(collUuid, {"a"}));
-        doc.setSchemaVersion(kFieldStatsSchemaVersion);
-        doc.setCollectedAt(kCollectedAt);
-        doc.setTotalDocs(kCollCard);
-        doc.setNonScalarDocs(0);
-        doc.setNullDocs(0);
-        doc.setMissingDocs(0);
-        doc.setUndefinedDocs(0);
-        doc.setNdv(std::move(ndvStats));
-        doc.setMcv(std::move(mcvStats));
-        insertStatsDoc(doc.toBSON());
+    void persistWithoutNdvSketch() {
+        insertStatsDoc(makeSingleFieldDoc(boost::none, "a", collectionUuid()).toBSON());
     }
 
     /**
@@ -162,31 +156,18 @@ protected:
         const UUID collUuid = collectionUuid();
         std::sort(paths.begin(), paths.end());
 
-        NdvStats ndvStats;
         std::vector<NdvSketch> sketches;
         const size_t numSketches = sketchCountOverride.value_or(paths.size() + 2);
         for (size_t i = 0; i < numSketches; ++i) {
-            NdvSketch sketch;
-            sketch.setNdv(baseNdv + static_cast<long long>(i));
-            sketch.setRegisters(std::vector<std::uint8_t>(1 << 14));
-            sketch.setPrecision(14);
-            sketches.push_back(std::move(sketch));
+            sketches.push_back(makeSketch(baseNdv + static_cast<long long>(i)));
         }
-        ndvStats.setSketches(std::move(sketches));
-        McvStats mcvStats;
-        mcvStats.setSketches({});
 
-        FieldStatsDoc doc;
+        CompoundFieldStatsDoc doc;
         doc.set_id(makeFieldStatsId(collUuid, paths));
         doc.setSchemaVersion(kFieldStatsSchemaVersion);
         doc.setCollectedAt(kCollectedAt);
-        doc.setTotalDocs(kCollCard);
-        doc.setNonScalarDocs(0);
-        doc.setNullDocs(0);
-        doc.setMissingDocs(0);
-        doc.setUndefinedDocs(0);
-        doc.setNdv(std::move(ndvStats));
-        doc.setMcv(std::move(mcvStats));
+        doc.setDocumentCount(kCollCard);
+        doc.setNdvSketches(std::move(sketches));
         insertStatsDoc(doc.toBSON());
     }
 
@@ -399,13 +380,8 @@ TEST_F(PersistentNDVTest, ClampsToCollectionCardinality) {
     });
 }
 
-TEST_F(PersistentNDVTest, ZeroSketchesFallsBack) {
-    persistWithSketchCount(0);
-    ASSERT_NE(estimateForA(), kPersistedNDV);
-}
-
-TEST_F(PersistentNDVTest, MultipleSketchesFallBack) {
-    persistWithSketchCount(2);
+TEST_F(PersistentNDVTest, MissingNdvSketchFallsBack) {
+    persistWithoutNdvSketch();
     ASSERT_NE(estimateForA(), kPersistedNDV);
 }
 
@@ -433,16 +409,17 @@ TEST_F(PersistentNDVTest, InconsistentSchemaVersionFallsBack) {
     ASSERT_NE(estimateForA(), kPersistedNDV);
 }
 
-TEST_F(PersistentNDVTest, MissingNdvSectionFallsBack) {
-    // The ndv section is required by the schema, so a stored document lacking it fails to
-    // parse on the read path and must not be served.
-    insertStatsDoc(makeStatsDoc(kPersistedNDV).removeField("ndv"));
+TEST_F(PersistentNDVTest, MissingBasicStatisticsFallsBack) {
+    // basicStatistics is required by the schema, so a stored document lacking it fails to parse
+    // on the read path and must not be served.
+    insertStatsDoc(makeStatsDoc(kPersistedNDV).removeField("basicStatistics"));
     ASSERT_NE(estimateForA(), kPersistedNDV);
 }
 
-TEST_F(PersistentNDVTest, MissingMcvSectionFallsBack) {
-    insertStatsDoc(makeStatsDoc(kPersistedNDV).removeField("mcv"));
-    ASSERT_NE(estimateForA(), kPersistedNDV);
+TEST_F(PersistentNDVTest, MissingMcvSketchIsStillServed) {
+    // The MCV sketch is optional and the NDV estimate does not depend on it.
+    insertStatsDoc(makeStatsDoc(kPersistedNDV).removeField("mcvSketch"));
+    ASSERT_EQ(estimateForA(), kPersistedNDV);
 }
 
 // --- Composite NDV (SERVER-131766) ---

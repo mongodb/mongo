@@ -9,6 +9,7 @@
  *   requires_sbe,
  * ]
  */
+import {extractUUIDFromObject} from "jstests/libs/uuid_util.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {getQueryPlanner} from "jstests/libs/query/analyze_plan.js";
 import {
@@ -61,16 +62,34 @@ describe("persistedNdv in join explain", function () {
     });
 
     it("surfaces persistedNdv for the namespaces served from persisted statistics", function () {
+        // A single call with an array key persists one single-field statistic per path, including
+        // paths the join does not use ("qty", "_id"); the join serves the ones it needs.
         assert.commandWorked(
             this.db.runCommand({
                 analyze: this.orders.getName(),
                 mode: "fieldStats",
-                key: "productId",
+                key: ["productId", "qty"],
             }),
         );
         assert.commandWorked(
-            this.db.runCommand({analyze: this.products.getName(), mode: "fieldStats", key: "sku"}),
+            this.db.runCommand({
+                analyze: this.products.getName(),
+                mode: "fieldStats",
+                key: ["sku", "_id"],
+            }),
         );
+
+        // Each path of an array key gets its own persisted document, including the paths the
+        // join does not use.
+        const persistedPaths = (coll) => {
+            const uuid = extractUUIDFromObject(coll.getUUID());
+            return this.db["system.stats.fieldStats"]
+                .find({_id: {$regex: `\\|${uuid}\\|`}})
+                .toArray()
+                .map((doc) => doc._id.split("|").slice(2).join("|"));
+        };
+        assert.sameMembers(persistedPaths(this.orders), ["productId", "qty"]);
+        assert.sameMembers(persistedPaths(this.products), ["_id", "sku"]);
 
         joinTestWrapper(this.db, () => {
             assert.commandWorked(
@@ -133,7 +152,7 @@ describe("persistedNdv in join explain", function () {
         assert.commandWorked(
             this.db.runCommand({
                 analyze: products.getName(),
-                mode: "fieldStats",
+                mode: "compoundNdv",
                 key: ["sku", "region"],
             }),
         );
@@ -199,7 +218,7 @@ describe("persistedNdv in join explain", function () {
         assert.commandWorked(
             this.db.runCommand({
                 analyze: products.getName(),
-                mode: "fieldStats",
+                mode: "compoundNdv",
                 key: ["sku", "region"],
             }),
         );
@@ -267,7 +286,7 @@ describe("persistedNdv in join explain", function () {
         assert.commandWorked(
             this.db.runCommand({
                 analyze: products.getName(),
-                mode: "fieldStats",
+                mode: "compoundNdv",
                 key: ["sku", "region"],
             }),
         );

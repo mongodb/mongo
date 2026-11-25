@@ -38,7 +38,7 @@ try {
     assert.commandWorked(db.runCommand({analyze: coll.getName(), mode: "fieldStats", key: "a"}));
     const docs = db[kFieldStatsCollName].find().toArray();
     assert.eq(docs.length, 1, "expected a stats doc", {docs});
-    assert.eq(docs[0].ndv.sketches[0].ndv, NumberLong(2), "unexpected ndv", {docs});
+    assert.eq(docs[0].ndvSketch.ndv, NumberLong(2), "unexpected ndv", {docs});
 
     // Histograms mode remains a test-only command.
     assert.commandFailedWithCode(

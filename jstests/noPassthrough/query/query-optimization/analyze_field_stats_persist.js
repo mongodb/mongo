@@ -1,5 +1,5 @@
 /**
- * Tests the analyze command with mode: "fieldStats": parameter validation and the shape of the
+ * Tests the analyze command with modes "fieldStats" and "compoundNdv": parameter validation and the shape of the
  * field-stats documents it persists into system.stats.fieldStats.
  *
  * @tags: [
@@ -59,8 +59,8 @@ describe("analyze mode: fieldStats", function () {
                 this.analyze(Object.assign({mode: "fieldStats", key: "a"}, params)),
             );
             const doc = this.statsDocs()[0];
-            assert.eq(doc.ndv, baseline.ndv);
-            assert.eq(doc.mcv, baseline.mcv);
+            assert.eq(doc.ndvSketch, baseline.ndvSketch);
+            assert.eq(doc.mcvSketch, baseline.mcvSketch);
         }
     });
 
@@ -102,7 +102,7 @@ describe("analyze mode: fieldStats", function () {
 
         const docs = this.statsDocs();
         assert.eq(docs.length, 1, "expected a stats doc for the capped collection", {docs});
-        assert.eq(docs[0].ndv.sketches[0].ndv, NumberLong(2), "unexpected ndv", {docs});
+        assert.eq(docs[0].ndvSketch.ndv, NumberLong(2), "unexpected ndv", {docs});
         this.db[cappedName].drop();
     });
 
@@ -138,21 +138,25 @@ describe("analyze mode: fieldStats", function () {
 
         assert.eq(doc.schemaVersion, kExpectedSchemaVersion, "unexpected doc", {doc});
         assert(doc.collectedAt instanceof Date, "collectedAt must be a date", {doc});
-        assert.eq(doc.totalDocs, NumberLong(5), "unexpected totalDocs", {doc});
-        assert.eq(doc.nonScalarDocs, NumberLong(1), "unexpected nonScalarDocs", {doc});
-        assert.eq(doc.nullDocs, NumberLong(0), "unexpected nullDocs", {doc});
-        assert.eq(doc.missingDocs, NumberLong(1), "unexpected missingDocs", {doc});
-        assert.eq(doc.undefinedDocs, NumberLong(0), "unexpected undefinedDocs", {doc});
+        const basic = doc.basicStatistics;
+        assert.eq(basic.documentCount, NumberLong(5), "unexpected documentCount", {doc});
+        assert.eq(basic.nonScalarCount, NumberLong(1), "unexpected nonScalarCount", {doc});
+        assert.eq(basic.emptyArrayCount, NumberLong(0), "unexpected emptyArrayCount", {doc});
+        assert.eq(basic.missingCount, NumberLong(1), "unexpected missingCount", {doc});
+        assert.eq(basic.trueCount, NumberLong(0), "unexpected trueCount", {doc});
+        assert.eq(basic.falseCount, NumberLong(0), "unexpected falseCount", {doc});
+        assert.eq(basic.nanCount, NumberLong(0), "unexpected nanCount", {doc});
+        // Scalars are the observed documents minus the missing and non-scalar ones: 7, 7 and 8.
+        const typedDocs = basic.typeCount.reduce((sum, {count}) => sum + Number(count), 0);
+        assert.eq(typedDocs, 3, "unexpected type counts", {doc});
 
-        const sketches = doc.ndv.sketches;
-        assert.eq(sketches.length, 1, "expected one sketch per field", {doc});
+        const sketch = doc.ndvSketch;
         // Distinct scalar/nullish values of "a": 7, 8 and missing.
-        assert.eq(sketches[0].ndv, NumberLong(3), "unexpected ndv", {doc});
-        assert.eq(sketches[0].precision, kExpectedPrecision, "unexpected precision", {doc});
-        assert(sketches[0].registers instanceof BinData, "registers must be BinData", {doc});
+        assert.eq(sketch.ndv, NumberLong(3), "unexpected ndv", {doc});
+        assert.eq(sketch.precision, kExpectedPrecision, "unexpected precision", {doc});
+        assert(sketch.registers instanceof BinData, "registers must be BinData", {doc});
 
-        assert.eq(doc.mcv.sketches.length, 1, "expected one MCV sketch per field", {doc});
-        assert.sameMembers(doc.mcv.sketches[0].entries, [
+        assert.sameMembers(doc.mcvSketch.entries, [
             {value: 7, estFreq: NumberLong(2), err: NumberLong(0)},
             {value: 8, estFreq: NumberLong(1), err: NumberLong(0)},
         ]);
@@ -168,9 +172,9 @@ describe("analyze mode: fieldStats", function () {
         assert.commandWorked(this.coll.insert({a: 9}));
         sleep(10);
         assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
-        assert.eq(this.statsDocs()[0].ndv.sketches[0].ndv, NumberLong(4));
+        assert.eq(this.statsDocs()[0].ndvSketch.ndv, NumberLong(4));
         assert.sameMembers(
-            this.statsDocs()[0].mcv.sketches[0].entries.map((entry) => entry.value),
+            this.statsDocs()[0].mcvSketch.entries.map((entry) => entry.value),
             [7, 8, 9],
         );
         assert.gt(this.statsDocs()[0].collectedAt, firstRun[0].collectedAt);
@@ -181,10 +185,10 @@ describe("analyze mode: fieldStats", function () {
         assert.eq(docs.length, 2, "expected one doc per field", {docs});
         const dottedId = `${kExpectedSchemaVersion}|${extractUUIDFromObject(this.coll.getUUID())}|a.b`;
         const dottedDoc = docs.find((doc) => doc._id === dottedId);
-        assert.eq(dottedDoc.ndv.sketches[0].ndv, NumberLong(2), "unexpected ndv", {dottedDoc});
+        assert.eq(dottedDoc.ndvSketch.ndv, NumberLong(2), "unexpected ndv", {dottedDoc});
     });
 
-    it("persists a composite document with n+2 sketches for a tuple key", function () {
+    it("persists a compound document with n+2 sketches for a tuple key", function () {
         // Four extra documents make all four sketches produce pairwise different counts, so a
         // duplicated or misordered sketch in the persisted array cannot go unnoticed. Tuples of
         // (a, other): (7, missing) x2, (8, missing), (missing, true),
@@ -194,7 +198,7 @@ describe("analyze mode: fieldStats", function () {
         );
 
         // Deliberately unsorted: the command canonicalizes the order.
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: ["other", "a"]}));
+        assert.commandWorked(this.analyze({mode: "compoundNdv", key: ["other", "a"]}));
 
         const docs = this.statsDocs();
         assert.eq(docs.length, 1, "expected exactly one field-stats doc", {docs});
@@ -208,12 +212,12 @@ describe("analyze mode: fieldStats", function () {
             {doc},
         );
 
-        assert.eq(doc.mcv.sketches.length, 2, "expected one MCV sketch per field", {doc});
+        assert.eq(doc.documentCount, NumberLong(9), "unexpected documentCount", {doc});
 
         // n+2 sketches for n = 2 fields, positionally keyed off the sorted paths: the strict
         // tuple sketch first, then the variant folding "a" (which merges two tuple pairs), then
         // the variant folding "other" (which merges one), then all-match (which merges three).
-        const sketches = doc.ndv.sketches;
+        const sketches = doc.ndvSketches;
         assert.eq(sketches.length, 4, "expected n+2 sketches", {doc});
         assert.eq(sketches[0].ndv, NumberLong(7), "unexpected strict ndv", {doc});
         assert.eq(sketches[1].ndv, NumberLong(5), "unexpected ndv folding 'a'", {doc});
@@ -225,27 +229,53 @@ describe("analyze mode: fieldStats", function () {
         }
     });
 
-    it("stores one document per tuple regardless of key order", function () {
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: ["a", "other"]}));
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: ["other", "a"]}));
+    it("stores one compound document regardless of key order", function () {
+        assert.commandWorked(this.analyze({mode: "compoundNdv", key: ["a", "other"]}));
+        assert.commandWorked(this.analyze({mode: "compoundNdv", key: ["other", "a"]}));
         // The reversed order replaces the same document rather than creating a second one.
         assert.eq(this.statsDocs().length, 1, "expected a single doc per tuple");
     });
 
-    it("rejects invalid composite keys", function () {
-        assert.commandFailedWithCode(this.analyze({mode: "fieldStats", key: []}), 13176201);
+    it("persists one single-field document per path for an array key", function () {
+        assert.commandWorked(this.analyze({mode: "fieldStats", key: ["other", "a"]}));
+        const docs = this.statsDocs();
+        const collUuid = extractUUIDFromObject(this.coll.getUUID());
+        assert.sameMembers(
+            docs.map((doc) => doc._id),
+            [
+                `${kExpectedSchemaVersion}|${collUuid}|a`,
+                `${kExpectedSchemaVersion}|${collUuid}|other`,
+            ],
+        );
+        for (const doc of docs) {
+            assert(doc.ndvSketch, "expected a single-field NDV sketch", {doc});
+            assert.eq(doc.ndvSketches, undefined, "unexpected compound sketches", {doc});
+        }
+    });
+
+    it("requires at least two paths for compoundNdv", function () {
+        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv"}), 13175800);
+        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv", key: "a"}), 14001802);
+        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv", key: ["a"]}), 14001802);
+    });
+
+    it("rejects invalid compound keys", function () {
+        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv", key: []}), 13176201);
         assert.commandFailedWithCode(
-            this.analyze({mode: "fieldStats", key: ["a", "b", "c", "d"]}),
+            this.analyze({mode: "compoundNdv", key: ["a", "b", "c", "d"]}),
             13176201,
         );
-        assert.commandFailedWithCode(this.analyze({mode: "fieldStats", key: ["a", "a"]}), 13176202);
+        assert.commandFailedWithCode(
+            this.analyze({mode: "compoundNdv", key: ["a", "a"]}),
+            13176202,
+        );
         // Overlapping paths describe redundant NDV components.
         assert.commandFailedWithCode(
-            this.analyze({mode: "fieldStats", key: ["a", "a.b"]}),
+            this.analyze({mode: "compoundNdv", key: ["a", "a.b"]}),
             13176203,
         );
         // Per-path validation applies to every tuple element.
-        assert.commandFailedWithCode(this.analyze({mode: "fieldStats", key: ["a", ""]}), 6799703);
+        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv", key: ["a", ""]}), 6799703);
     });
 
     it("rejects the array key form outside fieldStats mode", function () {
@@ -269,21 +299,16 @@ describe("analyze mode: fieldStats", function () {
         assert.eq(docs.length, 2, "expected one doc per collection incarnation", {docs});
         const newId = `${kExpectedSchemaVersion}|${extractUUIDFromObject(this.coll.getUUID())}|a`;
         const newDoc = docs.find((doc) => doc._id === newId);
-        assert.eq(newDoc.ndv.sketches[0].ndv, NumberLong(1), "unexpected ndv", {docs});
+        assert.eq(newDoc.ndvSketch.ndv, NumberLong(1), "unexpected ndv", {docs});
     });
 
     const zero = NumberLong(0);
-    for (const {name, key, expectedNdvs, expectedMcvs} of [
-        {name: "singleton", key: "a", expectedNdvs: [zero], expectedMcvs: [[]]},
-        {
-            name: "composite",
-            key: ["a", "other"],
-            expectedNdvs: [zero, zero, zero, zero],
-            expectedMcvs: [[], []],
-        },
+    for (const {name, mode, key} of [
+        {name: "single-field", mode: "fieldStats", key: "a"},
+        {name: "compound", mode: "compoundNdv", key: ["a", "other"]},
     ]) {
         it(`replaces ${name} statistics after an empty scan`, function () {
-            assert.commandWorked(this.analyze({mode: "fieldStats", key}));
+            assert.commandWorked(this.analyze({mode, key}));
 
             // Seed an old timestamp so refresh is observable without waiting for the clock.
             const previousCollectedAt = new Date(0);
@@ -291,38 +316,37 @@ describe("analyze mode: fieldStats", function () {
                 this.fieldStats.updateOne({}, {$set: {collectedAt: previousCollectedAt}}),
             );
             assert.commandWorked(this.coll.deleteMany({}));
-            assert.commandWorked(this.analyze({mode: "fieldStats", key}));
+            assert.commandWorked(this.analyze({mode, key}));
 
             const docs = this.statsDocs();
             assert.eq(docs.length, 1, "rerun must replace the stats document", {docs});
             const doc = docs[0];
             assert.gt(doc.collectedAt, previousCollectedAt, "timestamp must be refreshed", {doc});
 
-            assert.eq(doc.totalDocs, zero, "unexpected totalDocs", {doc});
-            assert.eq(doc.nonScalarDocs, zero, "unexpected nonScalarDocs", {doc});
-            assert.eq(doc.nullDocs, zero, "unexpected nullDocs", {doc});
-            assert.eq(doc.missingDocs, zero, "unexpected missingDocs", {doc});
-            assert.eq(doc.undefinedDocs, zero, "unexpected undefinedDocs", {doc});
-
-            assert.eq(
-                doc.ndv.sketches.map(({ndv}) => ndv),
-                expectedNdvs,
-                "unexpected NDV sketches",
-                {doc},
-            );
-            assert.eq(
-                doc.mcv.sketches.map(({entries}) => entries),
-                expectedMcvs,
-                "unexpected MCV sketches",
-                {doc},
-            );
+            if (mode === "fieldStats") {
+                const basic = doc.basicStatistics;
+                assert.eq(basic.documentCount, zero, "unexpected documentCount", {doc});
+                assert.eq(basic.nonScalarCount, zero, "unexpected nonScalarCount", {doc});
+                assert.eq(basic.missingCount, zero, "unexpected missingCount", {doc});
+                assert.eq(basic.typeCount, [], "unexpected typeCount", {doc});
+                assert.eq(doc.ndvSketch.ndv, zero, "unexpected NDV sketch", {doc});
+                assert.eq(doc.mcvSketch.entries, [], "unexpected MCV sketch", {doc});
+            } else {
+                assert.eq(doc.documentCount, zero, "unexpected documentCount", {doc});
+                assert.eq(
+                    doc.ndvSketches.map(({ndv}) => ndv),
+                    [zero, zero, zero, zero],
+                    "unexpected NDV sketches",
+                    {doc},
+                );
+            }
         });
     }
 
     it("excludes multikey documents from persisted NDV", function () {
         assert.commandWorked(this.coll.insert({a: [{b: 2}, {b: 3}]}));
         assert.commandWorked(this.analyze({mode: "fieldStats", key: "a.b"}));
-        assert.eq(this.fieldStats.findOne().ndv.sketches[0].ndv, NumberLong(2));
+        assert.eq(this.fieldStats.findOne().ndvSketch.ndv, NumberLong(2));
     });
 
     it("rejects user $merge into the stats collection", function () {

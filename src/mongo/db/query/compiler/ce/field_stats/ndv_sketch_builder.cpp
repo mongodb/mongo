@@ -115,7 +115,7 @@ void NdvSketchBuilder::accumulate(std::span<const TagValueView> values) {
     _sketches.back().addHash(hashValuesForNdv(tuple));
 }
 
-NdvStats NdvSketchBuilder::getStats() const {
+std::vector<NdvSketch> NdvSketchBuilder::getStats() const {
     std::vector<NdvSketch> sketches;
     sketches.reserve(_sketches.size());
 
@@ -130,7 +130,7 @@ NdvStats NdvSketchBuilder::getStats() const {
         sketches.push_back(std::move(sketch));
     }
 
-    return NdvStats(std::move(sketches));
+    return sketches;
 }
 
 }  // namespace mongo::ce

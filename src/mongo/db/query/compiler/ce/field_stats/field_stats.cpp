@@ -6,6 +6,7 @@
 #include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/field_ref.h"
 #include "mongo/db/pipeline/field_path.h"
+#include "mongo/db/query/compiler/stats/value_utils.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/str.h"
 
@@ -109,38 +110,57 @@ void CompoundFieldStats::capNdvs() {
     }
 }
 
-StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const FieldStatsDoc& doc) {
-    const auto& ndvSketches = doc.getNdv().getSketches();
-    const auto& mcvSketches = doc.getMcv().getSketches();
-    if (ndvSketches.size() != 1 || mcvSketches.size() != 1) {
-        return {ErrorCodes::BadValue,
-                str::stream() << "Single-field statistics need one NDV and one MCV sketch, found "
-                              << ndvSketches.size() << " and " << mcvSketches.size()};
+namespace {
+
+// Returns the document count recorded for the SBE type named after 'tag' in 'basic'.
+std::int64_t typeCountOf(const BasicStatistics& basic, sbe::value::TypeTags tag) {
+    const auto name = stats::serialize(tag);
+    for (const auto& frequency : basic.getTypeCount()) {
+        if (frequency.getTypeName() == name) {
+            return frequency.getCount();
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsDoc& doc) {
+    const auto& basic = doc.getBasicStatistics();
+    const auto& ndvSketch = doc.getNdvSketch();
+    if (!ndvSketch) {
+        return {ErrorCodes::BadValue, "Single-field statistics need an NDV sketch"};
     }
 
-    SingleFieldStats stats{.ndv = static_cast<double>(ndvSketches.front().getNdv()),
-                           .nonScalarDocsNum = static_cast<size_t>(doc.getNonScalarDocs()),
-                           .nullDocsNum = static_cast<size_t>(doc.getNullDocs()),
-                           .missingDocsNum = static_cast<size_t>(doc.getMissingDocs()),
-                           .undefinedDocsNum = static_cast<size_t>(doc.getUndefinedDocs()),
-                           .totalDocsNum = static_cast<size_t>(doc.getTotalDocs())};
+    SingleFieldStats stats{
+        .ndv = static_cast<double>(ndvSketch->getNdv()),
+        .nonScalarDocsNum = static_cast<size_t>(basic.getNonScalarCount()),
+        .nullDocsNum = static_cast<size_t>(typeCountOf(basic, sbe::value::TypeTags::Null)),
+        .missingDocsNum = static_cast<size_t>(basic.getMissingCount()),
+        .undefinedDocsNum =
+            static_cast<size_t>(typeCountOf(basic, sbe::value::TypeTags::bsonUndefined)),
+        .totalDocsNum = static_cast<size_t>(basic.getDocumentCount())};
 
-    const auto& entries = mcvSketches.front().getEntries();
-    stats.mcv.reserve(entries.size());
-    for (const auto& entry : entries) {
-        const auto estFreq = static_cast<size_t>(entry.getEstFreq());
-        const auto err = static_cast<size_t>(entry.getErr());
-        if (err > estFreq) {
-            return {ErrorCodes::BadValue, "An MCV entry's err must not exceed its estFreq"};
+    // A document without an MCV sketch has no monitored values.
+    if (const auto& mcvSketch = doc.getMcvSketch()) {
+        const auto& entries = mcvSketch->getEntries();
+        stats.mcv.reserve(entries.size());
+        for (const auto& entry : entries) {
+            const auto estFreq = static_cast<size_t>(entry.getEstFreq());
+            const auto err = static_cast<size_t>(entry.getErr());
+            if (err > estFreq) {
+                return {ErrorCodes::BadValue, "An MCV entry's err must not exceed its estFreq"};
+            }
+            auto value = sbe::bson::convertToOwned(entry.getValue().getElement());
+            const bool inserted =
+                stats.mcv
+                    .emplace(stats::SBEValue(value.releaseToRaw()), McvEntryStats{estFreq, err})
+                    .second;
+            if (!inserted) {
+                return {ErrorCodes::BadValue, "The MCV list must not contain duplicate values"};
+            }
+            stats.headDocsNum += estFreq - err;
         }
-        auto value = sbe::bson::convertToOwned(entry.getValue().getElement());
-        const bool inserted =
-            stats.mcv.emplace(stats::SBEValue(value.releaseToRaw()), McvEntryStats{estFreq, err})
-                .second;
-        if (!inserted) {
-            return {ErrorCodes::BadValue, "The MCV list must not contain duplicate values"};
-        }
-        stats.headDocsNum += estFreq - err;
     }
 
     // 'ndv' is an HLL estimate and may exceed the number of documents.
@@ -151,21 +171,21 @@ StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const FieldStatsDoc& do
     return stats;
 }
 
-StatusWith<CompoundFieldStats> makeCompoundFieldStatsFromDoc(const FieldStatsDoc& doc,
+StatusWith<CompoundFieldStats> makeCompoundFieldStatsFromDoc(const CompoundFieldStatsDoc& doc,
                                                              size_t numFields) {
     if (numFields < 2 || numFields > kMaxFieldStatsFields) {
         return {ErrorCodes::BadValue,
                 str::stream() << "Compound field statistics cover 2 to " << kMaxFieldStatsFields
                               << " fields, requested " << numFields};
     }
-    const auto& ndvSketches = doc.getNdv().getSketches();
+    const auto& ndvSketches = doc.getNdvSketches();
     if (ndvSketches.size() != numFields + 2) {
         return {ErrorCodes::BadValue,
                 str::stream() << "Statistics over " << numFields << " fields need " << numFields + 2
                               << " NDV sketches, found " << ndvSketches.size()};
     }
 
-    CompoundFieldStats stats{.totalDocsNum = static_cast<size_t>(doc.getTotalDocs())};
+    CompoundFieldStats stats{.totalDocsNum = static_cast<size_t>(doc.getDocumentCount())};
     for (const auto& sketch : ndvSketches) {
         stats.ndvs.push_back(static_cast<double>(sketch.getNdv()));
     }

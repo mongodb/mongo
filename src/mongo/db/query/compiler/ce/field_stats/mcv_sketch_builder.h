@@ -31,7 +31,7 @@ public:
     /**
      * Each retained value's true frequency lies in [estFreq - err, estFreq].
      */
-    McvStats getStats() const;
+    std::vector<McvSketch> getStats() const;
 
 private:
     // Deque constructs nonmovable sketches in place without relocating existing elements.

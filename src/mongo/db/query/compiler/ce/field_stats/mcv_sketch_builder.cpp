@@ -44,7 +44,7 @@ void McvSketchBuilder::accumulate(std::span<const sbe::value::TagValueView> valu
     }
 }
 
-McvStats McvSketchBuilder::getStats() const {
+std::vector<McvSketch> McvSketchBuilder::getStats() const {
     std::vector<McvSketch> sketches;
     sketches.reserve(_sketches.size());
 
@@ -75,7 +75,7 @@ McvStats McvSketchBuilder::getStats() const {
         sketches.emplace_back(std::move(entries));
     }
 
-    return McvStats(std::move(sketches));
+    return sketches;
 }
 
 }  // namespace mongo::ce

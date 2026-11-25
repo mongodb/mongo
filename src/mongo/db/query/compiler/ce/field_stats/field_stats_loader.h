@@ -21,12 +21,25 @@ namespace mongo::ce {
  *
  * The lookup is a point _id query (see makeFieldStatsId()) with no projection, which keeps it
  * express-eligible. Returns NoSuchKey when no statistics are persisted for the key. A document
- * that does not match the FieldStatsDoc schema yields an error status rather than an exception:
- * malformed statistics must degrade to "no statistics", never fail the caller's operation.
+ * that does not match the SingleFieldStatsDoc or CompoundFieldStatsDoc schema yields an error
+ * status rather than an exception: malformed statistics must degrade to "no statistics", never
+ * fail the caller's operation.
  */
-StatusWith<FieldStatsDoc> loadFieldStats(OperationContext* opCtx,
-                                         const DatabaseName& dbName,
-                                         const UUID& collectionUuid,
-                                         std::vector<std::string> fieldPaths);
+
+/**
+ * Load persistent single field statistics.
+ */
+StatusWith<SingleFieldStatsDoc> loadSingleFieldStats(OperationContext* opCtx,
+                                                     const DatabaseName& dbName,
+                                                     const UUID& collectionUuid,
+                                                     std::string fieldPath);
+
+/**
+ * Load persistent compound field statistics.
+ */
+StatusWith<CompoundFieldStatsDoc> loadCompoundFieldStats(OperationContext* opCtx,
+                                                         const DatabaseName& dbName,
+                                                         const UUID& collectionUuid,
+                                                         std::vector<std::string> fieldPaths);
 
 }  // namespace mongo::ce

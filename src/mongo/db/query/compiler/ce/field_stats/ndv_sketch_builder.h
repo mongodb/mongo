@@ -20,7 +20,7 @@ public:
     // 16 KiB of registers per sketch, with standard error approximately 0.81%.
     static constexpr std::int32_t kPrecision = 14;
 
-    explicit NdvSketchBuilder(size_t numFields);
+    explicit NdvSketchBuilder(size_t numFields = 1);
 
     /**
      * Consumes borrowed values in a consistent field order without retaining or modifying them.
@@ -32,7 +32,7 @@ public:
      * Returns an owned snapshot: one strict sketch for a single field; otherwise the strict
      * tuple, one missing-to-null folding variant per field, and the all-match variant.
      */
-    NdvStats getStats() const;
+    std::vector<NdvSketch> getStats() const;
 
 private:
     size_t _numFields;

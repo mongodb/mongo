@@ -23,7 +23,7 @@ using sbe::value::TagValueView;
 void assertNdvs(const NdvSketchBuilder& builder, const std::vector<long long>& expected) {
     std::vector<long long> actual;
     const auto stats = builder.getStats();
-    for (const auto& sketch : stats.getSketches()) {
+    for (const auto& sketch : stats) {
         actual.push_back(sketch.getNdv());
     }
     ASSERT_EQ(actual, expected);
@@ -41,7 +41,7 @@ TEST(NdvSketchBuilderTest, StrictSketchUsesSharedHash) {
 
     NdvSketchBuilder builder(2);
     builder.accumulate(values);
-    const auto strictSketch = deserializeSketch(builder.getStats().getSketches().front());
+    const auto strictSketch = deserializeSketch(builder.getStats().front());
 
     auto expected = uassertStatusOK(HyperLogLog::create(NdvSketchBuilder::kPrecision));
     expected.addHash(hashValuesForNdv(values));
@@ -59,7 +59,7 @@ TEST(NdvSketchBuilderTest, SerializedSketchesPreserveState) {
     builder.accumulate(std::array{null, null, one});
 
     const auto stats = builder.getStats();
-    for (const auto& sketch : stats.getSketches()) {
+    for (const auto& sketch : stats) {
         const auto restored = deserializeSketch(sketch);
         ASSERT_EQ(sketch.getNdv(), std::llround(restored.estimate()));
     }
@@ -114,7 +114,7 @@ TEST(NdvSketchBuilderTest, AllMatchFoldsMultipleMissingFields) {
         builder.accumulate(missingTuple);
         builder.accumulate(nullTuple);
 
-        ASSERT_EQ(builder.getStats().getSketches().back().getNdv(), 1);
+        ASSERT_EQ(builder.getStats().back().getNdv(), 1);
     }
 }
 
@@ -123,7 +123,7 @@ TEST(NdvSketchBuilderTest, AllMatchEqualsStrictWithoutMissingFields) {
     builder.accumulate(std::array{TagValueView::numberInt32(1), TagValueView::numberInt32(2)});
 
     const auto stats = builder.getStats();
-    const auto& sketches = stats.getSketches();
+    const auto& sketches = stats;
     ASSERT_BSONOBJ_EQ(sketches.front().toBSON(), sketches.back().toBSON());
 }
 
@@ -162,11 +162,11 @@ TEST(NdvSketchBuilderTest, PreservesLegacyDbRefHashes) {
     for (const auto& [inputTuple, normalizedTuple] : tuplePairs) {
         NdvSketchBuilder actual(inputTuple.size());
         actual.accumulate(inputTuple);
-        const auto actualSketches = actual.getStats().getSketches();
+        const auto actualSketches = actual.getStats();
 
         NdvSketchBuilder expected(normalizedTuple.size());
         expected.accumulate(normalizedTuple);
-        const auto expectedSketches = expected.getStats().getSketches();
+        const auto expectedSketches = expected.getStats();
 
         ASSERT_EQ(actualSketches.size(), expectedSketches.size());
         for (size_t i = 0; i < actualSketches.size(); ++i) {

@@ -172,7 +172,7 @@ struct CompoundFieldStats {
  * err exceeds its estFreq, duplicate MCV values, or statistics that fail
  * SingleFieldStats::validate().
  */
-StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const FieldStatsDoc& doc);
+StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsDoc& doc);
 
 /**
  * Converts a statistics document over 'numFields' >= 2 fields into CompoundFieldStats: the NDVs of
@@ -181,7 +181,7 @@ StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const FieldStatsDoc& do
  * Returns an error for 'numFields' outside [2, kMaxFieldStatsFields], a document whose NDV sketches
  * do not match 'numFields', or statistics that fail CompoundFieldStats::validate().
  */
-StatusWith<CompoundFieldStats> makeCompoundFieldStatsFromDoc(const FieldStatsDoc& doc,
+StatusWith<CompoundFieldStats> makeCompoundFieldStatsFromDoc(const CompoundFieldStatsDoc& doc,
                                                              size_t numFields);
 
 }  // namespace mongo::ce
