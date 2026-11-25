@@ -11,10 +11,13 @@
 #include "mongo/db/matcher/expression_visitor.h"
 #include "mongo/db/matcher/schema/expression_internal_schema_object_match.h"
 #include "mongo/db/query/compiler/type_system/expression_typing.h"
+#include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 
 #include <algorithm>
 #include <utility>
+
+#define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
 namespace mongo::pipeline::type_system {
 namespace {
@@ -145,31 +148,38 @@ struct NarrowTypeMatchExpressionVisitor final : public SelectiveMatchExpressionV
     }
 
     void visit(const NotMatchExpression* expr) override {
+        markModelled();
         type = narrowType(std::move(type), expr->getChild(0), !assumeTrue, filter);
     }
 
     void visit(const AlwaysTrueMatchExpression* expr) override {
+        markModelled();
         type = narrowByAlwaysTrue(std::move(type), assumeTrue);
     }
 
     void visit(const AlwaysFalseMatchExpression* expr) override {
+        markModelled();
         type = narrowByAlwaysFalse(std::move(type), assumeTrue);
     }
 
     void visit(const AndMatchExpression* expr) override {
+        markModelled();
         type = narrowByConjunction(std::move(type), expr, assumeTrue, filter);
     }
 
     void visit(const OrMatchExpression* expr) override {
+        markModelled();
         type = narrowByDisjunction(std::move(type), expr, assumeTrue, filter);
     }
 
     void visit(const NorMatchExpression* expr) override {
+        markModelled();
         // $nor is just a negated $or.
         type = narrowByDisjunction(std::move(type), expr, !assumeTrue, filter);
     }
 
     void visit(const ExprMatchExpression* expr) override {
+        markModelled();
         type = narrowType(std::move(type), expr->getExpression().get(), assumeTrue);
     }
 
@@ -181,6 +191,7 @@ struct NarrowTypeMatchExpressionVisitor final : public SelectiveMatchExpressionV
     }
 
     void applyPathConstraint(const PathMatchExpression* expr, Type constraint, bool matched) {
+        markModelled();
         const ElementPath& path = *expr->elementPath();
         if (!filter.canRefine(path, constraint, matched)) {
             return;
@@ -188,10 +199,18 @@ struct NarrowTypeMatchExpressionVisitor final : public SelectiveMatchExpressionV
         type = matcher::narrowPath(std::move(type), path, std::move(constraint), matched);
     }
 
+    /// Every visit() implementation needs to mark the visited expression as modelled.
+    /// TODO(SERVER-140025): Switch this around and do the same thing as in 'expression_typing.cpp'.
+    void markModelled() {
+        modelled = true;
+    }
+
     /// The input type, narrowed by every expression which carries type information so far.
     Type type;
     bool assumeTrue;
     const PathFilter& filter;
+    /// Whether the visited expression is modelled.
+    bool modelled = false;
 };
 
 }  // namespace
@@ -233,6 +252,12 @@ Type narrowType(Type inputType,
 
     NarrowTypeMatchExpressionVisitor visitor(std::move(inputType), assumeTrue, filter);
     expr->acceptVisitor(&visitor);
+    if (!visitor.modelled) {
+        LOGV2_DEBUG(13985903,
+                    5,
+                    "Narrowing by match expression is not supported",
+                    "expression"_attr = redact(expr->serialize()));
+    }
 
     tassert(13459202,
             "Narrowed type must be an object type or never",

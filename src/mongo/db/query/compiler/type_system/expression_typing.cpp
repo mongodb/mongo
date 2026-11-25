@@ -4,12 +4,15 @@
 #include "mongo/db/query/compiler/type_system/expression_typing.h"
 
 #include "mongo/db/pipeline/expression.h"
+#include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 
 #include <array>
 #include <utility>
 
 #include <boost/optional/optional.hpp>
+
+#define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
 namespace mongo::pipeline::type_system {
 namespace {
@@ -23,6 +26,11 @@ struct GetOutputTypeExpressionVisitor final
     using SelectiveConstExpressionVisitorBase<GetOutputTypeExpressionVisitor>::visit;
 
     GetOutputTypeExpressionVisitor(const Type& inputType) : inputType(inputType) {}
+
+    template <typename T>
+    void visitDefault(const T*) {
+        markNotModelled();
+    }
 
     void visit(const ExpressionConstant* expr) override {
         outputType = Type::fromValue(expr->getValue());
@@ -38,7 +46,8 @@ struct GetOutputTypeExpressionVisitor final
 
     void visit(const ExpressionFieldPath* expr) override {
         if (expr->isVariableReference()) {
-            // The value of a variable other than ROOT/CURRENT is not modelled.
+            // TODO(SERVER-140037): The value of a variable other than ROOT/CURRENT is not modelled.
+            markNotModelled();
             return;
         }
         if (expr->isROOT()) {
@@ -70,8 +79,15 @@ struct GetOutputTypeExpressionVisitor final
         outputType = Type(BSONType::boolean, Extent::kSubset);
     }
 
+    void markNotModelled() {
+        outputType = Type::any();
+        modelled = false;
+    }
+
     const Type& inputType;
     Type outputType{Type::any()};
+    /// Whether the visited expression is modelled.
+    bool modelled = true;
 };
 
 const ExpressionFieldPath* getIfExpressionFieldPath(const Expression* expr) {
@@ -179,6 +195,11 @@ struct NarrowTypeExpressionVisitor final
     NarrowTypeExpressionVisitor(Type inputType, bool assumeTrue)
         : type(std::move(inputType)), assumeTrue(assumeTrue) {}
 
+    template <typename T>
+    void visitDefault(const T*) {
+        markNotModelled();
+    }
+
     void visit(const ExpressionConstant* expr) override {
         if (expr->getValue().coerceToBool() != assumeTrue) {
             type = Type::never();
@@ -203,6 +224,7 @@ struct NarrowTypeExpressionVisitor final
     void visit(const ExpressionAllElementsTrue* expr) override {
         const auto* array = dynamic_cast<const ExpressionArray*>(expr->getChildren().front().get());
         if (!array) {
+            markNotModelled();
             return;
         }
 
@@ -220,6 +242,7 @@ struct NarrowTypeExpressionVisitor final
         const bool isInequality = op == ExpressionCompare::LT || op == ExpressionCompare::LTE ||
             op == ExpressionCompare::GT || op == ExpressionCompare::GTE;
         if (!isEquality && !isInequality) {
+            markNotModelled();
             return;
         }
 
@@ -245,9 +268,15 @@ struct NarrowTypeExpressionVisitor final
         }
     }
 
+    void markNotModelled() {
+        modelled = false;
+    }
+
     /// The input type, narrowed by every expression which carries type information so far.
     Type type;
     bool assumeTrue;
+    /// Whether the visited expression is modelled.
+    bool modelled = true;
 };
 
 }  // namespace
@@ -261,6 +290,12 @@ Type getOutputType(const Type& inputType, const Expression* expr) {
 
     GetOutputTypeExpressionVisitor visitor(inputType);
     expr->acceptVisitor(&visitor);
+    if (!visitor.modelled) {
+        LOGV2_DEBUG(13985901,
+                    5,
+                    "Output type of expression is not inferred",
+                    "expression"_attr = redact(expr->serialize().toString()));
+    }
 
     return std::move(visitor.outputType);
 }
@@ -274,6 +309,12 @@ Type narrowType(Type inputType, const Expression* expr, bool assumeTrue) {
 
     NarrowTypeExpressionVisitor visitor(std::move(inputType), assumeTrue);
     expr->acceptVisitor(&visitor);
+    if (!visitor.modelled) {
+        LOGV2_DEBUG(13985902,
+                    5,
+                    "Narrowing by expression is not supported",
+                    "expression"_attr = redact(expr->serialize().toString()));
+    }
 
     tassert(13598203,
             "Narrowed type must be an object type or never",

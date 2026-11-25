@@ -4,6 +4,7 @@
 #include "mongo/db/query/compiler/type_system/expression_typing.h"
 
 #include "mongo/bson/bsonobj.h"
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/json.h"
 #include "mongo/bson/oid.h"
 #include "mongo/bson/timestamp.h"
@@ -11,6 +12,7 @@
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/query/compiler/type_system/type_system_test_util.h"
 #include "mongo/platform/decimal128.h"
+#include "mongo/unittest/log_test.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/time_support.h"
 
@@ -56,6 +58,60 @@ TEST(ExpressionTypingTest, UnsupportedExpressionTypeIsAny) {
     auto narrowed = "object";
     ASSERT_EQ(outputTypeDebugString(expr), output);
     ASSERT_EQ(narrowedDebugString(expr, input), narrowed);
+}
+
+TEST(ExpressionTypingTest, UnsupportedExpressionIsLogged) {
+    unittest::MinimumLoggedSeverityGuard severityGuard{logv2::LogComponent::kQuery,
+                                                       logv2::LogSeverity::Debug(5)};
+    unittest::LogCaptureGuard logs;
+    outputTypeDebugString("{$arrayElemAt: ['$a', 1]}");
+    narrowedDebugString("{$arrayElemAt: ['$a', 1]}", Type::anyObject());
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 13985901 << "attr" << BSON("expression" << BSONUndefined))),
+              1);
+    ASSERT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 13985902 << "attr" << BSON("expression" << BSONUndefined))),
+              1);
+}
+
+TEST(ExpressionTypingTest, UnsupportedChildExpressionIsLogged) {
+    unittest::MinimumLoggedSeverityGuard severityGuard{logv2::LogComponent::kQuery,
+                                                       logv2::LogSeverity::Debug(5)};
+    unittest::LogCaptureGuard logs;
+    narrowedDebugString("{$and: [{$eq: ['$a', 1]}, {$arrayElemAt: ['$b', 0]}]}", Type::anyObject());
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13985901)), 0);
+    ASSERT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 13985902 << "attr"
+                            << BSON("expression" << R"({$arrayElemAt: ["$b", {$const: 0}]})"))),
+              1);
+}
+
+TEST(ExpressionTypingTest, PartiallySupportedExpressionsAreLogged) {
+    unittest::MinimumLoggedSeverityGuard severityGuard{logv2::LogComponent::kQuery,
+                                                       logv2::LogSeverity::Debug(5)};
+    unittest::LogCaptureGuard logs;
+    // The output type of the variable reference is not modelled.
+    narrowedDebugString("{$eq: ['$a', '$$NOW']}", Type::anyObject());
+    narrowedDebugString("{$cmp: ['$a', 1]}", Type::anyObject());
+    narrowedDebugString("{$allElementsTrue: ['$a']}", Type::anyObject());
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 13985901 << "attr" << BSON("expression" << R"("$$NOW")"))),
+              1);
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13985902)), 2);
+}
+
+TEST(ExpressionTypingTest, SupportedExpressionIsNotLogged) {
+    unittest::MinimumLoggedSeverityGuard severityGuard{logv2::LogComponent::kQuery,
+                                                       logv2::LogSeverity::Debug(5)};
+    unittest::LogCaptureGuard logs;
+    outputTypeDebugString("{$and: ['$a', '$b']}");
+    narrowedDebugString("{$or: [{$eq: ['$a', 1]}, {$not: [{$lt: ['$b', 2]}]}]}", Type::anyObject());
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13985901)), 0);
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13985902)), 0);
 }
 
 TEST(ExpressionTypingTest, EmptyOrMatchesNoDocument) {

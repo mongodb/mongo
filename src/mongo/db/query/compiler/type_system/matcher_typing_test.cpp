@@ -10,6 +10,7 @@
 #include "mongo/db/pipeline/expression_context_for_test.h"
 #include "mongo/db/query/compiler/parsers/matcher/expression_parser.h"
 #include "mongo/db/query/compiler/type_system/type_system_test_util.h"
+#include "mongo/unittest/log_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -130,6 +131,38 @@ void testPathExpressionOnCorpus(const std::string& predicate,
                 << " but inferred " << narrowed.toDebugString();
         }
     }
+}
+
+TEST(MatcherTypingTest, UnsupportedMatchExpressionIsLogged) {
+    unittest::MinimumLoggedSeverityGuard severityGuard{logv2::LogComponent::kQuery,
+                                                       logv2::LogSeverity::Debug(5)};
+    unittest::LogCaptureGuard logs;
+    narrowedDebugString("{$and: [{a: {$exists: true}}, {b: {$size: 2}}]}", Type::anyObject());
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13985903)), 1);
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON(
+                  "id" << 13985903 << "attr" << BSON("expression" << fromjson("{b: {$size: 2}}")))),
+              1);
+}
+
+TEST(MatcherTypingTest, SupportedMatchExpressionIsNotLogged) {
+    unittest::MinimumLoggedSeverityGuard severityGuard{logv2::LogComponent::kQuery,
+                                                       logv2::LogSeverity::Debug(5)};
+    unittest::LogCaptureGuard logs;
+    narrowedDebugString("{$or: [{a: {$exists: true}}, {$nor: [{b: {$type: 'string'}}]}]}",
+                        Type::anyObject());
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13985903)), 0);
+}
+
+TEST(MatcherTypingTest, UnsupportedExprIsLoggedAsExpression) {
+    unittest::MinimumLoggedSeverityGuard severityGuard{logv2::LogComponent::kQuery,
+                                                       logv2::LogSeverity::Debug(5)};
+    unittest::LogCaptureGuard logs;
+    narrowedDebugString("{$expr: {$arrayElemAt: ['$a', 0]}}", Type::anyObject());
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13985903)), 0);
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13985902)), 1);
 }
 
 TEST(MatcherTypingTest, ObjectTypeIsReturnedUnchanged) {

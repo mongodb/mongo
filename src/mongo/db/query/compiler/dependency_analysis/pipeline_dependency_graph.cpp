@@ -2267,6 +2267,15 @@ private:
                         expr = p.getExpression();
                         if (auto* c = dynamic_cast<const ExpressionConstant*>(expr.get())) {
                             constant = c->getValue();
+                        } else if (expr) {
+                            // TODO(SERVER-139315): Record types of computed fields.
+                            LOGV2_DEBUG(13985904,
+                                        5,
+                                        "Type of computed field is not inferred",
+                                        "ns"_attr = _mainNss,
+                                        "path"_attr = p.getPath(),
+                                        "stage"_attr = formatStage(stage),
+                                        "expression"_attr = redact(expr->serialize().toString()));
                         }
                     }
                     declareField(

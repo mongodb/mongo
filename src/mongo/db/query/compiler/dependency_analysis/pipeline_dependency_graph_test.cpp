@@ -180,6 +180,26 @@ private:
     }
 };
 
+TEST_F(PipelineDependencyGraphTest, ComputedFieldIsLogged) {
+    unittest::MinimumLoggedSeverityGuard severityGuard{logv2::LogComponent::kQuery,
+                                                       logv2::LogSeverity::Debug(5)};
+    unittest::LogCaptureGuard logs;
+    setPipeline(R"([
+        {$set: {a: {$add: ['$x', 1]}, b: 1, c: '$x'}},
+        {$unset: 'd'},
+        {$project: {e: {$toLower: '$y'}}}
+    ])");
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13985904)), 2);
+    ASSERT_EQ(
+        logs.countBSONContainingSubset(BSON("id" << 13985904 << "attr"
+                                                 << BSON("path" << "a" << "stage" << BSONUndefined
+                                                                << "expression" << BSONUndefined))),
+        1);
+    ASSERT_EQ(
+        logs.countBSONContainingSubset(BSON("id" << 13985904 << "attr" << BSON("path" << "e"))), 1);
+}
+
 TEST_F(PipelineDependencyGraphTest, SubPipelineLookupHasSubGraph) {
     setPipeline(R"([{$lookup: {
         from: "coll_b",
