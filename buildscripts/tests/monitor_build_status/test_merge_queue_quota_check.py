@@ -6,6 +6,7 @@ import itertools
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -594,6 +595,167 @@ class TestMainWiresTheAuthorIn(unittest.TestCase):
                 self.run_main(commit_message="SERVER-1 Update profiling data (#123)")
 
         self.assertEqual(mock_evaluate.call_args.kwargs["automation_authors"], frozenset())
+
+
+class TestSquashHeadline(unittest.TestCase):
+    """The squash headline is the first line; anything that fails is None."""
+
+    def _stub_api(self, message):
+        module = MagicMock()
+        module.get_non_merge_queue_squashed_commits.return_value = [MagicMock(message=message)]
+        return module
+
+    def test_returns_the_first_line_of_the_squash_message(self):
+        module = MagicMock()
+        module.get_non_merge_queue_squashed_commits.return_value = [
+            MagicMock(message="SERVER-1 Real headline (#123)\nBody text")
+        ]
+        with patch.dict(sys.modules, {"buildscripts.validate_commit_message": module}):
+            self.assertEqual(
+                under_test.squash_headline("123", "tok", "10gen", "mongo"),
+                "SERVER-1 Real headline (#123)",
+            )
+
+    def test_passes_the_arguments_to_the_api(self):
+        module = MagicMock()
+        module.get_non_merge_queue_squashed_commits.return_value = []
+        with patch.dict(sys.modules, {"buildscripts.validate_commit_message": module}):
+            under_test.squash_headline("123", "tok", "10gen", "mongo")
+        module.get_non_merge_queue_squashed_commits.assert_called_once_with(
+            "10gen", "mongo", 123, "tok"
+        )
+
+    def test_a_fetch_failure_returns_none(self):
+        module = MagicMock()
+        module.get_non_merge_queue_squashed_commits.side_effect = RuntimeError("rate limited")
+        with patch.dict(sys.modules, {"buildscripts.validate_commit_message": module}):
+            self.assertIsNone(under_test.squash_headline("123", "tok", "10gen", "mongo"))
+
+    def test_no_token_returns_none_without_touching_the_api(self):
+        module = MagicMock()
+        with patch.dict(sys.modules, {"buildscripts.validate_commit_message": module}):
+            self.assertIsNone(under_test.squash_headline("123", None, "10gen", "mongo"))
+        module.get_non_merge_queue_squashed_commits.assert_not_called()
+
+
+class TestProjectSkip(unittest.TestCase):
+    """The gate runs on master, and on any project's merge queue; PRs elsewhere pass.
+
+    Runs use dry_run=False, so an over-quota verdict returns 1 - the tests fail
+    if the skip is removed.
+    """
+
+    def setUp(self):
+        blocked = (
+            under_test.Finding(under_test.Verdict.BLOCK, "over-quota", "team over hot quota"),
+            MagicMock(),
+        )
+        mocks = {
+            "CodeLockdownConfig": MagicMock(),
+            "JiraClient": MagicMock(),
+            "JiraAuth": MagicMock(),
+            "approved_emails": MagicMock(return_value=frozenset()),
+            "enable_logging": MagicMock(),
+            "evaluate": MagicMock(return_value=blocked),
+            "read_commit": MagicMock(return_value=("SERVER-1 Update profiling data (#123)", None)),
+        }
+        for name, mock_value in mocks.items():
+            patcher = patch.object(under_test, name, mock_value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.evaluate_mock = mocks["evaluate"]
+
+    @staticmethod
+    def run_main(**kwargs):
+        """main() prints the audit and the skip line; keep it out of the output."""
+        kwargs.setdefault("dry_run", False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return under_test.main(**kwargs)
+
+    def test_a_non_master_pr_passes_without_evaluating(self):
+        env = {"PROJECT": "mongodb-mongo-v9.0", "REQUESTER": "github_pr"}
+        with patch.dict(os.environ, env, clear=False):
+            with patch.object(under_test, "evaluate", side_effect=RuntimeError) as mock_evaluate:
+                self.assertEqual(self.run_main(), 0)
+        mock_evaluate.assert_not_called()
+
+    def test_a_non_master_pr_never_blocks_even_over_quota(self):
+        # evaluate returns BLOCK here; the skip happens before it runs.
+        env = {"PROJECT": "mongodb-mongo-v9.0", "REQUESTER": "github_pr"}
+        with patch.dict(os.environ, env, clear=False):
+            self.assertEqual(self.run_main(), 0)
+
+    def test_a_pr_run_decides_on_the_squash_headline(self):
+        env = {
+            "PROJECT": "mongodb-mongo-master",
+            "REQUESTER": "github_pr",
+            "PR_NUMBER": "123",
+            "GITHUB_TOKEN": "tok",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with patch.object(
+                under_test,
+                "squash_headline",
+                return_value="SERVER-1 Real headline (#123)",
+            ) as mock_headline:
+                with patch.object(
+                    under_test, "evaluate", return_value=(under_test.FAILED, None)
+                ) as mock_evaluate:
+                    self.assertEqual(self.run_main(), 0)
+        mock_headline.assert_called_once_with("123", "tok", "10gen", "mongo")
+        self.assertEqual(mock_evaluate.call_args.args[0], "SERVER-1 Real headline (#123)")
+
+    def test_a_merge_queue_run_never_fetches_the_headline(self):
+        env = {"PROJECT": "mongodb-mongo-master", "REQUESTER": "github_merge_queue"}
+        with patch.dict(os.environ, env, clear=False):
+            with patch.object(under_test, "squash_headline") as mock_headline:
+                self.assertEqual(self.run_main(), 1)
+        mock_headline.assert_not_called()
+
+    def test_the_fetch_is_skipped_when_the_requester_is_unset(self):
+        env = {"PROJECT": "mongodb-mongo-master"}
+        with patch.dict(os.environ, env, clear=False):
+            os.environ.pop("REQUESTER", None)
+            with patch.object(under_test, "squash_headline") as mock_headline:
+                self.assertEqual(self.run_main(), 1)
+        mock_headline.assert_not_called()
+
+    def test_a_failed_fetch_falls_back_to_the_commit_subject(self):
+        env = {"PROJECT": "mongodb-mongo-master", "REQUESTER": "github_pr"}
+        with patch.dict(os.environ, env, clear=False):
+            with patch.object(under_test, "squash_headline", return_value=None):
+                with patch.object(
+                    under_test, "evaluate", return_value=(under_test.FAILED, None)
+                ) as mock_evaluate:
+                    self.assertEqual(self.run_main(), 0)
+        self.assertEqual(mock_evaluate.call_args.args[0], "SERVER-1 Update profiling data (#123)")
+
+    def test_a_merge_queue_run_on_a_release_branch_evaluates(self):
+        # A project can gain a merge queue later; it should be protected then.
+        # Over quota, the merge-queue run is blocked - that is the gate working.
+        env = {"PROJECT": "mongodb-mongo-v9.0", "REQUESTER": "github_merge_queue"}
+        with patch.dict(os.environ, env, clear=False):
+            self.assertEqual(self.run_main(), 1)
+
+    def test_a_merge_queue_run_on_the_master_project_evaluates(self):
+        env = {"PROJECT": "mongodb-mongo-master", "REQUESTER": "github_merge_queue"}
+        with patch.dict(os.environ, env, clear=False):
+            self.assertEqual(self.run_main(), 1)
+
+    def test_a_non_pr_non_merge_requester_on_a_release_branch_evaluates(self):
+        # Cron and friends are not the PR surface the skip exists for.
+        env = {"PROJECT": "mongodb-mongo-v9.0", "REQUESTER": "cron"}
+        with patch.dict(os.environ, env, clear=False):
+            self.assertEqual(self.run_main(), 1)
+
+    def test_the_master_project_evaluates(self):
+        with patch.dict(os.environ, {"PROJECT": "mongodb-mongo-master"}, clear=False):
+            self.assertEqual(self.run_main(), 1)
+
+    def test_an_unset_project_behaves_as_today(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PROJECT", None)
+            self.assertEqual(self.run_main(), 1)
 
 
 class TestEnforceRequested(unittest.TestCase):

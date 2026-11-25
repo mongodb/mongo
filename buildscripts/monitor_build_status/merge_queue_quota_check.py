@@ -58,6 +58,10 @@ GITHUB_API = "https://api.github.com"
 CODE_LOCKDOWN_CONFIG = "etc/code_lockdown.yml"
 EXCEPTIONS_CONFIG = "etc/block_on_red_exceptions.yml"
 JIRA_SERVER = "https://jira.mongodb.org"
+MASTER_PROJECT = "mongodb-mongo-master"
+PR_REQUESTER = "github_pr"
+GITHUB_ORG = "10gen"
+GITHUB_REPO = "mongo"
 
 
 class Verdict(Enum):
@@ -154,6 +158,30 @@ def read_commit(revision: str | None = None) -> tuple[str, str | None]:
         return "", None
     subject, _, author = output.partition("\n")
     return subject, author.strip() or None
+
+
+def squash_headline(
+    pr_number: str | int | None,
+    github_token: str | None,
+    github_org: str,
+    github_repo: str,
+) -> str | None:
+    """The headline GitHub will use when the PR squashes; None on any failure."""
+    if not pr_number or not github_token:
+        return None
+    try:
+        from buildscripts.validate_commit_message import get_non_merge_queue_squashed_commits
+
+        commits = get_non_merge_queue_squashed_commits(
+            github_org, github_repo, int(pr_number), github_token
+        )
+        return commits[0].message.splitlines()[0]
+    except Exception as exc:  # noqa: BLE001 - fail open, but never silently
+        LOGGER.warning(
+            "could not fetch the squash headline; deciding on the checked-out subject",
+            error=str(exc),
+        )
+        return None
 
 
 def pull_request_from_subject(subject: str) -> int | None:
@@ -565,13 +593,40 @@ def main(
     revision: str | None = None,
     dry_run: bool = True,
     verdict_file: str | None = None,
+    project: str | None = None,
+    requester: str | None = None,
+    pr_number: str | None = None,
+    github_token: str | None = None,
+    github_org: str | None = None,
+    github_repo: str | None = None,
 ) -> int:
     enable_logging(verbose=False)
+    # The gate was announced for the master branch only. Only PR runs can be
+    # steered away from it: a project that gains a merge queue later should be
+    # protected too, and any other requester is not a merge a human asked for.
+    # A release-branch run must pass, never fail.
+    project = project or os.environ.get("PROJECT")
+    requester = requester or os.environ.get("REQUESTER")
+    pr_number = pr_number or os.environ.get("PR_NUMBER")
+    github_token = github_token or os.environ.get("GITHUB_TOKEN")
+    github_org = github_org or os.environ.get("GITHUB_ORG", GITHUB_ORG)
+    github_repo = github_repo or os.environ.get("GITHUB_REPO", GITHUB_REPO)
+    if requester == PR_REQUESTER and project and project != MASTER_PROJECT:
+        print(f"  skipping: the gate runs on {MASTER_PROJECT} only, not {project}")
+        return 0
+    # On a PR run the checkout is the PR's last commit; decide on the headline
+    # the merge queue will squash to. A failed fetch falls back to the
+    # checked-out subject.
+    if requester == PR_REQUESTER:
+        headline = squash_headline(pr_number, github_token, github_org, github_repo)
+        if headline:
+            commit_message = headline
+    # One read of the commit: the author for the automation exemption, and the
+    # subject to decide on when none was passed in by hand.
+    subject, author = read_commit(revision)
+    commit_message = commit_message.splitlines()[0] if commit_message else subject
+
     try:
-        # One read of the commit: the author for the automation exemption, and
-        # the subject to decide on when none was passed in by hand.
-        subject, author = read_commit(revision)
-        commit_message = commit_message.splitlines()[0] if commit_message else subject
         config = CodeLockdownConfig.from_yaml_config(CODE_LOCKDOWN_CONFIG)
         finding, facts = evaluate(
             commit_message,
