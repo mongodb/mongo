@@ -1421,8 +1421,8 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildFetch(const Query
     // forward child slots or consume prefetched documents.
     // TODO SERVER-139289: Support batched fetches on time-series collections.
     // TODO SERVER-139290: Support batched fetches on generic clustered collections.
-    const bool batched = root->getType() == STAGE_BATCHED_FETCH && !forwardingReqs.size() &&
-        !collection->isClustered() && !mayHaveFetchOrCollScanDescendants;
+    const bool batched = fn->batchingHint == FetchNode::BatchingHint::kAllowBatching &&
+        !forwardingReqs.size() && !collection->isClustered() && !mayHaveFetchOrCollScanDescendants;
     if (batched) {
         childReqs.clear(kSnapshotId).clear(kIndexIdent).clear(kIndexKey).clear(kIndexKeyPattern);
     }
@@ -3889,7 +3889,6 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::build(const QuerySolut
         {STAGE_VIRTUAL_SCAN, &SlotBasedStageBuilder::buildVirtualScan},
         {STAGE_IXSCAN, &SlotBasedStageBuilder::buildIndexScan},
         {STAGE_FETCH, &SlotBasedStageBuilder::buildFetch},
-        {STAGE_BATCHED_FETCH, &SlotBasedStageBuilder::buildFetch},
         {STAGE_LIMIT, &SlotBasedStageBuilder::buildLimit},
         {STAGE_MATCH, &SlotBasedStageBuilder::buildMatch},
         {STAGE_UNWIND, &SlotBasedStageBuilder::buildUnwind},

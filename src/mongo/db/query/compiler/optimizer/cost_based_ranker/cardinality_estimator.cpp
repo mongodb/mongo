@@ -841,6 +841,11 @@ CEResult CardinalityEstimator::estimateIXScanNode(const IndexScanNode* node) {
 }
 
 CEResult CardinalityEstimator::estimate(const FetchNode* node) {
+    // TODO SERVER-136666: Support estimation for batched fetches.
+    if (node->batchingHint == FetchNode::BatchingHint::kAllowBatching) {
+        return Status(ErrorCodes::UnsupportedCbrNode, "encountered a fetch with a batching hint");
+    }
+
     QSNEstimate est;
 
     tassert(

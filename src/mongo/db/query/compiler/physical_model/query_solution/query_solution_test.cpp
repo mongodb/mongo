@@ -123,32 +123,24 @@ TEST(QuerySolutionTest, BatchedIndexScanFetchEligibilityDefaultsToFalse) {
     ASSERT_FALSE(solution.eligibleForBatchedIndexScanFetch);
 }
 
-TEST(QuerySolutionTest, BatchedFetchConversionPreservesBaseFieldsAndMovesChild) {
+TEST(QuerySolutionTest, FetchClonePreservesBatchingHint) {
     const auto nss = NamespaceString::createNamespaceString_forTest("db.main");
     auto child = std::make_unique<IndexScanNode>(nss, buildSimpleIndexEntry(BSON("a" << 1)));
-    const auto* originalChild = child.get();
-    auto filter = std::make_unique<EqualityMatchExpression>("a"sv, Value(1));
-    const auto* originalFilter = filter.get();
     FetchNode fetch{std::move(child), nss};
-    fetch.filter = std::move(filter);
-    fetch.hitScanLimit = true;
-    fetch.setDistribution(DistributionDesc::roundRobin());
-
-    BatchedFetchNode batchedFetch{std::move(fetch)};
-
-    ASSERT_EQ(batchedFetch.getType(), STAGE_BATCHED_FETCH);
-    ASSERT_EQ(batchedFetch.nss, nss);
-    ASSERT_EQ(batchedFetch.children.size(), 1U);
-    ASSERT_EQ(batchedFetch.children[0].get(), originalChild);
-    ASSERT_EQ(batchedFetch.filter.get(), originalFilter);
-    ASSERT_TRUE(batchedFetch.hitScanLimit);
-    ASSERT_TRUE(batchedFetch.distribution() == DistributionDesc::roundRobin());
+    ASSERT_EQ(fetch.batchingHint, FetchNode::BatchingHint::kDisallow);
+    for (auto hint :
+         {FetchNode::BatchingHint::kDisallow, FetchNode::BatchingHint::kAllowBatching}) {
+        fetch.batchingHint = hint;
+        auto clone = fetch.clone();
+        ASSERT_EQ(clone->getType(), STAGE_FETCH);
+        ASSERT_EQ(static_cast<const FetchNode&>(*clone).batchingHint, hint);
+    }
 }
 
 TEST(QuerySolutionTest, BatchedFetchProvidesFetchedFields) {
     const auto nss = NamespaceString::createNamespaceString_forTest("db.main");
     auto child = std::make_unique<IndexScanNode>(nss, buildSimpleIndexEntry(BSON("a" << 1)));
-    BatchedFetchNode fetch{std::move(child), nss};
+    FetchNode fetch{std::move(child), nss, FetchNode::BatchingHint::kAllowBatching};
     fetch.computeProperties();
 
     ASSERT_TRUE(fetch.fetched());
@@ -156,18 +148,18 @@ TEST(QuerySolutionTest, BatchedFetchProvidesFetchedFields) {
     ASSERT_EQ(fetch.getFieldAvailability("b"), FieldAvailability::kFullyProvided);
 }
 
-TEST(QuerySolutionTest, BatchedFetchHasDistinctStageName) {
+TEST(QuerySolutionTest, BatchingHintDoesNotChangeFetchStageNameOrHash) {
     const auto nss = NamespaceString::createNamespaceString_forTest("db.main");
     auto child = std::make_unique<IndexScanNode>(nss, buildSimpleIndexEntry(BSON("a" << 1)));
     FetchNode orderedFetch{child->clone(), nss};
-    BatchedFetchNode batchedFetch{std::move(child), nss};
+    FetchNode batchedFetch{std::move(child), nss, FetchNode::BatchingHint::kAllowBatching};
 
     ASSERT_EQ(nodeStageTypeToString(&orderedFetch), "FETCH"sv);
-    ASSERT_EQ(nodeStageTypeToString(&batchedFetch), "BATCHED_FETCH"sv);
-    ASSERT_EQ(nodeStageTypeToString(&batchedFetch, true), "BATCHED_FETCH"sv);
+    ASSERT_EQ(nodeStageTypeToString(&batchedFetch), "FETCH"sv);
+    ASSERT_EQ(nodeStageTypeToString(&batchedFetch, true), "FETCH"sv);
     ASSERT_EQ(orderedFetch.toString().find("FETCH\n"), 0u);
-    ASSERT_EQ(batchedFetch.toString().find("BATCHED_FETCH\n"), 0u);
-    ASSERT_NE(absl::Hash<QuerySolutionNode>{}(orderedFetch),
+    ASSERT_EQ(batchedFetch.toString().find("FETCH\n"), 0u);
+    ASSERT_EQ(absl::Hash<QuerySolutionNode>{}(orderedFetch),
               absl::Hash<QuerySolutionNode>{}(batchedFetch));
 }
 
@@ -178,7 +170,7 @@ TEST(QuerySolutionTest, OnlyOrderedFetchPreservesProvidedSorts) {
     scan->bounds.isSimpleRange = true;
     scan->bounds.startKey = BSON("a" << 1 << "b" << 1);
     scan->bounds.endKey = BSON("a" << 1 << "b" << 2);
-    BatchedFetchNode batchedFetch{scan->clone(), nss};
+    FetchNode batchedFetch{scan->clone(), nss, FetchNode::BatchingHint::kAllowBatching};
     FetchNode fetch{std::move(scan), nss};
     fetch.computeProperties();
     batchedFetch.computeProperties();
@@ -195,7 +187,7 @@ TEST(QuerySolutionTest, OnlyOrderedFetchPreservesDiskLocOrder) {
     scan->bounds.isSimpleRange = true;
     scan->bounds.startKey = BSON("a" << 1);
     scan->bounds.endKey = BSON("a" << 1);
-    BatchedFetchNode batchedFetch{scan->clone(), nss};
+    FetchNode batchedFetch{scan->clone(), nss, FetchNode::BatchingHint::kAllowBatching};
     FetchNode fetch{std::move(scan), nss};
     fetch.computeProperties();
     batchedFetch.computeProperties();

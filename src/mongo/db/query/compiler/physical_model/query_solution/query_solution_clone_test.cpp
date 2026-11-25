@@ -184,7 +184,6 @@ private:
             case STAGE_VIRTUAL_SCAN:
             case STAGE_IXSCAN:
             case STAGE_FETCH:
-            case STAGE_BATCHED_FETCH:
             case STAGE_MATCH:
             case STAGE_OR:
             case STAGE_TEXT_OR:
@@ -411,8 +410,6 @@ private:
         });
         addMaker(STAGE_FETCH,
                  [this] { return std::make_unique<FetchNode>(makeIndexScan(), _nss); });
-        addMaker(STAGE_BATCHED_FETCH,
-                 [this] { return std::make_unique<BatchedFetchNode>(makeIndexScan(), _nss); });
         addMaker(STAGE_IXSCAN, [this] { return makeIndexScan(); });
         addMaker(STAGE_RETURN_KEY, [this] {
             return std::make_unique<ReturnKeyNode>(

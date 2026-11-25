@@ -70,11 +70,11 @@ using std::unique_ptr;
 using std::vector;
 namespace {
 
-bool analyzeBatchedFetchEligibility(std::unique_ptr<QuerySolutionNode>& root,
+bool analyzeBatchedFetchEligibility(QuerySolutionNode& root,
                                     bool consumerIgnoresOrder,
                                     const MatchExpression& fullPredicate,
                                     bool rewriteEnabled) {
-    const auto type = root->getType();
+    const auto type = root.getType();
     if (isSortStageType(type)) {
         // Blocking sorts, including top-k sorts, consume all input and establish their own order.
         // Reordering input may change which tied documents are returned, but ties are unordered.
@@ -88,28 +88,27 @@ bool analyzeBatchedFetchEligibility(std::unique_ptr<QuerySolutionNode>& root,
         consumerIgnoresOrder = false;
     }
     if (type == STAGE_FETCH) {
-        tassert(13611500, "FETCH must have exactly one child", root->children.size() == 1);
-        if (consumerIgnoresOrder && root->children[0]->getType() == STAGE_IXSCAN) {
-            auto* scan = static_cast<IndexScanNode*>(root->children[0].get());
+        tassert(13611500, "FETCH must have exactly one child", root.children.size() == 1);
+        if (consumerIgnoresOrder && root.children[0]->getType() == STAGE_IXSCAN) {
+            auto* scan = static_cast<IndexScanNode*>(root.children[0].get());
             // TODO SERVER-138141 Investigate supporting partial indexes
             if (!scan->filter && !scan->index.multikey && !scan->addKeyMetadata &&
                 !scan->index.filterExpr) {
                 if (rewriteEnabled) {
-                    auto* fetch = static_cast<FetchNode*>(root.get());
+                    auto& fetch = static_cast<FetchNode&>(root);
+                    fetch.batchingHint = FetchNode::BatchingHint::kAllowBatching;
                     scan->allowBatching = true;
-                    auto batchedFetch = std::make_unique<BatchedFetchNode>(std::move(*fetch));
                     // Documents may change after the index scan yields, so recheck the entire
                     // predicate rather than just the residual filter (see SERVER-16750).
-                    batchedFetch->filter = fullPredicate.clone();
-                    root = std::move(batchedFetch);
+                    fetch.filter = fullPredicate.clone();
                 }
                 return true;
             }
         }
     }
-    for (auto& child : root->children) {
+    for (auto& child : root.children) {
         if (analyzeBatchedFetchEligibility(
-                child, consumerIgnoresOrder, fullPredicate, rewriteEnabled)) {
+                *child, consumerIgnoresOrder, fullPredicate, rewriteEnabled)) {
             return true;
         }
     }
@@ -118,7 +117,7 @@ bool analyzeBatchedFetchEligibility(std::unique_ptr<QuerySolutionNode>& root,
 
 bool attemptConvertToBatchedFetch(const CanonicalQuery& query,
                                   const QueryPlannerParams& params,
-                                  std::unique_ptr<QuerySolutionNode>& root) {
+                                  QuerySolutionNode& root) {
     // Count and distinct plans retain ordinary FETCH nodes for specialized scan rewrites.
     // TODO SERVER-137225: Remove isCountLike() check.
     if (query.isCountLike() || query.getDistinct()) {
@@ -1894,9 +1893,8 @@ std::unique_ptr<QuerySolution> QueryPlannerAnalysis::analyzeDataAccess(
 
     solnRoot = tryPushdownProjectBeneathSort(std::move(solnRoot));
 
-    // Replace nodes before setRoot() assigns their IDs and before the aggregation pipeline is
-    // attached.
-    soln->eligibleForBatchedIndexScanFetch = attemptConvertToBatchedFetch(query, params, solnRoot);
+    // Decide on batching before attaching the aggregation pipeline.
+    soln->eligibleForBatchedIndexScanFetch = attemptConvertToBatchedFetch(query, params, *solnRoot);
 
     QueryPlannerAnalysis::removeImpreciseInternalExprFilters(params, *solnRoot);
 

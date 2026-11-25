@@ -199,21 +199,25 @@ public:
         add(makeFetch(makeIxScan()),
             {AccessPathCounter::kIxscanFetch, AccessPathCounter::kBtreeIxscan});
         // Batched fetches are still fetched access paths, not covered index scans.
-        add(std::make_unique<BatchedFetchNode>(makeIxScan(), _nss),
+        add(std::make_unique<FetchNode>(
+                makeIxScan(), _nss, FetchNode::BatchingHint::kAllowBatching),
             {AccessPathCounter::kIxscanFetch, AccessPathCounter::kBtreeIxscan});
-        // Eligibility is planning metadata, independent of whether the FETCH was rewritten.
+        // Eligibility is planning metadata, independent of whether FETCH has a batching hint.
         add(makeFetch(makeIxScan()),
             {AccessPathCounter::kIxscanFetch,
              AccessPathCounter::kBtreeIxscan,
              AccessPathCounter::kBatchedIndexScanFetchEligible},
             true);
-        add(std::make_unique<BatchedFetchNode>(makeIxScan(), _nss),
+        add(std::make_unique<FetchNode>(
+                makeIxScan(), _nss, FetchNode::BatchingHint::kAllowBatching),
             {AccessPathCounter::kIxscanFetch,
              AccessPathCounter::kBtreeIxscan,
              AccessPathCounter::kBatchedIndexScanFetchEligible},
             true);
         // Fetch depth must be restored before visiting a covered sibling.
-        add(makeOr(std::make_unique<BatchedFetchNode>(makeIxScan(), _nss), makeIxScan()),
+        add(makeOr(std::make_unique<FetchNode>(
+                       makeIxScan(), _nss, FetchNode::BatchingHint::kAllowBatching),
+                   makeIxScan()),
             {AccessPathCounter::kIxscanFetch,
              AccessPathCounter::kCoveredIxscan,
              AccessPathCounter::kBtreeIxscan});
@@ -459,8 +463,9 @@ TEST_F(PlanAccessPathCountersTest, ExpectedAccessPathCounters) {
 }
 
 TEST_F(PlanAccessPathCountersTest, BatchingEligibilityIsCountedOncePerPlan) {
-    auto solution = makePlan(
-        makeOr(makeFetch(makeIxScan()), std::make_unique<BatchedFetchNode>(makeIxScan(), _nss)));
+    auto solution = makePlan(makeOr(
+        makeFetch(makeIxScan()),
+        std::make_unique<FetchNode>(makeIxScan(), _nss, FetchNode::BatchingHint::kAllowBatching)));
     ASSERT_FALSE(analyzePlanShapeForCounters(*solution).accessPathCounts.test(
         AccessPathCounter::kBatchedIndexScanFetchEligible));
     solution->eligibleForBatchedIndexScanFetch = true;

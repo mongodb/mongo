@@ -151,7 +151,6 @@ void QsnNodeCountAnalyzer::preVisit(const QuerySolutionNode& node) {
         // to QsnNodeCounter. Otherwise, please add it to this list as an untracked type.
         case STAGE_EXCHANGE:
         case STAGE_BATCHED_DELETE:
-        case STAGE_BATCHED_FETCH:
         case STAGE_CACHED_PLAN:
         case STAGE_COLLSCAN_MULTI_RANGE:
         case STAGE_COUNT:

@@ -293,11 +293,13 @@ public:
         add(makeFetch(makeIxScan(), /*withFilter=*/true),
             {QsnNodeCounter::kFetchWithFilter, QsnNodeCounter::kIxscanNoFilter});
 
-        // Batched fetches are not tracked yet, but their children are still counted.
-        add(std::make_unique<BatchedFetchNode>(makeIxScan(), _nss),
-            {QsnNodeCounter::kIxscanNoFilter});
-        add(addFilter(std::make_unique<BatchedFetchNode>(makeIxScan(), _nss)),
-            {QsnNodeCounter::kIxscanNoFilter});
+        // A batching hint does not change how a FETCH node is counted.
+        add(std::make_unique<FetchNode>(
+                makeIxScan(), _nss, FetchNode::BatchingHint::kAllowBatching),
+            {QsnNodeCounter::kFetchNoFilter, QsnNodeCounter::kIxscanNoFilter});
+        add(addFilter(std::make_unique<FetchNode>(
+                makeIxScan(), _nss, FetchNode::BatchingHint::kAllowBatching)),
+            {QsnNodeCounter::kFetchWithFilter, QsnNodeCounter::kIxscanNoFilter});
 
         // Index intersection nodes.
         add(makeAndHash(), {QsnNodeCounter::kAndHashNoFilter, QsnNodeCounter::kIxscanNoFilter});

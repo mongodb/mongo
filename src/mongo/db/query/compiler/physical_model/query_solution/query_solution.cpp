@@ -827,17 +827,7 @@ void FetchNode::appendToString(str::stream* ss, int indent) const {
 }
 
 std::unique_ptr<QuerySolutionNode> FetchNode::clone() const {
-    auto copy = std::make_unique<FetchNode>(this->nss);
-    cloneBaseData(copy.get());
-    return copy;
-}
-
-//
-// BatchedFetchNode
-//
-
-std::unique_ptr<QuerySolutionNode> BatchedFetchNode::clone() const {
-    auto copy = std::make_unique<BatchedFetchNode>(this->nss);
+    auto copy = std::make_unique<FetchNode>(nss, batchingHint);
     cloneBaseData(copy.get());
     return copy;
 }

@@ -912,10 +912,14 @@ struct MergeSortNode : public QuerySolutionNodeWithSortSet {
 };
 
 struct FetchNode : public QuerySolutionNode {
-    explicit FetchNode(NamespaceString nss) : nss(std::move(nss)) {}
-    FetchNode(std::unique_ptr<QuerySolutionNode> child, NamespaceString nss)
-        : QuerySolutionNode(std::move(child)), nss(std::move(nss)) {}
-    FetchNode(FetchNode&&) noexcept = default;
+    enum class BatchingHint { kDisallow, kAllowBatching };
+
+    explicit FetchNode(NamespaceString nss, BatchingHint batchingHint = BatchingHint::kDisallow)
+        : nss(std::move(nss)), batchingHint(batchingHint) {}
+    FetchNode(std::unique_ptr<QuerySolutionNode> child,
+              NamespaceString nss,
+              BatchingHint batchingHint = BatchingHint::kDisallow)
+        : QuerySolutionNode(std::move(child)), nss(std::move(nss)), batchingHint(batchingHint) {}
     ~FetchNode() override {}
 
     StageType getType() const override {
@@ -931,40 +935,18 @@ struct FetchNode : public QuerySolutionNode {
         return FieldAvailability::kFullyProvided;
     }
     bool sortedByDiskLoc() const override {
-        return children[0]->sortedByDiskLoc();
+        return batchingHint == BatchingHint::kDisallow && children[0]->sortedByDiskLoc();
     }
     const ProvidedSortSet& providedSorts() const override {
-        return children[0]->providedSorts();
+        return batchingHint == BatchingHint::kAllowBatching ? kEmptySet
+                                                            : children[0]->providedSorts();
     }
 
     std::unique_ptr<QuerySolutionNode> clone() const override;
 
     NamespaceString nss;
-};
-
-/**
- * A fetch that may return records in a different order from its child, allowing batched execution.
- * TODO SERVER-136309: Build batched index scan + fetch SBE plans for this node.
- * TODO SERVER-136310: Build batched index scan + fetch Classic plans for this node.
- */
-struct BatchedFetchNode : public FetchNode {
-    using FetchNode::FetchNode;
-
-    // Move the entire base node so conversion preserves its fields and owns the same subtree.
-    explicit BatchedFetchNode(FetchNode&& fetch) noexcept : FetchNode(std::move(fetch)) {}
-
-    StageType getType() const override {
-        return STAGE_BATCHED_FETCH;
-    }
-
-    bool sortedByDiskLoc() const override {
-        return false;
-    }
-    const ProvidedSortSet& providedSorts() const override {
-        return kEmptySet;
-    }
-
-    std::unique_ptr<QuerySolutionNode> clone() const final;
+    // The execution engine may honor this hint and batch the fetch, which can reorder records.
+    BatchingHint batchingHint;
 };
 
 struct [[MONGO_MOD_NEEDS_REPLACEMENT]] IndexScanNode : public QuerySolutionNodeWithSortSet {

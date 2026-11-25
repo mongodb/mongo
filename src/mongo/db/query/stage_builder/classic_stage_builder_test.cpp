@@ -258,7 +258,8 @@ TEST_F(ClassicStageBuilderTest, BatchedIndexScanFetchLowersToScalarStagesAndPopu
     auto idxScan = std::make_unique<IndexScanNode>(kNss, buildSimpleIndexEntry(BSON("a" << 1)));
     idxScan->allowBatching = true;
     auto* idxScanPtr = idxScan.get();
-    auto fetch = std::make_unique<BatchedFetchNode>(std::move(idxScan), kNss);
+    auto fetch = std::make_unique<FetchNode>(
+        std::move(idxScan), kNss, FetchNode::BatchingHint::kAllowBatching);
     auto* fetchPtr = fetch.get();
     auto querySolution = makeQuerySolution(std::move(fetch));
 

@@ -67,6 +67,11 @@ protected:
         return scan;
     }
 
+    std::unique_ptr<FetchNode> makeBatchedFetch(std::unique_ptr<QuerySolutionNode> child) {
+        return std::make_unique<FetchNode>(
+            std::move(child), _nss, FetchNode::BatchingHint::kAllowBatching);
+    }
+
     auto buildPlan(std::unique_ptr<QuerySolutionNode> root) {
         auto coll = acquireTestCollection();
         MultipleCollectionAccessor colls{coll};
@@ -99,8 +104,7 @@ protected:
 
 TEST_F(BatchedScanBuilderTest, BatchedFetchConsumesRecordIdBlocks) {
     createTestCollection();
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(makeScan(), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(makeScan()));
     ASSERT_TRUE(dynamic_cast<sbe::UnorderedFetchStage*>(stage.get()));
     auto stats = stage->getStats(true);
     ASSERT_EQ(stats->debugInfo["maxRecordIdBatchCount"].numberLong(), 1'000'000);
@@ -129,8 +133,7 @@ TEST_F(BatchedScanBuilderTest, MultipleBatchesReturnEveryMatchingRecord) {
     createCollection(docs, BSON("a" << 1));
     auto scan = makeScan();
     scan->bounds.fields[0].intervals = {Interval(BSON("" << 1 << "" << 300), true, true)};
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     auto stats = stage->getStats(true);
     ASSERT_EQ(stats->debugInfo["maxRecordIdBatchCount"].numberLong(), 5);
@@ -147,8 +150,7 @@ TEST_F(BatchedScanBuilderTest, BatchSizeKnobsAllowOneRecordPerBatch) {
     createCollection(
         {BSON("_id" << 0 << "a" << 1), BSON("_id" << 1 << "a" << 2), BSON("_id" << 2 << "a" << 3)},
         BSON("a" << 1));
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(makeScan(), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(makeScan()));
     auto stats = stage->getStats(true);
     ASSERT_EQ(stats->debugInfo["maxRecordIdBatchCount"].numberLong(), 1);
     ASSERT_EQ(stats->children[0]->debugInfo["maxIndexKeyBatchCount"].numberLong(), 1);
@@ -163,8 +165,7 @@ TEST_F(BatchedScanBuilderTest, ReverseSingleIntervalBoundsUseBatchedFetch) {
     scan->direction = -1;
     scan->bounds.fields[0].intervals = {Interval(BSON("" << 3 << "" << 1), false, true)};
     scan->computeProperties();
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     ASSERT_EQ(print(*stage).find("batched_ixseek"), std::string::npos);
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     ASSERT_EQ(executePlan(*stage, data, slots), (std::vector<int>{0, 1}));
@@ -182,8 +183,7 @@ TEST_F(BatchedScanBuilderTest, ReverseSimpleRangeBoundsUseBatchedFetch) {
     scan->bounds.endKey = BSON("" << 1);
     scan->bounds.boundInclusion = BoundInclusion::kIncludeEndKeyOnly;
     scan->computeProperties();
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     auto explain = print(*stage);
     ASSERT_EQ(explain.find("batched_ix"), std::string::npos);
     ASSERT_STRING_CONTAINS(explain, "unordered_fetch");
@@ -205,8 +205,7 @@ TEST_F(BatchedScanBuilderTest, ReverseParameterizedBoundsUseBatchedFetch) {
     scan->iets.emplace_back(
         interval_evaluation_tree::IET::make<interval_evaluation_tree::ConstNode>(oil));
     scan->computeProperties();
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     auto explain = print(*stage);
     ASSERT_EQ(explain.find("batched_ix"), std::string::npos);
     ASSERT_STRING_CONTAINS(explain, "unordered_fetch");
@@ -225,8 +224,7 @@ TEST_F(BatchedScanBuilderTest, ReverseParameterizedBoundsUseBatchedFetch) {
 
 TEST_F(BatchedScanBuilderTest, BatchedFetchConsumesScalarRecordIds) {
     createTestCollection();
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(makeScan(false), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(makeScan(false)));
     ASSERT_TRUE(dynamic_cast<sbe::UnorderedFetchStage*>(stage.get()));
     ASSERT_EQ(print(*stage).find("batched_ix"), std::string::npos);
     ASSERT_EQ(print(*stage).find("block_to_row"), std::string::npos);
@@ -243,8 +241,7 @@ TEST_F(BatchedScanBuilderTest, ScalarRecordIdsFillMultipleFetchBatches) {
                       BSON("_id" << 3 << "a" << 2),
                       BSON("_id" << 4 << "a" << 1)},
                      BSON("a" << 1));
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(makeScan(false), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(makeScan(false)));
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     ASSERT_EQ(print(*stage).find("batched_ix"), std::string::npos);
     auto ids = executePlan(*stage, data, slots);
@@ -276,8 +273,7 @@ TEST_F(BatchedScanBuilderTest, SimpleRangeBounds) {
     scan->bounds.startKey = BSON("" << 1);
     scan->bounds.endKey = BSON("" << 3);
     scan->bounds.boundInclusion = BoundInclusion::kIncludeBothStartAndEndKeys;
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     ASSERT_STRING_CONTAINS(print(*stage), "batched_ixseek");
     ASSERT_EQ(executePlan(*stage, data, slots), std::vector<int>{0});
 }
@@ -291,8 +287,7 @@ TEST_F(BatchedScanBuilderTest, ReverseMultiIntervalBoundsUseBatchedFetch) {
     intervals.emplace_back(BSON("" << 5 << "" << 4), true, false);
     intervals.emplace_back(BSON("" << 2 << "" << 1), false, true);
     scan->computeProperties();
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     ASSERT_EQ(print(*stage).find("batched_ix"), std::string::npos);
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     ASSERT_EQ(print(*stage).find("block_to_row"), std::string::npos);
@@ -301,8 +296,8 @@ TEST_F(BatchedScanBuilderTest, ReverseMultiIntervalBoundsUseBatchedFetch) {
 
 TEST_F(BatchedScanBuilderTest, PrefetchedChildStaysScalar) {
     createTestCollection();
-    auto [slots, stage, data, expCtx] = buildPlan(
-        std::make_unique<BatchedFetchNode>(std::make_unique<FetchNode>(makeScan(), _nss), _nss));
+    auto [slots, stage, data, expCtx] =
+        buildPlan(makeBatchedFetch(std::make_unique<FetchNode>(makeScan(), _nss)));
     ASSERT_EQ(print(*stage).find("batched_"), std::string::npos);
     ASSERT_EQ(print(*stage).find("block_to_row"), std::string::npos);
     ASSERT_EQ(print(*stage), print(*stage->clone()));
@@ -313,7 +308,7 @@ TEST_F(BatchedScanBuilderTest, BatchedFetchConsumesScalarIndexDedupAndFilter) {
     auto scan = makeScan();
     scan->shouldDedup = true;
     scan->filter = std::make_unique<AlwaysFalseMatchExpression>();
-    auto fetch = std::make_unique<BatchedFetchNode>(std::move(scan), _nss);
+    auto fetch = makeBatchedFetch(std::move(scan));
     fetch->filter = std::make_unique<AlwaysFalseMatchExpression>();
     auto [slots, stage, data, expCtx] = buildPlan(std::move(fetch));
     auto explain = print(*stage);
@@ -330,7 +325,7 @@ TEST_F(BatchedScanBuilderTest, ReturnKeyUsesScalarStages) {
     auto scan = makeScan();
     scan->addKeyMetadata = true;
     auto [slots, stage, data, expCtx] = buildPlan(std::make_unique<ReturnKeyNode>(
-        std::make_unique<BatchedFetchNode>(std::move(scan), _nss), std::vector<FieldPath>{}));
+        makeBatchedFetch(std::move(scan)), std::vector<FieldPath>{}));
     ASSERT_EQ(print(*stage).find("batched_"), std::string::npos);
     ASSERT_EQ(print(*stage).find("block_to_row"), std::string::npos);
     ASSERT_EQ(print(*stage), print(*stage->clone()));
@@ -344,7 +339,7 @@ TEST_F(BatchedScanBuilderTest, ForwardedSortKeysUseScalarStages) {
     for (size_t i = 0; i < 2; ++i) {
         // A batched fetch can reorder records, so explicitly sort each branch before merging.
         merge->children.push_back(
-            std::make_unique<SortNodeDefault>(std::make_unique<BatchedFetchNode>(makeScan(), _nss),
+            std::make_unique<SortNodeDefault>(makeBatchedFetch(makeScan()),
                                               BSON("a" << 1),
                                               0,
                                               LimitSkipParameterization::Disabled,
@@ -364,8 +359,7 @@ TEST_F(BatchedScanBuilderTest, ParameterizedBatchedBoundsAreRegisteredAndBound) 
     scan->iets.emplace_back(
         interval_evaluation_tree::IET::make<interval_evaluation_tree::ConstNode>(
             scan->bounds.fields[0]));
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     ASSERT_EQ(data.staticData->indexBoundsEvaluationInfos.size(), 1u);
     const auto& info = data.staticData->indexBoundsEvaluationInfos[0];
     auto boundsSlots = std::get<ParameterizedIndexScanSlots::SingleIntervalPlan>(info.slots.slots);
@@ -402,8 +396,7 @@ TEST_F(BatchedScanBuilderTest, ParameterizedMultiIntervalBoundsUseBatchedFetch) 
     scan->iets.emplace_back(
         interval_evaluation_tree::IET::make<interval_evaluation_tree::ConstNode>(
             scan->bounds.fields[0]));
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     ASSERT_EQ(print(*stage).find("batched_ix"), std::string::npos);
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     ASSERT_EQ(data.staticData->indexBoundsEvaluationInfos.size(), 1u);
@@ -419,8 +412,7 @@ TEST_F(BatchedScanBuilderTest, ParameterizedMultiIntervalBoundsUseBatchedFetch) 
 
 TEST_F(BatchedScanBuilderTest, StringRecordIdsFallBackToScalarStages) {
     createTestCollection(true);
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(makeScan(), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(makeScan()));
     auto explain = print(*stage);
     ASSERT_EQ(explain.find("unordered_fetch"), std::string::npos);
     ASSERT_EQ(explain.find("batched_ix"), std::string::npos);
@@ -437,8 +429,7 @@ TEST_F(BatchedScanBuilderTest, BatchingDisabledLeavesScalarStagesUnchanged) {
 
 TEST_F(BatchedScanBuilderTest, TimeseriesCollectionFallsBackToScalarStages) {
     createTimeseriesTestCollection();
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(makeScan(), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(makeScan()));
     auto explain = print(*stage);
     ASSERT_EQ(explain.find("unordered_fetch"), std::string::npos);
     ASSERT_EQ(explain.find("batched_ix"), std::string::npos);
@@ -452,8 +443,7 @@ TEST_F(BatchedScanBuilderTest, TimeseriesCollectionWithParameterizedBoundsStaysS
     scan->iets.emplace_back(
         interval_evaluation_tree::IET::make<interval_evaluation_tree::ConstNode>(
             scan->bounds.fields[0]));
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     ASSERT_EQ(print(*stage).find("batched_ix"), std::string::npos);
     ASSERT_EQ(data.staticData->indexBoundsEvaluationInfos.size(), 1u);
     ASSERT_EQ(print(*stage).find("unordered_fetch"), std::string::npos);
@@ -465,8 +455,7 @@ TEST_F(BatchedScanBuilderTest, BatchedFetchConsumesScalarIndexDedup) {
                      BSON("a" << 1));
     auto scan = makeScan();
     scan->shouldDedup = true;
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     ASSERT_EQ(print(*stage).find("batched_ix"), std::string::npos);
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     ASSERT_EQ(print(*stage).find("block_to_row"), std::string::npos);
@@ -478,8 +467,7 @@ TEST_F(BatchedScanBuilderTest, BatchedFetchConsumesScalarIndexFilter) {
     createTestCollection();
     auto scan = makeScan();
     scan->filter = std::make_unique<AlwaysFalseMatchExpression>();
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(scan), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(scan)));
     ASSERT_EQ(print(*stage).find("batched_ix"), std::string::npos);
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     ASSERT_EQ(print(*stage).find("block_to_row"), std::string::npos);
@@ -489,7 +477,7 @@ TEST_F(BatchedScanBuilderTest, BatchedFetchConsumesScalarIndexFilter) {
 
 TEST_F(BatchedScanBuilderTest, FetchFilterRunsAfterScalarOutputOfBatchedPair) {
     createTestCollection();
-    auto fetch = std::make_unique<BatchedFetchNode>(makeScan(), _nss);
+    auto fetch = makeBatchedFetch(makeScan());
     fetch->filter = std::make_unique<AlwaysFalseMatchExpression>();
     auto [slots, stage, data, expCtx] = buildPlan(std::move(fetch));
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
@@ -504,7 +492,7 @@ TEST_F(BatchedScanBuilderTest, FetchFilterReadsExtractedFieldSlots) {
                       BSON("_id" << 1 << "a" << 2 << "b" << 7),
                       BSON("_id" << 2 << "a" << 3 << "b" << 9)},
                      BSON("a" << 1));
-    auto fetch = std::make_unique<BatchedFetchNode>(makeScan(), _nss);
+    auto fetch = makeBatchedFetch(makeScan());
     fetch->filter = std::make_unique<GTMatchExpression>(std::string_view{"b"}, Value(5));
     auto [slots, stage, data, expCtx] = buildPlan(std::move(fetch));
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
@@ -516,8 +504,7 @@ TEST_F(BatchedScanBuilderTest, BatchedFetchConsumesInterveningScalarStage) {
         {BSON("_id" << 0 << "a" << 3), BSON("_id" << 1 << "a" << 2), BSON("_id" << 2 << "a" << 1)},
         BSON("a" << 1));
     auto limit = std::make_unique<LimitNode>(makeScan(), 2, LimitSkipParameterization::Disabled);
-    auto [slots, stage, data, expCtx] =
-        buildPlan(std::make_unique<BatchedFetchNode>(std::move(limit), _nss));
+    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(std::move(limit)));
     ASSERT_EQ(print(*stage).find("batched_ix"), std::string::npos);
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     ASSERT_STRING_CONTAINS(print(*stage), "limit");

@@ -420,11 +420,12 @@ TEST(CardinalityEstimator, IntersectionOfUnionsFallback) {
     }
 }
 
-TEST(CardinalityEstimator, BatchedFetchFallsBack) {
+TEST(CardinalityEstimator, FetchWithBatchingHintFallsBack) {
     const auto testNss = NamespaceString::createNamespaceString_forTest("testdb.coll");
     auto scan = makeIndexScan(testNss, makePointIntervalBounds(5.0, "a"), {"a"});
     QuerySolution plan;
-    plan.setRoot(std::make_unique<BatchedFetchNode>(std::move(scan), testNss));
+    plan.setRoot(std::make_unique<FetchNode>(
+        std::move(scan), testNss, FetchNode::BatchingHint::kAllowBatching));
 
     const auto collInfo = buildCollectionInfo({}, makeCollStats(1000.0));
     const auto ceRes = getPlanCE(plan, collInfo, QueryCBRCEModeEnum::kHeuristicCE);

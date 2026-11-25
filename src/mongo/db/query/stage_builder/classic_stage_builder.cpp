@@ -180,10 +180,8 @@ std::unique_ptr<PlanStage> ClassicStageBuilder::build(const QuerySolutionNode* r
                 return std::make_unique<IndexScan>(
                     expCtx, _collection, std::move(params), _ws, ixn->filter.get());
             }
-            case STAGE_BATCHED_FETCH:
             case STAGE_FETCH: {
-                // BatchedFetchNode derives from FetchNode. Lower both to a scalar FetchStage
-                // until batched classic execution is implemented.
+                // Classic uses a scalar FetchStage regardless of the batching hint.
                 // TODO SERVER-136310: Build BatchedFetchStage
                 const FetchNode* fn = static_cast<const FetchNode*>(root);
                 auto childStage = build(fn->children[0].get());
