@@ -83,6 +83,7 @@ selector:
     # does not preserve the ability to read at the cloneTimestamp in the past
     - jstests/concurrency/fsm_workloads/updateOne_without_shard_key/write_without_shard_key_with_resharding.js
     - jstests/concurrency/fsm_workloads/crud/reshard_collection_crud_ops.js
+    - jstests/concurrency/fsm_workloads/crud/reshard_collection_crud_with_zones.js
 
   exclude_with_any_tags:
     - requires_standalone

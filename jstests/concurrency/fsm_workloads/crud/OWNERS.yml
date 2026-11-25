@@ -6,3 +6,6 @@ filters:
   - "crud_and_commands_with_dynamic_execution_control.js":
     approvers:
       - 10gen/server-workload-resilience
+  - "reshard_collection*":
+    approvers:
+      - 10gen/server-cluster-scalability
