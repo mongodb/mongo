@@ -1115,10 +1115,20 @@ void AggCatalogState::validate() const {
 /**
  * Determines the collection type of the query by precedence of various configurations. The order of
  * these checks is critical since there may be overlap (e.g., a view over a virtual collection is
- * classified as a view).
+ * classified as a view, as is a view over a timeseries collection).
  */
 query_shape::CollectionType AggCatalogState::determineCollectionType() const {
     if (isTimeseries()) {
+        // Both a user view over a timeseries collection and a viewful timeseries collection
+        // execute through a resolved view, so isView() alone can't distinguish them.
+        if (_aggExState.isView()) {
+            auto viewDefinition =
+                getCatalog()->lookupView(_aggExState.getOpCtx(), _aggExState.getOriginalNss());
+            if (viewDefinition && !viewDefinition->timeseries()) {
+                return query_shape::CollectionType::kView;
+            }
+        }
+
         return query_shape::CollectionType::kTimeseries;
     }
 

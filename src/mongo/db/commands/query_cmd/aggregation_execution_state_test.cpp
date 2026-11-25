@@ -636,6 +636,115 @@ TEST_F(AggregationExecutionStateTest, CreateDefaultAggCatalogStateViewlessTimese
     ASSERT_DOES_NOT_THROW(aggCatalogState->relinquishResources());
 }
 
+TEST_F(AggregationExecutionStateTest, ViewOnViewfulTimeseriesCollectionIsClassifiedAsView) {
+    // TODO SERVER-111172: Remove this test once view-ful timeseries are removed and 9.0 is LTS.
+    unittest::ServerParameterGuard featureFlagController(
+        "featureFlagCreateViewlessTimeseriesCollections", false);
+
+    std::string_view timeseriesColl{"timeseries"};
+    createTimeseriesCollection(
+        timeseriesColl, /*sharded=*/false, /*requiresExtendedRangeSupport=*/false);
+    std::string_view viewOnTs{"view_on_ts"};
+    createTestViewWithMetadata(viewOnTs, timeseriesColl);
+
+    // Mirror '_runAggregate()': an aggregation on a view first runs against the view, then the
+    // view is resolved and the state is rebuilt for the underlying namespace before the collection
+    // type is determined.
+    std::shared_ptr<AggExState> aggExState = createDefaultAggExState(viewOnTs);
+    std::unique_ptr<AggCatalogState> aggCatalogState = aggExState->createAggCatalogState();
+    ASSERT_TRUE(aggCatalogState->shouldExpandMainView());
+
+    auto swResolvedViewAggExState =
+        ResolvedViewAggExState::create(std::move(aggExState), *aggCatalogState);
+    ASSERT_OK(swResolvedViewAggExState.getStatus());
+    auto resolvedViewAggExState = std::move(swResolvedViewAggExState.getValue());
+
+    aggCatalogState->relinquishResources();
+    aggCatalogState.reset();
+
+    std::unique_ptr<AggCatalogState> resolvedCatalogState =
+        resolvedViewAggExState->createAggCatalogState();
+
+    // The resolved aggregation runs on a timeseries collection, but the user-facing namespace is a
+    // view, so the collection type must be 'kView'.
+    ASSERT_TRUE(resolvedCatalogState->isTimeseries());
+    ASSERT_EQ(resolvedCatalogState->determineCollectionType(), query_shape::CollectionType::kView);
+
+    ASSERT_DOES_NOT_THROW(resolvedCatalogState->relinquishResources());
+}
+
+TEST_F(AggregationExecutionStateTest, ViewOnViewlessTimeseriesCollectionIsClassifiedAsView) {
+    unittest::ServerParameterGuard featureFlagController(
+        "featureFlagCreateViewlessTimeseriesCollections", true);
+
+    std::string_view timeseriesColl{"timeseries"};
+    createTimeseriesCollection(
+        timeseriesColl, /*sharded=*/false, /*requiresExtendedRangeSupport=*/false);
+    std::string_view viewOnTs{"view_on_ts"};
+    createTestViewWithMetadata(viewOnTs, timeseriesColl);
+
+    // Mirror '_runAggregate()': an aggregation on a view first runs against the view, then the
+    // view is resolved and the state is rebuilt for the underlying namespace before the collection
+    // type is determined.
+    std::shared_ptr<AggExState> aggExState = createDefaultAggExState(viewOnTs);
+    std::unique_ptr<AggCatalogState> aggCatalogState = aggExState->createAggCatalogState();
+    ASSERT_TRUE(aggCatalogState->shouldExpandMainView());
+
+    auto swResolvedViewAggExState =
+        ResolvedViewAggExState::create(std::move(aggExState), *aggCatalogState);
+    ASSERT_OK(swResolvedViewAggExState.getStatus());
+    auto resolvedViewAggExState = std::move(swResolvedViewAggExState.getValue());
+
+    aggCatalogState->relinquishResources();
+    aggCatalogState.reset();
+
+    std::unique_ptr<AggCatalogState> resolvedCatalogState =
+        resolvedViewAggExState->createAggCatalogState();
+
+    // The resolved aggregation runs on a timeseries collection, but the user-facing namespace is a
+    // view, so the collection type must be 'kView'.
+    ASSERT_TRUE(resolvedCatalogState->isTimeseries());
+    ASSERT_EQ(resolvedCatalogState->determineCollectionType(), query_shape::CollectionType::kView);
+
+    ASSERT_DOES_NOT_THROW(resolvedCatalogState->relinquishResources());
+}
+
+TEST_F(AggregationExecutionStateTest, ViewfulTimeseriesCollectionIsClassifiedAsTimeseries) {
+    // TODO SERVER-111172: Remove this test once view-ful timeseries are removed and 9.0 is LTS.
+    unittest::ServerParameterGuard featureFlagController(
+        "featureFlagCreateViewlessTimeseriesCollections", false);
+
+    std::string_view timeseriesColl{"timeseries"};
+    createTimeseriesCollection(
+        timeseriesColl, /*sharded=*/false, /*requiresExtendedRangeSupport=*/false);
+
+    // A direct aggregation on a viewful timeseries collection is also executed through the
+    // resolved internal timeseries view over the buckets collection, so it must go through the
+    // same two-pass flow, but the collection type must remain 'kTimeseries'.
+    std::shared_ptr<AggExState> aggExState = createDefaultAggExState(timeseriesColl);
+    std::unique_ptr<AggCatalogState> aggCatalogState = aggExState->createAggCatalogState();
+    ASSERT_TRUE(aggCatalogState->shouldExpandMainView());
+
+    auto swResolvedViewAggExState =
+        ResolvedViewAggExState::create(std::move(aggExState), *aggCatalogState);
+    ASSERT_OK(swResolvedViewAggExState.getStatus());
+    auto resolvedViewAggExState = std::move(swResolvedViewAggExState.getValue());
+
+    aggCatalogState->relinquishResources();
+    aggCatalogState.reset();
+
+    std::unique_ptr<AggCatalogState> resolvedCatalogState =
+        resolvedViewAggExState->createAggCatalogState();
+
+    ASSERT_TRUE(resolvedCatalogState->isTimeseries());
+    // The resolved state is on the buckets collection, not a view.
+    ASSERT_FALSE(resolvedCatalogState->getMainCollectionOrView().isView());
+    ASSERT_EQ(resolvedCatalogState->determineCollectionType(),
+              query_shape::CollectionType::kTimeseries);
+
+    ASSERT_DOES_NOT_THROW(resolvedCatalogState->relinquishResources());
+}
+
 TEST_F(AggregationExecutionStateTest,
        CheckViewfulTimeseriesCollWithRawDataIsNotConsideredTimeseries) {
     // TODO SERVER-111172: Remove this test once view-ful timeseries are removed and 9.0 is LTS.
