@@ -194,8 +194,20 @@ class Handle final {
 public:
     struct ExtensionObjectDeleter {
         template <typename E>
+        static void destroyExtensionObj(E* extensionObj) {
+            // If we don't have a valid vtable entry for destruction, we silently leak
+            // intentionally. The alternative would be to prevent adopting the pointer until we have
+            // validated the destroy slot, but that would require adding guards at every Handle
+            // construction site. Instead, the Handle takes ownership when the pointer is passed in,
+            // and the caller must no longer manage the memory.
+            if (extensionObj && extensionObj->vtable && extensionObj->vtable->destroy) {
+                extensionObj->vtable->destroy(extensionObj);
+            }
+        }
+
+        template <typename E>
         void operator()(E* extensionObj) {
-            extensionObj->vtable->destroy(extensionObj);
+            destroyExtensionObj(extensionObj);
         }
     };
 

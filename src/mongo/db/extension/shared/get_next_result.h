@@ -5,9 +5,102 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/extension/shared/handle/byte_buf_handle.h"
 #include "mongo/util/modules.h"
-#include "mongo/util/scopeguard.h"
 
 namespace mongo::extension {
+
+/**
+ * GuardedByteContainer is a guard around a MongoExtensionByteContainer.
+ * It is a helper used to ensure a ::MongoExtensionByteContainer does not leak memory if its
+ * contents are not released before the object goes out of scope.
+ *
+ * When the source container carries a byte buf, ownership transfers to the guard and the source is
+ * reset to an empty container, so a kByteBuf container is never left holding a pointer it no longer
+ * owns. A kByteView container is left untouched; its memory belongs to the extension and nothing is
+ * transferred.
+ */
+class GuardedByteContainer {
+public:
+    GuardedByteContainer(::MongoExtensionByteContainer& byteContainer, CapabilityVersion capability)
+        : _byteContainer(byteContainer.type == MongoExtensionByteContainerType::kByteBuf &&
+                                 byteContainer.bytes.buf
+                             ? std::exchange(byteContainer, createEmptyByteContainer())
+                             : byteContainer),
+          _capability(std::move(capability)) {}
+
+    ~GuardedByteContainer() {
+        if (isByteBuf()) {
+            ExtensionByteBufHandle::ExtensionObjectDeleter::destroyExtensionObj(
+                _byteContainer.bytes.buf);
+        }
+    }
+
+    GuardedByteContainer(const GuardedByteContainer& other) = delete;
+    GuardedByteContainer& operator=(const GuardedByteContainer& other) = delete;
+
+    GuardedByteContainer(GuardedByteContainer&& other)
+        : _byteContainer(std::exchange(other._byteContainer, createEmptyByteContainer())),
+          _capability(other._capability) {}
+
+    GuardedByteContainer& operator=(GuardedByteContainer&& other) = delete;
+
+    bool isView() const {
+        return _byteContainer.type == ::MongoExtensionByteContainerType::kByteView;
+    }
+
+    bool isByteBuf() const {
+        return _byteContainer.type == ::MongoExtensionByteContainerType::kByteBuf;
+    }
+
+    /**
+     * Transfers owneship of the byte buf to the caller. Callers must make sure the container holds
+     * a ByteBuf before calling this method. A container that claims kByteBuf but carries a null buf
+     * is malformed and fails here rather than handing back an invalid handle.
+     */
+    ExtensionByteBufHandle releaseByteBuf() {
+        tassert(11357809, "GuardedByteContainer did not have a ByteBuf", isByteBuf() && !isEmpty());
+        ExtensionByteBufHandle handle{std::exchange(_byteContainer.bytes.buf, nullptr),
+                                      _capability};
+        _byteContainer = createEmptyByteContainer();
+        return handle;
+    }
+
+    /**
+     * Callers must make sure the container holds a ByteView via isView() or by checking the type
+     * before calling this method.
+     */
+    MongoExtensionByteView getByteView() const {
+        return _byteContainer.bytes.view;
+    }
+
+    MongoExtensionByteContainerType type() const {
+        return _byteContainer.type;
+    }
+
+    const CapabilityVersion& getCapabilityVersion() const {
+        return _capability;
+    }
+
+    bool isEmpty() const {
+        return isEmptyByteContainer(_byteContainer);
+    }
+
+    // Whether the container has no bytes that can be parsed as a BSON document. In addition to
+    // genuinely empty containers, this also returns true for invalid byte views (null data with a
+    // non-zero length, or a non-null pointer with len 0) that must not be dereferenced.
+    static bool isEmptyByteContainer(const ::MongoExtensionByteContainer& container) {
+        switch (container.type) {
+            case MongoExtensionByteContainerType::kByteView:
+                return container.bytes.view.data == nullptr || container.bytes.view.len == 0;
+            case MongoExtensionByteContainerType::kByteBuf:
+                return container.bytes.buf == nullptr;
+        }
+        MONGO_UNREACHABLE_TASSERT(11390601);
+    }
+
+private:
+    MongoExtensionByteContainer _byteContainer;
+    const CapabilityVersion _capability;
+};
 
 /**
  * ExtensionBSONObj is a helper class used in the context of ExtensionGetNextResult. It is
@@ -66,11 +159,15 @@ public:
     }
 
     // This static method is used to instantiate an ExtensionBSONObj from a
-    // ::MongoExtensionByteContainer. 'capability' is the version negotiated with the extension
-    // that produced the container, used to wrap any transferred byte buffer at that version.
-    static ExtensionBSONObj makeFromByteContainer(::MongoExtensionByteContainer& container,
-                                                  const CapabilityVersion& capability) {
-        return ExtensionBSONObj(container, capability);
+    // MongoExtensionByteContainer.
+    static ExtensionBSONObj makeFromByteContainer(GuardedByteContainer&& container) {
+        switch (container.type()) {
+            case kByteBuf:
+                return ExtensionBSONObj(container.releaseByteBuf());
+            case kByteView:
+                return ExtensionBSONObj(container.getByteView());
+        }
+        MONGO_UNREACHABLE_TASSERT(11357805);
     }
 
     // Converts this ExtensionBSONObj to a ::MongoExtensionByteContainer, transferring ownership of
@@ -102,32 +199,6 @@ public:
     }
 
 private:
-    explicit ExtensionBSONObj(::MongoExtensionByteContainer& container,
-                              const CapabilityVersion& capability) {
-        switch (container.type) {
-            case kByteBuf: {
-                // Make ExtensionBSONObj with a provided ExtensionByteBufHandle.
-                // ExtensionByteBufHandle was provided by extension, and is owned by the _holder
-                // handle we create here.
-                // ExtensionByteBufHandle must remain consistent for the same lifetime as the
-                // BSONObj.
-                auto tmpHandle = ExtensionByteBufHandle{container.bytes.buf, capability};
-                _bson = bsonObjFromByteView(tmpHandle->getByteView());
-                _holder = std::move(tmpHandle);
-            } break;
-            case kByteView:
-                // Make ExtensionBSONObj with a provided ByteView. ByteView must be guaranteed
-                // to be kept consistent/valid until next getNext() is called. This is only used
-                // in scenarios in which the extension guarantees to keep view valid for us.
-                _holder = container.bytes.view;
-                _bson = bsonObjFromByteView(container.bytes.view);
-                break;
-            default:
-                MONGO_UNREACHABLE_TASSERT(11357805);
-                break;
-        }
-    }
-
     explicit ExtensionBSONObj(::MongoExtensionByteView view)
         : _holder(view), _bson(bsonObjFromByteView(view)) {
         // Make ExtensionBSONObj with a provided ByteView. ByteView must be guaranteed
@@ -135,7 +206,7 @@ private:
         // scenarios in which the extension guarantees to keep view valid for us.
     }
 
-    explicit ExtensionBSONObj(ExtensionByteBufHandle bufHandle) {
+    explicit ExtensionBSONObj(ExtensionByteBufHandle&& bufHandle) {
         if (bufHandle.isValid()) {
             _bson = bsonObjFromByteView(bufHandle->getByteView());
             _holder = std::move(bufHandle);
@@ -153,6 +224,59 @@ private:
  * GetNextCode contains all possible ::MongoExtensionGetNextResultCode values.
  */
 enum class GetNextCode { kAdvanced, kEOF, kPauseExecution };
+
+/**
+ * GuardedGetNextResult guards both byte containers of a ::MongoExtensionGetNextResult, so that any
+ * byte buf the extension transferred to the host is reclaimed on every exit path, not just the
+ * kAdvanced one that consumes it.
+ *
+ * The guard copies the result code and its guarded containers copy their own
+ * ::MongoExtensionByteContainers, so it holds no reference to the caller's
+ * ::MongoExtensionGetNextResult and may outlive it. Note that a container wrapping a kByteView
+ * points at memory owned by the extension, which only guarantees that view stays stable until the
+ * next getNext() call; that contract is independent of either guard's lifetime.
+ */
+class GuardedGetNextResult {
+public:
+    explicit GuardedGetNextResult(::MongoExtensionGetNextResult& getNextResult,
+                                  CapabilityVersion capability)
+        : _code(getNextResult.code),
+          _guardedDocContainer(getNextResult.resultDocument, capability),
+          _guardedMetadataContainer(getNextResult.resultMetadata, capability) {}
+
+    ~GuardedGetNextResult() noexcept {}
+
+    ::MongoExtensionGetNextResultCode code() const {
+        return _code;
+    }
+
+    /**
+     * releaseDocument() and releaseMetadata() both hand the guarded container off to a sink,
+     * typically ExtensionBSONObj::makeFromByteContainer(). These return an rvalue reference rather
+     * than a value so the sink consumes the member in place, with no intervening move construction.
+     * The GuardedGetNextResult must outlive the call.
+     */
+    GuardedByteContainer&& releaseDocument() {
+        return std::move(_guardedDocContainer);
+    }
+
+    GuardedByteContainer&& releaseMetadata() {
+        return std::move(_guardedMetadataContainer);
+    }
+
+    bool hasDocument() const {
+        return !_guardedDocContainer.isEmpty();
+    }
+
+    bool hasMetadata() const {
+        return !_guardedMetadataContainer.isEmpty();
+    }
+
+private:
+    const ::MongoExtensionGetNextResultCode _code;
+    GuardedByteContainer _guardedDocContainer;
+    GuardedByteContainer _guardedMetadataContainer;
+};
 
 /**
  * ExtensionGetNextResult contains methods to set the state of the ExtensionGetNextResult to
@@ -190,9 +314,8 @@ struct ExtensionGetNextResult {
      * The function requires resultDocument and always includes it in the returned result.
      * resultMetadata is optional — if null, the returned result contains only the document.
      */
-    static ExtensionGetNextResult makeAdvancedFromApiResult(
-        ::MongoExtensionGetNextResult& apiResult, const CapabilityVersion& capability) {
-        if (isEmptyByteContainer(apiResult.resultDocument)) {
+    static ExtensionGetNextResult makeAdvancedFromApiResult(GuardedGetNextResult&& apiResult) {
+        if (!apiResult.hasDocument()) {
             // An Advanced result must carry a valid result document; an empty/dangling byte view
             // (e.g. Rust Vec::as_ptr() on an empty Vec) is a contract violation. Surface it as a
             // query-level error instead of building a BSONObj from it.
@@ -200,28 +323,11 @@ struct ExtensionGetNextResult {
                       "Extension returned kAdvanced with an empty result document");
         }
 
-        auto doc = ExtensionBSONObj::makeFromByteContainer(apiResult.resultDocument, capability);
-
         // send back metadata only if present
-        return isEmptyByteContainer(apiResult.resultMetadata)
-            ? advanced(std::move(doc))
-            : advanced(
-                  std::move(doc),
-                  ExtensionBSONObj::makeFromByteContainer(apiResult.resultMetadata, capability));
-    };
-
-    // Whether the container has no bytes that can be parsed as a BSON document. In addition to
-    // genuinely empty containers, this also returns true for invalid byte views (null data with a
-    // non-zero length, or a non-null pointer with len 0) that must not be dereferenced.
-    static bool isEmptyByteContainer(const ::MongoExtensionByteContainer& container) {
-        switch (container.type) {
-            case MongoExtensionByteContainerType::kByteView:
-                return container.bytes.view.data == nullptr || container.bytes.view.len == 0;
-            case MongoExtensionByteContainerType::kByteBuf:
-                return container.bytes.buf == nullptr;
-            default:
-                MONGO_UNREACHABLE_TASSERT(11390601);
-        }
+        return !apiResult.hasMetadata()
+            ? advanced(ExtensionBSONObj::makeFromByteContainer(apiResult.releaseDocument()))
+            : advanced(ExtensionBSONObj::makeFromByteContainer(apiResult.releaseDocument()),
+                       ExtensionBSONObj::makeFromByteContainer(apiResult.releaseMetadata()));
     }
 
     /**
@@ -233,32 +339,26 @@ struct ExtensionGetNextResult {
      */
     static ExtensionGetNextResult makeFromApiResult(::MongoExtensionGetNextResult& apiResult,
                                                     const CapabilityVersion& capability) {
-        // get_next() transfers ownership of any kByteBuf to the host regardless of the result
-        // code, but only the kAdvanced path consumes the transferred bytes. Reclaim them on every
-        // other path (including any assertions) so a misbehaving extension cannot leak a buffer.
-        ScopeGuard reclaimTransferredBytes([&] {
-            destroyTransferredBytes(apiResult.resultDocument, capability);
-            destroyTransferredBytes(apiResult.resultMetadata, capability);
-        });
-
+        GuardedGetNextResult guardedResult(apiResult, capability);
         ExtensionGetNextResult result;
-        switch (apiResult.code) {
+        switch (guardedResult.code()) {
             case ::MongoExtensionGetNextResultCode::kAdvanced: {
-                result = ExtensionGetNextResult::makeAdvancedFromApiResult(apiResult, capability);
-                reclaimTransferredBytes.dismiss();
+                result =
+                    ExtensionGetNextResult::makeAdvancedFromApiResult(std::move(guardedResult));
                 break;
             }
-            case ::MongoExtensionGetNextResultCode::kPauseExecution:
+            case ::MongoExtensionGetNextResultCode::kPauseExecution: {
+                result = ExtensionGetNextResult::pauseExecution();
+                break;
+            }
             case ::MongoExtensionGetNextResultCode::kEOF: {
-                result = (apiResult.code == ::MongoExtensionGetNextResultCode::kPauseExecution)
-                    ? ExtensionGetNextResult::pauseExecution()
-                    : ExtensionGetNextResult::eof();
+                result = ExtensionGetNextResult::eof();
                 break;
             }
             default:
                 tasserted(ErrorCodes::ExtensionError,
-                          str::stream()
-                              << "Invalid MongoExtensionGetNextResultCode: " << apiResult.code);
+                          str::stream() << "Invalid MongoExtensionGetNextResultCode: "
+                                        << guardedResult.code());
         }
         return result;
     }
@@ -311,16 +411,6 @@ struct ExtensionGetNextResult {
     }
 
 private:
-    // Destroys a kByteBuf whose ownership was transferred to the host by an extension when the
-    // current path does not consume it. kByteView memory is owned by the extension and must not
-    // be freed here.
-    static void destroyTransferredBytes(::MongoExtensionByteContainer& container,
-                                        const CapabilityVersion& capability) {
-        if (container.type == MongoExtensionByteContainerType::kByteBuf && container.bytes.buf) {
-            ExtensionByteBufHandle{container.bytes.buf, capability};
-        }
-    }
-
     // Internal helper for populating an output ::MongoExtensionGetNextResult.
     void _toAdvancedApiResult(::MongoExtensionGetNextResult& outputResult) {
         tassert(ErrorCodes::ExtensionError,
