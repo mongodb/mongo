@@ -21,14 +21,17 @@ import {after, before, beforeEach, describe, it} from "jstests/libs/mochalite.js
 
 const kForeignDocs = 20000;
 
+// Force the join method so the winning plan always uses the dropped index.
+const kForcedINLJ = {
+    querySettings: {queryKnobs: {enableHashJoin: false, enableNestedLoopJoin: false}},
+};
+
 describe("join plan cache entries whose planning spanned a concurrent index DDL", function () {
     before(function () {
         this.conn = MongoRunner.runMongod({
             setParameter: {
                 internalEnableJoinOptimization: true,
                 internalEnableJoinPlanCache: true,
-                // Force the join method so the winning plan always uses the dropped index.
-                internalJoinMethod: "INLJ",
                 internalQueryExecYieldIterations: 1,
                 internalQueryExecYieldPeriodMS: 1,
             },
@@ -86,15 +89,19 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
         const fp = configureFailPoint(this.conn, "setYieldAllLocksHang");
         const awaitQuery = startParallelShell(
             funWithArgs(
-                function (pipeline, dbName) {
+                function (pipeline, dbName, aggOptions) {
                     // The query may die on restore (QueryPlanKilled) once the index is gone.
-                    const res = db
-                        .getSiblingDB(dbName)
-                        .runCommand({aggregate: "base", pipeline: pipeline, cursor: {}});
+                    const res = db.getSiblingDB(dbName).runCommand({
+                        aggregate: "base",
+                        pipeline: pipeline,
+                        cursor: {},
+                        ...aggOptions,
+                    });
                     assert.commandWorkedOrFailedWithCode(res, ErrorCodes.QueryPlanKilled);
                 },
                 pipeline,
                 this.db.getName(),
+                kForcedINLJ,
             ),
             this.conn.port,
         );
@@ -118,7 +125,12 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
         // this run misses and replans, and the following run is served from the cache.
         let delta = joinPlanCacheStatsDelta(this.db, () => {
             assert.commandWorked(
-                this.db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
+                this.db.runCommand({
+                    aggregate: "base",
+                    pipeline: pipeline,
+                    cursor: {},
+                    ...kForcedINLJ,
+                }),
             );
         });
         assert.eq(
@@ -129,7 +141,12 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
 
         delta = joinPlanCacheStatsDelta(this.db, () => {
             assert.commandWorked(
-                this.db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
+                this.db.runCommand({
+                    aggregate: "base",
+                    pipeline: pipeline,
+                    cursor: {},
+                    ...kForcedINLJ,
+                }),
             );
         });
         assert.eq(
@@ -159,15 +176,19 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
         const fp = configureFailPoint(this.conn, "setYieldAllLocksHang");
         const awaitQuery = startParallelShell(
             funWithArgs(
-                function (pipeline, dbName) {
-                    const res = db
-                        .getSiblingDB(dbName)
-                        .runCommand({aggregate: "base", pipeline: pipeline, cursor: {}});
+                function (pipeline, dbName, aggOptions) {
+                    const res = db.getSiblingDB(dbName).runCommand({
+                        aggregate: "base",
+                        pipeline: pipeline,
+                        cursor: {},
+                        ...aggOptions,
+                    });
                     assert.commandWorked(res);
                     assert.eq(res.cursor.firstBatch.length, 1, {res});
                 },
                 pipeline,
                 this.db.getName(),
+                kForcedINLJ,
             ),
             this.conn.port,
         );
@@ -211,7 +232,12 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
         // this run misses and replans, and the following run is served from the cache.
         let delta = joinPlanCacheStatsDelta(this.db, () => {
             assert.commandWorked(
-                this.db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
+                this.db.runCommand({
+                    aggregate: "base",
+                    pipeline: pipeline,
+                    cursor: {},
+                    ...kForcedINLJ,
+                }),
             );
         });
         assert.eq(
@@ -222,7 +248,12 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
 
         delta = joinPlanCacheStatsDelta(this.db, () => {
             assert.commandWorked(
-                this.db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
+                this.db.runCommand({
+                    aggregate: "base",
+                    pipeline: pipeline,
+                    cursor: {},
+                    ...kForcedINLJ,
+                }),
             );
         });
         assert.eq(
@@ -240,10 +271,13 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
         const afterPlanning = configureFailPoint(conn, "hangAfterJoinModelConstruction");
         const awaitQuery = startParallelShell(
             funWithArgs(
-                function (pipeline, dbName, expectQueryPlanKilled) {
-                    const res = db
-                        .getSiblingDB(dbName)
-                        .runCommand({aggregate: "base", pipeline: pipeline, cursor: {}});
+                function (pipeline, dbName, expectQueryPlanKilled, aggOptions) {
+                    const res = db.getSiblingDB(dbName).runCommand({
+                        aggregate: "base",
+                        pipeline: pipeline,
+                        cursor: {},
+                        ...aggOptions,
+                    });
                     if (expectQueryPlanKilled) {
                         assert.commandFailedWithCode(res, ErrorCodes.QueryPlanKilled);
                     } else {
@@ -254,6 +288,7 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
                 pipeline,
                 db.getName(),
                 expectQueryPlanKilled,
+                kForcedINLJ,
             ),
             conn.port,
         );
@@ -294,7 +329,7 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
         // The next run misses and caches the plan, and the run after it is served from the cache.
         let delta = joinPlanCacheStatsDelta(db, () => {
             assert.commandWorked(
-                db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
+                db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}, ...kForcedINLJ}),
             );
         });
         assert.eq(
@@ -305,7 +340,7 @@ describe("join plan cache entries whose planning spanned a concurrent index DDL"
 
         delta = joinPlanCacheStatsDelta(db, () => {
             assert.commandWorked(
-                db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}}),
+                db.runCommand({aggregate: "base", pipeline: pipeline, cursor: {}, ...kForcedINLJ}),
             );
         });
         assert.eq(

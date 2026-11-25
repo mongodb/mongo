@@ -3,7 +3,7 @@
  * PathArraynessChecker kills the query with QueryPlanKilled. The multikey change is triggered by
  * inserting a document with an array value into a join field while the query is yielding.
  * @tags: [
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_sbe,
  * ]
  */
@@ -32,7 +32,16 @@ function runPipelineThroughAllJoinMethods({pipeline, localColl, foreignColl}) {
 
     for (const joinAlgo of joinMethods) {
         resetCollections(foreignColl, localColl);
-        assert.commandWorked(db.adminCommand({setParameter: 1, internalJoinMethod: joinAlgo}));
+        // Force every join to use 'joinAlgo' by disabling the other methods via query settings.
+        const aggOptions = {
+            querySettings: {
+                queryKnobs: {
+                    enableHashJoin: joinAlgo === "HJ",
+                    enableNestedLoopJoin: joinAlgo === "NLJ",
+                    enableIndexedNestedLoopJoin: joinAlgo === "INLJ",
+                },
+            },
+        };
         /**
          * We need to ensure that JOO query plans can handle encountering a surprise multikey document on the outer and inner sides on a join.
          * At the time this test was written, there was no easy way to enforce which collection is on which side of the join.
@@ -42,10 +51,10 @@ function runPipelineThroughAllJoinMethods({pipeline, localColl, foreignColl}) {
          */
         assert.commandWorked(localColl.createIndex({a: 1}));
         assert.commandWorked(foreignColl.createIndex({b: 1}));
-        const explain = localColl.explain().aggregate(pipeline);
+        const explain = localColl.explain().aggregate(pipeline, aggOptions);
         assertAllJoinsUseMethod(explain, joinAlgo);
 
-        let cursor = localColl.aggregate(pipeline, {cursor: {batchSize: 1}});
+        let cursor = localColl.aggregate(pipeline, {cursor: {batchSize: 1}, ...aggOptions});
 
         cursor.next(); /* Exhaust the client's local cursor's buffer because batchsize is just 1. */
 

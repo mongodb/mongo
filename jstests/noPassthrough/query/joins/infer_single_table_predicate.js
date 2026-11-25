@@ -3,7 +3,7 @@
  * created by JOO's STP propagation logic is held onto for the whole lifetime of the query.
  * Also verifies that an access path rebuilt by STP inference retains the command's 'allowDiskUse'.
  * @tags: [
- * requires_fcv_90,
+ * requires_fcv_91,
  * requires_sbe,
  * featureFlagPathArrayness
  * ]
@@ -460,7 +460,6 @@ runTest({
 runWithParamsAllNonConfigNodes(
     db,
     {
-        internalJoinMethod: "HJ",
         internalQuerySlotBasedExecutionHashJoinApproxMemoryUseInBytesBeforeSpill: 1,
         allowDiskUseByDefault: true,
     },
@@ -498,6 +497,13 @@ runWithParamsAllNonConfigNodes(
             {$unwind: "$joinedB"},
         ];
 
+        // Force every join to be a hash join so the rebuilt access path must spill.
+        const forcedHJ = {
+            querySettings: {
+                queryKnobs: {enableNestedLoopJoin: false, enableIndexedNestedLoopJoin: false},
+            },
+        };
+
         function getLeftmostLeafNss(explain) {
             let node = getWinningPlanFromExplain(explain);
             while (true) {
@@ -513,7 +519,7 @@ runWithParamsAllNonConfigNodes(
 
         const explain = collA
             .explain("executionStats")
-            .aggregate(hintedWithInference, {allowDiskUse: true});
+            .aggregate(hintedWithInference, {allowDiskUse: true, ...forcedHJ});
 
         const queryPlanner = getQueryPlanner(explain);
         assert(
@@ -541,27 +547,36 @@ runWithParamsAllNonConfigNodes(
             {hashJoins},
         );
 
-        assert.eq(1, collA.aggregate(hintedWithInference, {allowDiskUse: true}).toArray().length);
+        assert.eq(
+            1,
+            collA.aggregate(hintedWithInference, {allowDiskUse: true, ...forcedHJ}).toArray()
+                .length,
+        );
         // 'allowDiskUseByDefault' is set, so omitting the flag behaves like 'allowDiskUse: true'.
-        assert.eq(1, collA.aggregate(hintedWithInference).toArray().length);
+        assert.eq(1, collA.aggregate(hintedWithInference, forcedHJ).toArray().length);
 
         runWithParamsAllNonConfigNodes(db, {allowDiskUseByDefault: false}, () => {
             assert.throwsWithCode(
-                () => collA.aggregate(hintedWithInference).toArray(),
+                () => collA.aggregate(hintedWithInference, forcedHJ).toArray(),
                 ErrorCodes.QueryExceededMemoryLimitNoDiskUseAllowed,
             );
         });
         assert.throwsWithCode(
-            () => collA.aggregate(hintedWithInference, {allowDiskUse: false}).toArray(),
+            () =>
+                collA.aggregate(hintedWithInference, {allowDiskUse: false, ...forcedHJ}).toArray(),
             ErrorCodes.QueryExceededMemoryLimitNoDiskUseAllowed,
         );
 
         assert.eq(
             100,
-            collA.aggregate(hintedWithoutInference, {allowDiskUse: true}).toArray().length,
+            collA.aggregate(hintedWithoutInference, {allowDiskUse: true, ...forcedHJ}).toArray()
+                .length,
         );
         assert.throwsWithCode(
-            () => collA.aggregate(hintedWithoutInference, {allowDiskUse: false}).toArray(),
+            () =>
+                collA
+                    .aggregate(hintedWithoutInference, {allowDiskUse: false, ...forcedHJ})
+                    .toArray(),
             ErrorCodes.QueryExceededMemoryLimitNoDiskUseAllowed,
         );
     },

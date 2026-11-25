@@ -132,7 +132,15 @@ describe("join plan cache DDL invalidation", function () {
     // Forces (or clears, with "any") the join method for all joins. This is a server knob, not a
     // query hint, so unlike a hint it does NOT disable the join plan cache.
     function setForcedJoinMethod(method) {
-        assert.commandWorked(db.adminCommand({setParameter: 1, internalJoinMethod: method}));
+        const onlyInlj = method === "INLJ";
+        assert.commandWorked(
+            db.adminCommand({
+                setParameter: 1,
+                internalEnableHashJoin: !onlyInlj,
+                internalEnableNestedLoopJoin: !onlyInlj,
+                internalEnableIndexedNestedLoopJoin: true,
+            }),
+        );
     }
 
     // Asserts, via a separate explain (which bypasses the plan cache), that every join in the shared

@@ -6,6 +6,7 @@
  * with join optimization off so the classic $lookup path stays correct if it ever consults
  * PathArrayness.
  * @tags: [
+ *   requires_fcv_91,
  *   requires_sbe
  * ]
  */
@@ -72,19 +73,15 @@ describe("foreign scan path arrayness", function () {
         assert.commandWorked(this.base.createIndex({x: 1}));
         // Force an indexed nested loop join so the foreign $match becomes a residual filter on
         // a FetchNode over the foreign IndexProbeNode.
-        assert.commandWorked(this.conn.adminCommand({setParameter: 1, internalJoinMethod: "INLJ"}));
-        try {
-            const explain = this.base.explain().aggregate(this.pipeline);
-            assert(joinOptUsed(explain), "join optimization did not fire", {explain});
-            assert(usedIndexedNestLoopJoinEmbedding(explain), "expected an INLJ plan", {explain});
-            // Before the fetch-side fix this returned [] because traverseF was elided for the
-            // foreign "x" using the base collection's PathArrayness metadata.
-            assert.sameMembers(this.base.aggregate(this.pipeline).toArray(), this.expected);
-        } finally {
-            assert.commandWorked(
-                this.conn.adminCommand({setParameter: 1, internalJoinMethod: "any"}),
-            );
-        }
+        const aggOptions = {
+            querySettings: {queryKnobs: {enableHashJoin: false, enableNestedLoopJoin: false}},
+        };
+        const explain = this.base.explain().aggregate(this.pipeline, aggOptions);
+        assert(joinOptUsed(explain), "join optimization did not fire", {explain});
+        assert(usedIndexedNestLoopJoinEmbedding(explain), "expected an INLJ plan", {explain});
+        // Before the fetch-side fix this returned [] because traverseF was elided for the
+        // foreign "x" using the base collection's PathArrayness metadata.
+        assert.sameMembers(this.base.aggregate(this.pipeline, aggOptions).toArray(), this.expected);
     });
 
     describe("with join optimization off", function () {

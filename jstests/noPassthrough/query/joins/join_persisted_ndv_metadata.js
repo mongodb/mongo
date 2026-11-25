@@ -225,11 +225,13 @@ describe("persistedNdv in join explain", function () {
                 this.db.adminCommand({
                     setParameter: 1,
                     internalEnableJoinOptimization: true,
-                    internalJoinMethod: "INLJ",
                     internalJoinEnumerateCollScanPlans: false,
                 }),
             );
-            const explain = products.explain().aggregate(pipeline);
+            const aggOptions = {
+                querySettings: {queryKnobs: {enableHashJoin: false, enableNestedLoopJoin: false}},
+            };
+            const explain = products.explain().aggregate(pipeline, aggOptions);
             assertAllJoinsUseMethod(explain, "INLJ");
 
             const queryPlanner = getQueryPlanner(explain);

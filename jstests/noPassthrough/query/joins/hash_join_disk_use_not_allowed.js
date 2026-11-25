@@ -5,12 +5,17 @@
  * allowed.
  *
  * @tags: [
- *   requires_fcv_90,
+ *   requires_fcv_91,
  *   requires_sbe,
  * ]
  */
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {assertAllJoinsUseMethod, setNonArrayValidator} from "jstests/libs/query/join_utils.js";
+
+// Forces every join to be a hash join via query settings.
+const aggOptions = {
+    querySettings: {queryKnobs: {enableNestedLoopJoin: false, enableIndexedNestedLoopJoin: false}},
+};
 
 describe("$lookup hash join honors allowDiskUse", function () {
     let conn;
@@ -48,13 +53,12 @@ describe("$lookup hash join honors allowDiskUse", function () {
         setNonArrayValidator(localColl, ["a"]);
         setNonArrayValidator(foreignColl, ["b"]);
 
-        // Force the join optimizer to use a hash join, and set a tiny spill threshold so that
-        // building the hash table over the foreign side must spill.
+        // Set a tiny spill threshold so that building the hash table over the foreign side must
+        // spill.
         assert.commandWorked(
             db.adminCommand({
                 setParameter: 1,
                 internalEnableJoinOptimization: true,
-                internalJoinMethod: "HJ",
                 internalQuerySlotBasedExecutionHashJoinApproxMemoryUseInBytesBeforeSpill: 1,
             }),
         );
@@ -65,18 +69,20 @@ describe("$lookup hash join honors allowDiskUse", function () {
     });
 
     it("plans a hash join for the pipeline", function () {
-        assertAllJoinsUseMethod(localColl.explain().aggregate(pipeline), "HJ");
+        assertAllJoinsUseMethod(localColl.explain().aggregate(pipeline, aggOptions), "HJ");
     });
 
     it("errors instead of spilling when allowDiskUse is false", function () {
         assert.throwsWithCode(
-            () => localColl.aggregate(pipeline, {allowDiskUse: false}).toArray(),
+            () => localColl.aggregate(pipeline, {allowDiskUse: false, ...aggOptions}).toArray(),
             ErrorCodes.QueryExceededMemoryLimitNoDiskUseAllowed,
         );
     });
 
     it("spills and succeeds when allowDiskUse is true", function () {
-        const results = localColl.aggregate(pipeline, {allowDiskUse: true}).toArray();
+        const results = localColl
+            .aggregate(pipeline, {allowDiskUse: true, ...aggOptions})
+            .toArray();
         assert.eq(3, results.length, results);
     });
 });

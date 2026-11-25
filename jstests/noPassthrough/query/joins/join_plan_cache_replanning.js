@@ -184,18 +184,27 @@ describe("baseline and cache eligibility", function () {
             () => {
                 // Force a hash join: only HJ spills. The 1-byte threshold makes the first build
                 // row exceed the limit and spill.
-                assertAllJoinsUseMethod(this.baseColl.explain().aggregate(this.pipeline), "HJ");
+                const aggOptions = {
+                    querySettings: {
+                        queryKnobs: {
+                            enableNestedLoopJoin: false,
+                            enableIndexedNestedLoopJoin: false,
+                        },
+                    },
+                };
+                assertAllJoinsUseMethod(
+                    this.baseColl.explain().aggregate(this.pipeline, aggOptions),
+                    "HJ",
+                );
 
-                assert.eq(450, this.baseColl.aggregate(this.pipeline).toArray().length);
+                assert.eq(450, this.baseColl.aggregate(this.pipeline, aggOptions).toArray().length);
 
                 const stats = entries(this.db);
                 assert.eq(1, stats.length, "expected exactly one cache entry", {stats});
                 assert.eq(stats[0].baseline.spilled, true, "expected a spilled baseline", {stats});
             },
-            {
-                internalJoinMethod: "HJ",
-                internalQuerySlotBasedExecutionHashJoinApproxMemoryUseInBytesBeforeSpill: 1,
-            },
+            // Small threshold so the first build row must spill.
+            {internalQuerySlotBasedExecutionHashJoinApproxMemoryUseInBytesBeforeSpill: 1},
         );
     });
 
@@ -204,17 +213,29 @@ describe("baseline and cache eligibility", function () {
             this.db,
             () => {
                 // A hash join that must spill errors out when disk use is disallowed.
-                assertAllJoinsUseMethod(this.baseColl.explain().aggregate(this.pipeline), "HJ");
+                const aggOptions = {
+                    querySettings: {
+                        queryKnobs: {
+                            enableNestedLoopJoin: false,
+                            enableIndexedNestedLoopJoin: false,
+                        },
+                    },
+                };
+                assertAllJoinsUseMethod(
+                    this.baseColl.explain().aggregate(this.pipeline, aggOptions),
+                    "HJ",
+                );
                 assert.throwsWithCode(
-                    () => this.baseColl.aggregate(this.pipeline, {allowDiskUse: false}).toArray(),
+                    () =>
+                        this.baseColl
+                            .aggregate(this.pipeline, {allowDiskUse: false, ...aggOptions})
+                            .toArray(),
                     ErrorCodes.QueryExceededMemoryLimitNoDiskUseAllowed,
                 );
                 assert.eq(0, entries(this.db).length, "expected no cache entry");
             },
-            {
-                internalJoinMethod: "HJ",
-                internalQuerySlotBasedExecutionHashJoinApproxMemoryUseInBytesBeforeSpill: 1,
-            },
+            // Small threshold so the first build row must spill.
+            {internalQuerySlotBasedExecutionHashJoinApproxMemoryUseInBytesBeforeSpill: 1},
         );
     });
 

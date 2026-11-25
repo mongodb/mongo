@@ -17,7 +17,7 @@ from collections import Counter
 from statistics import mean
 
 from data_generator import DataGenerator
-from database_instance import get_database_parameter
+from database_instance import DatabaseInstance, get_database_parameter
 from join_calibration_settings import (
     COLLECTION_CARDINALITY,
     join_data_generator,
@@ -35,6 +35,17 @@ from scipy.stats import trim_mean
 
 # Removing 10% on each extreme end of the execution times to remove outliers.
 TRIMMED_MEAN_PROPORTION = 0.1
+
+
+async def set_join_method(database: DatabaseInstance, join_method: str) -> None:
+    """Force 'join_method' ("HJ"/"NLJ"/"INLJ") via the enable*Join knobs, or enable all for "any"."""
+    enabled = {
+        "internalEnableHashJoin": join_method in ("any", "HJ"),
+        "internalEnableNestedLoopJoin": join_method in ("any", "NLJ"),
+        "internalEnableIndexedNestedLoopJoin": join_method in ("any", "INLJ"),
+    }
+    for name, value in enabled.items():
+        await database.set_parameter(name, value)
 
 
 async def measure_warm_scan_time(manager: MongodManager, num_runs: int = 30):
@@ -118,10 +129,16 @@ async def calibrate_cpu(manager: MongodManager, num_runs: int = 30):
             manager.database,
             "internalQuerySlotBasedExecutionHashJoinApproxMemoryUseInBytesBeforeSpill",
         ) as spill_param,
-        get_database_parameter(manager.database, "internalJoinMethod") as algo_param,
+        get_database_parameter(manager.database, "internalEnableHashJoin") as hj_param,
+        get_database_parameter(manager.database, "internalEnableNestedLoopJoin") as nlj_param,
+        get_database_parameter(
+            manager.database, "internalEnableIndexedNestedLoopJoin"
+        ) as inlj_param,
     ):
         await spill_param.set(200 * 1024 * 1024)
-        await algo_param.set("HJ")
+        await hj_param.set(True)
+        await nlj_param.set(False)
+        await inlj_param.set(False)
 
         for _ in range(3):
             await run_join_explain(manager.database, "join_coll_1", pipeline)
@@ -315,7 +332,7 @@ async def calibrate_join_algorithms(
     ) -> list[JoinExplainResult]:
         if cached_times is None:
             manager.restart_cold(extra_start_args=cache_args)
-        await manager.database.set_parameter("internalJoinMethod", join_method)
+        await set_join_method(manager.database, join_method)
         run_results = []
         for _ in range(num_runs):
             result = await run_join_explain(manager.database, left_coll, pipeline, verbosity)
@@ -480,7 +497,7 @@ async def calibrate_join_algorithms(
                 }
             )
 
-    await manager.database.set_parameter("internalJoinMethod", "any")
+    await set_join_method(manager.database, "any")
     print(separator)
     return results
 
