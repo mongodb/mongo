@@ -242,16 +242,7 @@ void exerciseElement(const BSONElement& el, int depth) {
             }
         },
         [&](const BSONElement& e) { exerciseObject(e.embeddedObject(), depth + 1); },
-        [&](const BSONElement& e) { exerciseObject(e.codeWScopeObject(), depth + 1); },
-        [](const BSONElement& e) {
-            if (e.type() == BSONType::object) {
-                doNotOptimize(BSONElementValue(e.value()).Obj());
-            } else if (e.type() == BSONType::array) {
-                doNotOptimize(BSONElementValue(e.value()).Array());
-            } else if (e.type() == BSONType::codeWScope) {
-                doNotOptimize(BSONElementValue(e.value()).CodeWScopeObj());
-            }
-        });
+        [&](const BSONElement& e) { exerciseObject(e.codeWScopeObject(), depth + 1); });
 }
 
 void exerciseObject(const BSONObj& obj, int depth) {
