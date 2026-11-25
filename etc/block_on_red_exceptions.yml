@@ -13,6 +13,15 @@
 teams:
   - Atlas Stream Processing Engine
 
+# PRs authored by these automations pass the gate whatever the quota says,
+# whatever files they touch: the author is the automation's identity on every
+# job it opens.
+automations:
+  - author: 230616009+mongo-pr-bot[bot]@users.noreply.github.com
+    reason: profiling data refreshes
+  - author: mongo-pr-bot@10gen.com
+    reason: sls-proto version bumps
+
 exceptions:
   - email: erwin.pe@mongodb.com
     reason: Landlock
