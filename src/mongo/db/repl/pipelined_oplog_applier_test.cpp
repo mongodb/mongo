@@ -28,10 +28,12 @@
 #include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/repl/replication_coordinator_mock.h"
+#include "mongo/db/repl/split_prepare_session_manager.h"
 #include "mongo/db/repl/storage_interface_impl.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/session/logical_session_id_helpers.h"
+#include "mongo/db/session/session_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/shard_role/shard_catalog/index_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/index_catalog_entry.h"
@@ -52,6 +54,7 @@
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/server_parameter_guard.h"
+#include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/concurrency/notification.h"
 #include "mongo/util/concurrency/thread_name.h"
@@ -874,8 +877,7 @@ TEST_F(PipelinedWorkItemTest, ShutdownAbandonedSliceDoesNotCompleteItsBatch) {
                                          1);
     later.item.batchRemainingWorkers = laterCounter;
     later.item.multikeyPathInfo = &(*laterMetadata)[1];
-    // Interrupt the insert of _id: 0 with a shutdown error; the other inserts are allowed to
-    // finish.
+    // Interrupt the insert of _id: 0 after its peer has finished.
     _opObserver->onInsertsFn =
         [](OperationContext*, const NamespaceString&, const std::vector<BSONObj>& docs) {
             if (docs.front()["_id"].Int() == 0) {
@@ -885,17 +887,20 @@ TEST_F(PipelinedWorkItemTest, ShutdownAbandonedSliceDoesNotCompleteItsBatch) {
     PipelinedApplierWorkerPool pool(2, [&](size_t workerIdx, const WorkItem& work) {
         consumeWorkItem(workerIdx, secondaryOptions(), work, tracker);
     });
-    // Worker 0 abandons owned, while worker 1 applies peer and then later.
-    pool.enqueue(0, std::move(owned.item));
+    // Finish the peer first, then abandon a slice before handling later queued work.
     pool.enqueue(1, std::move(peer.item));
+    pool.waitForIdle();
+    pool.enqueue(0, std::move(owned.item));
+    pool.waitForIdle();
     pool.enqueue(1, std::move(later.item));
     // Wait until both workers have finished handling their queued items.
     pool.shutdownAndJoin();
 
     // Only peer decremented the first batch's counter; the abandoned item must leave it at one.
     ASSERT_EQ(counter->load(), 1);
-    ASSERT_EQ(laterCounter->load(), 0);
-    // The completed second batch cannot be popped ahead of the incomplete first batch.
+    ASSERT_EQ(laterCounter->load(), 1);
+    ASSERT_EQ(countDocs(kNss), 1);
+    // Neither the abandoned batch nor its skipped successor can publish.
     ASSERT_FALSE(tracker.popCompletedBatch(Milliseconds(0)));
 }
 
@@ -924,8 +929,7 @@ TEST_F(PipelinedWorkItemTest, ShutdownAbandonedSliceDoesNotRecordMultikeyWrites)
                                          1);
     later.item.batchRemainingWorkers = laterCounter;
     later.item.multikeyPathInfo = &(*laterMetadata)[1];
-    // Interrupt the insert of _id: 0 with a shutdown error; the other inserts are allowed to
-    // finish.
+    // Interrupt the insert of _id: 0 after its peer has finished.
     _opObserver->onInsertsFn =
         [](OperationContext*, const NamespaceString&, const std::vector<BSONObj>& docs) {
             if (docs.front()["_id"].Int() == 0) {
@@ -935,22 +939,24 @@ TEST_F(PipelinedWorkItemTest, ShutdownAbandonedSliceDoesNotRecordMultikeyWrites)
     PipelinedApplierWorkerPool pool(2, [&](size_t workerIdx, const WorkItem& work) {
         consumeWorkItem(workerIdx, secondaryOptions(), work, tracker);
     });
-    // Worker 0 abandons owned, while worker 1 applies peer and then later.
-    pool.enqueue(0, std::move(owned.item));
+    // Finish the peer first, then abandon a slice before handling later queued work.
     pool.enqueue(1, std::move(peer.item));
+    pool.waitForIdle();
+    pool.enqueue(0, std::move(owned.item));
+    pool.waitForIdle();
     pool.enqueue(1, std::move(later.item));
     // Wait until both workers have finished handling their queued items.
     pool.shutdownAndJoin();
 
     // Only peer decremented the first batch's counter; the abandoned item must leave it at one.
     ASSERT_EQ(counter->load(), 1);
-    ASSERT_EQ(laterCounter->load(), 0);
+    ASSERT_EQ(laterCounter->load(), 1);
     // An abandoned slice must not export its deferred writes.
     ASSERT_TRUE((*firstMetadata)[0].empty());
     ASSERT_TRUE((*firstMetadata)[1].empty());
     ASSERT_TRUE((*laterMetadata)[0].empty());
     ASSERT_TRUE((*laterMetadata)[1].empty());
-    // The completed second batch cannot be popped ahead of the incomplete first batch.
+    // Neither the abandoned batch nor its skipped successor can publish.
     ASSERT_FALSE(tracker.popCompletedBatch(Milliseconds(0)));
 }
 
@@ -1153,10 +1159,26 @@ TEST_F(PipelinedBatchSerializationTest, SerializesTheTerminalEntryOfATransaction
     ASSERT_TRUE(serialized({terminal, insertOp(kNss, BSON("_id" << 3))}));
 }
 
-// Prepared-transaction boundary batches drain everything in flight first: the prepare and the
-// commit/abort batches apply serialized, while the prepare's partial entries stay pipelined like
-// an unprepared chain's.
-TEST_F(PipelinedBatchSerializationTest, SerializesPreparedTransactionBoundaryBatches) {
+TEST_F(PipelinedBatchSerializationTest, PipelinesSingleEntryPreparesWithoutCommands) {
+    auto sessionInfo = makeSessionInfo();
+    auto prepare = transactionApplyOpsOp(
+        {innerInsert(kNss, BSON("_id" << 0))}, sessionInfo, OpTime(), ApplyOpsType::kPrepare);
+    ASSERT_TRUE(prepare.shouldPrepare());
+    ASSERT_FALSE(serialized({prepare, insertOp(kNss, BSON("_id" << 1))}));
+    auto emptyPrepare = transactionApplyOpsOp({}, sessionInfo, OpTime(), ApplyOpsType::kPrepare);
+    ASSERT_FALSE(serialized({emptyPrepare, insertOp(kNss, BSON("_id" << 2))}));
+}
+
+TEST_F(PipelinedBatchSerializationTest, SerializesPreparesWithCommands) {
+    auto prepare =
+        transactionApplyOpsOp({innerCommand(kOtherNss, BSON("create" << kOtherNss.coll()))},
+                              makeSessionInfo(),
+                              OpTime(),
+                              ApplyOpsType::kPrepare);
+    ASSERT_TRUE(serialized({prepare, insertOp(kNss, BSON("_id" << 0))}));
+}
+
+TEST_F(PipelinedBatchSerializationTest, SerializesMultiEntryPrepares) {
     auto sessionInfo = makeSessionInfo();
     auto partial = transactionApplyOpsOp({innerInsert(kNss, BSON("_id" << 0))},
                                          sessionInfo,
@@ -1167,16 +1189,33 @@ TEST_F(PipelinedBatchSerializationTest, SerializesPreparedTransactionBoundaryBat
                                          partial.getOpTime(),
                                          ApplyOpsType::kPrepare);
     ASSERT_TRUE(prepare.shouldPrepare());
-    auto commit = makeCommitTransactionOplogEntry(
-        nextOpTime(), sessionInfo, prepare.getOpTime().getTimestamp(), prepare.getOpTime());
-    auto abort = makeAbortTransactionOplogEntry(nextOpTime(), sessionInfo, prepare.getOpTime());
-
     ASSERT_FALSE(serialized({partial, insertOp(kNss, BSON("_id" << 2))}));
     ASSERT_TRUE(serialized({prepare, insertOp(kNss, BSON("_id" << 2))}));
+}
+
+TEST_F(PipelinedBatchSerializationTest, SerializesAllPreparedCommitsAndAborts) {
+    auto sessionInfo = makeSessionInfo();
+    auto prepareOpTime = nextOpTime();
+    auto commit = makeCommitTransactionOplogEntry(
+        nextOpTime(), sessionInfo, prepareOpTime.getTimestamp(), prepareOpTime);
+    auto abort = makeAbortTransactionOplogEntry(nextOpTime(), sessionInfo, prepareOpTime);
     ASSERT_TRUE(serialized({commit}));
     ASSERT_TRUE(serialized({abort}));
-    // Multiple prepared commit/abort entries may share a batch; it still drains.
-    ASSERT_TRUE(serialized({commit, abort}));
+    auto* manager = ReplicationCoordinator::get(serviceContext)->getSplitPrepareSessionManager();
+    manager->splitSession(*sessionInfo.getSessionId(), *sessionInfo.getTxnNumber(), {0, 1});
+    ON_BLOCK_EXIT([&] { manager->releaseAllSplitSessions(); });
+    ASSERT_TRUE(serialized({commit}));
+    ASSERT_TRUE(serialized({abort}));
+
+    auto otherSession = makeSessionInfo();
+    auto otherCommit = makeCommitTransactionOplogEntry(
+        nextOpTime(), otherSession, prepareOpTime.getTimestamp(), prepareOpTime);
+    auto otherAbort = makeAbortTransactionOplogEntry(nextOpTime(), otherSession, prepareOpTime);
+    ASSERT_TRUE(serialized({commit, otherCommit}));
+    ASSERT_TRUE(serialized({abort, otherAbort}));
+    manager->splitSession(*otherSession.getSessionId(), *otherSession.getTxnNumber(), {2, 3});
+    ASSERT_TRUE(serialized({commit, otherCommit}));
+    ASSERT_TRUE(serialized({abort, otherAbort}));
 }
 
 // Runs the applier over a mock oplog buffer: the batcher pulls from the buffer, _run dispatches
@@ -1308,23 +1347,14 @@ protected:
     }
 
     void tearDown() override {
-        // Never leave a worker held or the applier running past the test.
-        for (auto& [id, gate] : _gates) {
-            if (!gate.release) {
-                gate.release.set();
-            }
-        }
-        if (!_txnTableGate.release) {
-            _txnTableGate.release.set();
-        }
-        if (_finished) {
-            shutdownApplier();
-            _finished->get();
-        }
+        releaseGatesAndShutdownApplier();
         _applier.reset();
         _buffer.shutdown(_opCtx.get());
         _executor->shutdown();
         _executor->join();
+        // Abandonment can leave stashed transaction resources. Dispose of them while the storage
+        // engine and intent registry are still alive, rather than during decoration destruction.
+        SessionCatalog::get(serviceContext)->reset_forTest();
         globalFailPointRegistry().disableAllFailpoints();
         OplogApplierImplTest::tearDown();
     }
@@ -1369,6 +1399,15 @@ protected:
         ASSERT_TRUE(gate.reached.waitFor(_opCtx.get(), Seconds(60)));
     }
 
+    void waitForPublication(const OplogEntry& op) {
+        auto* replCoord = ReplicationCoordinator::get(serviceContext);
+        const auto deadline = Date_t::now() + Seconds(60);
+        while (replCoord->getMyLastAppliedOpTime() < op.getOpTime()) {
+            ASSERT_LT(Date_t::now(), deadline);
+            sleepmillis(1);
+        }
+    }
+
     void startApplier(StorageInterface* storageInterface = nullptr) {
         _applier = std::make_unique<PipelinedOplogApplier>(
             _executor.get(),
@@ -1384,6 +1423,23 @@ protected:
     // Requests shutdown.
     void shutdownApplier() {
         _applier->shutdown();
+    }
+
+    // Also used at scope exit to join workers before test-local observer captures are destroyed.
+    void releaseGatesAndShutdownApplier() {
+        for (auto& [id, gate] : _gates) {
+            if (!gate.release) {
+                gate.release.set();
+            }
+        }
+        if (!_txnTableGate.release) {
+            _txnTableGate.release.set();
+        }
+        if (_finished) {
+            shutdownApplier();
+            _finished->get();
+            _finished.reset();
+        }
     }
 
     // Shuts the applier down and waits for it to exit, which happens once it has dispatched
@@ -1608,6 +1664,21 @@ protected:
         return readAllDocs(nss);
     }
 
+    void waitForVisibleDocumentWhileTransactionOpen(int id) {
+        const auto deadline = Date_t::now() + Seconds(60);
+        while (true) {
+            shard_role_details::getRecoveryUnit(_opCtx.get())->abandonSnapshot();
+            auto docs = readAllDocsWhileTransactionOpen(kNss);
+            if (std::any_of(docs.begin(), docs.end(), [&](const BSONObj& doc) {
+                    return doc["_id"].Int() == id;
+                })) {
+                return;
+            }
+            ASSERT_LT(Date_t::now(), deadline);
+            sleepmillis(1);
+        }
+    }
+
     // Checks that a scan of 'nss' returns exactly 'expected' (compared by _id) and that the
     // collection's record count agrees with what the scan returned.
     void assertCollectionContainsExactly(const NamespaceString& nss,
@@ -1680,27 +1751,29 @@ protected:
     OplogEntry commitPreparedTxnOp(const OperationSessionInfo& sessionInfo,
                                    const OpTime& prepareOpTime) {
         auto commitOpTime = nextOpTime();
-        return makeCommandOplogEntryWithSessionInfoAndStmtIds(
-            commitOpTime,
-            kNss,
-            BSON("commitTransaction" << 1 << "commitTimestamp" << commitOpTime.getTimestamp()),
-            *sessionInfo.getSessionId(),
-            *sessionInfo.getTxnNumber(),
-            {} /* stmtIds */,
-            prepareOpTime);
+        return {DurableOplogEntry{DurableOplogEntryParams{
+            .opTime = commitOpTime,
+            .opType = OpTypeEnum::kCommand,
+            .nss = kNss.getCommandNS(),
+            .oField =
+                BSON("commitTransaction" << 1 << "commitTimestamp" << commitOpTime.getTimestamp()),
+            .sessionInfo = sessionInfo,
+            .wallClockTime = Date_t::min(),
+            .prevWriteOpTimeInTransaction = prepareOpTime}}};
     }
 
     // An abortTransaction oplog entry resolving the prepared transaction whose prepare entry is at
     // 'prepareOpTime'.
     OplogEntry abortPreparedTxnOp(const OperationSessionInfo& sessionInfo,
                                   const OpTime& prepareOpTime) {
-        return makeCommandOplogEntryWithSessionInfoAndStmtIds(nextOpTime(),
-                                                              kNss,
-                                                              BSON("abortTransaction" << 1),
-                                                              *sessionInfo.getSessionId(),
-                                                              *sessionInfo.getTxnNumber(),
-                                                              {} /* stmtIds */,
-                                                              prepareOpTime);
+        return {DurableOplogEntry{
+            DurableOplogEntryParams{.opTime = nextOpTime(),
+                                    .opType = OpTypeEnum::kCommand,
+                                    .nss = kNss.getCommandNS(),
+                                    .oField = BSON("abortTransaction" << 1),
+                                    .sessionInfo = sessionInfo,
+                                    .wallClockTime = Date_t::min(),
+                                    .prevWriteOpTimeInTransaction = prepareOpTime}}};
     }
 
     // A single-statement retryable write, logged as an atomically-applied applyOps entry.
@@ -1812,6 +1885,8 @@ protected:
             }
         }
     }
+
+    void assertSerializedSplitResolution(bool abort);
 
     std::shared_ptr<executor::ThreadPoolTaskExecutor> _executor;
     OplogBufferMock _buffer;
@@ -3942,23 +4017,365 @@ TEST_F(PipelinedOplogApplierRunTest, KeepsDispatchingWhileAPreparedTransactionIs
     assertPublished(commit);
 }
 
-// A prepared boundary batch drains everything in flight: a write from an earlier batch held
+TEST_F(PipelinedOplogApplierRunTest, SplitPreparePipelinesWhileAWorkerIsHeld) {
+    auto uuid = createTxnCollections();
+    setServerParameter("replBatchLimitOperations", 1);
+    auto sessionInfo = makeSessionInfo(1);
+    const auto heldId = idRoutedTo(0);
+    const auto freeId = idRoutedTo(1, heldId + 1);
+    const auto laterId = idRoutedTo(2, freeId + 1);
+    auto& held = watchWriteOf(heldId, true);
+    auto& free = watchWriteOf(freeId, false);
+    auto& later = watchWriteOf(laterId, false);
+    auto prepare =
+        txnApplyOpsOp({innerInsertOp(kNss, uuid, heldId), innerInsertOp(kNss, uuid, freeId)},
+                      sessionInfo,
+                      OpTime(),
+                      ApplyOpsType::kPrepare);
+    auto laterInsert = insertOp(kNss, BSON("_id" << laterId));
+    auto commit = commitPreparedTxnOp(sessionInfo, prepare.getOpTime());
+    auto* replCoord = ReplicationCoordinator::get(serviceContext);
+
+    pushToBuffer({prepare});
+    startApplier();
+    waitForGate(held);
+    waitForGate(free);
+    pushToBuffer({laterInsert, commit});
+    waitForGate(later);
+    waitForVisibleDocumentWhileTransactionOpen(laterId);
+    auto writes = writesTo(kNss);
+    ASSERT_EQ(writes.size(), 3U);
+    ASSERT_NE(writes[0].workerIdx, writes[1].workerIdx);
+    ASSERT_NE(writes[0].workerIdx, writes[2].workerIdx);
+    ASSERT_NE(writes[1].workerIdx, writes[2].workerIdx);
+    {
+        auto splits = replCoord->getSplitPrepareSessionManager()->getSplitSessions(
+            *sessionInfo.getSessionId(), *sessionInfo.getTxnNumber());
+        ASSERT_TRUE(splits);
+        ASSERT_EQ(splits->size(), 2U);
+    }
+    ASSERT_LT(replCoord->getMyLastAppliedOpTime(), prepare.getOpTime());
+    held.release.set();
+    waitForPublication(commit);
+    finishApplier();
+    assertCollectionContainsExactly(
+        kNss, {BSON("_id" << heldId), BSON("_id" << freeId), BSON("_id" << laterId)});
+    assertPublished(commit);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, SplitPreparesOnDifferentSessionsCanOverlap) {
+    auto uuid = createTxnCollections();
+    auto firstSession = makeSessionInfo(1);
+    auto secondSession = makeSessionInfo(1);
+    const auto firstId = idRoutedTo(0);
+    const auto secondId = idRoutedTo(1, firstId + 1);
+    auto& first = watchWriteOf(firstId, true);
+    auto& second = watchWriteOf(secondId, false);
+    auto firstPrepare = txnApplyOpsOp(
+        {innerInsertOp(kNss, uuid, firstId)}, firstSession, OpTime(), ApplyOpsType::kPrepare);
+    auto secondPrepare = txnApplyOpsOp(
+        {innerInsertOp(kNss, uuid, secondId)}, secondSession, OpTime(), ApplyOpsType::kPrepare);
+    auto firstCommit = commitPreparedTxnOp(firstSession, firstPrepare.getOpTime());
+    auto secondCommit = commitPreparedTxnOp(secondSession, secondPrepare.getOpTime());
+    auto* replCoord = ReplicationCoordinator::get(serviceContext);
+    auto* manager = replCoord->getSplitPrepareSessionManager();
+
+    pushToBuffer({firstPrepare});
+    startApplier();
+    waitForGate(first);
+    pushToBuffer({secondPrepare});
+    waitForGate(second);
+    ASSERT_TRUE(manager->isSessionSplit(*firstSession.getSessionId(), 1));
+    ASSERT_TRUE(manager->isSessionSplit(*secondSession.getSessionId(), 1));
+    ASSERT_LT(replCoord->getMyLastAppliedOpTime(), firstPrepare.getOpTime());
+    first.release.set();
+    pushToBuffer({firstCommit, secondCommit});
+    waitForPublication(secondCommit);
+    finishApplier();
+    ASSERT_FALSE(manager->isSessionSplit(*firstSession.getSessionId(), 1));
+    ASSERT_FALSE(manager->isSessionSplit(*secondSession.getSessionId(), 1));
+    assertCollectionContainsExactly(kNss, {BSON("_id" << firstId), BSON("_id" << secondId)});
+    assertTxnTable(firstSession, firstCommit, DurableTxnStateEnum::kCommitted);
+    assertTxnTable(secondSession, secondCommit, DurableTxnStateEnum::kCommitted);
+    assertPublished(secondCommit);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, SplitCommitBlocksLaterWorkWhileItsSessionUpdateIsHeld) {
+    auto uuid = createTxnCollections();
+    auto sessionInfo = makeSessionInfo(1);
+    const auto laterId = idNotRoutedTo(txnTableWorkerFor(*sessionInfo.getSessionId()), 1);
+    auto& later = watchWriteOf(laterId, false);
+    Notification<void> commitUpdateReached;
+    auto onUpdate = _opObserver->onUpdateFn;
+    _opObserver->onUpdateFn = [&, onUpdate](OperationContext* opCtx,
+                                            const OplogUpdateEntryArgs& args) {
+        onUpdate(opCtx, args);
+        if (args.coll->ns() == NamespaceString::kSessionTransactionsTableNamespace) {
+            commitUpdateReached.set();
+            _txnTableGate.release.get();
+        }
+    };
+    ON_BLOCK_EXIT([&, onUpdate] {
+        releaseGatesAndShutdownApplier();
+        _opObserver->onUpdateFn = onUpdate;
+    });
+    auto prepare = txnApplyOpsOp(
+        {innerInsertOp(kNss, uuid, 0)}, sessionInfo, OpTime(), ApplyOpsType::kPrepare);
+    auto commit = commitPreparedTxnOp(sessionInfo, prepare.getOpTime());
+    auto laterInsert = insertOp(kNss, BSON("_id" << laterId));
+    auto* replCoord = ReplicationCoordinator::get(serviceContext);
+    auto* manager = replCoord->getSplitPrepareSessionManager();
+
+    pushToBuffer({prepare});
+    startApplier();
+    waitForPublication(prepare);
+    pushToBuffer({commit});
+    ASSERT_TRUE(commitUpdateReached.waitFor(_opCtx.get(), Seconds(60)));
+    pushToBuffer({laterInsert});
+    ASSERT_FALSE(later.reached.waitFor(_opCtx.get(), Milliseconds(200)));
+    ASSERT_EQ(replCoord->getMyLastAppliedOpTime(), prepare.getOpTime());
+    ASSERT_TRUE(manager->isSessionSplit(*sessionInfo.getSessionId(), *sessionInfo.getTxnNumber()));
+    releaseTxnTableWrites();
+    waitForPublication(laterInsert);
+    finishApplier();
+    ASSERT_FALSE(manager->isSessionSplit(*sessionInfo.getSessionId(), *sessionInfo.getTxnNumber()));
+    assertCollectionContainsExactly(kNss, {BSON("_id" << 0), BSON("_id" << laterId)});
+    assertTxnTable(sessionInfo, commit, DurableTxnStateEnum::kCommitted);
+    assertPublished(laterInsert);
+}
+
+void PipelinedOplogApplierRunTest::assertSerializedSplitResolution(bool abort) {
+    auto uuid = createTxnCollections();
+    auto sessionInfo = makeSessionInfo(1);
+    auto nextSessionInfo = sessionInfo;
+    nextSessionInfo.setTxnNumber(2);
+    const auto firstId = idRoutedTo(0);
+    const auto secondId = idRoutedTo(0, firstId + 1);
+    const auto firstOtherId = idRoutedTo(1, secondId + 1);
+    const auto secondOtherId = idRoutedTo(1, firstOtherId + 1);
+    const auto heldId = idRoutedTo(2, secondOtherId + 1);
+    auto& held = watchWriteOf(heldId, true);
+    auto& second = watchWriteOf(secondId, false);
+    auto prepare =
+        txnApplyOpsOp({innerInsertOp(kNss, uuid, firstId), innerInsertOp(kNss, uuid, firstOtherId)},
+                      sessionInfo,
+                      OpTime(),
+                      ApplyOpsType::kPrepare);
+    auto heldInsert = insertOp(kNss, BSON("_id" << heldId));
+    auto resolve = abort ? abortPreparedTxnOp(sessionInfo, prepare.getOpTime())
+                         : commitPreparedTxnOp(sessionInfo, prepare.getOpTime());
+    auto nextPrepare = txnApplyOpsOp(
+        {innerInsertOp(kNss, uuid, secondId), innerInsertOp(kNss, uuid, secondOtherId)},
+        nextSessionInfo,
+        OpTime(),
+        ApplyOpsType::kPrepare);
+    auto nextCommit = commitPreparedTxnOp(nextSessionInfo, nextPrepare.getOpTime());
+    auto* manager = ReplicationCoordinator::get(serviceContext)->getSplitPrepareSessionManager();
+    auto* pool = InternalSessionPool::get(serviceContext);
+    const auto systemUid = makeSystemLogicalSessionId().getUid();
+    ASSERT_EQ(pool->numSessionsForUser_forTest(systemUid), 0U);
+
+    pushToBuffer({prepare});
+    startApplier();
+    waitForPublication(prepare);
+    Notification<void> resolutionUpdateReached;
+    auto onUpdate = _opObserver->onUpdateFn;
+    _opObserver->onUpdateFn = [&, onUpdate](OperationContext* opCtx,
+                                            const OplogUpdateEntryArgs& args) {
+        onUpdate(opCtx, args);
+        if (args.coll->ns() == NamespaceString::kSessionTransactionsTableNamespace) {
+            resolutionUpdateReached.set();
+            _txnTableGate.release.get();
+        }
+    };
+    ON_BLOCK_EXIT([&, onUpdate] {
+        releaseGatesAndShutdownApplier();
+        _opObserver->onUpdateFn = onUpdate;
+    });
+    pushToBuffer({heldInsert});
+    waitForGate(held);
+    {
+        FailPointEnableBlock drain("hangBeforePipelinedApplierDrain");
+        pushToBuffer({resolve});
+        drain.wait();
+        ASSERT_TRUE(manager->isSessionSplit(*sessionInfo.getSessionId(), 1));
+        assertTxnTable(sessionInfo, prepare, DurableTxnStateEnum::kPrepared, prepare.getOpTime());
+    }
+    ASSERT_FALSE(resolutionUpdateReached.waitFor(_opCtx.get(), Milliseconds(200)));
+    held.release.set();
+    ASSERT_TRUE(resolutionUpdateReached.waitFor(_opCtx.get(), Seconds(60)));
+    waitForPublication(heldInsert);
+    {
+        FailPointEnableBlock publish("hangBeforePipelinedApplierPublish");
+        releaseTxnTableWrites();
+        publish.wait();
+        pushToBuffer({nextPrepare});
+        ASSERT_FALSE(second.reached.waitFor(_opCtx.get(), Milliseconds(200)));
+        ASSERT_TRUE(manager->isSessionSplit(*sessionInfo.getSessionId(), 1));
+        ASSERT_EQ(pool->numSessionsForUser_forTest(systemUid), 0U);
+        _opObserver->onUpdateFn = onUpdate;
+    }
+    waitForGate(second);
+    waitForPublication(nextPrepare);
+    ASSERT_TRUE(manager->isSessionSplit(*nextSessionInfo.getSessionId(), 2));
+    assertTxnTable(
+        nextSessionInfo, nextPrepare, DurableTxnStateEnum::kPrepared, nextPrepare.getOpTime());
+    // The next prepare reuses the old generation's two released sessions.
+    ASSERT_EQ(pool->numSessionsForUser_forTest(systemUid), 0U);
+    pushToBuffer({nextCommit});
+    waitForPublication(nextCommit);
+    finishApplier();
+    ASSERT_FALSE(manager->isSessionSplit(*nextSessionInfo.getSessionId(), 2));
+    std::vector<BSONObj> expected{
+        BSON("_id" << secondId), BSON("_id" << secondOtherId), BSON("_id" << heldId)};
+    if (!abort) {
+        expected.push_back(BSON("_id" << firstId));
+        expected.push_back(BSON("_id" << firstOtherId));
+    }
+    assertCollectionContainsExactly(kNss, std::move(expected));
+    assertTxnTable(nextSessionInfo, nextCommit, DurableTxnStateEnum::kCommitted);
+    assertPublished(nextCommit);
+    ASSERT_EQ(pool->numSessionsForUser_forTest(systemUid), 2U);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, SplitCommitDrainsBeforeNextPrepareOnSameSession) {
+    assertSerializedSplitResolution(false);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, SplitAbortDrainsBeforeNextPrepareOnSameSession) {
+    assertSerializedSplitResolution(true);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, AbandonedResolutionStopsBeforeNextPrepare) {
+    unittest::TassertGuard expectedAbandonment;
+    auto uuid = createTxnCollections();
+    auto sessionInfo = makeSessionInfo(1);
+    auto nextSessionInfo = sessionInfo;
+    nextSessionInfo.setTxnNumber(2);
+    const auto nextId = idNotRoutedTo(txnTableWorkerFor(*sessionInfo.getSessionId()), 1);
+    auto& nextWrite = watchWriteOf(nextId, false);
+    Notification<void> commitUpdateReached;
+    auto onUpdate = _opObserver->onUpdateFn;
+    _opObserver->onUpdateFn = [&, onUpdate](OperationContext* opCtx,
+                                            const OplogUpdateEntryArgs& args) {
+        onUpdate(opCtx, args);
+        if (args.coll->ns() == NamespaceString::kSessionTransactionsTableNamespace) {
+            commitUpdateReached.set();
+            _txnTableGate.release.get();
+            uasserted(ErrorCodes::InterruptedAtShutdown, "injected global shutdown");
+        }
+    };
+    ON_BLOCK_EXIT([&, onUpdate] {
+        releaseGatesAndShutdownApplier();
+        _opObserver->onUpdateFn = onUpdate;
+    });
+    auto prepare = txnApplyOpsOp(
+        {innerInsertOp(kNss, uuid, 0)}, sessionInfo, OpTime(), ApplyOpsType::kPrepare);
+    auto commit = commitPreparedTxnOp(sessionInfo, prepare.getOpTime());
+    auto nextPrepare = txnApplyOpsOp(
+        {innerInsertOp(kNss, uuid, nextId)}, nextSessionInfo, OpTime(), ApplyOpsType::kPrepare);
+    auto nextCommit = commitPreparedTxnOp(nextSessionInfo, nextPrepare.getOpTime());
+    auto* replCoord = ReplicationCoordinator::get(serviceContext);
+    auto* manager = replCoord->getSplitPrepareSessionManager();
+    pushToBuffer({prepare});
+    startApplier();
+    waitForPublication(prepare);
+    pushToBuffer({commit});
+    ASSERT_TRUE(commitUpdateReached.waitFor(_opCtx.get(), Seconds(60)));
+    unittest::LogCaptureGuard logs;
+    pushToBuffer({nextPrepare, nextCommit});
+    releaseTxnTableWrites();
+    const auto deadline = Date_t::now() + Seconds(60);
+    while (logs.countTextContaining("Pipelined oplog applier stopped dispatching") == 0) {
+        ASSERT_LT(Date_t::now(), deadline);
+        sleepmillis(1);
+    }
+    finishApplier();
+    ASSERT_TRUE(manager->isSessionSplit(*sessionInfo.getSessionId(), 1));
+    ASSERT_FALSE(nextWrite.reached);
+    ASSERT_EQ(replCoord->getMyLastAppliedOpTime(), prepare.getOpTime());
+    manager->releaseAllSplitSessions();
+}
+
+TEST_F(PipelinedOplogApplierRunTest, StepUpDrainWaitsForSerializedSplitResolutionPublication) {
+    auto uuid = createTxnCollections();
+    auto sessionInfo = makeSessionInfo(1);
+    auto prepare = txnApplyOpsOp(
+        {innerInsertOp(kNss, uuid, 0)}, sessionInfo, OpTime(), ApplyOpsType::kPrepare);
+    auto commit = commitPreparedTxnOp(sessionInfo, prepare.getOpTime());
+    auto* mock =
+        static_cast<ReplicationCoordinatorMock*>(ReplicationCoordinator::get(serviceContext));
+    auto* manager = mock->getSplitPrepareSessionManager();
+    pushToBuffer({prepare});
+    startApplier();
+    waitForPublication(prepare);
+    {
+        FailPointEnableBlock publish("hangBeforePipelinedApplierPublish");
+        pushToBuffer({commit});
+        publish.wait();
+        ASSERT_TRUE(manager->isSessionSplit(*sessionInfo.getSessionId(), 1));
+        mock->setOplogSyncState(ReplicationCoordinator::OplogSyncState::ApplierDraining);
+        ASSERT_FALSE(
+            mock->applierDrainCompleteNotification().waitFor(_opCtx.get(), Milliseconds(500)));
+    }
+    ASSERT_TRUE(mock->applierDrainCompleteNotification().waitFor(_opCtx.get(), Seconds(60)));
+    ASSERT_FALSE(manager->isSessionSplit(*sessionInfo.getSessionId(), 1));
+    finishApplier();
+    assertPublished(commit);
+    assertTxnTable(sessionInfo, commit, DurableTxnStateEnum::kCommitted);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, SplitPrepareStartsWhileAnEarlierWorkerIsHeld) {
+    auto uuid = createTxnCollections();
+    auto sessionInfo = makeSessionInfo(1);
+    const auto heldId = idRoutedTo(0);
+    const auto prepareId = idRoutedTo(1, heldId + 1);
+    auto& held = watchWriteOf(heldId, true);
+    auto& prepared = watchWriteOf(prepareId, false);
+    auto heldInsert = insertOp(kNss, BSON("_id" << heldId));
+    auto prepare = txnApplyOpsOp(
+        {innerInsertOp(kNss, uuid, prepareId)}, sessionInfo, OpTime(), ApplyOpsType::kPrepare);
+    auto commit = commitPreparedTxnOp(sessionInfo, prepare.getOpTime());
+    pushToBuffer({heldInsert});
+    startApplier();
+    waitForGate(held);
+    pushToBuffer({prepare});
+    waitForGate(prepared);
+    auto writes = writesTo(kNss);
+    ASSERT_EQ(writes.size(), 2U);
+    ASSERT_NE(writes[0].workerIdx, writes[1].workerIdx);
+    ASSERT_LT(ReplicationCoordinator::get(serviceContext)->getMyLastAppliedOpTime(),
+              heldInsert.getOpTime());
+    held.release.set();
+    pushToBuffer({commit});
+    waitForPublication(commit);
+    finishApplier();
+    assertPublished(commit);
+    assertCollectionContainsExactly(kNss, {BSON("_id" << heldId), BSON("_id" << prepareId)});
+}
+
+// A multi-entry prepare drains everything in flight: a write from an earlier batch held
 // mid-application blocks the boundary batch from starting, and the boundary batch applies only
 // after the held batch finishes and publishes.
-TEST_F(PipelinedOplogApplierRunTest, BoundaryBatchDrainsInFlightWorkBeforeApplying) {
+TEST_F(PipelinedOplogApplierRunTest, MultiEntryPrepareDrainsInFlightWorkBeforeApplying) {
     auto uuid = createTxnCollections();
     auto sessionInfo = makeSessionInfo(1);
     auto* replCoord = ReplicationCoordinator::get(serviceContext);
 
+    auto partial = txnApplyOpsOp({}, sessionInfo, OpTime(), ApplyOpsType::kPartial);
+    writeToOplog(partial);
     // A data write from an earlier batch, held mid-application on its worker.
-    auto heldInsert = insertOp(kNss, BSON("_id" << 0));
-    auto& heldGate = watchWriteOf(0, /*hold=*/true);
+    const auto heldId = idRoutedTo(0);
+    const auto prepareId = idRoutedTo(1, heldId + 1);
+    auto heldInsert = insertOp(kNss, BSON("_id" << heldId));
+    auto& heldGate = watchWriteOf(heldId, /*hold=*/true);
+    auto& prepareGate = watchWriteOf(prepareId, /*hold=*/false);
 
-    auto prepare = txnApplyOpsOp(
-        {innerInsertOp(kNss, uuid, 1)}, sessionInfo, OpTime(), ApplyOpsType::kPrepare);
+    auto prepare = txnApplyOpsOp({innerInsertOp(kNss, uuid, prepareId)},
+                                 sessionInfo,
+                                 partial.getOpTime(),
+                                 ApplyOpsType::kPrepare);
     auto commit = commitPreparedTxnOp(sessionInfo, prepare.getOpTime());
-    const auto deadline = Date_t::now() + Seconds(60);
-
     pushToBuffer({heldInsert});
     startApplier();
     waitForGate(heldGate);
@@ -3966,22 +4383,24 @@ TEST_F(PipelinedOplogApplierRunTest, BoundaryBatchDrainsInFlightWorkBeforeApplyi
 
     // While the held batch is mid-application, the boundary batch has not started: the prepare's
     // write has not been made.
-    pushToBuffer({prepare});
-    sleepmillis(500);
-    ASSERT_EQ(writesTo(kNss).size(), 1U);
-    ASSERT_BSONOBJ_EQ(writesTo(kNss)[0].doc, BSON("_id" << 0));
+    {
+        FailPointEnableBlock drain("hangBeforePipelinedApplierDrain");
+        pushToBuffer({prepare});
+        drain.wait();
+        ASSERT_FALSE(prepareGate.reached);
+        ASSERT_EQ(writesTo(kNss).size(), 1U);
+        ASSERT_BSONOBJ_EQ(writesTo(kNss)[0].doc, BSON("_id" << heldId));
+    }
 
     heldGate.release.set();
     pushToBuffer({commit});
-    // Wait for the commit to be applied before shutting down: the batcher may otherwise drop the
-    // still-pending batch at shutdown.
-    while (replCoord->getMyLastAppliedOpTime() < commit.getOpTime()) {
-        ASSERT_LT(Date_t::now(), deadline);
-        sleepmillis(1);
-    }
+    waitForPublication(commit);
     finishApplier();
 
-    assertCollectionContainsExactly(kNss, {BSON("_id" << 0), BSON("_id" << 1)});
+    auto writes = writesTo(kNss);
+    ASSERT_EQ(writes.size(), 2U);
+    ASSERT_NE(writes[0].workerIdx, writes[1].workerIdx);
+    assertCollectionContainsExactly(kNss, {BSON("_id" << heldId), BSON("_id" << prepareId)});
     assertTxnTable(sessionInfo, commit, DurableTxnStateEnum::kCommitted);
     assertPublished(commit);
 }

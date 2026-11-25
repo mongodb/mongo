@@ -17,6 +17,7 @@
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/pipelined_applier_otel_metrics.h"
 #include "mongo/db/repl/repl_worker_pool_thread_count.h"
+#include "mongo/db/repl/split_prepare_session_manager.h"
 #include "mongo/db/replicated_fast_count/size_count_checkpoint_validator.h"
 #include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/shard_role/transaction_resources.h"
@@ -95,15 +96,14 @@ bool batchMustBeAppliedSerialized(OplogApplication::Mode mode,
     invariant(!ops.empty());
     const BatchStats batchStats;
     return std::any_of(ops.begin(), ops.end(), [&](const OplogEntry& entry) {
-        if (mode == OplogApplication::Mode::kSecondary &&
-            (entry.shouldPrepare() || entry.isPreparedCommitOrAbort())) {
-            // A prepared-transaction boundary batch must apply without other batches in flight,
-            // and its session update must be published before later batches dispatch.
-            // TODO SERVER-138432: Pipeline eligible split prepared transaction batches.
-            return true;
+        if (mode == OplogApplication::Mode::kSecondary && entry.shouldPrepare()) {
+            // Keep multi-entry prepares and DDL isolated.
+            return !entry.isSingleOplogEntryTransaction() ||
+                entry.isSingleOplogEntryTransactionWithCommand();
         }
         // Entries above lastApplied may belong to batches still in flight, so they may be applied
         // concurrently with this batch; entries below it have already been published.
+        // TODO SERVER-140191: Revisit pipelining eligible prepared commit/abort batches.
         const auto action = getBatchActionForEntry(mode, lastApplied, entry, batchStats);
         return action == BatchAction::kProcessIndividually || action == BatchAction::kStartNewBatch;
     });
@@ -282,16 +282,18 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
             return;
         }
         // Prepared commit and abort oplog entries resolve the split sessions their prepare entry
-        // created. The splits are returned to the pool once every worker of the resolving batch has
-        // finished, mirroring the classic applier's end-of-batch release, so a drained pipeline
-        // implies all resolved splits are released.
+        // created. Release them after the resolving batch is fully applied and published, before
+        // dispatching another batch.
         auto* splitSessManager = _replCoord->getSplitPrepareSessionManager();
         std::vector<std::pair<LogicalSessionId, TxnNumber>> splitReleases;
         if (getOptions().mode == OplogApplication::Mode::kSecondary) {
             for (const auto& op : batch.ops) {
-                if (op.isPreparedCommitOrAbort() &&
-                    splitSessManager->isSessionSplit(*op.getSessionId(), *op.getTxnNumber())) {
-                    splitReleases.emplace_back(*op.getSessionId(), *op.getTxnNumber());
+                if (op.isPreparedCommitOrAbort()) {
+                    invariant(op.getSessionId());
+                    invariant(op.getTxnNumber());
+                    if (splitSessManager->isSessionSplit(*op.getSessionId(), *op.getTxnNumber())) {
+                        splitReleases.emplace_back(*op.getSessionId(), *op.getTxnNumber());
+                    }
                 }
             }
         }
@@ -305,9 +307,9 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
         for (auto& [lsid, txnNumber] : splitReleases) {
             splitSessManager->releaseSplitSessions(lsid, txnNumber);
         }
-    } else {
-        _dispatchBatchToWorkers(opCtx, std::move(batch));
+        return;
     }
+    _dispatchBatchToWorkers(opCtx, std::move(batch));
 }
 
 void PipelinedOplogApplier::_dispatchBatchToWorkers(
@@ -369,7 +371,7 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
     dispatchTimer.reset();
     auto remainingWorkers = _batchTracker.addBatch(std::move(batch), participatingWorkers);
     if (!remainingWorkers) {
-        // Batch tracker shut down while we were waiting for capacity.
+        // Shutdown or abandonment stopped admission.
         return;
     }
 
@@ -543,6 +545,10 @@ void consumeWorkItem(size_t workerIdx,
     invariant(!item.ops.empty());
     invariant(item.batchRemainingWorkers);
     invariant(item.multikeyPathInfo);
+    // Do not start queued slices after an earlier batch was abandoned.
+    if (batchTracker.hasAbandonedBatch()) {
+        return;
+    }
     Status status = Status::OK();
     try {
         auto opCtx = cc().makeOperationContext();

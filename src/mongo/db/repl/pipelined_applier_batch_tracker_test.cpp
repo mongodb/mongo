@@ -271,6 +271,40 @@ TEST(PipelinedApplierBatchTrackerTest, ShutdownWakesConsumerWithoutPoppingWork) 
     ASSERT_TRUE(tracker.isShutdown());
 }
 
+TEST(PipelinedApplierBatchTrackerTest, AbandonmentStopsAdmissionWithoutBackpressure) {
+    PipelinedApplierBatchTracker tracker;
+    tracker.onWorkerAbandonment();
+    ASSERT_FALSE(tracker.addBatch({.lastOpTime = batchTime(1)}, 0));
+    ASSERT_FALSE(tracker.isShutdown());
+    ASSERT_FALSE(tracker.popCompletedBatch(Milliseconds(0)));
+}
+
+TEST(PipelinedApplierBatchTrackerTest, AbandonmentWakesDispatcherBlockedOnCapacity) {
+    ScopedBackpressureParams params(1, std::numeric_limits<long long>::max());
+    PipelinedApplierBatchTracker tracker;
+    auto first = tracker.addBatch({.lastOpTime = batchTime(1)}, 1);
+    tracker.addBatch({.lastOpTime = batchTime(2)}, 0);
+    WaitableAtomic<bool> done{false};
+    bool admitted = false;
+    unittest::JoinThread dispatcher;
+    ON_BLOCK_EXIT([&] { tracker.shutdown(); });
+    {
+        FailPointEnableBlock capacityWait("hangBeforePipelinedApplierCapacityWait");
+        dispatcher = unittest::JoinThread{[&] {
+            admitted = static_cast<bool>(tracker.addBatch({.lastOpTime = batchTime(3)}, 0));
+            done.store(true);
+            done.notifyAll();
+        }};
+        capacityWait.wait();
+    }
+    tracker.onWorkerAbandonment();
+    ASSERT_TRUE(done.waitFor(false, Seconds(10)));
+    ASSERT_FALSE(admitted);
+    ASSERT_FALSE(tracker.isShutdown());
+    ASSERT_EQ(first->load(), 1);
+    ASSERT_FALSE(tracker.popCompletedBatch(Milliseconds(0)));
+}
+
 TEST(PipelinedApplierBatchTrackerTest, BackpressureNecessaryReportsCorrectly) {
     ASSERT_FALSE(PipelinedApplierBatchTracker::backpressureNecessary(
         0 /* batchCount */, 0 /* byteCount */, 10 /* maxBatches */, 100 /* maxBytes */));

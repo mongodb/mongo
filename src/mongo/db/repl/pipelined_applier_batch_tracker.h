@@ -63,8 +63,8 @@ public:
 
     // Registers a batch before dispatch and returns the completion counter shared by its worker
     // slices. Blocks if either the length of the queue or the total size of the queue in bytes is
-    // over the server parameter thresholds. Returns nullptr if a shutdown was requested while the
-    // dispatcher was waiting.
+    // over the server parameter thresholds. Returns nullptr on abandonment or if shutdown was
+    // requested while the dispatcher was waiting.
     std::shared_ptr<std::atomic<uint32_t>> addBatch(InflightBatch batch, uint32_t numWorkers);
 
     struct BackpressureReason {
@@ -114,8 +114,9 @@ private:
     std::deque<InflightBatch> _inflightBatches;  // (M)
     uint64_t _inflightBytes = 0;                 // (M)
     bool _advancerBusy = false;                  // (M)
-    bool _hasAbandonedBatch = false;             // (M)
-    bool _shutdown = false;                      // (M)
+    // Sticky flag also read by workers before applying queued slices.
+    bool _hasAbandonedBatch = false;  // (M)
+    bool _shutdown = false;           // (M)
 };
 
 }  // namespace mongo::repl

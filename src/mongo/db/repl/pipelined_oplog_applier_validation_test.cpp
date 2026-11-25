@@ -21,6 +21,7 @@
 #include "mongo/db/storage/exceptions.h"
 #include "mongo/db/storage/recovery_unit.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
+#include "mongo/platform/waitable_atomic.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/server_parameter_guard.h"
@@ -381,19 +382,36 @@ TEST_F(SingleWorkerPipelinedCheckpointValidationTest, GroupedInsertFallbackRecor
 TEST_F(SingleWorkerPipelinedCheckpointValidationTest, AbandonedBatchNeverMergesOrPublishes) {
     const auto first = insert(1);
     const auto second = insert(2);
+    WaitableAtomic<bool> shutdownReached{false};
+    WaitableAtomic<bool> releaseShutdown{false};
+    auto onInserts = _opObserver->onInsertsFn;
+    ON_BLOCK_EXIT([&] {
+        releaseShutdown.store(true);
+        releaseShutdown.notifyAll();
+        _pool->waitForIdle();
+        _opObserver->onInsertsFn = onInserts;
+    });
     _opObserver->onInsertsFn =
         [&](OperationContext*, const NamespaceString&, const std::vector<BSONObj>& docs) {
             uassert(ErrorCodes::OperationFailed, "force single insert fallback", docs.size() == 1);
             if (docs.front()["_id"].numberInt() == 2) {
+                shutdownReached.store(true);
+                shutdownReached.notifyAll();
+                releaseShutdown.wait(false);
                 uasserted(ErrorCodes::InterruptedAtShutdown, "injected shutdown");
             }
         };
     // The first insert commits before the second abandons the slice, leaving partial results.
     auto abandoned = dispatch({first, second});
+    ASSERT_TRUE(shutdownReached.waitFor(false, Seconds(10)));
+    // Queue the successor before abandonment stops admission.
     auto later = dispatch({makeWatermarkEntry(nextOpTime().getTimestamp())});
+    releaseShutdown.store(true);
+    releaseShutdown.notifyAll();
     _pool->waitForIdle();
     ASSERT_EQ(abandoned->load(), 1);
-    ASSERT_EQ(later->load(), 0);
+    // The successor is skipped, not completed, so neither batch can publish.
+    ASSERT_EQ(later->load(), 1);
     ASSERT_TRUE(_tracker.hasAbandonedBatch());
     ASSERT_FALSE(_tracker.popCompletedBatch(Milliseconds(0)));
     ASSERT_FALSE(_tracker.waitUntilIdle());

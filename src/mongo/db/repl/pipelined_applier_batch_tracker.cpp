@@ -31,9 +31,12 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
     batch.remainingWorkers = remainingWorkers;
     {
         std::unique_lock lk(_mutex);
+        if (_hasAbandonedBatch) {
+            return nullptr;
+        }
         invariant(!_shutdown);
 
-        // Block until admission is allowed under both caps, or shutdown.
+        // Block until admission is allowed under both caps, or admission is stopped.
         auto maxBatches = pipelinedApplierMaxInflightBatches.loadRelaxed();
         auto maxBytes = pipelinedApplierMaxInflightBytes.loadRelaxed();
 
@@ -46,7 +49,7 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
             const auto underThresholdOrShuttingDown = [&] {
                 maxBatches = pipelinedApplierMaxInflightBatches.loadRelaxed();
                 maxBytes = pipelinedApplierMaxInflightBytes.loadRelaxed();
-                if (_shutdown) {
+                if (_shutdown || _hasAbandonedBatch) {
                     return true;
                 }
                 reason = backpressureNecessary(
@@ -79,7 +82,7 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
                     _capacityCv.wait(lk, underThresholdOrShuttingDown);
                 }
             }
-            if (_shutdown) {
+            if (_shutdown || _hasAbandonedBatch) {
                 return nullptr;
             }
         }
@@ -129,6 +132,7 @@ void PipelinedApplierBatchTracker::onWorkerAbandonment() {
         _hasAbandonedBatch = true;
     }
     _idleCv.notify_all();
+    _capacityCv.notify_all();
 }
 
 boost::optional<PipelinedApplierBatchTracker::InflightBatch>
