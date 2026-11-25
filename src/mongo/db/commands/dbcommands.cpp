@@ -503,6 +503,8 @@ public:
             auto& metricsPolicyManager = MetricsPolicyManager::get(opCtx);
             if (metricsPolicyManager.requiresFiltering(
                     opCtx, MetricsCategoryEnum::kDbStats, /*forceFiltered=*/false)) {
+                reply.setTotalSize(reply.getDataSize() + reply.getIndexSize().value_or(0));
+
                 BSONObj replyBSON = reply.toBSON();
                 BSONObjBuilder filteredBuilder;
                 const auto& matcher =
