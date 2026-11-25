@@ -8,7 +8,12 @@
  * exactly one event.
  */
 import {EncryptedClient} from "jstests/fle2/libs/encrypted_client_util.js";
-import {assertEndOfTransaction, collectUntil} from "jstests/libs/query/change_stream_util.js";
+import {
+    groupAndCheckTransactions,
+    namespaceOf,
+    openEndOfTransactionStreams,
+} from "jstests/libs/query/change_stream_end_of_transaction_util.js";
+import {collectUntil} from "jstests/libs/query/change_stream_util.js";
 
 /**
  * Creates an encrypted collection with one equality-encrypted field ('first'). Must be called before any
@@ -45,23 +50,10 @@ export function createEncryptedCollection(conn, dbName, collName) {
  * requiring endOfTransaction events. Returns the two cursors.
  */
 export function openStreams(cst, db, collName) {
-    const spec = {
-        showEndOfTransaction: "required",
-        showExpandedEvents: true,
+    return openEndOfTransactionStreams(cst, db, collName, {
         showCommitTimestamp: true,
-    };
-    return {
-        collStream: cst.startWatchingChanges({
-            pipeline: [{$changeStream: spec}],
-            collection: db[collName],
-            doNotModifyInPassthroughs: true,
-        }),
-        dbStream: cst.startWatchingChanges({
-            pipeline: [{$changeStream: spec}],
-            collection: 1,
-            doNotModifyInPassthroughs: true,
-        }),
-    };
+        stripLsidUid: false,
+    });
 }
 
 const kSentinelPrefix = "sentinel_";
@@ -110,56 +102,6 @@ function drainUntilSentinel(cst, cursor, sentinel) {
         {includeMatch: false, msg: `did not observe sentinel '${sentinel}'`},
     );
     return events.filter((event) => !isSentinelEvent(event));
-}
-
-function txnIdOf(event) {
-    return tojsononeline({lsid: event.lsid, txnNumber: event.txnNumber});
-}
-
-/**
- * Groups 'events' by the transaction that produced them and checks the invariants every stream
- * must satisfy:
- *  - no event follows its transaction's endOfTransaction event,
- *  - every transaction that produced a data event is closed by exactly one endOfTransaction event,
- *  - every endOfTransaction event closes a transaction that produced a data event.
- *
- * Returns a map from transaction id to {data: [...], eot: event}.
- */
-function groupAndCheckTransactions(events) {
-    assertEndOfTransaction(events);
-
-    const txns = new Map();
-    for (const event of events) {
-        assert(
-            event.hasOwnProperty("lsid") && event.hasOwnProperty("txnNumber"),
-            "Every encrypted write must be transactional, got: " + tojson(event),
-        );
-        const id = txnIdOf(event);
-        if (!txns.has(id)) {
-            txns.set(id, {data: [], eot: undefined});
-        }
-        const txn = txns.get(id);
-        if (event.operationType === "endOfTransaction") {
-            assert.eq(undefined, txn.eot, "More than one endOfTransaction event for " + id, {
-                events,
-            });
-            txn.eot = event;
-        } else {
-            txn.data.push(event);
-        }
-    }
-
-    for (const [id, txn] of txns) {
-        assert.gt(txn.data.length, 0, "endOfTransaction event without data events for " + id, {
-            events,
-        });
-        assert(txn.eot, "Transaction " + id + " was never closed by endOfTransaction", {events});
-    }
-    return txns;
-}
-
-function namespaceOf(event) {
-    return `${event.ns.db}.${event.ns.coll}`;
 }
 
 /**
