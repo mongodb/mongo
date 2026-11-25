@@ -17,6 +17,19 @@ comprehensive set of interfaces in the API which the extension must service.
 - `MongoExtensionAggStageDescriptor` (Static Descriptor)
 - `MongoExtensionLogicalAggStage` (Logical Stage)
 
+## Extension Commands
+
+Commands do not flow through the query pipeline. The host bridges an extension-provided command into
+the server's command system by wrapping it in `ExtensionCommand`, a `BasicCommand` whose static
+behavior (cluster role, read/write type, auth, etc.) comes from the command's declared static
+properties and whose `run()` delegates to the extension across the C API boundary. The host portal's
+`registerCommandDescriptor()` calls `ExtensionCommand::registerCommand()`, which registers the
+command for each cluster role that the command declares and the process serves.
+
+At invocation time `run()` resolves the target namespace's UUID and view metadata and passes them,
+along with an execution context exposing interrupt checks and the operation deadline, to the
+extension via the C API.
+
 ## Loading Extensions
 
 `loadExtensions()` is the entrypoint for loading extensions during startup (called from
@@ -28,7 +41,7 @@ comprehensive set of interfaces in the API which the extension must service.
 Once the host has access to the top-level extension logic exposed through `get_mongodb_extension`,
 the extension and host perform a version negotiation to agree upon an Extensions API version that is
 supported by both modules. Last, the host calls `initialize()` for the extension to register its
-aggregation stages through the host portal.
+aggregation stages and commands through the host portal.
 
 If there are any issues while loading an extension, an error will be logged and startup will fail.
 If a node successfully starts up, that means all extensions requested through the `loadExtensions`

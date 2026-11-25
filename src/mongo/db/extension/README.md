@@ -13,11 +13,12 @@ This is a work in progress and more sections will be added gradually.
 
 The Extensions API’s primary goal is to provide a header which specifies the data structures and
 functions that extension developers must use and implement in order to fully implement an
-aggregation stage as an extension. This API header is referred to as the Public API, and can be
-under `mongo/db/extension/public/api.h`. The Public API establishes the contracts and protocol
-through which the host can load an extension, make function calls into an extension, and likewise,
-how the extension can expect to interface with the host. The Public API will be versioned, vendored
-and distributed to extension developers. It is written in C to ensure we maintain a stable ABI.
+aggregation stage or command as an extension. This API header is referred to as the Public API, and
+can be under `mongo/db/extension/public/api.h`. The Public API establishes the contracts and
+protocol through which the host can load an extension, make function calls into an extension, and
+likewise, how the extension can expect to interface with the host. The Public API will be versioned,
+vendored and distributed to extension developers. It is written in C to ensure we maintain a stable
+ABI.
 
 ## Host Logic and Host Connector Layer
 

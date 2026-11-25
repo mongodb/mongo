@@ -63,10 +63,10 @@ public:
 };
 ```
 
-Specializations live in `shared/handle/aggregation_stage/` (e.g. `executable_agg_stage.h`) because
-both the host and the C++ SDK need the same wrappers when calling across the boundary.
-`host_connector/handle/` adds only the extension-level handle (`ExtensionAPI` / `ExtensionHandle`),
-which is host-only.
+Specializations live in `shared/handle/aggregation_stage/` and `shared/handle/command/` (e.g.
+`executable_agg_stage.h`, `command_descriptor.h`) because both the host and the C++ SDK need the
+same wrappers when calling across the boundary. `host_connector/handle/` adds only the
+extension-level handle (`ExtensionAPI` / `ExtensionHandle`), which is host-only.
 
 ## c_api_to_cpp_api\<T\> trait
 
@@ -229,5 +229,6 @@ The extension calls the C API completely unaware that it is backed by a C++ obje
 | `shared/handle/handle.h`                   | `VTableAPI<T>`, `Handle<T,IsOwned>`, `c_api_to_cpp_api<T>`                 |
 | `shared/extension_status.h`                | `wrapCXXAndConvertExceptionToStatus`, `invokeCAndConvertStatusToException` |
 | `shared/handle/aggregation_stage/*.h`      | VTableAPI specializations for each aggregation stage C type                |
+| `shared/handle/command/*.h`                | VTableAPI specializations for the command C types                          |
 | `host_connector/handle/extension_handle.h` | `ExtensionAPI` / `ExtensionHandle` for `MongoExtension`                    |
 | `host_connector/adapter/*.h`               | Adapters exposing host C++ implementations as C API vtables                |

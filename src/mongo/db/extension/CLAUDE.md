@@ -1,10 +1,11 @@
 ## Extensions API
 
 The MongoDB Extensions API is a dynamic plugin system that loads shared libraries (`.so` files) into
-the server at startup to provide additional aggregation stages. Extensions are developed, versioned,
-and deployed independently of the server. The primary use case is moving Atlas Search stages
-(`$vectorSearch`, `$search`, `$searchMeta`) out of the server codebase. Only Rust extensions are
-supported in production; the C++ SDK here is for internal testing.
+the server at startup to provide additional aggregation stages and commands. Extensions are
+developed, versioned, and deployed independently of the server. The primary use case is moving Atlas
+Search stages (`$vectorSearch`, `$search`, `$searchMeta`, `$listSearchIndexes`) and commands
+(`createSearchIndexes`, `dropSearchIndex`, `updateSearchIndex`) out of the server codebase. Only
+Rust extensions are supported in production; the C++ SDK here is for internal testing.
 
 ### Architecture
 
@@ -103,6 +104,14 @@ Extension stages go through these phases, each modeled by a C API type:
 Stage types: **source** (produce documents), **transform** (input -> output), **desugar** (expand
 into pipeline of other stages during parsing).
 
+### Command Lifecycle
+
+Commands bypass the stage pipeline. An extension registers a `MongoExtensionCommandDescriptor` at
+load time via the host portal's `registerCommandDescriptor`, called from `initialize()`; the host
+bridges it into the server's command system as described in `host/README.md` (Extension Commands).
+The command is registered for each cluster role it both declares and the process serves, and a
+duplicate name fails startup.
+
 ### API Versioning
 
 Uses MAJOR.MINOR. At startup, the host passes supported versions to `get_mongodb_extension`; the
@@ -137,6 +146,7 @@ supplies its library-wide negotiated version implicitly through the `sdk::` over
 | Understand the C API contract             | `public/api.h` (read the comments, they are comprehensive)                                               |
 | Understand how extensions load            | `host/load_extension.h`, `host/load_extension.cpp`                                                       |
 | Understand DocumentSource integration     | `host/extension_stage.h`, `host/extension_stage.cpp`                                                     |
+| Understand extension commands             | `host/extension_command.h`, `sdk/command.h`                                                              |
 | Understand how stages are parsed/expanded | `host/aggregation_stage/` directory                                                                      |
 | Add or modify an adapter/handle           | `host_connector/adapter/` and `host_connector/handle/`, plus `shared/handle/handle.h` for the template   |
 | Write a new test extension                | `test_examples/foo.cpp` (simplest), `test_examples/desugar/add_fields_match.cpp` (desugar pattern)       |

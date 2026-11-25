@@ -9,9 +9,8 @@ The Public API is split across two headers with different stability guarantees:
   once published; that is enforced at compile time by
   `src/mongo/db/extension/shared/tests/api_contract_test.cpp`, which checks every declaration
   against frozen twin definitions.
-- `mongo/db/extension/public/api.h` is the **versioned API surface** for the current API major
-  (currently 1.0): all stage types, host services, and the Phase-2 entry point
-  (`get_mongodb_extension`).
+- `mongo/db/extension/public/api.h` is the **versioned API surface** for the current API version:
+  all stage and command types, host services, and the Phase-2 entry point (`get_mongodb_extension`).
 
 ## Implementing Polymorphism Across API Boundary
 
@@ -122,6 +121,6 @@ Extension loading is a two-phase protocol, and all extensions must export two fu
    Extensions API it implements.
 2. `get_mongodb_extension` (Phase 2): the host selects a compatible version and invokes this
    entrypoint with the chosen version. The `MongoExtension` initialization function receives a
-   pointer to the `MongoExtensionHostPortal`, which provides a function `registerStageDescriptor`.
-   Each aggregation stage you wish to load as part of an extension must be registered during
-   initialization.
+   pointer to the `MongoExtensionHostPortal`, which provides `registerStageDescriptor`,
+   `registerStageRules`, and `registerCommandDescriptor`. Each aggregation stage or command you wish
+   to load as part of an extension must be registered during initialization.
