@@ -16,13 +16,32 @@ import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {
     getLowPriorityReadCount,
     getNormalPriorityFinishedCount,
+    getSlowQueryLogAttrs,
     getTotalMarkedNonDeprioritizableCount,
+    holdTicketsAfterAcquisition,
     insertTestDocuments,
     setExecutionControlDeprioritizationExemptions,
 } from "jstests/noPassthrough/admission/execution_control/libs/execution_control_helper.js";
 
+// Holds tickets for longer than the yield period used by these tests, so held admissions count
+// towards the deprioritization threshold.
+const kHoldTimeMS = 10;
+
 function createAppConnection(host, appName) {
     return new Mongo(`mongodb://${host}/?appName=${appName}`);
+}
+
+/**
+ * Runs an unbounded collection scan on `conn`, tagged with `comment`, while `node` holds the
+ * scan's tickets for longer than the yield period.
+ */
+function runHeldCollectionScan(node, conn, comment) {
+    const holdFp = holdTicketsAfterAcquisition(node, {holdTimeMS: kHoldTimeMS, comment});
+    try {
+        conn.getDB(jsTestName()).coll.find().hint({$natural: 1}).comment(comment).itcount();
+    } finally {
+        holdFp.off();
+    }
 }
 
 function getDeprioritizationTestParams(exemptions = []) {
@@ -31,7 +50,10 @@ function getDeprioritizationTestParams(exemptions = []) {
         executionControlHeuristicDeprioritization: true,
         executionControlBackgroundTasksDeprioritization: false,
         executionControlHeuristicNumAdmissionsDeprioritizeThreshold: 5,
-        internalQueryExecYieldIterations: 1,
+        // Give each operation several admissions; the tests hold the relevant ones for longer than
+        // the yield period so they count towards the deprioritization threshold.
+        internalQueryExecYieldIterations: 5,
+        internalQueryExecYieldPeriodMS: 5,
         executionControlApplicationDeprioritizationExemptions: {appNames: exemptions},
     };
 }
@@ -111,7 +133,7 @@ describe("Execution control deprioritization exemptions", function () {
         before(function () {
             replTest = new ReplSetTest({
                 nodes: 1,
-                nodeOptions: {setParameter: getDeprioritizationTestParams([kExemptApp])},
+                nodeOptions: {setParameter: getDeprioritizationTestParams([kExemptApp]), slowms: 0},
             });
             replTest.startSet();
             replTest.initiate();
@@ -129,8 +151,14 @@ describe("Execution control deprioritization exemptions", function () {
             const initialLowPriority = getLowPriorityReadCount(primary);
             const initialMarkedNonDeprioritizable = getTotalMarkedNonDeprioritizableCount(primary);
             const conn = createAppConnection(primary.host, kExemptApp);
-            conn.getDB(jsTestName()).coll.find().hint({$natural: 1}).itcount();
+            runHeldCollectionScan(primary, conn, "exemptAppScan");
             assert.eq(getLowPriorityReadCount(primary), initialLowPriority);
+            const findAttrs = getSlowQueryLogAttrs(primary, {
+                commandName: "find",
+                comment: "exemptAppScan",
+            });
+            assert.eq(findAttrs.priorityLowered, false);
+            assert.eq(findAttrs.wasMarkedNonDeprioritizable, true);
             assert.gt(
                 getTotalMarkedNonDeprioritizableCount(primary),
                 initialMarkedNonDeprioritizable,
@@ -139,14 +167,15 @@ describe("Execution control deprioritization exemptions", function () {
 
         it("should deprioritize non-exempt apps", function () {
             const initialLowPriority = getLowPriorityReadCount(primary);
-            const initialMarkedNonDeprioritizable = getTotalMarkedNonDeprioritizableCount(primary);
             const conn = createAppConnection(primary.host, "nonExemptApp");
-            conn.getDB(jsTestName()).coll.find().hint({$natural: 1}).itcount();
+            runHeldCollectionScan(primary, conn, "nonExemptAppScan");
             assert.gt(getLowPriorityReadCount(primary), initialLowPriority);
-            assert.eq(
-                getTotalMarkedNonDeprioritizableCount(primary),
-                initialMarkedNonDeprioritizable,
-            );
+            const findAttrs = getSlowQueryLogAttrs(primary, {
+                commandName: "find",
+                comment: "nonExemptAppScan",
+            });
+            assert.eq(findAttrs.priorityLowered, true);
+            assert.eq(findAttrs.wasMarkedNonDeprioritizable, false);
         });
 
         it("should handle runtime exemption changes", function () {
@@ -155,13 +184,14 @@ describe("Execution control deprioritization exemptions", function () {
             // Initially NOT exempt - should be deprioritized.
             let conn = createAppConnection(primary.host, appName);
             const before1 = getLowPriorityReadCount(primary);
-            const initialMarkedNonDeprioritizable1 = getTotalMarkedNonDeprioritizableCount(primary);
-            conn.getDB(jsTestName()).coll.find().hint({$natural: 1}).itcount();
+            runHeldCollectionScan(primary, conn, "dynamicExemptAppScanBefore");
             assert.gt(getLowPriorityReadCount(primary), before1);
-            assert.eq(
-                getTotalMarkedNonDeprioritizableCount(primary),
-                initialMarkedNonDeprioritizable1,
-            );
+            const findAttrsBefore = getSlowQueryLogAttrs(primary, {
+                commandName: "find",
+                comment: "dynamicExemptAppScanBefore",
+            });
+            assert.eq(findAttrsBefore.priorityLowered, true);
+            assert.eq(findAttrsBefore.wasMarkedNonDeprioritizable, false);
 
             // Add to exemptions.
             setExecutionControlDeprioritizationExemptions(primary, [kExemptApp, appName]);
@@ -170,8 +200,14 @@ describe("Execution control deprioritization exemptions", function () {
             conn = createAppConnection(primary.host, appName);
             const before2 = getLowPriorityReadCount(primary);
             const initialMarkedNonDeprioritizable2 = getTotalMarkedNonDeprioritizableCount(primary);
-            conn.getDB(jsTestName()).coll.find().hint({$natural: 1}).itcount();
+            runHeldCollectionScan(primary, conn, "dynamicExemptAppScanAfter");
             assert.eq(getLowPriorityReadCount(primary), before2);
+            const findAttrsAfter = getSlowQueryLogAttrs(primary, {
+                commandName: "find",
+                comment: "dynamicExemptAppScanAfter",
+            });
+            assert.eq(findAttrsAfter.priorityLowered, false);
+            assert.eq(findAttrsAfter.wasMarkedNonDeprioritizable, true);
             assert.gt(
                 getTotalMarkedNonDeprioritizableCount(primary),
                 initialMarkedNonDeprioritizable2,
@@ -195,6 +231,8 @@ describe("Execution control deprioritization exemptions", function () {
                 }),
             );
 
+            const holdFp = holdTicketsAfterAcquisition(primary, {holdTimeMS: kHoldTimeMS, comment});
+            let numCurrentOpPolls = 0;
             let waitForShell;
             try {
                 waitForShell = startParallelShell(
@@ -208,8 +246,11 @@ describe("Execution control deprioritization exemptions", function () {
                 // Wait for deprioritization.
                 assert.soon(() => getLowPriorityReadCount(primary) > initialLowPriority);
 
-                // Wait for failpoint.
+                // Wait for failpoint. Each $currentOp aggregate is itself marked
+                // non-deprioritizable, so count them.
+                let findOp;
                 assert.soon(() => {
+                    numCurrentOpPolls++;
                     const ops = primary
                         .getDB("admin")
                         .aggregate([
@@ -217,12 +258,15 @@ describe("Execution control deprioritization exemptions", function () {
                             {$match: {numYields: {$gt: 10}, "command.comment": comment}},
                         ])
                         .toArray();
+                    findOp = ops[0];
                     return ops.length > 0;
                 });
-                assert.eq(
-                    getTotalMarkedNonDeprioritizableCount(primary),
-                    initialMarkedNonDeprioritizable + 1, // The +1 comes from the aggregate with the $currentOp
-                );
+                // The find isn't exempt yet, so it has been deprioritized but not marked
+                // non-deprioritizable.
+                assert.eq(findOp.priorityLowered, true, "find was not deprioritized", {findOp});
+                assert.eq(findOp.wasMarkedNonDeprioritizable, false, "find was marked too early", {
+                    findOp,
+                });
 
                 // Add exemption mid-operation.
                 setExecutionControlDeprioritizationExemptions(primary, [kExemptApp, appName]);
@@ -231,11 +275,17 @@ describe("Execution control deprioritization exemptions", function () {
                     primary.adminCommand({configureFailPoint: kFailPoint, mode: "off"}),
                 );
                 if (waitForShell) waitForShell();
+                holdFp.off();
                 assert.gt(
                     getTotalMarkedNonDeprioritizableCount(primary),
-                    initialMarkedNonDeprioritizable + 1, // The +1 comes from the aggregate with the $currentOp
+                    initialMarkedNonDeprioritizable + numCurrentOpPolls,
                 );
             }
+
+            // The find stays reported as deprioritized after becoming exempt.
+            const findAttrs = getSlowQueryLogAttrs(primary, {commandName: "find", comment});
+            assert.eq(findAttrs.priorityLowered, true);
+            assert.eq(findAttrs.wasMarkedNonDeprioritizable, true);
         });
 
         it("should apply exemption change mid-operation: exempt to non-exempt", function () {
@@ -255,6 +305,8 @@ describe("Execution control deprioritization exemptions", function () {
                 }),
             );
 
+            const holdFp = holdTicketsAfterAcquisition(primary, {holdTimeMS: kHoldTimeMS, comment});
+            let numCurrentOpPolls = 0;
             let waitForShell;
             let midOpLowPriority;
             try {
@@ -266,8 +318,11 @@ describe("Execution control deprioritization exemptions", function () {
                     primary.port,
                 );
 
-                // Wait for failpoint.
+                // Wait for failpoint. Each $currentOp aggregate is itself marked
+                // non-deprioritizable, so count them.
+                let findOp;
                 assert.soon(() => {
+                    numCurrentOpPolls++;
                     const ops = primary
                         .getDB("admin")
                         .aggregate([
@@ -275,12 +330,17 @@ describe("Execution control deprioritization exemptions", function () {
                             {$match: {numYields: {$gt: 10}, "command.comment": comment}},
                         ])
                         .toArray();
+                    findOp = ops[0];
                     return ops.length > 0;
                 });
 
                 // Should NOT be deprioritized (exempt).
                 midOpLowPriority = getLowPriorityReadCount(primary);
                 assert.eq(midOpLowPriority, initialLowPriority);
+                assert.eq(findOp.priorityLowered, false, "exempt find was deprioritized", {findOp});
+                assert.eq(findOp.wasMarkedNonDeprioritizable, true, "exempt find was not marked", {
+                    findOp,
+                });
 
                 // Remove exemption mid-operation.
                 setExecutionControlDeprioritizationExemptions(primary, [kExemptApp]);
@@ -289,14 +349,18 @@ describe("Execution control deprioritization exemptions", function () {
                     primary.adminCommand({configureFailPoint: kFailPoint, mode: "off"}),
                 );
                 if (waitForShell) waitForShell();
+                holdFp.off();
             }
 
             // After removing exemption, subsequent yields should deprioritize.
             assert.gt(getLowPriorityReadCount(primary), midOpLowPriority);
             // Since we were exempt before, the operation will be considered marked non-deprioritizable.
+            const findAttrs = getSlowQueryLogAttrs(primary, {commandName: "find", comment});
+            assert.eq(findAttrs.priorityLowered, true);
+            assert.eq(findAttrs.wasMarkedNonDeprioritizable, true);
             assert.gt(
                 getTotalMarkedNonDeprioritizableCount(primary),
-                initialMarkedNonDeprioritizable + 1, // The +1 comes from the aggregate with the $currentOp
+                initialMarkedNonDeprioritizable + numCurrentOpPolls,
             );
         });
 
@@ -305,8 +369,14 @@ describe("Execution control deprioritization exemptions", function () {
             const initialLowPriority = getLowPriorityReadCount(primary);
             const initialMarkedNonDeprioritizable = getTotalMarkedNonDeprioritizableCount(primary);
             const conn = createAppConnection(primary.host, "testPrefixApp1");
-            conn.getDB(jsTestName()).coll.find().hint({$natural: 1}).itcount();
+            runHeldCollectionScan(primary, conn, "prefixExemptAppScan");
             assert.eq(getLowPriorityReadCount(primary), initialLowPriority);
+            const findAttrs = getSlowQueryLogAttrs(primary, {
+                commandName: "find",
+                comment: "prefixExemptAppScan",
+            });
+            assert.eq(findAttrs.priorityLowered, false);
+            assert.eq(findAttrs.wasMarkedNonDeprioritizable, true);
             assert.gt(
                 getTotalMarkedNonDeprioritizableCount(primary),
                 initialMarkedNonDeprioritizable,
@@ -325,7 +395,11 @@ describe("Execution control deprioritization exemptions", function () {
 
     describe("Initial sync deprioritization", function () {
         const kNumDocs = 5000;
+        // Initial sync clones collections over a connection with this application name. The tests
+        // only hold that connection's tickets, so it is the one the exemptions need to cover.
+        const kInitialSyncClonerAppName = "InitialSyncCloner";
         const kInitialSyncExemptions = [
+            kInitialSyncClonerAppName,
             "NetworkInterfaceTL",
             "OplogFetcher",
             "MongoDB Internal Client",
@@ -350,10 +424,19 @@ describe("Execution control deprioritization exemptions", function () {
             insertTestDocuments(primary.getDB(jsTestName()).coll, kNumDocs, {payloadSize: 256});
 
             const beforeLowPriority = getLowPriorityReadCount(primary);
-            const newNode = replTest.add();
-            replTest.reInitiate();
-            replTest.awaitSecondaryNodes();
-            replTest.waitForAllNewlyAddedRemovals();
+            const holdFp = holdTicketsAfterAcquisition(primary, {
+                holdTimeMS: kHoldTimeMS,
+                appName: kInitialSyncClonerAppName,
+            });
+            let newNode;
+            try {
+                newNode = replTest.add();
+                replTest.reInitiate();
+                replTest.awaitSecondaryNodes();
+                replTest.waitForAllNewlyAddedRemovals();
+            } finally {
+                holdFp.off();
+            }
 
             assert.eq(newNode.getDB(jsTestName()).coll.countDocuments({}), kNumDocs);
             const afterLowPriority = getLowPriorityReadCount(primary);
@@ -373,10 +456,19 @@ describe("Execution control deprioritization exemptions", function () {
             });
 
             const beforeLowPriority = getLowPriorityReadCount(primary);
-            const newNode = replTest.add();
-            replTest.reInitiate();
-            replTest.awaitSecondaryNodes();
-            replTest.waitForAllNewlyAddedRemovals();
+            const holdFp = holdTicketsAfterAcquisition(primary, {
+                holdTimeMS: kHoldTimeMS,
+                appName: kInitialSyncClonerAppName,
+            });
+            let newNode;
+            try {
+                newNode = replTest.add();
+                replTest.reInitiate();
+                replTest.awaitSecondaryNodes();
+                replTest.waitForAllNewlyAddedRemovals();
+            } finally {
+                holdFp.off();
+            }
 
             assert.eq(newNode.getDB(jsTestName()).coll.countDocuments({}), 2 * kNumDocs);
             const afterLowPriority = getLowPriorityReadCount(primary);

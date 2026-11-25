@@ -65,10 +65,30 @@ public:
     OperationContext* getOperationContext() override;
 
     /**
-     * Deprioritization heuristic. Returns true if an operation should be de-prioritized based on
-     * the number of ticket acquisitions.
+     * Deprioritization heuristic. Returns true if an operation should be deprioritized based on
+     * the number of its admissions that held a ticket for at least the query yield period.
      */
-    static bool shouldDeprioritize(std::int32_t admissions);
+    static bool shouldDeprioritize(std::int32_t admissionsExceedingYieldPeriod);
+
+    /**
+     * Returns the number of this operation's admissions that held a ticket for at least
+     * 'internalQueryExecYieldPeriodMS'.
+     */
+    std::int32_t getAdmissionsExceedingYieldPeriod() const {
+        return _admissionsExceedingYieldPeriod.loadRelaxed();
+    }
+
+    void setAdmissionsExceedingYieldPeriod_forTest(std::int32_t admissions) {
+        _admissionsExceedingYieldPeriod.store(admissions);
+    }
+
+    /**
+     * Records whether the deprioritization heuristic would deprioritize the admission whose
+     * deprioritization decision is being made.
+     */
+    void recordDeprioritizationDecision(bool heuristicDeprioritizes) {
+        _heuristicDeprioritizedAtLastDecision.store(heuristicDeprioritizes);
+    }
 
     /**
      * Append the `executionAdmissionContextType` field to the request if there is some non-normal
@@ -307,13 +327,12 @@ private:
     friend class ec::ScopedTicketAdmissionStatsRecorder;
 
     /**
-     * Returns true if this operation should be classified as "deprioritizable" based on admission
-     * count, priority flags, and exemption status.
+     * Returns whether this operation would have met the criteria for deprioritization as of
+     * its latest admission, whether or not deprioritization is enabled.
      *
-     * 'isFinalization' ensures the admission count is adjusted (decremented) to reflect the state
-     * at the time of the deprioritization decision, rather than the final total.
+     * This is used to organize metrics, including when deprioritization is not currently active.
      */
-    bool _isDeprioritizable(bool isFinalization = false) const;
+    bool _isDeprioritizable() const;
 
     /**
      * Returns a reference to the appropriate OperationExecutionStats based on the current operation
@@ -371,6 +390,13 @@ private:
 
     // True if this was ever marked as non-deprioritizable.
     Atomic<bool> _markedNonDeprioritizable{false};
+
+    // Number of admissions that held a ticket for at least the query yield period.
+    Atomic<std::int32_t> _admissionsExceedingYieldPeriod{0};
+
+    // Whether this operation met the heuristic-based criteria for deprioritization at its most
+    // recent admission.
+    Atomic<bool> _heuristicDeprioritizedAtLastDecision{false};
 
     // Task type
     Atomic<TaskType> _taskType{TaskType::Default};

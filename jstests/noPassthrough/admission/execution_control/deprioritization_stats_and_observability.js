@@ -20,6 +20,7 @@ import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {
     getExecutionControlStats,
     getTotalDeprioritizationCount,
+    holdTicketsAfterAcquisition,
     insertTestDocuments,
     kFixedConcurrentTransactionsAlgorithm,
     kThroughputProbingAlgorithm,
@@ -37,8 +38,20 @@ describe("Execution control statistics and observability", function () {
         return coll.find({_id: -1}).itcount();
     }
 
+    // Holds the tickets of operations with this comment for longer than the yield period used by
+    // these tests, so their admissions count towards the deprioritization threshold.
+    const kHoldTimeMS = 10;
+
     function runDeprioritizedFind(coll, comment) {
-        return coll.find().hint({$natural: 1}).comment(comment).batchSize(3).toArray();
+        const holdFp = holdTicketsAfterAcquisition(coll.getDB().getMongo(), {
+            holdTimeMS: kHoldTimeMS,
+            comment,
+        });
+        try {
+            return coll.find().hint({$natural: 1}).comment(comment).batchSize(3).toArray();
+        } finally {
+            holdFp.off();
+        }
     }
 
     // Lower bounds (microseconds) for the per-queue wait-time histogram buckets, matching
@@ -327,6 +340,7 @@ describe("Execution control statistics and observability", function () {
                         // Force the query to yield frequently to better expose the low-priority
                         // behavior.
                         internalQueryExecYieldIterations: 1,
+                        internalQueryExecYieldPeriodMS: 5,
                         executionControlDeprioritizationGate: true,
                         executionControlHeuristicNumAdmissionsDeprioritizeThreshold: 1,
                         logComponentVerbosity: {command: 2},
@@ -429,6 +443,10 @@ describe("Execution control statistics and observability", function () {
                 {},
                 {skip: 1},
             );
+            const holdFp = holdTicketsAfterAcquisition(mongod, {
+                holdTimeMS: kHoldTimeMS,
+                comment: currentOpComment,
+            });
 
             const joinShell = startParallelShell(
                 funWithArgs(
@@ -461,6 +479,7 @@ describe("Execution control statistics and observability", function () {
             } finally {
                 hangAfterDeprioritize.off();
                 preYield.off();
+                holdFp.off();
                 joinShell();
             }
         });
@@ -470,7 +489,11 @@ describe("Execution control statistics and observability", function () {
             runDeprioritizedFind(coll, slowLogComment);
 
             const log = assert.commandWorked(db.adminCommand({getLog: "global"})).log;
-            const logLine = findMatchingLogLine(log, {msg: "Slow query", comment: slowLogComment});
+            const logLine = findMatchingLogLine(log, {
+                msg: "Slow query",
+                command: "find",
+                comment: slowLogComment,
+            });
             assert(
                 logLine,
                 `Could not find slow query log line for find with comment: ${slowLogComment}`,
@@ -522,6 +545,7 @@ describe("Execution control statistics and observability", function () {
                         // Force the query to yield frequently to better expose the low-priority
                         // behavior.
                         internalQueryExecYieldIterations: 1,
+                        internalQueryExecYieldPeriodMS: 5,
                         executionControlDeprioritizationGate: true,
                         executionControlHeuristicNumAdmissionsDeprioritizeThreshold: 1,
                         logComponentVerbosity: {command: 2},

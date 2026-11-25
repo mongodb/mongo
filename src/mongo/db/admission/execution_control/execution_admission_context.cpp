@@ -6,6 +6,7 @@
 #include "mongo/db/admission/execution_control/execution_control_heuristic_parameters_gen.h"
 #include "mongo/db/client.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/server_feature_flags_gen.h"
 #include "mongo/db/service_context.h"
 #include "mongo/idl/generic_argument_gen.h"
@@ -19,9 +20,11 @@ namespace {
 const auto contextDecoration = OperationContext::declareDecoration<ExecutionAdmissionContext>();
 }  // namespace
 
-bool ExecutionAdmissionContext::shouldDeprioritize(std::int32_t admissions) {
-    // If the op is eligible, downgrade it if it has yielded enough times to meet the threshold.
-    return admissions >= ec::gHeuristicNumAdmissionsDeprioritizeThreshold.load();
+bool ExecutionAdmissionContext::shouldDeprioritize(std::int32_t admissionsExceedingYieldPeriod) {
+    // If the op is eligible, downgrade it once enough of its admissions held a ticket for at least
+    // the yield period.
+    return admissionsExceedingYieldPeriod >=
+        ec::gHeuristicNumAdmissionsDeprioritizeThreshold.load();
 }
 
 ExecutionAdmissionContext& ExecutionAdmissionContext::get(OperationContext* opCtx) {
@@ -45,6 +48,9 @@ ExecutionAdmissionContext::ExecutionAdmissionContext(const ExecutionAdmissionCon
       _deprioritizableFinalStats(other._deprioritizableFinalStats),
       _priorityLowered(other._priorityLowered.loadRelaxed()),
       _markedNonDeprioritizable(other._markedNonDeprioritizable.loadRelaxed()),
+      _admissionsExceedingYieldPeriod(other._admissionsExceedingYieldPeriod.loadRelaxed()),
+      _heuristicDeprioritizedAtLastDecision(
+          other._heuristicDeprioritizedAtLastDecision.loadRelaxed()),
       _taskType(other._taskType.loadRelaxed()),
       _opType(other._opType),
       _statsFinalized(other._statsFinalized.loadRelaxed()),
@@ -68,6 +74,9 @@ ExecutionAdmissionContext& ExecutionAdmissionContext::operator=(
     _deprioritizableFinalStats = other._deprioritizableFinalStats;
     _priorityLowered.store(other._priorityLowered.loadRelaxed());
     _markedNonDeprioritizable.store(other._markedNonDeprioritizable.loadRelaxed());
+    _admissionsExceedingYieldPeriod.store(other._admissionsExceedingYieldPeriod.loadRelaxed());
+    _heuristicDeprioritizedAtLastDecision.store(
+        other._heuristicDeprioritizedAtLastDecision.loadRelaxed());
     _taskType.store(other._taskType.loadRelaxed());
     _opType = other._opType;
     _statsFinalized.store(other._statsFinalized.loadRelaxed());
@@ -179,8 +188,8 @@ boost::optional<ExecutionAdmissionContext::FinalizedStats> ExecutionAdmissionCon
     if (hasNonExemptAdmissions || shedAsNonExempt) {
         // Updates go to the deprioritizable or non-deprioritizable finalized bucket, not
         // read/write, since operation type may have changed during the operation's lifetime.
-        auto& stats = _isDeprioritizable(/*isFinalization=*/true) ? _deprioritizableFinalStats
-                                                                  : _nonDeprioritizableFinalStats;
+        auto& stats =
+            _isDeprioritizable() ? _deprioritizableFinalStats : _nonDeprioritizableFinalStats;
 
         if (hasNonExemptAdmissions) {
             stats.totalOpsFinished.fetchAndAddRelaxed(1);
@@ -342,6 +351,12 @@ void ExecutionAdmissionContext::recordExecutionRelease(Microseconds processedTim
         _statsRecorder->_record(
             {.releases = 1, .timeProcessingMicros = processedTimeMicros.count()});
     }
+
+    // Increment this after the admission's stats are recorded, so that they're recorded according
+    // to the priority of the operation at the time this admission acquired its ticket.
+    if (processedTimeMicros >= Milliseconds{internalQueryExecYieldPeriodMS.load()}) {
+        _admissionsExceedingYieldPeriod.fetchAndAdd(1);
+    }
 }
 
 void ExecutionAdmissionContext::recordDelinquentAcquisition(Milliseconds delay) {
@@ -362,7 +377,7 @@ void ExecutionAdmissionContext::recordDelinquentAcquisition(Milliseconds delay) 
     recordDelinquentAcquisition(delay, operationStats);
 }
 
-bool ExecutionAdmissionContext::_isDeprioritizable(bool isFinalization) const {
+bool ExecutionAdmissionContext::_isDeprioritizable() const {
     // Multi-document txns are never classified as "deprioritizable" because they are exempt from
     // deprioritization.
     if (_inMultiDocTxn.loadRelaxed()) {
@@ -375,22 +390,12 @@ bool ExecutionAdmissionContext::_isDeprioritizable(bool isFinalization) const {
         return false;
     }
 
-    // Calculate the admission count at decision time. When holding a ticket, or during
-    // finalization if an admission was counted, decrement by 1 because that admission is already
-    // in getAdmissions() but the deprioritization decision was made before it. Skip the decrement
-    // when finalizing with zero admissions (shed before a ticket) so the count does not go
-    // negative.
-    int32_t admissions = getAdmissions();
-    if (isHoldingTicket() || (isFinalization && admissions > 0)) {
-        admissions -= 1;
-    }
-
     // An operation is considered "deprioritizable" if any of these conditions are true:
-    //   1. It exceeded the admission threshold (heuristic deprioritization).
+    //   1. The heuristic would deprioritize it as of its latest deprioritization decision.
     //   2. It was explicitly deprioritized at some point (priorityLowered flag).
     //   3. It has an inherently low priority.
     //   4. It is a background task.
-    return shouldDeprioritize(admissions) || getPriorityLowered() ||
+    return _heuristicDeprioritizedAtLastDecision.loadRelaxed() || getPriorityLowered() ||
         getPriority() == AdmissionContext::Priority::kLow || getTaskType() == TaskType::Background;
 }
 

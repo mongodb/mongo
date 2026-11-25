@@ -21,6 +21,8 @@ import {
     generateRandomString,
     getLowPriorityReadCount,
     getLowPriorityWriteCount,
+    getSlowQueryLogAttrs,
+    holdTicketsAfterAcquisition,
     insertTestDocuments,
     setBackgroundTaskDeprioritization,
     setHeuristicDeprioritization,
@@ -31,17 +33,25 @@ describe("Execution control deprioritization mechanisms", function () {
     const kNumDocs = 1000;
 
     describe("Heuristic deprioritization for long-running operations", function () {
-        let replTest, primary, db, coll;
+        // Operations tagged with this comment hold each ticket for longer than the yield period, so
+        // every one of their admissions counts towards the deprioritization threshold.
+        const kComment = jsTestName() + "_heuristic";
+        const kDeprioritizationThreshold = 3;
+        let replTest, primary, db, coll, holdTicketsFp;
 
         before(function () {
             replTest = new ReplSetTest({
                 nodes: 1,
                 nodeOptions: {
                     setParameter: {
-                        // Force the query to yield frequently to better expose the low-priority
-                        // behavior.
-                        internalQueryExecYieldIterations: 1,
+                        // Give each operation several admissions: queries yield (and so release
+                        // their ticket) frequently, and inserts are split into many batches.
+                        internalQueryExecYieldIterations: 50,
+                        internalInsertMaxBatchSize: 50,
+                        internalQueryExecYieldPeriodMS: 5,
                         executionControlDeprioritizationGate: true,
+                        executionControlHeuristicNumAdmissionsDeprioritizeThreshold:
+                            kDeprioritizationThreshold,
                     },
                 },
             });
@@ -59,9 +69,15 @@ describe("Execution control deprioritization mechanisms", function () {
 
             assert.commandWorked(coll.createIndex({payload: 1}));
             assert.commandWorked(coll.createIndex({randomStr: 1}));
+
+            holdTicketsFp = holdTicketsAfterAcquisition(primary, {
+                holdTimeMS: 10,
+                comment: kComment,
+            });
         });
 
         after(function () {
+            holdTicketsFp.off();
             replTest.stopSet();
         });
 
@@ -70,7 +86,7 @@ describe("Execution control deprioritization mechanisms", function () {
             const explain = coll.find().hint({$natural: 1}).explain();
             assert(isCollscan(db, getWinningPlanFromExplain(explain)));
 
-            assert.eq(kNumDocs, coll.find().hint({$natural: 1}).itcount());
+            assert.eq(kNumDocs, coll.find().hint({$natural: 1}).comment(kComment).itcount());
             assert.gt(getLowPriorityReadCount(primary), before);
         });
 
@@ -79,7 +95,7 @@ describe("Execution control deprioritization mechanisms", function () {
             const explain = coll.find().hint({$natural: -1}).explain();
             assert(isCollscan(db, getWinningPlanFromExplain(explain)));
 
-            assert.eq(kNumDocs, coll.find().hint({$natural: -1}).itcount());
+            assert.eq(kNumDocs, coll.find().hint({$natural: -1}).comment(kComment).itcount());
             assert.gt(getLowPriorityReadCount(primary), before);
         });
 
@@ -89,7 +105,7 @@ describe("Execution control deprioritization mechanisms", function () {
             const explain = coll.find(query).sort({payload: 1}).explain();
             assert(isIxscan(db, getWinningPlanFromExplain(explain)));
 
-            assert.eq(kNumDocs, coll.find(query).sort({payload: 1}).itcount());
+            assert.eq(kNumDocs, coll.find(query).sort({payload: 1}).comment(kComment).itcount());
             assert.gt(getLowPriorityReadCount(primary), before);
         });
 
@@ -99,7 +115,7 @@ describe("Execution control deprioritization mechanisms", function () {
             const explain = coll.find(query).hint({$natural: 1}).explain();
             assert(isCollscan(db, getWinningPlanFromExplain(explain)));
 
-            coll.find(query).hint({$natural: 1}).itcount();
+            coll.find(query).hint({$natural: 1}).comment(kComment).itcount();
             assert.gt(getLowPriorityReadCount(primary), before);
         });
 
@@ -109,7 +125,7 @@ describe("Execution control deprioritization mechanisms", function () {
             const explain = coll.find(query).explain();
             assert(isIxscan(db, getWinningPlanFromExplain(explain)));
 
-            coll.find(query).itcount();
+            coll.find(query).comment(kComment).itcount();
             assert.gt(getLowPriorityReadCount(primary), before);
         });
 
@@ -124,11 +140,56 @@ describe("Execution control deprioritization mechanisms", function () {
 
             session.startTransaction();
             // Perform an unbounded collection scan within the transaction.
-            assert.eq(kNumDocs, sessionColl.find().hint({$natural: 1}).itcount());
+            assert.eq(kNumDocs, sessionColl.find().hint({$natural: 1}).comment(kComment).itcount());
             assert.commandWorked(session.commitTransaction_forTesting());
             session.endSession();
 
             assert.eq(getLowPriorityReadCount(primary), before);
+        });
+
+        it("should NOT deprioritize queries with many short admissions", function () {
+            const kShortAdmissionsComment = jsTestName() + "_shortAdmissions";
+            // Increase the yield period so that all yields occur due to iteration count and thus are
+            // considered short, even on slow machines.
+            assert.commandWorked(
+                primary.adminCommand({setParameter: 1, internalQueryExecYieldPeriodMS: 1000}),
+            );
+            assert.commandWorked(
+                db.setProfilingLevel(0, {filter: {"command.comment": kShortAdmissionsComment}}),
+            );
+            try {
+                const before = getLowPriorityReadCount(primary);
+                // Return every document in the first batch, so the whole scan runs in one operation.
+                assert.eq(
+                    kNumDocs,
+                    coll
+                        .find()
+                        .hint({$natural: 1})
+                        .batchSize(kNumDocs)
+                        .comment(kShortAdmissionsComment)
+                        .itcount(),
+                );
+                assert.eq(getLowPriorityReadCount(primary), before);
+
+                const attr = getSlowQueryLogAttrs(primary, {
+                    commandName: "find",
+                    comment: kShortAdmissionsComment,
+                });
+                // Assert that we had enough admissions to exceed the deprioritization threshold,
+                // but the operation was not deprioritized since none of them were long.
+                assert.gt(
+                    attr.queues.execution.admissions,
+                    kDeprioritizationThreshold,
+                    "too few admissions",
+                    {attr},
+                );
+                assert.eq(attr.priorityLowered, false, "find was deprioritized", {attr});
+            } finally {
+                assert.commandWorked(db.setProfilingLevel(0, {filter: "unset"}));
+                assert.commandWorked(
+                    primary.adminCommand({setParameter: 1, internalQueryExecYieldPeriodMS: 5}),
+                );
+            }
         });
 
         it("should deprioritize multi-inserts", function () {
@@ -142,7 +203,9 @@ describe("Execution control deprioritization mechanisms", function () {
             }
 
             // Perform multi-inserts which should be deprioritized due to their size.
-            assert.commandWorked(coll.insertMany(docs));
+            assert.commandWorked(
+                db.runCommand({insert: coll.getName(), documents: docs, comment: kComment}),
+            );
 
             assert.gt(getLowPriorityWriteCount(primary), before);
         });
@@ -150,8 +213,16 @@ describe("Execution control deprioritization mechanisms", function () {
         it("should deprioritize multi-updates", function () {
             const before = getLowPriorityWriteCount(primary);
 
-            const result = coll.updateMany({payload: {$exists: true}}, {$set: {updated: true}});
-            assert.gt(result.modifiedCount, 100);
+            const result = assert.commandWorked(
+                db.runCommand({
+                    update: coll.getName(),
+                    updates: [
+                        {q: {payload: {$exists: true}}, u: {$set: {updated: true}}, multi: true},
+                    ],
+                    comment: kComment,
+                }),
+            );
+            assert.gt(result.nModified, 100);
 
             assert.gt(getLowPriorityWriteCount(primary), before);
         });
@@ -160,22 +231,39 @@ describe("Execution control deprioritization mechanisms", function () {
             const before = getLowPriorityWriteCount(primary);
 
             // Create a bulk write operation with mixed operations.
-            const bulk = coll.initializeUnorderedBulkOp();
+            const ops = [];
 
             // Add some inserts.
             const startId = kNumDocs + 1000;
             for (let i = startId; i < startId + 200; i++) {
-                bulk.insert({_id: i, bulkInsert: true, payload: "y".repeat(256)});
+                ops.push({
+                    insert: 0,
+                    document: {_id: i, bulkInsert: true, payload: "y".repeat(256)},
+                });
             }
 
             // Add some updates.
-            bulk.find({payload: {$regex: /^x/}}).update({$set: {bulkUpdated: true}});
+            ops.push({
+                update: 0,
+                filter: {payload: {$regex: /^x/}},
+                updateMods: {$set: {bulkUpdated: true}},
+                multi: true,
+            });
 
             // Add some deletes.
-            bulk.find({_id: {$gte: kNumDocs - 50, $lt: kNumDocs}}).remove();
+            ops.push({delete: 0, filter: {_id: {$gte: kNumDocs - 50, $lt: kNumDocs}}, multi: true});
 
             // Execute the bulk write.
-            assert.commandWorked(bulk.execute());
+            const res = assert.commandWorked(
+                db.adminCommand({
+                    bulkWrite: 1,
+                    ops,
+                    nsInfo: [{ns: coll.getFullName()}],
+                    ordered: false,
+                    comment: kComment,
+                }),
+            );
+            assert.eq(res.nErrors, 0, "bulkWrite had per-operation errors", {res});
 
             assert.gt(getLowPriorityWriteCount(primary), before);
         });
@@ -190,8 +278,14 @@ describe("Execution control deprioritization mechanisms", function () {
             }
             assert.commandWorked(coll.insertMany(docsToDelete));
 
-            const deleteResult = coll.deleteMany({toDelete: true});
-            assert.gt(deleteResult.deletedCount, 50);
+            const deleteResult = assert.commandWorked(
+                db.runCommand({
+                    delete: coll.getName(),
+                    deletes: [{q: {toDelete: true}, limit: 0}],
+                    comment: kComment,
+                }),
+            );
+            assert.gt(deleteResult.n, 50);
 
             assert.gt(getLowPriorityWriteCount(primary), before);
         });
@@ -207,7 +301,8 @@ describe("Execution control deprioritization mechanisms", function () {
                     setParameter: {
                         executionControlDeprioritizationGate: true,
                         executionControlHeuristicDeprioritization: false,
-                        internalQueryExecYieldIterations: 1,
+                        internalQueryExecYieldIterations: 50,
+                        internalQueryExecYieldPeriodMS: 5,
                     },
                 },
             });
@@ -258,15 +353,24 @@ describe("Execution control deprioritization mechanisms", function () {
             const secondaryBefore = getLowPriorityWriteCount(secondary);
 
             // Build a heavy compound index on multiple fields. With 1000 documents,
-            // internalQueryExecYieldIterations=1, and a threshold of 1, this would definitely
-            // trigger heuristic deprioritization if it weren't a background task.
-            assert.commandWorked(coll.createIndex({x: 1, y: 1, payload: 1, _id: 1}));
-            IndexBuildTest.waitForIndexBuildToStop(secondaryDB);
+            // internalQueryExecYieldIterations=50, and every background admission held for longer
+            // than the yield period, this would definitely trigger heuristic deprioritization if it
+            // weren't a background task.
+            const holdFps = [primary, secondary].map((node) =>
+                holdTicketsAfterAcquisition(node, {holdTimeMS: 10, backgroundTasksOnly: true}),
+            );
+            try {
+                assert.commandWorked(coll.createIndex({x: 1, y: 1, payload: 1, _id: 1}));
+                IndexBuildTest.waitForIndexBuildToStop(secondaryDB);
+            } finally {
+                holdFps.forEach((fp) => fp.off());
+            }
 
-            // Allow a small delta for other background tasks or operations within createIndexes
-            // that may get deprioritized by the heuristic. The key assertion is that the heavy
-            // index build work (which would generate hundreds of low priority ops) is protected.
-            const maxAllowedDelta = 5;
+            // Allow a small delta for unrelated operations, such as those within createIndexes, that
+            // the heuristic may deprioritize on their own. The key assertion is that the index build
+            // work, which would otherwise produce well over this many low priority admissions, is
+            // protected.
+            const maxAllowedDelta = 10;
             const primaryDelta = getLowPriorityWriteCount(primary) - primaryBefore;
             const secondaryDelta = getLowPriorityWriteCount(secondary) - secondaryBefore;
 
@@ -297,7 +401,8 @@ describe("Execution control deprioritization mechanisms", function () {
                         ttlMonitorEnabled: false,
                         executionControlDeprioritizationGate: true,
                         executionControlHeuristicDeprioritization: false,
-                        internalQueryExecYieldIterations: 1,
+                        internalQueryExecYieldIterations: 50,
+                        internalQueryExecYieldPeriodMS: 5,
                         ttlMonitorBackgroundOperation: true,
                     },
                 },
@@ -368,13 +473,23 @@ describe("Execution control deprioritization mechanisms", function () {
             insertExpiredDocs(kNumDocs, kNumDocs);
             const before = getLowPriorityWriteCount(primary);
 
-            enableTTLMonitor(true);
-            waitForTTLDeletion();
+            // Hold every background admission for longer than the yield period, so the TTL
+            // deletions would be deprioritized by the heuristic if they weren't a background task.
+            const holdFp = holdTicketsAfterAcquisition(primary, {
+                holdTimeMS: 10,
+                backgroundTasksOnly: true,
+            });
+            try {
+                enableTTLMonitor(true);
+                waitForTTLDeletion();
+            } finally {
+                holdFp.off();
+            }
 
-            // Allow a small delta for other background tasks or operations that may get
-            // deprioritized by the heuristic. The key assertion is that the heavy TTL deletion work
-            // (which would generate hundreds of low priority admissions) is protected.
-            const maxAllowedDelta = 5;
+            // Allow a small delta for unrelated operations that the heuristic may deprioritize on
+            // their own. The key assertion is that the TTL deletion work, which would otherwise
+            // produce well over this many low priority admissions, is protected.
+            const maxAllowedDelta = 10;
             const delta = getLowPriorityWriteCount(primary) - before;
 
             assert.lte(
@@ -397,7 +512,8 @@ describe("Execution control deprioritization mechanisms", function () {
                         setParameter: {
                             executionControlDeprioritizationGate: true,
                             executionControlHeuristicDeprioritization: false,
-                            internalQueryExecYieldIterations: 1,
+                            internalQueryExecYieldIterations: 50,
+                            internalQueryExecYieldPeriodMS: 5,
                         },
                     },
                 },
@@ -464,21 +580,31 @@ describe("Execution control deprioritization mechanisms", function () {
 
             const recipientBefore = getLowPriorityWriteCount(recipient);
 
-            assert.commandWorked(
-                recipient.adminCommand({setParameter: 1, disableResumableRangeDeleter: false}),
-            );
+            // Hold every background admission for longer than the yield period, so the range
+            // deletion would be deprioritized by the heuristic if it weren't a background task.
+            const holdFp = holdTicketsAfterAcquisition(recipient, {
+                holdTimeMS: 10,
+                backgroundTasksOnly: true,
+            });
+            try {
+                assert.commandWorked(
+                    recipient.adminCommand({setParameter: 1, disableResumableRangeDeleter: false}),
+                );
 
-            const recipientDB = recipient.getDB(dbName);
-            assert.soon(
-                () => recipientDB.coll.countDocuments({}) === 0,
-                "Range deletion did not complete on recipient",
-                60 * 1000 /* 60 seconds */,
-            );
+                const recipientDB = recipient.getDB(dbName);
+                assert.soon(
+                    () => recipientDB.coll.countDocuments({}) === 0,
+                    "Range deletion did not complete on recipient",
+                    60 * 1000 /* 60 seconds */,
+                );
+            } finally {
+                holdFp.off();
+            }
 
-            // Allow a small delta for other background tasks or operations that may get
-            // deprioritized by the heuristic. The key assertion is that the heavy range deletion
-            // work (which would generate hundreds of low priority admissions) is protected.
-            const maxAllowedDelta = 5;
+            // Allow a small delta for unrelated operations that the heuristic may deprioritize on
+            // their own. The key assertion is that the range deletion work, which would otherwise
+            // produce well over this many low priority admissions, is protected.
+            const maxAllowedDelta = 10;
             const delta = getLowPriorityWriteCount(recipient) - recipientBefore;
 
             assert.lte(

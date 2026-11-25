@@ -14,8 +14,10 @@
 #include "mongo/db/client.h"
 #include "mongo/db/commands/test_commands_enabled.h"
 #include "mongo/logv2/log.h"
+#include "mongo/rpc/metadata/client_metadata.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/decorable.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/processinfo.h"
 
 #include <array>
@@ -31,6 +33,14 @@
 namespace mongo::admission::execution_control {
 
 namespace {
+
+// Holds every non-exempt ticket for data.holdTimeMS once it's acquired, so tests can make
+// admissions deterministically last longer. If data.comment is provided, only operations with a
+// matching comment are held. If data.appName is provided, only operations whose client application
+// name starts with it are held. If data.backgroundTasksOnly is true, only background tasks are
+// held.
+MONGO_FAIL_POINT_DEFINE(executionControlHoldTicketAfterAcquisition);
+
 const auto ticketingSystemDecoration =
     mongo::ServiceContext::declareDecoration<std::unique_ptr<TicketingSystem>>();
 
@@ -401,7 +411,8 @@ void TicketingSystem::setConcurrencyAdjustmentAlgorithm(OperationContext* opCtx,
 }
 
 bool TicketingSystem::_shouldDeprioritize(OperationContext* opCtx,
-                                          ExecutionAdmissionContext* admCtx) const {
+                                          ExecutionAdmissionContext* admCtx,
+                                          bool heuristicDeprioritizes) const {
     if (isClientDeprioritizationExempted(opCtx->getClient())) {
         admCtx->markedNonDeprioritizable();
         return false;
@@ -441,7 +452,7 @@ bool TicketingSystem::_shouldDeprioritize(OperationContext* opCtx,
         return false;
     }
 
-    return ExecutionAdmissionContext::shouldDeprioritize(admCtx->getAdmissions());
+    return heuristicDeprioritizes;
 }
 
 Status TicketingSystem::_setDeprioritizationFlag(bool enabled,
@@ -740,11 +751,21 @@ boost::optional<Ticket> TicketingSystem::waitForTicketUntil(OperationContext* op
     // Capture the multi-document transaction state at ticket acquisition.
     admCtx->setInMultiDocTxn(opCtx->inMultiDocumentTransaction());
 
+    // For the purposes of metric classification, record whether this operation would have been
+    // deprioritized according to the heuristic regardless of whether deprioritization is
+    // actually enabled.
+    const bool heuristicDeprioritizes =
+        ExecutionAdmissionContext::shouldDeprioritize(admCtx->getAdmissionsExceedingYieldPeriod());
+    if (admCtx->getPriority() != AdmissionContext::Priority::kExempt) {
+        // Exempt acquisitions are never deprioritized heuristically, so they don't make a decision.
+        admCtx->recordDeprioritizationDecision(heuristicDeprioritizes);
+    }
+
     boost::optional<ScopedAdmissionPriority<ExecutionAdmissionContext>> executionPriority;
 
     auto effectivePriority = admCtx->getPriority();
     if (usesPrioritization()) {
-        if (_shouldDeprioritize(opCtx, admCtx)) {
+        if (_shouldDeprioritize(opCtx, admCtx, heuristicDeprioritizes)) {
             executionPriority.emplace(opCtx, AdmissionContext::Priority::kLow);
             effectivePriority = AdmissionContext::Priority::kLow;
             admCtx->priorityLowered();
@@ -764,7 +785,33 @@ boost::optional<Ticket> TicketingSystem::waitForTicketUntil(OperationContext* op
         return holder->waitForTicketUntilNoInterrupt_DO_NOT_USE(opCtx, admCtx, until);
     }
 
-    return holder->waitForTicketUntil(opCtx, admCtx, until);
+    auto ticket = holder->waitForTicketUntil(opCtx, admCtx, until);
+    if (ticket && effectivePriority != AdmissionContext::Priority::kExempt) {
+        executionControlHoldTicketAfterAcquisition.executeIf(
+            [&](const BSONObj& data) {
+                opCtx->sleepFor(Milliseconds{data["holdTimeMS"].safeNumberLong()});
+            },
+            [&](const BSONObj& data) {
+                if (data["backgroundTasksOnly"].trueValue() &&
+                    admCtx->getTaskType() != ExecutionAdmissionContext::TaskType::Background) {
+                    return false;
+                }
+                if (const auto wantedAppName = data["appName"]; !wantedAppName.eoo()) {
+                    const auto* clientMetadata = ClientMetadata::get(opCtx->getClient());
+                    if (!clientMetadata ||
+                        !clientMetadata->getApplicationName().starts_with(wantedAppName.str())) {
+                        return false;
+                    }
+                }
+                const auto wantedComment = data["comment"];
+                if (wantedComment.eoo()) {
+                    return true;
+                }
+                const auto comment = opCtx->getComment();
+                return comment && comment->woCompare(wantedComment, false) == 0;
+            });
+    }
+    return ticket;
 }
 
 void TicketingSystem::startThroughputProbe() {

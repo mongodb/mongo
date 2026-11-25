@@ -7,6 +7,9 @@
  * - Ticket management and statistics
  */
 
+import {configureFailPoint} from "jstests/libs/fail_point_util.js";
+import {findMatchingLogLine} from "jstests/libs/log.js";
+
 /**
  * Concurrency adjustment algorithm names.
  */
@@ -114,6 +117,27 @@ export function getLowPriorityWriteCount(node) {
 }
 
 /**
+ * Makes `node` hold every non-exempt execution control ticket for `holdTimeMS` after it's acquired.
+ * If `comment` is given, only operations with that comment are held. If `appName` is given, only
+ * operations whose client application name starts with it are held. If `backgroundTasksOnly` is
+ * true, only background tasks are held. Returns the failpoint, which the caller is responsible for
+ * turning off.
+ */
+export function holdTicketsAfterAcquisition(
+    node,
+    {holdTimeMS, comment, appName, backgroundTasksOnly = false} = {},
+) {
+    const data = {holdTimeMS, backgroundTasksOnly};
+    if (comment !== undefined) {
+        data.comment = comment;
+    }
+    if (appName !== undefined) {
+        data.appName = appName;
+    }
+    return configureFailPoint(node, "executionControlHoldTicketAfterAcquisition", data);
+}
+
+/**
  * Gets the total number of operations that have been deprioritized.
  */
 export function getTotalDeprioritizationCount(node) {
@@ -216,4 +240,15 @@ export function getExecutionControlDeprioritizationExemptions(node) {
         }),
     );
     return result.executionControlApplicationDeprioritizationExemptions;
+}
+
+/**
+ * Returns the attributes of the slow query log line on `node` for the `commandName` command tagged
+ * with `comment`.
+ */
+export function getSlowQueryLogAttrs(node, {commandName, comment}) {
+    const log = assert.commandWorked(node.adminCommand({getLog: "global"})).log;
+    const logLine = findMatchingLogLine(log, {msg: "Slow query", command: commandName, comment});
+    assert(logLine, "Could not find the slow query log line", {commandName, comment});
+    return JSON.parse(logLine).attr;
 }

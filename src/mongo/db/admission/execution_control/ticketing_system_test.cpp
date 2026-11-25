@@ -9,6 +9,7 @@
 #include "mongo/db/admission/ticketing/admission_context.h"
 #include "mongo/db/admission/ticketing/ticketholder.h"
 #include "mongo/db/service_context_test_fixture.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/mock_periodic_runner.h"
 #include "mongo/util/tick_source_mock.h"
@@ -84,6 +85,14 @@ protected:
         }
     }
 
+    /**
+     * The callback the ticket holders report ticket releases to. None by default; fixtures that
+     * test release accounting override this.
+     */
+    virtual TicketHolder::ReleaseCallback releaseCallback() const {
+        return nullptr;
+    }
+
     // Assigned in setUp(): a default member initializer would run before the
     // ServiceContext exists on the deferred-setup path.
     ServiceContext* _svcCtx = nullptr;
@@ -94,14 +103,20 @@ protected:
 
 private:
     void _installTicketingSystem() {
-        auto normalRead = std::make_unique<TicketHolder>(
-            _svcCtx, kTickets, /*trackPeakUsed=*/false, TicketHolder::kDefaultMaxQueueDepth);
-        auto normalWrite = std::make_unique<TicketHolder>(
-            _svcCtx, kTickets, /*trackPeakUsed=*/false, TicketHolder::kDefaultMaxQueueDepth);
-        auto lowRead = std::make_unique<TicketHolder>(
-            _svcCtx, kTickets, /*trackPeakUsed=*/false, TicketHolder::kDefaultMaxQueueDepth);
-        auto lowWrite = std::make_unique<TicketHolder>(
-            _svcCtx, kTickets, /*trackPeakUsed=*/false, TicketHolder::kDefaultMaxQueueDepth);
+        auto makeHolder = [&] {
+            return std::make_unique<TicketHolder>(_svcCtx,
+                                                  kTickets,
+                                                  /*trackPeakUsed=*/false,
+                                                  TicketHolder::kDefaultMaxQueueDepth,
+                                                  /*delinquentCallback=*/nullptr,
+                                                  /*acquisitionCallback=*/nullptr,
+                                                  /*waitedAcquisitionCallback=*/nullptr,
+                                                  releaseCallback());
+        };
+        auto normalRead = makeHolder();
+        auto normalWrite = makeHolder();
+        auto lowRead = makeHolder();
+        auto lowWrite = makeHolder();
 
         _normalRead = normalRead.get();
         _normalWrite = normalWrite.get();
@@ -181,7 +196,7 @@ TEST_P(TicketingSystemTest, ExemptPriorityAlwaysUsesNormalPool) {
 
     ScopedAdmissionPriority<ExecutionAdmissionContext> exemptPriority(
         opCtx.get(), AdmissionContext::Priority::kExempt);
-    ExecutionAdmissionContext::get(opCtx.get()).setAdmission_forTest(100);
+    ExecutionAdmissionContext::get(opCtx.get()).setAdmissionsExceedingYieldPeriod_forTest(100);
 
     auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
     ASSERT(ticket.has_value());
@@ -191,12 +206,13 @@ TEST_P(TicketingSystemTest, ExemptPriorityAlwaysUsesNormalPool) {
     assertOnlyHolderUsedExempt(normalHolder());
 }
 
-TEST_P(TicketingSystemTest, HeuristicDeprioritizesHighAdmissionsToLowPool) {
+TEST_P(TicketingSystemTest, HeuristicDeprioritizesManyAdmissionsExceedingYieldPeriodToLowPool) {
     enableDeprioritization(/*gate=*/true, /*heuristic=*/true, /*backgroundTasks=*/false);
     auto [client, opCtx] = makeClientAndOpCtx();
 
     const auto threshold = gHeuristicNumAdmissionsDeprioritizeThreshold.load();
-    ExecutionAdmissionContext::get(opCtx.get()).setAdmission_forTest(threshold);
+    ExecutionAdmissionContext::get(opCtx.get())
+        .setAdmissionsExceedingYieldPeriod_forTest(threshold);
 
     auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
     ASSERT(ticket.has_value());
@@ -208,7 +224,9 @@ TEST_P(TicketingSystemTest, HeuristicDoesNotDeprioritizeBelowThreshold) {
     enableDeprioritization(/*gate=*/true, /*heuristic=*/true, /*backgroundTasks=*/false);
     auto [client, opCtx] = makeClientAndOpCtx();
 
-    ExecutionAdmissionContext::get(opCtx.get()).setAdmission_forTest(1);
+    const auto threshold = gHeuristicNumAdmissionsDeprioritizeThreshold.load();
+    ExecutionAdmissionContext::get(opCtx.get())
+        .setAdmissionsExceedingYieldPeriod_forTest(threshold - 1);
 
     auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
     ASSERT(ticket.has_value());
@@ -216,12 +234,28 @@ TEST_P(TicketingSystemTest, HeuristicDoesNotDeprioritizeBelowThreshold) {
     assertOnlyHolderUsed(normalHolder());
 }
 
-TEST_P(TicketingSystemTest, HeuristicDisabledDoesNotDeprioritizeHighAdmissions) {
+TEST_P(TicketingSystemTest,
+       HeuristicDisabledDoesNotDeprioritizeManyAdmissionsExceedingYieldPeriod) {
     // backgroundTasks on so usesPrioritization() = true, but heuristic off.
     enableDeprioritization(/*gate=*/true, /*heuristic=*/false, /*backgroundTasks=*/true);
     auto [client, opCtx] = makeClientAndOpCtx();
 
-    ExecutionAdmissionContext::get(opCtx.get()).setAdmission_forTest(100);
+    ExecutionAdmissionContext::get(opCtx.get()).setAdmissionsExceedingYieldPeriod_forTest(100);
+
+    auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
+    ASSERT(ticket.has_value());
+
+    assertOnlyHolderUsed(normalHolder());
+}
+
+TEST_P(TicketingSystemTest, HeuristicDoesNotDeprioritizeShortAdmissions) {
+    enableDeprioritization(/*gate=*/true, /*heuristic=*/true, /*backgroundTasks=*/false);
+    auto [client, opCtx] = makeClientAndOpCtx();
+
+    // Admissions that held a ticket for less than the yield period (e.g. many short global lock
+    // acquisitions) must not count towards the deprioritization heuristic.
+    const auto threshold = gHeuristicNumAdmissionsDeprioritizeThreshold.load();
+    ExecutionAdmissionContext::get(opCtx.get()).setAdmission_forTest(threshold * 10);
 
     auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
     ASSERT(ticket.has_value());
@@ -247,7 +281,7 @@ TEST_P(TicketingSystemTest, BackgroundTaskNotDeprioritizedWhenFlagDisabled) {
     auto [client, opCtx] = makeClientAndOpCtx();
 
     ScopedTaskTypeBackground backgroundTask(opCtx.get());
-    ExecutionAdmissionContext::get(opCtx.get()).setAdmission_forTest(100);
+    ExecutionAdmissionContext::get(opCtx.get()).setAdmissionsExceedingYieldPeriod_forTest(100);
 
     auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
     ASSERT(ticket.has_value());
@@ -260,7 +294,7 @@ TEST_P(TicketingSystemTest, NonDeprioritizableTaskUsesNormalPool) {
     auto [client, opCtx] = makeClientAndOpCtx();
 
     ScopedTaskTypeNonDeprioritizable nonDeprioritizable(opCtx.get());
-    ExecutionAdmissionContext::get(opCtx.get()).setAdmission_forTest(100);
+    ExecutionAdmissionContext::get(opCtx.get()).setAdmissionsExceedingYieldPeriod_forTest(100);
 
     auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
     ASSERT(ticket.has_value());
@@ -273,7 +307,7 @@ TEST_P(TicketingSystemTest, MultiDocTransactionNotDeprioritized) {
     auto [client, opCtx] = makeClientAndOpCtx();
 
     opCtx->setInMultiDocumentTransaction();
-    ExecutionAdmissionContext::get(opCtx.get()).setAdmission_forTest(100);
+    ExecutionAdmissionContext::get(opCtx.get()).setAdmissionsExceedingYieldPeriod_forTest(100);
 
     auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
     ASSERT(ticket.has_value());
@@ -286,7 +320,7 @@ TEST_P(TicketingSystemTest, GateClosedDisablesAllDeprioritization) {
     enableDeprioritization(/*gate=*/false, /*heuristic=*/true, /*backgroundTasks=*/true);
     auto [client, opCtx] = makeClientAndOpCtx();
 
-    ExecutionAdmissionContext::get(opCtx.get()).setAdmission_forTest(100);
+    ExecutionAdmissionContext::get(opCtx.get()).setAdmissionsExceedingYieldPeriod_forTest(100);
 
     auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
     ASSERT(ticket.has_value());
@@ -432,6 +466,143 @@ TEST_F(TicketingSystemTestBase, LoadShedWithoutAdmissionsRollsUpFinalizedStats) 
     ASSERT_EQ(stats["totalElapsedTimeMicros"].Long(), 0);
     ASSERT_EQ(root["deprioritizable"].Obj()["totalOpsLoadShed"].Long(), 0);
     ASSERT_EQ(root["deprioritizable"].Obj()["totalOpsFinished"].Long(), 0);
+}
+
+class TicketingSystemReleaseAccountingTest : public TicketingSystemTest {
+protected:
+    static constexpr Milliseconds kYieldPeriod{10};
+
+    TicketHolder::ReleaseCallback releaseCallback() const override {
+        return [](AdmissionContext* admCtx, Microseconds timeProcessed) {
+            static_cast<ExecutionAdmissionContext*>(admCtx)->recordExecutionRelease(timeProcessed);
+        };
+    }
+
+    void advanceTickSource(Microseconds amount) {
+        static_cast<TickSourceMock<Microseconds>*>(_svcCtx->getTickSource())->advance(amount);
+    }
+
+private:
+    unittest::ServerParameterGuard _yieldPeriod{"internalQueryExecYieldPeriodMS",
+                                                durationCount<Milliseconds>(kYieldPeriod)};
+    unittest::ServerParameterGuard _threshold{
+        "executionControlHeuristicNumAdmissionsDeprioritizeThreshold", 1};
+};
+
+INSTANTIATE_TEST_SUITE_P(ReadAndWrite,
+                         TicketingSystemReleaseAccountingTest,
+                         testing::Values(OperationType::kRead, OperationType::kWrite));
+
+TEST_P(TicketingSystemReleaseAccountingTest,
+       AdmissionHeldForYieldPeriodDeprioritizesNextAdmission) {
+    enableDeprioritization(/*gate=*/true, /*heuristic=*/true, /*backgroundTasks=*/false);
+    auto [client, opCtx] = makeClientAndOpCtx();
+    auto& admCtx = ExecutionAdmissionContext::get(opCtx.get());
+
+    auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
+    ASSERT(ticket.has_value());
+    assertOnlyHolderUsed(normalHolder());
+
+    advanceTickSource(kYieldPeriod);
+    ticket.reset();
+    ASSERT_EQ(admCtx.getAdmissionsExceedingYieldPeriod(), 1);
+
+    ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
+    ASSERT(ticket.has_value());
+    assertOnlyHolderUsed(lowHolder());
+}
+
+TEST_P(TicketingSystemReleaseAccountingTest, ShortAdmissionsDoNotDeprioritize) {
+    enableDeprioritization(/*gate=*/true, /*heuristic=*/true, /*backgroundTasks=*/false);
+    auto [client, opCtx] = makeClientAndOpCtx();
+    auto& admCtx = ExecutionAdmissionContext::get(opCtx.get());
+
+    for (int i = 0; i < 5; ++i) {
+        auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
+        ASSERT(ticket.has_value());
+        assertOnlyHolderUsed(normalHolder());
+        advanceTickSource(kYieldPeriod - Microseconds{1});
+    }
+    ASSERT_EQ(admCtx.getAdmissionsExceedingYieldPeriod(), 0);
+}
+
+// The last admission's hold counts towards the threshold only after its deprioritization decision
+// was made, so it must not change how the operation's finalized stats are classified.
+TEST_P(TicketingSystemReleaseAccountingTest, FinalizedStatsIgnoreLastAdmissionHold) {
+    enableDeprioritization(/*gate=*/true, /*heuristic=*/true, /*backgroundTasks=*/false);
+    auto [client, opCtx] = makeClientAndOpCtx();
+
+    auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
+    ASSERT(ticket.has_value());
+    assertOnlyHolderUsed(normalHolder());
+    advanceTickSource(kYieldPeriod);
+    ticket.reset();
+
+    ticketingSystem()->finalizeOperationStats(
+        opCtx.get(), /*elapsedMicros=*/0, /*cpuUsageMicros=*/0);
+
+    BSONObjBuilder b;
+    ticketingSystem()->appendStats(b);
+    auto root = b.obj();
+    // Since the operation was at no point during its actual execution deprioritizable, it should be
+    // bucketed as nonDeprioritizable.
+    ASSERT_EQ(root["nonDeprioritizable"].Obj()["totalOpsFinished"].Long(), 1);
+    ASSERT_EQ(root["deprioritizable"].Obj()["totalOpsFinished"].Long(), 0);
+}
+
+// An exempt acquisition after the last admission isn't a deprioritization decision, so it must not
+// change how the operation's finalized stats are classified.
+TEST_P(TicketingSystemReleaseAccountingTest, FinalizedStatsIgnoreTrailingExemptAdmission) {
+    enableDeprioritization(/*gate=*/true, /*heuristic=*/true, /*backgroundTasks=*/false);
+    auto [client, opCtx] = makeClientAndOpCtx();
+
+    auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
+    ASSERT(ticket.has_value());
+    assertOnlyHolderUsed(normalHolder());
+    advanceTickSource(kYieldPeriod);
+    ticket.reset();
+
+    {
+        ScopedAdmissionPriority<ExecutionAdmissionContext> exemptPriority(
+            opCtx.get(), AdmissionContext::Priority::kExempt);
+        ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
+        ASSERT(ticket.has_value());
+        ticket.reset();
+    }
+
+    ticketingSystem()->finalizeOperationStats(
+        opCtx.get(), /*elapsedMicros=*/0, /*cpuUsageMicros=*/0);
+
+    BSONObjBuilder b;
+    ticketingSystem()->appendStats(b);
+    auto root = b.obj();
+    ASSERT_EQ(root["nonDeprioritizable"].Obj()["totalOpsFinished"].Long(), 1);
+    ASSERT_EQ(root["deprioritizable"].Obj()["totalOpsFinished"].Long(), 0);
+}
+
+TEST_P(TicketingSystemReleaseAccountingTest, FinalizedStatsOfDeprioritizedOperation) {
+    enableDeprioritization(/*gate=*/true, /*heuristic=*/true, /*backgroundTasks=*/false);
+    auto [client, opCtx] = makeClientAndOpCtx();
+
+    auto ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
+    ASSERT(ticket.has_value());
+    advanceTickSource(kYieldPeriod);
+    ticket.reset();
+
+    // The second admission is deprioritized, so the operation's finalized stats are too.
+    ticket = ticketingSystem()->waitForTicketUntil(opCtx.get(), opType(), Date_t::max());
+    ASSERT(ticket.has_value());
+    assertOnlyHolderUsed(lowHolder());
+    ticket.reset();
+
+    ticketingSystem()->finalizeOperationStats(
+        opCtx.get(), /*elapsedMicros=*/0, /*cpuUsageMicros=*/0);
+
+    BSONObjBuilder b;
+    ticketingSystem()->appendStats(b);
+    auto root = b.obj();
+    ASSERT_EQ(root["nonDeprioritizable"].Obj()["totalOpsFinished"].Long(), 0);
+    ASSERT_EQ(root["deprioritizable"].Obj()["totalOpsFinished"].Long(), 1);
 }
 
 }  // namespace

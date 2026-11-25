@@ -542,6 +542,53 @@ TEST_F(TicketAdmissionStatsTest, StatsSubtraction) {
     ASSERT_EQ(delta.finishedQueueing, 2);
 }
 
+class AdmissionsExceedingYieldPeriodTest : public TaskTypeTest {
+protected:
+    static constexpr Milliseconds kYieldPeriod{10};
+
+private:
+    unittest::ServerParameterGuard _yieldPeriod{"internalQueryExecYieldPeriodMS",
+                                                durationCount<Milliseconds>(kYieldPeriod)};
+};
+
+TEST_F(AdmissionsExceedingYieldPeriodTest, CountsReleasesHeldForAtLeastTheYieldPeriod) {
+    auto opCtx = makeOperationContext();
+    auto& admCtx = getAdmCtx(opCtx.get());
+    ASSERT_EQ(admCtx.getAdmissionsExceedingYieldPeriod(), 0);
+
+    admCtx.recordExecutionRelease(kYieldPeriod - Microseconds{1});
+    ASSERT_EQ(admCtx.getAdmissionsExceedingYieldPeriod(), 0);
+
+    admCtx.recordExecutionRelease(kYieldPeriod);
+    ASSERT_EQ(admCtx.getAdmissionsExceedingYieldPeriod(), 1);
+
+    admCtx.recordExecutionRelease(kYieldPeriod * 5);
+    ASSERT_EQ(admCtx.getAdmissionsExceedingYieldPeriod(), 2);
+}
+
+TEST_F(AdmissionsExceedingYieldPeriodTest, DoesNotCountExemptReleases) {
+    auto opCtx = makeOperationContext();
+    ScopedAdmissionPriority<ExecutionAdmissionContext> exemptPriority(
+        opCtx.get(), AdmissionContext::Priority::kExempt);
+    auto& admCtx = getAdmCtx(opCtx.get());
+
+    admCtx.recordExecutionRelease(kYieldPeriod * 5);
+    ASSERT_EQ(admCtx.getAdmissionsExceedingYieldPeriod(), 0);
+}
+
+TEST_F(AdmissionsExceedingYieldPeriodTest, CopyPreservesAdmissionsExceedingYieldPeriod) {
+    auto opCtx = makeOperationContext();
+    auto& admCtx = getAdmCtx(opCtx.get());
+    admCtx.setAdmissionsExceedingYieldPeriod_forTest(3);
+
+    ExecutionAdmissionContext copy(admCtx);
+    ASSERT_EQ(copy.getAdmissionsExceedingYieldPeriod(), 3);
+
+    ExecutionAdmissionContext assigned;
+    assigned = admCtx;
+    ASSERT_EQ(assigned.getAdmissionsExceedingYieldPeriod(), 3);
+}
+
 using TicketAdmissionStatsDeathTest = TicketAdmissionStatsTest;
 
 DEATH_TEST_F(TicketAdmissionStatsDeathTest, CannotRegisterTwoRecorders, "Invariant failure") {
@@ -625,6 +672,9 @@ TEST_F(ExecutionAdmissionContextFinalizeStatsTest,
         "executionControlHeuristicNumAdmissionsDeprioritizeThreshold", 0);
     auto opCtx = makeOperationContext();
     auto& admCtx = ExecutionAdmissionContext::get(opCtx.get());
+    // An operation is shed while waiting for a ticket, after its deprioritization decision.
+    admCtx.recordDeprioritizationDecision(
+        ExecutionAdmissionContext::shouldDeprioritize(admCtx.getAdmissionsExceedingYieldPeriod()));
     admCtx.recordOperationLoadShed();
     auto maybeStats = admCtx.finalizeStats(0, 0);
     ASSERT(maybeStats.has_value());

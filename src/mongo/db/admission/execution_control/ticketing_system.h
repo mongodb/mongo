@@ -298,9 +298,12 @@ private:
     Atomic<TicketingState> _state;
 
     /**
-     * Returns true if the operation should be downgraded to low priority.
+     * Returns true if the operation should be downgraded to low priority. 'heuristicDeprioritizes'
+     * is whether the deprioritization heuristic would deprioritize it.
      */
-    bool _shouldDeprioritize(OperationContext* opCtx, ExecutionAdmissionContext* admCtx) const;
+    bool _shouldDeprioritize(OperationContext* opCtx,
+                             ExecutionAdmissionContext* admCtx,
+                             bool heuristicDeprioritizes) const;
 
     /**
      * Helper method to set a deprioritization flag with proper state transition checking.

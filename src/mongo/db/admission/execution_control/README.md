@@ -29,9 +29,10 @@ The ticketing system supports two main concurrency adjustment algorithms:
 
 The ticketing system supports operation prioritization through two mechanisms:
 
-- **Heuristic deprioritization**: Automatically deprioritizes long-running operations that have
-  yielded frequently (exceeded the admission threshold). Operations with the `NonDeprioritizable`
-  task type are immune to this mechanism.
+- **Heuristic deprioritization**: Automatically deprioritizes long-running operations once enough of
+  their admissions (see `executionControlHeuristicNumAdmissionsDeprioritizeThreshold`) have held a
+  ticket for at least the yield period (`internalQueryExecYieldPeriodMS`). Operations with the
+  `NonDeprioritizable` task type are immune to this mechanism.
 
 - **Background tasks deprioritization**: Automatically assigns background operations (index builds,
   TTL deletions, range deletions) to the low-priority pool.
@@ -72,8 +73,8 @@ The deprioritization mechanisms above are governed by task types, classified via
 (heuristic and background) apply to an operation. They are set via RAII guards
 (`ScopedTaskTypeNonDeprioritizable`, `ScopedTaskTypeBackground`) or directly via `setTaskType()`.
 
-- `Default` - The standard task type. Subject to heuristic deprioritization when the operation
-  exceeds the admission threshold due to frequent yielding.
+- `Default` - The standard task type. Subject to heuristic deprioritization when enough of the
+  operation's admissions held a ticket for at least the yield period.
 - `NonDeprioritizable` - Making an operation immune to heuristic deprioritization. The operation
   still acquires a ticket and participates in execution control — it simply cannot be moved to the
   low-priority pool. Used for internal operations that must not be starved during system overload.
@@ -267,7 +268,8 @@ The following server parameters control the ticketing system:
 - `executionControlHeuristicDeprioritization`: Enables automatic deprioritization of long-running
   operations. Requires `executionControlDeprioritizationGate` to be `true`.
 - `executionControlHeuristicNumAdmissionsDeprioritizeThreshold`: Number of admissions an operation
-  must perform before being deprioritized.
+  must perform that held a ticket for at least `internalQueryExecYieldPeriodMS` before being
+  deprioritized.
 - `executionControlBackgroundTasksDeprioritization`: Controls deprioritization for background task
   operations (index builds, TTL deletions, range deletions). When `true` (default), background tasks
   always run at low priority. When `false`, background tasks run at normal priority and are immune

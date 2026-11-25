@@ -10,8 +10,10 @@ global:
 server_parameters:
     executionControlHeuristicNumAdmissionsDeprioritizeThreshold:
         description: >-
-            The number of admissions an operation must perform before it is deprioritized to the low-priority
-            ticket pool. This parameter only takes effect when `executionControlHeuristicDeprioritization`
+            The threshold for deprioritizing an operation to the low-priority ticket pool, expressed as
+            the number of its admissions that held a ticket for at least
+            `internalQueryExecYieldPeriodMS`. An operation is deprioritized once this count reaches the
+            threshold. This parameter only takes effect when `executionControlHeuristicDeprioritization`
             is true.
         set_at: [startup, runtime]
         cpp_vartype: Atomic<int>

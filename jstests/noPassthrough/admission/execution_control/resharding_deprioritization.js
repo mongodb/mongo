@@ -17,6 +17,7 @@ import {ReshardingTest} from "jstests/sharding/libs/resharding_test_fixture.js";
 import {
     getTotalDeprioritizationCount,
     getTotalMarkedNonDeprioritizableCount,
+    holdTicketsAfterAcquisition,
 } from "jstests/noPassthrough/admission/execution_control/libs/execution_control_helper.js";
 
 const reshardingTest = new ReshardingTest({numDonors: 1, numRecipients: 1, reshardInPlace: false});
@@ -51,14 +52,17 @@ function sumDonorsTotalDeprioritizationCount() {
     return donorNodes.reduce((sum, node) => sum + getTotalDeprioritizationCount(node), 0);
 }
 
-for (const node of donorNodes) {
+// Give the cloner's operations several admissions despite there being little data to clone; the
+// test holds their tickets for longer than the yield period during cloning so they count towards
+// the deprioritization threshold.
+for (const node of [...donorNodes, ...recipientNodes]) {
     assert.commandWorked(
-        node.adminCommand({setParameter: 1, executionControlDeprioritizationGate: true}),
-    );
-}
-for (const node of recipientNodes) {
-    assert.commandWorked(
-        node.adminCommand({setParameter: 1, executionControlDeprioritizationGate: true}),
+        node.adminCommand({
+            setParameter: 1,
+            executionControlDeprioritizationGate: true,
+            internalQueryExecYieldIterations: 1,
+            internalQueryExecYieldPeriodMS: 5,
+        }),
     );
 }
 
@@ -84,12 +88,24 @@ reshardingTest.withReshardingInBackground(
         const deprioritizationDonorCountBeforeCloning = sumDonorsTotalDeprioritizationCount();
         const deprioritizationRecipientCountBeforeCloning =
             getTotalDeprioritizationCount(recipientPrimary);
-        pauseBeforeCloning.off();
 
-        pauseBeforeApplying.wait();
-        const deprioritizationDonorCountAfterCloning = sumDonorsTotalDeprioritizationCount();
-        const deprioritizationRecipientCountAfterCloning =
-            getTotalDeprioritizationCount(recipientPrimary);
+        // The cloner's operations can't be tagged with a comment, so hold every admission on the
+        // donor and recipient nodes while cloning.
+        const holdFps = [...donorNodes, ...recipientNodes].map((node) =>
+            holdTicketsAfterAcquisition(node, {holdTimeMS: 10}),
+        );
+        let deprioritizationDonorCountAfterCloning;
+        let deprioritizationRecipientCountAfterCloning;
+        try {
+            pauseBeforeCloning.off();
+
+            pauseBeforeApplying.wait();
+            deprioritizationDonorCountAfterCloning = sumDonorsTotalDeprioritizationCount();
+            deprioritizationRecipientCountAfterCloning =
+                getTotalDeprioritizationCount(recipientPrimary);
+        } finally {
+            holdFps.forEach((fp) => fp.off());
+        }
 
         assert.gt(
             deprioritizationDonorCountAfterCloning,
