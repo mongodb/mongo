@@ -3,59 +3,87 @@
 
 #pragma once
 
-#include "mongo/db/service_context.h"
+#include "mongo/otel/metrics/metric_names.h"
+#include "mongo/otel/metrics/metrics_counter.h"
+#include "mongo/otel/metrics/metrics_gauge.h"
 #include "mongo/util/modules.h"
+#include "mongo/util/string_map.h"
 
 #include <cstdint>
-#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
 
 namespace mongo {
 
-class BSONObj;
+class DBException;
 
 /**
- * Point-in-time sample of a curated set of TicketingSystem connection statistics
+ * Translates a WiredTiger statistic name into a valid otel metric name, e.g.
+ * "cache: bytes read into cache" becomes
+ * "mongodb.serverStatus.wiredTiger.cache.bytes_read_into_cache".
+ *
+ * Stat names that cannot be translated into a valid otel metric name are remembered and skipped on
+ * later cycles.
  */
-struct TicketingSystemStatsSnapshot {
-    int64_t readAvailable{0};
-    int64_t writeAvailable{0};
-};
+[[MONGO_MOD_PUBLIC]] std::string wtStatNameToOtelName(std::string_view statName);
 
 /**
- * Parse the raw BSON connection statistics from the TicketingSystem into a snapshot
+ * Lazily creates and owns the OpenTelemetry instruments backing WiredTiger statistics, keyed by the
+ * WiredTiger stat name.
+ *
+ * Updates are thread-safe. They run while WiredTiger statistics are read on background threads
+ * (e.g. FTDC and periodic jobs), so exceptions from the OTel API are caught and logged rather than
+ * propagated. If the instrument for a stat cannot be created (e.g. its name collides with a metric
+ * that has a different definition), the stat is skipped from then on.
  */
-[[MONGO_MOD_PUBLIC]] TicketingSystemStatsSnapshot parseTicketingSystemStats(const BSONObj& stats);
-
-/**
- * Owns the OpenTelemetry instruments for the server-side WiredTiger metrics. Statistics read from
- * WiredTiger itself are published by WiredTigerMetricRegistry.
- */
-class WiredTigerMetrics {
+class [[MONGO_MOD_PUBLIC]] WiredTigerMetrics {
 public:
     WiredTigerMetrics();
-    ~WiredTigerMetrics();
 
     /**
-     * Update metrics tracking ticketing system stats
+     * Records an increase in an OTel counter metric. WiredTiger reports counters as the increment
+     * since the last reading, which is what the OTel counter API expects, so the value is passed
+     * through unchanged. A negative increment is rejected and logged.
      */
-    void updateTicketingSystem(const TicketingSystemStatsSnapshot& snap);
+    void updateCounter(std::string_view statName, int64_t increment);
 
     /**
-     * Update metrics tracking TicketingSystem errors
+     * Updates an OTel gauge metric to reflect the new currentValue. Gauges represent point-in-time
+     * values.
      */
-    void recordTSCollectError();
+    void updateGauge(std::string_view statName, int64_t currentValue);
+
+    /**
+     * Records that WiredTiger statistics could not be read from the connection.
+     */
+    void recordCollectError();
+
+    /**
+     * Records that WiredTiger was not ready to have its statistics read (e.g. during startup or
+     * shutdown).
+     */
+    void recordEngineNotReadyError();
 
 private:
-    class Impl;
-    std::unique_ptr<Impl> _impl;
+    static otel::metrics::DynamicMetricNameMaker::Passkey dyn_metric_passkey() {
+        return {};
+    }
+
+    otel::metrics::Counter<int64_t>* _createCounter(std::string_view statName);
+    otel::metrics::Gauge<int64_t>* _createGauge(std::string_view statName);
+
+    void _logUpdateError(std::string_view statName, const DBException& ex);
+
+    // Error-handling metrics, recorded by the server rather than read from WiredTiger.
+    otel::metrics::Counter<int64_t>& _collectErrors;
+    otel::metrics::Counter<int64_t>& _engineNotReadyErrors;
+
+    // Guards the members below.
+    std::mutex _mutex;
+    StringMap<otel::metrics::Counter<int64_t>*> _counters;
+    StringMap<otel::metrics::Gauge<int64_t>*> _gauges;
+    StringSet _skipped;
 };
-
-
-/**
- * Registers OpenTelemetry WiredTiger instruments and starts a periodic job (1 Hz) that
- * collects their metrics.
- */
-[[MONGO_MOD_PUBLIC]] void installWiredTigerOtelMetrics(ServiceContext* svcCtx);
-
 
 }  // namespace mongo

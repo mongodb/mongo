@@ -14,7 +14,7 @@
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options_gen.h"
 #include "mongo/logv2/log_component.h"
 #include "mongo/logv2/log_severity.h"
-#include "mongo/otel/metrics/instrumentation/wiredtiger_metric_registry.h"
+#include "mongo/otel/metrics/instrumentation/wiredtiger_metrics.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_test.h"
@@ -1437,7 +1437,7 @@ protected:
     static constexpr int64_t kUnexportedGaugeValue = -1;
 
     otel::metrics::OtelMetricsCapturer _capturer;
-    WiredTigerMetricRegistry _registry;
+    WiredTigerMetrics _registry;
 };
 
 TEST_F(StatVisitorTest, CounterVisitorAccumulatesIncrements) {

@@ -30,7 +30,7 @@ class WiredTigerKVEngineBase;
 class WiredTigerKVEngine;
 class WiredTigerConnection;
 class WiredTigerSession;
-class WiredTigerMetricRegistry;
+class WiredTigerMetrics;
 
 /**
  * A wrapper for WT_ITEM to make it more convenient to work with from C++.
@@ -135,12 +135,12 @@ public:
                                          const std::string& uri,
                                          const std::string& config,
                                          BSONObjBuilder& bob,
-                                         WiredTigerMetricRegistry* registry);
+                                         WiredTigerMetrics* registry);
     static Status exportStatsBSONAndOTel(WiredTigerSession& session,
                                          const std::string& uri,
                                          const std::string& config,
                                          BSONObjBuilder& bob,
-                                         WiredTigerMetricRegistry* registry,
+                                         WiredTigerMetrics* registry,
                                          const std::vector<std::string>& filter,
                                          FilterBehavior filterBehavior);
 
@@ -440,7 +440,7 @@ public:
      * Returns a visitor that forwards stats to 'registry' as the instrument matching 't'. The
      * visitor does nothing if 'registry' is null or there is no instrument for 't'.
      */
-    static StatVisitor visitorFor(OTelStatType t, WiredTigerMetricRegistry* registry);
+    static StatVisitor visitorFor(OTelStatType t, WiredTigerMetrics* registry);
 
     /**
      * Given some existing WT_CURSOR::open config, adds 'otelType' to its `statistics=()` subconfig,

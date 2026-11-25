@@ -17,7 +17,7 @@
 #include "mongo/otel/metrics/instrumentation/replication_session_metrics.h"
 #include "mongo/otel/metrics/instrumentation/system_health_metrics.h"
 #include "mongo/otel/metrics/instrumentation/system_mount_metrics.h"
-#include "mongo/otel/metrics/instrumentation/wiredtiger_metrics.h"
+#include "mongo/otel/metrics/instrumentation/ticketing_system_metrics.h"
 
 namespace mongo {
 
@@ -50,7 +50,7 @@ void installMongodOtelMetrics(ServiceContext* svcCtx) {
     installGlobalLockOtelMetrics(svcCtx);
     installIndexBuildOtelMetrics(svcCtx);
     installConnectionsOtelMetrics(svcCtx);
-    installWiredTigerOtelMetrics(svcCtx);
+    installTicketingSystemOtelMetrics(svcCtx);
 #endif
 }
 

@@ -29,7 +29,7 @@
 #include "mongo/db/storage/wiredtiger/wiredtiger_session.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_size_storer.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_snapshot_manager.h"
-#include "mongo/otel/metrics/instrumentation/wiredtiger_metric_registry.h"
+#include "mongo/otel/metrics/instrumentation/wiredtiger_metrics.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/stdx/condition_variable.h"
 #include "mongo/util/clock_source.h"
@@ -293,10 +293,10 @@ public:
     }
 
     /**
-     * Returns the registry that statistics read from this connection are reported to as OTel
+     * Returns the metrics holder that statistics read from this connection are reported to as OTel
      * metrics, or nullptr if they are not reported.
      */
-    virtual WiredTigerMetricRegistry* getOTelMetricRegistry() {
+    virtual WiredTigerMetrics* getOTelMetrics() {
         return nullptr;
     }
 
@@ -773,8 +773,8 @@ public:
      */
     void reportLayeredDataHandleCount(const BSONObj& connStats) const;
 
-    WiredTigerMetricRegistry* getOTelMetricRegistry() override {
-        return &_otelMetricRegistry;
+    WiredTigerMetrics* getOTelMetrics() override {
+        return &_otelMetrics;
     }
 
     // TODO SERVER-81069: Remove this since it's intrinsically tied to encryption options only.
@@ -1005,7 +1005,7 @@ private:
     rss::PersistenceProvider& _provider;
 
     // OTel instruments for the statistics of this connection.
-    WiredTigerMetricRegistry _otelMetricRegistry;
+    WiredTigerMetrics _otelMetrics;
 };
 
 /**

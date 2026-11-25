@@ -262,9 +262,9 @@ mongo_cc_unit_test(
 )
 
 mongo_cc_library(
-    name = "wiredtiger_metrics",
-    srcs = ["wiredtiger_metrics.cpp"],
-    hdrs = ["wiredtiger_metrics.h"],
+    name = "ticketing_system_metrics",
+    srcs = ["ticketing_system_metrics.cpp"],
+    hdrs = ["ticketing_system_metrics.h"],
     deps = [
         "//src/mongo/db:service_context",
         "//src/mongo/db/admission/execution_control:execution_admission_context",
@@ -275,19 +275,19 @@ mongo_cc_library(
 )
 
 mongo_cc_unit_test(
-    name = "wiredtiger_metrics_test",
-    srcs = ["wiredtiger_metrics_test.cpp"],
-    tags = ["mongo_unittest_seventh_group"],
+    name = "ticketing_system_metrics_test",
+    srcs = ["ticketing_system_metrics_test.cpp"],
+    tags = ["mongo_unittest_fifth_group"],
     deps = [
-        ":wiredtiger_metrics",
+        ":ticketing_system_metrics",
         "//src/mongo/otel/metrics:metrics_test_util",
     ],
 )
 
 mongo_cc_library(
-    name = "wiredtiger_metric_registry",
-    srcs = ["wiredtiger_metric_registry.cpp"],
-    hdrs = ["wiredtiger_metric_registry.h"],
+    name = "wiredtiger_metrics",
+    srcs = ["wiredtiger_metrics.cpp"],
+    hdrs = ["wiredtiger_metrics.h"],
     deps = [
         "//src/mongo/otel/metrics:metric_unit",
         "//src/mongo/otel/metrics:otel_metric_name_validation",
@@ -296,11 +296,11 @@ mongo_cc_library(
 )
 
 mongo_cc_unit_test(
-    name = "wiredtiger_metric_registry_test",
-    srcs = ["wiredtiger_metric_registry_test.cpp"],
-    tags = ["mongo_unittest_fourth_group"],
+    name = "wiredtiger_metrics_test",
+    srcs = ["wiredtiger_metrics_test.cpp"],
+    tags = ["mongo_unittest_seventh_group"],
     deps = [
-        ":wiredtiger_metric_registry",
+        ":wiredtiger_metrics",
         "//src/mongo/otel/metrics:metrics_test_util",
         "//src/mongo/otel/metrics:otel_metric_name_validation",
     ],
@@ -408,7 +408,7 @@ mongo_cc_library(
         ":replication_session_metrics",
         ":system_health_metrics",
         ":system_mount_metrics",
-        ":wiredtiger_metrics",
+        ":ticketing_system_metrics",
         "//src/mongo/db:server_feature_flags",
         "//src/mongo/db/admission:egress_response_rate_limiter",
         "//src/mongo/db/admission:ingress_request_rate_limiter",

@@ -105,7 +105,7 @@ mongo_cc_library(
         "//src/mongo/db/storage/key_string",
         "//src/mongo/db/storage/kv:kv_engine",
         "//src/mongo/db/validate:validate_results",
-        "//src/mongo/otel/metrics/instrumentation:wiredtiger_metric_registry",
+        "//src/mongo/otel/metrics/instrumentation:wiredtiger_metrics",
         "//src/mongo/util:elapsed_tracker",
         "//src/mongo/util:log_and_backoff",
         "//src/mongo/util:pcre_wrapper",
