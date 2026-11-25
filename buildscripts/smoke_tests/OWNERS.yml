@@ -24,6 +24,9 @@ filters:
   - "server_storage_engine_integration":
     approvers:
       - 10gen/server-storage-engine-integration
+  - "server_transactions":
+    approvers:
+      - 10gen/server-transactions
   - "server_ttl":
     approvers:
       - 10gen/server-ttl

@@ -1,0 +1,29 @@
+load("//bazel/resmoke:resmoke.bzl", "resmoke_suite_test")
+
+resmoke_suite_test(
+    name = "replica_sets_initsync_static_jscore_passthrough",
+    srcs = [
+        "//jstests/core/txns:aggregation_in_transaction.js",
+        "//jstests/core/txns:commit_prepared_transaction.js",
+        "//jstests/core/txns:disallow_operations_on_prepared_transaction.js",
+        "//jstests/core/txns:list_collections_not_blocked_by_txn.js",
+        "//jstests/core/txns:no_writes_to_config_transactions_with_prepared_transaction.js",
+        "//jstests/core/txns:prepare_nonexistent_transaction.js",
+        "//jstests/core/txns:prepare_prepared_transaction.js",
+        "//jstests/core/txns:prepare_transaction_fails_on_temp_collections.js",
+        "//jstests/core/txns:transaction_error_handling.js",
+    ],
+    config = "//buildscripts/resmokeconfig:suites/replica_sets_initsync_static_jscore_passthrough.yml",
+    data = [
+        "//jstests/core/txns/libs:all_javascript_files",
+    ],
+    resmoke_args = ["--runAllFeatureFlagTests"],
+    tags = [
+        "ci-development-critical-single-variant",
+        "server-transactions",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/shell:mongo",
+    ],
+)

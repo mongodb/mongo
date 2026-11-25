@@ -59,7 +59,7 @@ The smoke test suites for storage execution are divided up into components. The 
 all of the components that storage execution owns can be run with the following:
 
 ```
-bazel test --test_output=summary  --test_tag_filters=-intermediate_debug,server-bsoncolumn,server-collection-write-path,server-external-sorter,server-index-builds,server-key-string,server-storage-engine-integration,server-timeseries-bucket-catalog,server-tracking-allocators,server-ttl //...
+bazel test --test_output=summary  --test_tag_filters=-intermediate_debug,server-bsoncolumn,server-collection-write-path,server-external-sorter,server-index-builds,server-key-string,server-storage-engine-integration,server-timeseries-bucket-catalog,server-tracking-allocators,server-transactions,server-ttl //...
 ```
 
 The individual components owned by storage execution are as follows:
@@ -139,6 +139,14 @@ bazel test --test_output=summary --test_tag_filters=-intermediate_debug,server-t
 ```
 
 There are currently no smoke test integration tests for this component.
+
+### Server-Transactions
+
+The integration tests for the server-transactions component can be run with the following:
+
+```
+bazel test --test_output=summary --test_tag_filters=-intermediate_debug,server-transactions //...
+```
 
 ### Server-TTL
 

@@ -409,6 +409,7 @@ component_name_to_formal_name = {
     "server-key-string": "Server Key String",
     "server-storage-engine-integration": "Server Storage Engine Integration",
     "server-timeseries-bucket-catalog": "Server Timeseries Bucket Catalog",
+    "server-transactions": "Server Transactions",
     "server-ttl": "Server TTL",
     "streams": "Atlas Stream Processing",
 }
@@ -417,7 +418,7 @@ component_name_to_test_tag = {
     "catalog-and-routing": "catalog-and-routing",
     "server-integration": "server-integration-smoke",
     "replication": "mongo_unittest,replication-smoke",
-    "storage-execution": "server-bsoncolumn,server-collection-write-path,server-external-sorter,server-index-builds,server-key-string,server-storage-engine-integration,server-timeseries-bucket-catalog,server-tracking-allocators,server-ttl",
+    "storage-execution": "server-bsoncolumn,server-collection-write-path,server-external-sorter,server-index-builds,server-key-string,server-storage-engine-integration,server-timeseries-bucket-catalog,server-tracking-allocators,server-transactions,server-ttl",
     "server-bsoncolumn": "server-bsoncolumn",
     "server-collection-write-path": "server-collection-write-path",
     "server-external-sorter": "server-external-sorter",
@@ -427,6 +428,7 @@ component_name_to_test_tag = {
     "server-storage-engine-integration": "server-storage-engine-integration",
     "server-timeseries-bucket-catalog": "server-timeseries-bucket-catalog",
     "server-tracking-allocators": "server-tracking-allocators",
+    "server-transactions": "server-transactions",
     "server-ttl": "server-ttl",
     "streams": "streams-smoke",
 }
@@ -551,7 +553,7 @@ def main():
     p.add_argument(
         "component",
         type=str,
-        help="Component that you wish to run the smoke test suite for. The available components are: catalog-and-routing, server-integration, replication, server-bsoncolumn, server-collection-write-path, server-external-sorter, server-index-builds, server-storage-engine-integration, server-timeseries-bucket-catalog, server-tracking-allocator, server-ttl. Additional components may be available depending on which modules are checked out.",
+        help="Component that you wish to run the smoke test suite for. The available components are: catalog-and-routing, server-integration, replication, server-bsoncolumn, server-collection-write-path, server-external-sorter, server-index-builds, server-storage-engine-integration, server-timeseries-bucket-catalog, server-tracking-allocator, server-transactions, server-ttl. Additional components may be available depending on which modules are checked out.",
     )
 
     p.add_argument(
