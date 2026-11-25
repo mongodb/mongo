@@ -53,3 +53,5 @@
 - featureFlagBatchedIndexScanFetch
 # TODO SERVER-139739: Remove once new time-series collections use non-overlapping bucketing by default.
 - featureFlagFixedBucketingDefault
+# TODO SERVER-139758: Remove once the meta-sorted timeseries bucket format is ready for testing.
+- featureFlagTimeseriesMetaSortedBuckets
