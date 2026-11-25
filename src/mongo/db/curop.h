@@ -420,6 +420,17 @@ public:
     }
 
     /**
+     * Returns the thread CPU time this operation has consumed so far, or boost::none if CPU
+     * timers are unavailable. Must be called on the thread that runs the operation.
+     */
+    boost::optional<Nanoseconds> cpuTimeSoFar() const {
+        if (!_cpuTimer) {
+            return boost::none;
+        }
+        return _cpuTimer->getElapsed();
+    }
+
+    /**
      * Returns the total elapsed duration minus any time spent in a paused state. See
      * elapsedTimeTotal() for the definition of the total duration and pause/resumeTimer() for
      * details on pausing.

@@ -33,14 +33,48 @@ int64_t aggNonTicketedIntervalThresholdMillis() {
     return gDelinquentAcquisitionIntervalMillis.load();
 }
 
+int64_t aggNonTicketedThreadCpuNanos(OperationContext* opCtx) {
+    auto* curOp = CurOp::get(opCtx);
+    if (!curOp) {
+        return -1;
+    }
+    // recordCurOpMetrics also runs when a nested CurOp (e.g. a $merge write) completes, and that
+    // can close an interval opened under the outer CurOp. Each CurOp has its own CPU timer, so
+    // always read the root's to keep the start and end readings comparable.
+    while (curOp->parent()) {
+        curOp = curOp->parent();
+    }
+    auto cpu = curOp->cpuTimeSoFar();
+    return cpu ? durationCount<Nanoseconds>(*cpu) : -1;
+}
+
+ScopedPauseAggNonTicketedInterval::ScopedPauseAggNonTicketedInterval(OperationContext* opCtx)
+    : _opCtx(opCtx) {
+    auto& tracker = getAggNonTicketedIntervalTracker(_opCtx);
+    if (tracker.hasIntervalStart) {
+        closeAggNonTicketedIntervalIfOpen(tracker, _opCtx);
+        _wasOpen = true;
+    }
+}
+
+ScopedPauseAggNonTicketedInterval::~ScopedPauseAggNonTicketedInterval() {
+    if (_wasOpen) {
+        // A fresh start tick and CPU baseline keep the paused time out of both timers.
+        getAggNonTicketedIntervalTracker(_opCtx).openInterval(_opCtx->tickSource().getTicks(),
+                                                              aggNonTicketedThreadCpuNanos(_opCtx));
+    }
+}
+
 void closeAggNonTicketedIntervalIfOpen(AggNonTicketedIntervalTracker& tracker,
                                        OperationContext* opCtx) {
     if (!tracker.hasIntervalStart)
         return;
     auto& ts = opCtx->tickSource();
-    tracker.closeInterval(
-        ts.ticksTo<Milliseconds>(ts.getTicks() - tracker.intervalStartTick).count(),
-        aggNonTicketedIntervalThresholdMillis());
+    const auto elapsedTicks = ts.getTicks() - tracker.intervalStartTick;
+    tracker.closeInterval(ts.ticksTo<Milliseconds>(elapsedTicks).count(),
+                          ts.ticksTo<Microseconds>(elapsedTicks).count(),
+                          aggNonTicketedThreadCpuNanos(opCtx),
+                          aggNonTicketedIntervalThresholdMillis());
 }
 
 namespace {
@@ -173,7 +207,22 @@ private:
             aggNonTicketedTotalMillis->incrementRelaxed(tracker.longIntervalTotalMs);
             aggNonTicketedMaxMillis->setToMax(tracker.longIntervalMaxMs);
             aggNonTicketedQueries->increment();
+            aggNonTicketedCpuMillis->incrementRelaxed(tracker.longIntervalCpuNanos / 1'000'000);
+            // Reset the cumulative fields so a later flush on the same opCtx (nested write
+            // CurOps) adds only new intervals.
+            tracker.longIntervalCount = 0;
+            tracker.longIntervalTotalMs = 0;
+            tracker.longIntervalCpuNanos = 0;
             tracker.hadLongInterval = false;  // prevent double-counting if flushed again
+        }
+        if (tracker.hadAnyInterval) {
+            aggNonTicketedAllIntervals->incrementRelaxed(tracker.allIntervalCount);
+            aggNonTicketedAllWallMicros->incrementRelaxed(tracker.allWallMicros);
+            aggNonTicketedAllCpuMicros->incrementRelaxed(tracker.allCpuNanos / 1000);
+            tracker.allIntervalCount = 0;
+            tracker.allWallMicros = 0;
+            tracker.allCpuNanos = 0;
+            tracker.hadAnyInterval = false;
         }
     }
 
@@ -220,6 +269,10 @@ public:
     //   nonTicketed.totalMillis - cumulative ms in those intervals
     //   nonTicketed.maxMillis  - longest single interval ever seen
     //   nonTicketed.queries    - distinct aggregate commands with at least one long interval
+    //   nonTicketed.cpuMillis  - ms of thread CPU time inside those long intervals; the rest of
+    //                            totalMillis is time spent off CPU (spilling, remote waits)
+    //   nonTicketed.allIntervals, allWallMicros, allCpuMicros - the same measures over every
+    //                            interval, including those shorter than the threshold
     Counter64* aggNonTicketedIntervals{
         makeCounter("query.aggregation.nonTicketed.intervals", role)};
     Counter64* aggNonTicketedTotalMillis{
@@ -227,6 +280,14 @@ public:
     Atomic64Metric* aggNonTicketedMaxMillis{
         &*MetricBuilder<Atomic64Metric>("query.aggregation.nonTicketed.maxMillis").setRole(role)};
     Counter64* aggNonTicketedQueries{makeCounter("query.aggregation.nonTicketed.queries", role)};
+    Counter64* aggNonTicketedCpuMillis{
+        makeCounter("query.aggregation.nonTicketed.cpuMillis", role)};
+    Counter64* aggNonTicketedAllIntervals{
+        makeCounter("query.aggregation.nonTicketed.allIntervals", role)};
+    Counter64* aggNonTicketedAllWallMicros{
+        makeCounter("query.aggregation.nonTicketed.allWallMicros", role)};
+    Counter64* aggNonTicketedAllCpuMicros{
+        makeCounter("query.aggregation.nonTicketed.allCpuMicros", role)};
 
 private:
     struct OtelCounters {

@@ -29,7 +29,8 @@ void DSCatalogResourceHandleBase::release() {
     // recordCurOpMetrics() at command end.
     if (_lastOpCtx) {
         auto& tracker = getAggNonTicketedIntervalTracker(_lastOpCtx);
-        tracker.openInterval(_lastOpCtx->tickSource().getTicks());
+        tracker.openInterval(_lastOpCtx->tickSource().getTicks(),
+                             aggNonTicketedThreadCpuNanos(_lastOpCtx));
     }
 
     sleepAfterReleasingAggTicket.executeIf(

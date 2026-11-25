@@ -3442,6 +3442,7 @@ mongo_cc_unit_test(
     deps = [
         ":curop_metrics",
         ":service_context_test_fixture",
+        "//src/mongo/db/query:query_test_service_context",
     ],
 )
 

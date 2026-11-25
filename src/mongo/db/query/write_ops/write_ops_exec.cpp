@@ -1227,6 +1227,10 @@ WriteResult performInserts(
     const write_ops::InsertCommandRequest& wholeOp,
     boost::optional<const timeseries::CollectionPreConditions&> preConditionsOptional,
     OperationSource source) {
+    // A write holds its own ticket, so its time is not part of an enclosing aggregate's
+    // non-ticketed interval ($merge/$out).
+    ScopedPauseAggNonTicketedInterval pauseAggNonTicketedInterval(opCtx);
+
     auto actualNs = wholeOp.getNamespace();
 
     timeseries::CollectionPreConditions preConditions = preConditionsOptional

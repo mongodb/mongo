@@ -200,13 +200,12 @@ boost::optional<size_t> InternalSearchIdLookUpStage::remainingDocumentsToEmit() 
 }
 
 void InternalSearchIdLookUpStage::onExhausted() {
-    // Open a non-ticketed interval exactly once (idempotent), to cover any subsequent in-memory
-    // aggregation work (e.g. $sort, $group) that runs after the search source is exhausted.
+    // Open a non-ticketed interval (a no-op if one is already open), to cover any subsequent
+    // in-memory aggregation work (e.g. $sort, $group) that runs after the search source is
+    // exhausted.
     auto opCtx = pExpCtx->getOperationContext();
     auto& tracker = getAggNonTicketedIntervalTracker(opCtx);
-    if (!tracker.hasIntervalStart) {
-        tracker.openInterval(opCtx->tickSource().getTicks());
-    }
+    tracker.openInterval(opCtx->tickSource().getTicks(), aggNonTicketedThreadCpuNanos(opCtx));
 }
 
 boost::optional<Document> InternalSearchIdLookUpStage::enrich(Document event) {

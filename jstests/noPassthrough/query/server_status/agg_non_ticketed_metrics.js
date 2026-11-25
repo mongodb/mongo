@@ -106,6 +106,177 @@ describe("query.aggregation.nonTicketed serverStatus metrics", function () {
         });
     });
 
+    it("cpuMillis excludes the off-CPU wait and the threshold-free totals see short intervals", function () {
+        // The failpoint sleeps off-CPU for 200ms inside the interval, so wall time grows by at
+        // least that much while CPU time stays far below it.
+        const agg = () =>
+            assert.commandWorked(db.adminCommand({serverStatus: 1})).metrics.query.aggregation;
+        const before = agg();
+        const fp = configureFailPoint(db, "sleepAfterReleasingAggTicket", {waitTimeMillis: 200});
+        try {
+            assert.commandWorked(
+                db.runCommand({
+                    aggregate: coll.getName(),
+                    pipeline: [{$match: {y: {$lt: 100}}}, {$sort: {x: -1}}, {$count: "total"}],
+                    cursor: {},
+                }),
+            );
+        } finally {
+            fp.off();
+        }
+        const after = agg();
+
+        const wallDelta = after.nonTicketed.totalMillis - before.nonTicketed.totalMillis;
+        const cpuDelta = after.nonTicketed.cpuMillis - before.nonTicketed.cpuMillis;
+        assert.gte(wallDelta, 200, "wall time includes the sleep", {before, after});
+        assert.lt(cpuDelta, 100, "cpu time excludes the off-CPU sleep", {before, after});
+        // The $sort and the interval bookkeeping burn real CPU, so the totals must be positive
+        // wherever thread CPU timers exist.
+        if (getBuildInfo().buildEnvironment.target_os === "linux") {
+            assert.gt(
+                after.nonTicketed.allCpuMicros,
+                before.nonTicketed.allCpuMicros,
+                "cpu time reaches the published counters",
+                {before, after},
+            );
+        }
+
+        assert.eq(after.nonTicketed.allIntervals, before.nonTicketed.allIntervals + 1, {
+            before,
+            after,
+        });
+        assert.gte(after.nonTicketed.allWallMicros - before.nonTicketed.allWallMicros, 200000, {
+            before,
+            after,
+        });
+    });
+
+    it("a $merge insert that holds its own ticket is not counted as non-ticketed time", function () {
+        // $merge inserts run on the aggregate's opCtx while its non-ticketed interval is open. The
+        // insert holds its own ticket, so the 300ms the failpoint spends inside it must not reach
+        // the counters.
+        const target = db.agg_non_ticketed_metrics_target;
+        target.drop();
+        assert.commandWorked(db.createCollection(target.getName()));
+
+        const agg = () =>
+            assert.commandWorked(db.adminCommand({serverStatus: 1})).metrics.query.aggregation
+                .nonTicketed;
+        const before = agg();
+        const fp = configureFailPoint(db, "hangWithLockDuringBatchInsert", {
+            nss: target.getFullName(),
+            sleepFor: 300,
+        });
+        try {
+            assert.commandWorked(
+                db.runCommand({
+                    aggregate: coll.getName(),
+                    pipeline: [
+                        {$match: {y: {$lt: 100}}},
+                        {$sort: {x: -1}},
+                        {$merge: {into: target.getName()}},
+                    ],
+                    cursor: {},
+                }),
+            );
+            // Fails if the write never reached the failpoint, so the checks below cannot pass
+            // vacuously.
+            assert(fp.wait({maxTimeMS: 5000}), "the insert should have hit the failpoint");
+        } finally {
+            fp.off();
+        }
+        const after = agg();
+
+        assert.eq(target.countDocuments({}), 100, "the $merge should have written every document");
+        assert.lt(
+            after.allWallMicros - before.allWallMicros,
+            150 * 1000,
+            "write time under its own ticket must not count as non-ticketed wall time",
+            {before, after},
+        );
+        assert.lt(
+            after.totalMillis - before.totalMillis,
+            150,
+            "write time under its own ticket must not count in totalMillis",
+            {before, after},
+        );
+        target.drop();
+    });
+
+    // These pin down current behavior: the time a $merge update spends under its own ticket is not
+    // counted. performUpdates has no guard like performInserts does, so if this starts failing, the
+    // update path needs the same pause around the write.
+    for (const whenMatched of ["merge", "replace"]) {
+        it(
+            "a $merge update (whenMatched: " +
+                whenMatched +
+                ") is not counted as non-ticketed time",
+            function () {
+                const target = db.agg_non_ticketed_metrics_target;
+                target.drop();
+                const bulk = target.initializeUnorderedBulkOp();
+                for (let i = 0; i < 100; i++) {
+                    bulk.insert({_id: i, z: 1});
+                }
+                assert.commandWorked(bulk.execute());
+
+                const agg = () =>
+                    assert.commandWorked(db.adminCommand({serverStatus: 1})).metrics.query
+                        .aggregation.nonTicketed;
+                const before = agg();
+                // The update callsite does not pass a namespace, so the failpoint cannot be scoped with
+                // 'nss'. Fire it once so only the first update sleeps.
+                const fp = configureFailPoint(
+                    db,
+                    "hangWithLockDuringBatchUpdate",
+                    {sleepFor: 300},
+                    {times: 1},
+                );
+                try {
+                    assert.commandWorked(
+                        db.runCommand({
+                            aggregate: coll.getName(),
+                            pipeline: [
+                                {$match: {y: {$lt: 100}}},
+                                // Source _ids are ObjectIds, so map them onto the target's _ids to
+                                // make every document a match.
+                                {$project: {_id: "$x", x: 1}},
+                                {$sort: {x: -1}},
+                                {
+                                    $merge: {
+                                        into: target.getName(),
+                                        on: "_id",
+                                        whenMatched: whenMatched,
+                                    },
+                                },
+                            ],
+                            cursor: {},
+                        }),
+                    );
+                    // Fails if the update never reached the failpoint, so the check below cannot pass
+                    // vacuously.
+                    assert(fp.wait({maxTimeMS: 5000}), "the update should have hit the failpoint");
+                } finally {
+                    fp.off();
+                }
+                const after = agg();
+
+                assert.eq(
+                    target.countDocuments({}),
+                    100,
+                    "the $merge should have updated every document",
+                );
+                assert.lt(
+                    after.allWallMicros - before.allWallMicros,
+                    150 * 1000,
+                    "update time under its own ticket must not count as non-ticketed wall time",
+                    {before, after},
+                );
+                target.drop();
+            },
+        );
+    }
+
     it("multiple delayed release cycles in one aggregate count multiple intervals", function () {
         // The batch size doubles each time a batch fills, so an initial size of 32 loads the 100
         // docs in three batches (32, then 64, then the remaining 4) rather than four. That gives
