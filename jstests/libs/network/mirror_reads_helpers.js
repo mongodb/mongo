@@ -5,6 +5,12 @@
 const kBurstCount = 1000;
 const kGeneralMode = "general";
 const kTargetedMode = "targeted";
+const kLargeMaxTimeMS = 100000000;
+const kDisabledMirrorReadsParam = {
+    samplingRate: 0.0,
+    maxTimeMS: kLargeMaxTimeMS,
+    targetedMirroring: {samplingRate: 0.0, maxTimeMS: kLargeMaxTimeMS},
+};
 
 function setParameter({nodeToReadFrom, value}) {
     return nodeToReadFrom.adminCommand({setParameter: 1, mirrorReads: value});
@@ -106,24 +112,24 @@ function waitForReadsToResolveOnTargetedNode(
             // `pending` refers to the number of reads the node should mirror, but hasn't yet
             // scheduled. Unlike the other mirrored reads metrics, this metric does not accumulate, and
             // refers only to the reads currently pending.
-            let pending = getStat(statDifferenceOnReadingNode, "pending", mirrorMode);
+            let pending = getStat(currentStatsOnReadingNode, "pending", mirrorMode);
 
             // `scheduled` refers to the number of reads the node has scheduled mirrors for, but
             // hasn't yet resolved. Unlike the other mirrored reads metrics, this metric does not
             // accumulate, and refers only to the reads currently scheduled.
-            let scheduled = getStat(statDifferenceOnReadingNode, "scheduled", mirrorMode);
+            let scheduled = getStat(currentStatsOnReadingNode, "scheduled", mirrorMode);
 
-            jsTestLog(
-                `Verifying that all mirrored reads sent from ${nodeToReadFrom.host} have been resolved: ` +
-                    tojson({
-                        sent: sent,
-                        erroredDuringSend: erroredDuringSend,
-                        resolved: resolved,
-                        succeeded: succeeded,
-                        pending: pending,
-                        scheduled: scheduled,
-                        seen: seen,
-                    }),
+            jsTest.log.info(
+                `Verifying that all mirrored reads sent from ${nodeToReadFrom.host} have been resolved`,
+                {
+                    sent: sent,
+                    erroredDuringSend: erroredDuringSend,
+                    resolved: resolved,
+                    succeeded: succeeded,
+                    pending: pending,
+                    scheduled: scheduled,
+                    seen: seen,
+                },
             );
 
             // Verify that the reads mirrored to the secondaries have been resolved by the reading node.
@@ -239,7 +245,21 @@ function sendAndCheckReadsSucceedWithRate({
     minRate,
     maxRate,
     burstCount,
+    mirrorReadsParam,
 }) {
+    if (mirrorReadsParam) {
+        assert.commandWorked(
+            setParameter({nodeToReadFrom: nodeToReadFrom, value: kDisabledMirrorReadsParam}),
+        );
+        assert.soon(() => {
+            const stats = getMirroredReadsStats(nodeToReadFrom, db);
+            return (
+                getStat(stats, "pending", mirrorMode) == 0 &&
+                getStat(stats, "scheduled", mirrorMode) == 0
+            );
+        }, "Did not drain in-flight mirrored reads before starting burst");
+    }
+
     let initialStatsOnReadingNode = getMirroredReadsStats(nodeToReadFrom, db);
 
     let initialStatsOnMirroredSecondaries = {};
@@ -248,7 +268,20 @@ function sendAndCheckReadsSucceedWithRate({
         initialStatsOnMirroredSecondaries[secondary.nodeId] = getMirroredReadsStats(secondary, db);
     }
 
+    if (mirrorReadsParam) {
+        assert.commandWorked(
+            setParameter({nodeToReadFrom: nodeToReadFrom, value: mirrorReadsParam}),
+        );
+    }
+
     sendReads({nodeToReadFrom, db, cmd, burstCount, initialStatsOnReadingNode});
+
+    if (mirrorReadsParam) {
+        assert.commandWorked(
+            setParameter({nodeToReadFrom: nodeToReadFrom, value: kDisabledMirrorReadsParam}),
+        );
+    }
+
     waitForReadsToResolveOnTargetedNode(
         nodeToReadFrom,
         mirrorMode,
@@ -365,8 +398,16 @@ function verifyProcessedAsSecondaryOnEarlyError(rst, mirrorMode, dbName, collNam
     const samplingRate = 1.0;
     let param =
         mirrorMode == kGeneralMode
-            ? {samplingRate: samplingRate, targetedMirroring: {samplingRate: 0.0}}
-            : {samplingRate: 0.0, targetedMirroring: {samplingRate: samplingRate}};
+            ? {
+                  samplingRate: samplingRate,
+                  maxTimeMS: kLargeMaxTimeMS,
+                  targetedMirroring: {samplingRate: 0.0, maxTimeMS: kLargeMaxTimeMS},
+              }
+            : {
+                  samplingRate: 0.0,
+                  maxTimeMS: kLargeMaxTimeMS,
+                  targetedMirroring: {samplingRate: samplingRate, maxTimeMS: kLargeMaxTimeMS},
+              };
     assert.commandWorked(setParameter({nodeToReadFrom: nodeToReadFrom, value: param}));
 
     for (const secondary of rst.getSecondaries()) {
@@ -421,8 +462,20 @@ function verifyErroredDuringSend(rst, mirrorMode, dbName, collName, tag) {
     const samplingRate = 1.0;
     let param =
         mirrorMode == kGeneralMode
-            ? {samplingRate: samplingRate, targetedMirroring: {samplingRate: 0.0}}
-            : {samplingRate: 0.0, targetedMirroring: {samplingRate: samplingRate, tag: tag}};
+            ? {
+                  samplingRate: samplingRate,
+                  maxTimeMS: kLargeMaxTimeMS,
+                  targetedMirroring: {samplingRate: 0.0, maxTimeMS: kLargeMaxTimeMS},
+              }
+            : {
+                  samplingRate: 0.0,
+                  maxTimeMS: kLargeMaxTimeMS,
+                  targetedMirroring: {
+                      samplingRate: samplingRate,
+                      maxTimeMS: kLargeMaxTimeMS,
+                      tag: tag,
+                  },
+              };
     assert.commandWorked(setParameter({nodeToReadFrom: nodeToReadFrom, value: param}));
 
     assert.commandWorked(
@@ -466,9 +519,20 @@ function verifyMirrorReads(rst, mirrorMode, db, cmd, tag) {
         let samplingRate = 0.0;
         let param =
             mirrorMode == kGeneralMode
-                ? {samplingRate: samplingRate, targetedMirroring: {samplingRate: 0.0}}
-                : {samplingRate: 0.0, targetedMirroring: {samplingRate: samplingRate, tag: tag}};
-        assert.commandWorked(setParameter({nodeToReadFrom: nodeToReadFrom, value: param}));
+                ? {
+                      samplingRate: samplingRate,
+                      maxTimeMS: kLargeMaxTimeMS,
+                      targetedMirroring: {samplingRate: 0.0, maxTimeMS: kLargeMaxTimeMS},
+                  }
+                : {
+                      samplingRate: 0.0,
+                      maxTimeMS: kLargeMaxTimeMS,
+                      targetedMirroring: {
+                          samplingRate: samplingRate,
+                          maxTimeMS: kLargeMaxTimeMS,
+                          tag: tag,
+                      },
+                  };
         sendAndCheckReadsSucceedWithRate({
             rst: rst,
             nodeToReadFrom: nodeToReadFrom,
@@ -479,6 +543,7 @@ function verifyMirrorReads(rst, mirrorMode, db, cmd, tag) {
             minRate: samplingRate,
             maxRate: samplingRate,
             burstCount: kBurstCount,
+            mirrorReadsParam: param,
         });
     }
 
@@ -487,10 +552,21 @@ function verifyMirrorReads(rst, mirrorMode, db, cmd, tag) {
         let samplingRate = 1.0;
         let param =
             mirrorMode == kGeneralMode
-                ? {samplingRate: samplingRate, targetedMirroring: {samplingRate: 0.0}}
-                : {samplingRate: 0.0, targetedMirroring: {samplingRate: samplingRate, tag: tag}};
+                ? {
+                      samplingRate: samplingRate,
+                      maxTimeMS: kLargeMaxTimeMS,
+                      targetedMirroring: {samplingRate: 0.0, maxTimeMS: kLargeMaxTimeMS},
+                  }
+                : {
+                      samplingRate: 0.0,
+                      maxTimeMS: kLargeMaxTimeMS,
+                      targetedMirroring: {
+                          samplingRate: samplingRate,
+                          maxTimeMS: kLargeMaxTimeMS,
+                          tag: tag,
+                      },
+                  };
 
-        assert.commandWorked(setParameter({nodeToReadFrom: nodeToReadFrom, value: param}));
         sendAndCheckReadsSucceedWithRate({
             rst: rst,
             nodeToReadFrom: nodeToReadFrom,
@@ -501,6 +577,7 @@ function verifyMirrorReads(rst, mirrorMode, db, cmd, tag) {
             minRate: samplingRate,
             maxRate: samplingRate,
             burstCount: kBurstCount,
+            mirrorReadsParam: param,
         });
     }
 
@@ -513,9 +590,20 @@ function verifyMirrorReads(rst, mirrorMode, db, cmd, tag) {
 
         let param =
             mirrorMode == kGeneralMode
-                ? {samplingRate: samplingRate, targetedMirroring: {samplingRate: 0.0}}
-                : {samplingRate: 0.0, targetedMirroring: {samplingRate: samplingRate, tag: tag}};
-        assert.commandWorked(setParameter({nodeToReadFrom: nodeToReadFrom, value: param}));
+                ? {
+                      samplingRate: samplingRate,
+                      maxTimeMS: kLargeMaxTimeMS,
+                      targetedMirroring: {samplingRate: 0.0, maxTimeMS: kLargeMaxTimeMS},
+                  }
+                : {
+                      samplingRate: 0.0,
+                      maxTimeMS: kLargeMaxTimeMS,
+                      targetedMirroring: {
+                          samplingRate: samplingRate,
+                          maxTimeMS: kLargeMaxTimeMS,
+                          tag: tag,
+                      },
+                  };
         sendAndCheckReadsSucceedWithRate({
             rst: rst,
             nodeToReadFrom: nodeToReadFrom,
@@ -526,16 +614,9 @@ function verifyMirrorReads(rst, mirrorMode, db, cmd, tag) {
             minRate: min,
             maxRate: max,
             burstCount: kBurstCount,
+            mirrorReadsParam: param,
         });
     }
-
-    // Reset param to avoid mirroring before next test case
-    let samplingRate = 0.0;
-    let param =
-        mirrorMode == kGeneralMode
-            ? {samplingRate: samplingRate, targetedMirroring: {samplingRate: 0.0}}
-            : {samplingRate: 0.0, targetedMirroring: {samplingRate: samplingRate, tag: tag}};
-    assert.commandWorked(setParameter({nodeToReadFrom: nodeToReadFrom, value: param}));
 }
 
 function computeMean(before, after) {
@@ -584,10 +665,16 @@ function verifyMirroringDistribution(rst, mirrorMode, dbName, collName) {
     jsTestLog(`Running test with sampling rate = ${samplingRate}`);
     let param =
         mirrorMode == kGeneralMode
-            ? {samplingRate: samplingRate, targetedMirroring: {samplingRate: 0.0}}
-            : {samplingRate: 0.0, targetedMirroring: {samplingRate: samplingRate}};
-    assert.commandWorked(setParameter({nodeToReadFrom: nodeToReadFrom, value: param}));
-
+            ? {
+                  samplingRate: samplingRate,
+                  maxTimeMS: kLargeMaxTimeMS,
+                  targetedMirroring: {samplingRate: 0.0, maxTimeMS: kLargeMaxTimeMS},
+              }
+            : {
+                  samplingRate: 0.0,
+                  maxTimeMS: kLargeMaxTimeMS,
+                  targetedMirroring: {samplingRate: samplingRate, maxTimeMS: kLargeMaxTimeMS},
+              };
     let before = getMirroredReadsStats(nodeToReadFrom, dbName);
 
     sendAndCheckReadsSucceedWithRate({
@@ -599,6 +686,7 @@ function verifyMirroringDistribution(rst, mirrorMode, dbName, collName) {
         minRate: min,
         maxRate: max,
         burstCount: kBurstCount,
+        mirrorReadsParam: param,
     });
 
     let after = getMirroredReadsStats(nodeToReadFrom, dbName);
@@ -616,6 +704,8 @@ export const MirrorReadsHelpers = {
     kBurstCount,
     kGeneralMode,
     kTargetedMode,
+    kLargeMaxTimeMS,
+    kDisabledMirrorReadsParam,
     setParameter,
     getSecondariesWithTargetedTag,
     getMirroredReadsStats,

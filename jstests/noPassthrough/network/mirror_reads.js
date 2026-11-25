@@ -13,10 +13,6 @@ import {ReplSetTest} from "jstests/libs/replsettest.js";
 
 const kDbName = "mirrored_reads_test";
 const kCollName = "coll";
-// We use an arbitrarily large maxTimeMS to avoid timing out when processing the mirrored read
-// on slower builds. We want to give the secondary.mirroredReads.processedAsSecondary metric as
-// much time as possible to increment.
-const kLargeMaxTimeMS = 100000000;
 
 /* Verify that setting mirrorReads parameter on a standalone logs a warning. */
 {
@@ -82,21 +78,21 @@ const kLargeMaxTimeMS = 100000000;
     MirrorReadsHelpers.verifyMirrorReads(rst, MirrorReadsHelpers.kGeneralMode, kDbName, {
         find: kCollName,
         filter: {},
-        maxTimeMS: kLargeMaxTimeMS,
+        maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
     });
 
     jsTestLog("Verifying mirrored reads for 'count' commands");
     MirrorReadsHelpers.verifyMirrorReads(rst, MirrorReadsHelpers.kGeneralMode, kDbName, {
         count: kCollName,
         query: {},
-        maxTimeMS: kLargeMaxTimeMS,
+        maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
     });
 
     jsTestLog("Verifying mirrored reads for 'distinct' commands");
     MirrorReadsHelpers.verifyMirrorReads(rst, MirrorReadsHelpers.kGeneralMode, kDbName, {
         distinct: kCollName,
         key: "x",
-        maxTimeMS: kLargeMaxTimeMS,
+        maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
     });
 
     jsTestLog("Verifying mirrored reads for 'findAndModify' commands");
@@ -104,7 +100,7 @@ const kLargeMaxTimeMS = 100000000;
         findAndModify: kCollName,
         query: {},
         update: {"$inc": {x: 1}},
-        maxTimeMS: kLargeMaxTimeMS,
+        maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
     });
 
     jsTestLog("Verifying mirrored reads for 'update' commands");
@@ -112,7 +108,7 @@ const kLargeMaxTimeMS = 100000000;
         update: kCollName,
         updates: [{q: {_id: 1}, u: {"$inc": {x: 1}}}],
         ordered: false,
-        maxTimeMS: kLargeMaxTimeMS,
+        maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
     });
 
     jsTestLog("Verifying processedAsSecondary field for 'find' commands timing out on secondaries");
@@ -142,7 +138,7 @@ const kLargeMaxTimeMS = 100000000;
             ],
             nsInfo: [{ns: kDbName + ".coll1"}, {ns: kDbName + ".coll2"}],
             ordered: false,
-            maxTimeMS: kLargeMaxTimeMS,
+            maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
         });
     }
 
@@ -157,7 +153,7 @@ const kLargeMaxTimeMS = 100000000;
     MirrorReadsHelpers.sendReads({
         nodeToReadFrom: rst.getPrimary(),
         db: kDbName,
-        cmd: {find: kCollName, filter: {}, maxTimeMS: kLargeMaxTimeMS},
+        cmd: {find: kCollName, filter: {}, maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS},
         burstCount: MirrorReadsHelpers.kBurstCount,
         initialStatsOnReadingNode: initialStatsOnPrimary,
     });

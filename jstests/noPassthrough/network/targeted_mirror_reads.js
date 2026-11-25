@@ -14,10 +14,6 @@ import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 
 const kDbName = "targeted_mirror_reads_test";
 const kCollName = "coll";
-// We use an arbitrarily large maxTimeMS to avoid timing out when processing the mirrored read
-// on slower builds. We want to give the secondary.mirroredReads.processedAsSecondary metric as
-// much time as possible to increment.
-const kLargeMaxTimeMS = 100000000;
 
 function verifyParameterOptions(
     parameterOptions,
@@ -65,7 +61,14 @@ const rst = new ReplSetTest({
         setParameter: {
             "failpoint.mirrorMaestroExpectsResponse": tojson({mode: "alwaysOn"}),
             "failpoint.mirrorMaestroTracksPending": tojson({mode: "alwaysOn"}),
-            "mirrorReads": tojson({targetedMirroring: {samplingRate: 1.0, tag: {"a": "1"}}}),
+            "mirrorReads": tojson({
+                maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
+                targetedMirroring: {
+                    samplingRate: 1.0,
+                    maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
+                    tag: {"a": "1"},
+                },
+            }),
         },
     },
 });
@@ -146,7 +149,7 @@ rst.nodes.forEach(function (node) {
     assert.commandWorked(
         MirrorReadsHelpers.setParameter({
             nodeToReadFrom: node,
-            value: {samplingRate: 0.0, targetedMirroring: {samplingRate: 0.0}},
+            value: MirrorReadsHelpers.kDisabledMirrorReadsParam,
         }),
     );
 });
@@ -201,7 +204,7 @@ rsConfig.members.forEach(function (member) {
         rst,
         MirrorReadsHelpers.kTargetedMode,
         kDbName,
-        {find: kCollName, filter: {}, maxTimeMS: kLargeMaxTimeMS},
+        {find: kCollName, filter: {}, maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS},
         tagOne,
     );
 
@@ -210,7 +213,7 @@ rsConfig.members.forEach(function (member) {
         rst,
         MirrorReadsHelpers.kTargetedMode,
         kDbName,
-        {count: kCollName, query: {}, maxTimeMS: kLargeMaxTimeMS},
+        {count: kCollName, query: {}, maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS},
         tagOne,
     );
 
@@ -219,7 +222,7 @@ rsConfig.members.forEach(function (member) {
         rst,
         MirrorReadsHelpers.kTargetedMode,
         kDbName,
-        {distinct: kCollName, key: "x", maxTimeMS: kLargeMaxTimeMS},
+        {distinct: kCollName, key: "x", maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS},
         tagOne,
     );
 }
@@ -232,7 +235,7 @@ rsConfig.members.forEach(function (member) {
         rst,
         MirrorReadsHelpers.kTargetedMode,
         kDbName,
-        {find: kCollName, filter: {}, maxTimeMS: kLargeMaxTimeMS},
+        {find: kCollName, filter: {}, maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS},
         tagTwo,
     );
 
@@ -241,7 +244,7 @@ rsConfig.members.forEach(function (member) {
         rst,
         MirrorReadsHelpers.kTargetedMode,
         kDbName,
-        {count: kCollName, query: {}, maxTimeMS: kLargeMaxTimeMS},
+        {count: kCollName, query: {}, maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS},
         tagTwo,
     );
 
@@ -250,7 +253,7 @@ rsConfig.members.forEach(function (member) {
         rst,
         MirrorReadsHelpers.kTargetedMode,
         kDbName,
-        {distinct: kCollName, key: "x", maxTimeMS: kLargeMaxTimeMS},
+        {distinct: kCollName, key: "x", maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS},
         tagTwo,
     );
 }
@@ -270,7 +273,12 @@ rsConfig.members.forEach(function (member) {
             nodeToReadFrom: nodeToReadFrom,
             value: {
                 samplingRate: 0.0,
-                targetedMirroring: {samplingRate: samplingRate, tag: tagTwo},
+                maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
+                targetedMirroring: {
+                    samplingRate: samplingRate,
+                    maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS,
+                    tag: tagTwo,
+                },
             },
         }),
     );
@@ -284,7 +292,7 @@ rsConfig.members.forEach(function (member) {
         secondariesWithTag: secondariesWithTag,
         mirrorMode: MirrorReadsHelpers.kTargetedMode,
         db: kDbName,
-        cmd: {find: kCollName, filter: {}, maxTimeMS: kLargeMaxTimeMS},
+        cmd: {find: kCollName, filter: {}, maxTimeMS: MirrorReadsHelpers.kLargeMaxTimeMS},
         minRate: samplingRate,
         maxRate: samplingRate,
         burstCount: MirrorReadsHelpers.kBurstCount,
@@ -300,8 +308,10 @@ rsConfig.members.forEach(function (member) {
 
     let options = {
         "samplingRate": 1,
+        "maxTimeMS": MirrorReadsHelpers.kLargeMaxTimeMS,
         "targetedMirroring": {
             "samplingRate": 0.5, // The value here doesn't matter as long as it's not zero.
+            "maxTimeMS": MirrorReadsHelpers.kLargeMaxTimeMS,
             "tag": {"tag": "one"},
         },
     };
@@ -348,7 +358,7 @@ rsConfig.members.forEach(function (member) {
 assert.commandWorked(
     MirrorReadsHelpers.setParameter({
         nodeToReadFrom: rst.getSecondaries()[0],
-        value: {samplingRate: 0.0, targetedMirroring: {samplingRate: 0.0}},
+        value: MirrorReadsHelpers.kDisabledMirrorReadsParam,
     }),
 );
 
