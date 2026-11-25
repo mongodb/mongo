@@ -257,37 +257,6 @@ bool indexIsValidForINLJ(const std::shared_ptr<const IndexCatalogEntry>& ice) {
 }
 
 /**
- * Restricts 'idxs' to the indexes allowed by 'hintSpecs', the query settings' indexHints. A
- * collection that 'hintSpecs' does not mention is unconstrained and keeps all its indexes. A
- * constrained collection can end up with none, but stays in the result.
- */
-AvailableIndexes filterIndexesByQuerySettings(const AvailableIndexes& idxs,
-                                              const MultipleCollectionAccessor& mca,
-                                              const query_settings::IndexHintSpecs& hintSpecs) {
-    AvailableIndexes filtered;
-    for (const auto& [ns, entries] : idxs) {
-        const auto allowedIndexes = getAllowedIndexesForCollection(
-            ns, hintSpecs, mca.lookupCollection(ns)->getTimeseriesOptions());
-
-        if (!allowedIndexes) {
-            // No hints restrict the collection's indexes.
-            filtered.emplace(ns, entries);
-            continue;
-        }
-
-        auto& kept = filtered[ns];
-        for (const auto& ice : entries) {
-            if (indexAllowedByQuerySettings(*allowedIndexes,
-                                            ice->descriptor()->keyPattern(),
-                                            ice->descriptor()->indexName())) {
-                kept.push_back(ice);
-            }
-        }
-    }
-    return filtered;
-}
-
-/**
  * Pre-process indexes to filter out those ineligible for conversion to INLJ, and output a map of
  * collection namespaces to indexes available.
  */
@@ -732,16 +701,14 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     }
 
     const auto qkc = expCtx->getQueryKnobConfiguration();
-    const auto& querySettings = expCtx->getQuerySettings();
-    const auto& hintSpecs = querySettings.getIndexHints();
     const auto eligibleIdxs = extractINLJEligibleIndexes(model.getGraph(), graphOnlyMca);
 
     // Consult the join plan cache before running single-table access planning. Set iff the cache
     // is in use and the lookup missed.
     boost::optional<JoinPlanCacheMiss> cacheMiss;
     if (canUseJoinPlanCache(qkc, hintedStrat.has_value(), expCtx->getExplain().has_value())) {
-        auto lookup =
-            lookupInJoinPlanCache(opCtx, graphOnlyMca, model, eligibleIdxs, querySettings);
+        auto lookup = lookupInJoinPlanCache(
+            opCtx, graphOnlyMca, model, eligibleIdxs, expCtx->getQuerySettings());
         if (auto* hit = std::get_if<JoinPlanCacheHit>(&lookup)) {
             if (auto exec = buildExecutorFromCachedPlan(
                     opCtx, *hit, mca, graphOnlyMca, model, eligibleIdxs, yieldPolicy, metrics)) {
@@ -777,11 +744,6 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     auto singleTableAccess = std::move(swAccessPlans.getValue());
 
     const bool cacheWinningPlan = cacheMiss && canCacheAccessPlans(singleTableAccess);
-
-    const auto& enumerationIdxs = hintSpecs
-        ? filterIndexesByQuerySettings(eligibleIdxs, graphOnlyMca, *hintSpecs)
-        : eligibleIdxs;
-
     PerCollUniqueFieldInfo uniqueFieldInfo;
     if (qkc.getEnableJoinOptimizationUseIndexUniqueness()) {
         uniqueFieldInfo = buildUniqueFieldInfo(eligibleIdxs);
@@ -790,7 +752,7 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     JoinReorderingContext ctx{.joinGraph = model.getGraph(),
                               .resolvedPaths = model.getResolvedPaths(),
                               .singleTableAccess = std::move(singleTableAccess),
-                              .perCollIdxs = enumerationIdxs,
+                              .perCollIdxs = eligibleIdxs,
                               .catStats = createCatalogStats(opCtx, graphOnlyMca),
                               .uniqueFieldInfo = std::move(uniqueFieldInfo),
                               .samplingEstimators = &samplingEstimators,
