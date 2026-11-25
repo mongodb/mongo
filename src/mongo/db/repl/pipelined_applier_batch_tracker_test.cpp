@@ -6,6 +6,7 @@
 #include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/platform/waitable_atomic.h"
 #include "mongo/stdx/thread.h"
+#include "mongo/unittest/death_test.h"
 #include "mongo/unittest/join_thread.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/fail_point.h"
@@ -199,7 +200,7 @@ TEST(PipelinedApplierBatchTrackerTest, EmptyQueueRemainsBusyUntilPublicationFini
     PipelinedApplierBatchTracker tracker;
     tracker.addBatch({.lastOpTime = batchTime(1)}, 0);
     ASSERT_TRUE(tracker.popCompletedBatch(Milliseconds(0)));
-    std::promise<bool> promise;
+    std::promise<void> promise;
     auto idle = promise.get_future();
     stdx::thread waiter;
     bool published = false;
@@ -213,7 +214,10 @@ TEST(PipelinedApplierBatchTrackerTest, EmptyQueueRemainsBusyUntilPublicationFini
     });
     {
         FailPointEnableBlock beforeWait("hangBeforePipelinedApplierIdleWait");
-        waiter = stdx::thread([&] { promise.set_value(tracker.waitUntilIdle()); });
+        waiter = stdx::thread([&] {
+            tracker.waitUntilIdle();
+            promise.set_value();
+        });
         beforeWait.wait();
         // The only batch is already popped, but the waiter must still see the advancer as busy.
         ASSERT_EQ(idle.wait_for(Milliseconds(0).toSystemDuration()), std::future_status::timeout);
@@ -221,36 +225,11 @@ TEST(PipelinedApplierBatchTrackerTest, EmptyQueueRemainsBusyUntilPublicationFini
     tracker.onBatchPublished();
     published = true;
     ASSERT_EQ(idle.wait_for(Seconds(10).toSystemDuration()), std::future_status::ready);
-    ASSERT_TRUE(idle.get());
+    idle.get();
 }
 
-TEST(PipelinedApplierBatchTrackerTest, AbandonedBatchWakesIdleWaitWithoutCompletingTheBatch) {
+TEST(PipelinedApplierBatchTrackerTest, ShutdownWakesIdleConsumer) {
     PipelinedApplierBatchTracker tracker;
-    auto remaining = tracker.addBatch({.lastOpTime = batchTime(1)}, 1);
-    std::promise<bool> promise;
-    auto idle = promise.get_future();
-    stdx::thread waiter;
-    ON_BLOCK_EXIT([&] {
-        tracker.onWorkerAbandonment();
-        if (waiter.joinable()) {
-            waiter.join();
-        }
-    });
-    {
-        FailPointEnableBlock beforeWait("hangBeforePipelinedApplierIdleWait");
-        waiter = stdx::thread([&] { promise.set_value(tracker.waitUntilIdle()); });
-        beforeWait.wait();
-    }
-    tracker.onWorkerAbandonment();
-    ASSERT_EQ(idle.wait_for(Seconds(10).toSystemDuration()), std::future_status::ready);
-    ASSERT_FALSE(idle.get());
-    ASSERT_EQ(remaining->load(), 1);
-    ASSERT_FALSE(tracker.popCompletedBatch(Milliseconds(0)));
-}
-
-TEST(PipelinedApplierBatchTrackerTest, ShutdownWakesConsumerWithoutPoppingWork) {
-    PipelinedApplierBatchTracker tracker;
-    tracker.addBatch({.lastOpTime = batchTime(1)}, 1);
     std::promise<boost::optional<PipelinedApplierBatchTracker::InflightBatch>> promise;
     auto result = promise.get_future();
     stdx::thread consumer;
@@ -271,38 +250,21 @@ TEST(PipelinedApplierBatchTrackerTest, ShutdownWakesConsumerWithoutPoppingWork) 
     ASSERT_TRUE(tracker.isShutdown());
 }
 
-TEST(PipelinedApplierBatchTrackerTest, AbandonmentStopsAdmissionWithoutBackpressure) {
+DEATH_TEST_REGEX(PipelinedApplierBatchTrackerDeathTest,
+                 ShutdownRejectsUnpublishedBatches,
+                 "_inflightBatches.empty.*!_advancerBusy") {
     PipelinedApplierBatchTracker tracker;
-    tracker.onWorkerAbandonment();
-    ASSERT_FALSE(tracker.addBatch({.lastOpTime = batchTime(1)}, 0));
-    ASSERT_FALSE(tracker.isShutdown());
-    ASSERT_FALSE(tracker.popCompletedBatch(Milliseconds(0)));
+    tracker.addBatch({.lastOpTime = batchTime(1)}, 0);
+    tracker.shutdown();
 }
 
-TEST(PipelinedApplierBatchTrackerTest, AbandonmentWakesDispatcherBlockedOnCapacity) {
-    ScopedBackpressureParams params(1, std::numeric_limits<long long>::max());
+DEATH_TEST_REGEX(PipelinedApplierBatchTrackerDeathTest,
+                 ShutdownRejectsActivePublication,
+                 "_inflightBatches.empty.*!_advancerBusy") {
     PipelinedApplierBatchTracker tracker;
-    auto first = tracker.addBatch({.lastOpTime = batchTime(1)}, 1);
-    tracker.addBatch({.lastOpTime = batchTime(2)}, 0);
-    WaitableAtomic<bool> done{false};
-    bool admitted = false;
-    unittest::JoinThread dispatcher;
-    ON_BLOCK_EXIT([&] { tracker.shutdown(); });
-    {
-        FailPointEnableBlock capacityWait("hangBeforePipelinedApplierCapacityWait");
-        dispatcher = unittest::JoinThread{[&] {
-            admitted = static_cast<bool>(tracker.addBatch({.lastOpTime = batchTime(3)}, 0));
-            done.store(true);
-            done.notifyAll();
-        }};
-        capacityWait.wait();
-    }
-    tracker.onWorkerAbandonment();
-    ASSERT_TRUE(done.waitFor(false, Seconds(10)));
-    ASSERT_FALSE(admitted);
-    ASSERT_FALSE(tracker.isShutdown());
-    ASSERT_EQ(first->load(), 1);
-    ASSERT_FALSE(tracker.popCompletedBatch(Milliseconds(0)));
+    tracker.addBatch({.lastOpTime = batchTime(1)}, 0);
+    ASSERT_TRUE(tracker.popCompletedBatch(Milliseconds(0)));
+    tracker.shutdown();
 }
 
 TEST(PipelinedApplierBatchTrackerTest, BackpressureNecessaryReportsCorrectly) {
@@ -396,39 +358,6 @@ TEST(PipelinedApplierBatchTrackerTest, AddBatchBlocksAndPoppingUnblocks) {
 
     // Both caps tight: must re-check both dimensions on wakeup.
     run("both", 3, 3 * perBatchBytes);
-}
-
-// A shutdown while a dispatcher is blocked on capacity must wake it and cause addBatch to return
-// nullptr rather than a live counter.
-TEST(PipelinedApplierBatchTrackerTest, ShutdownWakesDispatcherBlockedOnCapacity) {
-    ScopedBackpressureParams params(1 /* maxBatches */,
-                                    std::numeric_limits<long long>::max() /* maxBytes */);
-    PipelinedApplierBatchTracker tracker;
-
-    // Add one batch to hit the threshold, and another batch to push us over the threshold.
-    auto first = tracker.addBatch({.lastOpTime = batchTime(1)}, 0 /* numWorkers */);
-    auto second = tracker.addBatch({.lastOpTime = batchTime(2)}, 0 /* numWorkers */);
-
-    WaitableAtomic<bool> done{false};
-    std::shared_ptr<std::atomic<uint32_t>> result;
-    unittest::JoinThread dispatcher;
-    {
-        FailPointEnableBlock beforeCapacityWait("hangBeforePipelinedApplierCapacityWait");
-        dispatcher = unittest::JoinThread{[&] {
-            result = tracker.addBatch({.lastOpTime = batchTime(3)}, 1);
-            done.store(true);
-            done.notifyAll();
-        }};
-        beforeCapacityWait->waitForTimesEntered(beforeCapacityWait.initialTimesEntered() + 1);
-    }
-    ASSERT_FALSE(done.waitFor(false, Milliseconds(200)));
-
-    tracker.shutdown();
-    ASSERT_TRUE(done.waitFor(false, Seconds(10)));
-    ASSERT_EQ(result, nullptr);
-    ASSERT_TRUE(tracker.isShutdown());
-
-    tracker.onWorkerAbandonment();
 }
 
 TEST(PipelinedApplierBatchTrackerTest, PoppedBatchRecordsItsConstructionTime) {

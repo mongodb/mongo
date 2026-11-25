@@ -58,8 +58,6 @@ private:
      * otherwise dispatches the batch to the worker pool and returns immediately.
      * Expects that the batch has been processed by the OplogApplierBatcher
      * (i.e. DDL operations sit alone, etc).
-     * Returns early if a drain fails; the run loop observes the abandonment in the batch tracker
-     * and stops dispatching.
      */
     void _dispatchBatch(OperationContext* opCtx, std::vector<OplogEntry> ops);
 
@@ -70,16 +68,8 @@ private:
     void _dispatchBatchToWorkers(OperationContext* opCtx,
                                  PipelinedApplierBatchTracker::InflightBatch batch);
 
-    // Waits for all queued and active worker tasks to finish. Returns true once all dispatched
-    // batches are fully published, meaning worker threads and the advancer are idle. Returns false
-    // if a worker abandoned work during shutdown; the pipeline is not fully drained.
-    [[nodiscard]] bool _drainWorkers();
-
-    // Waits for publication of all registered batches, including all publication side effects.
-    // Returns true when the FIFO is empty and the advancer has finished publishing.
-    // Returns false if a worker abandoned work during shutdown, without guaranteeing publication.
-    // Requires dispatch to be paused.
-    [[nodiscard]] bool _waitForAdvancerIdle();
+    // Waits for all worker tasks and publication side effects to finish with dispatch paused.
+    void _drainWorkers();
 
     // Publishes a completed batch's replication progress and wakes oplog waiters.
     void _publishBatch(const PipelinedApplierBatchTracker::InflightBatch& batch);
@@ -126,7 +116,7 @@ void validatePipelinedBatch(OperationContext* opCtx,
                             UUID oplogUuid);
 
 /**
- * Applies 'item' on the current worker thread, fasserting on any failure other than shutdown.
+ * Applies 'item' on the current worker thread, fasserting on any failure.
  * Records multikey changes from the work item. 'applier' is used to detect applier shutdown while
  * paused at the pauseBatchApplicationBeforeCompletion fail point and may be null when the caller
  * has no applier lifecycle (e.g. unit tests).

@@ -26,7 +26,7 @@ public:
 
     void startup();
 
-    // Publishes dispatched work unless interrupted at global shutdown.
+    // Publishes all dispatched work before stopping the advancer thread.
     void shutdownAndJoin();
 
 private:

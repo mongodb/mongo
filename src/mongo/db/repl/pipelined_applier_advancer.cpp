@@ -24,9 +24,6 @@ PipelinedApplierAdvancer::PipelinedApplierAdvancer(PipelinedApplierBatchTracker&
 }
 
 PipelinedApplierAdvancer::~PipelinedApplierAdvancer() {
-    if (_thread.joinable()) {
-        _batchTracker.onWorkerAbandonment();
-    }
     shutdownAndJoin();
 }
 
@@ -43,10 +40,7 @@ void PipelinedApplierAdvancer::shutdownAndJoin() {
     }
     LOGV2(13469701, "Shutting down pipelined oplog applier advancer");
     // The dispatcher has stopped adding work; workers can still complete their queued slices.
-    // Abandoned work stays unpublished; either outcome permits stopping the publication thread.
-    // Explicitly discard the nodiscard result, as shutdown proceeds whether publication drained or
-    // a worker abandoned its batch.
-    static_cast<void>(_batchTracker.waitUntilIdle());
+    _batchTracker.waitUntilIdle();
     _batchTracker.shutdown();
     _thread.join();
     LOGV2(13469702, "Pipelined oplog applier advancer shut down");

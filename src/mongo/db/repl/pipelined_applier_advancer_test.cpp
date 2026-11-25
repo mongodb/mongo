@@ -16,6 +16,7 @@
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/time_support.h"
 
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <vector>
@@ -67,6 +68,12 @@ TEST_F(PipelinedApplierAdvancerTest, PublishesInFifoOrderAfterEveryWorkerComplet
     tracker.onWorkerCompletion(second);
 
     PipelinedApplierAdvancer advancer(tracker, [&](const auto& batch) { record(batch); });
+    // Complete the synthetic worker on assertion failure so advancer destruction cannot deadlock.
+    ON_BLOCK_EXIT([&] {
+        if (first->load() != 0) {
+            tracker.onWorkerCompletion(first);
+        }
+    });
     {
         FailPointEnableBlock beforeWait("hangBeforePipelinedApplierBatchWait");
         advancer.startup();
@@ -91,6 +98,12 @@ TEST_F(PipelinedApplierAdvancerTest, PublishesReadyBatchesThenStopsAtTheFirstInc
     auto middle = tracker.addBatch({.lastOpTime = batchTime(2)}, 1);
     tracker.addBatch({.lastOpTime = batchTime(3)}, 0);
     PipelinedApplierAdvancer advancer(tracker, [&](const auto& batch) { record(batch); });
+    // Complete the synthetic worker on assertion failure so advancer destruction cannot deadlock.
+    ON_BLOCK_EXIT([&] {
+        if (middle->load() != 0) {
+            tracker.onWorkerCompletion(middle);
+        }
+    });
     {
         FailPointEnableBlock beforeWait("hangBeforePipelinedApplierBatchWait");
         advancer.startup();
@@ -178,14 +191,20 @@ TEST_F(PipelinedApplierAdvancerTest, PublicationDoesNotHoldTrackerMutexAndShutdo
     ASSERT_EQ(published(), (std::vector<OpTimeAndWallTime>{batchTime(1), batchTime(2)}));
 }
 
-// Abandonment must unblock shutdown without making incomplete work or its successors publishable.
-TEST_F(PipelinedApplierAdvancerTest, AbandonmentStopsShutdownWithoutPublishingPastTheHole) {
+// Shutdown waits for unfinished worker slices and publishes their successors in order.
+TEST_F(PipelinedApplierAdvancerTest, ShutdownWaitsForWorkersAndPublishesEveryBatch) {
     PipelinedApplierBatchTracker tracker;
-    auto abandoned = tracker.addBatch({.lastOpTime = batchTime(1)}, 1);
+    auto first = tracker.addBatch({.lastOpTime = batchTime(1)}, 1);
     tracker.addBatch({.lastOpTime = batchTime(2)}, 0);
     PipelinedApplierAdvancer advancer(tracker, [&](const auto& batch) { record(batch); });
     WaitableAtomic<bool> shutdownFinished{false};
     unittest::JoinThread shutdownThread;
+    // Complete the synthetic worker on assertion failure so joining the shutdown cannot deadlock.
+    ON_BLOCK_EXIT([&] {
+        if (first->load() != 0) {
+            tracker.onWorkerCompletion(first);
+        }
+    });
     advancer.startup();
     {
         FailPointEnableBlock beforeWait("hangBeforePipelinedApplierIdleWait");
@@ -195,26 +214,28 @@ TEST_F(PipelinedApplierAdvancerTest, AbandonmentStopsShutdownWithoutPublishingPa
             shutdownFinished.notifyAll();
         }};
         beforeWait.wait();
+        ASSERT_FALSE(shutdownFinished.load());
+        ASSERT_TRUE(published().empty());
     }
-    tracker.onWorkerAbandonment();
+    tracker.onWorkerCompletion(first);
     ASSERT_EQ(shutdownFinished.waitFor(false, Seconds(10)), boost::optional<bool>{true});
-    ASSERT_EQ(abandoned->load(), 1);
-    // The two batches were abandoned and not published.
-    ASSERT_TRUE(published().empty());
+    ASSERT_EQ(published(), (std::vector<OpTimeAndWallTime>{batchTime(1), batchTime(2)}));
 }
 
-// Abandoning a later batch must not let shutdown return while an earlier publication is running.
-TEST_F(PipelinedApplierAdvancerTest, AbandonmentDuringPublicationStillJoinsThePublisher) {
+// Destructor cleanup waits for active publication and publishes the remaining completed batches.
+TEST_F(PipelinedApplierAdvancerTest, DestructorFinishesPublication) {
     PipelinedApplierBatchTracker tracker;
     tracker.addBatch({.lastOpTime = batchTime(1)}, 0);
-    auto abandoned = tracker.addBatch({.lastOpTime = batchTime(2)}, 1);
+    tracker.addBatch({.lastOpTime = batchTime(2)}, 0);
     tracker.addBatch({.lastOpTime = batchTime(3)}, 0);
     WaitableAtomic<bool> publicationStarted{false};
     WaitableAtomic<bool> releasePublication{false};
-    PipelinedApplierAdvancer advancer(tracker, [&](const auto& batch) {
-        publicationStarted.store(true);
-        publicationStarted.notifyAll();
-        releasePublication.wait(false);
+    auto advancer = std::make_unique<PipelinedApplierAdvancer>(tracker, [&](const auto& batch) {
+        if (batch.lastOpTime == batchTime(1)) {
+            publicationStarted.store(true);
+            publicationStarted.notifyAll();
+            releasePublication.wait(false);
+        }
         record(batch);
     });
     WaitableAtomic<bool> shutdownFinished{false};
@@ -224,29 +245,24 @@ TEST_F(PipelinedApplierAdvancerTest, AbandonmentDuringPublicationStillJoinsThePu
         releasePublication.store(true);
         releasePublication.notifyAll();
     });
-    advancer.startup();
+    advancer->startup();
     ASSERT_EQ(publicationStarted.waitFor(false, Seconds(10)), boost::optional<bool>{true});
 
-    // One worker abandons the later batch while the first batch is still publishing.
-    tracker.onWorkerAbandonment();
-    shutdownThread = unittest::JoinThread{[&] {
-        advancer.shutdownAndJoin();
-        shutdownFinished.store(true);
-        shutdownFinished.notifyAll();
-    }};
-    const auto deadline = Date_t::now() + Seconds(10);
-    while (!tracker.isShutdown()) {
-        ASSERT_LT(Date_t::now(), deadline);
-        sleepmillis(1);
+    {
+        FailPointEnableBlock beforeWait("hangBeforePipelinedApplierIdleWait");
+        shutdownThread = unittest::JoinThread{[&] {
+            advancer.reset();
+            shutdownFinished.store(true);
+            shutdownFinished.notifyAll();
+        }};
+        beforeWait.wait();
+        ASSERT_FALSE(shutdownFinished.load());
     }
-    // Abandonment ends the idle wait in the shutdown thread, but joining must still wait for the
-    // active callback that is processing the first batch.
-    ASSERT_FALSE(shutdownFinished.load());
     releasePublication.store(true);
     releasePublication.notifyAll();
     ASSERT_EQ(shutdownFinished.waitFor(false, Seconds(10)), boost::optional<bool>{true});
-    ASSERT_EQ(abandoned->load(), 1);
-    ASSERT_EQ(published(), (std::vector<OpTimeAndWallTime>{batchTime(1)}));
+    ASSERT_EQ(published(),
+              (std::vector<OpTimeAndWallTime>{batchTime(1), batchTime(2), batchTime(3)}));
 }
 
 // An empty pipeline must shut down without work, and shutdown must be idempotent.

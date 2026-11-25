@@ -54,7 +54,6 @@
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/server_parameter_guard.h"
-#include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/concurrency/notification.h"
 #include "mongo/util/concurrency/thread_name.h"
@@ -852,114 +851,6 @@ TEST_F(PipelinedWorkItemTest, RecordsMultikeyAfterTheWholeSliceIsApplied) {
     ASSERT_EQ(countDocs(kNss), 0);
 }
 
-TEST_F(PipelinedWorkItemTest, ShutdownAbandonedSliceDoesNotCompleteItsBatch) {
-    createCollectionWithUuid(_opCtx.get(), kNss);
-    auto owned = makeItem({insertOp(kNss, BSON("_id" << 0))});
-    auto peer = makeItem({insertOp(kNss, BSON("_id" << 1))});
-    auto later = makeItem({insertOp(kNss, BSON("_id" << 2))});
-    PipelinedApplierBatchTracker tracker;
-    // owned and peer are slices of the first batch, so they share a counter initialized to two
-    // workers.
-    auto firstMetadata = std::make_shared<std::vector<WorkerMultikeyPathInfo>>(2);
-    auto counter = tracker.addBatch({.lastOpTime = {peer.item.ops.back()->getOpTime(),
-                                                    peer.item.ops.back()->getWallClockTime()},
-                                     .multikeyMetadata = firstMetadata},
-                                    2);
-    owned.item.batchRemainingWorkers = counter;
-    owned.item.multikeyPathInfo = &(*firstMetadata)[0];
-    peer.item.batchRemainingWorkers = counter;
-    peer.item.multikeyPathInfo = &(*firstMetadata)[1];
-    // later belongs to a second batch that only needs one worker to finish.
-    auto laterMetadata = std::make_shared<std::vector<WorkerMultikeyPathInfo>>(2);
-    auto laterCounter = tracker.addBatch({.lastOpTime = {later.item.ops.back()->getOpTime(),
-                                                         later.item.ops.back()->getWallClockTime()},
-                                          .multikeyMetadata = laterMetadata},
-                                         1);
-    later.item.batchRemainingWorkers = laterCounter;
-    later.item.multikeyPathInfo = &(*laterMetadata)[1];
-    // Interrupt the insert of _id: 0 after its peer has finished.
-    _opObserver->onInsertsFn =
-        [](OperationContext*, const NamespaceString&, const std::vector<BSONObj>& docs) {
-            if (docs.front()["_id"].Int() == 0) {
-                uasserted(ErrorCodes::InterruptedAtShutdown, "injected global shutdown");
-            }
-        };
-    PipelinedApplierWorkerPool pool(2, [&](size_t workerIdx, const WorkItem& work) {
-        consumeWorkItem(workerIdx, secondaryOptions(), work, tracker);
-    });
-    // Finish the peer first, then abandon a slice before handling later queued work.
-    pool.enqueue(1, std::move(peer.item));
-    pool.waitForIdle();
-    pool.enqueue(0, std::move(owned.item));
-    pool.waitForIdle();
-    pool.enqueue(1, std::move(later.item));
-    // Wait until both workers have finished handling their queued items.
-    pool.shutdownAndJoin();
-
-    // Only peer decremented the first batch's counter; the abandoned item must leave it at one.
-    ASSERT_EQ(counter->load(), 1);
-    ASSERT_EQ(laterCounter->load(), 1);
-    ASSERT_EQ(countDocs(kNss), 1);
-    // Neither the abandoned batch nor its skipped successor can publish.
-    ASSERT_FALSE(tracker.popCompletedBatch(Milliseconds(0)));
-}
-
-TEST_F(PipelinedWorkItemTest, ShutdownAbandonedSliceDoesNotRecordMultikeyWrites) {
-    createIndexedCollection();
-    auto owned = makeItem({insertOp(kNss, BSON("_id" << 0 << "a" << BSON_ARRAY(1 << 2)))});
-    auto peer = makeItem({insertOp(kNss, BSON("_id" << 1))});
-    auto later = makeItem({insertOp(kNss, BSON("_id" << 2))});
-    PipelinedApplierBatchTracker tracker;
-    // owned and peer are slices of the first batch, so they share a counter initialized to two
-    // workers.
-    auto firstMetadata = std::make_shared<std::vector<WorkerMultikeyPathInfo>>(2);
-    auto counter = tracker.addBatch({.lastOpTime = {peer.item.ops.back()->getOpTime(),
-                                                    peer.item.ops.back()->getWallClockTime()},
-                                     .multikeyMetadata = firstMetadata},
-                                    2);
-    owned.item.batchRemainingWorkers = counter;
-    owned.item.multikeyPathInfo = &(*firstMetadata)[0];
-    peer.item.batchRemainingWorkers = counter;
-    peer.item.multikeyPathInfo = &(*firstMetadata)[1];
-    // later belongs to a second batch that only needs one worker to finish.
-    auto laterMetadata = std::make_shared<std::vector<WorkerMultikeyPathInfo>>(2);
-    auto laterCounter = tracker.addBatch({.lastOpTime = {later.item.ops.back()->getOpTime(),
-                                                         later.item.ops.back()->getWallClockTime()},
-                                          .multikeyMetadata = laterMetadata},
-                                         1);
-    later.item.batchRemainingWorkers = laterCounter;
-    later.item.multikeyPathInfo = &(*laterMetadata)[1];
-    // Interrupt the insert of _id: 0 after its peer has finished.
-    _opObserver->onInsertsFn =
-        [](OperationContext*, const NamespaceString&, const std::vector<BSONObj>& docs) {
-            if (docs.front()["_id"].Int() == 0) {
-                uasserted(ErrorCodes::InterruptedAtShutdown, "injected global shutdown");
-            }
-        };
-    PipelinedApplierWorkerPool pool(2, [&](size_t workerIdx, const WorkItem& work) {
-        consumeWorkItem(workerIdx, secondaryOptions(), work, tracker);
-    });
-    // Finish the peer first, then abandon a slice before handling later queued work.
-    pool.enqueue(1, std::move(peer.item));
-    pool.waitForIdle();
-    pool.enqueue(0, std::move(owned.item));
-    pool.waitForIdle();
-    pool.enqueue(1, std::move(later.item));
-    // Wait until both workers have finished handling their queued items.
-    pool.shutdownAndJoin();
-
-    // Only peer decremented the first batch's counter; the abandoned item must leave it at one.
-    ASSERT_EQ(counter->load(), 1);
-    ASSERT_EQ(laterCounter->load(), 1);
-    // An abandoned slice must not export its deferred writes.
-    ASSERT_TRUE((*firstMetadata)[0].empty());
-    ASSERT_TRUE((*firstMetadata)[1].empty());
-    ASSERT_TRUE((*laterMetadata)[0].empty());
-    ASSERT_TRUE((*laterMetadata)[1].empty());
-    // Neither the abandoned batch nor its skipped successor can publish.
-    ASSERT_FALSE(tracker.popCompletedBatch(Milliseconds(0)));
-}
-
 using PipelinedWorkItemDeathTest = PipelinedWorkItemTest;
 
 DEATH_TEST_REGEX_F(PipelinedWorkItemDeathTest, ConsumeRejectsEmptyWorkItem, "item.ops.empty") {
@@ -981,6 +872,19 @@ DEATH_TEST_REGEX_F(PipelinedWorkItemDeathTest,
     std::vector<OwnedWorkItem> items;
     items.push_back(makeItem({insertOp(kNss, BSON("_id" << 0))}));
     consumeOnWorker(options, std::move(items));
+}
+
+DEATH_TEST_REGEX_F(PipelinedWorkItemDeathTest,
+                   ConsumeFassertsOnShutdownInterruption,
+                   "13322100.*injected global shutdown") {
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    _opObserver->onInsertsFn =
+        [](OperationContext*, const NamespaceString&, const std::vector<BSONObj>&) {
+            uasserted(ErrorCodes::InterruptedAtShutdown, "injected global shutdown");
+        };
+    std::vector<OwnedWorkItem> items;
+    items.push_back(makeItem({insertOp(kNss, BSON("_id" << 0))}));
+    consumeOnWorker(secondaryOptions(), std::move(items));
 }
 
 // Tests the dispatch decision made for a batch re: pipelined or serialized.
@@ -1352,8 +1256,7 @@ protected:
         _buffer.shutdown(_opCtx.get());
         _executor->shutdown();
         _executor->join();
-        // Abandonment can leave stashed transaction resources. Dispose of them while the storage
-        // engine and intent registry are still alive, rather than during decoration destruction.
+        // Dispose of stashed transaction resources while storage and the intent registry are alive.
         SessionCatalog::get(serviceContext)->reset_forTest();
         globalFailPointRegistry().disableAllFailpoints();
         OplogApplierImplTest::tearDown();
@@ -2508,8 +2411,8 @@ TEST_F(PipelinedOplogApplierRunTest, PublishesWhileDispatcherIsWaitingForMoreDat
     finishApplier();
 }
 
-// A popped batch keeps drain blocked until the advancer finishes all publication side effects.
-TEST_F(PipelinedOplogApplierRunTest, DrainWaitsForPublicationAfterTheLastBatchIsPopped) {
+// Shutdown waits for the advancer to finish publication after it pops the last batch.
+TEST_F(PipelinedOplogApplierRunTest, ShutdownWaitsForPublicationAfterTheLastBatchIsPopped) {
     createCollectionWithUuid(_opCtx.get(), kNss);
     auto* replCoord = ReplicationCoordinator::get(serviceContext);
     const auto before = replCoord->getMyLastAppliedOpTimeAndWallTime();
@@ -2540,8 +2443,8 @@ TEST_F(PipelinedOplogApplierRunTest, DrainWaitsForPublicationAfterTheLastBatchIs
     assertPublished(op);
 }
 
-// A zero-worker batch still needs publication even though every worker is already idle.
-TEST_F(PipelinedOplogApplierRunTest, DrainWaitsForPublicationOfAZeroWorkerBatch) {
+// Shutdown waits for a zero-worker batch's publication even though every worker is already idle.
+TEST_F(PipelinedOplogApplierRunTest, ShutdownWaitsForPublicationOfAZeroWorkerBatch) {
     auto* replCoord = ReplicationCoordinator::get(serviceContext);
     const auto before = replCoord->getMyLastAppliedOpTimeAndWallTime();
     auto op = containerOp(createBytesContainer(),
@@ -3514,6 +3417,44 @@ TEST_F(PipelinedOplogApplierRunTest, DispatchesTheNextBatchWhileAnEarlierBatchIs
     assertCollectionContainsExactly(kNss, {BSON("_id" << heldId), BSON("_id" << laterId)});
 }
 
+// Shutdown finishes queued work on a held worker before joining workers or stopping publication.
+TEST_F(PipelinedOplogApplierRunTest, ShutdownAppliesAndPublishesQueuedWorkerItems) {
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    setServerParameter("replBatchLimitOperations", 1);
+    const int heldId = idRoutedTo(0);
+    const int queuedId = idRoutedTo(0, heldId + 1);
+    const int markerId = idRoutedTo(1);
+    auto& held = watchWriteOf(heldId, /*hold=*/true);
+    auto& queued = watchWriteOf(queuedId, /*hold=*/false);
+    auto& marker = watchWriteOf(markerId, /*hold=*/false);
+    const auto before = ReplicationCoordinator::get(serviceContext)->getMyLastAppliedOpTime();
+
+    const auto firstOp = insertOp(kNss, BSON("_id" << heldId));
+    pushToBuffer({firstOp});
+    startApplier();
+    waitForGate(held);
+    const auto queuedOp = insertOp(kNss, BSON("_id" << queuedId));
+    const auto markerOp = insertOp(kNss, BSON("_id" << markerId));
+    pushToBuffer({queuedOp, markerOp});
+    // The later worker's progress proves the dispatcher enqueued the held worker's next item.
+    waitForGate(marker);
+    {
+        FailPointEnableBlock draining("hangBeforePipelinedApplierDrain");
+        shutdownApplier();
+        draining.wait();
+        ASSERT_FALSE(_finished->isReady());
+        ASSERT_FALSE(queued.reached);
+        ASSERT_EQ(ReplicationCoordinator::get(serviceContext)->getMyLastAppliedOpTime(), before);
+    }
+    held.release.set();
+    waitForGate(queued);
+    _finished->get();
+    _finished.reset();
+    assertPublished(markerOp);
+    assertCollectionContainsExactly(
+        kNss, {BSON("_id" << heldId), BSON("_id" << queuedId), BSON("_id" << markerId)});
+}
+
 // Derived ops (from applyOps) live in the in-flight batch's backing memory (kept alive by
 // PipelinedApplierBatchTracker until the batch is published). This holds a worker mid-batch, lets
 // the dispatcher move past it, and verifies the derived ops are still applied correctly — their
@@ -3831,11 +3772,7 @@ TEST_F(PipelinedOplogApplierRunTest,
     assertPublished(ins101);
 }
 
-// A shutdown-interrupted worker slice fails the drain ahead of a serialized op. The applier
-// stops applying there instead of applying the remaining batches: the serialized op and the ops
-// after it are not applied, and lastApplied does not advance.
-
-// Any non-shutdown error from a serialized op is unrecoverable: the serialized op is dispatched
+// Any error from a serialized op is unrecoverable: the serialized op is dispatched
 // to a worker like any other op, so the worker fasserts with the worker-application fatal
 // code (13322100) rather than silently skipping the op.
 DEATH_TEST_REGEX_F(PipelinedOplogApplierRunDeathTest,
@@ -3845,6 +3782,16 @@ DEATH_TEST_REGEX_F(PipelinedOplogApplierRunDeathTest,
         [](auto*, const auto&, const auto&, const auto&, const auto&, auto) {
             uasserted(ErrorCodes::OperationFailed,
                       "injected unrecoverable failure during serialized op");
+        };
+    applyThroughBuffer({makeCreateCollectionOplogEntry(_opCtx.get(), nextOpTime(), kNss)});
+}
+
+DEATH_TEST_REGEX_F(PipelinedOplogApplierRunDeathTest,
+                   FassertsWhenSerializedOpIsInterruptedAtShutdown,
+                   "13322100.*injected shutdown during serialized op") {
+    _opObserver->onCreateCollectionFn =
+        [](auto*, const auto&, const auto&, const auto&, const auto&, auto) {
+            uasserted(ErrorCodes::InterruptedAtShutdown, "injected shutdown during serialized op");
         };
     applyThroughBuffer({makeCreateCollectionOplogEntry(_opCtx.get(), nextOpTime(), kNss)});
 }
@@ -4503,22 +4450,22 @@ TEST_F(PipelinedOplogApplierRunTest, SplitAbortDrainsBeforeNextPrepareOnSameSess
     assertSerializedSplitResolution(true);
 }
 
-TEST_F(PipelinedOplogApplierRunTest, AbandonedResolutionStopsBeforeNextPrepare) {
-    unittest::TassertGuard expectedAbandonment;
+DEATH_TEST_REGEX_F(PipelinedOplogApplierRunDeathTest,
+                   FassertsWhenSplitResolutionIsInterruptedAtShutdown,
+                   "13322100.*injected global shutdown") {
     auto uuid = createTxnCollections();
     auto sessionInfo = makeSessionInfo(1);
-    auto nextSessionInfo = sessionInfo;
-    nextSessionInfo.setTxnNumber(2);
-    const auto nextId = idNotRoutedTo(txnTableWorkerFor(*sessionInfo.getSessionId()), 1);
-    auto& nextWrite = watchWriteOf(nextId, false);
-    Notification<void> commitUpdateReached;
+    auto prepare = txnApplyOpsOp(
+        {innerInsertOp(kNss, uuid, 0)}, sessionInfo, OpTime(), ApplyOpsType::kPrepare);
+    auto commit = commitPreparedTxnOp(sessionInfo, prepare.getOpTime());
+    pushToBuffer({prepare});
+    startApplier();
+    waitForPublication(prepare);
     auto onUpdate = _opObserver->onUpdateFn;
-    _opObserver->onUpdateFn = [&, onUpdate](OperationContext* opCtx,
-                                            const OplogUpdateEntryArgs& args) {
+    _opObserver->onUpdateFn = [onUpdate](OperationContext* opCtx,
+                                         const OplogUpdateEntryArgs& args) {
         onUpdate(opCtx, args);
         if (args.coll->ns() == NamespaceString::kSessionTransactionsTableNamespace) {
-            commitUpdateReached.set();
-            _txnTableGate.release.get();
             uasserted(ErrorCodes::InterruptedAtShutdown, "injected global shutdown");
         }
     };
@@ -4526,32 +4473,9 @@ TEST_F(PipelinedOplogApplierRunTest, AbandonedResolutionStopsBeforeNextPrepare) 
         releaseGatesAndShutdownApplier();
         _opObserver->onUpdateFn = onUpdate;
     });
-    auto prepare = txnApplyOpsOp(
-        {innerInsertOp(kNss, uuid, 0)}, sessionInfo, OpTime(), ApplyOpsType::kPrepare);
-    auto commit = commitPreparedTxnOp(sessionInfo, prepare.getOpTime());
-    auto nextPrepare = txnApplyOpsOp(
-        {innerInsertOp(kNss, uuid, nextId)}, nextSessionInfo, OpTime(), ApplyOpsType::kPrepare);
-    auto nextCommit = commitPreparedTxnOp(nextSessionInfo, nextPrepare.getOpTime());
-    auto* replCoord = ReplicationCoordinator::get(serviceContext);
-    auto* manager = replCoord->getSplitPrepareSessionManager();
-    pushToBuffer({prepare});
-    startApplier();
-    waitForPublication(prepare);
     pushToBuffer({commit});
-    ASSERT_TRUE(commitUpdateReached.waitFor(_opCtx.get(), Seconds(60)));
-    unittest::LogCaptureGuard logs;
-    pushToBuffer({nextPrepare, nextCommit});
-    releaseTxnTableWrites();
-    const auto deadline = Date_t::now() + Seconds(60);
-    while (logs.countTextContaining("Pipelined oplog applier stopped dispatching") == 0) {
-        ASSERT_LT(Date_t::now(), deadline);
-        sleepmillis(1);
-    }
+    waitForPublication(commit);
     finishApplier();
-    ASSERT_TRUE(manager->isSessionSplit(*sessionInfo.getSessionId(), 1));
-    ASSERT_FALSE(nextWrite.reached);
-    ASSERT_EQ(replCoord->getMyLastAppliedOpTime(), prepare.getOpTime());
-    manager->releaseAllSplitSessions();
 }
 
 TEST_F(PipelinedOplogApplierRunTest, StepUpDrainWaitsForSerializedSplitResolutionPublication) {

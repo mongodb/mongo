@@ -63,8 +63,7 @@ public:
 
     // Registers a batch before dispatch and returns the completion counter shared by its worker
     // slices. Blocks if either the length of the queue or the total size of the queue in bytes is
-    // over the server parameter thresholds. Returns nullptr on abandonment or if shutdown was
-    // requested while the dispatcher was waiting.
+    // over the server parameter thresholds.
     std::shared_ptr<std::atomic<uint32_t>> addBatch(InflightBatch batch, uint32_t numWorkers);
 
     struct BackpressureReason {
@@ -80,9 +79,6 @@ public:
     // Called from the worker thread.
     void onWorkerCompletion(const std::shared_ptr<std::atomic<uint32_t>>& remainingWorkers);
 
-    // Records that a worker abandoned its slice at global shutdown.
-    void onWorkerAbandonment();
-
     // Checks for a completed front batch for up to maxWaitTime, pops it if ready, otherwise returns
     // boost::none. Sets the tracker state to busy.
     boost::optional<InflightBatch> popCompletedBatch(Milliseconds maxWaitTime);
@@ -91,20 +87,14 @@ public:
     // state to idle.
     void onBatchPublished();
 
-    // Waits for publication with dispatch paused, returning false if a worker abandoned a batch due
-    // to shutdown.
-    [[nodiscard]] bool waitUntilIdle();
+    // Waits for all batches and publication side effects to finish with dispatch paused.
+    void waitUntilIdle();
 
-    // Sets the shutdown flag and signals the consumer condition variable to return boost::none in
-    // popCompletedBatch().
+    // Stops the consumer after all batches have been published with dispatch paused.
     void shutdown();
 
     // Returns whether consumer shutdown has been requested.
     bool isShutdown() const;
-
-    // Returns whether a worker abandoned a batch due to shutdown. Sticky once set: the front
-    // batch never completes afterwards.
-    bool hasAbandonedBatch() const;
 
 private:
     mutable std::mutex _mutex;
@@ -114,9 +104,7 @@ private:
     std::deque<InflightBatch> _inflightBatches;  // (M)
     uint64_t _inflightBytes = 0;                 // (M)
     bool _advancerBusy = false;                  // (M)
-    // Sticky flag also read by workers before applying queued slices.
-    bool _hasAbandonedBatch = false;  // (M)
-    bool _shutdown = false;           // (M)
+    bool _shutdown = false;                      // (M)
 };
 
 }  // namespace mongo::repl

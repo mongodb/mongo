@@ -31,12 +31,9 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
     batch.remainingWorkers = remainingWorkers;
     {
         std::unique_lock lk(_mutex);
-        if (_hasAbandonedBatch) {
-            return nullptr;
-        }
         invariant(!_shutdown);
 
-        // Block until admission is allowed under both caps, or admission is stopped.
+        // Block until admission is allowed under both caps.
         auto maxBatches = pipelinedApplierMaxInflightBatches.loadRelaxed();
         auto maxBytes = pipelinedApplierMaxInflightBytes.loadRelaxed();
 
@@ -46,12 +43,9 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
                 hangBeforePipelinedApplierCapacityWait.pauseWhileSet();
             }
             boost::optional<BackpressureReason> reason;
-            const auto underThresholdOrShuttingDown = [&] {
+            const auto underThreshold = [&] {
                 maxBatches = pipelinedApplierMaxInflightBatches.loadRelaxed();
                 maxBytes = pipelinedApplierMaxInflightBytes.loadRelaxed();
-                if (_shutdown || _hasAbandonedBatch) {
-                    return true;
-                }
                 reason = backpressureNecessary(
                     _inflightBatches.size(), _inflightBytes, maxBatches, maxBytes);
                 return !reason;
@@ -65,7 +59,7 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
             };
             const auto start = Date_t::now();
             for (const auto& duration : logFrequencies) {
-                if (_capacityCv.wait_for(lk, duration, underThresholdOrShuttingDown)) {
+                if (_capacityCv.wait_for(lk, duration, underThreshold)) {
                     break;
                 }
                 invariant(reason);
@@ -79,11 +73,8 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
                       "timeBlocked"_attr = Date_t::now() - start);
                 // If this is the last duration in the loop, perform an unbounded wait.
                 if (duration == logFrequencies.back()) {
-                    _capacityCv.wait(lk, underThresholdOrShuttingDown);
+                    _capacityCv.wait(lk, underThreshold);
                 }
-            }
-            if (_shutdown || _hasAbandonedBatch) {
-                return nullptr;
             }
         }
         const auto batchBytes = batch.batchBytes;
@@ -124,15 +115,6 @@ void PipelinedApplierBatchTracker::onWorkerCompletion(
         std::lock_guard lk(_mutex);
         _cv.notify_one();
     }
-}
-
-void PipelinedApplierBatchTracker::onWorkerAbandonment() {
-    {
-        std::lock_guard lk(_mutex);
-        _hasAbandonedBatch = true;
-    }
-    _idleCv.notify_all();
-    _capacityCv.notify_all();
 }
 
 boost::optional<PipelinedApplierBatchTracker::InflightBatch>
@@ -177,35 +159,29 @@ void PipelinedApplierBatchTracker::onBatchPublished() {
     }
 }
 
-bool PipelinedApplierBatchTracker::waitUntilIdle() {
+void PipelinedApplierBatchTracker::waitUntilIdle() {
     std::unique_lock lk(_mutex);
     _idleCv.wait(lk, [&] {
-        if (_hasAbandonedBatch || (_inflightBatches.empty() && !_advancerBusy)) {
+        if (_inflightBatches.empty() && !_advancerBusy) {
             return true;
         }
         hangBeforePipelinedApplierIdleWait.pauseWhileSet();
         return false;
     });
-    return !_hasAbandonedBatch;
 }
 
 void PipelinedApplierBatchTracker::shutdown() {
     {
         std::lock_guard lk(_mutex);
+        invariant(_inflightBatches.empty() && !_advancerBusy);
         _shutdown = true;
     }
     _cv.notify_one();
-    _capacityCv.notify_all();
 }
 
 bool PipelinedApplierBatchTracker::isShutdown() const {
     std::lock_guard lk(_mutex);
     return _shutdown;
-}
-
-bool PipelinedApplierBatchTracker::hasAbandonedBatch() const {
-    std::lock_guard lk(_mutex);
-    return _hasAbandonedBatch;
 }
 
 }  // namespace mongo::repl

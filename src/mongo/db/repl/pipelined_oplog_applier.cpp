@@ -148,8 +148,7 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
 
     _advancer.startup();
     ON_BLOCK_EXIT([this] {
-        // Abandoned work permits teardown, but cannot satisfy a successful drain barrier.
-        static_cast<void>(_drainWorkers());
+        _drainWorkers();
         _advancer.shutdownAndJoin();
     });
 
@@ -157,27 +156,7 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
     // bound: it trails dispatch, since batches still on the workers have not been published yet.
     OpTime lastDispatchedOpTime = _replCoord->getMyLastAppliedOpTime();
 
-    // Set when the loop observes the tracker reporting an abandoned batch. The batcher thread
-    // blocks until every batch it produced has been taken, so the remaining batches are discarded
-    // without applying them until the batcher hands over its empty shutdown sentinel batch.
-    bool dispatchStopped = false;
-
     while (true) {
-        // Workers abandon the batch queue if they are interrupted by shutdown. Once any worker
-        // signals abandonment in the batch tracker, the front batch never completes and no later
-        // batch can publish, so the remaining batches are discarded instead of applied.
-        if (!dispatchStopped && _batchTracker.hasAbandonedBatch()) {
-            // Shutdown ordering never interrupts the applier's work, so this is not
-            // expected to be reached.
-            tassertNoThrow(
-                13605302, "Pipelined oplog applier observed a shutdown-related abandonment", false);
-            LOGV2_ERROR(13605300,
-                        "Pipelined oplog applier stopped dispatching after shutdown-related "
-                        "abandonment",
-                        "lastAppliedOpTime"_attr = _replCoord->getMyLastAppliedOpTime());
-            dispatchStopped = true;
-        }
-
         // An operation context is allocated per batch so that catalog lookups use the current
         // snapshot.
         const auto opCtxPtr = cc().getServiceContext()->makeKillOpsExemptOperationContext(&cc());
@@ -193,21 +172,12 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
             if (batch.mustShutdown()) {
                 return;
             }
-            if (batch.termWhenExhausted() && !dispatchStopped) {
+            if (batch.termWhenExhausted()) {
                 // We need to wait for all in-flight work to finish before signaling that the
-                // applier has drained. Once dispatch stopped, a later term-exhausted batch must
-                // neither drain again nor signal drain completion.
-                if (_drainWorkers()) {
-                    _replCoord->signalApplierDrainComplete(opCtx, *batch.termWhenExhausted());
-                }
+                // applier has drained.
+                _drainWorkers();
+                _replCoord->signalApplierDrainComplete(opCtx, *batch.termWhenExhausted());
             }
-            continue;
-        }
-
-        // A batch produced after dispatch stopped is dropped unapplied. The oplog batcher's
-        // contract requires that all queued ops are drained before the pipelined oplog applier can
-        // see the sentinal value that signals shutdown.
-        if (dispatchStopped) {
             continue;
         }
 
@@ -230,22 +200,11 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
             _dispatchBatch(opCtx, batch.releaseBatch());
             lastDispatchedOpTime = lastOpTimeInBatch;
         } catch (const DBException& ex) {
-            if (ErrorCodes::isShutdownError(ex.code())) {
-                LOGV2_ERROR(13605301,
-                            "Pipelined oplog applier interrupted by shutdown while dispatching a "
-                            "batch",
-                            "error"_attr = redact(ex),
-                            "firstOpTimeInBatch"_attr = firstOpTimeInBatch,
-                            "numOperationsInBatch"_attr = numOpsInBatch,
-                            "lastAppliedOpTime"_attr = _replCoord->getMyLastAppliedOpTime());
-                dispatchStopped = true;
-            } else {
-                LOGV2_FATAL(13322701,
-                            "Pipelined oplog applier failed to dispatch a batch",
-                            "error"_attr = redact(ex),
-                            "firstOpTimeInBatch"_attr = firstOpTimeInBatch,
-                            "numOperationsInBatch"_attr = numOpsInBatch);
-            }
+            LOGV2_FATAL(13322701,
+                        "Pipelined oplog applier failed to dispatch a batch",
+                        "error"_attr = redact(ex),
+                        "firstOpTimeInBatch"_attr = firstOpTimeInBatch,
+                        "numOperationsInBatch"_attr = numOpsInBatch);
         }
     }
 }
@@ -277,11 +236,7 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
     if (batchMustBeAppliedSerialized(
             getOptions().mode, _replCoord->getMyLastAppliedOpTime().getTimestamp(), batch.ops)) {
         auto _ = PipelinedApplyOtelMetrics::Timers::serializedApplyMicros();
-        // A failed drain returns without dispatching the batch; the run loop observes the
-        // abandonment in the batch tracker and stops dispatching.
-        if (!_drainWorkers()) {
-            return;
-        }
+        _drainWorkers();
         // Prepared commit and abort oplog entries resolve the split sessions their prepare entry
         // created. Release them after the resolving batch is fully applied and published, before
         // dispatching another batch.
@@ -302,9 +257,7 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
         if (MONGO_unlikely(hangBeforePipelinedApplierSerializedBatchDrain.shouldFail())) {
             hangBeforePipelinedApplierSerializedBatchDrain.pauseWhileSet();
         }
-        if (!_drainWorkers()) {
-            return;
-        }
+        _drainWorkers();
         for (auto& [lsid, txnNumber] : splitReleases) {
             splitSessManager->releaseSplitSessions(lsid, txnNumber);
         }
@@ -371,10 +324,6 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
     }
     dispatchTimer.reset();
     auto remainingWorkers = _batchTracker.addBatch(std::move(batch), participatingWorkers);
-    if (!remainingWorkers) {
-        // Shutdown or abandonment stopped admission.
-        return;
-    }
 
     dispatchTimer.emplace(PipelinedApplyOtelMetrics::Timers::dispatchMicros());
     PipelinedApplyOtelMetrics::addOpsDispatched(opsDispatched);
@@ -391,24 +340,18 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
         if (MONGO_unlikely(hangBeforePipelinedApplierSerializedBatchDrain.shouldFail())) {
             hangBeforePipelinedApplierSerializedBatchDrain.pauseWhileSet();
         }
-        if (!_drainWorkers()) {
-            return;
-        }
+        _drainWorkers();
     }
 }
 
-bool PipelinedOplogApplier::_drainWorkers() {
+void PipelinedOplogApplier::_drainWorkers() {
     auto _ = PipelinedApplyOtelMetrics::Timers::drainMicros();
     hangBeforePipelinedApplierDrain.pauseWhileSet();
     LOGV2_DEBUG(13469900, 1, "Draining pipelined oplog applier workers");
     _workerPool.waitForIdle();
     // Publication may include deferred multikey writes after the batch is popped from the FIFO.
     // Wait for all publication side effects to finish.
-    return _waitForAdvancerIdle();
-}
-
-bool PipelinedOplogApplier::_waitForAdvancerIdle() {
-    return _batchTracker.waitUntilIdle();
+    _batchTracker.waitUntilIdle();
 }
 
 void PipelinedOplogApplier::_publishBatch(
@@ -546,10 +489,6 @@ void consumeWorkItem(size_t workerIdx,
     invariant(!item.ops.empty());
     invariant(item.batchRemainingWorkers);
     invariant(item.multikeyPathInfo);
-    // Do not start queued slices after an earlier batch was abandoned.
-    if (batchTracker.hasAbandonedBatch()) {
-        return;
-    }
     Status status = Status::OK();
     try {
         hangBeforePipelinedApplierSplitTransactionApply.executeIf(
@@ -583,16 +522,6 @@ void consumeWorkItem(size_t workerIdx,
         // pauseBatchApplicationBeforeCompletion; tests enable both fail points together via the
         // jstests helper configurePauseBatchApplicationBeforeCompletion().
         pauseWorkerBeforeNextBatch(applier, workerIdx);
-        return;
-    }
-    // A global-shutdown interrupt abandons the item unapplied; lastApplied stays below this
-    // batch and restart recovery re-applies it.
-    if (ErrorCodes::isShutdownError(status.code())) {
-        batchTracker.onWorkerAbandonment();
-        LOGV2(13322101,
-              "Pipelined oplog applier worker interrupted by shutdown",
-              "workerIdx"_attr = workerIdx,
-              "error"_attr = redact(status));
         return;
     }
     LOGV2_FATAL(13322100,
