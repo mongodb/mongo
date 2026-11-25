@@ -5,6 +5,8 @@
  * This file contains tests for mongo/db/query/get_executor.h
  */
 
+#include "mongo/db/query/query_planner_params.h"
+
 #include "mongo/bson/bsonmisc.h"
 #include "mongo/bson/bsonobj_comparator_interface.h"
 #include "mongo/bson/bsonobjbuilder.h"
@@ -21,7 +23,9 @@
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/query/get_executor.h"
 #include "mongo/db/query/plan_ranking/plan_ranker_reason.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/query_settings.h"
+#include "mongo/db/query/query_settings/query_settings_gen.h"
 #include "mongo/db/query/query_settings_decoration.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/shard_role/shard_catalog/collection_mock.h"
@@ -49,10 +53,11 @@ protected:
     /**
      * Utility functions to create a CanonicalQuery
      */
-    std::unique_ptr<CanonicalQuery> canonicalize(const char* queryStr,
+    std::unique_ptr<CanonicalQuery> canonicalize(const NamespaceString& targetNss,
+                                                 const char* queryStr,
                                                  const char* sortStr,
                                                  const char* projStr) {
-        auto findCommand = std::make_unique<FindCommandRequest>(nss);
+        auto findCommand = std::make_unique<FindCommandRequest>(targetNss);
         findCommand->setFilter(fromjson(queryStr));
         findCommand->setSort(fromjson(sortStr));
         findCommand->setProjection(fromjson(projStr));
@@ -90,7 +95,7 @@ protected:
 
         // Ensure getAllowedIndices() returns boost::none if no index filters are specified for the
         // query shape.
-        std::unique_ptr<CanonicalQuery> cq(canonicalize("{a: 1}", "{}", "{}"));
+        std::unique_ptr<CanonicalQuery> cq(canonicalize(nss, "{a: 1}", "{}", "{}"));
         ASSERT_FALSE(querySettings.getAllowedIndicesFilter(*cq));
 
         // Set index filter on the given query shape.
@@ -145,6 +150,14 @@ IndexEntry buildWildcardIndexEntry(const BSONObj& kp,
             CoreIndexInfo::Identifier(indexName),
             {},
             &wcProj};
+}
+
+query_settings::IndexHintSpec buildIndexHintSpec(const NamespaceString& targetNss,
+                                                 std::vector<IndexHint> allowedIndexes) {
+    NamespaceSpec nsSpec;
+    nsSpec.setDb(targetNss.dbName());
+    nsSpec.setColl(targetNss.coll());
+    return query_settings::IndexHintSpec(nsSpec, std::move(allowedIndexes));
 }
 
 // Use of index filters to select compound index over single key index.
@@ -312,7 +325,7 @@ TEST_F(QueryPlannerParamsTest, isComponentOfProjectionMultikeyWithMetadata) {
 // the knob's provenance, so it must also record kCBRFeatureFlagDisabled as the overwrite reason.
 TEST_F(QueryPlannerParamsTest, PlanRankerForcedToMultiPlannerWhenFlagDisabled) {
     unittest::ServerParameterGuard flagGuard{"featureFlagCostBasedRanker", false};
-    auto cq = canonicalize("{}", "{}", "{}");
+    auto cq = canonicalize(nss, "{}", "{}", "{}");
     QueryPlannerParams params(QueryPlannerParams::ArgsForSingleCollectionQuery{
         .opCtx = _opCtx.get(),
         .canonicalQuery = *cq,
@@ -331,7 +344,7 @@ TEST_F(QueryPlannerParamsTest, PlanRankerForcedToMultiPlannerWhenFlagDisabled) {
 // overwrite reason is recorded, and the config reason resolves to kQueryPlanRankerKnob (an explicit
 // knob value).
 TEST_F(QueryPlannerParamsTest, PlanRankerPreservedWhenFlagEnabled) {
-    auto cq = canonicalize("{}", "{}", "{}");
+    auto cq = canonicalize(nss, "{}", "{}", "{}");
     QueryPlannerParams params(QueryPlannerParams::ArgsForSingleCollectionQuery{
         .opCtx = _opCtx.get(),
         .canonicalQuery = *cq,
@@ -348,7 +361,7 @@ TEST_F(QueryPlannerParamsTest, PlanRankerPreservedWhenFlagEnabled) {
 // An unrewritten kMixed ranker has no config-fixed reason: the ranker choice is decided by the
 // mixed strategy at planning time, which records its own reason.
 TEST_F(QueryPlannerParamsTest, MixedPlanRankerHasNoConfigReason) {
-    auto cq = canonicalize("{}", "{}", "{}");
+    auto cq = canonicalize(nss, "{}", "{}", "{}");
     QueryPlannerParams params(QueryPlannerParams::ArgsForSingleCollectionQuery{
         .opCtx = _opCtx.get(),
         .canonicalQuery = *cq,
@@ -359,6 +372,83 @@ TEST_F(QueryPlannerParamsTest, MixedPlanRankerHasNoConfigReason) {
     ASSERT_EQ(params.planRanker, QueryPlanRankerEnum::kMixed);
     ASSERT_FALSE(params.planRankerOverwriteReason.has_value());
     ASSERT_FALSE(params.getPlanRankerReasonFromConfig().has_value());
+}
+
+TEST_F(QueryPlannerParamsTest, IndexAllowedByQuerySettingsKeyPatternMatchesKeyPatternOnly) {
+    const std::vector<IndexHint> allowed{IndexHint(fromjson("{a: 1}"))};
+    ASSERT_TRUE(indexAllowedByQuerySettings(allowed, fromjson("{a: 1}"), "a_1"));
+    // The name is ignored for a key pattern hint.
+    ASSERT_TRUE(indexAllowedByQuerySettings(allowed, fromjson("{a: 1}"), "zzz"));
+    // A name equal to the hinted key pattern's default name is ignored.
+    ASSERT_FALSE(indexAllowedByQuerySettings(allowed, fromjson("{b: 1}"), "a_1"));
+    ASSERT_FALSE(indexAllowedByQuerySettings(allowed, fromjson("{a: -1}"), "a_-1"));
+}
+
+TEST_F(QueryPlannerParamsTest, IndexAllowedByQuerySettingsNameMatchesNameOnly) {
+    const std::vector<IndexHint> allowed{IndexHint("b_1")};
+    ASSERT_TRUE(indexAllowedByQuerySettings(allowed, fromjson("{b: 1}"), "b_1"));
+    // The key-pattern is ignored for a name hint.
+    ASSERT_TRUE(indexAllowedByQuerySettings(allowed, fromjson("{zzz: 1}"), "b_1"));
+    // A matching key pattern is ignored for a name hint.
+    ASSERT_FALSE(indexAllowedByQuerySettings(allowed, fromjson("{b: 1}"), "zzz"));
+    ASSERT_FALSE(indexAllowedByQuerySettings(allowed, fromjson("{b: -1}"), "b_-1"));
+}
+
+TEST_F(QueryPlannerParamsTest, IndexAllowedByQuerySettingsNaturalHintNeverMatchesAnIndex) {
+    const std::vector<IndexHint> allowed{
+        IndexHint(NaturalOrderHint(NaturalOrderHint::Direction::kForward))};
+    ASSERT_FALSE(indexAllowedByQuerySettings(allowed, fromjson("{a: 1}"), "a_1"));
+    ASSERT_FALSE(indexAllowedByQuerySettings(allowed, fromjson("{$natural: 1}"), "$natural"));
+}
+
+TEST_F(QueryPlannerParamsTest, GetAllowedIndexesForCollectionReturnsHintsOfMatchingNamespace) {
+    const auto otherNss = NamespaceString::createNamespaceString_forTest("test.other");
+    const query_settings::IndexHintSpecs hintSpecs{
+        buildIndexHintSpec(otherNss, {IndexHint("other_idx")}),
+        buildIndexHintSpec(nss, {IndexHint(fromjson("{a: 1}")), IndexHint("b_1")})};
+
+    const auto allowed = getAllowedIndexesForCollection(nss, hintSpecs, boost::none);
+    ASSERT_TRUE(allowed.has_value());
+    ASSERT_EQ(2U, allowed->size());
+    ASSERT_TRUE(indexAllowedByQuerySettings(*allowed, fromjson("{a: 1}"), "a_1"));
+    ASSERT_TRUE(indexAllowedByQuerySettings(*allowed, fromjson("{b: 1}"), "b_1"));
+    ASSERT_FALSE(indexAllowedByQuerySettings(*allowed, fromjson("{x: 1}"), "other_idx"));
+}
+
+TEST_F(QueryPlannerParamsTest, GetAllowedIndexesForCollectionIsNoneWhenNamespaceUnconstrained) {
+    const auto otherNss = NamespaceString::createNamespaceString_forTest("test.other");
+    const query_settings::IndexHintSpecs hintSpecs{
+        buildIndexHintSpec(otherNss, {IndexHint("other_idx")})};
+    ASSERT_FALSE(getAllowedIndexesForCollection(nss, hintSpecs, boost::none).has_value());
+}
+
+TEST_F(QueryPlannerParamsTest, NoTableScanKnobAppliesIsFalseWhenKnobIsOff) {
+    const auto cq = canonicalize(nss, "{a: 1}", "{}", "{}");
+    ASSERT_FALSE(noTableScanKnobApplies(*cq));
+}
+
+TEST_F(QueryPlannerParamsTest, NoTableScanKnobAppliesToQueryWithFilter) {
+    QueryKnobGuardForTest noTableScan(_opCtx.get(), "notablescan", true);
+    const auto cq = canonicalize(nss, "{a: 1}", "{}", "{}");
+    ASSERT_TRUE(noTableScanKnobApplies(*cq));
+}
+
+// 'notablescan' ignores empty queries, system collections, and internal databases.
+TEST_F(QueryPlannerParamsTest, NoTableScanKnobAppliesExemptions) {
+    QueryKnobGuardForTest noTableScan(_opCtx.get(), "notablescan", true);
+
+    const auto cqEmptyQuery = canonicalize(nss, "{}", "{}", "{}");
+    ASSERT_FALSE(noTableScanKnobApplies(*cqEmptyQuery));
+
+    const auto systemNss = NamespaceString::createNamespaceString_forTest("test.system.profile");
+    const auto cqSystemNss = canonicalize(systemNss, "{a: 1}", "{}", "{}");
+    ASSERT_FALSE(noTableScanKnobApplies(*cqSystemNss));
+
+    for (const char* internalNss : {"admin.coll", "local.coll", "config.coll"}) {
+        const auto ns = NamespaceString::createNamespaceString_forTest(internalNss);
+        const auto cq = canonicalize(ns, "{a: 1}", "{}", "{}");
+        ASSERT_FALSE(noTableScanKnobApplies(*cq)) << internalNss;
+    }
 }
 
 }  // namespace

@@ -178,27 +178,11 @@ std::vector<IndexHint> transformTimeseriesHints(std::vector<IndexHint> qsIndexHi
 void applyQuerySettingsIndexHintsForCollection(const CanonicalQuery& canonicalQuery,
                                                const std::vector<mongo::IndexHint>& allowedIndexes,
                                                std::vector<IndexEntry>& indexes) {
-    // Checks if index entry is present in the 'allowedIndexes' list.
-    auto notInAllowedIndexes = [&](const IndexEntry& indexEntry) {
-        return std::none_of(
-            allowedIndexes.begin(), allowedIndexes.end(), [&](const IndexHint& allowedIndex) {
-                return visit(OverloadedVisitor{
-                                 [&](const mongo::IndexKeyPattern& indexKeyPattern) {
-                                     return indexKeyPattern.woCompare(indexEntry.keyPattern) == 0;
-                                 },
-                                 [&](const mongo::IndexName& indexName) {
-                                     return indexName == indexEntry.identifier.catalogName;
-                                 },
-                                 [](const mongo::NaturalOrderHint&) { return false; },
-                             },
-                             allowedIndex.getHint());
-            });
-    };
-
     // Remove indices from the planner parameters if the index is not in the 'allowedIndexes'
     // list.
-    indexes.erase(std::remove_if(indexes.begin(), indexes.end(), notInAllowedIndexes),
-                  indexes.end());
+    std::erase_if(indexes, [&](const IndexEntry& e) {
+        return !indexAllowedByQuerySettings(allowedIndexes, e.keyPattern, e.identifier.catalogName);
+    });
 }
 
 // A limit exempts a query from maxEstimatedScanBytes rejection, so an override only counts if the
@@ -209,6 +193,31 @@ void incrementRejectedAndOverriddenIfNoLimit(const CanonicalQuery& canonicalQuer
     }
 }
 }  // namespace
+
+bool indexAllowedByQuerySettings(const std::vector<IndexHint>& allowedIndexes,
+                                 const BSONObj& keyPattern,
+                                 const std::string& indexName) {
+    return std::any_of(
+        allowedIndexes.begin(), allowedIndexes.end(), [&](const IndexHint& allowedIndex) {
+            return visit(
+                OverloadedVisitor{
+                    [&](const mongo::IndexKeyPattern& kp) { return kp.woCompare(keyPattern) == 0; },
+                    [&](const mongo::IndexName& name) { return name == indexName; },
+                    [](const mongo::NaturalOrderHint&) { return false; },
+                },
+                allowedIndex.getHint());
+        });
+}
+
+bool noTableScanKnobApplies(const CanonicalQuery& canonicalQuery) {
+    if (!canonicalQuery.getExpCtx()->getQueryKnobConfiguration().getNoTableScan()) {
+        return false;
+    }
+    const auto& nss = canonicalQuery.nss();
+    // There are certain cases where we ignore this restriction.
+    bool ignore = canonicalQuery.getQueryObj().isEmpty() || nss.isSystem() || nss.isOnInternalDb();
+    return !ignore;
+}
 
 // Handle the '$natural' and cluster key (for clustered indexes) cases. Iterate over the
 // 'allowedIndexes' list and resolve the allowed directions for performing collection scans.
@@ -306,50 +315,54 @@ void QueryPlannerParams::applyQuerySettingsNaturalHintsForCollection(
     }
 }
 
+boost::optional<std::vector<IndexHint>> getAllowedIndexesForCollection(
+    const NamespaceString& nss,
+    const query_settings::IndexHintSpecs& hintSpecs,
+    const boost::optional<TimeseriesOptions>& timeseriesOptions) {
+    const bool isTimeseriesColl = timeseriesOptions.has_value();
+
+    // For legacy time series collections (view + buckets), we need to compare time series view
+    // namespace instead of the internal one, as query settings should be specified with the
+    // view name.
+    // TODO SERVER-103011 always use `nss` once 9.0 becomes last LTS. By then only viewless
+    // timeseries will exist.
+    const auto& namespaceToCompare = isTimeseriesColl && nss.isTimeseriesBucketsCollection()
+        ? nss.getTimeseriesViewNamespace()
+        : nss;
+    auto isHintForCollection = [&](const auto& hint) {
+        auto hintNs =
+            NamespaceStringUtil::deserialize(*hint.getNs().getDb(), *hint.getNs().getColl());
+        return hintNs == namespaceToCompare;
+    };
+    auto hintIt = std::find_if(hintSpecs.begin(), hintSpecs.end(), isHintForCollection);
+    if (hintIt == hintSpecs.end()) {
+        // No entry for this collection means it's unconstrained.
+        return boost::none;
+    }
+
+    if (isTimeseriesColl) {
+        // Time series KeyPatternIndexes hints need to be converted to match the bucket specs.
+        return transformTimeseriesHints(hintIt->getAllowedIndexes(), *timeseriesOptions);
+    }
+    return hintIt->getAllowedIndexes();
+}
+
 void QueryPlannerParams::applyQuerySettingsForCollection(
     const CanonicalQuery& canonicalQuery,
     const NamespaceString& nss,
     const query_settings::IndexHintSpecs& hintSpecs,
     CollectionInfo& collectionInfo,
     const boost::optional<TimeseriesOptions>& timeseriesOptions = boost::none) {
-    // Retrieving the allowed indexes for the given collection.
-    const auto& allowedIndexes = [&]() {
-        const bool isTimeseriesColl = timeseriesOptions.has_value();
+    const auto allowedIndexes = getAllowedIndexesForCollection(nss, hintSpecs, timeseriesOptions);
 
-        // For legacy time series collections (view + buckets), we need to compare time series view
-        // namespace instead of the internal one, as query settings should be specified with the
-        // view name.
-        // TODO SERVER-103011 always use `nss` once 9.0 becomes last LTS. By then only viewless
-        // timeseries will exist.
-        const auto& namespaceToCompare = isTimeseriesColl && nss.isTimeseriesBucketsCollection()
-            ? nss.getTimeseriesViewNamespace()
-            : nss;
-        auto isHintForCollection = [&](const auto& hint) {
-            auto hintNs =
-                NamespaceStringUtil::deserialize(*hint.getNs().getDb(), *hint.getNs().getColl());
-            return hintNs == namespaceToCompare;
-        };
-        auto hintIt = std::find_if(hintSpecs.begin(), hintSpecs.end(), isHintForCollection);
-        if (hintIt == hintSpecs.end()) {
-            return std::vector<mongo::IndexHint>();
-        }
-
-        if (isTimeseriesColl) {
-            // Time series KeyPatternIndexes hints need to be converted to match the bucket specs.
-            return transformTimeseriesHints(hintIt->getAllowedIndexes(), *timeseriesOptions);
-        }
-        return hintIt->getAllowedIndexes();
-    }();
-
-    // Users can not define empty allowedIndexes vector, therefore early exit if no hints are
-    // defined for the given collection.
-    if (allowedIndexes.empty()) {
+    // No hints for this collection, so there's nothing to apply.
+    if (!allowedIndexes) {
         return;
     }
 
     applyQuerySettingsIndexHintsForCollection(
-        canonicalQuery, allowedIndexes, collectionInfo.indexes);
-    applyQuerySettingsNaturalHintsForCollection(canonicalQuery, allowedIndexes, collectionInfo);
+        canonicalQuery, *allowedIndexes, collectionInfo.indexes);
+    applyQuerySettingsNaturalHintsForCollection(canonicalQuery, *allowedIndexes, collectionInfo);
 
     querySettingsApplied = true;
 }
@@ -509,14 +522,8 @@ void QueryPlannerParams::fillOutMainCollectionPlannerParams(
     // overrides this behavior by not outputting a collscan even if there are no indexed
     // solutions.
     const auto& knobConfig = canonicalQuery.getExpCtx()->getQueryKnobConfiguration();
-    if (knobConfig.getNoTableScan()) {
-        const auto& nss = canonicalQuery.nss();
-        // There are certain cases where we ignore this restriction:
-        bool ignore =
-            canonicalQuery.getQueryObj().isEmpty() || nss.isSystem() || nss.isOnInternalDb();
-        if (!ignore) {
-            mainCollectionInfo.options |= QueryPlannerParams::NO_TABLE_SCAN;
-        }
+    if (noTableScanKnobApplies(canonicalQuery)) {
+        mainCollectionInfo.options |= QueryPlannerParams::NO_TABLE_SCAN;
     }
 
     {

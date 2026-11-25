@@ -158,6 +158,18 @@ StatusWith<SingleTablePlanResult> accessPlanForFilterWithDerivedPredicates(
         .planRanker = QueryPlanRankerEnum::kCostBased,
     });
 
+    // Query settings 'indexHints' without '$natural' disable collection scans, but
+    // join optimization needs a plan for every node, so lift that restriction here.
+    // Keep honoring 'notablescan': STRICT_NO_TABLE_SCAN comes only from indexHints,
+    // while NO_TABLE_SCAN may come from either.
+    auto& collectionOptions = querySolutionParams.mainCollectionInfo.options;
+    if (collectionOptions & QueryPlannerParams::STRICT_NO_TABLE_SCAN) {
+        collectionOptions &= ~QueryPlannerParams::STRICT_NO_TABLE_SCAN;
+        if (!noTableScanKnobApplies(*node.accessPath)) {
+            collectionOptions &= ~QueryPlannerParams::NO_TABLE_SCAN;
+        }
+    }
+
     auto swSolns = QueryPlanner::plan(*node.accessPath, querySolutionParams);
     if (!swSolns.isOK()) {
         return swSolns.getStatus();
