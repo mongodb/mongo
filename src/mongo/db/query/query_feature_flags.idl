@@ -11,7 +11,6 @@ feature_flags:
         cpp_varname: gFeatureFlagSbeArraySetExpressions
         default: false
         fcv_gated: false
-        incremental_rollout_phase: in_development
 
     featureFlagBatchedIndexScanFetch:
         description:

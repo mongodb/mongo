@@ -3995,7 +3995,7 @@ private:
 
         auto collatorSlot = _context->state.getCollatorSlot();
 
-        const bool arrayResult = feature_flags::gFeatureFlagSbeArraySetExpressions.checkEnabled();
+        const bool arrayResult = feature_flags::gFeatureFlagSbeArraySetExpressions.isEnabled();
         // Reserve one extra spot for the collator argument.
         variables.reserve(arity + 1);
         checkNulls.reserve(arity);
