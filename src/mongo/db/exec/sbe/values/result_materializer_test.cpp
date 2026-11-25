@@ -11,6 +11,8 @@
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
 #include "mongo/db/exec/sbe/makeobj_spec.h"
 #include "mongo/db/exec/sbe/values/bson.h"
+#include "mongo/unittest/death_test.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/str.h"
 
@@ -444,6 +446,69 @@ TEST_F(ResultMaterializerTest, Table) {
             }
         }
     }
+}
+
+TEST_F(ResultMaterializerTest, MaterializesArraySetWhenArraySetExpressionsDisabled) {
+    unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", false);
+    auto array = value::TagValueOwned::fromRaw(value::makeNewArray());
+    value::getArrayView(array.value())
+        ->push_back(value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1))));
+    ASSERT_VALUE_EQ(Value(BSON_ARRAY(BSON_ARRAY(1))), convertToValue(array.view()));
+}
+
+class ResultMaterializerDeathTest : public ResultMaterializerTest {
+    unittest::ServerParameterGuard _flag{"featureFlagSbeArraySetExpressions", true};
+};
+
+DEATH_TEST_REGEX_F(ResultMaterializerDeathTest, ConvertToValueRejectsEmptyArraySet, "13990200") {
+    auto set = value::TagValueOwned::fromRaw(value::makeNewArraySet());
+    convertToValue(set.view());
+}
+
+DEATH_TEST_REGEX_F(ResultMaterializerDeathTest, ConvertToValueRejectsNestedArraySet, "13990200") {
+    auto array = value::TagValueOwned::fromRaw(value::makeNewArray());
+    value::getArrayView(array.value())
+        ->push_back(value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1 << 2))));
+    convertToValue(array.view());
+}
+
+DEATH_TEST_REGEX_F(ResultMaterializerDeathTest, DocumentRejectsArraySetInSbeBase, "13990200") {
+    auto object = value::TagValueOwned::fromRaw(value::makeNewObject());
+    value::getObjectView(object.value())
+        ->push_back("set", value::TagValueOwned::fromRaw(value::makeNewArraySet()));
+    auto* base = makeAccessor(std::move(object));
+    ResultMaterializer materializer(base, false, {});
+    materializer.toDocument();
+}
+
+DEATH_TEST_REGEX_F(ResultMaterializerDeathTest, BsonRejectsArraySetInSbeBase, "13990202") {
+    auto object = value::TagValueOwned::fromRaw(value::makeNewObject());
+    value::getObjectView(object.value())
+        ->push_back("set", value::TagValueOwned::fromRaw(value::makeNewArraySet()));
+    auto* base = makeAccessor(std::move(object));
+    ResultMaterializer materializer(base, false, {});
+    materializer.toBson(true);
+}
+
+DEATH_TEST_REGEX_F(ResultMaterializerDeathTest, SharedDocumentRejectsArraySetField, "13990200") {
+    auto* base = makeAccessor(makeBsonObject(BSON("_id" << 1)));
+    auto* set = makeAccessor(makeArraySet(BSON_ARRAY(1 << 2)));
+    ResultMaterializer materializer(base, false, {{"set", ResultFieldAction::kSet, set}});
+    materializer.toDocument();
+}
+
+DEATH_TEST_REGEX_F(ResultMaterializerDeathTest, ClosedDocumentRejectsArraySetField, "13990200") {
+    auto* base = makeAccessor(makeNothing());
+    auto* set = makeAccessor(makeArraySet(BSON_ARRAY(1 << 2)));
+    ResultMaterializer materializer(base, true, {{"set", ResultFieldAction::kAdd, set}});
+    materializer.toDocument();
+}
+
+DEATH_TEST_REGEX_F(ResultMaterializerDeathTest, BsonRejectsArraySetField, "13990202") {
+    auto* base = makeAccessor(makeBsonObject(BSON("_id" << 1)));
+    auto* set = makeAccessor(makeArraySet(BSON_ARRAY(1 << 2)));
+    ResultMaterializer materializer(base, false, {{"set", ResultFieldAction::kSet, set}});
+    materializer.toBson(false);
 }
 
 TEST_F(ResultMaterializerTest, SharedRecordBaseIsCopiedOnce) {

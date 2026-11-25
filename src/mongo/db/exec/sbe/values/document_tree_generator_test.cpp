@@ -115,7 +115,7 @@ TEST(DocumentTreeGeneratorTest, EmptyContainers) {
     ASSERT_TRUE(emptyObject.binaryEqual(asBson(object)));
     ASSERT_TRUE(emptyObject.binaryEqual(asBson(bson)));
     ASSERT_TRUE(emptyArray.binaryEqual(asBson(array)));
-    ASSERT_TRUE(emptyArray.binaryEqual(asBson(set)));
+    ASSERT_EQ(value::getArraySetView(set.value())->size(), 0u);
 }
 }  // namespace
 }  // namespace mongo::sbe

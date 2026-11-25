@@ -10,6 +10,7 @@
 #include "mongo/bson/bsontypes_util.h"
 #include "mongo/bson/oid.h"
 #include "mongo/bson/timestamp.h"
+#include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/platform/decimal128.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/time_support.h"
@@ -326,8 +327,7 @@ void appendValueToBsonArr(ArrayBuilder& builder, value::TypeTags tag, value::Val
         case value::TypeTags::bsonSymbol:
             builder.append(BSONSymbol{value::getStringOrSymbolView(tag, val)});
             break;
-        case value::TypeTags::Array:
-        case value::TypeTags::ArraySet: {
+        case value::TypeTags::Array: {
             ArrayBuilder subarrBuilder(builder.subarrayStart());
             convertToBsonArr(subarrBuilder, value::ArrayEnumerator{tag, val});
             subarrBuilder.doneFast();
@@ -382,6 +382,15 @@ void appendValueToBsonArr(ArrayBuilder& builder, value::TypeTags tag, value::Val
         case value::TypeTags::bsonCodeWScope: {
             auto cws = value::getBsonCodeWScopeView(val);
             builder.append(BSONCodeWScope{cws.code, BSONObj(cws.scope)});
+            break;
+        }
+        case value::TypeTags::ArraySet: {
+            tassert(13990201,
+                    "ArraySet must be converted to Array before materializing a BSON array element",
+                    !feature_flags::gFeatureFlagSbeArraySetExpressions.isEnabled());
+            ArrayBuilder subarrBuilder(builder.subarrayStart());
+            convertToBsonArr(subarrBuilder, value::ArrayEnumerator{tag, val});
+            subarrBuilder.doneFast();
             break;
         }
         default:
@@ -442,8 +451,7 @@ void appendValueToBsonObj(ObjBuilder& builder,
         case value::TypeTags::bsonSymbol:
             builder.appendSymbol(name, value::getStringOrSymbolView(tag, val));
             break;
-        case value::TypeTags::Array:
-        case value::TypeTags::ArraySet: {
+        case value::TypeTags::Array: {
             typename ObjBuilder::ArrayBuilder subarrBuilder(builder.subarrayStart(name));
             convertToBsonArr(subarrBuilder, value::ArrayEnumerator{tag, val});
             subarrBuilder.doneFast();
@@ -499,6 +507,15 @@ void appendValueToBsonObj(ObjBuilder& builder,
         case value::TypeTags::bsonCodeWScope: {
             auto cws = value::getBsonCodeWScopeView(val);
             builder.appendCodeWScope(name, cws.code, BSONObj(cws.scope));
+            break;
+        }
+        case value::TypeTags::ArraySet: {
+            tassert(13990202,
+                    "ArraySet must be converted to Array before materializing a BSON object field",
+                    !feature_flags::gFeatureFlagSbeArraySetExpressions.isEnabled());
+            typename ObjBuilder::ArrayBuilder subarrBuilder(builder.subarrayStart(name));
+            convertToBsonArr(subarrBuilder, value::ArrayEnumerator{tag, val});
+            subarrBuilder.doneFast();
             break;
         }
         default:

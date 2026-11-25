@@ -36,6 +36,7 @@ mongo_cc_library(
         "//src/mongo:base",
         "//src/mongo/db:sbe_values",
         "//src/mongo/db/exec/document_value",
+        "//src/mongo/db/query:query_knobs",
         "//src/mongo/util:string_listset",
     ],
 )
@@ -454,6 +455,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/exec/sbe/util:bloom_filter_test.cpp",
         "//src/mongo/db/exec/sbe/util:stage_results_printer_test.cpp",
         "//src/mongo/db/exec/sbe/values:block_test.cpp",
+        "//src/mongo/db/exec/sbe/values:bson_test.cpp",
         "//src/mongo/db/exec/sbe/values:bsoncolumn_materializer_test.cpp",
         "//src/mongo/db/exec/sbe/values:object_walk_node_scalar_test.cpp",
         "//src/mongo/db/exec/sbe/values:result_materializer_test.cpp",
@@ -490,6 +492,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/query/query_knobs:query_knob_configuration_test_util",
         "//src/mongo/db/timeseries:bucket_compression",
         "//src/mongo/unittest",
+        "//src/mongo/unittest:server_parameter_guard",
         "//src/mongo/util:pcre_wrapper",
     ],
 )

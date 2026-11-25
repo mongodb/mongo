@@ -8,6 +8,7 @@
 #include "mongo/bson/oid.h"
 #include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/exec/sbe/vm/makeobj_cursors.h"
+#include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/platform/decimal128.h"
 #include "mongo/util/assert_util.h"
 
@@ -18,6 +19,7 @@
 namespace mongo::sbe {
 namespace {
 Document convertToDocument(const value::Object& obj);
+Value convertArrayToValue(value::TagValueView view);
 }  // namespace
 
 Value convertToValue(value::TagValueView view) {
@@ -59,18 +61,7 @@ Value convertToValue(value::TagValueView view) {
             return Value(BSONSymbol(value::getStringOrSymbolView(tag, val)));
 
         case value::TypeTags::Array:
-        case value::TypeTags::ArraySet: {
-            std::vector<Value> vals;
-            auto enumerator = value::ArrayEnumerator{tag, val};
-            if (auto size = enumerator.trySize()) {
-                vals.reserve(*size);
-            }
-            while (!enumerator.atEnd()) {
-                vals.push_back(convertToValue(enumerator.getViewOfValue()));
-                enumerator.advance();
-            }
-            return Value(std::move(vals));
-        }
+            return convertArrayToValue(view);
 
         case value::TypeTags::Object:
             return Value(convertToDocument(*value::getObjectView(val)));
@@ -119,6 +110,12 @@ Value convertToValue(value::TagValueView view) {
             return Value(BSONCodeWScope(bcws.code, BSONObj(bcws.scope)));
         }
 
+        case value::TypeTags::ArraySet:
+            tassert(13990200,
+                    "ArraySet must be converted to Array before materializing a Document value",
+                    !feature_flags::gFeatureFlagSbeArraySetExpressions.isEnabled());
+            return convertArrayToValue(view);
+
         default:
             MONGO_UNREACHABLE;
     }
@@ -131,6 +128,20 @@ Document convertToDocument(const value::Object& obj) {
         doc.addField(obj.field(idx), convertToValue(obj.getAt(idx)));
     }
     return doc.freeze();
+}
+
+Value convertArrayToValue(value::TagValueView view) {
+    auto [tag, val] = view;
+    std::vector<Value> vals;
+    auto enumerator = value::ArrayEnumerator{tag, val};
+    if (auto size = enumerator.trySize()) {
+        vals.reserve(*size);
+    }
+    while (!enumerator.atEnd()) {
+        vals.push_back(convertToValue(enumerator.getViewOfValue()));
+        enumerator.advance();
+    }
+    return Value(std::move(vals));
 }
 
 BSONObj encodeObject(value::Object* obj) {

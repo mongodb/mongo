@@ -2566,8 +2566,7 @@ public:
     }
     void visit(const ExpressionSetIntersection* expr) final {
         if (expr->getChildren().size() == 0) {
-            pushExpr(
-                _b.makeConstant(sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet())));
+            pushEmptySetResult();
             return;
         }
 
@@ -2582,8 +2581,7 @@ public:
     }
     void visit(const ExpressionSetUnion* expr) final {
         if (expr->getChildren().size() == 0) {
-            pushExpr(
-                _b.makeConstant(sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet())));
+            pushEmptySetResult();
             return;
         }
 
@@ -3970,6 +3968,13 @@ private:
 
         // Build local binding tree.
         pushExpr(_b.makeLet(frameId, std::move(binds), std::move(resultExpr)));
+    }
+
+    void pushEmptySetResult() {
+        pushExpr(_b.makeConstant(sbe::value::TagValueOwned::fromRaw(
+            feature_flags::gFeatureFlagSbeArraySetExpressions.isEnabled()
+                ? sbe::value::makeNewArray()
+                : sbe::value::makeNewArraySet())));
     }
 
     /**
