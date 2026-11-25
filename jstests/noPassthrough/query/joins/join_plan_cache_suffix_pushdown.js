@@ -12,6 +12,7 @@
  */
 
 import {assertArrayEq} from "jstests/aggregation/extras/utils.js";
+import {getQueryPlanner} from "jstests/libs/query/analyze_plan.js";
 import {setNonArrayValidator} from "jstests/libs/query/join_utils.js";
 import {afterEach, beforeEach, describe, it} from "jstests/libs/mochalite.js";
 
@@ -86,6 +87,9 @@ describe("join plan cache suffix pushdown", function () {
         assert.commandWorked(this.foreign.createIndex({a: 1}));
         setNonArrayValidator(this.base, ["a", "b"]);
         setNonArrayValidator(this.foreign, ["a", "tag"]);
+        // Flush pending writes so that the collection size estimates the join optimizer costs plans
+        // with reflect the on-disk state.
+        assert.commandWorked(db.adminCommand({fsync: 1}));
 
         this.joinPrefix = [
             {$match: {a: {$gt: 0}}},
@@ -125,6 +129,10 @@ describe("join plan cache suffix pushdown", function () {
             "cache hit left a different number of suffix stages in classic than the cache miss",
         );
         assertArrayEq({actual: hit.results, expected: miss.results});
+
+        // Explain identifies the cached plan by its hash from before the suffix was pushed down.
+        const explain = this.base.explain().aggregate(pipeline);
+        assert.eq(true, getQueryPlanner(explain).winningPlan.isCached, {explain});
     });
 
     it("pushes down a partially SBE-eligible suffix on a cache hit", function () {

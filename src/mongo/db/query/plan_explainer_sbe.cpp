@@ -993,6 +993,7 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::_getPlan
         // Join optimization keeps its rejected candidates as fully built SBE plans of its own.
         for (auto&& soln : _rejectedPlansForJoinOpt) {
             auto stats = soln.stage->getStats(/*includeDebugInfo=*/true);
+            const bool isCached = _cachedPlanHash && *_cachedPlanHash == soln.soln->hash();
             auto [planStatsTree, summary] = buildPlanStatsDetails(soln.soln.get(),
                                                                   *stats,
                                                                   soln.stage.get(),
@@ -1001,7 +1002,7 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::_getPlan
                                                                   /*queryParams=*/boost::none,
                                                                   /*remotePlanInfo=*/boost::none,
                                                                   policy,
-                                                                  /*isCached=*/false,
+                                                                  isCached,
                                                                   /*usedJoinOpt=*/true,
                                                                   _estimates);
             ExplainPlanEntry entry;

@@ -683,23 +683,37 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     // Consult the join plan cache before running single-table access planning. Set iff the cache
     // is in use and the lookup missed.
     boost::optional<JoinPlanCacheMiss> cacheMiss;
-    if (canUseJoinPlanCache(qkc, hintedStrat.has_value(), expCtx->getExplain().has_value())) {
-        auto lookup = lookupInJoinPlanCache(
-            opCtx, graphOnlyMca, model, eligibleIdxs, expCtx->getQuerySettings());
-        if (auto* hit = std::get_if<JoinPlanCacheHit>(&lookup)) {
-            if (auto exec = buildExecutorFromCachedPlan(
-                    opCtx, *hit, mca, graphOnlyMca, model, eligibleIdxs, yieldPolicy, metrics)) {
-                recordJoinPlanCacheHit();
-                return JoinReorderedExecutorResult{.executor = std::move(exec),
-                                                   .model = std::move(model)};
-            }
-            // Replan from the hit's pre-trial tags: the trial may have yielded past index DDL.
-            cacheMiss = JoinPlanCacheMiss{.key = std::move(hit->key),
-                                          .collectionTags = std::move(hit->collectionTags)};
+    // Set iff explain finds an entry that the same query would use when run without explain.
+    boost::optional<size_t> cachedPlanHash;
+    if (canUseJoinPlanCache(qkc, hintedStrat.has_value())) {
+        if (expCtx->getExplain()) {
+            // Explain bypasses the cache and only peeks at it.
+            cachedPlanHash = peekJoinPlanCacheSolutionHash(
+                opCtx, graphOnlyMca, model, eligibleIdxs, expCtx->getQuerySettings());
         } else {
-            cacheMiss = std::get<JoinPlanCacheMiss>(std::move(lookup));
+            auto lookup = lookupInJoinPlanCache(
+                opCtx, graphOnlyMca, model, eligibleIdxs, expCtx->getQuerySettings());
+            if (auto* hit = std::get_if<JoinPlanCacheHit>(&lookup)) {
+                if (auto exec = buildExecutorFromCachedPlan(opCtx,
+                                                            *hit,
+                                                            mca,
+                                                            graphOnlyMca,
+                                                            model,
+                                                            eligibleIdxs,
+                                                            yieldPolicy,
+                                                            metrics)) {
+                    recordJoinPlanCacheHit();
+                    return JoinReorderedExecutorResult{.executor = std::move(exec),
+                                                       .model = std::move(model)};
+                }
+                // Replan from the hit's pre-trial tags: the trial may have yielded past index DDL.
+                cacheMiss = JoinPlanCacheMiss{.key = std::move(hit->key),
+                                              .collectionTags = std::move(hit->collectionTags)};
+            } else {
+                cacheMiss = std::get<JoinPlanCacheMiss>(std::move(lookup));
+            }
+            recordJoinPlanCacheMiss();
         }
-        recordJoinPlanCacheMiss();
     }
 
     // Initialize enumeration metrics if we're here- we don't want to do this on cache hits/
@@ -803,6 +817,10 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     uassertStatusOK(swReordered.getStatus());
     auto reordered = std::move(swReordered.getValue());
 
+    // Hash the join plan before the suffix pushdown below extends it, as the rejected plans carry
+    // no suffix. Explain and the join plan cache entry both identify the plan by this hash.
+    const size_t joinPlanHash = reordered.soln->hash();
+
     // Identify suffix stages that are eligible for SBE pushdown & consequently lower them to the
     // SBE executor with the join-reordered prefix.
     // Note: this uses the original MCA with all collections, not just the join-graph collections in
@@ -884,6 +902,7 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
                                    graphOnlyMca,
                                    expCtx->getQuerySettings());
         explainData.joinPlanCacheKeyHash = joinPlanCacheKey.hash();
+        explainData.preExtensionWinningPlanHash = joinPlanHash;
         // Sort for a deterministic explain output.
         std::ranges::sort(collectionsWithoutPageCount);
         explainData.joinCollectionsWithoutPageCount = std::move(collectionsWithoutPageCount);
@@ -907,7 +926,7 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
                                                 mca.getMainCollection()->ns(),
                                                 std::move(sbeYieldPolicy),
                                                 /*isFromPlanCache=*/false,
-                                                /*cachedPlanHash=*/false,
+                                                cachedPlanHash,
                                                 /*usedJoinOpt=*/true,
                                                 std::move(rejectedPlans),
                                                 /*remoteCursors=*/nullptr,
@@ -922,7 +941,8 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
             "Join plan cache key and collection tags must be set when the join plan cache is "
             "in use",
             cacheMiss.has_value());
-    // Explain disables the join plan cache, so a trialed plan never carries explain-only data.
+    // Explain only peeks at the join plan cache and never populates it, so a trialed plan never
+    // carries explain-only data.
     tassert(13673702,
             "A join plan that runs a baseline trial must not carry explain data",
             rejectedPlans.empty() && !maybeExplainData);
@@ -954,6 +974,7 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
         pipeline,
         std::move(reordered.cachedJoinPlan),
         reordered.baseNode,
+        joinPlanHash,
         baseline,
         candidate.stopCondition == MultiPlannerStopCondition::kStashSizeLimit,
         static_cast<size_t>(qkc.getJoinPlanCacheMaxReadsAndIntermediateRows()));

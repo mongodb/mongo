@@ -23,6 +23,8 @@
 #include <variant>
 #include <vector>
 
+#include <boost/optional/optional.hpp>
+
 // Looks up join plans in the join plan cache and inserts newly optimized plans into it.
 namespace mongo::join_ordering {
 
@@ -43,8 +45,8 @@ struct JoinPlanCacheHit {
 
 using JoinPlanCacheLookupResult = std::variant<JoinPlanCacheHit, JoinPlanCacheMiss>;
 
-/** Whether a query may consult and populate the join plan cache. */
-bool canUseJoinPlanCache(const QueryKnobConfiguration& qkc, bool hasHint, bool isExplain);
+/** Whether a query may consult and populate the join plan cache. Explain only peeks at it. */
+bool canUseJoinPlanCache(const QueryKnobConfiguration& qkc, bool hasHint);
 
 /** Returns a validated hit or a miss (evicting a stale entry). */
 JoinPlanCacheLookupResult lookupInJoinPlanCache(OperationContext* opCtx,
@@ -52,6 +54,18 @@ JoinPlanCacheLookupResult lookupInJoinPlanCache(OperationContext* opCtx,
                                                 const AggJoinModel& model,
                                                 const AvailableIndexes& perCollIdxs,
                                                 const query_settings::QuerySettings& querySettings);
+
+/**
+ * Returns the solution hash of the entry that a lookup would use, without evicting a stale entry,
+ * refreshing its tags, counting a hit or miss, or logging. Like classic explain's lookup, it still
+ * marks the entry as recently used.
+ */
+boost::optional<size_t> peekJoinPlanCacheSolutionHash(
+    OperationContext* opCtx,
+    const MultipleCollectionAccessor& graphOnlyMca,
+    const AggJoinModel& model,
+    const AvailableIndexes& perCollIdxs,
+    const query_settings::QuerySettings& querySettings);
 
 /** Increments the join plan cache hits counter. */
 void recordJoinPlanCacheHit();
@@ -140,6 +154,7 @@ void tryInsertIntoJoinPlanCache(OperationContext* opCtx,
                                 const Pipeline& pipeline,
                                 std::unique_ptr<CachedJoinPlan> cachedJoinPlan,
                                 NodeId baseNode,
+                                size_t solutionHash,
                                 const JoinPlanBaseline& baseline,
                                 bool hitStashMemoryLimit,
                                 size_t maxReadsAndIntermediateRows);

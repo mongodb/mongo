@@ -75,7 +75,8 @@ TEST_F(JoinPlanCacheInvalidationTest, MakeCollectionTagsCapturesCurrentTags) {
                                                       join_ordering::NodeId{0},
                                                       tags,
                                                       std::vector<NodeFingerprint>{},
-                                                      JoinPlanBaseline{});
+                                                      JoinPlanBaseline{},
+                                                      /*solutionHash=*/0);
     auto entryTags = entry->getCollectionTags();
     ASSERT_EQ(1, entryTags.size());
     ASSERT_EQ(coll.uuid(), entryTags[0].uuid);
@@ -92,7 +93,8 @@ TEST_F(JoinPlanCacheInvalidationTest, RefreshCollectionTagsAdoptsTheCurrentColle
                                                       join_ordering::NodeId{0},
                                                       makeCollectionTags(mca),
                                                       std::vector<NodeFingerprint>{},
-                                                      JoinPlanBaseline{});
+                                                      JoinPlanBaseline{},
+                                                      /*solutionHash=*/0);
     const auto baseVersion = entry->getCollectionTags()[0].versionTag.collectionVersion;
 
     bumpCatalogVersion(coll);
@@ -120,7 +122,8 @@ TEST_F(JoinPlanCacheInvalidationTest, RefreshCollectionTagsKeepsTheBaseline) {
                                                       join_ordering::NodeId{0},
                                                       makeCollectionTags(mca),
                                                       std::vector<NodeFingerprint>{},
-                                                      baseline);
+                                                      baseline,
+                                                      /*solutionHash=*/0);
 
     // A revalidated entry is still compared against the baseline from its first execution.
     bumpCatalogVersion(coll);
@@ -143,7 +146,8 @@ DEATH_TEST_F(
                                                       join_ordering::NodeId{0},
                                                       makeCollectionTags(mca),
                                                       std::vector<NodeFingerprint>{},
-                                                      JoinPlanBaseline{});
+                                                      JoinPlanBaseline{},
+                                                      /*solutionHash=*/0);
 
     // A refresh covering a different number of collections would mean the tags were snapshotted
     // from a different join graph than the one this entry was cached for.
@@ -161,7 +165,8 @@ TEST_F(JoinPlanCacheInvalidationTest, RefreshCollectionTagsNeverMovesAVersionBac
         std::vector<CollectionTag>{
             CollectionTag{uuid, CollectionVersionTag{.collectionVersion = 1, .sampleVersion = 0}}},
         std::vector<NodeFingerprint>{},
-        JoinPlanBaseline{});
+        JoinPlanBaseline{},
+        /*solutionHash=*/0);
 
     entry->refreshCollectionTags(std::vector<CollectionTag>{
         CollectionTag{uuid, CollectionVersionTag{.collectionVersion = 6, .sampleVersion = 0}}});
@@ -188,7 +193,8 @@ TEST_F(JoinPlanCacheInvalidationTest, RefreshCollectionTagsPairsUpTagsByUuid) {
                                                       join_ordering::NodeId{0},
                                                       cachedTags,
                                                       std::vector<NodeFingerprint>{},
-                                                      JoinPlanBaseline{});
+                                                      JoinPlanBaseline{},
+                                                      /*solutionHash=*/0);
 
     // The same two collections, reversed, each with a bumped version.
     std::vector<CollectionTag> refreshedTags{
@@ -221,7 +227,8 @@ DEATH_TEST_F(JoinPlanCacheInvalidationDeathTest,
                                                       join_ordering::NodeId{0},
                                                       makeCollectionTags(mca),
                                                       std::vector<NodeFingerprint>{},
-                                                      JoinPlanBaseline{});
+                                                      JoinPlanBaseline{},
+                                                      /*solutionHash=*/0);
 
     // Right number of tags, wrong collection: with nothing to pair the incoming tag up with, the
     // versions of one collection must never end up recorded against another.

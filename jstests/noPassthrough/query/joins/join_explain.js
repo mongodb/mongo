@@ -314,6 +314,39 @@ assert.commandWorked(coll2.createIndex({b: 1}));
 assert.commandWorked(coll3.createIndex({c: 1}));
 runTest(pipeline, true /* expectRejected */);
 
+// Cache an all-NLJ plan, then let explain pick a cheaper winner and keep every plan of the final
+// subset as rejected: the NLJ plan is the one rejected plan that explain reports as cached.
+{
+    const twoWayPipeline = pipeline.slice(0, 3);
+    assert.commandWorked(conn.adminCommand({setParameter: 1, internalJoinMethod: "NLJ"}));
+    coll1.aggregate(twoWayPipeline).toArray();
+    assert.commandWorked(
+        conn.adminCommand({
+            setParameter: 1,
+            internalJoinMethod: "any",
+            internalMinAllPlansEnumerationSubsetLevel: 0,
+        }),
+    );
+
+    const explain = coll1.explain().aggregate(twoWayPipeline);
+    assert.eq(false, getQueryPlanner(explain).winningPlan.isCached, {explain});
+    const cachedPlans = getRejectedPlans(explain).filter((plan) => plan.isCached);
+    assert.eq(1, cachedPlans.length, {explain});
+    const cachedJoinStages = getAllPlanStages(cachedPlans[0].queryPlan).filter(
+        plannerStageIsJoinOptNode,
+    );
+    assert.eq(
+        [JoinOptStage.kNestedLoopJoin],
+        cachedJoinStages.map((stage) => stage.stage),
+        {explain},
+    );
+
+    assert.commandWorked(
+        conn.adminCommand({setParameter: 1, internalMinAllPlansEnumerationSubsetLevel: 64}),
+    );
+    assert.commandWorked(conn.adminCommand({clearJoinPlanCache: 1}));
+}
+
 // Test joinCostComponents explain output (enableDetailedJoinExplain query knob).
 {
     // Verify that when the knob is OFF, joinCostComponents is absent (default behaviour).

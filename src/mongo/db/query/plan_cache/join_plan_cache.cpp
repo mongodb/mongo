@@ -159,7 +159,8 @@ JoinPlanCacheEntry::JoinPlanCacheEntry(std::unique_ptr<CachedJoinPlan> joinTree,
                                        join_ordering::NodeId baseNode,
                                        std::vector<CollectionTag> collections,
                                        std::vector<NodeFingerprint> nodeFingerprints,
-                                       JoinPlanBaseline baseline)
+                                       JoinPlanBaseline baseline,
+                                       size_t solutionHash)
     : estimatedEntrySizeBytes(
           sizeof(JoinPlanCacheEntry) + (joinTree ? joinTree->estimateObjectSizeInBytes() : 0) +
           container_size_helper::estimateObjectSizeInBytes(collections) +
@@ -171,6 +172,7 @@ JoinPlanCacheEntry::JoinPlanCacheEntry(std::unique_ptr<CachedJoinPlan> joinTree,
       baseNode(baseNode),
       nodeFingerprints(std::move(nodeFingerprints)),
       baseline(baseline),
+      solutionHash(solutionHash),
       _collections(std::move(collections)) {}
 
 BSONObj JoinPlanBaseline::toBSON() const {

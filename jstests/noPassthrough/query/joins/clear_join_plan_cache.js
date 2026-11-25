@@ -12,6 +12,7 @@
  * ]
  */
 
+import {getQueryPlanner} from "jstests/libs/query/analyze_plan.js";
 import {joinOptUsed} from "jstests/libs/query/join_utils.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
@@ -106,11 +107,16 @@ describe("clearJoinPlanCache", function () {
     });
 
     it("clears a populated cache", function () {
+        const isWinningPlanCached = () =>
+            getQueryPlanner(this.baseColl.explain().aggregate(this.pipeline)).winningPlan.isCached;
+
         populateCache(this.baseColl, this.pipeline);
         assert.eq(1, this.dumpJoinPlanCacheStats().length);
+        assert.eq(true, isWinningPlanCached());
 
         assert.commandWorked(this.clearJoinPlanCache());
         assert.eq([], this.dumpJoinPlanCacheStats());
+        assert.eq(false, isWinningPlanCached());
     });
 
     it("clears every entry, not just one", function () {

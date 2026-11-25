@@ -67,6 +67,9 @@ auto& joinPlanCacheReplans = *MetricBuilder<Counter64>{"query.planCache.join.rep
  * 'planCacheKeyHex' is an output parameter, left empty on the fast 'kCurrent' path and otherwise
  * filled lazily with the formatted plan cache key once a log line fires.
  *
+ * With 'readOnly', neither logs why the entry is stale nor adopts the current version tags, so the
+ * entry and the log are left untouched.
+ *
  * A bumped collection version alone is not enough to reject the entry. The DDL responsible may have
  * touched an index this plan could never use, or one it considered but did not choose; neither can
  * change which plan the optimizer would pick now. The per-node index fingerprints tell the two
@@ -77,7 +80,8 @@ bool validateCacheEntry(JoinPlanCacheEntry& hit,
                         const AggJoinModel& model,
                         const AvailableIndexes& perCollIdxs,
                         const JoinPlanCacheKey& cacheKey,
-                        std::string& planCacheKeyHex) {
+                        std::string& planCacheKeyHex,
+                        bool readOnly) {
     auto cachedTags = hit.getCollectionTags();
     auto validation = classifyCollectionTags(cachedTags, graphOnlyMca);
 
@@ -97,7 +101,7 @@ bool validateCacheEntry(JoinPlanCacheEntry& hit,
             return true;
         case CollectionTagStatus::kStale:
             // A stale tag can mean a dropped collection or a sample refresh.
-            if (validation.droppedCollectionUuid) {
+            if (validation.droppedCollectionUuid && !readOnly) {
                 LOGV2(12926600,
                       "Join plan cache entry references a collection which no longer exists",
                       "planCacheKey"_attr = getPlanCacheKeyHex(),
@@ -106,10 +110,12 @@ bool validateCacheEntry(JoinPlanCacheEntry& hit,
             }
             return false;
         case CollectionTagStatus::kNeedsIndexRevalidation:
-            LOGV2_DEBUG(13445403,
-                        5,
-                        "the entry against the current indexes",
-                        "planCacheKey"_attr = getPlanCacheKeyHex());
+            if (!readOnly) {
+                LOGV2_DEBUG(13445403,
+                            5,
+                            "the entry against the current indexes",
+                            "planCacheKey"_attr = getPlanCacheKeyHex());
+            }
             break;
     }
 
@@ -121,6 +127,9 @@ bool validateCacheEntry(JoinPlanCacheEntry& hit,
         model.getGraph(), model.getResolvedPaths(), perCollIdxs, *hit.joinTree);
     for (size_t node = 0; node < hit.nodeFingerprints.size(); ++node) {
         if (!canReuseNodeFingerprint(hit.nodeFingerprints[node], currentFingerprints[node])) {
+            if (readOnly) {
+                return false;
+            }
             LOGV2(13036802,
                   "Join plan cache entry invalidated by a DDL",
                   "planCacheKey"_attr = getPlanCacheKeyHex(),
@@ -138,6 +147,10 @@ bool validateCacheEntry(JoinPlanCacheEntry& hit,
                       static_cast<int>(currentFingerprints[node].relevantIndexHashes.size()));
             return false;
         }
+    }
+
+    if (readOnly) {
+        return true;
     }
 
     // The catalog change either left the relevant indexes untouched or only dropped ones this plan
@@ -173,7 +186,13 @@ std::shared_ptr<JoinPlanCacheEntry> lookupValidEntry(OperationContext* opCtx,
     // validateCacheEntry fills 'planCacheKeyHex' lazily while deciding the entry is stale, so the
     // failure path below reuses it instead of hashing the key a second time.
     std::string planCacheKeyHex;
-    if (validateCacheEntry(*hit, graphOnlyMca, model, perCollIdxs, cacheKey, planCacheKeyHex)) {
+    if (validateCacheEntry(*hit,
+                           graphOnlyMca,
+                           model,
+                           perCollIdxs,
+                           cacheKey,
+                           planCacheKeyHex,
+                           /*readOnly=*/false)) {
         return hit;
     }
 
@@ -217,9 +236,9 @@ std::unique_ptr<TrialRunTracker> makeReplanningTracker(const JoinPlanBaseline& b
 }
 }  // namespace
 
-bool canUseJoinPlanCache(const QueryKnobConfiguration& qkc, bool hasHint, bool isExplain) {
+bool canUseJoinPlanCache(const QueryKnobConfiguration& qkc, bool hasHint) {
     return !hasHint && qkc.getJoinReorderMode() != JoinReorderModeEnum::kRandom &&
-        qkc.getEnableJoinPlanCache() && !isExplain;
+        qkc.getEnableJoinPlanCache();
 }
 
 JoinPlanCacheLookupResult lookupInJoinPlanCache(
@@ -241,6 +260,24 @@ JoinPlanCacheLookupResult lookupInJoinPlanCache(
     }
     return JoinPlanCacheMiss{.key = std::move(cacheKey),
                              .collectionTags = std::move(collectionTags)};
+}
+
+boost::optional<size_t> peekJoinPlanCacheSolutionHash(
+    OperationContext* opCtx,
+    const MultipleCollectionAccessor& graphOnlyMca,
+    const AggJoinModel& model,
+    const AvailableIndexes& perCollIdxs,
+    const query_settings::QuerySettings& querySettings) {
+    auto cacheKey = makeJoinPlanCacheKey(
+        opCtx, model.getGraph(), model.getResolvedPaths(), graphOnlyMca, querySettings);
+    auto hit = JoinPlanCache::get(opCtx->getServiceContext()).lookup(cacheKey);
+    std::string planCacheKeyHex;
+    if (hit &&
+        validateCacheEntry(
+            *hit, graphOnlyMca, model, perCollIdxs, cacheKey, planCacheKeyHex, /*readOnly=*/true)) {
+        return hit->solutionHash;
+    }
+    return boost::none;
 }
 
 void recordJoinPlanCacheHit() {
@@ -386,6 +423,7 @@ void tryInsertIntoJoinPlanCache(OperationContext* opCtx,
                                 const Pipeline& pipeline,
                                 std::unique_ptr<CachedJoinPlan> cachedJoinPlan,
                                 NodeId baseNode,
+                                size_t solutionHash,
                                 const JoinPlanBaseline& baseline,
                                 bool hitStashMemoryLimit,
                                 size_t maxReadsAndIntermediateRows) {
@@ -436,8 +474,12 @@ void tryInsertIntoJoinPlanCache(OperationContext* opCtx,
     const NamespaceString baseNss = model.getGraph().getNode(baseNode).collectionName;
     const auto logVersions = collectionVersionsForLog(currentTags);
 
-    auto entry = std::make_unique<JoinPlanCacheEntry>(
-        std::move(cachedJoinPlan), baseNode, currentTags, std::move(fingerprints), baseline);
+    auto entry = std::make_unique<JoinPlanCacheEntry>(std::move(cachedJoinPlan),
+                                                      baseNode,
+                                                      currentTags,
+                                                      std::move(fingerprints),
+                                                      baseline,
+                                                      solutionHash);
     const BSONObj planShapeForLog = entry->joinTree ? entry->joinTree->toBSONForLog() : BSONObj();
     const long long estimatedSizeBytes = static_cast<long long>(entry->estimatedEntrySizeBytes);
     const size_t numEntriesEvicted =

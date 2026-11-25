@@ -25,7 +25,8 @@ std::unique_ptr<JoinPlanCacheEntry> makeEntry(JoinPlanBaseline baseline = {}) {
                                                 join_ordering::NodeId{0},
                                                 std::vector<CollectionTag>{},
                                                 std::vector<NodeFingerprint>{},
-                                                baseline);
+                                                baseline,
+                                                /*solutionHash=*/0);
 }
 
 std::unique_ptr<CachedJoinPlan> makeComplexTree(
@@ -202,17 +203,20 @@ TEST(JoinPlanCacheTest, GetComplexEntry) {
 
     const JoinPlanBaseline baseline{
         .numReads = 5, .numIntermediateRows = 9, .spilled = true, .numResults = 2};
+    const size_t solutionHash = 42;
     auto entry = std::make_unique<JoinPlanCacheEntry>(makeComplexTree(),
                                                       join_ordering::NodeId{0},
                                                       std::vector<CollectionTag>{},
                                                       std::vector<NodeFingerprint>{},
-                                                      baseline);
+                                                      baseline,
+                                                      solutionHash);
     const JoinPlanCacheEntry* rawPtr = entry.get();
     cache.put(makeTestKey("key"), std::move(entry));
 
     auto result = cache.lookup(makeTestKey("key"));
     ASSERT_EQ(rawPtr, result.get());
     ASSERT_BSONOBJ_EQ(baseline.toBSON(), result->baseline.toBSON());
+    ASSERT_EQ(solutionHash, result->solutionHash);
 }
 
 TEST(JoinPlanCacheSizeTest, TrivialEntrySizeIsSizeofEntry) {
@@ -229,7 +233,8 @@ TEST(JoinPlanCacheSizeTest, AccessPathLeafSize) {
         join_ordering::NodeId{0},
         std::vector<CollectionTag>{},
         std::vector<NodeFingerprint>{},
-        JoinPlanBaseline{});
+        JoinPlanBaseline{},
+        /*solutionHash=*/0);
 
     // A default SolutionCacheData has a null tree, so its footprint is just its own sizeof.
     const size_t expected =
@@ -243,7 +248,8 @@ TEST(JoinPlanCacheSizeTest, ComplexTreeLargerThanLeaf) {
                                                              join_ordering::NodeId{0},
                                                              std::vector<CollectionTag>{},
                                                              std::vector<NodeFingerprint>{},
-                                                             JoinPlanBaseline{});
+                                                             JoinPlanBaseline{},
+                                                             /*solutionHash=*/0);
     auto leafEntry = std::make_unique<JoinPlanCacheEntry>(
         std::make_unique<CachedJoinPlan>(CachedAccessPath{
             .nodeId = 0,
@@ -252,7 +258,8 @@ TEST(JoinPlanCacheSizeTest, ComplexTreeLargerThanLeaf) {
         join_ordering::NodeId{0},
         std::vector<CollectionTag>{},
         std::vector<NodeFingerprint>{},
-        JoinPlanBaseline{});
+        JoinPlanBaseline{},
+        /*solutionHash=*/0);
 
     // The complex tree contains two access-path leaves plus a join node and predicate, so it must
     // be strictly larger than a single leaf.
@@ -265,14 +272,16 @@ TEST(JoinPlanCacheSizeTest, RelevantIndexHashesIncreaseSize) {
                                              join_ordering::NodeId{0},
                                              std::vector<CollectionTag>{},
                                              std::vector<NodeFingerprint>{NodeFingerprint{}},
-                                             JoinPlanBaseline{});
+                                             JoinPlanBaseline{},
+                                             /*solutionHash=*/0);
 
     auto withHashes = std::make_unique<JoinPlanCacheEntry>(
         makeComplexTree(),
         join_ordering::NodeId{0},
         std::vector<CollectionTag>{},
         std::vector<NodeFingerprint>{NodeFingerprint{.relevantIndexHashes = {2, 3, 4}}},
-        JoinPlanBaseline{});
+        JoinPlanBaseline{},
+        /*solutionHash=*/0);
 
     ASSERT_GT(withHashes->estimatedEntrySizeBytes, baseline->estimatedEntrySizeBytes);
 }
@@ -282,7 +291,8 @@ TEST(JoinPlanCacheSizeTest, LongerFieldPathIncreasesSize) {
                                                          join_ordering::NodeId{0},
                                                          std::vector<CollectionTag>{},
                                                          std::vector<NodeFingerprint>{},
-                                                         JoinPlanBaseline{});
+                                                         JoinPlanBaseline{},
+                                                         /*solutionHash=*/0);
 
     auto longFieldTree = makeComplexTree();
     std::get<CachedJoinNode>(longFieldTree->node).joinPredicates[0].leftField =
@@ -291,7 +301,8 @@ TEST(JoinPlanCacheSizeTest, LongerFieldPathIncreasesSize) {
                                                                join_ordering::NodeId{0},
                                                                std::vector<CollectionTag>{},
                                                                std::vector<NodeFingerprint>{},
-                                                               JoinPlanBaseline{});
+                                                               JoinPlanBaseline{},
+                                                               /*solutionHash=*/0);
 
     ASSERT_GT(longFieldEntry->estimatedEntrySizeBytes, baseline->estimatedEntrySizeBytes);
 }
@@ -302,7 +313,8 @@ TEST(JoinPlanCacheSizeTest, AdditionalPredicateIncreasesSize) {
                                              join_ordering::NodeId{0},
                                              std::vector<CollectionTag>{},
                                              std::vector<NodeFingerprint>{},
-                                             JoinPlanBaseline{});
+                                             JoinPlanBaseline{},
+                                             /*solutionHash=*/0);
 
     // Validate join predicates contribute to size.
     auto extraJoinPredTree = makeComplexTree(join_ordering::JoinMethod::INLJ);
@@ -316,7 +328,8 @@ TEST(JoinPlanCacheSizeTest, AdditionalPredicateIncreasesSize) {
                                                                    join_ordering::NodeId{0},
                                                                    std::vector<CollectionTag>{},
                                                                    std::vector<NodeFingerprint>{},
-                                                                   JoinPlanBaseline{});
+                                                                   JoinPlanBaseline{},
+                                                                   /*solutionHash=*/0);
     ASSERT_GT(extraJoinPredEntry->estimatedEntrySizeBytes, baseline->estimatedEntrySizeBytes);
 
     // Validate probe predicates contribute to size.
@@ -337,7 +350,8 @@ TEST(JoinPlanCacheSizeTest, AdditionalPredicateIncreasesSize) {
                                                                join_ordering::NodeId{0},
                                                                std::vector<CollectionTag>{},
                                                                std::vector<NodeFingerprint>{},
-                                                               JoinPlanBaseline{});
+                                                               JoinPlanBaseline{},
+                                                               /*solutionHash=*/0);
 
     ASSERT_GT(extraPredEntry->estimatedEntrySizeBytes, extraJoinPredEntry->estimatedEntrySizeBytes);
 }
@@ -348,7 +362,8 @@ TEST(JoinPlanCacheSizeTest, LongerInljIndexNameIncreasesSize) {
         join_ordering::NodeId{0},
         std::vector<CollectionTag>{},
         std::vector<NodeFingerprint>{},
-        JoinPlanBaseline{});
+        JoinPlanBaseline{},
+        /*solutionHash=*/0);
     auto longEntry = std::make_unique<JoinPlanCacheEntry>(
         std::make_unique<CachedJoinPlan>(CachedInljNode{
             .nodeId = 0,
@@ -356,7 +371,8 @@ TEST(JoinPlanCacheSizeTest, LongerInljIndexNameIncreasesSize) {
         join_ordering::NodeId{0},
         std::vector<CollectionTag>{},
         std::vector<NodeFingerprint>{},
-        JoinPlanBaseline{});
+        JoinPlanBaseline{},
+        /*solutionHash=*/0);
 
     ASSERT_GT(longEntry->estimatedEntrySizeBytes, shortEntry->estimatedEntrySizeBytes);
 }
@@ -366,14 +382,16 @@ TEST(JoinPlanCacheSizeTest, NodeFingerprintsIncreaseSize) {
                                                          join_ordering::NodeId{0},
                                                          std::vector<CollectionTag>{},
                                                          std::vector<NodeFingerprint>{},
-                                                         JoinPlanBaseline{});
+                                                         JoinPlanBaseline{},
+                                                         /*solutionHash=*/0);
     auto fingerprinted = std::make_unique<JoinPlanCacheEntry>(
         makeComplexTree(),
         join_ordering::NodeId{0},
         std::vector<CollectionTag>{},
         std::vector<NodeFingerprint>{NodeFingerprint{.relevantIndexHashes = {1}},
                                      NodeFingerprint{.relevantIndexHashes = {2}}},
-        JoinPlanBaseline{});
+        JoinPlanBaseline{},
+        /*solutionHash=*/0);
 
     ASSERT_GTE(fingerprinted->estimatedEntrySizeBytes - baseline->estimatedEntrySizeBytes,
                2 * sizeof(NodeFingerprint));
@@ -384,13 +402,15 @@ TEST(JoinPlanCacheSizeTest, CollectionTagsIncreaseSize) {
                                                          join_ordering::NodeId{0},
                                                          std::vector<CollectionTag>{},
                                                          std::vector<NodeFingerprint>{},
-                                                         JoinPlanBaseline{});
+                                                         JoinPlanBaseline{},
+                                                         /*solutionHash=*/0);
     auto tagged = std::make_unique<JoinPlanCacheEntry>(
         makeComplexTree(),
         join_ordering::NodeId{0},
         std::vector<CollectionTag>{CollectionTag{UUID::gen(), CollectionVersionTag{}}},
         std::vector<NodeFingerprint>{},
-        JoinPlanBaseline{});
+        JoinPlanBaseline{},
+        /*solutionHash=*/0);
 
     ASSERT_GTE(tagged->estimatedEntrySizeBytes - baseline->estimatedEntrySizeBytes,
                sizeof(CollectionTag));
@@ -403,7 +423,8 @@ TEST(JoinPlanCacheSizeTest, BudgetEstimatorSumsEntryAndKey) {
                                              join_ordering::NodeId{0},
                                              std::vector<CollectionTag>{},
                                              std::vector<NodeFingerprint>{},
-                                             JoinPlanBaseline{});
+                                             JoinPlanBaseline{},
+                                             /*solutionHash=*/0);
 
     const JoinPlanCacheKey key{"some-encoded-shape", query_settings::QuerySettings{}};
     ASSERT_EQ(entry->estimatedEntrySizeBytes + key.keySizeInBytes(), estimator(key, entry));
@@ -419,7 +440,8 @@ TEST(JoinPlanCacheSizeTest, EstimateIsDeterministic) {
                                                       join_ordering::NodeId{0},
                                                       std::vector<CollectionTag>{},
                                                       std::vector<NodeFingerprint>{},
-                                                      JoinPlanBaseline{});
+                                                      JoinPlanBaseline{},
+                                                      /*solutionHash=*/0);
     ASSERT_EQ(entry->joinTree->estimateObjectSizeInBytes(),
               entry->joinTree->estimateObjectSizeInBytes());
 }
@@ -600,7 +622,8 @@ TEST(JoinPlanCacheStatsTest, SerializesBaseNodeAndSizeAndKeyHash) {
                                                       join_ordering::NodeId{7},
                                                       std::vector<CollectionTag>{},
                                                       std::vector<NodeFingerprint>{},
-                                                      JoinPlanBaseline{});
+                                                      JoinPlanBaseline{},
+                                                      /*solutionHash=*/0);
     const auto expectedSize = static_cast<long long>(entry->estimatedEntrySizeBytes);
 
     BSONObj obj = joinPlanCacheEntryToBSON(makeTestKey("some-encoded-shape"), *entry);
@@ -618,7 +641,8 @@ TEST(JoinPlanCacheStatsTest, SerializesComplexPlanTree) {
                                                       join_ordering::NodeId{0},
                                                       std::vector<CollectionTag>{},
                                                       std::vector<NodeFingerprint>{},
-                                                      JoinPlanBaseline{});
+                                                      JoinPlanBaseline{},
+                                                      /*solutionHash=*/0);
 
     BSONObj obj = joinPlanCacheEntryToBSON(makeTestKey("key"), *entry);
     ASSERT_TRUE(obj.hasField("plan"));
@@ -639,7 +663,8 @@ TEST(JoinPlanCacheStatsTest, SerializesComplexInljPlanTree) {
                                              join_ordering::NodeId{0},
                                              std::vector<CollectionTag>{},
                                              std::vector<NodeFingerprint>{},
-                                             JoinPlanBaseline{});
+                                             JoinPlanBaseline{},
+                                             /*solutionHash=*/0);
 
     BSONObj obj = joinPlanCacheEntryToBSON(makeTestKey("key"), *entry);
     ASSERT_TRUE(obj.hasField("plan"));
@@ -663,7 +688,8 @@ TEST(JoinPlanCacheStatsTest, SerializesCollectionTags) {
                                                       join_ordering::NodeId{0},
                                                       std::move(tags),
                                                       std::vector<NodeFingerprint>{},
-                                                      JoinPlanBaseline{});
+                                                      JoinPlanBaseline{},
+                                                      /*solutionHash=*/0);
 
     BSONObj obj = joinPlanCacheEntryToBSON(makeTestKey("key"), *entry);
     auto collections = obj["collections"].Array();

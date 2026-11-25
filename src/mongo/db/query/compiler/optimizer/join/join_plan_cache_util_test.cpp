@@ -92,23 +92,18 @@ protected:
 
 TEST_F(CanUseJoinPlanCacheTest, UsedWhenEnabled) {
     QueryKnobGuardForTest enabled{_opCtx.get(), "internalEnableJoinPlanCache", true};
-    ASSERT_TRUE(canUseJoinPlanCache(qkc(), /*hasHint=*/false, /*isExplain=*/false));
+    ASSERT_TRUE(canUseJoinPlanCache(qkc(), /*hasHint=*/false));
 }
 
 TEST_F(CanUseJoinPlanCacheTest, NotUsedWithHint) {
     QueryKnobGuardForTest enabled{_opCtx.get(), "internalEnableJoinPlanCache", true};
-    ASSERT_FALSE(canUseJoinPlanCache(qkc(), /*hasHint=*/true, /*isExplain=*/false));
-}
-
-TEST_F(CanUseJoinPlanCacheTest, NotUsedForExplain) {
-    QueryKnobGuardForTest enabled{_opCtx.get(), "internalEnableJoinPlanCache", true};
-    ASSERT_FALSE(canUseJoinPlanCache(qkc(), /*hasHint=*/false, /*isExplain=*/true));
+    ASSERT_FALSE(canUseJoinPlanCache(qkc(), /*hasHint=*/true));
 }
 
 TEST_F(CanUseJoinPlanCacheTest, NotUsedInRandomReorderMode) {
     QueryKnobGuardForTest enabled{_opCtx.get(), "internalEnableJoinPlanCache", true};
     QueryKnobGuardForTest random{_opCtx.get(), "internalJoinReorderMode", "random"};
-    ASSERT_FALSE(canUseJoinPlanCache(qkc(), /*hasHint=*/false, /*isExplain=*/false));
+    ASSERT_FALSE(canUseJoinPlanCache(qkc(), /*hasHint=*/false));
 }
 
 }  // namespace

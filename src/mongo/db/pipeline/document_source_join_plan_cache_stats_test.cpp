@@ -63,7 +63,8 @@ std::unique_ptr<JoinPlanCacheEntry> makeCacheEntry() {
                                                 join_ordering::NodeId{0},
                                                 std::vector<CollectionTag>{},
                                                 std::vector<NodeFingerprint>{},
-                                                JoinPlanBaseline{});
+                                                JoinPlanBaseline{},
+                                                /*solutionHash=*/0);
 }
 
 NamespaceString adminCollectionlessNss() {

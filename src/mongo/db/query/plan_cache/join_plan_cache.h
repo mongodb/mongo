@@ -161,7 +161,8 @@ struct JoinPlanCacheEntry {
                        join_ordering::NodeId baseNode,
                        std::vector<CollectionTag> collections,
                        std::vector<NodeFingerprint> nodeFingerprints,
-                       JoinPlanBaseline baseline);
+                       JoinPlanBaseline baseline,
+                       size_t solutionHash);
 
     // Estimated memory footprint of this entry. Declared first so it can be computed from the
     // constructor's arguments before they are moved into the members below.
@@ -179,6 +180,10 @@ struct JoinPlanCacheEntry {
 
     // The replanning baseline, recorded from the plan's first execution.
     const JoinPlanBaseline baseline;
+
+    // QuerySolution hash of the cached plan, taken before any pipeline suffix is pushed down onto
+    // it. Explain compares it against the hashes of its own plans to report 'isCached'.
+    const size_t solutionHash;
 
     /*
      * Returns a copy of this entry's collection tags. A copy rather than a reference because the
