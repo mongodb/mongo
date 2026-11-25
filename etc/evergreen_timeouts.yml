@@ -18,11 +18,18 @@ overrides:
     - task: aggregation_blockprocessing_fuzzer
       exec_timeout: 600 # 10 hours
 
+  amazon_linux2023_arm64_static-join-optimization-query-patch-only:
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
+
   enterprise-amazon-linux2023-arm64-all-feature-flags:
     - task: multi_shard_multi_stmt_txn_jscore_passthrough_rate_limited
       exec_timeout: 180 # 3 hours
     - task: sharded_collections_jscore_passthrough_rate_limited
       exec_timeout: 180 # 3 hours
+    # The computed idle timeout underestimates these suites' runtime (BF-47361).
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
 
   # The historic per-test runtimes vastly underestimate these suites because most of their runtime
   # comes from the DisaggPeriodicPITRestore hook, which is not accounted for at the test level.
@@ -33,6 +40,22 @@ overrides:
     - task: ^disagg_backup_restore_jscore_passthrough_ese_rotation$
       exec_timeout: 80 # 1 hour 20 minutes
       idle_timeout: 16
+
+  enterprise-amazon-linux2023-arm64-all-feature-flags-extra-system-deps-sharded-clusters:
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
+
+  enterprise-amazon-linux2023-arm64-all-feature-flags-mfp:
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
+
+  enterprise-amazon-linux2023-arm64-all-feature-flags-required-query-patch-only:
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
+
+  enterprise-amazon-linux2023-arm64-all-feature-flags-with-extensions:
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
 
   enterprise-amazon-linux2023-arm64-disagg-no-feature-flags-extra-system-deps:
     - task: ^disagg_backup_restore_jscore_passthrough$
@@ -143,11 +166,21 @@ overrides:
     - task: aggregation_blockprocessing_fuzzer
       exec_timeout: 600 # 10 hours
 
+  enterprise-rhel-8-64-bit-dynamic-all-feature-flags:
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
+
+  enterprise-rhel-8-64-bit-dynamic-all-non-rollback-feature-flags:
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
+
   enterprise-rhel-8-64-bit-dynamic-classic-engine:
     - task: aggregation_blockprocessing_fuzzer
       exec_timeout: 600 # 10 hours
     - task: change_stream_optimization_fuzzer
       exec_timeout: 600 # 10 hours
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
 
   enterprise-rhel-8-64-bit-dynamic-classic-engine-all-feature-flags-fuzzers:
     - task: aggregation_blockprocessing_fuzzer
@@ -162,6 +195,8 @@ overrides:
   enterprise-rhel-8-64-bit-inmem:
     - task: change_stream_optimization_fuzzer
       exec_timeout: 600 # 10 hours
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
 
   enterprise-rhel-8-arm64:
     - task: aggregation_blockprocessing_fuzzer
@@ -270,6 +305,10 @@ overrides:
   enterprise-suse16-64:
     - task: aggregation_blockprocessing_fuzzer
       exec_timeout: 600 # 10 hours
+
+  linux-64-debug-wtdevelop:
+    - task: change_streams_sharding_fsm.*_watch_cluster
+      idle_timeout: 10
 
   linux-arm64-debug-required:
     - task: sharded_collections_jscore_passthrough_rate_limited
