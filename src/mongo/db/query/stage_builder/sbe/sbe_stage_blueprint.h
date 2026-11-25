@@ -1031,8 +1031,8 @@ struct SbBlueprintHashAgg {
  * StreamingAggStage (streaming group-by aggregation over input that is clustered by
  * 'clusterKeySlots'). 'groupBySlots' must already be de-duplicated, and 'clusterKeySlots' holds one
  * slot per entry of 'groupBySlots'. The stage exposes the group-by keys above it through
- * 'groupByOutSlots', parallel to 'groupBySlots'. The accumulators are shared with HashAggStage, but
- * the stage never spills, so their merge expressions and spill slots are never evaluated.
+ * 'groupByOutSlots', parallel to 'groupBySlots'. The accumulators must use compact implementations,
+ * shared with CompactHashAggStage. The stage never spills or evaluates merge expressions.
  */
 struct SbBlueprintStreamingAgg {
     SbBlueprintNodeIdx child;
@@ -1047,7 +1047,6 @@ struct SbBlueprintStreamingAgg {
         out.add(groupByOutSlots);
         for (const auto& acc : accumulators) {
             out.add(acc.outSlot);
-            out.add(acc.spillSlot);
         }
     }
 

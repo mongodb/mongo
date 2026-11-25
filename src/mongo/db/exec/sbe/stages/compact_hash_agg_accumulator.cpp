@@ -25,6 +25,15 @@ value::TagValueView countResult(uint64_t count) {
 
 }  // namespace
 
+CompactStateLayout buildLayout(
+    const std::vector<std::unique_ptr<CompactHashAggAccumulator>>& accumulators) {
+    CompactStateLayout layout;
+    for (auto&& accumulator : accumulators) {
+        accumulator->addState(layout);
+    }
+    return layout;
+}
+
 void CompactHashAggAccumulator::prepare(CompileCtx& ctx) {
     if (_inputExpr) {
         _inputCode = _inputExpr->compile(ctx);

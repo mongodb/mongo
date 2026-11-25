@@ -416,48 +416,31 @@ void checkStreamingAgg(SlotMembershipChecker& c) {
     auto groupByOut = c.slot();
     auto clusterKey = c.slot();
     auto collator = c.slot();
-    auto compiledOut = c.slot();
-    auto compiledSpill = c.slot();
-    auto [init, initSlot] = c.expr();
-    auto [agg, aggSlot] = c.expr();
-    auto [merge, mergeSlot] = c.expr();
-    auto nativeOut = c.slot();
-    auto nativeSpill = c.slot();
-    auto [transform, transformSlot] = c.expr();
-    auto minNOut = c.slot();
-    auto minNSpill = c.slot();
-    auto [minNTransform, minNTransformSlot] = c.expr();
-    auto [maxSize, maxSizeSlot] = c.expr();
+    auto sumOut = c.slot();
+    auto sumSpill = c.slot();
+    auto [sumInput, sumInputSlot] = c.expr();
+    auto pushOut = c.slot();
+    auto pushSpill = c.slot();
+    auto [pushInput, pushInputSlot] = c.expr();
     SbBlueprintStreamingAgg streamingAgg;
     streamingAgg.groupBySlots = {groupBy};
     streamingAgg.groupByOutSlots = {groupByOut};
     streamingAgg.clusterKeySlots = {clusterKey};
     streamingAgg.collatorSlot = collator;
     streamingAgg.accumulators.emplace_back(
-        compiledOut,
-        compiledSpill,
-        SbHashAggCompiledAccumulator{std::move(init), std::move(agg), std::move(merge)});
+        sumOut,
+        sumSpill,
+        SbHashAggSinglePurposeScalarAccumulator<sbe::CompactSumHashAggAccumulatorTerminal>{
+            std::move(sumInput)});
     streamingAgg.accumulators.emplace_back(
-        nativeOut,
-        nativeSpill,
-        SbHashAggSinglePurposeScalarAccumulator<sbe::AddToSetHashAggAccumulator>{
-            std::move(transform)});
-    streamingAgg.accumulators.emplace_back(
-        minNOut,
-        minNSpill,
-        SbHashAggMinMaxNAccumulator<sbe::MinNHashAggAccumulator>{
-            std::move(minNTransform), std::move(maxSize), 0 /* memLimit */});
+        pushOut,
+        pushSpill,
+        SbHashAggSinglePurposeScalarAccumulator<sbe::CompactPushHashAggAccumulator>{
+            std::move(pushInput)});
+    // Streaming aggregation does not bind or read the unused spill slots.
     c.check(streamingAgg,
-            {groupByOut, compiledOut, compiledSpill, nativeOut, nativeSpill, minNOut, minNSpill},
-            {groupBy,
-             clusterKey,
-             collator,
-             initSlot,
-             aggSlot,
-             mergeSlot,
-             transformSlot,
-             minNTransformSlot,
-             maxSizeSlot});
+            {groupByOut, sumOut, pushOut},
+            {groupBy, clusterKey, collator, sumInputSlot, pushInputSlot});
 }
 
 void checkBlockHashAgg(SlotMembershipChecker& c) {

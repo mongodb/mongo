@@ -162,7 +162,7 @@ private:
     static boost::optional<SbDetachedNode> applyTo(SbBlueprintStreamingAgg& group,
                                                    SbDetachedNode& node,
                                                    SbBlueprintRewriteContext& ctx) {
-        return removeDeadAccumulators(group.accumulators, true /* definesSpillSlots */, node, ctx);
+        return removeDeadAccumulators(group.accumulators, false /* definesSpillSlots */, node, ctx);
     }
 
     static boost::optional<SbDetachedNode> applyTo(SbBlueprintExtractFieldPaths& extract,

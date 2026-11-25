@@ -69,7 +69,7 @@ function makeHelpers(db, collName, flagConns, streamingEnabled) {
             .join("\n");
         return {
             streaming: (sbeStages.match(/(?<!\w)streaming_group\s*\[/g) ?? []).length,
-            hash: (sbeStages.match(/(?<!\w)group\s*\[/g) ?? []).length,
+            hash: (sbeStages.match(/(?<!\w)(?:compact_)?group\s*\[/g) ?? []).length,
         };
     }
 
@@ -90,7 +90,15 @@ function makeHelpers(db, collName, flagConns, streamingEnabled) {
 
     function runCases(cases) {
         const mismatches = [];
-        for (const {name, indexes, pipeline, options, group, eligible} of cases) {
+        for (const {
+            name,
+            indexes,
+            pipeline,
+            options,
+            group,
+            eligible,
+            loweredStreaming = eligible,
+        } of cases) {
             setIndexes(indexes);
             const expectedStreaming = streamingEnabled ? eligible : 0;
             const nodes = nodeCounters(pipeline, options);
@@ -114,16 +122,19 @@ function makeHelpers(db, collName, flagConns, streamingEnabled) {
             }
 
             const stages = groupStageCounts(pipeline, options);
+            // Logical eligibility describes the input ordering. Unsupported compact accumulators
+            // can still cause the stage builder to lower an eligible group to hash aggregation.
+            const expectedLoweredStreaming = streamingEnabled ? loweredStreaming : 0;
             if (
-                stages.streaming !== expectedStreaming ||
-                stages.hash !== group - expectedStreaming
+                stages.streaming !== expectedLoweredStreaming ||
+                stages.hash !== group - expectedLoweredStreaming
             ) {
                 mismatches.push({
                     name,
                     streamingEnabled,
                     expectedStages: {
-                        streaming: expectedStreaming,
-                        hash: group - expectedStreaming,
+                        streaming: expectedLoweredStreaming,
+                        hash: group - expectedLoweredStreaming,
                     },
                     actualStages: stages,
                 });
@@ -198,25 +209,33 @@ const standaloneCases = [
         [{$match: {"x.y": {$gte: 0}}}, {$group: {_id: "$x.y", ...kSum}}],
     ),
     eligibleCase(
-        "accumulators other than $sum",
+        "compact $push and $count accumulators",
         [[{a: 1}]],
-        [
-            {$match: {a: {$gte: 0}}},
-            {
-                $group: {
-                    _id: "$a",
-                    all: {$push: "$c"},
-                    distinct: {$addToSet: "$b"},
-                    mean: {$avg: "$c"},
-                    low: {$min: "$c"},
-                    high: {$max: "$c"},
-                    head: {$first: "$c"},
-                    tail: {$last: "$c"},
-                    n: {$count: {}},
-                },
-            },
-        ],
+        [{$match: {a: {$gte: 0}}}, {$group: {_id: "$a", all: {$push: "$c"}, n: {$count: {}}}}],
     ),
+    {
+        ...eligibleCase(
+            "unsupported compact accumulators fall back to hash aggregation",
+            [[{a: 1}]],
+            [
+                {$match: {a: {$gte: 0}}},
+                {
+                    $group: {
+                        _id: "$a",
+                        all: {$push: "$c"},
+                        distinct: {$addToSet: "$b"},
+                        mean: {$avg: "$c"},
+                        low: {$min: "$c"},
+                        high: {$max: "$c"},
+                        head: {$first: "$c"},
+                        tail: {$last: "$c"},
+                        n: {$count: {}},
+                    },
+                },
+            ],
+        ),
+        loweredStreaming: 0,
+    },
     eligibleCase(
         "group followed by other stages",
         [[{a: 1}]],

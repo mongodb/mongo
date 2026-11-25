@@ -568,15 +568,14 @@ Results:
 ```
 SBE stages:
 ```text
-[5] project [s18 = newBsonObj("total", s17)] 
-[4] project [s17 = doubleDoubleSumFinalize(s14)] 
-[4] streaming_group [s15] [s16 = s15] clustered [s15] [s11 = _internalPush::accumulate(s11, 
+[5] project [s17 = newBsonObj("total", s13)] 
+[4] streaming_group [s15] [s16 = s15] clustered [s15] [s11 = _compactPush(
     if isNullish(s9) 
     then null 
     elif isNumber(s9) 
     then (s9 * 2L) 
     else fail(7157721, "only numbers are allowed in an $multiply expression") 
-), s14 = aggDoubleDoubleSum(s10)] 
+), s13 = _compactSum(s10)] 
 [4] project [s15 = (s8 ?: null)] 
 [2] fetch s1 = seek, s6 = result, s7 = recordId, s4 = inSnapshotId, s2 = inIndexIdent, s3 = inIndexKey, s5 = inIndexKeyPattern [s8 = k, s9 = unusedInput, s10 = x] @"UUID" 
 [1] ixseek seekKeyLow = KS(0A01) seekKeyHigh = KS(F0FE) [s3 = indexKey, s1 = recordId, s4 = snapshotId, s2 = indexIdent] [] @"UUID" @"k_1" forward 
@@ -589,9 +588,8 @@ Results:
 ```
 SBE stages:
 ```text
-[5] project [s18 = newBsonObj("total", s17)] 
-[4] project [s17 = doubleDoubleSumFinalize(s14)] 
-[4] streaming_group [s15] [s16 = s15] clustered [s15] [s14 = aggDoubleDoubleSum(s10)] 
+[5] project [s17 = newBsonObj("total", s13)] 
+[4] streaming_group [s15] [s16 = s15] clustered [s15] [s13 = _compactSum(s10)] 
 [4] project [s15 = (s8 ?: null)] 
 [2] fetch s1 = seek, s6 = result, s7 = recordId, s4 = inSnapshotId, s2 = inIndexIdent, s3 = inIndexKey, s5 = inIndexKeyPattern [s8 = k, s9 = unusedInput, s10 = x] @"UUID" 
 [1] ixseek seekKeyLow = KS(0A01) seekKeyHigh = KS(F0FE) [s3 = indexKey, s1 = recordId, s4 = snapshotId, s2 = indexIdent] [] @"UUID" @"k_1" forward 
@@ -638,7 +636,7 @@ SBE stages:
 ```text
 [5] project [s15 = newBsonObj("ok", s14)] 
 [5] project [s14 = 1L] 
-[4] streaming_group [s12] [s13 = s12] clustered [s12] [s10 = _internalPush::accumulate(s10, 
+[4] streaming_group [s12] [s13 = s12] clustered [s12] [s10 = _compactPush(
     if isNullish(s9) 
     then null 
     elif isNumber(s9) 

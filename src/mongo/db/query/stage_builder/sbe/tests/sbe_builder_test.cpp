@@ -30,6 +30,7 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/pcre.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <sstream>
@@ -115,9 +116,18 @@ protected:
             ASSERT_BSONOBJ_EQ(actual.back(), materializer.toDocument().toBson());
         }
 
-        ASSERT_EQ(actual.size(), expected.size());
-        for (size_t i = 0; i < expected.size(); ++i) {
-            ASSERT_BSONOBJ_EQ(actual[i], expected[i]);
+        auto expectedResults = expected;
+        if (!expectStreamingStage) {
+            // Hash aggregation does not promise an output order.
+            auto less = [](const BSONObj& lhs, const BSONObj& rhs) {
+                return lhs.woCompare(rhs) < 0;
+            };
+            std::sort(actual.begin(), actual.end(), less);
+            std::sort(expectedResults.begin(), expectedResults.end(), less);
+        }
+        ASSERT_EQ(actual.size(), expectedResults.size());
+        for (size_t i = 0; i < expectedResults.size(); ++i) {
+            ASSERT_BSONOBJ_EQ(actual[i], expectedResults[i]);
         }
     }
 };
@@ -164,19 +174,21 @@ TEST_F(SbeStageBuilderTest, StreamingGroupEmitsGroupOnKeyChange) {
         {fromjson("{_id: 1, n: 1}"), fromjson("{_id: 2, n: 1}"), fromjson("{_id: 1, n: 1}")});
 }
 
-TEST_F(SbeStageBuilderTest, StreamingGroupUsesRegularAccumulatorsWithCompactFlag) {
-    unittest::ServerParameterGuard compactFlag("featureFlagSbeCompactHashAgg", true);
-    for (bool singlePurpose : {false, true}) {
-        unittest::ServerParameterGuard accumulatorsFlag("featureFlagSbeAccumulators",
-                                                        singlePurpose);
-        // Non-clustered input distinguishes streaming from hash aggregation even when all
-        // accumulators are eligible for compact aggregation.
-        assertStreamingGroupResults(
-            {fromjson("{a: 1, b: 2}"), fromjson("{a: 2, b: 3}"), fromjson("{a: 1, b: 4}")},
-            fromjson("{_id: '$a', s: {$sum: '$b'}, p: {$push: '$b'}}"),
-            {fromjson("{_id: 1, s: 2, p: [2]}"),
-             fromjson("{_id: 2, s: 3, p: [3]}"),
-             fromjson("{_id: 1, s: 4, p: [4]}")});
+TEST_F(SbeStageBuilderTest, StreamingGroupUsesCompactAccumulatorsRegardlessOfHashAggFlags) {
+    for (bool compact : {false, true}) {
+        unittest::ServerParameterGuard compactFlag("featureFlagSbeCompactHashAgg", compact);
+        for (bool singlePurpose : {false, true}) {
+            unittest::ServerParameterGuard accumulatorsFlag("featureFlagSbeAccumulators",
+                                                            singlePurpose);
+            // Non-clustered input distinguishes streaming from hash aggregation. Streaming
+            // accumulators use compact states regardless of the hash-aggregation feature flags.
+            assertStreamingGroupResults(
+                {fromjson("{a: 1, b: 2}"), fromjson("{a: 2, b: 3}"), fromjson("{a: 1, b: 4}")},
+                fromjson("{_id: '$a', s: {$sum: '$b'}, p: {$push: '$b'}, n: {$sum: 1}}"),
+                {fromjson("{_id: 1, s: 2, p: [2], n: 1}"),
+                 fromjson("{_id: 2, s: 3, p: [3], n: 1}"),
+                 fromjson("{_id: 1, s: 4, p: [4], n: 1}")});
+        }
     }
 }
 
@@ -189,13 +201,14 @@ TEST_F(SbeStageBuilderTest, StreamingGroupConstantKeyWithCompactFlag) {
                                 /*expectStreamingStage=*/false);
 }
 
-// Accumulators that lower to more than one aggregate ($avg) and ones that don't, none of which have
-// merging expressions.
-TEST_F(SbeStageBuilderTest, StreamingGroupMultipleAccumulators) {
+// Unsupported compact accumulators fall back to the existing hash-aggregation implementations.
+TEST_F(SbeStageBuilderTest, StreamingGroupFallsBackForUnsupportedCompactAccumulators) {
     assertStreamingGroupResults(
         {fromjson("{a: 1, b: 1}"), fromjson("{a: 1, b: 3}"), fromjson("{a: 2, b: 4}")},
-        fromjson("{_id: '$a', avg: {$avg: '$b'}, mx: {$max: '$b'}}"),
-        {fromjson("{_id: 1, avg: 2.0, mx: 3}"), fromjson("{_id: 2, avg: 4.0, mx: 4}")});
+        fromjson("{_id: '$a', total: {$sum: '$b'}, avg: {$avg: '$b'}, mx: {$max: '$b'}}"),
+        {fromjson("{_id: 1, total: 4, avg: 2.0, mx: 3}"),
+         fromjson("{_id: 2, total: 4, avg: 4.0, mx: 4}")},
+        /*expectStreamingStage=*/false);
 }
 
 TEST_F(SbeStageBuilderTest, StreamingGroupCompoundKey) {
@@ -246,9 +259,9 @@ TEST_F(SbeStageBuilderTest, StreamingGroupDuplicateKeyPathsNullable) {
          BSON("_id" << BSONObj() << "n" << 1)});
 }
 
-// The initializer of $maxN's 'n' is evaluated against the _id, which is an object here, so it
-// differs per group. A scalar _id keeps its group-by slot, so streaming group supports this.
-TEST_F(SbeStageBuilderTest, StreamingGroupVariableInitializerWithScalarId) {
+// Variable initializers are evaluated against the _id, but do not yet have a compact
+// implementation. Falling back must preserve the initializer's per-group value.
+TEST_F(SbeStageBuilderTest, StreamingGroupFallsBackForVariableInitializerWithScalarId) {
     assertStreamingGroupResults(
         {fromjson("{a: {k: 1}, b: 1}"),
          fromjson("{a: {k: 1}, b: 3}"),
@@ -256,7 +269,8 @@ TEST_F(SbeStageBuilderTest, StreamingGroupVariableInitializerWithScalarId) {
          fromjson("{a: {k: 0}, b: 5}"),
          fromjson("{a: {k: 0}, b: 6}")},
         fromjson("{_id: '$a', top: {$maxN: {input: '$b', n: {$add: ['$k', 1]}}}}"),
-        {fromjson("{_id: {k: 1}, top: [3, 2]}"), fromjson("{_id: {k: 0}, top: [6]}")});
+        {fromjson("{_id: {k: 1}, top: [3, 2]}"), fromjson("{_id: {k: 0}, top: [6]}")},
+        /*expectStreamingStage=*/false);
 }
 
 // An object _id with more keys than StreamingAggStage::kMaxClusteredGroupKeys falls back to hash
@@ -280,7 +294,7 @@ TEST_F(SbeStageBuilderTest, StreamingGroupEfficientBoundaryMaterializationPlan) 
             "featureFlagSbeEfficientBoundaryMaterialization", efficient);
         auto querySolution = makeStreamingGroupSolution(
             {fromjson("{a: 1, b: 2}")},
-            fromjson("{_id: '$a', avg: {$avg: '$b'}, mx: {$max: '$b'}, p: {$push: '$b'}}"));
+            fromjson("{_id: '$a', total: {$sum: '$b'}, n: {$sum: 1}, p: {$push: '$b'}}"));
         auto [resultSlots, stage, data, _] =
             buildPlanStage(std::move(querySolution), false, makeAlwaysPassShardFiltererInterface());
 
@@ -293,7 +307,7 @@ TEST_F(SbeStageBuilderTest, StreamingGroupEfficientBoundaryMaterializationPlan) 
         ASSERT_EQ(changes.has_value(), efficient) << data.debugString();
         if (efficient) {
             ASSERT_TRUE(changes->closed);
-            const std::vector<std::string> fields{"_id", "avg", "mx", "p"};
+            const std::vector<std::string> fields{"_id", "total", "n", "p"};
             ASSERT_EQ(changes->fields.size(), fields.size());
             for (size_t i = 0; i < fields.size(); ++i) {
                 ASSERT_EQ(changes->fields[i].name, fields[i]);
@@ -317,10 +331,10 @@ TEST_F(SbeStageBuilderTest, StreamingGroupEfficientBoundaryMaterializationSingle
          fromjson("{a: 1, b: 3}"),
          fromjson("{a: 1, b: 7}"),
          fromjson("{a: 2, b: 5}")},
-        fromjson("{_id: '$a', avg: {$avg: '$b'}, mx: {$max: '$b'}, p: {$push: '$b'}}"),
-        {fromjson("{_id: null, avg: 4.0, mx: 6, p: [2, 4, 6]}"),
-         fromjson("{_id: 1, avg: 5.0, mx: 7, p: [3, 7]}"),
-         fromjson("{_id: 2, avg: 5.0, mx: 5, p: [5]}")});
+        fromjson("{_id: '$a', total: {$sum: '$b'}, n: {$sum: 1}, p: {$push: '$b'}}"),
+        {fromjson("{_id: null, total: 12, n: 3, p: [2, 4, 6]}"),
+         fromjson("{_id: 1, total: 10, n: 2, p: [3, 7]}"),
+         fromjson("{_id: 2, total: 5, n: 1, p: [5]}")});
 }
 
 TEST_F(SbeStageBuilderTest, StreamingGroupEfficientBoundaryMaterializationCompoundKey) {
@@ -340,14 +354,13 @@ TEST_F(SbeStageBuilderTest, StreamingGroupEfficientBoundaryMaterializationCompou
          fromjson("{c: 11}"),
          fromjson("{b: null, c: 10}"),
          fromjson("{c: 13}")},
-        fromjson(
-            "{_id: {x: '$a', y: '$b'}, avg: {$avg: '$c'}, mx: {$max: '$c'}, p: {$push: '$c'}}"),
-        {fromjson("{_id: {x: 1, y: null}, avg: 4.0, mx: 6, p: [2, 6]}"),
-         fromjson("{_id: {x: 1}, avg: 6.0, mx: 9, p: [3, 9]}"),
-         fromjson("{_id: {x: 1, y: 2}, avg: 5.0, mx: 5, p: [5]}"),
-         fromjson("{_id: {x: 2}, avg: 7.0, mx: 7, p: [7]}"),
-         fromjson("{_id: {y: null}, avg: 9.0, mx: 10, p: [8, 10]}"),
-         fromjson("{_id: {}, avg: 12.0, mx: 13, p: [11, 13]}")});
+        fromjson("{_id: {x: '$a', y: '$b'}, total: {$sum: '$c'}, n: {$sum: 1}, p: {$push: '$c'}}"),
+        {fromjson("{_id: {x: 1, y: null}, total: 8, n: 2, p: [2, 6]}"),
+         fromjson("{_id: {x: 1}, total: 12, n: 2, p: [3, 9]}"),
+         fromjson("{_id: {x: 1, y: 2}, total: 5, n: 1, p: [5]}"),
+         fromjson("{_id: {x: 2}, total: 7, n: 1, p: [7]}"),
+         fromjson("{_id: {y: null}, total: 18, n: 2, p: [8, 10]}"),
+         fromjson("{_id: {}, total: 24, n: 2, p: [11, 13]}")});
 }
 
 TEST_F(SbeStageBuilderTest, StreamingGroupEfficientBoundaryMaterializationEmptyInput) {

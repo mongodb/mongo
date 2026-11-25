@@ -727,13 +727,17 @@ auto makeValueGuard(auto* dst, auto val) {
     }};
 }
 
+bool accsSupportCompactStates(const GroupNode& groupNode) {
+    return std::ranges::all_of(groupNode.accumulators, [](const AccumulationStatement& accStmt) {
+        return AccumOp{accStmt}.canBuildSinglePurposeAccumulator(/*compact=*/true);
+    });
+}
+
 bool useCompactHashAgg(StageBuilderState& state, const GroupNode& groupNode) {
     return !state.allowDiskUse &&
         state.expCtx->getIfrContext()->getSavedFlagValue(
             feature_flags::gFeatureFlagSbeCompactHashAgg) &&
-        std::ranges::all_of(groupNode.accumulators, [](const AccumulationStatement& accStmt) {
-            return AccumOp{accStmt}.canBuildSinglePurposeAccumulator(/*compact=*/true);
-        });
+        accsSupportCompactStates(groupNode);
 }
 
 SbHashAggAccumulatorVector generateScalarAccumulators(StageBuilderState& state,
@@ -1816,7 +1820,10 @@ SlotBasedStageBuilder::buildGroupImplScalar(SbStage stage,  // moved in
     // but with fillEmptyNull applied correctly to each sub-field.
     isStreaming = isStreaming && (!variableAccInit || idIsSingleKey);
 
-    const bool compact = !isStreaming && useCompactHashAgg(_state, *groupNode);
+    // Streaming aggregation always uses compact states, independently of the hash-aggregation
+    // feature flag and allowDiskUse. Unsupported accumulators fall back to hash aggregation.
+    isStreaming = isStreaming && accsSupportCompactStates(*groupNode);
+    const bool compact = isStreaming || useCompactHashAgg(_state, *groupNode);
     auto accumulatorList =
         generateScalarAccumulators(_state, *groupNode, slotIdForInitRoot, childOutputs, compact);
 

@@ -70,6 +70,10 @@ private:
     std::unique_ptr<vm::CodeFragment> _inputCode;
 };
 
+/** Builds a group state layout and binds each accumulator to its state within that layout. */
+CompactStateLayout buildLayout(
+    const std::vector<std::unique_ptr<CompactHashAggAccumulator>>& accumulators);
+
 /**
  * Base class for CRTP pattern. 'State' is the per-group state this accumulator constructs in each
  * group's buffer.

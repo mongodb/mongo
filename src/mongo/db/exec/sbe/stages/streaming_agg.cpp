@@ -7,20 +7,22 @@
 #include "mongo/db/exec/sbe/size_estimator.h"
 #include "mongo/db/exec/sbe/values/value.h"
 
+#include <iterator>
 #include <string_view>
 #include <utility>
 
 namespace mongo::sbe {
 using namespace std::literals::string_view_literals;
 
-StreamingAggStage::StreamingAggStage(std::unique_ptr<PlanStage> input,
-                                     value::SlotVector keySlots,
-                                     value::SlotVector keyOutSlots,
-                                     value::SlotVector clusterKeySlots,
-                                     boost::optional<value::SlotId> collatorSlot,
-                                     std::vector<std::unique_ptr<HashAggAccumulator>> accumulators,
-                                     PlanNodeId planNodeId,
-                                     bool participateInTrialRunTracking)
+StreamingAggStage::StreamingAggStage(
+    std::unique_ptr<PlanStage> input,
+    value::SlotVector keySlots,
+    value::SlotVector keyOutSlots,
+    value::SlotVector clusterKeySlots,
+    boost::optional<value::SlotId> collatorSlot,
+    std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators,
+    PlanNodeId planNodeId,
+    bool participateInTrialRunTracking)
     : PlanStage("streaming_group"sv,
                 /*yieldPolicy=*/nullptr,
                 planNodeId,
@@ -29,7 +31,8 @@ StreamingAggStage::StreamingAggStage(std::unique_ptr<PlanStage> input,
       _keyOutSlots(std::move(keyOutSlots)),
       _clusterKeySlots(std::move(clusterKeySlots)),
       _collatorSlot(collatorSlot),
-      _accumulatorList(std::move(accumulators)) {
+      _accumulatorList(std::move(accumulators)),
+      _groups(buildLayout(_accumulatorList)) {
     tassert(13625700,
             "clusterKeySlots must hold one slot per key slot",
             _clusterKeySlots.size() == _keySlots.size());
@@ -50,7 +53,7 @@ StreamingAggStage::StreamingAggStage(std::unique_ptr<PlanStage> input,
 }
 
 std::unique_ptr<PlanStage> StreamingAggStage::clone() const {
-    std::vector<std::unique_ptr<HashAggAccumulator>> accumulators;
+    std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators;
     accumulators.reserve(_accumulatorList.size());
     for (const auto& accumulator : _accumulatorList) {
         accumulators.emplace_back(accumulator->clone());
@@ -98,22 +101,20 @@ void StreamingAggStage::prepare(CompileCtx& ctx) {
         throwIfDupClusteredSlot(_clusterKeySlots[i]);
         _inKeyAccessors.emplace_back(_children[0]->getAccessor(ctx, keySlot));
         _clusteredInKeyAccessors.emplace_back(_children[0]->getAccessor(ctx, _clusterKeySlots[i]));
-        _outKeyAccessors.emplace_back(_outKey, i);
+        _outKeyAccessors.emplace_back(_emitGroup, i);
         _outAccessors[_keyOutSlots[i]] = &_outKeyAccessors.back();
     }
 
-    _curAggAccessors.reserve(_accumulatorList.size());
     _outAggAccessors.reserve(_accumulatorList.size());
     for (size_t i = 0; i < _accumulatorList.size(); ++i) {
         auto& accumulator = _accumulatorList[i];
         throwIfDupSlot(accumulator->getOutSlot());
 
-        _curAggAccessors.emplace_back(_groupAggs, _curGroupIdx, i);
         _outAggAccessors.emplace_back();
         _outAccessors[accumulator->getOutSlot()] = &_outAggAccessors.back();
 
         ctx.root = this;
-        accumulator->prepare(ctx, &_curAggAccessors.back());
+        accumulator->prepare(ctx);
     }
 
     _compiled = true;
@@ -137,15 +138,10 @@ void StreamingAggStage::open(bool reOpen) {
     _inGroupKey.resize(_keySlots.size());
     _inClusterKey.resize(_keySlots.size());
     _clusterKey.resize(_keySlots.size());
-    _outKey.resize(_keySlots.size());
-    _groupKeys.clear();
-    _groupAggs.clear();
-    _numLiveGroups = 0;
-    _emitIdx = kNoGroup;
-    _curGroupIdx = kNoGroup;
-    _nextKey.resize(_keySlots.size());
-    _nextAgg.resize(_accumulatorList.size());
-
+    _curGroup = _emitGroup = _emitEnd = GroupVector::iterator{};
+    for (auto& accessor : _outAggAccessors) {
+        accessor.reset();
+    }
     if (_collatorAccessor) {
         auto [tag, collatorVal] = _collatorAccessor->getViewOfValue();
         uassert(
@@ -154,12 +150,13 @@ void StreamingAggStage::open(bool reOpen) {
     } else {
         _keyEq = value::MaterializedRowEq();
     }
+    _groups.erase(_groups.begin(), _groups.end());
 
     _children[0]->open(reOpen);
 
     if (_children[0]->getNext() == PlanState::ADVANCED) {
         readInGroupKey();
-        startGroup();
+        _curGroup = _groups.findOrInsert(_inGroupKey, _keyEq).first;
         if (!_noClustering) {
             readInClusterKey();
             storeClusterKey();
@@ -194,84 +191,38 @@ void StreamingAggStage::storeClusterKey() {
 void StreamingAggStage::endCluster() {
     tassert(13625709,
             "All rows from previous cluster must be emitted before emitting next cluster",
-            _emitIdx == kNoGroup);
+            !isEmitting());
 
-    if (!_isEOF && _curGroupIdx != kNoGroup) {
-        // stash the first row of the next cluster
-        tassert(13625710,
-                "At a cluster boundary, the next group must be at the end of the vector",
-                _curGroupIdx == _numLiveGroups - 1);
-        swap(_groupKeys[_curGroupIdx], _nextKey);
-        swap(_groupAggs[_curGroupIdx], _nextAgg);
-        _curGroupIdx = kNoGroup;
-        --_numLiveGroups;
-    }
+    _emitGroup = _groups.begin();
 
-    _emitIdx = 0;
+    // If the next cluster was read, only emit the range up to the new cluster.
+    _emitEnd = _isEOF ? _groups.end() : _curGroup;
 
-    bool emitted = emitNext();
-    tassert(13625702, "A finished cluster must produce at least one group.", emitted);
-}
+    tassert(13625710,
+            "The next cluster's first group must follow the finished cluster's groups",
+            _isEOF || _curGroup == std::prev(_groups.end()));
 
-bool StreamingAggStage::startGroup() {
-    // Change to a new group key, which may have already been seen in the current cluster key.
-    for (size_t i = 0; i < _numLiveGroups; ++i) {
-        if (_keyEq(_groupKeys[i], _inGroupKey)) {
-            _curGroupIdx = i;
-            return false;
-        }
-    }
+    tassert(13625702, "A finished cluster must produce at least one group.", isEmitting());
 
-    startNewGroupAt(_numLiveGroups);
-    ++_numLiveGroups;
-    return true;
-}
-
-void StreamingAggStage::startNewGroupAt(size_t idx) {
-    // Initialize a row buffer for the current group at 'idx' in _groupKeys/_groupAggs, reusing the
-    // element at that position if present or extending the vectors.
-    _curGroupIdx = idx;
-    tassert(13625704, "Too many groups seen in a single cluster", idx < kMaxParallelGroups);
-
-    if (idx < _groupKeys.size()) {
-        tassert(13625705,
-                "Group row width must match the number of accumulators",
-                _groupAggs[idx].size() == _accumulatorList.size());
-
-        // Reuse the row's backing storage, copying each key before releasing the previous value.
-        auto& key = _groupKeys[idx];
-        for (size_t i = 0; i < _keySlots.size(); ++i) {
-            key.reset(i, _inGroupKey.getViewOfValue(i).copy());
-        }
-    } else {
-        auto& key = _groupKeys.emplace_back(_inGroupKey);
-        key.makeOwned();
-        _groupAggs.emplace_back(_accumulatorList.size());
-    }
-
-    for (size_t i = 0; i < _accumulatorList.size(); ++i) {
-        _accumulatorList[i]->initialize(*_bytecode, _curAggAccessors[i], _opCtx);
-    }
+    finalizeEmitGroup();
 }
 
 bool StreamingAggStage::prepareGroup() {
-    tassert(13625706,
-            "Group key and accumulator row vectors must stay in sync",
-            _groupKeys.size() == _groupAggs.size());
-    tassert(13625707, "Group index must reference a valid group", _curGroupIdx < _numLiveGroups);
-
     readInGroupKey();
-    if (_keyEq(_groupKeys[_curGroupIdx], _inGroupKey)) {
+    if (_keyEq(_curGroup->first, _inGroupKey)) {
         // Same group as the previous row
         return false;
     }
 
-    // Start the new group, check if the cluster key changed
-    bool newGroup = startGroup();
-    if (!newGroup) {
+    // Change to another group, which may have already been seen in the current cluster.
+    auto [group, inserted] = _groups.findOrInsert(_inGroupKey, _keyEq);
+    _curGroup = group;
+    if (!inserted) {
         // Previously seen group
         return false;
     }
+    tassert(
+        13625704, "Too many groups seen in a single cluster", _groups.size() <= kMaxParallelGroups);
 
     if (_noClustering) {
         // Every new group is a new cluster
@@ -287,57 +238,46 @@ bool StreamingAggStage::prepareGroup() {
 }
 
 void StreamingAggStage::accumulate() {
-    tassert(13625708,
-            "Current group index must reference an allocated row",
-            _curGroupIdx < _groupAggs.size());
-    for (size_t i = 0; i < _accumulatorList.size(); ++i) {
-        _accumulatorList[i]->accumulate(*_bytecode, _curAggAccessors[i], _opCtx);
+    tassert(13625708, "Current group must reference an allocated value", _curGroup < _groups.end());
+    for (const auto& accumulator : _accumulatorList) {
+        accumulator->accumulate(*_bytecode, _curGroup->second);
     }
 }
 
 bool StreamingAggStage::emitNext() {
-    // Emit rows as long as there are values in [_emitIdx, _numLiveGroups)
-    if (_emitIdx >= _numLiveGroups) {
+    if (!isEmitting()) {
         return false;
     }
-
-    // After swapping the group into _outKey and _outAggAccessors, reset the buffers to be reused by
-    // future groups. Clearing the agg row is required for correctness, as accumulator initializers
-    // aren't guaranteed to overwrite leftover state, while clearing the key only releases unused
-    // memory, and the key will be overwritten when initialized.
-
-    auto& outKey = _groupKeys[_emitIdx];
-    auto& outAgg = _groupAggs[_emitIdx];
-    for (size_t i = 0; i < _accumulatorList.size(); ++i) {
-        value::MaterializedSingleRowAccessor acc(outAgg, i);
-        _accumulatorList[i]->finalize(*_bytecode, acc);
-        _outAggAccessors[i].reset(outAgg.copyOrMoveValue(i));
-        outAgg.reset(i, value::TagValueView::nothing());
+    // Emit rows as long as there are values in [_emitGroup, _emitEnd)
+    if (++_emitGroup == _emitEnd) {
+        finishEmitting();
+        return false;
     }
-    swap(_outKey, outKey);
-    for (size_t i = 0; i < _keySlots.size(); ++i) {
-        outKey.reset(i, value::TagValueView::nothing());
-    }
-    if (++_emitIdx == _numLiveGroups) {
-        _emitIdx = kNoGroup;
-        if (!_isEOF) {
-            // Finished emitting rows, move the stashed values for the next cluster into the vector.
-            swap(_nextKey, _groupKeys[0]);
-            swap(_nextAgg, _groupAggs[0]);
-            _curGroupIdx = 0;
-            _numLiveGroups = 1;
-        } else {
-            _numLiveGroups = 0;
-        }
-    }
+    finalizeEmitGroup();
     return true;
+}
+
+void StreamingAggStage::finalizeEmitGroup() {
+    tassert(13865606, "Tried to finalize an invalid group.", _emitGroup != _emitEnd);
+    for (size_t i = 0; i < _accumulatorList.size(); ++i) {
+        _accumulatorList[i]->finalize(_emitGroup->second, _outAggAccessors[i]);
+        _outAggAccessors[i].makeOwned();
+    }
+}
+
+void StreamingAggStage::finishEmitting() {
+    // Erase the emitted groups. If not at EOF, this moves the next cluster's first group to the
+    // start of the vector.
+    _groups.erase(_groups.begin(), _emitEnd);
+    _curGroup = _groups.begin();
+    _emitGroup = _emitEnd = GroupVector::iterator{};
 }
 
 PlanState StreamingAggStage::getNext() {
     auto optTimer(getOptTimer(_opCtx));
     checkForInterruptAndYield(_opCtx);
 
-    // Emit all available rows before accumulating new values.
+    // Emit all groups of a finished cluster before accumulating new values.
     if (emitNext()) {
         return trackPlanState(PlanState::ADVANCED);
     }
@@ -369,14 +309,11 @@ void StreamingAggStage::close() {
     _clusterKey = value::MaterializedRow{};
     _inClusterKey = value::MaterializedRow{};
     _inGroupKey = value::MaterializedRow{};
-    _outKey = value::MaterializedRow{};
-    _groupKeys.clear();
-    _groupAggs.clear();
-    _numLiveGroups = 0;
-    _emitIdx = kNoGroup;
-    _curGroupIdx = kNoGroup;
-    _nextKey = value::MaterializedRow{};
-    _nextAgg = value::MaterializedRow{};
+    _groups.clear();
+    _curGroup = _emitGroup = _emitEnd = GroupVector::iterator{};
+    for (auto& accessor : _outAggAccessors) {
+        accessor.reset();
+    }
 
     _children[0]->close();
 }
@@ -443,13 +380,7 @@ void StreamingAggStage::doDebugPrint(std::vector<DebugPrinter::Block>& ret,
         const auto& accumulator = _accumulatorList[idx];
         DebugPrinter::addIdentifier(ret, accumulator->getOutSlot());
         ret.emplace_back(DebugPrinter::Block("="));
-        DebugPrinter::addBlocks(ret, accumulator->debugPrintAccumulate());
-
-        if (auto initializer = accumulator->debugPrintInitialize(); initializer) {
-            ret.emplace_back(DebugPrinter::Block("init{`"));
-            DebugPrinter::addBlocks(ret, std::move(*initializer));
-            ret.emplace_back(DebugPrinter::Block("`}"));
-        }
+        DebugPrinter::addBlocks(ret, accumulator->debugPrint());
     }
     ret.emplace_back("`]");
 
@@ -469,6 +400,7 @@ size_t StreamingAggStage::estimateCompileTimeSize() const {
     size += size_estimator::estimate(_keyOutSlots);
     size += size_estimator::estimate(_clusterKeySlots);
     size += size_estimator::estimate(_accumulatorList);
+    size += _groups.layout().heapSize();
     return size;
 }
 }  // namespace mongo::sbe

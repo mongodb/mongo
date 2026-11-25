@@ -23,17 +23,6 @@ namespace mongo {
 namespace sbe {
 using namespace std::literals::string_view_literals;
 
-namespace {
-CompactStateLayout buildLayout(
-    const std::vector<std::unique_ptr<CompactHashAggAccumulator>>& accumulators) {
-    CompactStateLayout layout;
-    for (const auto& accumulator : accumulators) {
-        accumulator->addState(layout);
-    }
-    return layout;
-}
-}  // namespace
-
 CompactHashAggStage::CompactHashAggStage(
     std::unique_ptr<PlanStage> input,
     value::SlotVector gbs,

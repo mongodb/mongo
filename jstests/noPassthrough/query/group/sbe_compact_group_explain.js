@@ -65,6 +65,10 @@ describe("Compact hash aggregation stage selection and execution", function () {
         assert.eq([{n: 2}], coll.aggregate(pipeline, {allowDiskUse: false}).toArray());
     });
 
+    it("uses compact aggregation for optimized counts", function () {
+        assert(usesCompactGroup({n: {$sum: 1}, count: {$count: {}}}, false));
+    });
+
     it("uses compact aggregation without accumulators", function () {
         assert(usesCompactGroup({}, false));
     });

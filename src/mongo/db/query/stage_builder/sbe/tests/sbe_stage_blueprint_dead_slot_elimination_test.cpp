@@ -396,7 +396,11 @@ TEST_F(SbBlueprintDeadSlotEliminationTest, StreamingGroupKeepsUnreadKeysAndClust
         auto [scan, recordSlot, recordIdSlot, fields] =
             b.makeScan(_uuid, DatabaseName::kAdmin, true, {"key", "cluster", "a"});
         SbHashAggAccumulatorVector accumulators;
-        accumulators.push_back(sum(b, fields[2]));
+        accumulators.push_back(
+            {.spillSlot = SbSlot{_state->slotId()},
+             .implementation =
+                 SbHashAggSinglePurposeScalarAccumulator<sbe::CompactSumHashAggAccumulatorTerminal>{
+                     fields[2]}});
         auto [group, keys, outputs] = b.makeStreamingAgg(
             VariableTypes{}, std::move(scan), {fields[0]}, {fields[1]}, accumulators, boost::none);
         return Plan{std::move(group), {}};

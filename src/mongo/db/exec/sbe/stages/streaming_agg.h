@@ -3,7 +3,8 @@
 
 #pragma once
 
-#include "mongo/db/exec/sbe/stages/hash_agg_accumulator.h"
+#include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
+#include "mongo/db/exec/sbe/stages/compact_hash_agg_state.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/exec/sbe/util/debug_print.h"
 #include "mongo/db/exec/sbe/values/row.h"
@@ -12,12 +13,10 @@
 #include "mongo/util/modules.h"
 
 #include <cstddef>
-#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
 
-#include <absl/container/inlined_vector.h>
 #include <boost/optional/optional.hpp>
 
 namespace mongo::sbe {
@@ -40,8 +39,7 @@ namespace mongo::sbe {
  * whether two adjacent group-by keys or cluster keys are equal. This must match the collator of the
  * input.
  *
- * The 'accumulators' parameter is a vector defining an initializer expression, an accumulator
- * expression, and an output slot id.
+ * The 'accumulators' parameter defines compact accumulators and their output slots.
  *
  * Slots from the input stage are not visible in the output. When a group is finalized, the input
  * slots hold values from the following group (or are EOF).
@@ -63,7 +61,7 @@ public:
                       value::SlotVector keyOutSlots,
                       value::SlotVector clusterKeySlots,
                       boost::optional<value::SlotId> collatorSlot,
-                      std::vector<std::unique_ptr<HashAggAccumulator>> accumulators,
+                      std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators,
                       PlanNodeId planNodeId,
                       bool participateInTrialRunTracking = true);
 
@@ -90,29 +88,37 @@ private:
     // Limit on the number of parallel groups we expect to see at a single time. At most 2 values
     // per clustered field, plus the first row of the next cluster.
     static constexpr size_t kMaxParallelGroups = (1 << kMaxClusteredGroupKeys) + 1;
+    static_assert(kMaxParallelGroups == CompactStateVector::kInlineCapacity,
+                  "Every group of a cluster, plus the next cluster's first group, must fit in the "
+                  "group vector's inline storage");
+
+    using GroupVector = CompactStateVector;
 
     void readInGroupKey();
     void readInClusterKey();
     void storeClusterKey();
-    // Initializes a group entry for _inGroupKey, returns true if this is a new group.
-    bool startGroup();
-    void startNewGroupAt(size_t idx);
 
     /**
-     * Reads the next row, and runs all necessary logic to prepare to accumulate. Handles closing
-     * out the last cluster if the group crosses a cluster boundary, and initializing the group's
-     * state if this is the first time that group has been seen. Guarantees that _curGroupIdx points
-     * to a valid group entry that may be written to by the accumulators.
-     *
-     * Returns true if the cluster key changed and new rows are ready to be emitted.
+     * Reads the next row's group key and points _curGroup at its group, creating the group if this
+     * is the first row for it. Returns true if the new group starts a new cluster, so the previous
+     * cluster is ready to be emitted.
      */
     bool prepareGroup();
 
-    /* Accumulates the current row into the group at _curGroupIdx. */
+    /* Accumulates the current row into _curGroup. */
     void accumulate();
-    /* Closes the last cluster and emits one group */
+    /* Closes the last cluster and emits one group. */
     void endCluster();
+    /* Finalizes the accumulators of _emitGroup into the output accessors. */
+    void finalizeEmitGroup();
+    /* If ready, finalizes the next group to be emitted and returns true, otherwise false */
     bool emitNext();
+    /* True while [_emitGroup, _emitEnd) still holds groups to emit. */
+    bool isEmitting() const {
+        return _emitGroup != _emitEnd;
+    }
+    /* Erases the emitted cluster's groups and makes the next cluster's first group current. */
+    void finishEmitting();
 
     const value::SlotVector _keySlots;
     // The slots that expose the group keys above this stage, parallel to '_keySlots'.
@@ -123,44 +129,34 @@ private:
     bool _noClustering;
 
     // _clusterKey is the owned clustered key of the last row accumulated. _inClusterKey and
-    // _inGroupKey are scratch views of the current row's clustered and group-by keys. _outKey backs
-    // the output key accessors and holds owned copies of the emitted group's key.
+    // _inGroupKey are scratch views of the current row's clustered and group-by keys.
     value::MaterializedRow _clusterKey;
     value::MaterializedRow _inClusterKey;
     value::MaterializedRow _inGroupKey;
-    value::MaterializedRow _outKey;
     value::MaterializedRowEq _keyEq;
     std::vector<value::SlotAccessor*> _inKeyAccessors;
     std::vector<value::SlotAccessor*> _clusteredInKeyAccessors;
-    std::vector<value::MaterializedSingleRowAccessor> _outKeyAccessors;
+    // Read the emitted group's key directly from _groups through _emitGroup.
+    std::vector<value::MaterializedRowKeyAccessor<GroupVector::iterator>> _outKeyAccessors;
 
-    const std::vector<std::unique_ptr<HashAggAccumulator>> _accumulatorList;
+    const std::vector<std::unique_ptr<CompactHashAggAccumulator>> _accumulatorList;
 
-    // Inline vectors holding the keys and agg results currently being accumulated or emitted. The
-    // vectors are grow-only, the entries up to _numLiveGroups are valid and the rest are available
-    // for future allocations. Groups in the current cluster are written from the start of the
-    // vector. After a cluster is emitted, the first group of the next cluster is stored at index 0.
-
-    // Layout when reading:  [    ...groups being accumulated...     | groups to be reused ]
-    // Layout when emitting: [ groups emitted | groups to be emitted | groups to be reused ]
-    //                                        ^ _emitIdx             ^ _numLiveGroups
-    using GroupRows = absl::InlinedVector<value::MaterializedRow, kMaxParallelGroups>;
-    GroupRows _groupKeys;
-    GroupRows _groupAggs;
-    // End of range of valid groups in _groupKeys/_groupAggs
-    size_t _numLiveGroups = 0;
-    // If set, groups [_emitIdx, _numLiveGroups) are ready to be emitted. kNoGroup otherwise.
-    static constexpr size_t kNoGroup = std::numeric_limits<size_t>::max();
-    size_t _emitIdx = kNoGroup;
-
-    // Index of the group currently being accumulated in _groupKeys/_groupAggs.
-    // The accumulators read and write to this group through _curAggAccessors.
-    size_t _curGroupIdx = kNoGroup;
-    std::vector<value::MaterializedRowAccessor<GroupRows>> _curAggAccessors;
-
-    // Values for the first group of the next cluster, stashed while emitting the previous cluster
-    value::MaterializedRow _nextKey;
-    value::MaterializedRow _nextAgg;
+    // Vector storing the groups that are being accumulated for the current cluster.
+    // While accumulating, _curGroup points to the most recently read group.
+    // Once EOF or a group from a new cluster is seen, the groups from the old cluster are emitted.
+    // Then the emitted groups are erased, which moves the first group of the next cluster (the last
+    // _curGroup), if present, to position 0 in the vector.
+    //
+    // Layout when reading:  [ ...groups being accumulated... ]
+    //                              ^ _curGroup
+    // Layout when emitting: [ groups emitted | groups to be emitted | next cluster, if not EOF ]
+    //                                        ^ _emitGroup           ^ _emitEnd
+    GroupVector _groups;
+    // The group being accumulated into. Not valid while emitting.
+    GroupVector::iterator _curGroup{};
+    // The range [_emitGroup, _emitEnd), if non-empty, is ready to be emitted.
+    GroupVector::iterator _emitGroup{};
+    GroupVector::iterator _emitEnd{};
 
     std::vector<value::OwnedValueAccessor> _outAggAccessors;
 

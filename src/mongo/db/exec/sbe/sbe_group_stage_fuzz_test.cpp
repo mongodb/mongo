@@ -5,6 +5,7 @@
 #include "mongo/db/exec/sbe/expressions/expression.h"
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
+#include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/hash_agg.h"
 #include "mongo/db/exec/sbe/stages/hash_agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/project.h"
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -317,41 +319,25 @@ public:
         auto scanStage =
             makeS<ProjectStage>(std::move(splitScanStage), std::move(keyFields), kEmptyPlanNodeId);
 
-        const auto minSlot = generateSlotId();
-        const auto maxSlot = generateSlotId();
-        const auto firstSlot = generateSlotId();
-        const auto lastSlot = generateSlotId();
-        const auto minSpillSlot = generateSlotId();
-        const auto maxSpillSlot = generateSlotId();
-        const auto firstSpillSlot = generateSlotId();
-        const auto lastSpillSlot = generateSlotId();
-
-        auto accumulators = makeHashAggAccumulatorList(
-            std::make_unique<CompiledHashAggAccumulator>(
-                minSlot,
-                minSpillSlot,
-                makeFunction(EFn::kMin, makeE<EVariable>(docSlot)),
-                makeFunction(EFn::kMin, makeE<EVariable>(minSpillSlot))),
-            std::make_unique<CompiledHashAggAccumulator>(
-                maxSlot,
-                maxSpillSlot,
-                makeFunction(EFn::kMax, makeE<EVariable>(docSlot)),
-                makeFunction(EFn::kMax, makeE<EVariable>(maxSpillSlot))),
-            std::make_unique<CompiledHashAggAccumulator>(
-                firstSlot,
-                firstSpillSlot,
-                makeFunction(EFn::kFirst, makeE<EVariable>(docSlot)),
-                makeFunction(EFn::kFirst, makeE<EVariable>(firstSpillSlot))),
-            std::make_unique<CompiledHashAggAccumulator>(
-                lastSlot,
-                lastSpillSlot,
-                makeFunction(EFn::kLast, makeE<EVariable>(docSlot)),
-                makeFunction(EFn::kLast, makeE<EVariable>(lastSpillSlot))));
+        const auto sumSlot = generateSlotId();
+        const auto countSlot = generateSlotId();
+        const auto docsSlot = generateSlotId();
+        auto documentId = [&] {
+            return makeFunction(
+                EFn::kGetField, makeE<EVariable>(docSlot), makeStringConstant("_id"));
+        };
 
         // The slots that hold the group keys above the stage.
         auto keyOutSlots = generateMultipleSlotIds(keySlots.size());
         std::unique_ptr<PlanStage> stage;
         if (streaming) {
+            std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators;
+            accumulators.push_back(
+                std::make_unique<CompactSumHashAggAccumulatorTerminal>(sumSlot, documentId()));
+            accumulators.push_back(
+                std::make_unique<CompactCountHashAggAccumulatorTerminal>(countSlot));
+            accumulators.push_back(std::make_unique<CompactPushHashAggAccumulator>(
+                docsSlot, makeE<EVariable>(docSlot), std::numeric_limits<int32_t>::max()));
             stage = makeS<StreamingAggStage>(std::move(scanStage),
                                              keySlots,
                                              keyOutSlots,
@@ -360,6 +346,25 @@ public:
                                              std::move(accumulators),
                                              kEmptyPlanNodeId);
         } else {
+            const auto sumSpillSlot = generateSlotId();
+            const auto countSpillSlot = generateSlotId();
+            const auto docsSpillSlot = generateSlotId();
+            auto accumulators = makeHashAggAccumulatorList(
+                std::make_unique<CompiledHashAggAccumulator>(
+                    sumSlot,
+                    sumSpillSlot,
+                    makeFunction(EFn::kSum, documentId()),
+                    makeFunction(EFn::kSum, makeE<EVariable>(sumSpillSlot))),
+                std::make_unique<CompiledHashAggAccumulator>(
+                    countSlot,
+                    countSpillSlot,
+                    makeFunction(EFn::kSum, makeInt32Constant(1)),
+                    makeFunction(EFn::kSum, makeE<EVariable>(countSpillSlot))),
+                std::make_unique<CompiledHashAggAccumulator>(
+                    docsSlot,
+                    docsSpillSlot,
+                    makeFunction(EFn::kAddToArray, makeE<EVariable>(docSlot)),
+                    makeFunction(EFn::kConcatArrays, makeE<EVariable>(docsSpillSlot))));
             stage = makeS<HashAggStage>(std::move(scanStage),
                                         keySlots,
                                         keyOutSlots,
@@ -384,7 +389,7 @@ public:
         }
 
         auto ctx = makeCompileCtx();
-        for (const auto accSlot : {minSlot, maxSlot, firstSlot, lastSlot}) {
+        for (const auto accSlot : {sumSlot, countSlot, docsSlot}) {
             slots.push_back(accSlot);
         }
         auto root = makeS<ProjectStage>(std::move(stage), std::move(outFields), kEmptyPlanNodeId);
@@ -408,7 +413,7 @@ private:
  * Fuzz property: on any generated set of documents, with a generated scalar or object grouping key
  * and a generated fillEmpty cluster key bit per key ref (which marks the key positions whose
  * cluster key slots coerce missing to null), the hash group stage and the streaming
- * group stage produce identical groups with identical min/max/first/last values.
+ * group stage produce identical sums, counts, and ordered arrays of all documents in each group.
  */
 class GroupStagesFuzzAdapter : public fuzztest::PerFuzzTestFixtureAdapter<GroupStagesFuzzTest> {
 public:

@@ -11,6 +11,7 @@
 #include "mongo/db/exec/sbe/stages/branch.h"
 #include "mongo/db/exec/sbe/stages/co_scan.h"
 #include "mongo/db/exec/sbe/stages/compact_hash_agg.h"
+#include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/extract_field_paths.h"
 #include "mongo/db/exec/sbe/stages/fetch.h"
 #include "mongo/db/exec/sbe/stages/filter.h"
@@ -75,7 +76,7 @@ struct Lowerer {
         return e.lower(_state, _varTypes);
     }
 
-    // Lowers the accumulators of a HashAgg or StreamingAgg node.
+    // Lowers the accumulators of a HashAgg node.
     std::vector<std::unique_ptr<sbe::HashAggAccumulator>> lowerAccumulators(
         std::vector<SbBlueprintHashAggAccumulator>& accumulators,
         boost::optional<sbe::value::SlotId> collatorSlot) {
@@ -145,6 +146,37 @@ struct Lowerer {
             loweredAccumulators.push_back(std::move(lowered));
         }
 
+        return loweredAccumulators;
+    }
+
+    // Lowers the compact accumulators of a CompactHashAgg or StreamingAgg node.
+    std::vector<std::unique_ptr<sbe::CompactHashAggAccumulator>> lowerCompactAccumulators(
+        std::vector<SbBlueprintHashAggAccumulator>& accumulators) {
+        const auto& knobConfig = _state.expCtx->getQueryKnobConfiguration();
+        std::vector<std::unique_ptr<sbe::CompactHashAggAccumulator>> loweredAccumulators;
+        loweredAccumulators.reserve(accumulators.size());
+        for (auto& acc : accumulators) {
+            loweredAccumulators.push_back(std::visit(
+                OverloadedVisitor{
+                    [&](SbHashAggSinglePurposeScalarAccumulator<sbe::CompactPushHashAggAccumulator>&
+                            impl) -> std::unique_ptr<sbe::CompactHashAggAccumulator> {
+                        return std::make_unique<sbe::CompactPushHashAggAccumulator>(
+                            acc.outSlot, le(impl.transform), knobConfig.getMaxPushBytes());
+                    },
+                    [&]<std::derived_from<sbe::CompactHashAggAccumulator> Impl>(
+                        SbHashAggSinglePurposeScalarAccumulator<Impl>& impl)
+                        -> std::unique_ptr<sbe::CompactHashAggAccumulator> {
+                        if constexpr (std::constructible_from<Impl, sbe::value::SlotId>) {
+                            return std::make_unique<Impl>(acc.outSlot);
+                        } else {
+                            return std::make_unique<Impl>(acc.outSlot, le(impl.transform));
+                        }
+                    },
+                    [](auto&) -> std::unique_ptr<sbe::CompactHashAggAccumulator> {
+                        MONGO_UNREACHABLE_TASSERT(13901600);
+                    }},
+                acc.implementation));
+        }
         return loweredAccumulators;
     }
 
@@ -375,33 +407,7 @@ struct Lowerer {
         auto child = lower(node.child);
 
         if (node.compact) {
-            const auto& knobConfig = _state.expCtx->getQueryKnobConfiguration();
-            std::vector<std::unique_ptr<sbe::CompactHashAggAccumulator>> compactAccumulators;
-            compactAccumulators.reserve(node.accumulators.size());
-
-            for (auto& acc : node.accumulators) {
-                compactAccumulators.push_back(std::visit(
-                    OverloadedVisitor{
-                        [&](SbHashAggSinglePurposeScalarAccumulator<
-                            sbe::CompactPushHashAggAccumulator>& impl)
-                            -> std::unique_ptr<sbe::CompactHashAggAccumulator> {
-                            return std::make_unique<sbe::CompactPushHashAggAccumulator>(
-                                acc.outSlot, le(impl.transform), knobConfig.getMaxPushBytes());
-                        },
-                        [&]<std::derived_from<sbe::CompactHashAggAccumulator> Impl>(
-                            SbHashAggSinglePurposeScalarAccumulator<Impl>& impl)
-                            -> std::unique_ptr<sbe::CompactHashAggAccumulator> {
-                            if constexpr (std::constructible_from<Impl, sbe::value::SlotId>) {
-                                return std::make_unique<Impl>(acc.outSlot);
-                            } else {
-                                return std::make_unique<Impl>(acc.outSlot, le(impl.transform));
-                            }
-                        },
-                        [](auto&) -> std::unique_ptr<sbe::CompactHashAggAccumulator> {
-                            MONGO_UNREACHABLE_TASSERT(13901600);
-                        }},
-                    acc.implementation));
-            }
+            auto compactAccumulators = lowerCompactAccumulators(node.accumulators);
 
             return sbe::makeS<sbe::CompactHashAggStage>(std::move(child),
                                                         std::move(node.groupBySlots),
@@ -430,7 +436,7 @@ struct Lowerer {
     std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintStreamingAgg node) {
         auto child = lower(node.child);
 
-        auto loweredAccumulators = lowerAccumulators(node.accumulators, node.collatorSlot);
+        auto loweredAccumulators = lowerCompactAccumulators(node.accumulators);
 
         return sbe::makeS<sbe::StreamingAggStage>(std::move(child),
                                                   std::move(node.groupBySlots),

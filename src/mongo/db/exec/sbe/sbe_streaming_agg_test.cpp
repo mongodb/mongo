@@ -3,7 +3,7 @@
 
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
-#include "mongo/db/exec/sbe/stages/hash_agg_accumulator.h"
+#include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/project.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/exec/sbe/stages/streaming_agg.h"
@@ -14,7 +14,10 @@
 #include "mongo/unittest/unittest.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -22,6 +25,19 @@
 #include <vector>
 
 namespace mongo::sbe {
+namespace {
+
+using CompactAccumulators = std::vector<std::unique_ptr<CompactHashAggAccumulator>>;
+
+template <typename... Accumulators>
+CompactAccumulators makeCompactAccumulatorList(Accumulators&&... accumulators) {
+    CompactAccumulators result;
+    (result.emplace_back(std::forward<Accumulators>(accumulators)), ...);
+    return result;
+}
+
+}  // namespace
+
 /**
  * Tests for sbe::StreamingAggStage.
  */
@@ -39,7 +55,7 @@ protected:
                                               keyOutSlots,
                                               keySlots,
                                               collatorSlot,
-                                              std::vector<std::unique_ptr<HashAggAccumulator>>{},
+                                              CompactAccumulators{},
                                               kEmptyPlanNodeId);
         return {std::move(keyOutSlots), std::move(stage)};
     }
@@ -66,11 +82,16 @@ protected:
             keyFields,
             std::move(fillEmptyClusterKeys),
             [&](value::SlotId valueSlot, boost::optional<value::SlotId>) {
-                return makeHashAggAccumulatorList(std::make_unique<CompiledHashAggAccumulator>(
+                if (accumulatorFn == EFn::kSum) {
+                    return makeCompactAccumulatorList(
+                        std::make_unique<CompactSumHashAggAccumulatorTerminal>(
+                            generateSlotId(), makeVariable(valueSlot)));
+                }
+                invariant(accumulatorFn == EFn::kAddToArray);
+                return makeCompactAccumulatorList(std::make_unique<CompactPushHashAggAccumulator>(
                     generateSlotId(),
-                    generateSlotId(),
-                    makeFunction(accumulatorFn, makeVariable(valueSlot)),
-                    makeConstant(value::TypeTags::Nothing, 0)));
+                    makeVariable(valueSlot),
+                    std::numeric_limits<int32_t>::max()));
             },
             collator);
     }
@@ -80,8 +101,8 @@ protected:
         const BSONArray& docs,
         const std::vector<std::string>& keyFields,
         std::vector<bool> fillEmptyClusterKeys,
-        const std::function<std::vector<std::unique_ptr<HashAggAccumulator>>(
-            value::SlotId, boost::optional<value::SlotId>)>& makeAccumulators,
+        const std::function<CompactAccumulators(value::SlotId, boost::optional<value::SlotId>)>&
+            makeAccumulators,
         boost::optional<CollatorInterface*> collator = boost::none) {
         auto [scanSlot, scanStage] = generateVirtualScan(docs);
 
@@ -415,13 +436,8 @@ TEST_F(StreamingAggStageTest, SumAccumulatorGroupsByKey) {
     auto valueSlot = scanSlots[1];
 
     auto sumSlot = generateSlotId();
-    auto spillSlot = generateSlotId();
-    std::vector<std::unique_ptr<HashAggAccumulator>> accumulators;
-    accumulators.emplace_back(std::make_unique<CompiledHashAggAccumulator>(
-        sumSlot,
-        spillSlot,
-        makeFunction(EFn::kSum, makeVariable(valueSlot)),
-        makeE<EConstant>(value::TypeTags::Nothing, 0)));
+    auto accumulators = makeCompactAccumulatorList(
+        std::make_unique<CompactSumHashAggAccumulatorTerminal>(sumSlot, makeVariable(valueSlot)));
 
     auto keyOutSlot = generateSlotId();
     auto stage = makeS<StreamingAggStage>(std::move(scanStage),
@@ -563,7 +579,7 @@ TEST_F(StreamingAggStageTest, RejectsMismatchedClusterKeySlotCount) {
                                                  generateMultipleSlotIds(2),
                                                  value::SlotVector{scanSlots[0]},
                                                  boost::none,
-                                                 std::vector<std::unique_ptr<HashAggAccumulator>>{},
+                                                 CompactAccumulators{},
                                                  kEmptyPlanNodeId),
                         13625700);
 }
@@ -675,7 +691,7 @@ TEST_F(StreamingAggStageTest, RejectsMoreThanFourSeparateClusterKeySlots) {
             generateMultipleSlotIds(5),
             value::SlotVector{scanSlots[5], scanSlots[6], scanSlots[7], scanSlots[8], scanSlots[9]},
             boost::none,
-            std::vector<std::unique_ptr<HashAggAccumulator>>{},
+            CompactAccumulators{},
             kEmptyPlanNodeId),
         13625701);
 }
@@ -731,17 +747,13 @@ TEST_F(StreamingAggStageTest, MultipleAccumulatorsStayIsolatedAcrossGroupSwitche
         {"a", "b"},
         {false, true},
         [&](value::SlotId valueSlot, boost::optional<value::SlotId>) {
-            return makeHashAggAccumulatorList(
-                std::make_unique<CompiledHashAggAccumulator>(
+            return makeCompactAccumulatorList(
+                std::make_unique<CompactSumHashAggAccumulatorTerminal>(generateSlotId(),
+                                                                       makeVariable(valueSlot)),
+                std::make_unique<CompactPushHashAggAccumulator>(
                     generateSlotId(),
-                    generateSlotId(),
-                    makeFunction(EFn::kSum, makeVariable(valueSlot)),
-                    makeConstant(value::TypeTags::Nothing, 0)),
-                std::make_unique<CompiledHashAggAccumulator>(
-                    generateSlotId(),
-                    generateSlotId(),
-                    makeFunction(EFn::kAddToArray, makeVariable(valueSlot)),
-                    makeConstant(value::TypeTags::Nothing, 0)));
+                    makeVariable(valueSlot),
+                    std::numeric_limits<int32_t>::max()));
         });
     assertSameRows(plan.root.get(),
                    plan.accessors,
@@ -750,31 +762,29 @@ TEST_F(StreamingAggStageTest, MultipleAccumulatorsStayIsolatedAcrossGroupSwitche
 }
 
 TEST_F(StreamingAggStageTest, FinalizesAccumulatorStatePerEmittedGroup) {
-    // $avg's row state is an unfinalized [sum, count] array; the stage must call finalize() on
-    // each emitted group or the raw state leaks into the output.
-    auto plan = makeGroupPlanAccs(
-        BSON_ARRAY(BSON("a" << 1 << "v" << 2)                          // 1, missing
-                   << BSON("a" << 1 << "b" << BSONNULL << "v" << 4)    // 1, null
-                   << BSON("a" << 1 << "v" << 6)                       // 1, missing
-                   << BSON("a" << 1 << "b" << BSONNULL << "v" << 8)),  // 1, null
-        {"a", "b"},
-        {false, true},
-        [&](value::SlotId valueSlot, boost::optional<value::SlotId>) {
-            return makeHashAggAccumulatorList(
-                std::make_unique<ArithmeticAverageHashAggAccumulatorTerminal>(
-                    generateSlotId(), generateSlotId(), makeVariable(valueSlot), boost::none));
-        });
-    assertSameRows(
-        plan.root.get(),
-        plan.accessors,
-        BSON_ARRAY(BSON_ARRAY(1 << "missing" << 4.0) << BSON_ARRAY(1 << BSONNULL << 6.0)));
+    // Compact sum stores a DoubleDoubleSumState rather than an SBE value. Each group must be
+    // finalized into an output accessor, not exposed as intermediate state.
+    auto plan =
+        makeGroupPlanAccs(BSON_ARRAY(BSON("a" << 1 << "v" << 2)                        // 1, missing
+                                     << BSON("a" << 1 << "b" << BSONNULL << "v" << 4)  // 1, null
+                                     << BSON("a" << 1 << "v" << 6)                     // 1, missing
+                                     << BSON("a" << 1 << "b" << BSONNULL << "v" << 8)),  // 1, null
+                          {"a", "b"},
+                          {false, true},
+                          [&](value::SlotId valueSlot, boost::optional<value::SlotId>) {
+                              return makeCompactAccumulatorList(
+                                  std::make_unique<CompactSumHashAggAccumulatorTerminal>(
+                                      generateSlotId(), makeVariable(valueSlot)));
+                          });
+    assertSameRows(plan.root.get(),
+                   plan.accessors,
+                   BSON_ARRAY(BSON_ARRAY(1 << "missing" << 8) << BSON_ARRAY(1 << BSONNULL << 12)));
 }
 
 TEST_F(StreamingAggStageTest, OwningAccumulatorSurvivesMultipleClustersAndGroups) {
-    // $addToArray's per-group state is an owned array, and the 8-char elements are heap-owned (past
-    // the small-string inline limit). Across several clusters with two groups each, emitNext moves
-    // earlier clusters' owned state out of the emitted rows while later clusters reinitialize the
-    // recycled rows.
+    // Compact push's per-group state owns an array, and the 8-char elements are heap-owned (past
+    // the small-string inline limit). Emission transfers the array to the output before the state
+    // buffer is reset for reuse, while the lookahead remains live at another index.
     runGroupTest(BSON_ARRAY(BSON("a" << 1 << "v" << "aaaaaaaa")
                             << BSON("a" << 1 << "b" << BSONNULL << "v" << "bbbbbbbb")
                             << BSON("a" << 1 << "v" << "cccccccc")
@@ -794,12 +804,12 @@ TEST_F(StreamingAggStageTest, OwningAccumulatorSurvivesMultipleClustersAndGroups
                             << BSON_ARRAY(3 << BSONNULL << BSON_ARRAY("gggggggg"))));
 }
 
-TEST_F(StreamingAggStageTest, GrowingClustersReuseAndExtendRows) {
+TEST_F(StreamingAggStageTest, GrowingClustersReuseAndExtendBuffers) {
     // Clusters grow from 1 group to 2 to 4 (with one, then two, separate cluster key slots).
-    // Cluster a=2 must reuse the row recycled from cluster a=1 and extend the vectors by one;
-    // cluster a=3 reuses two rows and extends by two more. Long string cluster keys make the key
-    // rows heap-owning, so a recycled row's old buffer must have been released at emission time
-    // (a retained buffer would leak or trip the allocator's consistency checks).
+    // Cluster a=2 must reuse the group entry from cluster a=1 and add one more; cluster a=3 reuses
+    // two entries and adds two more. Long string cluster keys make the key rows heap-owning, so a
+    // reused entry's old key values must be released (a leak would trip the allocator's
+    // consistency checks).
     runGroupTest(BSON_ARRAY(BSON("a" << "cluster-key-0001" << "v" << 1)
                             // 2-group cluster: b interleaves missing/null.
                             << BSON("a" << "cluster-key-0002" << "v" << 2)
@@ -825,28 +835,25 @@ TEST_F(StreamingAggStageTest, GrowingClustersReuseAndExtendRows) {
 
 TEST_F(StreamingAggStageTest, SeparateClusterKeySlotsWithNoAccumulators) {
     // Splitting a cluster into per-group output rows works with no accumulators at all.
-    auto plan = makeGroupPlanAccs(BSON_ARRAY(BSON("a" << 1)
-                                             << BSON("a" << 1 << "b" << BSONNULL) << BSON("a" << 1)
-                                             << BSON("a" << 2 << "b" << BSONNULL)),
-                                  {"a", "b"},
-                                  {false, true},
-                                  [](value::SlotId, boost::optional<value::SlotId>) {
-                                      return std::vector<std::unique_ptr<HashAggAccumulator>>{};
-                                  });
+    auto plan = makeGroupPlanAccs(
+        BSON_ARRAY(BSON("a" << 1) << BSON("a" << 1 << "b" << BSONNULL) << BSON("a" << 1)
+                                  << BSON("a" << 2 << "b" << BSONNULL)),
+        {"a", "b"},
+        {false, true},
+        [](value::SlotId, boost::optional<value::SlotId>) { return CompactAccumulators{}; });
     assertSameRows(plan.root.get(),
                    plan.accessors,
                    BSON_ARRAY(BSON_ARRAY(1 << "missing")
                               << BSON_ARRAY(1 << BSONNULL) << BSON_ARRAY(2 << BSONNULL)));
 }
 
-TEST_F(StreamingAggStageTest, RecycledStateRowIsFullyReinitialized) {
-    // The null group of cluster a=1 dies mid-cluster, so its row is recycled at emission and reused
-    // for cluster a=2's group. The stage must reset a recycled row to the empty state, because
-    // $push's initialize is not guaranteed to clear leftover state.
+TEST_F(StreamingAggStageTest, ReusedStateBufferIsFullyReinitialized) {
+    // The null group of cluster a=1 ends mid-cluster, and cluster a=2 reuses one of its group
+    // entries. Typed states and their counters must start from their default values when reused.
     runGroupTest(BSON_ARRAY(BSON("a" << 1 << "b" << BSONNULL << "v" << 1)
                             << BSON("a" << 1 << "b" << BSONNULL << "v" << 2)
                             << BSON("a" << 1 << "v" << 4)    // null group ends, missing group ends
-                            << BSON("a" << 2 << "v" << 8)),  // cluster a=2 recycles a state row
+                            << BSON("a" << 2 << "v" << 8)),  // cluster a=2 reuses a group entry
                  {"a", "b"},
                  {false, true},
                  EFn::kAddToArray,
@@ -855,24 +862,22 @@ TEST_F(StreamingAggStageTest, RecycledStateRowIsFullyReinitialized) {
                             << BSON_ARRAY(2 << "missing" << BSON_ARRAY(8))));
 }
 
-TEST_F(StreamingAggStageTest, FirstAccumulatorPreservesStateAcrossGroupSwitches) {
-    // The $first values are captured at the start of each group; rows after switching away and back
-    // must not overwrite them. The first row's missing 'v' makes the missing group's $first null,
-    // following MQL semantics.
-    auto plan = makeGroupPlanAccs(
-        BSON_ARRAY(BSON("a" << 1) << BSON("a" << 1 << "b" << BSONNULL << "v" << "x")
-                                  << BSON("a" << 1 << "v" << 5)
-                                  << BSON("a" << 1 << "b" << BSONNULL << "v" << 7)),
-        {"a", "b"},
-        {false, true},
-        [&](value::SlotId valueSlot, boost::optional<value::SlotId>) {
-            return makeHashAggAccumulatorList(std::make_unique<FirstHashAggAccumulator>(
-                generateSlotId(), generateSlotId(), makeVariable(valueSlot), boost::none));
-        });
-    assertSameRows(
-        plan.root.get(),
-        plan.accessors,
-        BSON_ARRAY(BSON_ARRAY(1 << "missing" << BSONNULL) << BSON_ARRAY(1 << BSONNULL << "x")));
+TEST_F(StreamingAggStageTest, SingletonClustersResetReusedStateBuffers) {
+    // Each single-group cluster alternates between the current group's position and the
+    // lookahead's. Every reused position must start empty, so each output array holds only its own
+    // cluster's values.
+    BSONArrayBuilder docs;
+    BSONArrayBuilder expected;
+    for (int cluster = 0; cluster < 32; ++cluster) {
+        BSONArrayBuilder values;
+        for (int row = 0; row < 32; ++row) {
+            auto value = "cluster-" + std::to_string(cluster) + "-row-" + std::to_string(row);
+            docs.append(BSON("a" << cluster << "v" << value));
+            values.append(value);
+        }
+        expected.append(BSON_ARRAY(cluster << values.arr()));
+    }
+    runGroupTest(docs.arr(), {"a"}, {false}, EFn::kAddToArray, expected.arr());
 }
 
 TEST_F(StreamingAggStageTest, ReopenAfterPartiallyDrainingMultiGroupCluster) {
@@ -893,6 +898,25 @@ TEST_F(StreamingAggStageTest, ReopenAfterPartiallyDrainingMultiGroupCluster) {
                               << BSON_ARRAY(2 << BSONNULL << 16)));
 }
 
+TEST_F(StreamingAggStageTest, ReopenWithoutCloseResetsRetainedStates) {
+    auto plan = makeGroupPlan(BSON_ARRAY(BSON("a" << 1 << "v" << 1)
+                                         << BSON("a" << 1 << "b" << BSONNULL << "v" << 2)
+                                         << BSON("a" << 1 << "v" << 4) << BSON("a" << 2 << "v" << 8)
+                                         << BSON("a" << 2 << "b" << BSONNULL << "v" << 16)),
+                              {"a", "b"},
+                              {false, true},
+                              EFn::kSum);
+    ASSERT_EQ(plan.root->getNext(), PlanState::ADVANCED);  // first group of cluster a=1
+    // Reopening keeps the state buffers, including ones holding unemitted groups and the
+    // lookahead. They must be reset before they are accumulated into again.
+    plan.root->open(true);
+    assertSameRows(plan.root.get(),
+                   plan.accessors,
+                   BSON_ARRAY(BSON_ARRAY(1 << "missing" << 5)
+                              << BSON_ARRAY(1 << BSONNULL << 2) << BSON_ARRAY(2 << "missing" << 8)
+                              << BSON_ARRAY(2 << BSONNULL << 16)));
+}
+
 TEST_F(StreamingAggStageTest, RejectsMismatchedKeyOutputSlotCount) {
     auto [scanSlots, scanStage] = generateVirtualScanMulti(2, BSONArray{});
     ASSERT_TASSERT_CODE(makeS<StreamingAggStage>(std::move(scanStage),
@@ -900,7 +924,7 @@ TEST_F(StreamingAggStageTest, RejectsMismatchedKeyOutputSlotCount) {
                                                  generateMultipleSlotIds(1),
                                                  scanSlots,
                                                  boost::none,
-                                                 std::vector<std::unique_ptr<HashAggAccumulator>>{},
+                                                 CompactAccumulators{},
                                                  kEmptyPlanNodeId),
                         13907900);
 }
@@ -913,7 +937,7 @@ TEST_F(StreamingAggStageTest, RejectsRepeatedKeyOutputSlot) {
                                           sbe::makeSV(keyOutSlot, keyOutSlot),
                                           scanSlots,
                                           boost::none,
-                                          std::vector<std::unique_ptr<HashAggAccumulator>>{},
+                                          CompactAccumulators{},
                                           kEmptyPlanNodeId);
     auto ctx = makeCompileCtx();
     ASSERT_TASSERT_CODE(prepareTree(ctx.get(), stage.get(), keyOutSlot), 11200201);

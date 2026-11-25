@@ -88,6 +88,10 @@ describe("$group with CompactHashAggStage", function () {
         runGroup([{$group: {_id: "$k", x: {$sum: "$x"}, y: {$sum: "$y"}}}]);
     });
 
+    it("counts with both accumulator spellings", function () {
+        runGroup([{$group: {_id: "$k", n: {$sum: 1}, count: {$count: {}}}}]);
+    });
+
     it("groups by a compound key", function () {
         runGroup([{$group: {_id: {k: "$k", x: "$x"}, total: {$sum: "$y"}}}]);
     });
