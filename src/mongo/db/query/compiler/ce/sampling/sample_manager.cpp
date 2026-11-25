@@ -309,14 +309,13 @@ StatusWith<PersistedSampleSummary> SampleManager::refresh(OperationContext* opCt
             spec.samplingSource == SamplingSourceEnum::kOnTheFlySample &&
                 spec.sampleGenerationMethod == SamplingCEMethodEnum::kRandom);
 
+    tassert(13786901, "refresh() requires a spec that has 'expectedUuid' set", spec.expectedUuid);
+
     // Acquire the source collection to generate the sample.
     auto sourceCollection = acquireCollectionMaybeLockFree(
         opCtx,
-        CollectionAcquisitionRequest::fromOpCtx(opCtx, spec.nss, AcquisitionPrerequisites::kRead));
-
-    uassert(13097202,
-            str::stream() << "Couldn't find collection " << spec.nss.toStringForErrorMsg(),
-            sourceCollection.exists());
+        CollectionAcquisitionRequest::fromOpCtx(
+            opCtx, spec.nss, AcquisitionPrerequisites::kRead, spec.expectedUuid));
 
     uassert(ErrorCodes::IllegalOperation,
             "Persistent samples aren't supported on timeseries collections",

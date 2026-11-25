@@ -7,6 +7,7 @@
 #include "mongo/db/query/query_optimization_knobs_gen.h"
 #include "mongo/util/assert_util.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mongo::ce {
@@ -53,7 +54,9 @@ double getZScore(SamplingConfidenceIntervalEnum confidenceInterval) {
 }
 }  // namespace
 
-SampleSpec makePersistentSampleRequestSpec(const NamespaceString& nss, size_t requestedSampleSize) {
+SampleSpec makePersistentSampleRequestSpec(const NamespaceString& nss,
+                                           const UUID& expectedUuid,
+                                           size_t requestedSampleSize) {
     return SampleSpec{
         .nss = nss,
         .requestedSampleSize = requestedSampleSize,
@@ -61,6 +64,7 @@ SampleSpec makePersistentSampleRequestSpec(const NamespaceString& nss, size_t re
         .numChunks = boost::none,
         .samplingSource = SamplingSourceEnum::kOnTheFlySample,
         .topLevelSampleFieldNames = {},
+        .expectedUuid = expectedUuid,
     };
 }
 
@@ -93,6 +97,21 @@ size_t calculateSampleSize(const QueryKnobConfiguration& qkc) {
     tassert(11301000, "Sample size should be larger than 0.", sampleSize > 0);
 
     return sampleSize;
+}
+
+size_t calculatePersistentSampleSize(const boost::optional<PersistentStatsConfig>& config,
+                                     const QueryKnobConfiguration& qkc) {
+    const auto& samples = config ? config->getSamples() : boost::none;
+
+    // TODO SERVER-139461: set up limits on sample size
+    const size_t cbrSampleSize = samples && samples->getSampleSize()
+        ? static_cast<size_t>(*samples->getSampleSize())
+        : calculateSampleSize(qkc);
+    const size_t joinSampleSize = samples && samples->getJoinSampleSize()
+        ? static_cast<size_t>(*samples->getJoinSampleSize())
+        : static_cast<size_t>(qkc.getInternalJoinPlanSamplingSize());
+
+    return std::max(cbrSampleSize, joinSampleSize);
 }
 
 }  // namespace mongo::ce

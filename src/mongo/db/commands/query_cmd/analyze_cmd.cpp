@@ -32,6 +32,7 @@
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_builder.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
+#include "mongo/db/query/compiler/ce/persistence/persistent_stats_config_gen.h"
 #include "mongo/db/query/compiler/ce/sampling/on_the_fly_sample_loader.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_manager.h"
 #include "mongo/db/query/compiler/stats/ce_histogram.h"
@@ -80,6 +81,7 @@ namespace mongo {
 namespace {
 
 MONGO_FAIL_POINT_DEFINE(hangBeforePersistingFieldStats);
+MONGO_FAIL_POINT_DEFINE(hangBeforeGeneratingSample);
 
 // Total docs persisted across all analyze runs.
 auto& analyzeDocsPersisted = *MetricBuilder<Counter64>{"query.analyze.sample.docsPersisted"};
@@ -311,6 +313,19 @@ void runCompoundNdvMode(OperationContext* opCtx, const AnalyzeCommandRequest& cm
     persistFieldStatsDocuments(opCtx, cmd.getNamespace(), collUuid, documents);
 }
 
+std::pair<UUID, boost::optional<PersistentStatsConfig>> readPersistentStatsConfig(
+    OperationContext* opCtx, const NamespaceString& nss) {
+    auto coll = acquireCollectionMaybeLockFree(
+        opCtx,
+        CollectionAcquisitionRequest::fromOpCtx(opCtx, nss, AcquisitionPrerequisites::kRead));
+
+    uassert(13786900,
+            str::stream() << "Couldn't find collection " << nss.toStringForErrorMsg(),
+            coll.exists());
+
+    return std::pair{coll.uuid(), coll.getCollectionPtr()->getPersistentStatsConfig()};
+}
+
 void runSampleMode(OperationContext* opCtx, const NamespaceString& nss) {
     auto* tickSource = opCtx->getServiceContext()->getTickSource();
     auto startTicks = tickSource->getTicks();
@@ -324,11 +339,15 @@ void runSampleMode(OperationContext* opCtx, const NamespaceString& nss) {
 
     QueryKnobConfiguration qkc(query_settings::QuerySettings{});
 
-    // Persist the maximum needed sample size between CBR and JOO.
-    size_t requestedSampleSize = std::max(
-        ce::calculateSampleSize(qkc), static_cast<size_t>(qkc.getInternalJoinPlanSamplingSize()));
+    const auto [collUuid, persistentStatsConfig] = readPersistentStatsConfig(opCtx, nss);
 
-    const ce::SampleSpec spec = ce::makePersistentSampleRequestSpec(nss, requestedSampleSize);
+    const size_t requestedSampleSize =
+        ce::calculatePersistentSampleSize(persistentStatsConfig, qkc);
+
+    hangBeforeGeneratingSample.pauseWhileSet(opCtx);
+
+    const ce::SampleSpec spec =
+        ce::makePersistentSampleRequestSpec(nss, collUuid, requestedSampleSize);
 
     // TODO SERVER-127210: Investigate if this is the right yield policy to ensure we sample
     // from a consistent snapshot.

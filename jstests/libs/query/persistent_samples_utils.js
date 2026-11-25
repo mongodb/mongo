@@ -97,12 +97,16 @@ export function defaultSampleSize(db) {
     );
 }
 
-// Get the expected size of the sample the analyze command will attempt to persist
-export function expectedPersistedSampleSize(db) {
+// Get the expected size of the sample the analyze command will attempt to persist.
+export function expectedPersistedSampleSize(db, persistentStatsConfig = undefined) {
     const {internalJoinPlanSamplingSize} = assert.commandWorked(
         db.adminCommand({getParameter: 1, internalJoinPlanSamplingSize: 1}),
     );
-    return Math.max(defaultSampleSize(db), internalJoinPlanSamplingSize);
+    const samplesFromConfig = persistentStatsConfig?.samples ?? {};
+    return Math.max(
+        samplesFromConfig.sampleSize ?? defaultSampleSize(db),
+        samplesFromConfig.joinSampleSize ?? internalJoinPlanSamplingSize,
+    );
 }
 
 // Runs the analyze command in sample mode on 'collName' with the given knobs set for the duration of

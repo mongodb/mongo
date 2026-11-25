@@ -252,6 +252,62 @@ insertDocs(20);
     );
 }
 
+// Analyze fails if the source collection is dropped and recreated before the sample is generated.
+cleanup();
+insertDocs(20);
+{
+    const fp = configureFailPoint(conn, "hangBeforeGeneratingSample");
+    const awaitAnalyze = startParallelShell(
+        funWithArgs(
+            (dbName, collName) => {
+                assert.commandFailedWithCode(
+                    db.getSiblingDB(dbName).runCommand({analyze: collName, mode: "sample"}),
+                    ErrorCodes.CollectionUUIDMismatch,
+                );
+            },
+            db.getName(),
+            collName,
+        ),
+        conn.port,
+    );
+    fp.wait();
+
+    assert.commandWorked(db.runCommand({drop: collName}));
+    assert.commandWorked(db.createCollection(collName));
+    fp.off();
+
+    awaitAnalyze();
+    PersistentSamplesUtils.assertNoSamplesColl(db);
+}
+
+// Analyze fails if the source collection is dropped after the sample size is determined but before
+// the sample is generated.
+cleanup();
+insertDocs(20);
+{
+    const fp = configureFailPoint(conn, "hangBeforeGeneratingSample");
+    const awaitAnalyze = startParallelShell(
+        funWithArgs(
+            (dbName, collName) => {
+                assert.commandFailedWithCode(
+                    db.getSiblingDB(dbName).runCommand({analyze: collName, mode: "sample"}),
+                    ErrorCodes.CollectionUUIDMismatch,
+                );
+            },
+            db.getName(),
+            collName,
+        ),
+        conn.port,
+    );
+    fp.wait();
+
+    assert.commandWorked(db.runCommand({drop: collName}));
+    fp.off();
+
+    awaitAnalyze();
+    PersistentSamplesUtils.assertNoSamplesColl(db);
+}
+
 // Sampling an empty collection produces a sample document with 0 docs
 cleanup();
 assert.commandWorked(db.createCollection(collName));
@@ -274,8 +330,8 @@ assert.commandWorked(db.createCollection(collName));
 cleanup();
 assert.commandFailedWithCode(
     db.runCommand({analyze: "no_such_coll", mode: "sample"}),
-    13097202,
-    "analyze on a non-existent collection should fail with 13097202",
+    13786900,
+    "analyze on a non-existent collection should fail with 13786900",
 );
 
 // =============================================================================

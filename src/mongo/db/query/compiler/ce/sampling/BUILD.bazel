@@ -163,6 +163,19 @@ mongo_cc_unit_test(
 )
 
 mongo_cc_unit_test(
+    name = "sample_spec_test",
+    srcs = [
+        "sample_spec_test.cpp",
+    ],
+    tags = ["mongo_unittest_second_group"],
+    deps = [
+        "//src/mongo/db:query_exec",
+        "//src/mongo/unittest",
+        "//src/mongo/unittest:server_parameter_guard",
+    ],
+)
+
+mongo_cc_unit_test(
     name = "sampling_math_test",
     srcs = [
         "math_test.cpp",

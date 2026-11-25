@@ -4,11 +4,13 @@
 #pragma once
 
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/query/compiler/ce/persistence/persistent_stats_config_gen.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/estimates.h"
 #include "mongo/db/query/query_optimization_knobs_gen.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/string_map.h"
+#include "mongo/util/uuid.h"
 
 #include <cstddef>
 
@@ -37,12 +39,16 @@ struct SampleSpec {
     SamplingSourceEnum samplingSource;
     // Top-level fields to include in the sample. Empty means the whole document is sampled.
     StringSet topLevelSampleFieldNames;
+    // Set only when drawing a new sample to persist: the source collection must have the same UUID.
+    boost::optional<UUID> expectedUuid;
 };
 
 /**
  * Builds the spec for drawing a new sample of 'nss' to persist.
  */
-SampleSpec makePersistentSampleRequestSpec(const NamespaceString& nss, size_t requestedSampleSize);
+SampleSpec makePersistentSampleRequestSpec(const NamespaceString& nss,
+                                           const UUID& expectedUuid,
+                                           size_t requestedSampleSize);
 
 /**
  * Converts a SamplingCEMethodEnum value into its equivalent SamplingTechniqueEnum value.
@@ -74,6 +80,13 @@ SamplingTechniqueEnum resolveSamplingTechnique(const SampleSpec& spec, size_t co
  * interval, W = 2 * MoE.
  */
 size_t calculateSampleSize(const QueryKnobConfiguration& qkc);
+
+/**
+ * Chooses the maximum of the CBR and JOO sample sizes, which are taken from 'config' when set and
+ * from knobs otherwise.
+ */
+size_t calculatePersistentSampleSize(const boost::optional<PersistentStatsConfig>& config,
+                                     const QueryKnobConfiguration& qkc);
 
 }  // namespace ce
 }  // namespace mongo

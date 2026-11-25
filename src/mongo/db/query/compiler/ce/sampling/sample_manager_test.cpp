@@ -6,6 +6,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/namespace_string_util.h"
+#include "mongo/db/operation_context.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_gen.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_loader.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
@@ -44,12 +45,17 @@ std::set<std::string> samplesCollIds(OperationContext* opCtx, const NamespaceStr
     return ids;
 }
 
+UUID collectionUuid(OperationContext* opCtx, const NamespaceString& nss) {
+    return acquireCollectionForSampling(opCtx, nss).getCollectionPtr()->uuid();
+}
+
 StatusWith<PersistedSampleSummary> refreshRandomSample(OperationContext* opCtx,
                                                        const NamespaceString& nss,
                                                        size_t sampleSize) {
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
                           nullptr /*customerQueryExpCtx*/);
-    return manager.refresh(opCtx, makePersistentSampleRequestSpec(nss, sampleSize));
+    return manager.refresh(
+        opCtx, makePersistentSampleRequestSpec(nss, collectionUuid(opCtx, nss), sampleSize));
 }
 
 }  // namespace
@@ -257,7 +263,9 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshGeneratesAndPersistsSample) {
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
                           nullptr /*customerQueryExpCtx*/);
     const auto summary =
-        manager.refresh(operationContext(), makePersistentSampleRequestSpec(_kTestNss, 2));
+        manager.refresh(operationContext(),
+                        makePersistentSampleRequestSpec(
+                            _kTestNss, collectionUuid(operationContext(), _kTestNss), 2));
     ASSERT_OK(summary);
     ASSERT_EQUALS(summary.getValue().docsPersisted, 2u);
     ASSERT_EQUALS(summary.getValue().pagesPersisted, 1u);
@@ -281,10 +289,37 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsIfCollectionDoesNotExist)
     const auto noSuchNss = NamespaceString::createNamespaceString_forTest("TestDB", "NoSuchColl");
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
                           nullptr /*customerQueryExpCtx*/);
-    ASSERT_THROWS_CODE(
-        manager.refresh(operationContext(), makePersistentSampleRequestSpec(noSuchNss, 10)),
-        DBException,
-        13097202);
+    ASSERT_THROWS_CODE(manager.refresh(operationContext(),
+                                       makePersistentSampleRequestSpec(noSuchNss, UUID::gen(), 10)),
+                       DBException,
+                       ErrorCodes::CollectionUUIDMismatch);
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsIfCollectionWasRecreated) {
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2)});
+    const UUID originalUuid = collectionUuid(operationContext(), _kTestNss);
+
+    {
+        repl::UnreplicatedWritesBlock noRepl(operationContext());
+        ASSERT_OK(storageInterface()->dropCollection(operationContext(), _kTestNss));
+        ASSERT_OK(storageInterface()->createCollection(
+            operationContext(), _kTestNss, CollectionOptions()));
+    }
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2)});
+
+    const UUID replacementUuid = collectionUuid(operationContext(), _kTestNss);
+    ASSERT_NE(originalUuid, replacementUuid);
+
+    SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                          nullptr /*customerQueryExpCtx*/);
+
+    ASSERT_THROWS_CODE(manager.refresh(operationContext(),
+                                       makePersistentSampleRequestSpec(_kTestNss, originalUuid, 2)),
+                       DBException,
+                       ErrorCodes::CollectionUUIDMismatch);
+    ASSERT_OK(manager.refresh(operationContext(),
+                              makePersistentSampleRequestSpec(_kTestNss, replacementUuid, 2)));
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsOnTimeseriesCollection) {
@@ -297,7 +332,9 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsOnTimeseriesCollection) {
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
                           nullptr /*customerQueryExpCtx*/);
     ASSERT_THROWS_CODE(
-        manager.refresh(operationContext(), makePersistentSampleRequestSpec(timeseriesNss, 10)),
+        manager.refresh(operationContext(),
+                        makePersistentSampleRequestSpec(
+                            timeseriesNss, collectionUuid(operationContext(), timeseriesNss), 10)),
         DBException,
         ErrorCodes::IllegalOperation);
 }
@@ -313,7 +350,9 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsOnUnreplicatedCollection)
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
                           nullptr /*customerQueryExpCtx*/);
     ASSERT_THROWS_CODE(
-        manager.refresh(operationContext(), makePersistentSampleRequestSpec(localNss, 2)),
+        manager.refresh(operationContext(),
+                        makePersistentSampleRequestSpec(
+                            localNss, collectionUuid(operationContext(), localNss), 2)),
         DBException,
         ErrorCodes::IllegalOperation);
 
@@ -335,7 +374,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesMatchingSample) {
 
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
                           nullptr /*customerQueryExpCtx*/);
-    const SampleSpec spec = makePersistentSampleRequestSpec(_kTestNss, 2);
+    const SampleSpec spec = makePersistentSampleRequestSpec(
+        _kTestNss, collectionUuid(operationContext(), _kTestNss), 2);
     const auto summary = manager.refresh(operationContext(), spec);
     ASSERT_OK(summary);
     ASSERT_EQUALS(summary.getValue().docsPersisted, 2u);
@@ -509,11 +549,15 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesSampleOfDifferentSize)
 
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
                           nullptr /*customerQueryExpCtx*/);
-    ASSERT_OK(manager.refresh(operationContext(), makePersistentSampleRequestSpec(_kTestNss, 2)));
+    ASSERT_OK(manager.refresh(operationContext(),
+                              makePersistentSampleRequestSpec(
+                                  _kTestNss, collectionUuid(operationContext(), _kTestNss), 2)));
     ASSERT_EQUALS(countSamplesCollDocs(operationContext(), samplesNss), 1u);
 
     // A refresh with a different size replaces the existing sample
-    ASSERT_OK(manager.refresh(operationContext(), makePersistentSampleRequestSpec(_kTestNss, 10)));
+    ASSERT_OK(manager.refresh(operationContext(),
+                              makePersistentSampleRequestSpec(
+                                  _kTestNss, collectionUuid(operationContext(), _kTestNss), 10)));
     ASSERT_EQUALS(countSamplesCollDocs(operationContext(), samplesNss), 1u);
 
     auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
@@ -537,7 +581,9 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshAlwaysRequestsRandomSample) {
 
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
                           nullptr /*customerQueryExpCtx*/);
-    ASSERT_OK(manager.refresh(operationContext(), makePersistentSampleRequestSpec(_kTestNss, 10)));
+    ASSERT_OK(manager.refresh(operationContext(),
+                              makePersistentSampleRequestSpec(
+                                  _kTestNss, collectionUuid(operationContext(), _kTestNss), 10)));
     ASSERT_EQUALS(countSamplesCollDocs(operationContext(), samplesNss), 1u);
 
     DBDirectClient client(operationContext());
@@ -548,13 +594,15 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshAlwaysRequestsRandomSample) {
 
 TEST(SampleSpecTest, MakePersistentSampleRequestSpec) {
     const auto nss = NamespaceString::createNamespaceString_forTest("TestDB", "TestColl");
-    const SampleSpec spec = makePersistentSampleRequestSpec(nss, 10);
+    const auto uuid = UUID::gen();
+    const SampleSpec spec = makePersistentSampleRequestSpec(nss, uuid, 10);
     ASSERT_EQ(spec.nss, nss);
     ASSERT_EQ(spec.requestedSampleSize, 10u);
     ASSERT_TRUE(spec.sampleGenerationMethod == SamplingCEMethodEnum::kRandom);
     ASSERT_FALSE(spec.numChunks);
     ASSERT_TRUE(spec.samplingSource == SamplingSourceEnum::kOnTheFlySample);
     ASSERT_TRUE(spec.topLevelSampleFieldNames.empty());
+    ASSERT_EQ(spec.expectedUuid, uuid);
 }
 
 using SampleManagerDeathTest = SamplingEstimatorTest;
@@ -562,7 +610,8 @@ using SampleManagerDeathTest = SamplingEstimatorTest;
 DEATH_TEST_F(SampleManagerDeathTest, RefreshRejectsChunkSample, "13097203") {
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
                           nullptr /*customerQueryExpCtx*/);
-    SampleSpec spec = makePersistentSampleRequestSpec(_kTestNss, 10);
+    SampleSpec spec = makePersistentSampleRequestSpec(
+        _kTestNss, collectionUuid(operationContext(), _kTestNss), 10);
     spec.sampleGenerationMethod = SamplingCEMethodEnum::kChunk;
     manager.refresh(operationContext(), spec).getStatus().ignore();
 }
