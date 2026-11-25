@@ -14,6 +14,8 @@
 #include "mongo/util/future.h"
 #include "mongo/util/time_support.h"
 
+#include <vector>
+
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kTest
 
 namespace mongo::transport {
@@ -135,6 +137,160 @@ public:
 
             reactor->stop();
             shutdown->get();
+        });
+    }
+
+    /**
+     * Regression test for the bug where schedule() could execute a task on the thread that called
+     * schedule() instead of on the reactor thread. Tasks scheduled concurrently from foreign
+     * threads must all observe that they are running on the reactor thread (with Status::OK()).
+     */
+    void testScheduledTasksRunOnReactorThreadFromOtherThreads() {
+        runTestWithReactor([](ReactorHandle reactor, Atomic<bool>&, Notification<void>* shutdown) {
+            constexpr int kNumThreads = 4;
+            constexpr int kTasksPerThread = 200;
+            constexpr int kTotalTasks = kNumThreads * kTasksPerThread;
+
+            Atomic<int> tasksCompleted{0};
+            Atomic<bool> allRanOnReactorThread{true};
+            Atomic<bool> allStatusOk{true};
+            PromiseAndFuture<void> allDone = makePromiseFuture<void>();
+            std::vector<stdx::thread> threads;
+            threads.reserve(kNumThreads);
+            for (int threadIdx = 0; threadIdx < kNumThreads; ++threadIdx) {
+                threads.emplace_back([&] {
+                    for (int i = 0; i < kTasksPerThread; ++i) {
+                        reactor->schedule([&](Status status) {
+                            if (!status.isOK()) {
+                                allStatusOk.store(false);
+                            }
+                            if (!reactor->onReactorThread()) {
+                                allRanOnReactorThread.store(false);
+                            }
+                            if (tasksCompleted.fetchAndAdd(1) == kTotalTasks - 1) {
+                                allDone.promise.emplaceValue();
+                            }
+                        });
+                    }
+                });
+            }
+            for (auto& thread : threads) {
+                thread.join();
+            }
+
+            // Wait for all of the scheduled tasks.
+            ASSERT_OK(std::move(allDone.future).getNoThrow());
+            ASSERT_TRUE(allRanOnReactorThread.load());
+            ASSERT_TRUE(allStatusOk.load());
+
+            reactor->stop();
+            shutdown->get();
+        });
+    }
+
+    /**
+     * A task that schedules another task from the reactor thread: both tasks must run on the
+     * reactor thread, in the order in which they were scheduled.
+     */
+    void testTaskScheduledFromTaskRunsOnReactorThread() {
+        using unittest::match::ElementsAre;
+        runTestWithReactor([](ReactorHandle reactor, Atomic<bool>&, Notification<void>* shutdown) {
+            std::vector<int> executionOrder;
+            Atomic<bool> bothRanOnReactorThread{true};
+            PromiseAndFuture<void> pf = makePromiseFuture<void>();
+
+            reactor->schedule([&](Status status) {
+                if (!status.isOK() || !reactor->onReactorThread()) {
+                    bothRanOnReactorThread.store(false);
+                }
+                reactor->schedule([&](Status innerStatus) {
+                    if (!innerStatus.isOK() || !reactor->onReactorThread()) {
+                        bothRanOnReactorThread.store(false);
+                    }
+                    executionOrder.push_back(1);
+                    pf.promise.emplaceValue();
+                });
+                executionOrder.push_back(0);
+            });
+
+            ASSERT_OK(std::move(pf.future).getNoThrow());
+            reactor->stop();
+            shutdown->get();
+
+            EXPECT_TRUE(bothRanOnReactorThread.load());
+            EXPECT_THAT(executionOrder, ElementsAre(0, 1));
+        });
+    }
+
+    /**
+     * A task that continuously reschedules itself must not starve completion queue processing: a
+     * timer armed while the task is rescheduling itself must still fire.
+     */
+    void testSelfReschedulingTaskDoesNotStarveTimers() {
+        runTestWithReactor([](ReactorHandle reactor, Atomic<bool>&, Notification<void>* shutdown) {
+            const auto giveUpAt = Date_t::now() + Seconds(5);
+            auto timer = reactor->makeTimer();
+            Atomic<bool> timerFired{false};
+            PromiseAndFuture<bool> result = makePromiseFuture<bool>();
+
+            std::function<void(Status)> spin = [&](Status) {
+                if (timerFired.load()) {
+                    result.promise.emplaceValue(true);
+                    return;
+                }
+                if (Date_t::now() > giveUpAt) {
+                    result.promise.emplaceValue(false);
+                    return;
+                }
+                reactor->schedule([&](Status s) { spin(s); });
+            };
+            reactor->schedule([&](Status s) { spin(s); });
+
+            timer->waitUntil(Date_t::now() + Milliseconds(10)).getAsync([&](Status) {
+                timerFired.store(true);
+            });
+
+            bool timerFiredWhileRescheduling = std::move(result.future).getNoThrow().getValue();
+
+            reactor->stop();
+            shutdown->get();
+
+            EXPECT_TRUE(timerFiredWhileRescheduling);
+        });
+    }
+
+    /**
+     * A task scheduled after stop() must fail immediately with ShutdownInProgress without waiting
+     * for drain() to run or finish, so shutdown cannot stall behind pending reactor work.
+     */
+    void testScheduleAfterStopFailsImmediately() {
+        runTestWithReactor([](ReactorHandle reactor, Atomic<bool>&, Notification<void>* shutdown) {
+            Notification<void> blockerStarted;
+            Notification<void> releaseBlocker;
+            auto queuedTaskPf = makePromiseFuture<void>();
+            reactor->schedule([&](Status) {
+                blockerStarted.set();
+                releaseBlocker.get();
+            });
+            reactor->schedule([&](Status status) { queuedTaskPf.promise.setFrom(status); });
+            blockerStarted.get();
+
+            reactor->stop();
+
+            // The reactor thread is blocked in the current task and we are post-shutdown, so
+            // scheduling should fail immediately.
+            auto pf = makePromiseFuture<void>();
+            reactor->schedule([&](Status status) { pf.promise.setFrom(status); });
+            Status postStopStatus = std::move(pf.future).getNoThrow();
+
+            // Expect that our extra queued task is still in FIFO order
+            EXPECT_FALSE(queuedTaskPf.future.isReady());
+            releaseBlocker.set();
+            shutdown->get();
+
+            EXPECT_EQ(postStopStatus.code(), ErrorCodes::ShutdownInProgress);
+            // Expect that our extra task queued pre-shutdown returned to the task queued and drains
+            EXPECT_OK(std::move(queuedTaskPf.future).getNoThrow());
         });
     }
 

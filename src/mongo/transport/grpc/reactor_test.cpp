@@ -45,6 +45,22 @@ TEST_F(GRPCReactorTest, OnReactorThread) {
     testOnReactorThread();
 }
 
+TEST_F(GRPCReactorTest, ScheduledTasksRunOnReactorThreadFromOtherThreads) {
+    testScheduledTasksRunOnReactorThreadFromOtherThreads();
+}
+
+TEST_F(GRPCReactorTest, TaskScheduledFromTaskRunsOnReactorThread) {
+    testTaskScheduledFromTaskRunsOnReactorThread();
+}
+
+TEST_F(GRPCReactorTest, SelfReschedulingTaskDoesNotStarveTimers) {
+    testSelfReschedulingTaskDoesNotStarveTimers();
+}
+
+TEST_F(GRPCReactorTest, ScheduleAfterStopFailsImmediately) {
+    testScheduleAfterStopFailsImmediately();
+}
+
 TEST_F(GRPCReactorTest, ScheduleOnReactorAfterShutdownFails) {
     testScheduleOnReactorAfterShutdownFails();
 }

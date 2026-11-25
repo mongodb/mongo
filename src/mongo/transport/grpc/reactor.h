@@ -15,6 +15,7 @@
 #include "mongo/util/time_support.h"
 
 #include <chrono>
+#include <deque>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -56,10 +57,10 @@ private:
  * emplacing tags on the completion queue, which will be provided to the cq.Next() function when the
  * corresponding event has been completed or cancelled.
  *
- * Arbitrary tasks are scheduled by setting a grpc::Alarm with an immediate deadline. Networking
- * tasks are scheduled by the ClientAsyncReaderWriter stream type, which is associated with a
- * completion queue on construction and notifies CompletionQueueEntry tags that are provided in
- * calls to startCall/read/write/finish.
+ * Arbitrary tasks are enqueued when scheduled and woken up by a grpc::Alarm with an immediate
+ * deadline. Networking tasks are scheduled by the ClientAsyncReaderWriter stream type, which is
+ * associated with a completion queue on construction and notifies CompletionQueueEntry tags that
+ * are provided in calls to startCall/read/write/finish.
  */
 class GRPCReactor : public Reactor {
 public:
@@ -105,9 +106,9 @@ public:
     void run() override;
 
     /**
-     * Once stop() is called, all calls to schedule() will fail the task with a ShutdownInProgress
-     * error. Similarly, calls to waitUntil on any timers associated with this reactor will emplace
-     * the Future with a ShutdownInProgress error.
+     * Once stop() is called, all calls to schedule() will fail the task immediately with a
+     * ShutdownInProgress error. Similarly, calls to waitUntil on any timers associated with this
+     * reactor will emplace the Future with a ShutdownInProgress error.
      */
     void stop() override;
 
@@ -141,6 +142,12 @@ private:
 
     void _processCompletionQueueNotification(void* tag, bool ok);
 
+    /** Alert the reactor thread that tasks were enqueued since its last iteration. */
+    void _wakeReactor();
+
+    /** Executes the tasks present in the task queue. Must be called from the reactor thread. */
+    void _drainScheduledTasks();
+
     bool _inShutdown() {
         auto readLock = _shutdownMutex.readLock();
         return _inShutdownFlag;
@@ -153,7 +160,11 @@ private:
     ::grpc::CompletionQueue _cq;
     bool _inShutdownFlag = false;
 
+    /** Guards _cqTaskStash and _scheduledTasks. */
     std::mutex _taskMutex;
     std::list<std::unique_ptr<CompletionQueueEntry>> _cqTaskStash;
+
+    /** Tasks scheduled via schedule() while the reactor was not in shutdown. */
+    std::deque<Task> _scheduledTasks;
 };
 }  // namespace mongo::transport::grpc

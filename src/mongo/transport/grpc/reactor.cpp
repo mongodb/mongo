@@ -7,6 +7,7 @@
 #include "mongo/logv2/log.h"
 #include "mongo/util/future_util.h"
 
+#include <iterator>
 #include <mutex>
 
 #include <grpcpp/support/time.h>
@@ -45,6 +46,9 @@ void GRPCReactor::run() {
         } else {
             break;
         }
+
+        // Execute all tasks scheduled since the last iteration.
+        _drainScheduledTasks();
     }
 }
 
@@ -75,20 +79,82 @@ void GRPCReactor::drain() {
 
     invariant(_inShutdown());
 
-    // Block until tasks are drained.
+    // Execute any pre-shutdown tasks remaining in _scheduledTasks before draining the completion
+    // queue.
+    std::deque<Task> remaining;
+    {
+        std::lock_guard lk(_taskMutex);
+        remaining.swap(_scheduledTasks);
+    }
+    while (!remaining.empty()) {
+        Task task = std::move(remaining.front());
+        remaining.pop_front();
+        task(Status::OK());
+    }
+
+    // Block until completion-queue entries are drained.
     while (_cq.Next(&tag, &ok)) {
         _processCompletionQueueNotification(tag, ok);
     }
 
     std::lock_guard lk(_taskMutex);
     invariant(_cqTaskStash.size() == 0, "GRPCReactor did not properly drain all tasks");
+    invariant(_scheduledTasks.empty(), "GRPCReactor did not properly drain all tasks");
 }
 
 void GRPCReactor::schedule(Task task) {
+    task = _stats.wrapTask(std::move(task));
+
+    Task rejectedTask;
+    {
+        auto shutdownLock = _shutdownMutex.readLock();
+        if (_inShutdownFlag) {
+            rejectedTask = std::move(task);
+        } else {
+            std::lock_guard lk(_taskMutex);
+            _scheduledTasks.push_back(std::move(task));
+        }
+    }
+
+    if (rejectedTask) {
+        rejectedTask(Status(ErrorCodes::ShutdownInProgress, "Shutdown in progress"));
+        return;
+    }
+
+    _wakeReactor();
+}
+
+void GRPCReactor::_wakeReactor() {
     // GRPC does not have an API for arbitrary task scheduling, and using the Alarm with an
     // immediate deadline is a workaround for this documented by gRPC.
-    _setAlarm(std::make_shared<::grpc::Alarm>(), kImmediateDeadline)
-        .getAsync([task = _stats.wrapTask(std::move(task))](Status s) { task(s); });
+    _setAlarm(std::make_shared<::grpc::Alarm>(), kImmediateDeadline).getAsync([](Status) {});
+}
+
+void GRPCReactor::_drainScheduledTasks() {
+    invariant(onReactorThread());
+
+    // Make a local task queue so we don't need to acquire a lock on every task.
+    std::deque<Task> batch;
+    {
+        std::lock_guard lk(_taskMutex);
+        batch.swap(_scheduledTasks);
+    }
+
+    while (!batch.empty()) {
+        // On shutdown, put any pending tasks back in the task queue in FIFO order.
+        if (MONGO_unlikely(_inShutdown())) {
+            std::lock_guard lk(_taskMutex);
+            _scheduledTasks.insert(_scheduledTasks.begin(),
+                                   std::make_move_iterator(batch.begin()),
+                                   std::make_move_iterator(batch.end()));
+            return;
+        }
+        Task task = std::move(batch.front());
+        batch.pop_front();
+
+        // NB: Tasks must not run while the mutex is held here.
+        task(Status::OK());
+    }
 }
 
 void GRPCReactor::appendStats(BSONObjBuilder& bob, bool forServerStatus) const {
