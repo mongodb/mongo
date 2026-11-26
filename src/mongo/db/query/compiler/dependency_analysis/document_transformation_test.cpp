@@ -55,11 +55,21 @@ TEST(DocumentTransformationTest, OtherRenamePathDefaults) {
     EXPECT_EQ(op.getOldPathMaxArrayTraversals(), 2);
 }
 
+TEST(DocumentTransformationTest, RenamePathWithoutNewPathTraversalsEnsuresObjects) {
+    RenamePath op{"a", "x.y"};
+    EXPECT_EQ(op.getPrefixPolicy(), ModifiedPrefixPolicy::kEnsureObjects);
+}
+
+TEST(DocumentTransformationTest, RenamePathWithNewPathTraversalsPreservesArrays) {
+    RenamePath op{"a.b.c", "x"};
+    EXPECT_EQ(op.getPrefixPolicy(), ModifiedPrefixPolicy::kPreserveArraysAndCreateObjects);
+}
+
 class TestInterface {
 public:
     void describeTransformation(DocumentOperationVisitor& visitor) const {
         visitor(ReplaceRoot{});
-        visitor(PreservePath{"preserve"});
+        visitor(PreservePath{"preserve", ModifiedPrefixPolicy::kNotSupported});
         visitor(ModifyPath{"modify", ModifiedPrefixPolicy::kNotSupported});
         visitor(RenamePath{"renameTo", "renameFrom"});
     }
@@ -102,6 +112,7 @@ public:
     }
     void operator()(const ModifyPath& op) override {
         modified.emplace_back(op.getPath());
+        modifiedPolicies.push_back(op.getPrefixPolicy());
     }
     void operator()(const RenamePath& op) override {
         renamed.emplace_back(op.getNewPath(), op.getOldPath());
@@ -114,6 +125,7 @@ public:
     bool replacedRootIsKnownEmpty{false};
     std::vector<std::string> preserved;
     std::vector<std::string> modified;
+    std::vector<ModifiedPrefixPolicy> modifiedPolicies;
     std::vector<std::pair<std::string, std::string>> renamed;
     // Array traversal information from renames as (newPath, oldPath).
     mongo::StringMap<std::pair<int, int>> maxArrayTraversals;
@@ -371,6 +383,30 @@ TEST(DocumentTransformationTest, DescribeExclusionPathsWithPrefix) {
     EXPECT_THAT(visitor.preserved, IsEmpty());
     EXPECT_THAT(visitor.modified, UnorderedElementsAre("root.a"sv, "root.b.c"sv));
     EXPECT_THAT(visitor.renamed, IsEmpty());
+}
+
+TEST(DocumentTransformationTest, DescribeExclusionPathsPreservePrefixScalars) {
+    std::vector<std::string_view> paths{"b.c"sv};
+
+    TestVisitor visitor;
+    document_transformation::describeProjectedPaths(
+        visitor, paths.begin(), paths.end(), {}, /* isInclusion */ false);
+
+    EXPECT_THAT(visitor.modifiedPolicies,
+                UnorderedElementsAre(ModifiedPrefixPolicy::kPreserveArraysAndScalars));
+}
+
+TEST(DocumentTransformationTest, DescribeComputedPathsEnsurePrefixObjects) {
+    auto nss = NamespaceString::createNamespaceString_forTest("db", "coll");
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest(nss));
+    auto expr = ExpressionConstant::create(expCtx.get(), Value(1));
+    StringMap<boost::intrusive_ptr<Expression>> paths{{"b.c"s, expr}};
+
+    TestVisitor visitor;
+    document_transformation::describeComputedPaths(visitor, paths.begin(), paths.end(), {});
+
+    EXPECT_THAT(visitor.modifiedPolicies,
+                UnorderedElementsAre(ModifiedPrefixPolicy::kPreserveArraysAndCreateObjects));
 }
 
 TEST(DocumentTransformationTest, DescribeComputedPathsWithoutPrefix) {

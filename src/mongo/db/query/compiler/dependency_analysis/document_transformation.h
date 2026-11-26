@@ -55,25 +55,6 @@ private:
 };
 
 /**
- * Describes a path preservation, such as for an inclusion projection.
- * PreservePath can only be emitted in conjunction with ReplaceRoot (which will be the first
- * operation).
- * Note: For GetModifiedPaths, this belongs under 'paths' with kAllExcept projection.
- */
-class PreservePath final : public DocumentOperation {
-public:
-    explicit PreservePath(std::string_view path) : _path(path) {}
-
-    /// The path being preserved.
-    std::string_view getPath() const {
-        return _path;
-    }
-
-private:
-    const std::string_view _path;
-};
-
-/**
  * Reports the semantics of the path modification.
  */
 enum class ModifiedPrefixPolicy {
@@ -85,13 +66,34 @@ enum class ModifiedPrefixPolicy {
     kNotSupported,
     /**
      * Prefix arrays are traversed implicitly and the modification is applied inside each element.
+     * Prefix scalars and missing values are preserved.
+     * Example (exclusion projection):
+     * $project: {'a.b': 0}
+     * -> If 'a' is an array, the field 'b' is removed in each element.
+     * -> If 'a' is an object, the field 'b' is removed.
+     * -> Else, 'a' is preserved, e.g. {a: 1} remains {a: 1}.
+     */
+    kPreserveArraysAndScalars,
+    /**
+     * Prefix arrays are traversed implicitly and the modification is applied inside each element.
+     * Prefix scalars and missing values are removed.
+     * Example (inclusion projection):
+     * $project: {'a.b': 1}
+     * -> If 'a' is an array, the field 'b' is kept in each element.
+     * -> If 'a' is an object, the field 'b' is kept.
+     * -> Else, 'a' is removed, e.g. {a: 1} becomes {}.
+     */
+    kPreserveArraysAndOmitScalars,
+    /**
+     * Prefix arrays are traversed implicitly and the modification is applied inside each element.
+     * Prefix scalars and missing values are replaced with objects.
      * Example:
      * $set: {'a.b': 1}
      * -> If 'a' is an array, the field 'b' is updated in each element.
      * -> If 'b' is an object, the field 'b' is updated.
      * -> Else, the path 'a.b' is created.
      */
-    kPreserveArrays,
+    kPreserveArraysAndCreateObjects,
     /**
      * Prefix components are coerced to plain objects.
      * Example:
@@ -100,6 +102,45 @@ enum class ModifiedPrefixPolicy {
      * -> If 'a' is object, only the field 'b' is replaced with <results>
      */
     kEnsureObjects,
+};
+
+/// Returns true if prefix arrays are traversed, preserving the arrays and their sibling subpaths.
+inline bool preservesPrefixArrays(ModifiedPrefixPolicy policy) {
+    switch (policy) {
+        case ModifiedPrefixPolicy::kPreserveArraysAndScalars:
+        case ModifiedPrefixPolicy::kPreserveArraysAndOmitScalars:
+        case ModifiedPrefixPolicy::kPreserveArraysAndCreateObjects:
+            return true;
+        case ModifiedPrefixPolicy::kNotSupported:
+        case ModifiedPrefixPolicy::kEnsureObjects:
+            return false;
+    }
+    MONGO_UNREACHABLE_TASSERT(13925802);
+}
+
+/**
+ * Describes a path preservation, such as for an inclusion projection.
+ * PreservePath can only be emitted in conjunction with ReplaceRoot (which will be the first
+ * operation).
+ * Note: For GetModifiedPaths, this belongs under 'paths' with kAllExcept projection.
+ */
+class PreservePath final : public DocumentOperation {
+public:
+    explicit PreservePath(std::string_view path, ModifiedPrefixPolicy policy)
+        : _path(path), _prefixPolicy(policy) {}
+
+    /// The path being preserved.
+    std::string_view getPath() const {
+        return _path;
+    }
+
+    ModifiedPrefixPolicy getPrefixPolicy() const {
+        return _prefixPolicy;
+    }
+
+private:
+    const std::string_view _path;
+    const ModifiedPrefixPolicy _prefixPolicy;
 };
 
 /**
@@ -169,6 +210,14 @@ public:
     std::string_view getOldPath() const {
         return _oldPath;
     }
+
+    /**
+     * When the rename traverses the new path's prefix as an array (e.g. a dotted computed
+     * projection like '{$project: {"a.b": "$x"}}'), the prefix keeps its arrays. Otherwise the
+     * rename constructs the prefix (e.g. a $group compound key '{_id: {a: "$x"}}'), which becomes a
+     * plain object.
+     */
+    ModifiedPrefixPolicy getPrefixPolicy() const;
 
     /**
      * Maximum number of array traversals along the new path.

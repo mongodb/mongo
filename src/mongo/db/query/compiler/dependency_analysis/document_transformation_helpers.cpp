@@ -18,7 +18,7 @@ namespace mongo::document_transformation {
 class ExpressionModifyPath final : public ModifyPath {
 public:
     ExpressionModifyPath(std::string_view path, boost::intrusive_ptr<Expression> expr)
-        : ModifyPath(path, ModifiedPrefixPolicy::kPreserveArrays), _expr(expr) {}
+        : ModifyPath(path, ModifiedPrefixPolicy::kPreserveArraysAndCreateObjects), _expr(expr) {}
 
     bool isRemoved() const override {
         return false;
@@ -47,8 +47,8 @@ private:
  */
 class RemovePath final : public ModifyPath {
 public:
-    explicit RemovePath(std::string_view path)
-        : ModifyPath(path, ModifiedPrefixPolicy::kPreserveArrays) {}
+    explicit RemovePath(std::string_view path, ModifiedPrefixPolicy policy)
+        : ModifyPath(path, policy) {}
 
     bool isRemoved() const override {
         return true;
@@ -67,9 +67,11 @@ void describeProjectedPath(DocumentOperationVisitor& visitor,
                            std::string_view path,
                            bool isInclusion) {
     if (isInclusion) {
-        visitor(document_transformation::PreservePath{path});
+        visitor(document_transformation::PreservePath{
+            path, ModifiedPrefixPolicy::kPreserveArraysAndOmitScalars});
     } else {
-        visitor(document_transformation::RemovePath{path});
+        visitor(document_transformation::RemovePath{
+            path, ModifiedPrefixPolicy::kPreserveArraysAndScalars});
     }
 }
 
@@ -194,7 +196,7 @@ void describeGetModPathsReturn(DocumentOperationVisitor& visitor,
         // - only a preserved path, if kAllExcept
         // - a modified path OR a complexRename, otherwise
         if (type == GetModPathsReturnType::kAllExcept) {
-            visitor(PreservePath{path});
+            visitor(PreservePath{path, ModifiedPrefixPolicy::kNotSupported});
         } else if (!complexRenames.contains(path)) {
             // The DocumentOperationVisitor does not see complexRenames as modifications.
             // Instead, it will see them as a RenamePath operation with the appropriate flags.
