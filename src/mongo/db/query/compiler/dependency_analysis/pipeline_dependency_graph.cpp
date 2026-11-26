@@ -16,6 +16,7 @@
 #include "mongo/db/query/compiler/type_system/expression_typing.h"
 #include "mongo/db/query/compiler/type_system/matcher_typing.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
+#include "mongo/util/assert_util.h"
 #include "mongo/util/dynamic_bitset.h"
 #include "mongo/util/string_map.h"
 
@@ -919,10 +920,13 @@ public:
     /**
      * Returns the subpipeline graph when resolving the suffix preserves the value of the full path.
      *
-     * Unlike getSubpipelineForPath(), returns nullptr when a prefix can traverse an array or an
-     * embedding can be missing from the enclosing document.
+     * Unlike getSubpipelineForPath(), returns nullptr when a prefix can traverse an array.
+     * The output parameter 'canBeMissing' is set to true if the path can be missing like with
+     * preserveNullAndEmptyArrays.
      */
-    const DependencyGraph* getSubpipelineForValuePreservingPath(const PathMatch& match) const {
+    const DependencyGraph* getSubpipelineForValuePreservingPath(const PathMatch& match,
+                                                                bool& canBeMissing) const {
+        canBeMissing = false;
         if (match.field.type != FieldMatchType::kShadowed) {
             return nullptr;
         }
@@ -935,11 +939,25 @@ public:
         const ScopeId declaringScopeId = _fields[fieldId].declaringScope;
         const StageId declaringStageId = _scopes[declaringScopeId].stage;
         const auto* subpipeline = _stages[declaringStageId].subpipeline;
-        if (!subpipeline || subpipeline->embeddedOutputCanBeMissing) {
+        if (!subpipeline) {
             return nullptr;
         }
 
-        return getSubpipelineForPath(declaringStageId, match.parsedPath);
+        const auto* graph = getSubpipelineForPath(declaringStageId, match.parsedPath);
+        canBeMissing = graph && subpipeline->embeddedOutputCanBeMissing;
+        return graph;
+    }
+
+    /**
+     * Returns the subpipeline graph when resolving the suffix preserves the value of the full path.
+     *
+     * Unlike getSubpipelineForPath(), returns nullptr when a prefix can traverse an array or an
+     * embedding can be missing from the enclosing document.
+     */
+    const DependencyGraph* getSubpipelineForValuePreservingPath(const PathMatch& match) const {
+        bool canBeMissing = false;
+        const auto* graph = getSubpipelineForValuePreservingPath(match, canBeMissing);
+        return canBeMissing ? nullptr : graph;
     }
 
     FieldOrigin resolveFieldOrigin(const DocumentSource* ds, PathRef path) const {
@@ -1179,14 +1197,16 @@ private:
         const auto pathType = getType(match);
         const bool canBeArray = canPathBeArray(match);
         const bool typeCanBeArray = pathType.hasType(BSONType::array);
-        LOGV2_ERROR(13796302,
-                    "Checking type and arrayness consistency",
-                    "ns"_attr = _mainNss,
-                    "path"_attr = match.path,
-                    "pathType"_attr = pathType.toDebugString(),
-                    "canPathBeArray"_attr = canBeArray,
-                    "typeCanBeArray"_attr = typeCanBeArray);
-        tassert(13796303, "Type and arrayness disagree on arrays", canBeArray == typeCanBeArray);
+        if (canBeArray != typeCanBeArray) {
+            LOGV2_ERROR(13796302,
+                        "Checking type and arrayness consistency",
+                        "ns"_attr = _mainNss,
+                        "path"_attr = match.path,
+                        "pathType"_attr = pathType.toDebugString(),
+                        "canPathBeArray"_attr = canBeArray,
+                        "typeCanBeArray"_attr = typeCanBeArray);
+            tasserted(13796303, "Type and arrayness disagree on arrays");
+        }
     }
 
     bool canPathBeArray(const PathMatch& match) const {
@@ -1396,14 +1416,17 @@ private:
             case FieldMatchType::kExact:
                 fieldType = getFieldTypeFromMetadata(pathMatch.field.fieldId);
                 break;
-            case FieldMatchType::kShadowed:
+            case FieldMatchType::kShadowed: {
                 fieldType = getFieldTypeFromMetadata(pathMatch.field.fieldId);
-                if (auto* subGraph = getSubpipelineForValuePreservingPath(pathMatch)) {
-                    fieldType =
-                        intersectType(std::move(fieldType),
-                                      subGraph->_impl->getDocumentType(
-                                          subGraph->_impl->lookupPath(nullptr, pathMatch.suffix()),
-                                          arraynessOnly));
+                bool canBeMissing = false;
+                if (auto* subGraph =
+                        getSubpipelineForValuePreservingPath(pathMatch, canBeMissing)) {
+                    auto embeddedType = subGraph->_impl->getDocumentType(
+                        subGraph->_impl->lookupPath(nullptr, pathMatch.suffix()), arraynessOnly);
+                    if (canBeMissing) {
+                        embeddedType = unionType(std::move(embeddedType), Type::missing());
+                    }
+                    fieldType = intersectType(std::move(fieldType), std::move(embeddedType));
                 }
                 if (auto* alias = getCollectionAlias(pathMatch.field.fieldId)) {
                     const auto aliasPath = buildDottedPath(*alias);
@@ -1422,6 +1445,7 @@ private:
                                       unionType(std::move(aliasPathType), Type::anyArray()));
                 }
                 break;
+            }
             case FieldMatchType::kMissing:
                 fieldType = getFieldTypeFromMetadata(pathMatch.field.fieldId);
                 break;

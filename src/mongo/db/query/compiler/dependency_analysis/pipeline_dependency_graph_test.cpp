@@ -3399,8 +3399,6 @@ TEST_F(PipelineDependencyGraphTest, GetConstantFromSubPipelineWithoutUnwind) {
 }
 
 TEST_F(PipelineDependencyGraphTest, GetConstantFromSubPipelineWithPreservedEmptyResult) {
-    // Type inference rejects the preserveNullAndEmptyArrays.
-    auto verifyGuard = suppressTypeAndArraynessConsistencyVerification();
     // With preserveNullAndEmptyArrays, we can have a missing field here (normally we just don't
     // produce anything past the $unwind).'docs.b_ssn' may not be 42 after the $unwind.
     setOptimizedPipeline(R"([
@@ -4396,8 +4394,6 @@ TEST_F(PipelineDependencyGraphTest, GetTypeFromSubPipelineWithOuterMatch) {
 TEST_F(PipelineDependencyGraphTest, GetTypeFromSubPipelineWithPreservedEmptyResult) {
     // With preserveNullAndEmptyArrays, we can have a missing field here (normally we just don't
     // produce anything past the $unwind). 'docs.b_ssn' may not be 'number'.
-    // Type inference rejects the preserveNullAndEmptyArrays.
-    auto verifyGuard = suppressTypeAndArraynessConsistencyVerification();
     setOptimizedPipeline(R"([
         {$lookup: {
             from: "coll_b",
@@ -4416,7 +4412,7 @@ TEST_F(PipelineDependencyGraphTest, GetTypeFromSubPipelineWithPreservedEmptyResu
         ASSERT_EQ(subGraph->getType_forTest(nullptr, "b_ssn").toDebugString(), "number");
 
         const auto type = graph->getType_forTest(nullptr, "docs.b_ssn");
-        ASSERT_EQ(type.toDebugString(), "any");
+        ASSERT_EQ(type.toDebugString(), "missing|number");
     });
 }
 
