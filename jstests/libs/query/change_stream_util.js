@@ -358,6 +358,44 @@ export function assertEndOfTransaction(changes) {
 }
 
 /**
+ * Asserts that 'events' contains exactly one endOfTransaction for the transaction identified by
+ * 'lsid' and that every other event of that transaction precedes it. When 'txnNumber' is provided,
+ * also asserts that the endOfTransaction carries it; when 'expectedInserts' is provided, also
+ * asserts that the transaction produced exactly that many insert events.
+ */
+export function assertSingleTrailingEndOfTransaction(
+    events,
+    {lsid, txnNumber, expectedInserts} = {},
+) {
+    const isTxnEvent = (e) => e.hasOwnProperty("lsid") && bsonWoCompare(e.lsid.id, lsid.id) === 0;
+    const eotIndices = [];
+    let txnInserts = 0;
+    events.forEach((e, i) => {
+        if (!isTxnEvent(e)) {
+            return;
+        }
+        if (e.operationType === "endOfTransaction") {
+            eotIndices.push(i);
+        } else if (e.operationType === "insert") {
+            ++txnInserts;
+        }
+    });
+    assert.eq(1, eotIndices.length, {msg: "expected exactly one endOfTransaction", events});
+    const eotIndex = eotIndices[0];
+    for (let i = 0; i < events.length; i++) {
+        if (i !== eotIndex && isTxnEvent(events[i])) {
+            assert.lt(i, eotIndex, {msg: "transaction event after endOfTransaction", events});
+        }
+    }
+    if (txnNumber !== undefined) {
+        assert.eq(txnNumber, events[eotIndex].txnNumber, {events});
+    }
+    if (expectedInserts !== undefined) {
+        assert.eq(expectedInserts, txnInserts, {msg: "unexpected number of txn inserts", events});
+    }
+}
+
+/**
  * Asserts whether an endOfTransaction event carries a commit timestamp, which only cross-shard
  * transactions have.
  */
