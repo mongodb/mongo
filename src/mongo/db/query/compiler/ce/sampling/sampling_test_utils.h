@@ -8,12 +8,15 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
 #include "mongo/db/query/compiler/ce/ce_test_utils.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_task.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_loader.h"
 #include "mongo/db/query/compiler/ce/sampling/sample.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
 #include "mongo/db/query/compiler/ce/sampling/sampling_estimator_impl.h"
 #include "mongo/db/query/compiler/physical_model/index_bounds/index_bounds.h"
 #include "mongo/db/query/compiler/stats/value_utils.h"
+#include "mongo/db/query/psame_parameters_gen.h"
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
@@ -23,6 +26,7 @@
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/modules.h"
+#include "mongo/util/uuid.h"
 
 namespace mongo::ce {
 
@@ -229,6 +233,11 @@ size_t sampleSizeForKnobs(SamplingConfidenceIntervalEnum ci,
                           double marginOfError,
                           int sampleSizeOverride = 0);
 
+/**
+ * The size of the samples to persist under the current global knob values.
+ */
+size_t defaultPersistentSampleSize();
+
 size_t translateSampleDefToActualSampleSize(SampleSizeDef sampleSizeDef);
 
 std::pair<SamplingCEMethodEnum, boost::optional<int>> iniitalizeSamplingAlgoBasedOnChunks(
@@ -416,4 +425,47 @@ void persistSampleForTest(OperationContext* opCtx,
  * {_id: expectedSize - 1}, in order.
  */
 void assertIsPersistedPrefix(const Sample& sample, size_t expectedSize);
+
+/**
+ * Enables PSAME while in scope.
+ */
+class ScopedEnablePSAME {
+public:
+    explicit ScopedEnablePSAME(bool automationEnabled = true);
+    ~ScopedEnablePSAME();
+
+    ScopedEnablePSAME(const ScopedEnablePSAME&) = delete;
+    ScopedEnablePSAME& operator=(const ScopedEnablePSAME&) = delete;
+
+private:
+    // TODO SERVER-135439: Remove once featureFlagPSAME is enabled by default.
+    unittest::ServerParameterGuard _psameFlag{"featureFlagPSAME", true};
+    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
+    unittest::ServerParameterGuard _persistentStatsFlag{"featureFlagPersistentStats", true};
+    const PSAMEConfiguration _previousConfiguration;
+};
+
+/**
+ * A PSAME queue to set expectations on the tasks pushed to it.
+ */
+class MockPSAMEQueue : public PSAMEQueue {
+public:
+    MockPSAMEQueue() : PSAMEQueue(/*capacity=*/1) {}
+
+    MOCK_METHOD(bool, tryPush, (std::unique_ptr<PSAMETask> task), (override));
+};
+
+/**
+ * Matches a spec that requests persisting a random sample of 'requestedSampleSize' whole documents
+ * of the collection 'nss' names.
+ */
+testing::Matcher<const SampleSpec&> IsSamplePersistenceSpec(const NamespaceString& nss,
+                                                            size_t requestedSampleSize);
+
+/**
+ * Matches a FetchAndPersistSampleTask whose spec matches IsSamplePersistenceSpec(nss,
+ * requestedSampleSize).
+ */
+testing::Matcher<std::unique_ptr<PSAMETask>> IsSamplePersistenceRequest(const NamespaceString& nss,
+                                                                        size_t requestedSampleSize);
 }  // namespace mongo::ce

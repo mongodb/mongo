@@ -25,10 +25,38 @@ mongo_cc_library(
     name = "psame_task",
     hdrs = [
         "psame_task.h",
-        "psame_task_executor.h",
     ],
     deps = [
         "//src/mongo:base",
+    ],
+)
+
+mongo_cc_library(
+    name = "psame_task_executor",
+    srcs = [
+        "psame_task_executor.cpp",
+    ],
+    hdrs = [
+        "psame_task_executor.h",
+    ],
+    deps = [
+        ":psame_task",
+        # For the persistent stats managers the executor forwards tasks to.
+        "//src/mongo/db:query_exec",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "psame_task_executor_test",
+    srcs = [
+        "psame_task_executor_test.cpp",
+    ],
+    tags = ["mongo_unittest_sixth_group"],
+    deps = [
+        ":psame_task_executor",
+        "//src/mongo/db:query_exec",
+        "//src/mongo/db:service_context_test_fixture",
+        "//src/mongo/unittest",
     ],
 )
 
@@ -43,6 +71,7 @@ mongo_cc_library(
     deps = [
         ":psame_task",
         "//src/mongo:base",
+        "//src/mongo/db:service_context",
     ],
 )
 

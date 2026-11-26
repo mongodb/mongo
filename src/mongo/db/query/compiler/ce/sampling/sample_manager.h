@@ -9,6 +9,7 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/query/compiler/ce/persistence/persistent_stats_manager.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
 #include "mongo/db/query/compiler/ce/sampling/sample.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
@@ -52,13 +53,22 @@ struct PersistedSampleSummary {
 };
 
 /**
+ * The persistent stats manager of samples.
+ */
+using SamplePersistentStatsManager =
+    PersistentStatsManager<SampleSpec, Sample, PersistedSampleSummary>;
+
+/**
  * This class coordinates loading and persisting samples.
  */
-class SampleManager final
-    : public PersistentStatsManager<SampleSpec, Sample, PersistedSampleSummary> {
+class SampleManager final : public SamplePersistentStatsManager {
 public:
+    /**
+     * Requests to persist samples go to 'psameQueue', which must outlive the manager.
+     */
     SampleManager(PlanYieldPolicy::YieldPolicy yieldPolicy,
-                  boost::intrusive_ptr<const ExpressionContext> customerQueryExpCtx);
+                  boost::intrusive_ptr<const ExpressionContext> customerQueryExpCtx,
+                  PSAMEQueue& psameQueue);
 
     /**
      * Returns either:
@@ -105,6 +115,7 @@ private:
 
     PlanYieldPolicy::YieldPolicy _yieldPolicy;
     boost::intrusive_ptr<const ExpressionContext> _customerQueryExpCtx;
+    PSAMEQueue& _psameQueue;
 };
 
 }  // namespace mongo::ce

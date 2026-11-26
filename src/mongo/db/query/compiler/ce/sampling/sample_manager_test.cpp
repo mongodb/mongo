@@ -7,6 +7,8 @@
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/namespace_string_util.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/compiler/ce/persistence/persistent_stats_config_gen.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_gen.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_loader.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
@@ -53,7 +55,8 @@ StatusWith<PersistedSampleSummary> refreshRandomSample(OperationContext* opCtx,
                                                        const NamespaceString& nss,
                                                        size_t sampleSize) {
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(opCtx->getServiceContext()));
     return manager.refresh(
         opCtx, makePersistentSampleRequestSpec(nss, collectionUuid(opCtx, nss), sampleSize));
 }
@@ -72,7 +75,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerGeneratesOnTheFlyWhenNoPersistedSampl
     auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
     MultipleCollectionAccessor colls(std::move(coll));
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     // The collection holds more documents than the requested sample size, so this samples
     // randomly rather than scanning the whole collection.
     auto sample = manager.load(operationContext(), colls, makeSpec(_kTestNss, 3));
@@ -101,7 +105,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerGeneratesChunkSample) {
     auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
     MultipleCollectionAccessor colls(std::move(coll));
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     auto sample = manager.load(
         operationContext(),
         colls,
@@ -130,7 +135,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerLoadsPersistedSample) {
     auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
     MultipleCollectionAccessor colls(std::move(coll));
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     auto sample = manager.load(operationContext(), colls, makeSpec(_kTestNss, 2));
     assertIsPersistedPrefix(sample, 2);
     ASSERT_EQUALS(sample.numPages().value_or(0), 1u);
@@ -155,7 +161,8 @@ TEST_F(SamplingEstimatorTest, PersistedFullCollScanSampleReportsFullCollScan) {
     // The source collection is smaller than the requested sample size, so a full coll scan sample
     // is taken.
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     auto sample = manager.load(
         operationContext(),
         colls,
@@ -178,7 +185,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerSkipsPersistedSampleForOnTheFlySource
     auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
     MultipleCollectionAccessor colls(std::move(coll));
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     auto sample = manager.load(
         operationContext(),
         colls,
@@ -212,7 +220,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerLoadIsReusable) {
     auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
     MultipleCollectionAccessor colls(std::move(coll));
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     const auto spec = makeSpec(_kTestNss, 2);
     auto first = manager.load(operationContext(), colls, spec);
     ASSERT_FALSE(first.isPersisted());
@@ -240,7 +249,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerUsesFullCollScanWhenSampleSizeCoversC
     // Requesting more documents than the collection holds makes a full collection scan the
     // cheapest way to produce the sample.
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     auto sample = manager.load(
         operationContext(),
         colls,
@@ -261,7 +271,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshGeneratesAndPersistsSample) {
 
     // refresh() acquires the source collection itself, so the caller does not need one.
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     const auto summary =
         manager.refresh(operationContext(),
                         makePersistentSampleRequestSpec(
@@ -288,7 +299,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshGeneratesAndPersistsSample) {
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsIfCollectionDoesNotExist) {
     const auto noSuchNss = NamespaceString::createNamespaceString_forTest("TestDB", "NoSuchColl");
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     ASSERT_THROWS_CODE(manager.refresh(operationContext(),
                                        makePersistentSampleRequestSpec(noSuchNss, UUID::gen(), 10)),
                        DBException,
@@ -312,7 +324,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsIfCollectionWasRecreated)
     ASSERT_NE(originalUuid, replacementUuid);
 
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
 
     ASSERT_THROWS_CODE(manager.refresh(operationContext(),
                                        makePersistentSampleRequestSpec(_kTestNss, originalUuid, 2)),
@@ -330,7 +343,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsOnTimeseriesCollection) {
     ASSERT_OK(storageInterface()->createCollection(operationContext(), timeseriesNss, options));
 
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     ASSERT_THROWS_CODE(
         manager.refresh(operationContext(),
                         makePersistentSampleRequestSpec(
@@ -348,7 +362,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsOnUnreplicatedCollection)
     insertDocuments(localNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
 
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     ASSERT_THROWS_CODE(
         manager.refresh(operationContext(),
                         makePersistentSampleRequestSpec(
@@ -373,7 +388,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesMatchingSample) {
         NamespaceStringUtil::deserialize(_kTestNss.dbName(), kSamplesCollectionName);
 
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     const SampleSpec spec = makePersistentSampleRequestSpec(
         _kTestNss, collectionUuid(operationContext(), _kTestNss), 2);
     const auto summary = manager.refresh(operationContext(), spec);
@@ -528,7 +544,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerFallsBackToOnTheFlyWhenNoGenerationIs
     auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
     MultipleCollectionAccessor colls(std::move(coll));
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     auto sample = manager.load(operationContext(), colls, makeSpec(_kTestNss, 2));
     ASSERT_FALSE(sample.isPersisted());
     for (const auto& doc : sample.docs()) {
@@ -548,7 +565,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesSampleOfDifferentSize)
         NamespaceStringUtil::deserialize(_kTestNss.dbName(), kSamplesCollectionName);
 
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     ASSERT_OK(manager.refresh(operationContext(),
                               makePersistentSampleRequestSpec(
                                   _kTestNss, collectionUuid(operationContext(), _kTestNss), 2)));
@@ -580,7 +598,8 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshAlwaysRequestsRandomSample) {
         NamespaceStringUtil::deserialize(_kTestNss.dbName(), kSamplesCollectionName);
 
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     ASSERT_OK(manager.refresh(operationContext(),
                               makePersistentSampleRequestSpec(
                                   _kTestNss, collectionUuid(operationContext(), _kTestNss), 10)));
@@ -609,11 +628,273 @@ using SampleManagerDeathTest = SamplingEstimatorTest;
 
 DEATH_TEST_F(SampleManagerDeathTest, RefreshRejectsChunkSample, "13097203") {
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          nullptr /*customerQueryExpCtx*/);
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
     SampleSpec spec = makePersistentSampleRequestSpec(
         _kTestNss, collectionUuid(operationContext(), _kTestNss), 10);
     spec.sampleGenerationMethod = SamplingCEMethodEnum::kChunk;
     manager.refresh(operationContext(), spec).getStatus().ignore();
+}
+
+
+TEST_F(SamplingEstimatorTest, PersistentSampleSizeServesBothTheCostBasedRankerAndTheJoinOptimizer) {
+    {
+        unittest::ServerParameterGuard cbrSize{"internalSamplingSizeOverride", 500};
+        unittest::ServerParameterGuard joinSize{"internalJoinPlanSamplingSize", 100};
+        ASSERT_EQ(defaultPersistentSampleSize(), 500u);
+    }
+    {
+        unittest::ServerParameterGuard cbrSize{"internalSamplingSizeOverride", 100};
+        unittest::ServerParameterGuard joinSize{"internalJoinPlanSamplingSize", 500};
+        ASSERT_EQ(defaultPersistentSampleSize(), 500u);
+    }
+}
+
+// ── Requests to PSAME to persist a sample ─────────────────────────────────────────────────────
+
+namespace {
+
+using testing::_;
+using testing::Return;
+using testing::StrictMock;
+
+UUID getCollectionUuid(OperationContext* opCtx, const NamespaceString& nss) {
+    return acquireCollectionForSampling(opCtx, nss).getCollectionPtr()->uuid();
+}
+
+/**
+ * Loads a sample for 'spec' as the planner does, through a SampleManager that sends its requests to
+ * persist samples to 'psameQueue'.
+ */
+Sample loadSample(OperationContext* opCtx, const SampleSpec& spec, PSAMEQueue& psameQueue) {
+    auto coll = acquireCollectionForSampling(opCtx, spec.nss);
+    MultipleCollectionAccessor colls(std::move(coll));
+    SampleManager manager(
+        PlanYieldPolicy::YieldPolicy::YIELD_AUTO, nullptr /*customerQueryExpCtx*/, psameQueue);
+    return manager.load(opCtx, colls, spec);
+}
+
+}  // namespace
+
+TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceWhenNoSampleIsPersisted) {
+    ScopedEnablePSAME psameEnabled;
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    StrictMock<MockPSAMEQueue> psameQueue;
+    EXPECT_CALL(psameQueue,
+                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+        .WillOnce(Return(true));
+
+    auto sample = loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue);
+    ASSERT_FALSE(sample.isPersisted());
+    ASSERT_EQ(sample.size(), 2u);
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceWhenNoGenerationIsComplete) {
+    ScopedEnablePSAME psameEnabled;
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    const UUID uuid = getCollectionUuid(operationContext(), _kTestNss);
+    // The only generation is missing its second page, as while it is still being written.
+    createCollAndInsertDocuments(
+        operationContext(),
+        NamespaceStringUtil::deserialize(_kTestNss.dbName(), kSamplesCollectionName),
+        {buildPage(uuid, {.requestedSampleSize = 2, .pageNo = 0, .numPages = 2})},
+        /*clustered=*/true);
+    StrictMock<MockPSAMEQueue> psameQueue;
+    EXPECT_CALL(psameQueue,
+                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+        .WillOnce(Return(true));
+
+    ASSERT_FALSE(loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceWhenThePersistedSampleIsTooSmall) {
+    ScopedEnablePSAME psameEnabled;
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    persistSampleForTest(operationContext(),
+                         _kTestNss,
+                         SamplingTechniqueEnum::kRandom,
+                         /*requestedSampleSize=*/1,
+                         /*numDocs=*/1);
+    StrictMock<MockPSAMEQueue> psameQueue;
+    EXPECT_CALL(psameQueue,
+                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+        .WillOnce(Return(true));
+
+    ASSERT_FALSE(loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceOfWholeDocumentsForAProjectedLoad) {
+    ScopedEnablePSAME psameEnabled;
+    insertDocuments(_kTestNss,
+                    {BSON("_id" << 1 << "a" << 1 << "b" << 1),
+                     BSON("_id" << 2 << "a" << 2 << "b" << 2),
+                     BSON("_id" << 3 << "a" << 3 << "b" << 3)});
+    StrictMock<MockPSAMEQueue> psameQueue;
+    EXPECT_CALL(psameQueue,
+                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+        .WillOnce(Return(true));
+
+    // This load only needs field 'a', but the persisted sample serves every consumer.
+    auto spec = makeSpec(_kTestNss, 2);
+    spec.topLevelSampleFieldNames = {"a"};
+    ASSERT_FALSE(loadSample(operationContext(), spec, psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceOfARandomSampleForAChunkLoad) {
+    ScopedEnablePSAME psameEnabled;
+    std::vector<BSONObj> docs;
+    for (int i = 0; i < 8; ++i) {
+        docs.push_back(BSON("_id" << i));
+    }
+    insertDocuments(_kTestNss, docs);
+    StrictMock<MockPSAMEQueue> psameQueue;
+    EXPECT_CALL(psameQueue,
+                tryPush(IsSamplePersistenceRequest(_kTestNss, defaultPersistentSampleSize())))
+        .WillOnce(Return(true));
+
+    ASSERT_FALSE(loadSample(operationContext(),
+                            makeSpec(_kTestNss,
+                                     4,
+                                     SamplingCEMethodEnum::kChunk,
+                                     SamplingSourceEnum::kPersistentSample,
+                                     /*numChunks=*/2),
+                            psameQueue)
+                     .isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceOfTheDefaultSampleSizeForAnyLoad) {
+    ScopedEnablePSAME psameEnabled;
+    unittest::ServerParameterGuard cbrSize{"internalSamplingSizeOverride", 10};
+    unittest::ServerParameterGuard joinSize{"internalJoinPlanSamplingSize", 20};
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    StrictMock<MockPSAMEQueue> psameQueue;
+    EXPECT_CALL(psameQueue,
+                tryPush(IsSamplePersistenceRequest(_kTestNss, /*requestedSampleSize=*/20)))
+        .Times(2)
+        .WillRepeatedly(Return(true));
+
+    // A load larger than the persistent sample size, as its query settings may ask for, misses
+    // even once that sample is persisted, so it doesn't change the size to persist.
+    ASSERT_FALSE(loadSample(operationContext(), makeSpec(_kTestNss, 50), psameQueue).isPersisted());
+    // Note, not persisted since the queue is not being worked on.
+    ASSERT_FALSE(loadSample(operationContext(), makeSpec(_kTestNss, 5), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRequestsPersistenceOfTheSizeTheCollectionConfigures) {
+    ScopedEnablePSAME psameEnabled;
+    unittest::ServerParameterGuard cbrSize{"internalSamplingSizeOverride", 10};
+    unittest::ServerParameterGuard joinSize{"internalJoinPlanSamplingSize", 20};
+    const auto configuredNss =
+        NamespaceString::createNamespaceString_forTest("TestDB", "Configured");
+    PersistentStatsSamplesConfig samples;
+    samples.setSampleSize(50);
+    PersistentStatsConfig config;
+    config.setSamples(samples);
+    CollectionOptions options;
+    options.persistentStatsConfig = config;
+    ASSERT_OK(storageInterface()->createCollection(operationContext(), configuredNss, options));
+    insertDocuments(configuredNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    StrictMock<MockPSAMEQueue> psameQueue;
+    EXPECT_CALL(psameQueue,
+                tryPush(IsSamplePersistenceRequest(configuredNss, /*requestedSampleSize=*/50)))
+        .WillOnce(Return(true));
+
+    ASSERT_FALSE(
+        loadSample(operationContext(), makeSpec(configuredNss, 2), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerDoesNotRequestPersistenceWhenASampleIsPersisted) {
+    ScopedEnablePSAME psameEnabled;
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    persistSampleForTest(operationContext(),
+                         _kTestNss,
+                         SamplingTechniqueEnum::kRandom,
+                         /*requestedSampleSize=*/2,
+                         /*numDocs=*/2);
+    StrictMock<MockPSAMEQueue> psameQueue;
+
+    ASSERT_TRUE(loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerDoesNotRequestPersistenceForAnOnTheFlySource) {
+    ScopedEnablePSAME psameEnabled;
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    StrictMock<MockPSAMEQueue> psameQueue;
+
+    loadSample(
+        operationContext(),
+        makeSpec(_kTestNss, 2, SamplingCEMethodEnum::kRandom, SamplingSourceEnum::kOnTheFlySample),
+        psameQueue);
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerDoesNotRequestPersistenceWhenPSAMEIsDisabled) {
+    // Both feature flags are enabled, but the persistentStatsAutomation cluster parameter isn't.
+    ScopedEnablePSAME psameDisabled{/*automationEnabled=*/false};
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    StrictMock<MockPSAMEQueue> psameQueue;
+
+    ASSERT_FALSE(loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest,
+       SampleManagerDoesNotRequestPersistenceWhenPersistentStatsAreDisabled) {
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", false};
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    StrictMock<MockPSAMEQueue> psameQueue;
+
+    ASSERT_FALSE(loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest,
+       SampleManagerDoesNotRequestPersistenceWhenThePersistedSampleIsMalformed) {
+    ScopedEnablePSAME psameEnabled;
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    const UUID uuid = getCollectionUuid(operationContext(), _kTestNss);
+    createCollAndInsertDocuments(
+        operationContext(),
+        NamespaceStringUtil::deserialize(_kTestNss.dbName(), kSamplesCollectionName),
+        {buildPage(uuid, {.requestedSampleSize = 2, .pageNo = 0, .numPages = 0})},
+        /*clustered=*/true);
+    StrictMock<MockPSAMEQueue> psameQueue;
+
+    // A sample is persisted, so this is not a miss, even though it cannot be read.
+    ASSERT_FALSE(loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerDoesNotRequestPersistenceForAnUnreplicatedCollection) {
+    ScopedEnablePSAME psameEnabled;
+    const auto localNss = NamespaceString::createNamespaceString_forTest("local", "LocalColl");
+    ASSERT_OK(storageInterface()->createCollection(operationContext(), localNss, {}));
+    insertDocuments(localNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    StrictMock<MockPSAMEQueue> psameQueue;
+
+    ASSERT_FALSE(loadSample(operationContext(), makeSpec(localNss, 2), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerDoesNotRequestPersistenceForATimeseriesCollection) {
+    ScopedEnablePSAME psameEnabled;
+    const auto timeseriesNss =
+        NamespaceString::createNamespaceString_forTest("TestDB", "TimeseriesColl");
+    CollectionOptions options;
+    options.timeseries = TimeseriesOptions(/*timeField=*/"time");
+    ASSERT_OK(storageInterface()->createCollection(operationContext(), timeseriesNss, options));
+    StrictMock<MockPSAMEQueue> psameQueue;
+
+    ASSERT_FALSE(
+        loadSample(operationContext(), makeSpec(timeseriesNss, 2), psameQueue).isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerSamplesOnTheFlyWhenThePSAMEQueueRejectsTheRequest) {
+    ScopedEnablePSAME psameEnabled;
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    StrictMock<MockPSAMEQueue> psameQueue;
+    // As when the queue is full or closed.
+    EXPECT_CALL(psameQueue, tryPush(_)).WillOnce(Return(false));
+
+    // The request is dropped without failing the load.
+    auto sample = loadSample(operationContext(), makeSpec(_kTestNss, 2), psameQueue);
+    ASSERT_FALSE(sample.isPersisted());
+    ASSERT_EQ(sample.size(), 2u);
 }
 
 // ── makePersistentSamplePageDocs ──────────────────────────────────────────────────────────────

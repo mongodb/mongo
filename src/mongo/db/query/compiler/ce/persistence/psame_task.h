@@ -8,8 +8,7 @@
 namespace mongo {
 
 /**
- * Base for PSAME task data. Concrete tasks describe the requested statistics operation; execution
- * belongs to a separate PSAMETaskExecutor. Tasks own any data needed after the publisher returns.
+ * Base for PSAME task data.
  */
 class [[MONGO_MOD_PUBLIC]] PSAMETask {
 public:

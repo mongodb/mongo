@@ -6,7 +6,6 @@
 #include "mongo/base/error_codes.h"
 #include "mongo/db/client.h"
 #include "mongo/db/operation_context.h"
-#include "mongo/db/query/compiler/ce/persistence/psame_task_executor.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -171,27 +170,24 @@ TEST_F(PSAMEQueueInterruptTest, PopObservesInterruption) {
         ErrorCodes::Interrupted);
 }
 
-TEST_F(PSAMEQueueInterruptTest, ExecutorReceivesTaskDataAndOperationContext) {
-    class TestExecutor final : public PSAMETaskExecutor {
-    public:
-        Status run(OperationContext* opCtx, const PSAMETask& task) override {
-            opCtx->checkForInterrupt();
-            value = static_cast<const TestTask&>(task).value;
-            return Status::OK();
-        }
+using PSAMEServiceQueueTest = ServiceContextTest;
 
-        int value = 0;
-    } executor;
+TEST_F(PSAMEServiceQueueTest, EveryLookupReturnsTheSameQueue) {
+    PSAMEQueue& queue = PSAMEQueue::get(getServiceContext());
+    ASSERT_EQ(&PSAMEQueue::get(getServiceContext()), &queue);
 
-    PSAMEQueue queue(1);
-    ASSERT_TRUE(queue.tryPush(makeTask(42)));
-    auto opCtx = makeOperationContext();
-    auto task = queue.pop(opCtx.get());
-    ASSERT_OK(executor.run(opCtx.get(), *task));
-    ASSERT_EQ(executor.value, 42);
+    // A task pushed through one lookup is popped through another.
+    ASSERT_TRUE(queue.tryPush(makeTask(7)));
+    const auto task = PSAMEQueue::get(getServiceContext()).pop(Interruptible::notInterruptible());
+    ASSERT_EQ(static_cast<const TestTask&>(*task).value, 7);
+}
 
-    opCtx->markKilled(ErrorCodes::Interrupted);
-    ASSERT_THROWS_CODE(executor.run(opCtx.get(), *task), DBException, ErrorCodes::Interrupted);
+TEST_F(PSAMEServiceQueueTest, HoldsServiceQueueCapacityTasks) {
+    PSAMEQueue& queue = PSAMEQueue::get(getServiceContext());
+    for (size_t i = 0; i < PSAMEQueue::kServiceQueueCapacity; ++i) {
+        ASSERT_TRUE(queue.tryPush(makeTask(static_cast<int>(i))));
+    }
+    ASSERT_FALSE(queue.tryPush(makeTask(-1)));
 }
 
 }  // namespace

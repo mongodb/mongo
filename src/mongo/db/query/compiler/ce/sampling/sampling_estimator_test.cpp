@@ -2509,6 +2509,32 @@ TEST_F(SamplingEstimatorTest, SamplingEstimatorFallsBackOnPersistedMiss) {
     }
 }
 
+TEST_F(SamplingEstimatorTest, SamplingEstimatorRequestsPersistenceOnPersistedMiss) {
+    ScopedEnablePSAME psameEnabled;
+    insertDocuments(kTestNss, createDocuments(10));
+    // No sample is persisted, so the estimator samples on the fly and asks PSAME to persist one.
+    testing::StrictMock<MockPSAMEQueue> psameQueue;
+    EXPECT_CALL(psameQueue,
+                tryPush(IsSamplePersistenceRequest(kTestNss, defaultPersistentSampleSize())))
+        .WillOnce(testing::Return(true));
+
+    auto coll = acquireCollection(operationContext(), kTestNss);
+    auto colls = MultipleCollectionAccessor(coll, {}, false);
+    SamplingEstimatorForTesting estimator(operationContext(),
+                                          colls,
+                                          kTestNss,
+                                          PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                                          kSampleSize,
+                                          SamplingCEMethodEnum::kRandom,
+                                          numChunks,
+                                          makeCardinalityEstimate(10),
+                                          /*customerQueryExpCtx=*/nullptr,
+                                          SamplingSourceEnum::kPersistentSample,
+                                          psameQueue);
+    estimator.generateSample(ce::NoProjection{});
+    ASSERT_FALSE(estimator.getSamplingMetadata().isPersisted);
+}
+
 TEST_F(SamplingEstimatorTest, OnTheFlySourceSkipsPersistedLookup) {
     // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};

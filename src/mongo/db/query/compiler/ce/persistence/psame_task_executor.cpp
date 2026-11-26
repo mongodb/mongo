@@ -1,0 +1,31 @@
+// Copyright (c) MongoDB, Inc.
+// SPDX-License-Identifier: SSPL-1.0
+
+#include "mongo/db/query/compiler/ce/persistence/psame_task_executor.h"
+
+#include "mongo/db/operation_context.h"
+#include "mongo/db/query/compiler/ce/sampling/fetch_and_persist_sample_task.h"
+#include "mongo/util/assert_util.h"
+
+#include <utility>
+
+namespace mongo {
+
+PSAMETaskExecutor::PSAMETaskExecutor(
+    std::unique_ptr<ce::SamplePersistentStatsManager> sampleManager)
+    : _sampleManager(std::move(sampleManager)) {
+    tassert(13542106, "PSAMETaskExecutor requires a sample manager", _sampleManager);
+}
+
+Status PSAMETaskExecutor::run(OperationContext* opCtx, std::unique_ptr<PSAMETask> task) {
+    tassert(13542107, "PSAMETaskExecutor requires a task", task);
+
+    if (const auto* fetchAndPersistSample =
+            dynamic_cast<const ce::FetchAndPersistSampleTask*>(task.get())) {
+        return _sampleManager->refresh(opCtx, fetchAndPersistSample->spec()).getStatus();
+    }
+
+    tasserted(13542105, "PSAMETaskExecutor cannot run a task of an unknown type");
+}
+
+}  // namespace mongo

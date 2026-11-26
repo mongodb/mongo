@@ -5,20 +5,32 @@
 
 #include "mongo/base/status.h"
 #include "mongo/db/query/compiler/ce/persistence/psame_task.h"
+#include "mongo/db/query/compiler/ce/sampling/sample_manager.h"
 #include "mongo/util/modules.h"
+
+#include <memory>
 
 namespace mongo {
 
 class OperationContext;
 
-/** Executes a task synchronously using the worker's interruptible operation context. */
+/**
+ * Runs PSAME tasks.
+ */
 class [[MONGO_MOD_PUBLIC]] PSAMETaskExecutor {
 public:
-    virtual ~PSAMETaskExecutor() = default;
+    /**
+     * 'sampleManager' runs the tasks about samples, for as long as this executor lives.
+     */
+    explicit PSAMETaskExecutor(std::unique_ptr<ce::SamplePersistentStatsManager> sampleManager);
 
-    // The worker retains ownership of the task for the duration of this call. Implementations must
-    // observe opCtx interruption and may report failures by returning a non-OK status or throwing.
-    virtual Status run(OperationContext* opCtx, const PSAMETask& task) = 0;
+    /**
+     * Runs 'task' synchronously.
+     */
+    Status run(OperationContext* opCtx, std::unique_ptr<PSAMETask> task);
+
+private:
+    const std::unique_ptr<ce::SamplePersistentStatsManager> _sampleManager;
 };
 
 }  // namespace mongo

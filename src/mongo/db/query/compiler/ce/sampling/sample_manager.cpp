@@ -16,15 +16,21 @@
 #include "mongo/db/exec/collection_scan_common.h"
 #include "mongo/db/feature_flag.h"
 #include "mongo/db/namespace_string_util.h"
+#include "mongo/db/query/compiler/ce/persistence/persistent_stats_manager.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
+#include "mongo/db/query/compiler/ce/sampling/fetch_and_persist_sample_task.h"
 #include "mongo/db/query/compiler/ce/sampling/on_the_fly_sample_loader.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_gen.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_loader.h"
 #include "mongo/db/query/internal_plans.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration.h"
 #include "mongo/db/query/query_optimization_knobs_gen.h"
+#include "mongo/db/query/query_settings/query_settings_gen.h"
 #include "mongo/db/query/record_id_bound.h"
 #include "mongo/db/record_id_helpers.h"
 #include "mongo/db/repl/storage_interface.h"
+#include "mongo/db/server_options.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
@@ -146,6 +152,53 @@ uint64_t findMaxPersistentSampleGenId(OperationContext* opCtx,
     return maxGenId;
 }
 
+/**
+ * Returns whether a sample of 'collection', which 'nss' names, can be persisted.
+ */
+Status checkSampleCanBePersisted(const CollectionPtr& collection, const NamespaceString& nss) {
+    if (collection->isTimeseriesCollection() && collection->isNewTimeseriesWithoutView()) {
+        return Status(ErrorCodes::IllegalOperation,
+                      "Persistent samples aren't supported on timeseries collections");
+    }
+    if (!nss.isReplicated()) {
+        return Status(ErrorCodes::IllegalOperation,
+                      "Persistent samples aren't supported on unreplicated collections");
+    }
+    return Status::OK();
+}
+
+/**
+ * Asks PSAME, through 'psameQueue', to persist a sample of the collection 'loadSpec' describes, so
+ * that later loads find it.
+ */
+void scheduleSamplePersistence(OperationContext* opCtx,
+                               const MultipleCollectionAccessor& collections,
+                               const SampleSpec& loadSpec,
+                               PSAMEQueue& psameQueue) {
+    // Only PSAME persists the requested samples.
+    if (!isPSAMEEnabled(opCtx)) {
+        return;
+    }
+
+    const CollectionPtr& collection = collections.lookupCollection(loadSpec.nss);
+    if (!collection || !checkSampleCanBePersisted(collection, loadSpec.nss).isOK()) {
+        return;
+    }
+
+    const size_t requestedSampleSize =
+        calculatePersistentSampleSize(collection->getPersistentStatsConfig(),
+                                      QueryKnobConfiguration(query_settings::QuerySettings{}));
+    if (!psameQueue.tryPush(
+            std::make_unique<FetchAndPersistSampleTask>(loadSpec.nss, requestedSampleSize))) {
+        // TODO SERVER-135432: Count the dropped requests.
+        LOGV2_DEBUG(13542104,
+                    5,
+                    "Dropping the request to persist a sample: the PSAME queue is full or closed",
+                    logAttrs(loadSpec.nss),
+                    "collectionUuid"_attr = collection->uuid());
+    }
+}
+
 }  // namespace
 
 std::vector<BSONObj> makePersistentSamplePageDocs(const UUID& collectionUuid,
@@ -255,8 +308,11 @@ std::vector<BSONObj> makePersistentSamplePageDocs(const UUID& collectionUuid,
 }
 
 SampleManager::SampleManager(PlanYieldPolicy::YieldPolicy yieldPolicy,
-                             boost::intrusive_ptr<const ExpressionContext> customerQueryExpCtx)
-    : _yieldPolicy(yieldPolicy), _customerQueryExpCtx(std::move(customerQueryExpCtx)) {}
+                             boost::intrusive_ptr<const ExpressionContext> customerQueryExpCtx,
+                             PSAMEQueue& psameQueue)
+    : _yieldPolicy(yieldPolicy),
+      _customerQueryExpCtx(std::move(customerQueryExpCtx)),
+      _psameQueue(psameQueue) {}
 
 Sample SampleManager::load(OperationContext* opCtx,
                            const MultipleCollectionAccessor& collections,
@@ -278,7 +334,9 @@ boost::optional<Sample> SampleManager::tryLoad(OperationContext* opCtx,
             return std::move(loadStatus.getValue());
         }
 
-        if (loadStatus.getStatus().code() != ErrorCodes::NoSuchKey) {
+        if (loadStatus.getStatus().code() == ErrorCodes::NoSuchKey) {
+            scheduleSamplePersistence(opCtx, collections, spec, _psameQueue);
+        } else {
             LOGV2_WARNING(12432806,
                           "Persistent sample not usable; falling back to on-the-fly sampling",
                           "nss"_attr = spec.nss.toStringForErrorMsg(),
@@ -317,14 +375,7 @@ StatusWith<PersistedSampleSummary> SampleManager::refresh(OperationContext* opCt
         CollectionAcquisitionRequest::fromOpCtx(
             opCtx, spec.nss, AcquisitionPrerequisites::kRead, spec.expectedUuid));
 
-    uassert(ErrorCodes::IllegalOperation,
-            "Persistent samples aren't supported on timeseries collections",
-            !sourceCollection.getCollectionPtr()->isTimeseriesCollection() ||
-                !sourceCollection.getCollectionPtr()->isNewTimeseriesWithoutView());
-
-    uassert(ErrorCodes::IllegalOperation,
-            "Persistent samples aren't supported on unreplicated collections",
-            spec.nss.isReplicated());
+    uassertStatusOK(checkSampleCanBePersisted(sourceCollection.getCollectionPtr(), spec.nss));
 
     const UUID collectionUuid = sourceCollection.getCollectionPtr()->uuid();
     MultipleCollectionAccessor collections(std::move(sourceCollection));

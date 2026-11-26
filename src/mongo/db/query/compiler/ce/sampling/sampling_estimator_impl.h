@@ -5,6 +5,7 @@
 
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/query/compiler/ce/ce_common.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
 #include "mongo/db/query/compiler/ce/sampling/ce_multikey_dotted_path_support.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_gen.h"
 #include "mongo/db/query/compiler/ce/sampling/sample.h"
@@ -175,6 +176,24 @@ public:
         CardinalityEstimate collectionCard,
         boost::intrusive_ptr<const ExpressionContext> customerQueryExpCtx,
         SamplingSourceEnum samplingSource = SamplingSourceEnum::kPersistentSample);
+
+    /*
+     * Like the constructor above, but requests PSAME to persist samples through 'psameQueue' rather
+     * than through the queue of the operation's service. 'psameQueue' must outlive the estimator.
+     *
+     * Only meant for tests, which pass a mock queue to set expectations on the requests.
+     */
+    SamplingEstimatorImpl(OperationContext* opCtx,
+                          const MultipleCollectionAccessor& collections,
+                          const NamespaceString& nss,
+                          PlanYieldPolicy::YieldPolicy yieldPolicy,
+                          size_t sampleSize,
+                          SamplingCEMethodEnum onTheFlySamplingMethod,
+                          boost::optional<int> numChunks,
+                          CardinalityEstimate collectionCard,
+                          boost::intrusive_ptr<const ExpressionContext> customerQueryExpCtx,
+                          SamplingSourceEnum samplingSource,
+                          PSAMEQueue& psameQueue);
 
     /*
      * Convenience constructor that accepts a raw record count instead of a CardinalityEstimate,
@@ -479,6 +498,7 @@ private:
     boost::intrusive_ptr<const ExpressionContext> _customerQueryExpCtx;
     NamespaceString _nss;
     PlanYieldPolicy::YieldPolicy _yieldPolicy;
+    PSAMEQueue& _psameQueue;
     // Catalog names of indices for which keystring extraction has
     // failed before.
     mutable StringSet _indexesWithFailedKeystringExtraction;

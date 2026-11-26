@@ -4,11 +4,24 @@
 #include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
 
 #include "mongo/base/error_codes.h"
+#include "mongo/db/service_context.h"
 #include "mongo/util/assert_util.h"
 
 #include <utility>
 
 namespace mongo {
+namespace {
+
+struct ServiceQueue {
+    PSAMEQueue queue{PSAMEQueue::kServiceQueueCapacity};
+};
+
+const auto getServiceQueue = ServiceContext::declareDecoration<ServiceQueue>();
+}  // namespace
+
+PSAMEQueue& PSAMEQueue::get(ServiceContext* serviceContext) {
+    return getServiceQueue(serviceContext).queue;
+}
 
 PSAMEQueue::PSAMEQueue(size_t capacity) : _queue({.maxQueueDepth = capacity}) {
     tassert(13542000, "PSAME queue capacity must be positive", capacity > 0);

@@ -8,10 +8,13 @@
 #include "mongo/db/namespace_string_util.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
 #include "mongo/db/query/canonical_query.h"
+#include "mongo/db/query/compiler/ce/sampling/fetch_and_persist_sample_task.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_gen.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
 #include "mongo/db/query/compiler/optimizer/index_bounds_builder/index_bounds_builder.h"
 #include "mongo/db/query/query_planner_params.h"
+#include "mongo/db/server_parameter.h"
+#include "mongo/db/server_parameter_with_storage.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
@@ -149,6 +152,11 @@ size_t sampleSizeForKnobs(SamplingConfidenceIntervalEnum ci,
     unittest::ServerParameterGuard sampleSizeOverrideGuard{"internalSamplingSizeOverride",
                                                            sampleSizeOverride};
     return ce::calculateSampleSize(QueryKnobConfiguration{query_settings::QuerySettings{}});
+}
+
+size_t defaultPersistentSampleSize() {
+    return calculatePersistentSampleSize(boost::none,
+                                         QueryKnobConfiguration{query_settings::QuerySettings{}});
 }
 
 size_t translateSampleDefToActualSampleSize(SampleSizeDef sampleSizeDef) {
@@ -760,6 +768,49 @@ void assertIsPersistedPrefix(const Sample& sample, size_t expectedSize) {
         ASSERT_EQUALS(sample.docs()[i]["_id"].numberInt(), static_cast<int>(i));
         ASSERT_EQUALS(sample.docs()[i].getStringField("tag"), "persisted");
     }
+}
+
+namespace {
+ClusterParameterWithStorage<PSAMEConfiguration>& psameConfigurationParameter() {
+    return *ServerParameterSet::getClusterParameterSet()
+                ->get<ClusterParameterWithStorage<PSAMEConfiguration>>("persistentStatsAutomation");
+}
+}  // namespace
+
+ScopedEnablePSAME::ScopedEnablePSAME(bool automationEnabled)
+    : _previousConfiguration(psameConfigurationParameter().getValue()) {
+    PSAMEConfiguration configuration = _previousConfiguration;
+    configuration.setEnabled(automationEnabled);
+    ASSERT_OK(psameConfigurationParameter().setValue(configuration));
+}
+
+ScopedEnablePSAME::~ScopedEnablePSAME() {
+    invariant(psameConfigurationParameter().setValue(_previousConfiguration));
+}
+
+testing::Matcher<const SampleSpec&> IsSamplePersistenceSpec(const NamespaceString& nss,
+                                                            size_t requestedSampleSize) {
+    using testing::Eq;
+    using testing::Field;
+    return testing::AllOf(
+        Field("nss", &SampleSpec::nss, Eq(nss)),
+        Field("requestedSampleSize", &SampleSpec::requestedSampleSize, Eq(requestedSampleSize)),
+        Field("sampleGenerationMethod",
+              &SampleSpec::sampleGenerationMethod,
+              Eq(SamplingCEMethodEnum::kRandom)),
+        Field("numChunks", &SampleSpec::numChunks, Eq(boost::none)),
+        Field(
+            "samplingSource", &SampleSpec::samplingSource, Eq(SamplingSourceEnum::kOnTheFlySample)),
+        Field(
+            "topLevelSampleFieldNames", &SampleSpec::topLevelSampleFieldNames, testing::IsEmpty()));
+}
+
+testing::Matcher<std::unique_ptr<PSAMETask>> IsSamplePersistenceRequest(
+    const NamespaceString& nss, size_t requestedSampleSize) {
+    return testing::Pointee(testing::WhenDynamicCastTo<const FetchAndPersistSampleTask&>(
+        testing::Property("spec",
+                          &FetchAndPersistSampleTask::spec,
+                          IsSamplePersistenceSpec(nss, requestedSampleSize))));
 }
 
 }  // namespace mongo::ce

@@ -247,7 +247,7 @@ void SamplingEstimatorImpl::generateSample(ce::ProjectionParams projectionParams
             return fpNss.isEmpty() || _nss == fpNss;
         });
 
-    SampleManager sampleManager(_yieldPolicy, _customerQueryExpCtx);
+    SampleManager sampleManager(_yieldPolicy, _customerQueryExpCtx, _psameQueue);
 
     _sample = sampleManager.load(_opCtx, _collections, _spec);
     _uniqueDocCount = boost::none;
@@ -578,6 +578,30 @@ SamplingEstimatorImpl::SamplingEstimatorImpl(
     CardinalityEstimate collectionCard,
     boost::intrusive_ptr<const ExpressionContext> customerQueryExpCtx,
     SamplingSourceEnum samplingSource)
+    : SamplingEstimatorImpl(opCtx,
+                            collections,
+                            nss,
+                            yieldPolicy,
+                            sampleSize,
+                            onTheFlySamplingMethod,
+                            numChunks,
+                            collectionCard,
+                            std::move(customerQueryExpCtx),
+                            samplingSource,
+                            PSAMEQueue::get(opCtx->getServiceContext())) {}
+
+SamplingEstimatorImpl::SamplingEstimatorImpl(
+    OperationContext* opCtx,
+    const MultipleCollectionAccessor& collections,
+    const NamespaceString& nss,
+    PlanYieldPolicy::YieldPolicy yieldPolicy,
+    size_t sampleSize,
+    SamplingCEMethodEnum onTheFlySamplingMethod,
+    boost::optional<int> numChunks,
+    CardinalityEstimate collectionCard,
+    boost::intrusive_ptr<const ExpressionContext> customerQueryExpCtx,
+    SamplingSourceEnum samplingSource,
+    PSAMEQueue& psameQueue)
     : _spec{.nss = nss,
             .requestedSampleSize = sampleSize,
             .sampleGenerationMethod = onTheFlySamplingMethod,
@@ -589,7 +613,8 @@ SamplingEstimatorImpl::SamplingEstimatorImpl(
       _collections(collections),
       _customerQueryExpCtx(std::move(customerQueryExpCtx)),
       _nss(nss),
-      _yieldPolicy(yieldPolicy) {
+      _yieldPolicy(yieldPolicy),
+      _psameQueue(psameQueue) {
     tassert(12432804,
             "numChunks must be positive when provided",
             !_spec.numChunks || *_spec.numChunks > 0);
