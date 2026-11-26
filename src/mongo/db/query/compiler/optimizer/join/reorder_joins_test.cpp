@@ -52,22 +52,22 @@ protected:
     void outputSolutions(std::ostream& out,
                          const JoinReorderingContext& jCtx,
                          PlanTreeShape planShape = PlanTreeShape::ZIG_ZAG,
-                         EnabledJoinMethods enabledJoinMethods = {},
+                         boost::optional<JoinMethod> method = boost::none,
                          size_t retries = 0 /* No retries. */) {
         // Ensure each solution has a different base node.
         std::set<NodeId> baseNodes;
         for (auto seed : seeds) {
             auto clonedMap = cloneSolnMap(jCtx.singleTableAccess.cbrCqQsns);
             OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics metrics;
-            auto r = constructSolutionWithRandomOrder(
-                jCtx,
-                nullptr,
-                nullptr,
-                EnumerationStrategy::make(
-                    planShape, PlanEnumerationMode::CHEAPEST, enabledJoinMethods, false),
-                seed,
-                retries,
-                metrics);
+            auto r = constructSolutionWithRandomOrder(jCtx,
+                                                      nullptr,
+                                                      nullptr,
+                                                      seed,
+                                                      planShape,
+                                                      method,
+                                                      false /* No pruning. */,
+                                                      retries,
+                                                      metrics);
             // For tests expecting an error, we uassert.
             uassertStatusOK(r.getStatus());
             auto v = std::move(r.getValue());
@@ -83,9 +83,9 @@ protected:
 
     void outputSolutions(std::ostream& out,
                          PlanTreeShape planShape = PlanTreeShape::ZIG_ZAG,
-                         EnabledJoinMethods enabledJoinMethods = {}) {
+                         boost::optional<JoinMethod> method = boost::none) {
         auto jCtx = makeContext();
-        outputSolutions(out, jCtx, planShape, enabledJoinMethods);
+        outputSolutions(out, jCtx, planShape, method);
     }
 };
 
@@ -106,8 +106,7 @@ TEST_F(ReorderGraphTest, SimpleGraph) {
 
     graph.addSimpleEqualityEdge(id1, id2, 0 /*a*/, 1 /*b.b*/);
 
-    outputSolutions(
-        goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, EnabledJoinMethods::only(JoinMethod::NLJ));
+    outputSolutions(goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, JoinMethod::NLJ);
 }
 
 TEST_F(ReorderGraphTest, TwoJoins) {
@@ -135,8 +134,7 @@ TEST_F(ReorderGraphTest, TwoJoins) {
     seeds = {0, 4};
 
     // Demonstrate that different join orders are constructed with different seeds
-    outputSolutions(
-        goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, EnabledJoinMethods::only(JoinMethod::NLJ));
+    outputSolutions(goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, JoinMethod::NLJ);
 }
 
 TEST_F(ReorderGraphTest, SimpleINLJ) {
@@ -159,8 +157,7 @@ TEST_F(ReorderGraphTest, SimpleINLJ) {
     seeds = {0, 1};
 
     // Demonstrate that different join orders are constructed with different seeds
-    outputSolutions(
-        goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, EnabledJoinMethods::only(JoinMethod::INLJ));
+    outputSolutions(goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, JoinMethod::INLJ);
 }
 
 TEST_F(ReorderGraphTest, SimpleINLJSwapEdge) {
@@ -184,8 +181,7 @@ TEST_F(ReorderGraphTest, SimpleINLJSwapEdge) {
     seeds = {0, 1};
 
     // Demonstrate that different join orders are constructed with different seeds
-    outputSolutions(
-        goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, EnabledJoinMethods::only(JoinMethod::INLJ));
+    outputSolutions(goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, JoinMethod::INLJ);
 }
 
 TEST_F(ReorderGraphTest, MultipleINLJ) {
@@ -219,33 +215,13 @@ TEST_F(ReorderGraphTest, MultipleINLJ) {
     // We can't force INLJ for node with id1 (no indexes). Pick a seed that
     // uses id1 as the base node.
     seeds = {0};
-    ASSERT_THROWS_CODE(outputSolutions(goldenCtx.outStream(),
-                                       jCtx,
-                                       PlanTreeShape::ZIG_ZAG,
-                                       EnabledJoinMethods::only(JoinMethod::INLJ)),
-                       AssertionException,
-                       ErrorCodes::QueryRejectedBySettings);
+    ASSERT_THROWS_CODE(
+        outputSolutions(goldenCtx.outStream(), jCtx, PlanTreeShape::ZIG_ZAG, JoinMethod::INLJ),
+        AssertionException,
+        ErrorCodes::QueryRejectedBySettings);
 
     goldenCtx.outStream() << "With retries force INLJ, Graph:\n C -- A -- B" << std::endl;
-    outputSolutions(goldenCtx.outStream(),
-                    jCtx,
-                    PlanTreeShape::ZIG_ZAG,
-                    EnabledJoinMethods::only(JoinMethod::INLJ),
-                    11);
-
-    // Show we can prevent INLJ for the same seed.
-    seeds = {0};
-    ASSERT_THROWS_CODE(outputSolutions(goldenCtx.outStream(),
-                                       jCtx,
-                                       PlanTreeShape::ZIG_ZAG,
-                                       EnabledJoinMethods::only(JoinMethod::INLJ)),
-                       AssertionException,
-                       ErrorCodes::QueryRejectedBySettings);
-
-    goldenCtx.outStream() << "No INLJ solution, Graph:\n C -- A -- B" << std::endl;
-    EnabledJoinMethods methods;
-    methods.unset(JoinMethod::INLJ);
-    outputSolutions(goldenCtx.outStream(), jCtx, PlanTreeShape::ZIG_ZAG, methods, 1);
+    outputSolutions(goldenCtx.outStream(), jCtx, PlanTreeShape::ZIG_ZAG, JoinMethod::INLJ, 3);
 }
 
 TEST_F(ReorderGraphTest, JoinWithDeps) {
@@ -285,8 +261,7 @@ TEST_F(ReorderGraphTest, JoinWithDeps) {
     seeds = {0, 4};
 
     // Demonstrate that different join orders are constructed with different seeds
-    outputSolutions(
-        goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, EnabledJoinMethods::only(JoinMethod::NLJ));
+    outputSolutions(goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, JoinMethod::NLJ);
 }
 
 TEST_F(ReorderGraphTest, INLJResidualPred) {
@@ -311,8 +286,7 @@ TEST_F(ReorderGraphTest, INLJResidualPred) {
     seeds = {0};
 
     goldenCtx.outStream() << "Graph:\nA -- B" << std::endl;
-    outputSolutions(
-        goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, EnabledJoinMethods::only(JoinMethod::INLJ));
+    outputSolutions(goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, JoinMethod::INLJ);
 }
 
 // Probe using prefix
@@ -337,8 +311,7 @@ TEST_F(ReorderGraphTest, INLJUseIndexPrefix) {
     seeds = {0};
 
     goldenCtx.outStream() << "Graph:\nA -- B" << std::endl;
-    outputSolutions(
-        goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, EnabledJoinMethods::only(JoinMethod::INLJ));
+    outputSolutions(goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, JoinMethod::INLJ);
 }
 
 // Index {b: 1, c: 1} cannot be used to satisfy join predicate on c
@@ -367,19 +340,13 @@ TEST_F(ReorderGraphTest, AvoidINLJOverIneligibleIndex) {
 
     // If we force INLJ when id2 is on the RHS we must try to use it in the enumerator & fail.
     seeds = {9};
-    ASSERT_THROWS_CODE(outputSolutions(goldenCtx.outStream(),
-                                       jCtx,
-                                       PlanTreeShape::ZIG_ZAG,
-                                       EnabledJoinMethods::only(JoinMethod::INLJ)),
-                       AssertionException,
-                       ErrorCodes::QueryRejectedBySettings);
+    ASSERT_THROWS_CODE(
+        outputSolutions(goldenCtx.outStream(), jCtx, PlanTreeShape::ZIG_ZAG, JoinMethod::INLJ),
+        AssertionException,
+        ErrorCodes::QueryRejectedBySettings);
 
     goldenCtx.outStream() << "With retries force INLJ, Graph:\nA -- B" << std::endl;
-    outputSolutions(goldenCtx.outStream(),
-                    jCtx,
-                    PlanTreeShape::ZIG_ZAG,
-                    EnabledJoinMethods::only(JoinMethod::INLJ),
-                    3);
+    outputSolutions(goldenCtx.outStream(), jCtx, PlanTreeShape::ZIG_ZAG, JoinMethod::INLJ, 3);
 }
 
 TEST_F(ReorderGraphTest, INLJCompoundJoinPredicate) {
@@ -406,8 +373,7 @@ TEST_F(ReorderGraphTest, INLJCompoundJoinPredicate) {
     seeds = {0};
 
     goldenCtx.outStream() << "Graph:\nA -- B" << std::endl;
-    outputSolutions(
-        goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, EnabledJoinMethods::only(JoinMethod::INLJ));
+    outputSolutions(goldenCtx.outStream(), PlanTreeShape::ZIG_ZAG, JoinMethod::INLJ);
 }
 
 IndexedJoinPredicate makeIndexedPredicate(std::string path) {

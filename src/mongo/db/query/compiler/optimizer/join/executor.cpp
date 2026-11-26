@@ -70,7 +70,25 @@ PlanTreeShape getPlanTreeShape(JoinPlanTreeShapeEnum shape) {
     }
 }
 
+boost::optional<JoinMethod> getJoinMethod(ForcedJoinMethodEnum algorithm) {
+    switch (algorithm) {
+        case ForcedJoinMethodEnum::kAny:
+            return boost::none;
+        case ForcedJoinMethodEnum::kHJ:
+            return JoinMethod::HJ;
+        case ForcedJoinMethodEnum::kINLJ:
+            return JoinMethod::INLJ;
+        case ForcedJoinMethodEnum::kNLJ:
+            return JoinMethod::NLJ;
+        default:
+            MONGO_UNREACHABLE_TASSERT(12018700);
+    }
+}
+
 EnabledJoinMethods getEnabledJoinMethods(const QueryKnobConfiguration& qkc) {
+    if (auto joinMethod = getJoinMethod(qkc.getJoinMethod())) {
+        return EnabledJoinMethods::only(*joinMethod);
+    }
     EnabledJoinMethods enabledJoinMethods;
     if (!qkc.getEnableHashJoin()) {
         enabledJoinMethods.unset(JoinMethod::HJ);
@@ -104,9 +122,14 @@ PerSubsetLevelEnumerationMode getMode(size_t minLevel,
 EnumerationStrategy getEnumerationStrategy(const QueryKnobConfiguration& qkc) {
     auto minLevel = qkc.getInternalMinAllPlansEnumerationSubsetLevel();
     auto maxLevel = qkc.getInternalMaxAllPlansEnumerationSubsetLevel();
+    auto joinMethod = getJoinMethod(qkc.getJoinMethod());
+
+    auto methodHint = joinMethod
+        ? boost::optional<JoinHint>(JoinHint{boost::none, *joinMethod, boost::none})
+        : boost::none;
 
     return EnumerationStrategy::make(getPlanTreeShape(qkc.getJoinPlanTreeShape()),
-                                     getMode(minLevel, maxLevel),
+                                     getMode(minLevel, maxLevel, methodHint),
                                      getEnabledJoinMethods(qkc),
                                      qkc.getEnableJoinEnumerationHJOrderPruning());
 }
@@ -838,19 +861,19 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
         tassert(12016315,
                 "Expected random mode",
                 qkc.getJoinReorderMode() == JoinReorderModeEnum::kRandom);
-        // Randomly reorder joins (while still passing through bottom-up enumerator).
-        auto strategy = getEnumerationStrategy(qkc);
-        return constructSolutionWithRandomOrder(
-            ctx,
-            &cardEstimator,
-            &costEstimator,
-            EnumerationStrategy::make(strategy.planShape,
-                                      strategy.mode,
-                                      strategy.joinMethods,
-                                      /*enableHJOrderPruning=*/false),
-            qkc.getRandomJoinOrderSeed(),
-            /*maxRandomHintRetries=*/3,
-            *metrics.planEnumerationMetrics);
+        // Randomly reorder joins (while still passing through bottom-up enumerator). NOTE:
+        // this currently ignores all query knobs other than the random seed & plan tree
+        // shape, but could easily be modified to take the values of other query knobs as
+        // "overrides".
+        return constructSolutionWithRandomOrder(ctx,
+                                                &cardEstimator,
+                                                &costEstimator,
+                                                qkc.getRandomJoinOrderSeed(),
+                                                getPlanTreeShape(qkc.getJoinPlanTreeShape()),
+                                                getJoinMethod(qkc.getJoinMethod()),
+                                                /*enableHJOrderPruning=*/false,
+                                                /*maxRandomHintRetries=*/3,
+                                                *metrics.planEnumerationMetrics);
     }();
     uassertStatusOK(swReordered.getStatus());
     auto reordered = std::move(swReordered.getValue());

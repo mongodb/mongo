@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "mongo/db/query/random_utils.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
 
@@ -17,12 +16,12 @@ namespace mongo::join_ordering {
  * The types of joins we support in JoinPlans.
  */
 enum class JoinMethod {
-    // Nested loop join.
-    NLJ,
     // Hash join.
     HJ,
     // Index-nested loop join.
     INLJ,
+    // Nested loop join.
+    NLJ,
 };
 
 constexpr std::size_t kNumJoinMethods = 3;
@@ -53,12 +52,6 @@ public:
     inline bool any() const {
         return _bits.any();
     }
-
-    inline size_t numEnabled() const {
-        return _bits.count();
-    }
-
-    JoinMethod pickRandom(random_utils::PseudoRandomGenerator& rand) const;
 
     inline EnabledJoinMethods& unset(JoinMethod method) {
         _bits[indexOf(method)] = false;

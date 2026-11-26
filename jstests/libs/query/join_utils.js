@@ -356,6 +356,7 @@ export function joinTestWrapper(db, testFun) {
             internalMinAllPlansEnumerationSubsetLevel: 1,
             internalMaxAllPlansEnumerationSubsetLevel: 1,
             internalJoinOptimizationSamplingCEMethod: 1,
+            internalJoinMethod: 1,
             internalEnableHashJoin: 1,
             internalEnableNestedLoopJoin: 1,
             internalEnableIndexedNestedLoopJoin: 1,

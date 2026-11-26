@@ -504,19 +504,27 @@ HASH_JOIN [lf.key $= cor.key.foo,key = cor.key.foo]
 usedJoinOptimization: true
 
 ```
-HASH_JOIN [cor.key.foo $= lf.key,cor.key.foo = key]
+INDEXED_NESTED_LOOP_JOIN [key = lf.key,cor.key.foo $= lf.key]
+probePredicates: [ "key = key" ]
   |  |
-  |  HASH_JOIN [lf.key = key]
-  |  |  |
-  |  |  COLLSCAN [test.null_semantics_md]
-  |  |  direction: "forward"
-  |  |
-  |  COLLSCAN [test.null_semantics_md_other]
+  |  FETCH [test.null_semantics_md_other]
   |  embedAs: "lf"
+  |  |
+  |  INDEX_PROBE [test.null_semantics_md_other]
+  |  keyPattern: { "key" : 1 }
+  |  indexName: "key_1"
+  |  isMultiKey: false
+  |  isUnique: false
+  |  isSparse: false
+  |  isPartial: false
+  |
+  NESTED_LOOP_JOIN [key = cor.key.foo]
+  |  |
+  |  COLLSCAN [test.null_semantics_md_third]
+  |  embedAs: "cor"
   |  direction: "forward"
   |
-  COLLSCAN [test.null_semantics_md_third]
-  embedAs: "cor"
+  COLLSCAN [test.null_semantics_md]
   direction: "forward"
 ```
 ### internalJoinReorderMode = random, internalRandomJoinOrderSeed = 64

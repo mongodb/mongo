@@ -66,6 +66,10 @@
          kInternalEnableIndexedNestedLoopJoinName,                                        \
          internalEnableIndexedNestedLoopJoin,                                             \
          getEnableIndexedNestedLoopJoin)                                                  \
+    KNOB(kJoinMethod,                                                                     \
+         kInternalJoinMethodName,                                                         \
+         ForcedJoinMethod,                                                                \
+         getJoinMethod)                                                                   \
     KNOB(kJoinSamplingCEMethod,                                                           \
          kInternalJoinOptimizationSamplingCEMethodName,                                   \
          JoinSamplingCEMethod,                                                            \

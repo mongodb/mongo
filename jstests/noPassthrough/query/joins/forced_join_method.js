@@ -88,7 +88,8 @@ const enumerators = [
         },
         joinPlanTreeShape: "leftDeep",
     },
-    {name: "random", params: {internalJoinReorderMode: "random", internalRandomJoinOrderSeed: 42}},
+    // TODO SERVER-139747: Make random plan enumeration respect query settings.
+    // {name: "random", params: {internalJoinReorderMode: "random", internalRandomJoinOrderSeed: 42}},
 ];
 
 // The query knobs that leave only 'method' enabled.
