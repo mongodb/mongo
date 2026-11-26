@@ -15,12 +15,14 @@ mongo_cc_library(
         "expression_typing.cpp",
         "matcher_typing.cpp",
         "path_filter.cpp",
+        "transformation_typing.cpp",
         "type.cpp",
     ],
     deps = [
         "//src/mongo:base",
         "//src/mongo/db:query_expressions",
         "//src/mongo/db/exec/document_value",
+        "//src/mongo/db/query/compiler/dependency_analysis:document_transformation",
     ],
 )
 
@@ -82,6 +84,18 @@ mongo_cc_unit_test(
         "//src/mongo/db/pipeline:expression_context_for_test",
         "//src/mongo/db/query/compiler/parsers/matcher:parsed_match_expression_for_test",
         "//src/mongo/unittest:server_parameter_guard",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "transformation_typing_test",
+    srcs = [
+        "transformation_typing_test.cpp",
+    ],
+    tags = ["mongo_unittest_seventh_group"],
+    deps = [
+        ":type_system",
+        ":type_system_test_util",
     ],
 )
 
