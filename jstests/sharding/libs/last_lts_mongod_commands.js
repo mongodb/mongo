@@ -3,45 +3,7 @@
 // to run on same- and mixed-version suites, we allow these commands to have a test defined without
 // always existing on the servers being used.
 export const commandsRemovedFromMongodSinceLastLTS = [
-    "_getAuditConfigGeneration", // Removed in 8.1
-    "_configsvrRefineCollectionShardKey",
-    "_shardsvrCommitToShardLocalCatalog", // Removed in 8.2
-    "stageDebug",
-    "_configsvrRemoveChunks",
-    "_configsvrRemoveShardCommit",
-    "_configsvrRepairShardedCollectionChunksHistory", // Removed in 9.0
-    "_configsvrAddShardCoordinator",
-    "_shardsvrChangePrimary", // Removed in 9.0
-    "_shardsvrCommitIndexParticipant",
-    "_shardsvrDropIndexCatalogEntryParticipant",
-    "_shardsvrRegisterIndex",
-    "_shardsvrUnregisterIndex",
-    "_configsvrCommitIndex",
-    "_configsvrDropIndexCatalogEntry",
-    "startRecordingTraffic",
-    "stopRecordingTraffic",
-    "abortShardSplit",
-    "captrunc",
-    "commitShardSplit",
-    "donorAbortMigration",
-    "donorForgetMigration",
-    "donorStartMigration",
-    "donorWaitForMigrationToCommit",
-    "emptycapped",
-    "forgetShardSplit",
-    "recipientForgetMigration",
-    "recipientSyncData",
-    "recipientVoteImportedFiles",
-    "configureBackgroundTask",
-    "mergeChunks",
-    "testCommandFeatureFlaggedOnLatestFCV",
-    "testCommandFeatureFlaggedOnLatestFCV82",
-    "testCommandFeatureFlaggedOnLatestFCV83",
-    "getChangeStreamState", // Removed in v8.3
-    "setChangeStreamState", // Removed in v8.3
-    "_configsvrCleanupReshardCollection",
-    "_shardsvrCleanupReshardCollection",
-    "timeseriesCatalogBucketParamsChanged", // Removed in 9.0
+    "testCommandFeatureFlaggedOnLatestFCV83", // Renamed in 9.1
     "exportCollection", // Removed in 9.1
     "importCollection", // Removed in 9.1
     "voteCommitImportCollection", // Removed in 9.1
