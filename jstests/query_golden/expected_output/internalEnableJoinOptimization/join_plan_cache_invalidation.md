@@ -16,7 +16,7 @@
 		"insert" : "base_coll",
 		"documents" : [
 			{
-				"a" : 10
+				"a_base_coll" : 10
 			}
 		]
 	}
@@ -162,16 +162,16 @@
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : 1
+					"a_lookup_coll" : 1
 				}
 			}
 		]
@@ -220,9 +220,9 @@
 		"createIndexes" : "base_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_base_coll_1",
 				"key" : {
-					"a" : 1
+					"a_base_coll" : 1
 				}
 			}
 		]
@@ -246,9 +246,9 @@
 		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : 1
+					"a_lookup_coll" : 1
 				}
 			}
 		]
@@ -286,9 +286,9 @@
 		"createIndexes" : "base_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_base_coll_1",
 				"key" : {
-					"a" : 1
+					"a_base_coll" : 1
 				}
 			}
 		]
@@ -301,7 +301,7 @@
 
 ### Dropping the join index on the base collection
 ```json
-[ { "dropIndexes" : "base_coll", "index" : "a_1" } ]
+[ { "dropIndexes" : "base_coll", "index" : "a_base_coll_1" } ]
 ```
 > [!INFO]
 > Cache did not kick in at all
@@ -309,7 +309,7 @@
 
 ### Dropping the join index on the lookup collection
 ```json
-[ { "dropIndexes" : "lookup_coll", "index" : "a_1" } ]
+[ { "dropIndexes" : "lookup_coll", "index" : "a_lookup_coll_1" } ]
 ```
 > [!INFO]
 > Cache did not kick in at all
@@ -342,7 +342,7 @@
 	{
 		"collMod" : "base_coll",
 		"index" : {
-			"name" : "a_1",
+			"name" : "a_base_coll_1",
 			"hidden" : true
 		}
 	}
@@ -358,7 +358,7 @@
 	{
 		"collMod" : "lookup_coll",
 		"index" : {
-			"name" : "a_1",
+			"name" : "a_lookup_coll_1",
 			"hidden" : true
 		}
 	}
@@ -368,7 +368,7 @@
 > Cache did not kick in at all
 
 
-### TODO(SERVER-134231): Hiding the index on the base collection's single-table predicate
+### Hiding the index on the base collection's single-table predicate
 ```json
 [
 	{
@@ -380,24 +380,8 @@
 	}
 ]
 ```
-> [!WARNING]
-> Cache entry was expected to be invalidated but was not!
-
-
-### TODO(SERVER-134231) Hiding the index on the $lookup collection's single-table predicate
-```json
-[
-	{
-		"collMod" : "lookup_coll",
-		"index" : {
-			"name" : "single_table_predicate_1",
-			"hidden" : true
-		}
-	}
-]
-```
-> [!WARNING]
-> Cache entry was expected to be invalidated but was not!
+> [!INFO]
+> As expected, the cache entry was correctly invalidated.
 
 
 ### Unhiding a potentially useful index on the base collection
@@ -439,9 +423,9 @@
 		"createIndexes" : "base_coll",
 		"indexes" : [
 			{
-				"name" : "a_1_b_1",
+				"name" : "a_base_coll_1_b_1",
 				"key" : {
-					"a" : 1,
+					"a_base_coll" : 1,
 					"b" : 1
 				}
 			}
@@ -460,9 +444,9 @@
 		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1_b_1",
+				"name" : "a_lookup_coll_1_b_1",
 				"key" : {
-					"a" : 1,
+					"a_lookup_coll" : 1,
 					"b" : 1
 				}
 			}
@@ -544,7 +528,7 @@
 		"insert" : "base_coll",
 		"documents" : [
 			{
-				"a" : [
+				"a_base_coll" : [
 					1,
 					2
 				]
@@ -564,7 +548,7 @@
 		"insert" : "lookup_coll",
 		"documents" : [
 			{
-				"a" : [
+				"a_lookup_coll" : [
 					1,
 					2
 				]
@@ -604,8 +588,8 @@
 	}
 ]
 ```
-> [!WARNING]
-> Cache entry was expected to be invalidated but was not!
+> [!INFO]
+> As expected, the cache entry was correctly invalidated.
 
 
 ### Making an index unique on the base collection
@@ -614,14 +598,14 @@
 	{
 		"collMod" : "base_coll",
 		"index" : {
-			"name" : "a_1",
+			"name" : "a_base_coll_1",
 			"prepareUnique" : true
 		}
 	},
 	{
 		"collMod" : "base_coll",
 		"index" : {
-			"name" : "a_1",
+			"name" : "a_base_coll_1",
 			"unique" : true
 		}
 	}
@@ -637,14 +621,14 @@
 	{
 		"collMod" : "lookup_coll",
 		"index" : {
-			"name" : "a_1",
+			"name" : "a_lookup_coll_1",
 			"prepareUnique" : true
 		}
 	},
 	{
 		"collMod" : "lookup_coll",
 		"index" : {
-			"name" : "a_1",
+			"name" : "a_lookup_coll_1",
 			"unique" : true
 		}
 	}
@@ -665,12 +649,12 @@
 ]
 ```
 > [!INFO]
-> As expected, the cache entry was correctly invalidated.
+> Cache did not kick in at all
 
 
 ### Dropping the join index on the view's base collection
 ```json
-[ { "dropIndexes" : "base_coll", "index" : "a_1" } ]
+[ { "dropIndexes" : "base_coll", "index" : "a_base_coll_1" } ]
 ```
 > [!INFO]
 > Cache did not kick in at all
@@ -701,16 +685,16 @@
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_new_1",
+				"name" : "a_new_lookup_coll_1",
 				"key" : {
-					"a" : 1
+					"a_lookup_coll" : 1
 				}
 			}
 		]
@@ -726,13 +710,13 @@
 [
 	{
 		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"index" : "a_base_coll_1"
 	},
 	{
 		"createIndexes" : "base_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_base_coll_1",
 				"key" : {
 					"z" : 1
 				}
@@ -749,16 +733,16 @@
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : 1,
+					"a_lookup_coll" : 1,
 					"b" : 1
 				}
 			}
@@ -774,16 +758,16 @@
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : -1
+					"a_lookup_coll" : -1
 				}
 			}
 		]
@@ -798,16 +782,16 @@
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : -1
+					"a_lookup_coll" : -1
 				},
 				"unique" : true
 			}
@@ -823,19 +807,19 @@
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : -1
+					"a_lookup_coll" : -1
 				},
 				"partialFilterExpression" : {
-					"a" : 0
+					"a_lookup_coll" : 0
 				}
 			}
 		]
@@ -850,16 +834,16 @@
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : -1
+					"a_lookup_coll" : -1
 				},
 				"sparse" : true
 			}
@@ -875,16 +859,16 @@
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : -1
+					"a_lookup_coll" : -1
 				},
 				"hidden" : true
 			}
@@ -896,20 +880,20 @@
 > Cache did not kick in at all
 
 
-### TODO(SERVER-134231): Dropping and recreating an index with a different keyPattern (different collation)
+### Dropping and recreating an index with a different keyPattern (different collation)
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : -1
+					"a_lookup_coll" : -1
 				},
 				"collation" : {
 					"locale" : "fr"
@@ -919,24 +903,24 @@
 	}
 ]
 ```
-> [!WARNING]
-> Cache entry was expected to be invalidated but was not!
+> [!INFO]
+> As expected, the cache entry was correctly invalidated.
 
 
 ### Dropping and recreating an index with a different keyPattern (different index type)
 ```json
 [
 	{
-		"dropIndexes" : "base_coll",
-		"index" : "a_1"
+		"dropIndexes" : "lookup_coll",
+		"index" : "a_lookup_coll_1"
 	},
 	{
-		"createIndexes" : "base_coll",
+		"createIndexes" : "lookup_coll",
 		"indexes" : [
 			{
-				"name" : "a_1",
+				"name" : "a_lookup_coll_1",
 				"key" : {
-					"a" : "hashed"
+					"a_lookup_coll" : "hashed"
 				}
 			}
 		]

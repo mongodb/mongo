@@ -32,7 +32,14 @@ function runCommandAndCheckCache(command) {
     return {hits, misses};
 }
 
-function checkCacheInvalidation({case: testCaseName, adminDDLs, ddls, baseObject = "base_coll"}) {
+function checkCacheInvalidation({
+    case: testCaseName,
+    adminDDLs,
+    ddls,
+    baseObject = "base_coll",
+    indexUsedBefore,
+    indexUsedAfter,
+}) {
     print();
     print();
     print(`### ${testCaseName}`);
@@ -47,7 +54,6 @@ function checkCacheInvalidation({case: testCaseName, adminDDLs, ddls, baseObject
     assert.commandWorked(db.dropDatabase());
 
     for (const collection of ["base_coll", "lookup_coll", "unrelated"]) {
-        assert.commandWorked(db[collection].createIndex({a: 1}));
         assert.commandWorked(db[collection].createIndex({b: 1}));
         assert.commandWorked(db[collection].createIndex({unrelated_field: 1}));
         assert.commandWorked(db[collection].createIndex({single_table_predicate: 1}));
@@ -59,10 +65,16 @@ function checkCacheInvalidation({case: testCaseName, adminDDLs, ddls, baseObject
             db[collection].createIndex({single_table_predicate: 1, hidden_idx: 1}),
         );
         assert.commandWorked(db[collection].hideIndex({single_table_predicate: 1, hidden_idx: 1}));
-
-        // Matches the query so its cached baseline records nonzero join work to avoid 0 work cache entry.
-        assert.commandWorked(db[collection].insertOne({a: 1, b: 1, single_table_predicate: 1}));
     }
+
+    for (let i = 0; i < 100; i++) {
+        assert.commandWorked(db["base_coll"].insertOne({a_base_coll: i, b: 1}));
+    }
+
+    assert.commandWorked(db["lookup_coll"].insertOne({a_lookup_coll: 1, b: 1}));
+
+    assert.commandWorked(db["base_coll"].createIndex({a_base_coll: 1}));
+    assert.commandWorked(db["lookup_coll"].createIndex({a_lookup_coll: 1}));
 
     assert.commandWorked(db.createView("base_v", "base_coll", []));
     assert.commandWorked(
@@ -77,8 +89,8 @@ function checkCacheInvalidation({case: testCaseName, adminDDLs, ddls, baseObject
             {
                 $lookup: {
                     from: "lookup_coll",
-                    localField: "a",
-                    foreignField: "a",
+                    localField: "a_base_coll",
+                    foreignField: "a_lookup_coll",
                     as: "lookup_coll",
                     pipeline: [{$match: {single_table_predicate: 1}}],
                 },
@@ -92,10 +104,34 @@ function checkCacheInvalidation({case: testCaseName, adminDDLs, ddls, baseObject
     // Ensure stable on-disk sizes so the join order of the cached plan is deterministic.
     assert.commandWorked(db.adminCommand({fsync: 1}));
 
+    if (indexUsedBefore) {
+        const explainBefore = db.runCommand({explain: command});
+        assert(explainBefore.hasOwnProperty("queryPlanner"), "missing queryPlanner", {
+            explainBefore,
+        });
+        const queryPlannerBefore = explainBefore.queryPlanner;
+        assert(queryPlannerBefore.hasOwnProperty("winningPlan"), "missing winningPlan", {
+            queryPlannerBefore,
+        });
+        const winningPlanBefore = queryPlannerBefore.winningPlan;
+        assert(
+            JSON.stringify(winningPlanBefore).includes(indexUsedBefore),
+            `${testCaseName}: 'before' plan did not contain the expected index ${indexUsedBefore}, ${JSON.stringify(winningPlanBefore)}`,
+        );
+    }
+
     const {hits: hitsBeforeDDL, misses: missesBeforeDDL} = runCommandAndCheckCache(command);
     // Expect that the cache was hit on the second execution
-    assert.gt(hitsBeforeDDL, 0, "expected a cache hit after first execution");
-    assert.lt(missesBeforeDDL, 2, "expected no more than 1 miss after first execution");
+    assert.gt(
+        hitsBeforeDDL,
+        0,
+        `expected a cache hit after first execution in test case '${testCaseName}'`,
+    );
+    assert.lt(
+        missesBeforeDDL,
+        2,
+        `expected no more than 1 miss after first execution in test case '${testCaseName}'`,
+    );
 
     if (adminDDLs) {
         for (const adminDDL of adminDDLs) {
@@ -110,6 +146,20 @@ function checkCacheInvalidation({case: testCaseName, adminDDLs, ddls, baseObject
     }
 
     const {hits: hitsAfterDDL} = runCommandAndCheckCache(command);
+
+    if (indexUsedAfter) {
+        const explainAfter = db.runCommand({explain: command});
+        assert(explainAfter.hasOwnProperty("queryPlanner"), "missing queryPlanner", {explainAfter});
+        const queryPlannerAfter = explainAfter.queryPlanner;
+        assert(queryPlannerAfter.hasOwnProperty("winningPlan"), "missing winningPlan", {
+            queryPlannerAfter,
+        });
+        const winningPlanAfter = queryPlannerAfter.winningPlan;
+        assert(
+            JSON.stringify(winningPlanAfter).includes(indexUsedAfter),
+            `${testCaseName}: 'after' plan did not contain the expected index ${indexUsedAfter}`,
+        );
+    }
 
     return hitsAfterDDL;
 }
@@ -164,7 +214,7 @@ const cacheInvalidationNotExpected = [
         ddls: [
             {
                 "insert": "base_coll",
-                "documents": [{a: 10}],
+                "documents": [{a_base_coll: 10}],
             },
         ],
     },
@@ -291,21 +341,23 @@ const cacheInvalidationNotExpected = [
 
     {
         case: "Dropping and recreating an index using exactly the same definition",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: 1},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: 1},
                     },
                 ],
             },
         ],
+        indexUsedAfter: "a_lookup_coll_1",
     },
 ];
 
@@ -348,8 +400,8 @@ const cacheInvalidationExpected = [
                 "createIndexes": "base_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: 1},
+                        "name": "a_base_coll_1",
+                        "key": {a_base_coll: 1},
                     },
                 ],
             },
@@ -369,8 +421,8 @@ const cacheInvalidationExpected = [
                 "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: 1},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: 1},
                     },
                 ],
             },
@@ -403,8 +455,8 @@ const cacheInvalidationExpected = [
                 "createIndexes": `base_coll`,
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: 1},
+                        "name": "a_base_coll_1",
+                        "key": {a_base_coll: 1},
                     },
                 ],
             },
@@ -416,23 +468,25 @@ const cacheInvalidationExpected = [
         ddls: [
             {
                 "dropIndexes": "base_coll",
-                "index": "a_1",
+                "index": "a_base_coll_1",
             },
         ],
     },
 
     {
         case: "Dropping the join index on the lookup collection",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
                 "dropIndexes": "lookup_coll",
-                "index": "a_1",
+                "index": "a_lookup_coll_1",
             },
         ],
     },
 
     {
         case: "Dropping the index on the base collection's single-table predicate",
+        indexUsedBefore: "single_table_predicate_1",
         ddls: [
             {
                 "dropIndexes": "base_coll",
@@ -443,6 +497,7 @@ const cacheInvalidationExpected = [
 
     {
         case: "Dropping the index on the $lookup collection's single-table predicate",
+        indexUsedBefore: "single_table_predicate_1",
         ddls: [
             {
                 "dropIndexes": "lookup_coll",
@@ -457,7 +512,7 @@ const cacheInvalidationExpected = [
             {
                 collMod: "base_coll",
                 index: {
-                    name: "a_1",
+                    name: "a_base_coll_1",
                     hidden: true,
                 },
             },
@@ -466,11 +521,12 @@ const cacheInvalidationExpected = [
 
     {
         case: "Hiding the join index on the lookup collection",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
                 collMod: "lookup_coll",
                 index: {
-                    name: "a_1",
+                    name: "a_lookup_coll_1",
                     hidden: true,
                 },
             },
@@ -478,7 +534,8 @@ const cacheInvalidationExpected = [
     },
 
     {
-        case: "TODO(SERVER-134231): Hiding the index on the base collection's single-table predicate",
+        case: "Hiding the index on the base collection's single-table predicate",
+        indexUsedBefore: "single_table_predicate_1",
         ddls: [
             {
                 collMod: "base_coll",
@@ -491,20 +548,8 @@ const cacheInvalidationExpected = [
     },
 
     {
-        case: "TODO(SERVER-134231) Hiding the index on the $lookup collection's single-table predicate",
-        ddls: [
-            {
-                collMod: "lookup_coll",
-                index: {
-                    name: "single_table_predicate_1",
-                    hidden: true,
-                },
-            },
-        ],
-    },
-
-    {
         case: "Unhiding a potentially useful index on the base collection",
+        indexUsedBefore: "single_table_predicate_1",
         ddls: [
             {
                 collMod: "base_coll",
@@ -536,8 +581,8 @@ const cacheInvalidationExpected = [
                 "createIndexes": "base_coll",
                 "indexes": [
                     {
-                        "name": "a_1_b_1",
-                        "key": {a: 1, b: 1},
+                        "name": "a_base_coll_1_b_1",
+                        "key": {a_base_coll: 1, b: 1},
                     },
                 ],
             },
@@ -546,13 +591,14 @@ const cacheInvalidationExpected = [
 
     {
         case: "Creating a new index potentially useful for joins on the lookup collection",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
                 "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1_b_1",
-                        "key": {a: 1, b: 1},
+                        "name": "a_lookup_coll_1_b_1",
+                        "key": {a_lookup_coll: 1, b: 1},
                     },
                 ],
             },
@@ -561,6 +607,7 @@ const cacheInvalidationExpected = [
 
     {
         case: "Creating a new index potentially useful for single-table predicate on the base collection",
+        indexUsedBefore: "single_table_predicate_1",
         ddls: [
             {
                 "createIndexes": "base_coll",
@@ -610,23 +657,25 @@ const cacheInvalidationExpected = [
         ddls: [
             {
                 "insert": "base_coll",
-                "documents": [{a: [1, 2]}],
+                "documents": [{a_base_coll: [1, 2]}],
             },
         ],
     },
 
     {
         case: "Making the join index multikey in the lookup collection",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
                 "insert": "lookup_coll",
-                "documents": [{a: [1, 2]}],
+                "documents": [{a_lookup_coll: [1, 2]}],
             },
         ],
     },
 
     {
         case: "TODO(SERVER-130790): Making the single-table predicate index multikey",
+        indexUsedBefore: "single_table_predicate_1",
         ddls: [
             {
                 "insert": "base_coll",
@@ -645,14 +694,14 @@ const cacheInvalidationExpected = [
             {
                 collMod: "base_coll",
                 index: {
-                    name: "a_1",
+                    name: "a_base_coll_1",
                     prepareUnique: true,
                 },
             },
             {
                 collMod: "base_coll",
                 index: {
-                    name: "a_1",
+                    name: "a_base_coll_1",
                     unique: true,
                 },
             },
@@ -661,22 +710,24 @@ const cacheInvalidationExpected = [
 
     {
         case: "Making an index unique on the lookup collection",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
                 collMod: "lookup_coll",
                 index: {
-                    name: "a_1",
+                    name: "a_lookup_coll_1",
                     prepareUnique: true,
                 },
             },
             {
                 collMod: "lookup_coll",
                 index: {
-                    name: "a_1",
+                    name: "a_lookup_coll_1",
                     unique: true,
                 },
             },
         ],
+        indexUsedAfter: "a_lookup_coll_1",
     },
 
     {
@@ -697,7 +748,7 @@ const cacheInvalidationExpected = [
         ddls: [
             {
                 "dropIndexes": "base_coll",
-                "index": "a_1",
+                "index": "a_base_coll_1",
             },
         ],
     },
@@ -705,6 +756,7 @@ const cacheInvalidationExpected = [
     {
         case: "Dropping the index on the view's base collection's single-table predicate",
         baseObject: "base_v",
+        indexUsedBefore: "single_table_predicate_1",
         ddls: [
             {
                 "dropIndexes": "base_coll",
@@ -728,19 +780,20 @@ const cacheInvalidationExpected = [
         case: "Dropping and recreating an index under a different name",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_new_1",
-                        "key": {a: 1},
+                        "name": "a_new_lookup_coll_1",
+                        "key": {a_lookup_coll: 1},
                     },
                 ],
             },
         ],
+        indexUsedAfter: "a_new_lookup_coll_1",
     },
 
     {
@@ -748,13 +801,13 @@ const cacheInvalidationExpected = [
         ddls: [
             {
                 "dropIndexes": "base_coll",
-                "index": "a_1",
+                "index": "a_base_coll_1",
             },
             {
                 "createIndexes": "base_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
+                        "name": "a_base_coll_1",
                         "key": {z: 1},
                     },
                 ],
@@ -764,17 +817,18 @@ const cacheInvalidationExpected = [
 
     {
         case: "Dropping and recreating an index with a different keyPattern (different field list)",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: 1, b: 1},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: 1, b: 1},
                     },
                 ],
             },
@@ -783,17 +837,18 @@ const cacheInvalidationExpected = [
 
     {
         case: "Dropping and recreating an index with a different keyPattern (different index direction)",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: -1},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: -1},
                     },
                 ],
             },
@@ -802,38 +857,41 @@ const cacheInvalidationExpected = [
 
     {
         case: "Dropping and recreating an index with a different keyPattern (different uniqueness)",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: -1},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: -1},
                         unique: true,
                     },
                 ],
             },
         ],
+        indexUsedAfter: "a_lookup_coll_1",
     },
 
     {
         case: "Dropping and recreating an index with a different keyPattern (different partialFilterExpression)",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: -1},
-                        partialFilterExpression: {a: 0},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: -1},
+                        partialFilterExpression: {a_lookup_coll: 0},
                     },
                 ],
             },
@@ -848,15 +906,15 @@ const cacheInvalidationExpected = [
         case: "Replacing the last non-array-proving index with a sparse index disables join optimization",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: -1},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: -1},
                         sparse: true,
                     },
                 ],
@@ -866,17 +924,18 @@ const cacheInvalidationExpected = [
 
     {
         case: "Dropping and recreating an index with a different keyPattern (different hidden state)",
+        indexUsedBefore: "a_lookup_coll_1",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: -1},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: -1},
                         hidden: true,
                     },
                 ],
@@ -885,18 +944,18 @@ const cacheInvalidationExpected = [
     },
 
     {
-        case: "TODO(SERVER-134231): Dropping and recreating an index with a different keyPattern (different collation)",
+        case: "Dropping and recreating an index with a different keyPattern (different collation)",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: -1},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: -1},
                         "collation": {locale: "fr"},
                     },
                 ],
@@ -908,15 +967,15 @@ const cacheInvalidationExpected = [
         case: "Dropping and recreating an index with a different keyPattern (different index type)",
         ddls: [
             {
-                "dropIndexes": "base_coll",
-                "index": "a_1",
+                "dropIndexes": "lookup_coll",
+                "index": "a_lookup_coll_1",
             },
             {
-                "createIndexes": "base_coll",
+                "createIndexes": "lookup_coll",
                 "indexes": [
                     {
-                        "name": "a_1",
-                        "key": {a: "hashed"},
+                        "name": "a_lookup_coll_1",
+                        "key": {a_lookup_coll: "hashed"},
                     },
                 ],
             },
