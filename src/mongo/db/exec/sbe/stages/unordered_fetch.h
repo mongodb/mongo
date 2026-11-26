@@ -6,7 +6,6 @@
 #include "mongo/db/database_name.h"
 #include "mongo/db/exec/sbe/stages/plan_stats.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
-#include "mongo/db/exec/sbe/values/block_interface.h"
 #include "mongo/db/exec/sbe/values/slot.h"
 #include "mongo/db/record_id.h"
 #include "mongo/db/shard_role/shard_role.h"
@@ -49,12 +48,16 @@ namespace mongo::sbe {
  * 'recordIdSlot' and 'resultSlot' are populated with the current record id and corresponding
  * document, respectively. This stage does not expose any of its child's slots.
  *
- * Support for yielding is future work. The stage saves and restores its cursor but does not
- * regularly yield and cannot verify that a document's index key is still within range if its record
- * id was read before a yield.
+ * The optional 'inSnapshotIdSlot' is read from the child each time it provides record ids and holds
+ * the id of the snapshot that the child used to read them. If the optional
+ * 'indexEntryAndDocumentSnapshotsMatchSlot' is set, it is populated with a boolean for each
+ * document that is true iff all record ids in the current batch were read from the same snapshot,
+ * and that snapshot is the one the document was read from. Setting
+ * 'indexEntryAndDocumentSnapshotsMatchSlot' requires 'inSnapshotIdSlot' to be provided.
  *
  * Debug representation:
- *   unordered_fetch seekSlot resultSlot recordIdSlot [slot = field, ...] maxRecordIdBatchCount
+ *   unordered_fetch seekSlot resultSlot recordIdSlot inSnapshotIdSlot?
+ *   indexEntryAndDocumentSnapshotsMatchSlot? [slot = field, ...] maxRecordIdBatchCount
  *   @collectionUuid child
  */
 class UnorderedFetchStage final : public PlanStage {
@@ -65,6 +68,8 @@ public:
                         value::SlotId seekSlot,
                         value::SlotId resultSlot,
                         value::SlotId recordIdSlot,
+                        boost::optional<value::SlotId> inSnapshotIdSlot,
+                        boost::optional<value::SlotId> indexEntryAndDocumentSnapshotsMatchSlot,
                         std::vector<std::string> scanFieldNames,
                         value::SlotVector scanFieldSlots,
                         size_t maxRecordIdBatchCount,
@@ -95,10 +100,6 @@ private:
      * Empties the current batch of record ids in '_recordIdBatch' and populates it with a new batch
      * by reading from the child stage. If '_recordIdBatch' is empty after this method returns, it
      * indicates that the input stream of record ids is exhausted.
-     *
-     * When the child stage provides a block of record ids, this stage takes ownership of it in
-     * '_pendingRecordIds', so that any of the block's record ids that did not fit into the current
-     * batch can be added to the next one, even if the child stage is invalidated by a yield.
      */
     void fillBatch();
 
@@ -109,6 +110,8 @@ private:
     const value::SlotId _seekSlot;
     const value::SlotId _resultSlot;
     const value::SlotId _recordIdSlot;
+    const boost::optional<value::SlotId> _inSnapshotIdSlot;
+    const boost::optional<value::SlotId> _indexEntryAndDocumentSnapshotsMatchSlot;
     const StringListSet _scanFieldNames;
     const value::SlotVector _scanFieldSlots;
 
@@ -121,6 +124,15 @@ private:
 
     value::OwnedValueAccessor _recordAccessor;
     value::OwnedValueAccessor _recordIdAccessor;
+    value::OwnedValueAccessor _indexEntryAndDocumentSnapshotsMatchAccessor;
+
+    // Provided by the child stage with the id of the snapshot its record ids were read from.
+    value::SlotAccessor* _inSnapshotIdAccessor{nullptr};
+
+    // When all record ids in the current batch were read from the same snapshot, stores the id of
+    // that snapshot. A 'boost::none' value means that the batch contains record ids from multiple
+    // snapshots.
+    boost::optional<uint64_t> _batchSnapshotId;
 
     // Stores the record id of the most recently fetched document so that it can be viewed via the
     // 'recordIdSlot' accessor.
@@ -134,14 +146,14 @@ private:
     std::vector<int64_t> _recordIdBatch;
     size_t _numIdsConsumedFromBatch{0};
 
-    // Moved here from the '_seekAccessor' when the child stage provides record ids as a batch.
-    //
-    // The child's accessor retains an unowned view of the block after the move, so the block must
-    // stay alive until the child replaces it on its next 'getNext()' call, even after all of its
-    // record ids have been consumed. Freeing it any earlier could leave the child with a dangling
-    // view.
-    std::unique_ptr<const value::Int64RecordIdBlock> _pendingRecordIds;
-    size_t _numPendingIdsConsumed{0};
+    // Copied here from the '_seekAccessor' when the child stage provides record ids as a block and
+    // there are record ids left over in the block after reaching the maximum batch size for the
+    // fetch.
+    std::vector<int64_t> _pendingRecordIds;
+
+    // A saved copy of the snapshot id provided by the child stage when it returned the
+    // '_pendingRecordIds' batch.
+    boost::optional<uint64_t> _pendingSnapshotId;
 
     // True when there are no remaining record ids to read from the child stage.
     bool _inputIdsExhausted{false};

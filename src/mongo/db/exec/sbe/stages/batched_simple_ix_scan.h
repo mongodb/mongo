@@ -30,10 +30,8 @@ namespace mongo::sbe {
  * output the index key or any projected index key values (so there is no 'indexKeySlot' or 'vars'
  * array).
  *
- * Each call to getNext() reads up to 'maxIndexKeyBatchCount' index keys. When
- * 'maxIndexKeyBatchCount' is greater than 1, 'recordIdSlot' holds a 'value::Int64RecordIdBlock'
- * with one entry per key read (the last batch may be smaller than the maximum). When it is 1,
- * 'recordIdSlot' holds a single RecordId, exactly as 'SimpleIndexScanStage' does.
+ * Each call to getNext() reads up to 'maxIndexKeyBatchCount' index keys and populates
+ * 'recordIdSlot' with a 'value::Int64RecordIdBlock' list of record ids.
  *
  * The seek key semantics are the same as the 'SimpleIndexScanStage' semantics, but unlike
  * 'SimpleIndexScanStage' index seeks, the 'BatchedSimpleIndexScanStage' does not have a special

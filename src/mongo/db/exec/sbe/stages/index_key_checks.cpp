@@ -68,6 +68,23 @@ void checkIndexKeyCorruption(OperationContext* opCtx,
     }
 }
 
+void checkIndexKeyCorruption(OperationContext* opCtx,
+                             const RecordId& rid,
+                             const NamespaceString& nss) {
+    // Having a recordId but no record is only an issue when we are not ignoring prepare conflicts.
+    if (!ignoresPrepareConflicts(
+            shard_role_details::getRecoveryUnit(opCtx)->getPrepareConflictBehavior())) {
+        LOGV2_ERROR_OPTIONS(
+            13675403,
+            {logv2::UserAssertAfterLog(ErrorCodes::DataCorruptionDetected)},
+            "Erroneous index key found with reference to non-existent record id. Consider "
+            "dropping and then re-creating the index and then running the validate command "
+            "on the collection.",
+            logAttrs(nss),
+            "recordId"_attr = rid);
+    }
+}
+
 bool isIndexKeyConsistent(OperationContext* opCtx,
                           StringMap<const IndexCatalogEntry*>& entryMap,
                           value::SlotAccessor* indexIdentAccessor,

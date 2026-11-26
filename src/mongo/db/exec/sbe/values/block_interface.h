@@ -380,6 +380,19 @@ public:
         return _vals;
     }
 
+    // Reinitializes the block with a new set of integer values.
+    void reset(std::vector<int64_t> vals) {
+        _deblockedStorage.reset();
+        _ridStorage.clear();
+        _vals = std::move(vals);
+    }
+
+    std::vector<int64_t> releaseVector() && {
+        auto vals = std::move(_vals);
+        _vals.clear();
+        return vals;
+    }
+
     size_t count() override {
         return _vals.size();
     }

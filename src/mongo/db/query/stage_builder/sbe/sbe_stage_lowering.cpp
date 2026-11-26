@@ -558,17 +558,20 @@ struct Lowerer {
 
     std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintBatchedFetch node) {
         auto child = lower(node.info->child);
-        return sbe::makeS<sbe::UnorderedFetchStage>(std::move(child),
-                                                    std::move(node.info->collectionUuid),
-                                                    std::move(node.info->dbName),
-                                                    node.info->seekSlot,
-                                                    node.info->recordSlot,
-                                                    node.info->recordIdSlot,
-                                                    std::move(node.info->scanFieldNames),
-                                                    std::move(node.info->scanFieldSlots),
-                                                    node.maxRecordIdBatchCount,
-                                                    _state.yieldPolicy,
-                                                    node.nodeId);
+        return sbe::makeS<sbe::UnorderedFetchStage>(
+            std::move(child),
+            std::move(node.info->collectionUuid),
+            std::move(node.info->dbName),
+            node.info->seekSlot,
+            node.info->recordSlot,
+            node.info->recordIdSlot,
+            lowerSlotId(node.info->indexInfoSlots.snapshotIdSlot),
+            boost::none,  // TODO: SERVER-140298 populate this slot
+            std::move(node.info->scanFieldNames),
+            std::move(node.info->scanFieldSlots),
+            node.maxRecordIdBatchCount,
+            _state.yieldPolicy,
+            node.nodeId);
     }
 
     std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintExtractFieldPaths node) {

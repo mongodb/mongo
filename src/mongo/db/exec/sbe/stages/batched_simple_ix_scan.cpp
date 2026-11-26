@@ -7,6 +7,7 @@
 #include "mongo/db/exec/sbe/expressions/compile_ctx.h"
 #include "mongo/db/exec/sbe/size_estimator.h"
 #include "mongo/db/exec/sbe/values/block_interface.h"
+#include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/record_id.h"
 #include "mongo/db/shard_role/shard_catalog/collection.h"
 #include "mongo/db/shard_role/shard_catalog/index_descriptor.h"
@@ -16,7 +17,9 @@
 #include "mongo/util/str.h"
 
 #include <cstdint>
+#include <memory>
 #include <utility>
+#include <vector>
 
 namespace mongo::sbe {
 using namespace std::literals::string_view_literals;
@@ -120,6 +123,8 @@ void BatchedSimpleIndexScanStage::open(bool reOpen) {
     } else {
         initializeSeekKeyDefault();
     }
+
+    _recordIdAccessor.reset();
 }
 
 bool BatchedSimpleIndexScanStage::advanceToNextKey(RecoveryUnit& ru) {
@@ -149,19 +154,46 @@ bool BatchedSimpleIndexScanStage::advanceToNextKey(RecoveryUnit& ru) {
 PlanState BatchedSimpleIndexScanStage::getNext() {
     auto optTimer(getOptTimer(_opCtx));
 
-    // We are about to get next records from a storage cursor so do not bother saving our internal
-    // state in case it yields as the state will be completely overwritten after the calls.
+    // If this stage previously returned a value::Int64RecordIdBlock via the record id slot
+    // accessor, move the block out of the accessor so we can reuse it for the next batch.
+    auto previousRecordIdValue = _recordIdAccessor.copyOrMoveValue();
+    _recordIdAccessor.reset();
+
+    // This call to 'getNext()' invalidates all slot accessors provided by this stage until the call
+    // completes with 'PlanState::ADVANCED' via a 'trackPlanState()' call. Disabling slot access
+    // speeds up yielding by ensuring we do not unnecessarily save and restore already invalid
+    // values.
     disableSlotAccess();
 
-    // TODO SERVER-136754: Check for interrupts within the batch loop and determine if it's also
-    // necessary to check for yields.
-    checkForInterruptAndYield(_opCtx);
+    value::Int64RecordIdBlock* int64Block = nullptr;
+    std::unique_ptr<value::Int64RecordIdBlock> previousRecordIdBlock;
+    if (previousRecordIdValue.tagIn(value::TypeTags::valueBlock) &&
+        (int64Block = value::getValueBlock(previousRecordIdValue.value())
+                          ->as<value::Int64RecordIdBlock>()) != nullptr) {
+        std::ignore = previousRecordIdValue.releaseToRaw();
+        previousRecordIdBlock.reset(int64Block);
+    }
+
+    // When reusing a previously allocated 'value::Int64RecordIdBlock' object, also reuse the memory
+    // backing its internal 'std::vector' of record ids.
+    auto recordIds = [&]() -> std::vector<int64_t> {
+        if (previousRecordIdBlock) {
+            previousRecordIdBlock->clear();
+            return std::move(*previousRecordIdBlock).releaseVector();
+        } else {
+            return {};
+        }
+    }();
+    recordIds.reserve(_maxIndexKeyBatchCount);
 
     auto& ru = *shard_role_details::getRecoveryUnit(_opCtx);
+    auto batchSnapshotId = _latestSnapshotId;
 
-    std::vector<int64_t> recordIds;
-    recordIds.reserve(_maxIndexKeyBatchCount);
     while (recordIds.size() < _maxIndexKeyBatchCount && advanceToNextKey(ru)) {
+        // We do not yield within an index key batch, so that all the batch's keys are read from the
+        // same snapshot.
+        checkForInterruptNoYield(_opCtx);
+
         const RecordId* nextRid = _nextKeyString.getRecordId();
         tassert(13624803,
                 "BatchedSimpleIndexScanStage only supports integer record ids",
@@ -169,31 +201,34 @@ PlanState BatchedSimpleIndexScanStage::getNext() {
         recordIds.push_back(nextRid->getLong());
     }
 
-    if (recordIds.empty()) {
+    // Check for yielding once per index key batch.
+    checkForInterruptAndYield(_opCtx);
+
+    auto batchSize = recordIds.size();
+
+    // Populate the record id accessor with the reused 'value::Int64RecordIdBlock' if available or a
+    // newly allocated block otherwise.
+    if (previousRecordIdBlock) {
+        previousRecordIdBlock->reset(std::move(recordIds));
+        _recordIdAccessor.reset(value::TagValueOwned::fromRaw(
+            value::TypeTags::valueBlock,
+            value::bitcastFrom<value::ValueBlock*>(previousRecordIdBlock.release())));
+    } else {
+        _recordIdAccessor.reset(value::TagValueOwned::fromRaw(
+            value::TypeTags::valueBlock,
+            value::bitcastFrom<value::ValueBlock*>(
+                new value::Int64RecordIdBlock(std::move(recordIds)))));
+    }
+
+    // Copy the latest snapshot ID into the 'snapshotId' slot.
+    _snapshotIdAccessor.reset(value::TypeTags::NumberInt64,
+                              value::bitcastFrom<uint64_t>(batchSnapshotId));
+
+    if (batchSize > 0) {
+        return trackPlanState(PlanState::ADVANCED);
+    } else {
         return trackPlanState(PlanState::IS_EOF);
     }
-
-    if (_recordIdSlot) {
-        if (_maxIndexKeyBatchCount > 1) {
-            auto block = std::make_unique<value::Int64RecordIdBlock>(std::move(recordIds));
-            _recordIdAccessor.reset(value::TagValueOwned::fromRaw(
-                value::TypeTags::valueBlock,
-                value::bitcastFrom<value::ValueBlock*>(block.release())));
-        } else {
-            // '_nextKeyString' still refers to the only key we read, so we can view its RecordId.
-            _recordIdAccessor.reset(value::TagValueView{
-                value::TypeTags::RecordId,
-                value::bitcastFrom<const RecordId*>(_nextKeyString.getRecordId())});
-        }
-    }
-
-    if (_snapshotIdSlot) {
-        // Copy the latest snapshot ID into the 'snapshotId' slot.
-        _snapshotIdAccessor.reset(value::TypeTags::NumberInt64,
-                                  value::bitcastFrom<uint64_t>(_latestSnapshotId));
-    }
-
-    return trackPlanState(PlanState::ADVANCED);
 }
 
 const key_string::Value& BatchedSimpleIndexScanStage::getSeekKeyLow() const {

@@ -108,9 +108,7 @@ void IndexScanStageBase::prepareImpl(CompileCtx& ctx) {
             value::TypeTags::keyString, value::bitcastFrom<value::KeyStringEntry*>(&_key)});
     }
 
-    if (_snapshotIdSlot) {
-        _latestSnapshotId = shard_role_details::getRecoveryUnit(_opCtx)->getSnapshotId().toNumber();
-    }
+    _latestSnapshotId = shard_role_details::getRecoveryUnit(_opCtx)->getSnapshotId().toNumber();
 }
 
 value::SlotAccessor* IndexScanStageBase::getAccessor(CompileCtx& ctx, value::SlotId slot) {
@@ -188,9 +186,7 @@ void IndexScanStageBase::doRestoreState() {
 
     // Yield is the only time during plan execution that the snapshotId can change. As such, we
     // update it accordingly as part of yield recovery.
-    if (_snapshotIdSlot) {
-        _latestSnapshotId = ru.getSnapshotId().toNumber();
-    }
+    _latestSnapshotId = ru.getSnapshotId().toNumber();
 }
 
 void IndexScanStageBase::doDetachFromOperationContext() {
@@ -292,6 +288,10 @@ void IndexScanStageBase::close() {
     auto optTimer(getOptTimer(_opCtx));
 
     trackClose();
+
+    // Some implementations of this class populate the record id accessor with an object whose
+    // memory should be freed here.
+    _recordIdAccessor.reset();
 
     _cursor.reset();
     _open = false;

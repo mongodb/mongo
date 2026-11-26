@@ -35,6 +35,14 @@ void checkIndexKeyCorruption(OperationContext* opCtx,
                              const NamespaceString& nss);
 
 /**
+ * Use this overload when the index key is no longer available, as is the case when fetching
+ * documents from a batch of record ids.
+ */
+void checkIndexKeyCorruption(OperationContext* opCtx,
+                             const RecordId& rid,
+                             const NamespaceString& nss);
+
+/**
  * Checks if an index key and document (read from 'nextRecord') are consistent with each other,
  * where consistency means that a search for the index key in the index would return the document
  * based on its current contents. Use this function when an index lookup and corresponding document
