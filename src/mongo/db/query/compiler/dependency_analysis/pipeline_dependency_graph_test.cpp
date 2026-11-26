@@ -4666,6 +4666,20 @@ TEST_F(PipelineDependencyGraphTest, GetTypeSkipsPredicatesOnUnrelatedPaths) {
     });
 }
 
+TEST_F(PipelineDependencyGraphTest, GetTypeSkipsExprPredicatesOnUnrelatedPaths) {
+    setPipeline(R"([
+        {$match: {$expr: {$and: [{$eq: ['$x.y', 1]}, {$eq: ['$z', 1]}]}}},
+        {$match: {$expr: {$eq: ['$z', 'str']}}}
+    ])");
+    runTest([&] {
+        // There is a contradiction on 'z', which we shouldn't detect if we're only interested in
+        // the type of 'x'.
+        ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "{y: number(S), ...}");
+        ASSERT_FALSE(graph->canPathBeArray(nullptr, "x"));
+        ASSERT_EQ(graph->getType_forTest(nullptr, "z").toDebugString(), "never");
+    });
+}
+
 TEST_F(PipelineDependencyGraphTest, CanPathBeArrayAfterRenameConsidersSubpathPredicates) {
     setPipeline(R"([
         {$match: {x: {$not: {$type: 'array'}}, 'x.y': {$not: {$type: 'array'}}}},

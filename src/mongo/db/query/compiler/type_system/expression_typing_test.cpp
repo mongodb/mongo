@@ -10,6 +10,7 @@
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/pipeline/expression_context_for_test.h"
+#include "mongo/db/pipeline/field_path.h"
 #include "mongo/db/query/compiler/type_system/type_system_test_util.h"
 #include "mongo/platform/decimal128.h"
 #include "mongo/unittest/log_test.h"
@@ -1307,6 +1308,119 @@ TEST(ExpressionTypingTest, AllElementsTrueFalseNarrowingIncludesAnyFalseElement)
     for (const auto& doc :
          {Document{{"a", 1}, {"b", BSONNULL}}, Document{{"a", BSONNULL}, {"b", 1}}}) {
         ASSERT_TRUE(narrowed.hasValue(Value(doc))) << doc.toString();
+    }
+}
+
+/// Narrows 'Type::anyObject()' using the given expression and the given path filter.
+std::string narrowedDebugString(const std::string& expression,
+                                const PathFilter& filter,
+                                bool assumeTrue = true) {
+    boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
+    auto expr = parseExpr(fromjson(expression), *expCtx);
+    return narrowType(Type::anyObject(), expr.get(), assumeTrue, filter).toDebugString();
+}
+
+TEST(ExpressionTypingTest, PathFilterCanRefineFieldPath) {
+    struct Case {
+        std::string filterPath;
+        bool arraynessOnly;
+        std::string predicatePath;
+        Type constraint;
+        bool expected;
+    };
+    const std::vector<Case> cases{
+        {"a", false, "b", Type::null(), false},
+        {"a", false, "ab", Type::null(), false},
+        {"a", false, "b.a", Type::null(), false},
+        {"a.b", false, "a.c", Type::null(), false},
+        {"a.b", true, "a", Type::someArray(), true},
+        {"a.b", true, "a.b", Type::someArray(), true},
+        {"x", false, "x.y", Type::someArray(), true},
+        {"x", true, "x.y", Type::null(), true},
+        {"x", true, "x.y", Type::missing(), true},
+        {"x", true, "x.y", Type::someArray(), false},
+        {"x", true, "x.y", Type::any(), false},
+    };
+    for (const auto& c : cases) {
+        const PathFilter filter{FieldRef(c.filterPath), c.arraynessOnly};
+        ASSERT_EQ(filter.canRefine(FieldPath(c.predicatePath), c.constraint), c.expected)
+            << c.filterPath << " arraynessOnly " << c.arraynessOnly << " predicate on "
+            << c.predicatePath << " " << c.constraint.toDebugString();
+    }
+    const PathFilter emptyFilter{FieldRef(), true /*arraynessOnly*/};
+    ASSERT_TRUE(emptyFilter.canRefine(FieldPath("a.b"), Type::any()));
+}
+
+TEST(ExpressionTypingTest, PathFilterSkipsComparisonsOnUnrelatedPaths) {
+    auto expr = "{$and: [{$eq: ['$a', 1]}, {$eq: ['$b', 'str']}, {$eq: ['$b', true]}]}";
+    ASSERT_EQ(narrowedDebugString(expr, Type::anyObject()), "never");
+    ASSERT_EQ(narrowedDebugString(expr, PathFilter{FieldRef("a")}), "{a: number(S), ...}");
+}
+
+TEST(ExpressionTypingTest, PathFilterTreatsSkippedComparisonsAsUnknown) {
+    const PathFilter filter{FieldRef("x")};
+    ASSERT_EQ(narrowedDebugString("{$or: [{$eq: ['$x', null]}, {$eq: ['$y', 'str']}]}", filter),
+              "object");
+    ASSERT_EQ(
+        narrowedDebugString("{$not: [{$or: [{$eq: ['$x', null]}, {$eq: ['$y', null]}]}]}", filter),
+        "{x: ~null, ...}");
+    ASSERT_EQ(narrowedDebugString("{$allElementsTrue: [[{$eq: ['$x', 1]}, {$eq: ['$y', 'str']}]]}",
+                                  filter),
+              "{x: number(S), ...}");
+}
+
+TEST(ExpressionTypingTest, PathFilterKeepsSubpathComparisonsOnlyIfLeafCannotBeArray) {
+    const PathFilter filter{FieldRef("x"), true /*arraynessOnly*/};
+    ASSERT_EQ(narrowedDebugString("{$eq: ['$x.y', 1]}", filter), "{x: {y: number(S), ...}, ...}");
+    ASSERT_EQ(narrowedDebugString("{$ne: ['$x.y', null]}", filter), "object");
+    ASSERT_EQ(narrowedDebugString("{$ne: ['$x.y', null]}", filter, false),
+              "{x: {y: null, ...}, ...}");
+}
+
+TEST(ExpressionTypingTest, PathFilterNarrowsOnlyTheFilteredOperandOfFieldComparison) {
+    auto expCtx = make_intrusive<ExpressionContextForTest>();
+    auto expr = parseExpr(fromjson("{$eq: ['$x', '$y']}"), *expCtx);
+    const Type input =
+        openObject({{"x", allValues(BSONType::numberInt)},
+                    {"y", unionType(allValues(BSONType::numberInt), allValues(BSONType::string))}});
+    ASSERT_EQ(narrowType(input, expr.get(), true).toDebugString(), "{x: int(S), y: int(S), ...}");
+    ASSERT_EQ(narrowType(input, expr.get(), true, PathFilter{FieldRef("x")}).toDebugString(),
+              "{x: int(S), y: int|string, ...}");
+}
+
+TEST(ExpressionTypingTest, PathFilterLosesOperandTypesInferredFromSkippedComparisons) {
+    // To be done: think about this more?
+    // The type of 'y' is not narrowed, so the comparison of 'x' with 'y' carries no information.
+    auto expr = "{$and: [{$eq: ['$y', 1]}, {$eq: ['$x', '$y']}]}";
+    ASSERT_EQ(narrowedDebugString(expr, Type::anyObject()), "{x: number(S), y: number(S), ...}");
+    ASSERT_EQ(narrowedDebugString(expr, PathFilter{FieldRef("x")}), "object");
+}
+
+TEST(ExpressionTypingTest, PathFilterPreservesEvaluationResults) {
+    auto expCtx = make_intrusive<ExpressionContextForTest>();
+    const auto corpus = generateCombinedCorpus({"a.b", "c"});
+    for (const auto& spec : {"{$and: [{$eq: ['$a.b', 1]}, {$eq: ['$c', 'str']}]}",
+                             "{$or: [{$gt: ['$a.b', 1]}, {$ne: ['$c', null]}]}",
+                             "{$and: [{$eq: ['$c', 1]}, {$lt: ['$a', '$c']}]}",
+                             "{$not: [{$and: [{$eq: ['$a', [1]]}, {$lte: ['$a.b', null]}]}]}",
+                             "{$eq: ['$a.b', '$c']}"}) {
+        auto expr = parseExpr(fromjson(spec), *expCtx);
+        for (auto path : {"a", "a.b", "a.c", "c"}) {
+            for (bool arraynessOnly : {false, true}) {
+                const PathFilter filter{FieldRef(path), arraynessOnly};
+                const auto narrowedTrue = narrowType(Type::anyObject(), expr.get(), true, filter);
+                const auto narrowedFalse = narrowType(Type::anyObject(), expr.get(), false, filter);
+                for (const auto& bson : corpus) {
+                    const Document doc(bson);
+                    const bool result = expr->evaluate(doc, &expCtx->variables, {}).getBool();
+                    const auto& narrowed = result ? narrowedTrue : narrowedFalse;
+                    ASSERT_TRUE(narrowed.hasValue(Value(doc)))
+                        << spec << " filtered by " << path << ", arraynessOnly " << arraynessOnly
+                        << ", document " << doc.toString() << ", result " << result << ", type "
+                        << narrowed.toDebugString();
+                }
+            }
+        }
     }
 }
 

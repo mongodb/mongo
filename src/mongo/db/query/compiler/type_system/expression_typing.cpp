@@ -103,9 +103,10 @@ const ExpressionFieldPath* getIfExpressionFieldPath(const Expression* expr) {
  */
 Type narrowByEveryChild(Type inputType,
                         const Expression::ExpressionVector& children,
-                        bool assumeTrue) {
+                        bool assumeTrue,
+                        const PathFilter& filter) {
     for (const auto& child : children) {
-        inputType = narrowType(std::move(inputType), child.get(), assumeTrue);
+        inputType = narrowType(std::move(inputType), child.get(), assumeTrue, filter);
     }
     return inputType;
 }
@@ -117,13 +118,15 @@ Type narrowByEveryChild(Type inputType,
  */
 Type narrowBySomeChild(Type inputType,
                        const Expression::ExpressionVector& children,
-                       bool assumeTrue) {
+                       bool assumeTrue,
+                       const PathFilter& filter) {
     if (children.size() == 1) {
-        return narrowType(std::move(inputType), children.front().get(), assumeTrue);
+        return narrowType(std::move(inputType), children.front().get(), assumeTrue, filter);
     }
     Type result = Type::never();
     for (const auto& child : children) {
-        result = unionType(std::move(result), narrowType(inputType, child.get(), assumeTrue));
+        result =
+            unionType(std::move(result), narrowType(inputType, child.get(), assumeTrue, filter));
     }
     return result;
 }
@@ -192,8 +195,8 @@ struct NarrowTypeExpressionVisitor final
     : public SelectiveConstExpressionVisitorBase<NarrowTypeExpressionVisitor> {
     using SelectiveConstExpressionVisitorBase<NarrowTypeExpressionVisitor>::visit;
 
-    NarrowTypeExpressionVisitor(Type inputType, bool assumeTrue)
-        : type(std::move(inputType)), assumeTrue(assumeTrue) {}
+    NarrowTypeExpressionVisitor(Type inputType, bool assumeTrue, const PathFilter& filter)
+        : type(std::move(inputType)), assumeTrue(assumeTrue), filter(filter) {}
 
     template <typename T>
     void visitDefault(const T*) {
@@ -208,17 +211,17 @@ struct NarrowTypeExpressionVisitor final
 
     void visit(const ExpressionNot* expr) override {
         tassert(13918800, "$not must have one operand", expr->getChildren().size() == 1);
-        type = narrowType(std::move(type), expr->getChildren().front().get(), !assumeTrue);
+        type = narrowType(std::move(type), expr->getChildren().front().get(), !assumeTrue, filter);
     }
 
     void visit(const ExpressionAnd* expr) override {
-        type = assumeTrue ? narrowByEveryChild(std::move(type), expr->getChildren(), true)
-                          : narrowBySomeChild(std::move(type), expr->getChildren(), false);
+        type = assumeTrue ? narrowByEveryChild(std::move(type), expr->getChildren(), true, filter)
+                          : narrowBySomeChild(std::move(type), expr->getChildren(), false, filter);
     }
 
     void visit(const ExpressionOr* expr) override {
-        type = assumeTrue ? narrowBySomeChild(std::move(type), expr->getChildren(), true)
-                          : narrowByEveryChild(std::move(type), expr->getChildren(), false);
+        type = assumeTrue ? narrowBySomeChild(std::move(type), expr->getChildren(), true, filter)
+                          : narrowByEveryChild(std::move(type), expr->getChildren(), false, filter);
     }
 
     void visit(const ExpressionAllElementsTrue* expr) override {
@@ -228,8 +231,8 @@ struct NarrowTypeExpressionVisitor final
             return;
         }
 
-        type = assumeTrue ? narrowByEveryChild(std::move(type), array->getChildren(), true)
-                          : narrowBySomeChild(std::move(type), array->getChildren(), false);
+        type = assumeTrue ? narrowByEveryChild(std::move(type), array->getChildren(), true, filter)
+                          : narrowBySomeChild(std::move(type), array->getChildren(), false, filter);
     }
 
     void visit(const ExpressionCompare* expr) override {
@@ -257,8 +260,12 @@ struct NarrowTypeExpressionVisitor final
                 continue;
             }
             Type constraint = getComparisonConstraint(*operands, op, assumeTrue);
+            const FieldPath path = operands->path->getFieldPathWithoutCurrentPrefix();
+            if (!filter.canRefine(path, constraint)) {
+                continue;
+            }
             type = expression::narrowPath(std::move(type),
-                                          operands->path->getFieldPathWithoutCurrentPrefix(),
+                                          path,
                                           expression::PathSemantics::kFieldPath,
                                           std::move(constraint),
                                           true);
@@ -275,6 +282,7 @@ struct NarrowTypeExpressionVisitor final
     /// The input type, narrowed by every expression which carries type information so far.
     Type type;
     bool assumeTrue;
+    const PathFilter& filter;
     /// Whether the visited expression is modelled.
     bool modelled = true;
 };
@@ -300,14 +308,14 @@ Type getOutputType(const Type& inputType, const Expression* expr) {
     return std::move(visitor.outputType);
 }
 
-Type narrowType(Type inputType, const Expression* expr, bool assumeTrue) {
+Type narrowType(Type inputType, const Expression* expr, bool assumeTrue, const PathFilter& filter) {
     // A document which cannot exist cannot be narrowed any further.
     if (inputType.isNever()) {
         return inputType;
     }
     tassert(13598202, "Input type must be an object type", inputType.hasOnlyType(BSONType::object));
 
-    NarrowTypeExpressionVisitor visitor(std::move(inputType), assumeTrue);
+    NarrowTypeExpressionVisitor visitor(std::move(inputType), assumeTrue, filter);
     expr->acceptVisitor(&visitor);
     if (!visitor.modelled) {
         LOGV2_DEBUG(13985902,

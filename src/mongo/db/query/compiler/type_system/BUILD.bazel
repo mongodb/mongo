@@ -14,6 +14,7 @@ mongo_cc_library(
     srcs = [
         "expression_typing.cpp",
         "matcher_typing.cpp",
+        "path_filter.cpp",
         "type.cpp",
     ],
     deps = [

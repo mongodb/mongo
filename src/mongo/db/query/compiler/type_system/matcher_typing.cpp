@@ -180,7 +180,7 @@ struct NarrowTypeMatchExpressionVisitor final : public SelectiveMatchExpressionV
 
     void visit(const ExprMatchExpression* expr) override {
         markModelled();
-        type = narrowType(std::move(type), expr->getExpression().get(), assumeTrue);
+        type = narrowType(std::move(type), expr->getExpression().get(), assumeTrue, filter);
     }
 
     /**
@@ -214,31 +214,6 @@ struct NarrowTypeMatchExpressionVisitor final : public SelectiveMatchExpressionV
 };
 
 }  // namespace
-
-bool PathFilter::canRefine(const ElementPath& predicatePath,
-                           const Type& constraint,
-                           bool assumeTrue) const {
-    // The empty path denotes that we don't want to filter anything.
-    if (path.empty()) {
-        return true;
-    }
-    // If the paths diverge, the predicate doesn't apply to our given path.
-    if (!path.fullyOverlapsWith(predicatePath.fieldRef())) {
-        return false;
-    }
-    // Predicates on 'path' or its prefixes always apply. If we only care about arrayness, we might
-    // be able to skip this predicate if it's on a subfield 'path'.
-    if (!arraynessOnly || predicatePath.fieldRef().numParts() <= path.numParts()) {
-        return true;
-    }
-    // If we got this far, we have a predicate on a subfield of 'path' and only care about
-    // arrayness. If the leaf can be missing, we can't rule out arrays.
-    if (assumeTrue == constraint.hasType(BSONType::eoo)) {
-        return false;
-    }
-    // Since we know the leaf can't be missing, we can remove arrays if they are not traversed.
-    return predicatePath.nonLeafArrayBehavior() != ElementPath::NonLeafArrayBehavior::kTraverse;
-}
 
 Type narrowType(Type inputType,
                 const MatchExpression* expr,

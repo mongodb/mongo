@@ -1524,6 +1524,11 @@ TEST(MatcherTypingTest, PathFilterKeepsPredicatesWithoutPath) {
     }
 }
 
+TEST(MatcherTypingTest, PathFilterAppliesToExpr) {
+    auto query = "{$expr: {$and: [{$eq: ['$x', 1]}, {$eq: ['$y', 'str']}, {$eq: ['$z', true]}]}}";
+    ASSERT_EQ(narrowedDebugString(query, PathFilter{FieldRef("x")}), "{x: number(S), ...}");
+}
+
 TEST(MatcherTypingTest, EmptyPathFilterKeepsEveryPredicate) {
     auto query = "{x: {$type: 'object'}, 'x.y': {$type: 'number'}, z: {$type: 'string'}}";
     for (bool arraynessOnly : {false, true}) {

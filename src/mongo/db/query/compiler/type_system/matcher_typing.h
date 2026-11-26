@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/db/matcher/path.h"
+#include "mongo/db/query/compiler/type_system/path_filter.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 
 namespace mongo {
@@ -11,19 +12,6 @@ class MatchExpression;
 }  // namespace mongo
 
 namespace mongo::pipeline::type_system {
-
-/// Restricts narrowing to predicates which may narrow the type of the specified path. An empty path
-/// denotes that we want to narrow every predicate.
-struct PathFilter {
-    FieldRef path;
-    /// Special case for when we only care about whether 'path' can have arrays in it. This allows
-    /// us to filter out more predicates.
-    bool arraynessOnly = false;
-
-    /// Returns true if a predicate on 'predicatePath', matching exactly the values of 'constraint',
-    /// can refine the type of 'path' when it evaluates to 'assumeTrue'.
-    bool canRefine(const ElementPath& predicatePath, const Type& constraint, bool assumeTrue) const;
-};
 
 /**
  * Returns the type of the document 'inputType' describes, refined by the knowledge that 'expr'

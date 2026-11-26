@@ -5,6 +5,7 @@
 
 #include "mongo/db/pipeline/expression.h"
 #include "mongo/db/pipeline/field_path.h"
+#include "mongo/db/query/compiler/type_system/path_filter.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 
 namespace mongo::pipeline::type_system {
@@ -21,12 +22,16 @@ Type getOutputType(const Type& inputType, const Expression* expr);
  * Returns the type of the document 'inputType' describes, refined by the knowledge that 'expr'
  * evaluated to 'assumeTrue'. An expression carrying no type information returns 'inputType'
  * unchanged.
+ * Comparisons which cannot refine the type of the path specified in 'filter' are skipped.
  * 'inputType' must be an object type, since it describes the document root. The returned type
  * is an object type too, or 'never' when the predicate cannot be satisfied by any document.
  * An expression like {$eq: ['$a', 1]} which is known to evaluate to 'assumeTrue' can narrow the
  * type of the field 'a' in the document 'inputType'.
  */
-Type narrowType(Type inputType, const Expression* expr, bool assumeTrue);
+Type narrowType(Type inputType,
+                const Expression* expr,
+                bool assumeTrue,
+                const PathFilter& filter = {});
 
 namespace expression {
 enum class PathSemantics {
