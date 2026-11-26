@@ -14,6 +14,18 @@ class [[MONGO_MOD_PUBLIC]] StatsCacheLoaderImpl : public StatsCacheLoader {
 public:
     SemiFuture<StatsCacheVal> getStats(OperationContext* opCtx,
                                        const StatsPathString& statsPath) override;
+
+    StatusWith<std::shared_ptr<const ce::SingleFieldStats>> getSingleFieldStats(
+        OperationContext* opCtx,
+        const DatabaseName& dbName,
+        const UUID& collectionUuid,
+        std::string fieldPath) override;
+
+    StatusWith<std::shared_ptr<const ce::CompoundFieldStats>> getCompoundFieldStats(
+        OperationContext* opCtx,
+        const DatabaseName& dbName,
+        const UUID& collectionUuid,
+        std::vector<std::string> fieldPaths) override;
 };
 
 }  // namespace mongo::stats

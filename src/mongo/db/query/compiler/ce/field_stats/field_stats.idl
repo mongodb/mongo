@@ -8,6 +8,7 @@ imports:
     - "mongo/db/basic_types.idl"
     - "mongo/db/query/compiler/ce/field_stats/ndv_sketch.idl"
     - "mongo/db/query/compiler/ce/field_stats/mcv_sketch.idl"
+    - "mongo/db/query/compiler/stats/stats_for_histograms.idl"
 
 structs:
     TypeFrequency:
@@ -55,6 +56,24 @@ structs:
             typeCount:
                 type: array<TypeFrequency>
 
+    HistogramStatistics:
+        description: "Serialized representation of Histogram statistics for a key path"
+        strict: false
+        fields:
+            sampleRate:
+                type: double
+                validator: {gte: 0.0, lte: 1.0}
+            basicStatistics:
+                description: >-
+                    BasicStatistics calculated on the sampled data. This field will go  once we 
+                    start building histograms with MCV and NDV.
+                type: BasicStatistics
+            scalarHistogram:
+                type: StatsHistogram
+            arrayStatistics:
+                type: StatsArrayHistogram
+                optional: true
+
     SingleFieldStatsDoc:
         description: "Serialized representation of all collected statistics for a single field"
         strict: false
@@ -73,6 +92,9 @@ structs:
                 optional: true
             mcvSketch:
                 type: McvSketch
+                optional: true
+            histogram:
+                type: HistogramStatistics
                 optional: true
 
     CompoundFieldStatsDoc:

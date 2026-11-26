@@ -52,6 +52,7 @@ idl_generator(
         ":mcv_sketch_gen",
         ":ndv_sketch_gen",
         "//src/mongo/db:basic_types_gen",
+        "//src/mongo/db/query/compiler/stats:stats_for_histograms_gen",
     ],
 )
 
@@ -72,6 +73,7 @@ mongo_cc_library(
         "//src/mongo/db:server_base",
         "//src/mongo/db/pipeline:field_path",
         "//src/mongo/db/query/compiler/stats:stats_gen",
+        "//src/mongo/db/query/compiler/stats:stats_histograms",
     ],
 )
 
@@ -86,9 +88,9 @@ mongo_cc_unit_test(
     ],
 )
 
-# The loader's implementation is compiled into //src/mongo/db:query_exec, mirroring
-# persistent_sample_loader.cpp: a standalone library could not depend on DBDirectClient
-# without creating a dependency cycle with query_exec.
+# The loader's implementation is compiled into //src/mongo/db/query/compiler/stats:stats, which
+# serves it through StatsCacheLoader: a standalone library could not depend on DBDirectClient
+# without creating a dependency cycle with query_exec. Users of this library must link "stats".
 mongo_cc_library(
     name = "field_stats_loader",
     hdrs = [

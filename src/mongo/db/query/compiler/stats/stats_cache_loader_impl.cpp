@@ -9,6 +9,7 @@
 #include "mongo/client/dbclient_cursor.h"
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/query/compiler/ce/field_stats/field_stats_loader.h"
 #include "mongo/db/query/compiler/stats/ce_histogram.h"
 #include "mongo/db/query/compiler/stats/stats_for_histograms_gen.h"
 #include "mongo/db/query/find_command.h"
@@ -20,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
@@ -63,6 +65,39 @@ SemiFuture<StatsCacheVal> StatsCacheLoaderImpl::getStats(OperationContext* opCtx
         uassertStatusOK(ex.toStatus());
     }
     MONGO_UNREACHABLE
+}
+
+StatusWith<std::shared_ptr<const ce::SingleFieldStats>> StatsCacheLoaderImpl::getSingleFieldStats(
+    OperationContext* opCtx,
+    const DatabaseName& dbName,
+    const UUID& collectionUuid,
+    std::string fieldPath) {
+    auto doc = ce::loadSingleFieldStats(opCtx, dbName, collectionUuid, std::move(fieldPath));
+    if (!doc.isOK()) {
+        return doc.getStatus();
+    }
+    auto stats = ce::makeSingleFieldStatsFromDoc(doc.getValue());
+    if (!stats.isOK()) {
+        return stats.getStatus();
+    }
+    return std::make_shared<const ce::SingleFieldStats>(std::move(stats.getValue()));
+}
+
+StatusWith<std::shared_ptr<const ce::CompoundFieldStats>>
+StatsCacheLoaderImpl::getCompoundFieldStats(OperationContext* opCtx,
+                                            const DatabaseName& dbName,
+                                            const UUID& collectionUuid,
+                                            std::vector<std::string> fieldPaths) {
+    const size_t numFields = fieldPaths.size();
+    auto doc = ce::loadCompoundFieldStats(opCtx, dbName, collectionUuid, std::move(fieldPaths));
+    if (!doc.isOK()) {
+        return doc.getStatus();
+    }
+    auto stats = ce::makeCompoundFieldStatsFromDoc(doc.getValue(), numFields);
+    if (!stats.isOK()) {
+        return stats.getStatus();
+    }
+    return std::make_shared<const ce::CompoundFieldStats>(std::move(stats.getValue()));
 }
 
 }  // namespace mongo::stats

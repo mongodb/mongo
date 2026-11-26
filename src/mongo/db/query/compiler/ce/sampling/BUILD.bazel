@@ -127,6 +127,7 @@ mongo_cc_unit_test(
         "sample_manager_test.cpp",
         "sampling_estimator_persistent_ndv_test.cpp",
         "sampling_estimator_test.cpp",
+        "stats_catalog_field_stats_test.cpp",
     ],
     tags = ["mongo_unittest_third_group"],
     deps = [
@@ -137,6 +138,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/query/compiler/ce/field_stats",
         "//src/mongo/db/query/compiler/ce/field_stats:field_stats_loader",
         "//src/mongo/db/query/compiler/optimizer/cost_based_ranker:cbr_test_utils",
+        "//src/mongo/db/query/compiler/stats",
         "//src/mongo/db/query/query_knobs:query_knob_configuration_test_util",
         "//src/mongo/db/query/query_settings:query_settings_context_test_util",
         "//src/mongo/unittest:server_parameter_guard",

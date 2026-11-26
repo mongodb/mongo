@@ -294,6 +294,8 @@ void persistFieldStatsDocuments(OperationContext* opCtx,
     DBDirectClient client(opCtx);
     BSONObj reply;
     client.runCommand(statsNss.dbName(), request.toBSON(), reply);
+    // Some documents may have been replaced even if the command reports an error.
+    stats::StatsCatalog::get(opCtx).invalidateFieldStats(collUuid);
     uassertStatusOK(getStatusFromWriteCommandReply(reply));
 }
 

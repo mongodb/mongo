@@ -74,11 +74,13 @@ mongo_cc_library(
         "stats_cache.cpp",
         "stats_cache_loader_impl.cpp",
         "stats_catalog.cpp",
+        "//src/mongo/db/query/compiler/ce/field_stats:field_stats_loader.cpp",
     ],
     deps = [
         ":collection_statistics_interface",
         ":stats_histograms",
         "//src/mongo/db:dbdirectclient",
+        "//src/mongo/db/query/compiler/ce/field_stats:field_stats_loader",
         "//src/mongo/util:caching",
         "//src/mongo/util/concurrency:thread_pool",
     ],
