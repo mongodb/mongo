@@ -1,0 +1,35 @@
+// Copyright (c) MongoDB, Inc.
+// SPDX-License-Identifier: SSPL-1.0
+
+#include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
+
+#include "mongo/base/error_codes.h"
+#include "mongo/util/assert_util.h"
+
+#include <utility>
+
+namespace mongo {
+
+PSAMEQueue::PSAMEQueue(size_t capacity) : _queue({.maxQueueDepth = capacity}) {
+    tassert(13542000, "PSAME queue capacity must be positive", capacity > 0);
+}
+
+bool PSAMEQueue::tryPush(std::unique_ptr<PSAMETask> task) {
+    tassert(13542001, "PSAME task must not be null", task);
+    try {
+        return _queue.tryPush(std::move(task));
+    } catch (const ExceptionFor<ErrorCodes::ProducerConsumerQueueEndClosed>&) {
+        return false;
+    }
+}
+
+std::unique_ptr<PSAMETask> PSAMEQueue::pop(Interruptible* interruptible) {
+    tassert(13542002, "PSAME queue interruptible must not be null", interruptible);
+    return _queue.pop(interruptible);
+}
+
+void PSAMEQueue::close() {
+    _queue.closeConsumerEnd();
+}
+
+}  // namespace mongo

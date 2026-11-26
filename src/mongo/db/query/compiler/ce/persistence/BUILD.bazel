@@ -21,6 +21,44 @@ mongo_cc_library(
     ],
 )
 
+mongo_cc_library(
+    name = "psame_task",
+    hdrs = [
+        "psame_task.h",
+        "psame_task_executor.h",
+    ],
+    deps = [
+        "//src/mongo:base",
+    ],
+)
+
+mongo_cc_library(
+    name = "psame_queue",
+    srcs = [
+        "psame_queue.cpp",
+    ],
+    hdrs = [
+        "psame_queue.h",
+    ],
+    deps = [
+        ":psame_task",
+        "//src/mongo:base",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "psame_queue_test",
+    srcs = [
+        "psame_queue_test.cpp",
+    ],
+    tags = ["mongo_unittest_second_group"],
+    deps = [
+        ":psame_queue",
+        "//src/mongo/db:service_context_test_fixture",
+        "//src/mongo/unittest",
+    ],
+)
+
 idl_generator(
     name = "persistent_stats_config_gen",
     src = "persistent_stats_config.idl",

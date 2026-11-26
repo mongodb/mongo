@@ -507,7 +507,7 @@ public:
     // Attempts a non-blocking push of a value
     //
     // Leaves T unchanged if it fails
-    bool tryPush(T&& t) {
+    [[MONGO_MOD_PUBLIC]] bool tryPush(T&& t) {
         return _pushRunner(
             [&](std::unique_lock<std::mutex>& lk) { return _tryPush(lk, std::move(t)); });
     }
