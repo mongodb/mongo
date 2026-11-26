@@ -58,6 +58,12 @@ function addApprox2MBOfStatsData(testDB, coll) {
         // everything is 8 bytes.
         const kCxxOverhead = 1100;
 
+        // 'QErrorHistograms' is held by value in every 'QueryStatsEntry' - one histogram per
+        // metric, each a fixed array of bucket counts of uint64_t - so it counts against the
+        // store's budget for an entry whether or not the feature is enabled. See
+        // 'q_error_histogram.h'.
+        const kQErrorHistogramOverhead = 5 /* metrics */ * 11 /* buckets */ * 8; /* uint64_t */
+
         // This is likely not to be exact - we are probably forgetting something. But we don't need
         // to be exact, just "good enough."
         return align(
@@ -65,7 +71,8 @@ function addApprox2MBOfStatsData(testDB, coll) {
                 Object.bsonsize(cmdObjTemplate) +
                 Object.bsonsize(kClientMetadataEst) +
                 Object.bsonsize(kCmdNsObj) +
-                kCxxOverhead,
+                kCxxOverhead +
+                kQErrorHistogramOverhead,
         );
     })();
     const nIterations = k2MB / kEstimatedEntrySizeBytes;
