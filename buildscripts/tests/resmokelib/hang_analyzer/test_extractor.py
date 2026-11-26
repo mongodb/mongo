@@ -1,7 +1,12 @@
+import logging
 import os
 import shutil
+import stat
+import subprocess
+import sys
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -71,6 +76,109 @@ dist-test/bin/mongod.debug:     file format elf64-x86-64
 """
 
         self.assertEqual(get_dwarf_version(dwarf_dump), 5)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Core analyzer indexing runs on Linux")
+class TestPostInstallGdbOptimization(unittest.TestCase):
+    def setUp(self) -> None:
+        self.download_dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.lib_dir = Path(self.download_dir, "install", "lib")
+        self.lib_dir.mkdir(parents=True)
+        self.logger = logging.getLogger(__name__)
+
+    def _optimize(self, *, dwarf_version: int = 4, objcopy_fails: bool = False) -> None:
+        original_strings = b"original\xff\0"
+        index_strings = b"index\xfe\0"
+
+        def run(
+            args: list[str], *, check: bool = False, **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            tool = Path(args[0]).name
+            if tool == "llvm-dwarfdump":
+                return subprocess.CompletedProcess(
+                    args, 0, stdout=f"Compile Unit: version = 0x{dwarf_version:04x},"
+                )
+            if tool == "gdb" and dwarf_version == 5:
+                command, binary = args[-2:]
+                prefix = "save gdb-index -dwarf-5 "
+                self.assertTrue(command.startswith(prefix))
+                stage_dir = Path(command.removeprefix(prefix))
+                self.assertEqual(stage_dir.parent, self.lib_dir)
+                index_path = stage_dir / Path(binary).name
+                Path(f"{index_path}.debug_names").write_bytes(b"names")
+                Path(f"{index_path}.debug_str").write_bytes(index_strings)
+            elif tool == "objcopy" and args[1] == "--dump-section":
+                self.assertEqual(args[-1], os.devnull)
+                section, filename = args[2].split("=", 1)
+                self.assertEqual(section, ".debug_str")
+                Path(filename).write_bytes(original_strings)
+            elif tool == "objcopy":
+                if dwarf_version == 5:
+                    names = args[args.index("--add-section") + 1]
+                    strings = args[args.index("--update-section") + 1]
+                    self.assertEqual(
+                        Path(names.removeprefix(".debug_names=")).read_bytes(), b"names"
+                    )
+                    self.assertEqual(
+                        Path(strings.removeprefix(".debug_str=")).read_bytes(),
+                        original_strings + index_strings,
+                    )
+                source, output = map(Path, args[-2:])
+                if source == output and not source.stat().st_mode & stat.S_IWUSR:
+                    raise subprocess.CalledProcessError(1, args, stderr="Permission denied")
+                output.write_bytes(b"partial output" if objcopy_fails else b"indexed library")
+                if objcopy_fails:
+                    result = subprocess.CompletedProcess(args, 1, stderr="Failed to write index")
+                    if check:
+                        result.check_returncode()
+                    return result
+            return subprocess.CompletedProcess(args, 0)
+
+        with patch.object(extractor.subprocess, "run", side_effect=run):
+            extractor.post_install_gdb_optimization(self.download_dir, self.logger)
+
+    def test_indexes_read_only_library(self) -> None:
+        library = self.lib_dir / "read_only.so"
+        library.write_bytes(b"library")
+        library.chmod(0o444)
+
+        self._optimize()
+
+        self.assertEqual(library.read_bytes(), b"indexed library")
+        self.assertFalse(library.stat().st_mode & stat.S_IWUSR)
+
+    def test_failed_index_preserves_library(self) -> None:
+        library = self.lib_dir / "broken.so"
+        library.write_bytes(b"library")
+
+        with self.assertLogs(self.logger, level="WARNING") as logs:
+            self._optimize(objcopy_fails=True)
+
+        self.assertIn(library.name, logs.output[0])
+        self.assertEqual(library.read_bytes(), b"library")
+        self.assertEqual(list(self.lib_dir.iterdir()), [library])
+
+    def test_indexes_dwarf5_library(self) -> None:
+        library = self.lib_dir / "dwarf5.so"
+        library.write_bytes(b"library")
+
+        self._optimize(dwarf_version=5)
+
+        self.assertEqual(library.read_bytes(), b"indexed library")
+        self.assertEqual(list(self.lib_dir.iterdir()), [library])
+
+    def test_failed_dwarf5_index_preserves_library(self) -> None:
+        library = self.lib_dir / "dwarf5.so"
+        library.write_bytes(b"library")
+        library.chmod(0o640)
+
+        with self.assertLogs(self.logger, level="WARNING") as logs:
+            self._optimize(dwarf_version=5, objcopy_fails=True)
+
+        self.assertIn("returned non-zero exit status 1", logs.output[0])
+        self.assertEqual(library.read_bytes(), b"library")
+        self.assertEqual(stat.S_IMODE(library.stat().st_mode), 0o640)
+        self.assertEqual(list(self.lib_dir.iterdir()), [library])
 
 
 class TestFilterCoreDumpsHelper(unittest.TestCase):

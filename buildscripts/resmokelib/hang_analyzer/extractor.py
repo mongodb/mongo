@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 import zipfile
@@ -461,47 +462,33 @@ def post_install_gdb_optimization(download_dir: str, root_looger: Logger):
     @TRACER.start_as_current_span("core_analyzer.post_install_gdb_optimization.add_index")
     def add_index(file_path: str):
         """Generate and add gdb-index to ELF binary."""
-        current_span = get_default_current_span(
-            {
-                "file": file_path,
-                "add_index_status": "success",
-                "add_index_original_file_size": os.path.getsize(file_path),
-            }
-        )
+        current_span = get_default_current_span({"file": file_path, "add_index_status": "success"})
         start_time = time.time()
-        process = subprocess.run(
-            [f"{TOOLCHAIN_ROOT}/bin/llvm-dwarfdump", "-r", "0", file_path],
-            capture_output=True,
-            text=True,
-        )
-
-        # it is normal for non debug binaries to fail this command
-        # there also can be some python files in the bin dir that will fail
-        if process.returncode != 0:
-            current_span.set_attribute("add_index_status", "skipped")
-            return
-
-        version = get_dwarf_version(process.stdout)
-        if version:
-            current_span.set_attribute("dwarf_version", version)
-        else:
-            current_span.set_status(StatusCode.ERROR, "Could not find dwarf version in file.")
-            current_span.set_attributes(
-                {
-                    "add_index_status": "failed",
-                    "add_index_error": "Could not find dwarf version in file",
-                }
-            )
-            # The file has no debug info if stdout ends like this
-            if process.stdout.strip().endswith(".debug_info contents:"):
-                return
-            raise RuntimeError(f"Could not find dwarf version in file {file_path}")
-
-        target_dir = os.path.dirname(file_path)
-
         try:
-            # logic copied from https://sourceware.org/gdb/onlinedocs/gdb/Index-Files.html
-            if version == 5:
+            current_span.set_attribute("add_index_original_file_size", os.path.getsize(file_path))
+            process = subprocess.run(
+                [f"{TOOLCHAIN_ROOT}/bin/llvm-dwarfdump", "-r", "0", file_path],
+                capture_output=True,
+                text=True,
+            )
+            if process.returncode != 0:
+                current_span.set_attribute("add_index_status", "skipped")
+                return
+
+            version = get_dwarf_version(process.stdout)
+            if version is None and process.stdout.strip().endswith(".debug_info contents:"):
+                current_span.set_attribute("add_index_status", "skipped")
+                return
+            if version is None:
+                raise ValueError(f"Could not find dwarf version in file {file_path}")
+            current_span.set_attribute("dwarf_version", version)
+            if version not in (4, 5):
+                raise ValueError(f"Does not support dwarf version {version}")
+
+            # Stage on the same filesystem for atomic replacement.
+            with tempfile.TemporaryDirectory(dir=os.path.dirname(file_path)) as temp_dir:
+                index_path = os.path.join(temp_dir, os.path.basename(file_path))
+                save_index = "save gdb-index -dwarf-5" if version == 5 else "save gdb-index"
                 subprocess.run(
                     [
                         f"{TOOLCHAIN_ROOT}/bin/gdb",
@@ -509,96 +496,60 @@ def post_install_gdb_optimization(download_dir: str, root_looger: Logger):
                         "--quiet",
                         "--nx",
                         "--eval-command",
-                        f"save gdb-index -dwarf-5 {target_dir}",
+                        f"{save_index} {temp_dir}",
                         file_path,
                     ],
                     check=True,
                 )
-
-                # objcopy overwrites the input executable when only given one positional argument.
-                # /dev/null is specified as the second positional argument to simultaneously prevent
-                # the debug symbol file from being overwritten and to discard the generated copy.
-                subprocess.run(
-                    [
-                        f"{TOOLCHAIN_ROOT}/bin/objcopy",
-                        "--dump-section",
-                        f".debug_str={file_path}.debug_str.new",
-                        file_path,
-                        "/dev/null",
-                    ],
-                    check=True,
-                )
-                with open(f"{file_path}.debug_str", "r") as file1:
-                    with open(f"{file_path}.debug_str.new", "a") as file2:
-                        file2.write(file1.read())
-
-                # Ensure the file is writable, we have seen the uploaded binaries be non-writable.
-                os.chmod(file_path, 0o775)
-                subprocess.run(
-                    [
-                        f"{TOOLCHAIN_ROOT}/bin/objcopy",
+                objcopy = f"{TOOLCHAIN_ROOT}/bin/objcopy"
+                # See https://sourceware.org/gdb/onlinedocs/gdb/Index-Files.html.
+                if version == 5:
+                    debug_str_path = f"{index_path}.debug_str.new"
+                    # The output argument prevents objcopy from rewriting the library.
+                    subprocess.run(
+                        [
+                            objcopy,
+                            "--dump-section",
+                            f".debug_str={debug_str_path}",
+                            file_path,
+                            os.devnull,
+                        ],
+                        check=True,
+                    )
+                    with (
+                        open(f"{index_path}.debug_str", "rb") as index_strings,
+                        open(debug_str_path, "ab") as debug_strings,
+                    ):
+                        shutil.copyfileobj(index_strings, debug_strings)
+                    section_args = [
                         "--add-section",
-                        f".debug_names={file_path}.debug_names",
+                        f".debug_names={index_path}.debug_names",
                         "--set-section-flags",
                         ".debug_names=readonly",
                         "--update-section",
-                        f".debug_str={file_path}.debug_str.new",
-                        file_path,
-                        file_path,
-                    ],
-                    check=True,
-                )
-                os.remove(f"{file_path}.debug_str.new")
-                os.remove(f"{file_path}.debug_str")
-                os.remove(f"{file_path}.debug_names")
-
-            elif version == 4:
-                subprocess.run(
-                    [
-                        f"{TOOLCHAIN_ROOT}/bin/gdb",
-                        "--batch-silent",
-                        "--quiet",
-                        "--nx",
-                        "--eval-command",
-                        f"save gdb-index {target_dir}",
-                        file_path,
-                    ],
-                    check=True,
-                )
-                subprocess.run(
-                    [
-                        f"{TOOLCHAIN_ROOT}/bin/objcopy",
+                        f".debug_str={debug_str_path}",
+                    ]
+                else:
+                    section_args = [
                         "--add-section",
-                        f".gdb_index={file_path}.gdb-index",
+                        f".gdb_index={index_path}.gdb-index",
                         "--set-section-flags",
                         ".gdb_index=readonly",
-                        file_path,
-                        file_path,
-                    ],
-                    check=True,
-                )
-                os.remove(f"{file_path}.gdb-index")
-            else:
-                current_span.set_status(StatusCode.ERROR, f"Unsupported dwarf version: {version}")
-                current_span.set_attributes(
-                    {
-                        "add_index_status": "failed",
-                        "add_index_error": "Does not support dwarf version",
-                    }
-                )
-                raise RuntimeError(f"Does not support dwarf version {version}")
-        except Exception as ex:
-            root_looger.exception("Failed to add gdb index to %s", file_path)
-            current_span.set_status(StatusCode.ERROR, "Failed to add gdb index")
-            current_span.set_attributes(
-                {
-                    "add_index_status": "failed",
-                    "add_index_error": str(ex),
-                }
-            )
-            raise ex
+                    ]
 
-        current_span.set_attribute("add_index_changed_file_size", os.path.getsize(file_path))
+                indexed_file = os.path.join(temp_dir, "indexed")
+                subprocess.run([objcopy, *section_args, file_path, indexed_file], check=True)
+                shutil.copymode(file_path, indexed_file)
+                os.replace(indexed_file, file_path)
+
+            current_span.set_attribute("add_index_changed_file_size", os.path.getsize(file_path))
+        except (OSError, subprocess.CalledProcessError, ValueError) as ex:
+            root_looger.warning(
+                "Failed to add gdb index to %s; continuing without it: %s", file_path, ex
+            )
+            current_span.set_status(StatusCode.ERROR, "Failed to add gdb index")
+            current_span.set_attributes({"add_index_status": "failed", "add_index_error": str(ex)})
+            return
 
         root_looger.debug(
             "Finished creating gdb-index for %s in %s", file_path, (time.time() - start_time)
@@ -691,7 +642,7 @@ def post_install_gdb_optimization(download_dir: str, root_looger: Logger):
             for file_path in lib_files:
                 # If a debug file exists for this file, then the debug symbols are
                 # over in that other file and we can skip this file.
-                if os.path.exists(f"{file_path}.debug"):
+                if os.path.islink(file_path) or os.path.exists(f"{file_path}.debug"):
                     continue
 
                 # When we add the .gdb_index section to binaries being ran with gdb
