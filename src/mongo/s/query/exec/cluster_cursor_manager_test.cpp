@@ -6,7 +6,10 @@
 #include "mongo/base/error_codes.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/api_parameters.h"
+#include "mongo/db/curop.h"
+#include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/pipeline/end_of_transaction_rebuild_state.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/session/logical_session_cache.h"
 #include "mongo/db/session/logical_session_cache_noop.h"
@@ -14,6 +17,7 @@
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/s/query/exec/cluster_client_cursor_mock.h"
 #include "mongo/s/query/exec/cluster_query_result.h"
+#include "mongo/s/query/exec/collect_query_stats_mongos.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/clock_source_mock.h"
 #include "mongo/util/duration.h"
@@ -186,6 +190,643 @@ TEST_F(ClusterCursorManagerTest, RegisterCursorReturnsNonZeroId) {
                                                ClusterCursorManager::CursorLifetime::Mortal,
                                                boost::none));
     ASSERT_NE(0, cursorId);
+}
+
+// A forced cursor id set by an end-of-transaction rebuild is used by the next registration, then
+// cleared.
+TEST_F(ClusterCursorManagerTest, RegisterCursorUsesForcedCursorIdForBackfill) {
+    const CursorId forcedId = 123456789;
+    setForcedCursorId(getOperationContext(), forcedId);
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_EQ(forcedId, cursorId);
+
+    // The override is consumed: the next registration allocates a fresh id.
+    auto nextCursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_NE(forcedId, nextCursorId);
+}
+
+// A forced cursor id can be cleared before it is consumed, so an override from a rebuild that
+// registers no cursor does not leak into an unrelated later registration.
+TEST_F(ClusterCursorManagerTest, ClearForcedCursorIdForBackfill) {
+    const CursorId forcedId = 123456789;
+    setForcedCursorId(getOperationContext(), forcedId);
+    clearForcedCursorId(getOperationContext());
+
+    // The cleared override must not be used: the next registration allocates a fresh id.
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_NE(forcedId, cursorId);
+}
+
+// A cursor id stays registered during an in-place rebuild: the rebuild's forced-id registration
+// reuses the placeholder left by detachCursorKeepingEntry rather than treating it as not-found.
+TEST_F(ClusterCursorManagerTest, RebuildPlaceholderKeepsCursorIdRegistered) {
+    auto original = allocateMockCursor();
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               std::move(original),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinned = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+
+    // Detach the cursor for a transparent rebuild: the id stays registered, marked in-use.
+    pinned.detachCursorKeepingEntry();
+
+    // The id is still known to the manager: a concurrent getMore sees it as in-use, not not-found.
+    auto inUse = getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker);
+    ASSERT_EQ(ErrorCodes::CursorInUse, inUse.getStatus().code());
+
+    // The rebuild re-registers under the same id, replacing the placeholder.
+    setForcedCursorId(getOperationContext(), cursorId);
+    auto replacement = allocateMockCursor();
+    replacement->queueResult(BSON("b" << 1));
+    auto replacementId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               std::move(replacement),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_EQ(cursorId, replacementId);
+
+    auto pinnedReplacement = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+    auto nextResult = pinnedReplacement->next();
+    ASSERT_OK(nextResult.getStatus());
+    ASSERT(nextResult.getValue().getResult());
+    ASSERT_BSONOBJ_EQ(BSON("b" << 1), *nextResult.getValue().getResult());
+}
+
+// A transparent rebuild replaces the placeholder in place under the same id. The replacement
+// continues the same logical cursor, so it must keep the placeholder's identity (the client that
+// opened the stream and the operation that created the cursor) instead of being relabeled with the
+// rebuilding getMore's identity. Otherwise internal cleanup that targets the original operation key
+// ('_killOperations') or the originating client (disconnect cleanup) no longer finds the cursor.
+TEST_F(ClusterCursorManagerTest, RebuildPreservesPlaceholderIdentity) {
+    // The aggregate that opens the stream runs on its own client with its own operation key.
+    auto openerClient = getServiceContext()->getService()->makeClient("opener");
+    auto openerOpCtx = openerClient->makeOperationContext();
+    const auto openerOpKey = UUID::gen();
+    openerOpCtx->setOperationKey(openerOpKey);
+
+    CursorId cursorId;
+    {
+        AlternativeClientRegion acr(openerClient);
+        cursorId =
+            assertGet(getManager()->registerCursor(openerOpCtx.get(),
+                                                   allocateMockCursor(),
+                                                   nss,
+                                                   ClusterCursorManager::CursorType::SingleTarget,
+                                                   ClusterCursorManager::CursorLifetime::Mortal,
+                                                   boost::none));
+    }
+
+    // A later getMore on a different client with a different operation key triggers the rebuild.
+    auto getMoreClient = getServiceContext()->getService()->makeClient("getMore");
+    auto getMoreOpCtx = getMoreClient->makeOperationContext();
+    const auto getMoreOpKey = UUID::gen();
+    getMoreOpCtx->setOperationKey(getMoreOpKey);
+
+    {
+        AlternativeClientRegion acr(getMoreClient);
+        auto pinned = assertGet(
+            getManager()->checkOutCursor(cursorId, getMoreOpCtx.get(), successAuthChecker));
+
+        // The getMore detaches the cursor for the rebuild, leaving a placeholder in-use by itself.
+        pinned.detachCursorKeepingEntry();
+
+        setForcedCursorId(getMoreOpCtx.get(), cursorId);
+        ASSERT_EQ(
+            cursorId,
+            assertGet(getManager()->registerCursor(getMoreOpCtx.get(),
+                                                   allocateMockCursor(),
+                                                   nss,
+                                                   ClusterCursorManager::CursorType::SingleTarget,
+                                                   ClusterCursorManager::CursorLifetime::Mortal,
+                                                   boost::none)));
+    }
+
+    // The replacement must carry the placeholder's identity, not the rebuilding getMore's. Use
+    // 'killCursorsSatisfying' to inspect the entry without removing it (the predicate returns
+    // false).
+    boost::optional<OperationKey> observedOpKey;
+    boost::optional<UUID> observedClientUuid;
+    getManager()->killCursorsSatisfying(
+        getOperationContext(), [&](CursorId id, const ClusterCursorManager::CursorEntry& entry) {
+            if (id == cursorId) {
+                observedOpKey = entry.getOperationKey();
+                observedClientUuid = entry.originatingClientUuid();
+            }
+            return false;
+        });
+    ASSERT_TRUE(observedOpKey.has_value());
+    ASSERT_EQ(openerOpKey, *observedOpKey);
+    ASSERT_TRUE(observedClientUuid.has_value());
+    ASSERT_EQ(openerClient->getUUID(), *observedClientUuid);
+}
+
+// When a rebuild registers its replacement but the getMore fails before pinning it, the replacement
+// must not be left registered: the client was told the getMore failed and change stream cursors are
+// not timed out, so the failure path must clean it up.
+TEST_F(ClusterCursorManagerTest, FailedRebuildCheckoutDoesNotLeakReplacementCursor) {
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinned = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+
+    // The getMore detaches the cursor for a transparent rebuild.
+    pinned.detachCursorKeepingEntry();
+
+    // The rebuild registers a replacement under the same id, but the getMore then fails before it
+    // can pin the replacement (e.g. a racing getMore, an interrupt, or a vivify error).
+    setForcedCursorId(getOperationContext(), cursorId);
+    auto replacementId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_EQ(cursorId, replacementId);
+
+    // The getMore's failure path runs.
+    getManager()->removeDetachedPlaceholder(getOperationContext(), cursorId);
+
+    // The replacement must not be left registered.
+    auto leaked = getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker);
+    ASSERT_EQ(ErrorCodes::CursorNotFound, leaked.getStatus().code());
+}
+
+// When a concurrent getMore pins and returns the replacement before the rebuilding getMore's
+// cleanup runs, the cleanup must not kill it: the replacement is owned by the concurrent getMore.
+TEST_F(ClusterCursorManagerTest, RebuildCleanupKeepsReplacementPinnedByAnotherOperation) {
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinned = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+
+    // The rebuilding getMore detaches the cursor and registers a replacement under the same id.
+    pinned.detachCursorKeepingEntry();
+    setForcedCursorId(getOperationContext(), cursorId);
+    auto replacementId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_EQ(cursorId, replacementId);
+
+    // A concurrent getMore from a different operation pins the replacement and returns it.
+    auto otherClient = getServiceContext()->getService()->makeClient("otherGetMore");
+    auto otherOpCtx = otherClient->makeOperationContext();
+    {
+        AlternativeClientRegion acr(otherClient);
+        auto otherPinned =
+            assertGet(getManager()->checkOutCursor(cursorId, otherOpCtx.get(), successAuthChecker));
+        otherPinned.returnCursor(ClusterCursorManager::CursorState::NotExhausted);
+    }
+
+    // The rebuilding getMore fails and runs its cleanup.
+    getManager()->removeDetachedPlaceholder(getOperationContext(), cursorId);
+
+    // The replacement the concurrent getMore returned must survive and stay usable.
+    ASSERT_FALSE(isMockCursorKilled(1));
+    auto stillRegistered =
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker);
+    ASSERT_OK(stillRegistered.getStatus());
+}
+
+// A kill that arrives during a rebuild must not be lost when a concurrent getMore from the same
+// owner adopts the replacement before the rebuilder re-pins it. The kill interrupts the rebuilder,
+// but the replacement is a fresh entry with no memory of the interruption, so the rebuilder's
+// post-pin kill-pending check never runs once its re-checkout loses the race. The kill must be
+// recorded on the entry so whoever returns the replacement closes it.
+TEST_F(ClusterCursorManagerTest, KillDuringRebuildNotLostWhenConcurrentGetMoreAdoptsReplacement) {
+    auto rebuilderClient = getServiceContext()->getService()->makeClient("rebuilder");
+    auto rebuilderOpCtx = rebuilderClient->makeOperationContext();
+
+    CursorId cursorId;
+    {
+        AlternativeClientRegion acr(rebuilderClient);
+        cursorId =
+            assertGet(getManager()->registerCursor(rebuilderOpCtx.get(),
+                                                   allocateMockCursor(),
+                                                   nss,
+                                                   ClusterCursorManager::CursorType::SingleTarget,
+                                                   ClusterCursorManager::CursorLifetime::Mortal,
+                                                   boost::none));
+    }
+
+    // The rebuilder detaches the cursor, leaving an in-use placeholder.
+    {
+        AlternativeClientRegion acr(rebuilderClient);
+        auto pinned = assertGet(
+            getManager()->checkOutCursor(cursorId, rebuilderOpCtx.get(), successAuthChecker));
+        pinned.detachCursorKeepingEntry();
+    }
+
+    // A kill arrives during the rebuild: it interrupts the operation holding the placeholder.
+    killCursorFromDifferentOpCtx(cursorId);
+    ASSERT_TRUE(rebuilderOpCtx->isKillPending());
+
+    // The rebuild completes and registers its replacement under the same id.
+    {
+        AlternativeClientRegion acr(rebuilderClient);
+        setForcedCursorId(rebuilderOpCtx.get(), cursorId);
+        ASSERT_EQ(
+            cursorId,
+            assertGet(getManager()->registerCursor(rebuilderOpCtx.get(),
+                                                   allocateMockCursor(),
+                                                   nss,
+                                                   ClusterCursorManager::CursorType::SingleTarget,
+                                                   ClusterCursorManager::CursorLifetime::Mortal,
+                                                   boost::none)));
+    }
+
+    // A concurrent getMore from the same owner adopts the replacement before the rebuilder re-pins.
+    auto getMoreClient = getServiceContext()->getService()->makeClient("concurrentGetMore");
+    auto getMoreOpCtx = getMoreClient->makeOperationContext();
+    ClusterCursorManager::PinnedCursor pinnedByGetMore;
+    {
+        AlternativeClientRegion acr(getMoreClient);
+        pinnedByGetMore = assertGet(
+            getManager()->checkOutCursor(cursorId, getMoreOpCtx.get(), successAuthChecker));
+    }
+
+    // The rebuilder's failed-checkout cleanup runs while the concurrent getMore holds the
+    // replacement.
+    {
+        AlternativeClientRegion acr(rebuilderClient);
+        getManager()->removeDetachedPlaceholder(rebuilderOpCtx.get(), cursorId);
+    }
+
+    // The concurrent getMore returns the replacement. The kill must still be honored, so the cursor
+    // must not remain registered.
+    {
+        AlternativeClientRegion acr(getMoreClient);
+        pinnedByGetMore.returnCursor(ClusterCursorManager::CursorState::NotExhausted);
+    }
+    auto leaked = getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker);
+    ASSERT_EQ(ErrorCodes::CursorNotFound, leaked.getStatus().code());
+}
+
+// The same as above, but the concurrent getMore returns the replacement before the rebuilder's
+// cleanup runs, and the concurrent operation is itself a rebuild that replaces the entry under the
+// same id. The recorded kill must propagate through the second rebuild's replacement.
+TEST_F(ClusterCursorManagerTest, KillDuringRebuildNotLostWhenConcurrentRebuildReplacesCursor) {
+    auto rebuilderClient = getServiceContext()->getService()->makeClient("rebuilder");
+    auto rebuilderOpCtx = rebuilderClient->makeOperationContext();
+
+    CursorId cursorId;
+    {
+        AlternativeClientRegion acr(rebuilderClient);
+        cursorId =
+            assertGet(getManager()->registerCursor(rebuilderOpCtx.get(),
+                                                   allocateMockCursor(),
+                                                   nss,
+                                                   ClusterCursorManager::CursorType::SingleTarget,
+                                                   ClusterCursorManager::CursorLifetime::Mortal,
+                                                   boost::none));
+    }
+
+    // The rebuilder detaches the cursor and a kill arrives while it holds the placeholder.
+    {
+        AlternativeClientRegion acr(rebuilderClient);
+        auto pinned = assertGet(
+            getManager()->checkOutCursor(cursorId, rebuilderOpCtx.get(), successAuthChecker));
+        pinned.detachCursorKeepingEntry();
+    }
+    killCursorFromDifferentOpCtx(cursorId);
+    ASSERT_TRUE(rebuilderOpCtx->isKillPending());
+
+    // The rebuilder registers its replacement R_A under the same id.
+    {
+        AlternativeClientRegion acr(rebuilderClient);
+        setForcedCursorId(rebuilderOpCtx.get(), cursorId);
+        ASSERT_EQ(
+            cursorId,
+            assertGet(getManager()->registerCursor(rebuilderOpCtx.get(),
+                                                   allocateMockCursor(),
+                                                   nss,
+                                                   ClusterCursorManager::CursorType::SingleTarget,
+                                                   ClusterCursorManager::CursorLifetime::Mortal,
+                                                   boost::none)));
+    }
+
+    // A second getMore takes R_A over, detaches it for its own rebuild, and registers R_B under the
+    // same id. The recorded kill must carry across both replacements.
+    auto otherClient = getServiceContext()->getService()->makeClient("otherRebuilder");
+    auto otherOpCtx = otherClient->makeOperationContext();
+    {
+        AlternativeClientRegion acr(otherClient);
+        auto pinned =
+            assertGet(getManager()->checkOutCursor(cursorId, otherOpCtx.get(), successAuthChecker));
+        pinned.detachCursorKeepingEntry();
+        setForcedCursorId(otherOpCtx.get(), cursorId);
+        ASSERT_EQ(
+            cursorId,
+            assertGet(getManager()->registerCursor(otherOpCtx.get(),
+                                                   allocateMockCursor(),
+                                                   nss,
+                                                   ClusterCursorManager::CursorType::SingleTarget,
+                                                   ClusterCursorManager::CursorLifetime::Mortal,
+                                                   boost::none)));
+    }
+
+    // The first rebuilder's cleanup must not remove the second rebuilder's replacement.
+    {
+        AlternativeClientRegion acr(rebuilderClient);
+        getManager()->removeDetachedPlaceholder(rebuilderOpCtx.get(), cursorId);
+    }
+
+    // The second rebuilder pins R_B and returns it as still-open; the recorded kill must close it.
+    {
+        AlternativeClientRegion acr(otherClient);
+        auto pinned =
+            assertGet(getManager()->checkOutCursor(cursorId, otherOpCtx.get(), successAuthChecker));
+        ASSERT_TRUE(pinned.returnCursor(ClusterCursorManager::CursorState::NotExhausted));
+    }
+    auto leaked = getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker);
+    ASSERT_EQ(ErrorCodes::CursorNotFound, leaked.getStatus().code());
+}
+
+// When a rebuild fails after 'releaseMemory' pinned and returned the replacement, the cleanup must
+// still remove it: 'releaseMemory' only touches the cursor without taking it over.
+TEST_F(ClusterCursorManagerTest, RebuildCleanupRemovesReplacementTouchedOnlyByReleaseMemory) {
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinned = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+
+    // The rebuilding getMore detaches the cursor and registers a replacement under the same id.
+    pinned.detachCursorKeepingEntry();
+    setForcedCursorId(getOperationContext(), cursorId);
+    auto replacementId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_EQ(cursorId, replacementId);
+
+    // 'releaseMemory' from a different operation pins the replacement and returns it without
+    // taking it over for serving.
+    auto otherClient = getServiceContext()->getService()->makeClient("releaseMemory");
+    auto otherOpCtx = otherClient->makeOperationContext();
+    {
+        AlternativeClientRegion acr(otherClient);
+        auto otherPinned =
+            assertGet(getManager()->checkOutCursor(cursorId,
+                                                   otherOpCtx.get(),
+                                                   successReleaseMemoryAuthChecker,
+                                                   ClusterCursorManager::AuthCheck::kCheckSession,
+                                                   "releaseMemory",
+                                                   /*pinsSinceRegistration=*/false));
+        // The rebuild has not failed yet, so nothing has marked the replacement for removal and
+        // this return leaves it registered.
+        ASSERT_FALSE(otherPinned.returnCursor(ClusterCursorManager::CursorState::NotExhausted));
+    }
+
+    // The rebuilding getMore fails and runs its cleanup.
+    getManager()->removeDetachedPlaceholder(getOperationContext(), cursorId);
+
+    // The replacement must not be left registered.
+    auto leaked = getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker);
+    ASSERT_EQ(ErrorCodes::CursorNotFound, leaked.getStatus().code());
+}
+
+// When a rebuild fails while 'releaseMemory' is still using the replacement, the cleanup must
+// arrange for it to be removed when 'releaseMemory' returns it rather than left registered.
+TEST_F(ClusterCursorManagerTest, RebuildCleanupRemovesReplacementOnReleaseMemoryReturn) {
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinned = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+
+    // The rebuilding getMore detaches the cursor and registers a replacement under the same id.
+    pinned.detachCursorKeepingEntry();
+    setForcedCursorId(getOperationContext(), cursorId);
+    auto replacementId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_EQ(cursorId, replacementId);
+
+    // 'releaseMemory' from a different operation pins the replacement and keeps it pinned.
+    auto otherClient = getServiceContext()->getService()->makeClient("releaseMemory");
+    auto otherOpCtx = otherClient->makeOperationContext();
+    ClusterCursorManager::PinnedCursor otherPinned;
+    {
+        AlternativeClientRegion acr(otherClient);
+        otherPinned =
+            assertGet(getManager()->checkOutCursor(cursorId,
+                                                   otherOpCtx.get(),
+                                                   successReleaseMemoryAuthChecker,
+                                                   ClusterCursorManager::AuthCheck::kCheckSession,
+                                                   "releaseMemory",
+                                                   /*pinsSinceRegistration=*/false));
+    }
+
+    // The rebuilding getMore fails and runs its cleanup while the replacement is still pinned.
+    getManager()->removeDetachedPlaceholder(getOperationContext(), cursorId);
+
+    // Once 'releaseMemory' returns the replacement, it must not be left registered: the cleanup
+    // marked it for removal, so this return destroys it.
+    {
+        AlternativeClientRegion acr(otherClient);
+        ASSERT_TRUE(otherPinned.returnCursor(ClusterCursorManager::CursorState::NotExhausted));
+    }
+    auto leaked = getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker);
+    ASSERT_EQ(ErrorCodes::CursorNotFound, leaked.getStatus().code());
+}
+
+// Two getMores rebuild the same change stream concurrently. The first getMore's rebuild registers
+// its replacement R_A; a second getMore takes R_A over, detaches it, and registers its own
+// replacement R_B under the same id. When the first getMore's failed-checkout cleanup then runs, it
+// must not kill R_B: the entry belongs to the second getMore, not to the failed rebuild.
+TEST_F(ClusterCursorManagerTest, RebuildCleanupDoesNotKillConcurrentFreshReplacement) {
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinnedA = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+
+    // Op A detaches and registers its replacement R_A under the same id.
+    pinnedA.detachCursorKeepingEntry();
+    setForcedCursorId(getOperationContext(), cursorId);
+    ASSERT_EQ(cursorId,
+              assertGet(getManager()->registerCursor(getOperationContext(),
+                                                     allocateMockCursor(),
+                                                     nss,
+                                                     ClusterCursorManager::CursorType::SingleTarget,
+                                                     ClusterCursorManager::CursorLifetime::Mortal,
+                                                     boost::none)));
+
+    // Op B checks out R_A and detaches it for its own rebuild.
+    auto otherClient = getServiceContext()->getService()->makeClient("otherGetMore");
+    auto otherOpCtx = otherClient->makeOperationContext();
+    {
+        AlternativeClientRegion acr(otherClient);
+        auto pinnedB =
+            assertGet(getManager()->checkOutCursor(cursorId, otherOpCtx.get(), successAuthChecker));
+        pinnedB.detachCursorKeepingEntry();
+    }
+
+    // Op B registers its fresh replacement R_B under the same id.
+    {
+        AlternativeClientRegion acr(otherClient);
+        setForcedCursorId(otherOpCtx.get(), cursorId);
+        ASSERT_EQ(
+            cursorId,
+            assertGet(getManager()->registerCursor(otherOpCtx.get(),
+                                                   allocateMockCursor(),
+                                                   nss,
+                                                   ClusterCursorManager::CursorType::SingleTarget,
+                                                   ClusterCursorManager::CursorLifetime::Mortal,
+                                                   boost::none)));
+    }
+
+    // Op A's failed-checkout cleanup runs after Op B registered R_B. It must not kill R_B.
+    getManager()->removeDetachedPlaceholder(getOperationContext(), cursorId);
+    ASSERT_FALSE(isMockCursorKilled(2));
+
+    // Op B must still be able to pin its replacement.
+    {
+        AlternativeClientRegion acr(otherClient);
+        auto stillRegistered =
+            getManager()->checkOutCursor(cursorId, otherOpCtx.get(), successAuthChecker);
+        ASSERT_OK(stillRegistered.getStatus());
+    }
+}
+
+// A concurrent getMore's rebuild registers its replacement R_B, then 'releaseMemory' checks it out
+// without taking it over. When the first getMore's failed-checkout cleanup runs while
+// 'releaseMemory' still holds R_B, the cleanup must not mark R_B for removal: the entry belongs to
+// the second getMore, so returning it from 'releaseMemory' must leave it registered and usable.
+TEST_F(ClusterCursorManagerTest, RebuildCleanupDoesNotMarkConcurrentFreshReplacement) {
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinnedA = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+
+    // Op A detaches and registers its replacement R_A under the same id.
+    pinnedA.detachCursorKeepingEntry();
+    setForcedCursorId(getOperationContext(), cursorId);
+    ASSERT_EQ(cursorId,
+              assertGet(getManager()->registerCursor(getOperationContext(),
+                                                     allocateMockCursor(),
+                                                     nss,
+                                                     ClusterCursorManager::CursorType::SingleTarget,
+                                                     ClusterCursorManager::CursorLifetime::Mortal,
+                                                     boost::none)));
+
+    // Op B checks out R_A, detaches it for its own rebuild, and registers R_B under the same id.
+    auto otherClient = getServiceContext()->getService()->makeClient("otherGetMore");
+    auto otherOpCtx = otherClient->makeOperationContext();
+    {
+        AlternativeClientRegion acr(otherClient);
+        auto pinnedB =
+            assertGet(getManager()->checkOutCursor(cursorId, otherOpCtx.get(), successAuthChecker));
+        pinnedB.detachCursorKeepingEntry();
+        setForcedCursorId(otherOpCtx.get(), cursorId);
+        auto replacementId =
+            assertGet(getManager()->registerCursor(otherOpCtx.get(),
+                                                   allocateMockCursor(),
+                                                   nss,
+                                                   ClusterCursorManager::CursorType::SingleTarget,
+                                                   ClusterCursorManager::CursorLifetime::Mortal,
+                                                   boost::none));
+        ASSERT_EQ(cursorId, replacementId);
+    }
+
+    // 'releaseMemory' from yet another operation checks out R_B without taking it over and keeps
+    // it pinned while the rebuilding getMore's cleanup runs.
+    auto releaseClient = getServiceContext()->getService()->makeClient("releaseMemory");
+    auto releaseOpCtx = releaseClient->makeOperationContext();
+    ClusterCursorManager::PinnedCursor released;
+    {
+        AlternativeClientRegion acr(releaseClient);
+        released =
+            assertGet(getManager()->checkOutCursor(cursorId,
+                                                   releaseOpCtx.get(),
+                                                   successReleaseMemoryAuthChecker,
+                                                   ClusterCursorManager::AuthCheck::kCheckSession,
+                                                   "releaseMemory",
+                                                   /*pinsSinceRegistration=*/false));
+    }
+
+    // Op A's failed-checkout cleanup runs while 'releaseMemory' holds R_B.
+    getManager()->removeDetachedPlaceholder(getOperationContext(), cursorId);
+
+    // Returning R_B from 'releaseMemory' must leave it registered: the cleanup must not have marked
+    // the second getMore's replacement for removal.
+    {
+        AlternativeClientRegion acr(releaseClient);
+        ASSERT_FALSE(released.returnCursor(ClusterCursorManager::CursorState::NotExhausted));
+    }
+
+    // Op B must still be able to pin its replacement.
+    ASSERT_FALSE(isMockCursorKilled(2));
+    {
+        AlternativeClientRegion acr(otherClient);
+        auto stillRegistered =
+            getManager()->checkOutCursor(cursorId, otherOpCtx.get(), successAuthChecker);
+        ASSERT_OK(stillRegistered.getStatus());
+    }
 }
 
 // Test that checking out a cursor returns a pin to the correct cursor.
@@ -1469,6 +2110,100 @@ TEST_F(ClusterCursorManagerTest, ChangeStreamCursorMetricsTrackPinned) {
     ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenPinned), 0);
 }
 
+// An in-place rebuild tears the old cursor down without 'checkInCursor()', so it must still lower
+// the pinned change stream cursor gauge or the gauge leaks a count on each rebuild.
+TEST_F(ClusterCursorManagerTest, RebuildDoesNotLeakPinnedChangeStreamCursorGauge) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    using otel::metrics::MetricNames;
+
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenPinned), 0);
+
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(boost::none, boost::none, true),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinned = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenPinned), 1);
+
+    // The rebuild tears the old cursor down and leaves a placeholder; the gauge must drop.
+    pinned.detachCursorKeepingEntry();
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenPinned), 0);
+
+    // The rebuild re-registers under the same id and re-checks out the replacement.
+    setForcedCursorId(getOperationContext(), cursorId);
+    auto replacementId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(boost::none, boost::none, true),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_EQ(cursorId, replacementId);
+
+    auto pinnedReplacement = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenPinned), 1);
+
+    // Returning the replacement balances the gauge back to zero.
+    pinnedReplacement.returnCursor(ClusterCursorManager::CursorState::NotExhausted);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenPinned), 0);
+}
+
+// A transparent rebuild kills the old cursor in place and re-registers a replacement under the same
+// id. The operation's memory tracker is deliberately left attached across the rebuild: the
+// replacement is a continuation of the same logical stream, so it keeps the stream's memory
+// high-water mark, just as the lifetime metrics are moved onto it. Detaching the tracker here would
+// make the reported peak drop across a rebuild.
+TEST_F(ClusterCursorManagerTest, RebuildKeepsOperationMemoryTracker) {
+    OperationContext* opCtx = getOperationContext();
+
+    // Charge the operation tracker the way the initial aggregate's stages would, then hand it to
+    // the cursor the way 'registerCursor()' does.
+    auto* opTracker = OperationMemoryUsageTracker::getOperationMemoryUsageTracker(opCtx);
+    opTracker->add(1000);
+    ASSERT_EQ(1000, opTracker->peakTrackedMemoryBytes());
+
+    auto cursorId =
+        assertGet(getManager()->registerCursor(opCtx,
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_FALSE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(opCtx));
+
+    // Checking the cursor out parks the operation tracker back on the opCtx for the getMore.
+    auto pinned = assertGet(getManager()->checkOutCursor(cursorId, opCtx, successAuthChecker));
+    ASSERT_TRUE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(opCtx));
+    ASSERT_EQ(1000, OperationMemoryUsageTracker::getIfExists(opCtx)->peakTrackedMemoryBytes());
+
+    // The rebuild tears the old cursor down but leaves the operation tracker in place.
+    pinned.detachCursorKeepingEntry();
+    ASSERT_TRUE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(opCtx));
+
+    // The replacement registered under the same id adopts the same tracker, peak and all.
+    setForcedCursorId(opCtx, cursorId);
+    auto replacementId =
+        assertGet(getManager()->registerCursor(opCtx,
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    ASSERT_EQ(cursorId, replacementId);
+
+    auto replacement = assertGet(getManager()->checkOutCursor(cursorId, opCtx, successAuthChecker));
+    ASSERT_EQ(1000, OperationMemoryUsageTracker::getIfExists(opCtx)->peakTrackedMemoryBytes());
+}
+
 TEST_F(ClusterCursorManagerTest, CursorToGenericCursorIncludesChangeStreamMetrics) {
     auto cursorId =
         assertGet(getManager()->registerCursor(getOperationContext(),
@@ -1490,6 +2225,31 @@ TEST_F(ClusterCursorManagerTest, CursorToGenericCursorIncludesChangeStreamMetric
     ASSERT(gc.getChangeStreams().has_value());
     ASSERT(gc.getChangeStreams()->getOptime().has_value());
     ASSERT_EQ(Timestamp(42, 7), *gc.getChangeStreams()->getOptime());
+}
+
+// The enclosing getMore of an in-place rebuild collects its query stats through the PinnedCursor
+// overload of 'collectQueryStatsMongos'. 'rebuildInGetMore' suppresses the nested rebuild's
+// collection (the ClusterClientCursorGuard overload), not the enclosing getMore's.
+TEST_F(ClusterCursorManagerTest,
+       CollectQueryStatsMongosPinnedCursorIsNotSuppressedByRebuildInGetMore) {
+    CurOp::get(getOperationContext())->debug().getAdditiveMetrics().nBatches = 7;
+
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinned = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+
+    change_stream::kEndOfTransactionRebuildState(getOperationContext()).rebuildInGetMore = true;
+    collectQueryStatsMongos(getOperationContext(), pinned);
+
+    // The getMore's additive metrics were folded into the cursor, so the collection was not
+    // suppressed.
+    ASSERT_EQ(7, pinned->getNBatches());
 }
 
 

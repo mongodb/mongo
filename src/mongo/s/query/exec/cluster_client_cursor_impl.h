@@ -83,6 +83,8 @@ public:
 
     BSONObj getOriginatingCommand() const final;
 
+    BSONObj getOriginatingCommandForEndOfTransactionRebuild() const final;
+
     const PrivilegeVector& getOriginatingPrivileges() const& final;
     void getOriginatingPrivileges() && = delete;
 
@@ -91,6 +93,10 @@ public:
     std::size_t getNumRemotes() const final;
 
     BSONObj getPostBatchResumeToken() const final;
+
+    BSONObj getResumeTokenForEndOfTransactionRebuild() const final;
+
+    void setResumeTokenForEndOfTransactionRebuild(BSONObj resumeToken) final;
 
     long long getNumReturnedSoFar() const final;
 
@@ -105,6 +111,8 @@ public:
     bool hasBeenKilled() const final;
 
     Status setAwaitDataTimeout(Milliseconds awaitDataTimeout) final;
+
+    boost::optional<Milliseconds> getAwaitDataTimeout_forTest() const final;
 
     boost::optional<LogicalSessionId> getLsid() const final;
 
@@ -130,6 +138,10 @@ public:
 
     bool requiresEndOfTransaction() const final;
 
+    int getEndOfTransactionRebuildCount() const final;
+
+    void setEndOfTransactionRebuildCount(int count) final;
+
     void setLastUseDate(Date_t now) final;
 
     boost::optional<uint32_t> getPlanCacheShapeHash() const final;
@@ -145,8 +157,24 @@ public:
     std::unique_ptr<query_stats::Key> takeKey() final;
 
     boost::optional<query_stats::DataBearingNodeMetrics> takeRemoteMetrics() final {
-        return _root->takeRemoteMetrics();
+        auto metrics = _root->takeRemoteMetrics();
+        if (_remoteMetricsFromReplacedCursor) {
+            // An in-place rebuild moved the replaced cursor's uncollected remote metrics onto this
+            // cursor; fold them in so the discarded batch's shard-side work is still reported.
+            if (metrics) {
+                _remoteMetricsFromReplacedCursor->add(*metrics);
+            }
+            metrics = _remoteMetricsFromReplacedCursor;
+            _remoteMetricsFromReplacedCursor.reset();
+        }
+        return metrics;
     }
+
+    void discardInProgressBatchMetrics() final;
+
+    LifetimeMetrics takeLifetimeMetrics() final;
+
+    void addLifetimeMetrics(const LifetimeMetrics& metrics) final;
 
 public:
     /**
@@ -167,6 +195,14 @@ public:
 
     ~ClusterClientCursorImpl() final;
 
+    /**
+     * Records the process-wide change stream accounting in 'metrics' (a 'takeLifetimeMetrics()'
+     * snapshot) when a cursor about to be replaced in place is torn down without a replacement,
+     * so the logical stream's lifespan and read counters are still counted.
+     */
+    static void recordOrphanedLifetimeMetrics(OperationContext* opCtx,
+                                              const LifetimeMetrics& metrics);
+
 private:
     /**
      * Constructs the pipeline of MergerPlanStages which will be used to answer the query.
@@ -175,6 +211,12 @@ private:
         OperationContext* opCtx,
         std::shared_ptr<executor::TaskExecutor> executor,
         ClusterClientCursorParams* params);
+
+    /**
+     * Records the change stream cursor open metrics. A replacement cursor from an in-place
+     * rebuild is not counted as a newly opened stream.
+     */
+    void recordChangeStreamCursorOpenMetrics(OperationContext* opCtx);
 
     ClusterClientCursorParams _params;
 
@@ -199,8 +241,17 @@ private:
     long long _lastReportedDocsExamined = 0;
     long long _lastReportedBytesRead = 0;
 
+    // '_numReturnedSoFar' as of the most recent batch handed to the client. Used to drop the
+    // accounting of an in-progress batch an in-place rebuild discards, so re-fetched events are
+    // not counted twice.
+    long long _lastReportedNumReturnedSoFar = 0;
+
     // The root stage of the pipeline used to return the result set, merged from the remote nodes.
     std::unique_ptr<RouterExecStage> _root;
+
+    // Remote metrics carried from the cursor this one replaced during an in-place rebuild; merged
+    // into the next 'takeRemoteMetrics()' call.
+    boost::optional<query_stats::DataBearingNodeMetrics> _remoteMetricsFromReplacedCursor;
 
     // Stores documents queued by queueResult(). BSONObjs within the stashed results must be owned.
     std::queue<ClusterQueryResult> _stash;
@@ -220,6 +271,11 @@ private:
 
     // The time the cursor was created.
     Date_t _createdDate;
+
+    // Set when this cursor's change stream lifespan accounting is handed to a replacement during
+    // an in-place rebuild. When true, kill() does not record the lifespan; the replacement records
+    // it once for the whole logical stream.
+    bool _changeStreamLifespanMoved = false;
 
     // The time when the cursor was last unpinned, i.e. the end of the last getMore.
     Date_t _lastUseDate;
@@ -256,6 +312,21 @@ private:
     // True iff this change stream cursor was opened with 'showEndOfTransaction: required'. Used by
     // the router getMore precondition to fail the cursor if the feature is turned off.
     bool _requiresEndOfTransaction = false;
+
+    // The unredacted originating command, retained only for change stream cursors so an
+    // end-of-transaction rebuild can re-run the client's full command even when
+    // '_params.originatingCommandObj' was redacted for diagnostics. Empty otherwise.
+    BSONObj _originatingCommandForEndOfTransactionRebuild;
+
+    // Number of end-of-transaction backfill rebuilds performed so far, preserved across a
+    // transparent rebuild.
+    int _endOfTransactionRebuildCount = 0;
+
+    // The resume token returned to the consumer with the most recent batch. Unlike
+    // 'getPostBatchResumeToken()', it excludes events pulled from the merger but held back in the
+    // stash, so it is the correct suppression point when the stream is rebuilt after an
+    // end-of-transaction lookback.
+    BSONObj _resumeTokenForEndOfTransactionRebuild;
 
     // Tracks if kill() has been called on the cursor. Multiple calls to kill() is an error.
     bool _hasBeenKilled = false;

@@ -89,6 +89,8 @@ public:
 
     Status setAwaitDataTimeout(Milliseconds awaitDataTimeout) final;
 
+    boost::optional<Milliseconds> getAwaitDataTimeout_forTest() const final;
+
     boost::optional<LogicalSessionId> getLsid() const final;
 
     boost::optional<TxnNumber> getTxnNumber() const final;
@@ -119,6 +121,14 @@ public:
 
     bool requiresEndOfTransaction() const final;
 
+    int getEndOfTransactionRebuildCount() const final;
+
+    void setEndOfTransactionRebuildCount(int count) final;
+
+    void setPostBatchResumeToken(BSONObj resumeToken);
+
+    void setOriginatingCommand(BSONObj originatingCommand);
+
     void setLastUseDate(Date_t now) final;
 
     boost::optional<uint32_t> getPlanCacheShapeHash() const final;
@@ -143,6 +153,12 @@ public:
      */
     void queueError(Status status);
 
+    /**
+     * Queues an error response that 'next()' raises as an exception rather than returning, matching
+     * stages such as the end-of-transaction synthesis stage that throw the error.
+     */
+    void queueThrownError(Status status);
+
     bool shouldOmitDiagnosticInformation() const final;
 
     std::unique_ptr<query_stats::Key> takeKey() final;
@@ -151,9 +167,19 @@ public:
         return boost::none;
     }
 
+    LifetimeMetrics takeLifetimeMetrics() final;
+
+    void addLifetimeMetrics(const LifetimeMetrics& metrics) final;
+
 private:
+    // A queued response and whether 'next()' raises it as an exception instead of returning it.
+    struct QueuedResponse {
+        StatusWith<ClusterQueryResult> result;
+        bool throwOnNext = false;
+    };
+
     bool _killed = false;
-    std::queue<StatusWith<ClusterQueryResult>> _resultsQueue;
+    std::queue<QueuedResponse> _resultsQueue;
     std::function<void(void)> _killCallback;
 
     // Originating command object.
@@ -178,6 +204,10 @@ private:
     Date_t _lastUseDate;
 
     bool _isChangeStreamCursor;
+
+    int _endOfTransactionRebuildCount = 0;
+
+    BSONObj _postBatchResumeToken;
 
     std::uint64_t _nBatchesReturned = 0;
 

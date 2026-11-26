@@ -386,6 +386,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/pipeline/process_interface:mongos_process_interface_factory",
         "//src/mongo/db/shard_role:service_context_non_d",
         "//src/mongo/db/sharding_environment:sharding_mongos_test_fixture",
+        "//src/mongo/s/query/exec:cluster_client_cursor_mock",
         "//src/mongo/s/query/planner:cluster_aggregate",
         "//src/mongo/transport:service_executor",
     ],

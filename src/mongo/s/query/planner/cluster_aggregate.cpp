@@ -26,6 +26,7 @@
 #include "mongo/db/pipeline/aggregate_command_gen.h"
 #include "mongo/db/pipeline/aggregation_hint_translation.h"
 #include "mongo/db/pipeline/aggregation_request_helper.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source_change_stream.h"
 #include "mongo/db/pipeline/document_source_change_stream_gen.h"
 #include "mongo/db/pipeline/document_source_geo_near.h"
@@ -49,6 +50,7 @@
 #include "mongo/db/query/explain_common.h"
 #include "mongo/db/query/explain_options.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
+#include "mongo/db/query/query_knob_descriptors_execution.h"
 #include "mongo/db/query/query_settings/query_settings_service.h"
 #include "mongo/db/query/query_shape/agg_cmd_shape.h"
 #include "mongo/db/query/query_stats/agg_key.h"
@@ -113,6 +115,7 @@ using sharded_agg_helpers::PipelineDataSource;
 namespace {
 
 MONGO_FAIL_POINT_DEFINE(hangBeforeRetryingAggregateAfterViewKickback);
+MONGO_FAIL_POINT_DEFINE(failEndOfTransactionBackfillRebuildEmptyResult);
 
 // Ticks for server-side Javascript deprecation log messages.
 Rarely _samplerAccumulatorJs, _samplerFunctionJs;
@@ -595,8 +598,10 @@ ParsedAggregationPipeline parsePipelineAndRegisterQueryStats(
         service.initializeSettingsForQuery(expCtx, queryShapeHash, request.getQuerySettings());
     }
 
-    // Skip query stats recording for queryable encryption queries.
-    if (!shouldDoFLERewrite) {
+    // Skip query stats for queryable encryption and for a getMore's end-of-transaction rebuild
+    // aggregate, whose stats the enclosing getMore already records once.
+    if (!shouldDoFLERewrite &&
+        !change_stream::kEndOfTransactionRebuildState(opCtx).rebuildInGetMore) {
         query_stats::registerRequest(opCtx, nsStruct.executionNss, [&]() {
             uassertStatusOKWithContext(deferredShape->getStatus(), "Failed to compute query shape");
             return std::make_unique<query_stats::AggKey>(
@@ -1689,6 +1694,9 @@ Status ClusterAggregate::runAggregate(OperationContext* opCtx,
         handleIFRFlagRetry(ex, state, opCtx, namespaces, alreadyDesugared, result);
     };
 
+    // The 'ChangeStreamEndOfTransactionBackfillRequired' kickback is not handled here: a v2 router
+    // change stream opens its shard cursors with batch size 0, so the first batch is always empty
+    // and no control event is read. 'ClusterFind::runGetMore' handles it on getMore.
     try {
         return retryOnWithState(
             "ClusterAggregate::runAggregate",
@@ -1843,6 +1851,87 @@ Status ClusterAggregate::retryOnViewOrIFRKickbackError(
                         result,
                         "ClusterAggregate::retryOnViewOrIFRKickbackError"sv,
                         alreadyDesugared);
+}
+
+StatusWith<CursorResponse> ClusterAggregate::rebuildChangeStreamForBackfill(
+    OperationContext* opCtx,
+    const BSONObj& originatingCommand,
+    const PrivilegeVector& privileges,
+    Timestamp backfillFrom,
+    const BSONObj& resumeToken,
+    CursorId forcedCursorId) {
+    auto request = aggregation_request_helper::parseFromBSON(
+        originatingCommand, boost::none, boost::none, SerializationContext::stateDefault());
+
+    // Authorize the internal-only 'backfillingStartAtOperationTime' field added below for this
+    // rebuild; the decoration is scoped to this getMore, so consumer input is still rejected.
+    auto& rebuildState = change_stream::kEndOfTransactionRebuildState(opCtx);
+    // Restore these on every exit path so the nested rebuild cannot leave the decoration set for
+    // the rest of the getMore. 'rebuildCount' is untouched: the caller sets and reads it back.
+    const bool previousRebuildInProgress = rebuildState.rebuildInProgress;
+    const bool previousRebuildInGetMore = rebuildState.rebuildInGetMore;
+    const BSONObj previousOriginatingCommand = rebuildState.originatingCommand;
+    ScopeGuard restoreRebuildState([&rebuildState,
+                                    previousRebuildInProgress,
+                                    previousRebuildInGetMore,
+                                    previousOriginatingCommand] {
+        rebuildState.rebuildInProgress = previousRebuildInProgress;
+        rebuildState.rebuildInGetMore = previousRebuildInGetMore;
+        rebuildState.originatingCommand = previousOriginatingCommand;
+    });
+
+    rebuildState.rebuildInProgress = true;
+    // The nested aggregate must not record query stats; the enclosing getMore records them once.
+    rebuildState.rebuildInGetMore = true;
+    // The getMore's op description is the getMore document, so record the original aggregate
+    // command for the replacement cursor's originating command.
+    rebuildState.originatingCommand = originatingCommand;
+
+    // Rebuild from 'backfillFrom' while suppressing events before the client's current resume
+    // position, so nothing already delivered is re-emitted. Unlike the aggregate-path retry, a
+    // getMore rebuild always has the resume token and never re-resolves a later "now".
+    change_stream::setBackfillingStartOnChangeStreamStage(request, backfillFrom, resumeToken);
+
+    // The rebuilt stream is read via getMore, so request an empty initial batch.
+    auto cursor = request.getCursor();
+    cursor.setBatchSize(0);
+    request.setCursor(cursor);
+
+    // Preserve the cursor id the client already knows.
+    setForcedCursorId(opCtx, forcedCursorId);
+    // Clear the override on every exit path so a stale one cannot be picked up by a later
+    // registration on the same operation context.
+    ScopeGuard clearForcedCursorIdGuard([opCtx] { clearForcedCursorId(opCtx); });
+
+    BSONObjBuilder result;
+    auto status = runAggregate(opCtx,
+                               Namespaces{request.getNamespace(), request.getNamespace()},
+                               request,
+                               privileges,
+                               boost::none,
+                               &result,
+                               "ClusterAggregate::rebuildChangeStreamForBackfill"sv);
+    if (!status.isOK()) {
+        return status;
+    }
+
+    // Force an empty, already-closed result, as when the rebuilt namespace or shard is gone.
+    if (MONGO_unlikely(failEndOfTransactionBackfillRebuildEmptyResult.shouldFail())) {
+        result.resetToEmpty();
+        appendCursorResponseObject(0LL, request.getNamespace(), BSONArray(), boost::none, &result);
+    }
+
+    return parseChangeStreamRebuildResponse(request.getNamespace(), result.obj());
+}
+
+StatusWith<CursorResponse> ClusterAggregate::parseChangeStreamRebuildResponse(
+    const NamespaceString& nss, const BSONObj& aggregateResult) {
+    // When the rebuilt namespace or shard is gone, the nested aggregate returns an empty,
+    // already-closed cursor with no command status; surface it as an empty cursor.
+    if (!aggregateResult.hasField("ok")) {
+        return CursorResponse(nss, CursorId(0), std::vector<BSONObj>{});
+    }
+    return CursorResponse::parseFromBSON(aggregateResult, nullptr, nss.tenantId());
 }
 
 }  // namespace mongo

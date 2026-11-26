@@ -9877,18 +9877,18 @@ TEST_F(ChangeStreamMetricsTest, EndOfTransactionMetricsRenderPerRole) {
         BSONObj root = bob.obj();
         auto changeStreams = root["metrics"].embeddedObject()["changeStreams"].embeddedObject();
         auto eot = changeStreams["endOfTransaction"].embeddedObject();
+        // All of these counters and gauges are process-global, and other tests in this binary
+        // drive end-of-transaction synthesis and refused lookbacks, so only their presence is
+        // asserted here.
         ASSERT(!eot["rebuilds"].embeddedObject()["succeeded"].eoo());
-        ASSERT_EQ(eot["rebuilds"].embeddedObject()["succeeded"].numberLong(), 0);
-        ASSERT_EQ(eot["rebuilds"].embeddedObject()["failed"].numberLong(), 0);
+        ASSERT(!eot["rebuilds"].embeddedObject()["failed"].eoo());
         ASSERT(!eot["rebuildTimeMicros"].eoo());
-        // The pbrtBumps counter and the tracked gauge are process-global and other tests in this
-        // binary drive end-of-transaction synthesis, so only their presence is asserted here.
         ASSERT(!eot["synthesis"].embeddedObject()["pbrtBumps"].eoo());
         auto txn = eot["synthesis"].embeddedObject()["transactions"].embeddedObject();
         ASSERT(!txn["tracked"].eoo());
-        ASSERT_EQ(txn["evicted"].numberLong(), 0);
-        ASSERT_EQ(eot["completedWithRemovedShards"].numberLong(), 0);
-        ASSERT_EQ(eot["lookbackDistanceExceeded"].numberLong(), 0);
+        ASSERT(!txn["evicted"].eoo());
+        ASSERT(!eot["completedWithRemovedShards"].eoo());
+        ASSERT(!eot["lookbackDistanceExceeded"].eoo());
         // The emitted-event counter is process-global and other tests in this binary drive
         // end-of-transaction synthesis, so only its presence is asserted here.
         ASSERT(!changeStreams["event"]

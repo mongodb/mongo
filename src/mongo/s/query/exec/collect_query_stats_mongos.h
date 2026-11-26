@@ -21,6 +21,13 @@ void collectQueryStatsMongos(OperationContext* opCtx, ClusterClientCursorGuard& 
 void collectQueryStatsMongos(OperationContext* opCtx, ClusterCursorManager::PinnedCursor& cursor);
 
 /**
+ * Records query stats for a change stream getMore with no cursor to take metrics from, e.g. one
+ * whose transparent end-of-transaction rebuild closed the stream without registering a replacement
+ * cursor.
+ */
+void collectQueryStatsMongosForClosedChangeStream(OperationContext* opCtx);
+
+/**
  * This is the completion-time hook that records query stats for router-level reads that error
  * while the query stats key is still held by the operation's OpDebug. It no-ops when no key was
  * collected for this request, or the key was moved into a cursor (in which case the cursor handles

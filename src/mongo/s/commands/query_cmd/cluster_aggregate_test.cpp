@@ -18,6 +18,7 @@
 #include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/aggregation_request_helper.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/query/client_cursor/cursor_id.h"
 #include "mongo/db/query/client_cursor/cursor_response.h"
 #include "mongo/db/query/util/retry.h"
@@ -280,6 +281,67 @@ TEST_F(ClusterAggregateTest, RetriesOriginalRequestOnIFRFlagKickback) {
     const auto firstBatch = replyBody["cursor"].Obj()["firstBatch"].Array();
     ASSERT_EQ(1u, firstBatch.size()) << replyBody;
     ASSERT_BSONOBJ_EQ(BSON("_id" << 0), firstBatch[0].Obj());
+}
+
+TEST_F(ClusterAggregateTest, SeedsEndOfTransactionRebuildCountIntoRegisteredCursor) {
+    // A small batch leaves the cursor open with buffered documents and exhausted remotes.
+    const BSONObj cmdObj = fromjson(
+        "{aggregate: 'coll', pipeline: [], explain: false, allowDiskUse: false, "
+        "cursor: {batchSize: 1}}");
+    auto future = launchAsync([&] { return runCommand(cmdObj); });
+
+    // Stand in for two rebuilds already performed: the router must seed the registered cursor with
+    // that count so a later getMore continues the lifetime budget rather than restarting it.
+    for (int shard = 0; shard < 2; ++shard) {
+        onCommandForPoolExecutor([&](const executor::RemoteCommandRequest& request) {
+            change_stream::kEndOfTransactionRebuildState(request.opCtx).rebuildCount = 2;
+
+            std::vector<BSONObj> batch = {BSON("_id" << 0), BSON("_id" << 1), BSON("_id" << 2)};
+            BSONObjBuilder bob(CursorResponse(kNss, CursorId(0), batch)
+                                   .toBSON(CursorResponse::ResponseType::InitialResponse));
+            appendTxnResponseMetadata(bob);
+            return bob.obj();
+        });
+    }
+
+    auto response = future.default_timed_get();
+    const auto replyBody = OpMsgRequest::parse(response.response).body;
+    ASSERT_OK(getStatusFromCommandResult(replyBody));
+    const CursorId cursorId{replyBody["cursor"].Obj()["id"].Long()};
+    ASSERT_NE(CursorId(0), cursorId);
+
+    auto client = getServiceContext()->getService()->makeClient("ClusterCmdClient");
+    auto opCtx = client->makeOperationContext();
+    auto cursorManager = Grid::get(opCtx.get())->getCursorManager();
+    auto pinnedCursor =
+        unittest::assertGet(cursorManager->checkOutCursorNoAuthCheck(cursorId, opCtx.get()));
+
+    ASSERT_EQ(2, pinnedCursor->getEndOfTransactionRebuildCount());
+    pinnedCursor.returnCursor(ClusterCursorManager::CursorState::Exhausted);
+}
+
+// If the rebuilt namespace or shard is gone, the nested aggregate returns an empty, already-closed
+// result (cursor id 0, no resume token, no status) that the getMore treats as a closed cursor.
+TEST_F(ClusterAggregateTest,
+       ParseChangeStreamRebuildResponseAcceptsEmptyResultWithoutCommandStatus) {
+    const BSONObj emptyResult =
+        fromjson("{cursor: {id: NumberLong(0), ns: \"test.coll\", firstBatch: []}}");
+
+    auto response = ClusterAggregate::parseChangeStreamRebuildResponse(kNss, emptyResult);
+    ASSERT_OK(response.getStatus()) << response.getStatus();
+    ASSERT_EQ(CursorId(0), response.getValue().getCursorId());
+    ASSERT_FALSE(response.getValue().getPostBatchResumeToken().has_value());
+    ASSERT_TRUE(response.getValue().getBatch().empty());
+}
+
+// A normal rebuild reply carries the command status and is parsed as usual.
+TEST_F(ClusterAggregateTest, ParseChangeStreamRebuildResponseParsesNormalResult) {
+    const BSONObj okResult =
+        fromjson("{ok: 1, cursor: {id: NumberLong(0), ns: \"test.coll\", firstBatch: []}}");
+
+    auto response = ClusterAggregate::parseChangeStreamRebuildResponse(kNss, okResult);
+    ASSERT_OK(response.getStatus()) << response.getStatus();
+    ASSERT_EQ(CursorId(0), response.getValue().getCursorId());
 }
 
 TEST_F(ClusterAggregateTest, ExhaustsRetriesOnRepeatedIFRFlagKickbacks) {

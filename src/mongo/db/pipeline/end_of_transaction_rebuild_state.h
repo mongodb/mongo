@@ -36,12 +36,6 @@ struct EndOfTransactionRebuildState {
     // lifetime budget shared across commands, not restarted per command.
     int rebuildCount = 0;
 
-    // Start point resolved on the first attempt. A brand-new stream resolves its start point to
-    // "now" only in the parsed stage's local spec; a retry after an end-of-transaction kickback
-    // must reuse it, or it would re-resolve a later "now" and suppress the discarded first batch's
-    // events.
-    boost::optional<Timestamp> resolvedStartPoint;
-
     // The original aggregate command of a stream being rebuilt inside a getMore. The nested
     // aggregate runs on the getMore's OperationContext, whose 'CurOp::opDescription()' is the
     // getMore, so without this the replacement cursor would record the getMore as its originating
@@ -49,7 +43,7 @@ struct EndOfTransactionRebuildState {
     BSONObj originatingCommand;
 
     // Cursor id the next registration must use instead of allocating a fresh one. Set only during
-    // an end-of-transaction rebuild (see 'setForcedCursorIdForEndOfTransactionRebuild').
+    // an end-of-transaction rebuild (see 'setForcedCursorId').
     boost::optional<CursorId> forcedCursorId;
 };
 

@@ -138,6 +138,7 @@ mongo_cc_unit_test(
         "serialize_ejson_utils_test.cpp",
         "//src/mongo/db/exec/agg:batched_enrichment_stage_test.cpp",
         "//src/mongo/db/exec/agg:bucket_auto_stage_test.cpp",
+        "//src/mongo/db/exec/agg:change_stream_end_of_transaction_stage_test.cpp",
         "//src/mongo/db/exec/agg:exec_pipeline_test.cpp",
         "//src/mongo/db/exec/agg:graph_lookup_test.cpp",
         "//src/mongo/db/exec/agg:internal_assert_data_assumptions_stage_test.cpp",

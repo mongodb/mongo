@@ -9,6 +9,8 @@
 #include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/curop.h"
 #include "mongo/db/incremental_feature_rollout.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
+#include "mongo/db/pipeline/resume_token.h"
 #include "mongo/db/query/client_cursor/generic_cursor_utils.h"
 #include "mongo/db/query/query_stats/query_stats.h"
 #include "mongo/db/query/tailable_mode_gen.h"
@@ -24,6 +26,7 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/clock_source.h"
 
+#include <compare>
 #include <memory>
 #include <utility>
 
@@ -52,7 +55,22 @@ auto& gCursorsOpenTotal = change_stream::createCursorsOpenTotal();
 auto& mongosCursorStatsTotalOpened = *MetricBuilder<Counter64>("mongos.cursor.totalOpened");
 auto& mongosCursorStatsMoreThanOneBatch =
     *MetricBuilder<Counter64>("mongos.cursor.moreThanOneBatch");
+
 }  // namespace
+
+void ClusterClientCursorImpl::recordChangeStreamCursorOpenMetrics(OperationContext* opCtx) {
+    if (!_isChangeStreamQuery) {
+        return;
+    }
+    // An end-of-transaction rebuild creates a replacement cursor under the same id; the cursor it
+    // replaces was already counted, so the replacement must not count as a newly opened stream.
+    // Both rebuild sites hit this: a getMore rebuild and a retry of the initial aggregate, whose
+    // first attempt was counted before the kickback.
+    if (!change_stream::kEndOfTransactionRebuildState(opCtx).rebuildInProgress) {
+        change_stream_metrics::gCursorsTotalOpened.add(1);
+    }
+    change_stream_metrics::gCursorsOpenTotal.add(1);
+}
 
 ClusterClientCursorGuard ClusterClientCursorImpl::make(
     OperationContext* opCtx,
@@ -100,12 +118,22 @@ ClusterClientCursorImpl::ClusterClientCursorImpl(OperationContext* opCtx,
                 _params.sortToApplyOnRouter == AsyncResultsMerger::kWholeSortKeySortPattern));
     mongosCursorStatsTotalOpened.increment();
 
+    // Retain the unredacted command before the diagnostic copy below is redacted.
+    if (_isChangeStreamQuery) {
+        _originatingCommandForEndOfTransactionRebuild = _params.originatingCommandObj;
+    }
+
     _params.originatingCommandObj = generic_cursor::maybeRedactOriginatingCommand(
         _params.originatingCommandObj, _shouldOmitDiagnosticInformation);
 
-    if (_isChangeStreamQuery) {
-        change_stream_metrics::gCursorsTotalOpened.add(1);
-        change_stream_metrics::gCursorsOpenTotal.add(1);
+    recordChangeStreamCursorOpenMetrics(opCtx);
+
+    // A replacement cursor from a getMore's in-place rebuild must not record a lifespan of its
+    // own: the rebuild either adopts it ('addLifetimeMetrics') or discards it (the getMore then
+    // records via 'recordOrphanedLifetimeMetrics'), so the lifespan is recorded once either way.
+    if (_isChangeStreamQuery &&
+        change_stream::kEndOfTransactionRebuildState(opCtx).rebuildInGetMore) {
+        _changeStreamLifespanMoved = true;
     }
 }
 
@@ -136,12 +164,21 @@ ClusterClientCursorImpl::ClusterClientCursorImpl(OperationContext* opCtx,
                 _params.sortToApplyOnRouter == AsyncResultsMerger::kWholeSortKeySortPattern));
     mongosCursorStatsTotalOpened.increment();
 
+    // Retain the unredacted command before the diagnostic copy below is redacted.
+    if (_isChangeStreamQuery) {
+        _originatingCommandForEndOfTransactionRebuild = _params.originatingCommandObj;
+    }
+
     _params.originatingCommandObj = generic_cursor::maybeRedactOriginatingCommand(
         _params.originatingCommandObj, _shouldOmitDiagnosticInformation);
 
-    if (_isChangeStreamQuery) {
-        change_stream_metrics::gCursorsTotalOpened.add(1);
-        change_stream_metrics::gCursorsOpenTotal.add(1);
+    recordChangeStreamCursorOpenMetrics(opCtx);
+
+    // See the other constructor: a getMore in-place rebuild replacement must not record a
+    // lifespan of its own.
+    if (_isChangeStreamQuery &&
+        change_stream::kEndOfTransactionRebuildState(opCtx).rebuildInGetMore) {
+        _changeStreamLifespanMoved = true;
     }
 }
 
@@ -220,19 +257,44 @@ void ClusterClientCursorImpl::kill(OperationContext* opCtx) {
             !_hasBeenKilled);
 
     try {
+        // A cursor reports its remote (data-bearing node) metrics only through
+        // 'takeRemoteMetrics()', which a kill does not otherwise call. Take them here so fetched
+        // but unreported shard-side work is not lost, covering both this cursor's metrics and,
+        // after an in-place rebuild, the replaced cursor's.
+        auto metrics = _metrics;
+        const auto remoteMetrics = takeRemoteMetrics();
+        metrics.aggregateDataBearingNodeMetrics(remoteMetrics);
+
         query_stats::writeQueryStatsOnCursorDisposeOrKill(opCtx,
                                                           _queryStatsKeyHash,
                                                           std::move(_queryStatsKey),
                                                           _isChangeStreamQuery,
                                                           _firstResponseExecutionTime,
-                                                          _metrics);
+                                                          metrics);
 
         if (_isChangeStreamQuery) {
-            const auto now = opCtx->getServiceContext()->getPreciseClockSource()->now();
+            // These remote metrics were never handed to 'takeRemoteMetrics()', so their shard read
+            // counters are not yet reported.
+            if (remoteMetrics) {
+                if (remoteMetrics->docsExamined > 0) {
+                    change_stream::cursorDocsExamined().add(remoteMetrics->docsExamined);
+                }
+                if (remoteMetrics->bytesRead > 0) {
+                    change_stream::cursorBytesRead().add(remoteMetrics->bytesRead);
+                }
+            }
 
-            // Clamp to values >= 0, because clock values may go backwards.
-            const int64_t lifespanUs = std::max<int64_t>(0, (now - _createdDate).count() * 1000);
-            change_stream_metrics::gLifespan.record(lifespanUs);
+            // During an in-place rebuild the logical stream has not closed: its replacement
+            // records the lifespan once, when the stream finally closes. Recording here too would
+            // add a second, shortened sample.
+            if (!_changeStreamLifespanMoved) {
+                const auto now = opCtx->getServiceContext()->getPreciseClockSource()->now();
+
+                // Clamp to values >= 0, because clock values may go backwards.
+                const int64_t lifespanUs =
+                    std::max<int64_t>(0, (now - _createdDate).count() * 1000);
+                change_stream_metrics::gLifespan.record(lifespanUs);
+            }
             change_stream_metrics::gCursorsOpenTotal.add(-1);
         }
     } catch (...) {
@@ -269,6 +331,10 @@ BSONObj ClusterClientCursorImpl::getOriginatingCommand() const {
     return _params.originatingCommandObj;
 }
 
+BSONObj ClusterClientCursorImpl::getOriginatingCommandForEndOfTransactionRebuild() const {
+    return _originatingCommandForEndOfTransactionRebuild;
+}
+
 const PrivilegeVector& ClusterClientCursorImpl::getOriginatingPrivileges() const& {
     return _params.originatingPrivileges;
 }
@@ -284,6 +350,25 @@ std::size_t ClusterClientCursorImpl::getNumRemotes() const {
 
 BSONObj ClusterClientCursorImpl::getPostBatchResumeToken() const {
     return _root->getPostBatchResumeToken();
+}
+
+BSONObj ClusterClientCursorImpl::getResumeTokenForEndOfTransactionRebuild() const {
+    return _resumeTokenForEndOfTransactionRebuild;
+}
+
+void ClusterClientCursorImpl::setResumeTokenForEndOfTransactionRebuild(BSONObj resumeToken) {
+    // The suppression point must only move forward: it is the consumer's reached position. A
+    // rebuild closing with an empty batch can report a token at that position but never one that
+    // sorts before it; ignoring such a token keeps a later rebuild from replaying processed events.
+    if (!_resumeTokenForEndOfTransactionRebuild.isEmpty() && !resumeToken.isEmpty() &&
+        ResumeToken::parse(resumeToken)
+                .getData()
+                .compareStreamPosition(
+                    ResumeToken::parse(_resumeTokenForEndOfTransactionRebuild).getData())
+                .ordering == std::partial_ordering::less) {
+        return;
+    }
+    _resumeTokenForEndOfTransactionRebuild = std::move(resumeToken);
 }
 
 long long ClusterClientCursorImpl::getNumReturnedSoFar() const {
@@ -308,6 +393,10 @@ void ClusterClientCursorImpl::recordChangeStreamThroughputMetricsForBatch() {
             change_stream::cursorBytesReturned().add(bytesDelta);
             _lastReportedBytesReturned = _bytesReturned;
         }
+
+        // The batch just handed to the client is now the last delivered one; record its count as
+        // the rollback point for an in-progress batch.
+        _lastReportedNumReturnedSoFar = _numReturnedSoFar;
 
         // Record the read work performed on the shards since the previous batch. These totals are
         // aggregated from shard getMore responses in AsyncResultsMerger (via
@@ -360,6 +449,10 @@ Status ClusterClientCursorImpl::setAwaitDataTimeout(Milliseconds awaitDataTimeou
     return _root->setAwaitDataTimeout(awaitDataTimeout);
 }
 
+boost::optional<Milliseconds> ClusterClientCursorImpl::getAwaitDataTimeout_forTest() const {
+    return _root->getAwaitDataTimeout_forTest();
+}
+
 boost::optional<LogicalSessionId> ClusterClientCursorImpl::getLsid() const {
     return _lsid;
 }
@@ -386,6 +479,14 @@ bool ClusterClientCursorImpl::usesChangeStreamV2ShardTargeting() const {
 
 bool ClusterClientCursorImpl::requiresEndOfTransaction() const {
     return _requiresEndOfTransaction;
+}
+
+int ClusterClientCursorImpl::getEndOfTransactionRebuildCount() const {
+    return _endOfTransactionRebuildCount;
+}
+
+void ClusterClientCursorImpl::setEndOfTransactionRebuildCount(int count) {
+    _endOfTransactionRebuildCount = count;
 }
 
 void ClusterClientCursorImpl::setLastUseDate(Date_t now) {
@@ -461,6 +562,120 @@ bool ClusterClientCursorImpl::shouldOmitDiagnosticInformation() const {
 
 std::unique_ptr<query_stats::Key> ClusterClientCursorImpl::takeKey() {
     return std::move(_queryStatsKey);
+}
+
+void ClusterClientCursorImpl::discardInProgressBatchMetrics() {
+    // Roll the delivered-document accounting back to the last batch handed to the client; the
+    // in-progress batch will be re-fetched by the replacement cursor, so its events must not be
+    // counted twice.
+    _numReturnedSoFar = _lastReportedNumReturnedSoFar;
+    _docsReturned = _lastReportedDocsReturned;
+    _bytesReturned = _lastReportedBytesReturned;
+}
+
+ClusterClientCursor::LifetimeMetrics ClusterClientCursorImpl::takeLifetimeMetrics() {
+    auto metrics = takeBaseLifetimeMetrics();
+    // Take the remote metrics reported for the batch pulled so far; they were not handed to
+    // 'takeRemoteMetrics()', so without this the discarded batch's shard-side work would be lost
+    // when this cursor is killed as part of the rebuild.
+    metrics.remoteMetrics = takeRemoteMetrics();
+    // Hand the logical stream's creation time to the replacement and stop this cursor from
+    // recording a lifespan when killed as part of the rebuild.
+    metrics.createdDate = _createdDate;
+    _changeStreamLifespanMoved = true;
+    metrics.numReturnedSoFar = _numReturnedSoFar;
+    _numReturnedSoFar = 0;
+    metrics.lastReportedNumReturnedSoFar = _lastReportedNumReturnedSoFar;
+    _lastReportedNumReturnedSoFar = 0;
+    metrics.docsReturned = _docsReturned;
+    _docsReturned = 0;
+    metrics.bytesReturned = _bytesReturned;
+    _bytesReturned = 0;
+    metrics.lastReportedDocsReturned = _lastReportedDocsReturned;
+    _lastReportedDocsReturned = 0;
+    metrics.lastReportedBytesReturned = _lastReportedBytesReturned;
+    _lastReportedBytesReturned = 0;
+    metrics.lastReportedDocsExamined = _lastReportedDocsExamined;
+    _lastReportedDocsExamined = 0;
+    metrics.lastReportedBytesRead = _lastReportedBytesRead;
+    _lastReportedBytesRead = 0;
+    return metrics;
+}
+
+void ClusterClientCursorImpl::addLifetimeMetrics(const LifetimeMetrics& metrics) {
+    addBaseLifetimeMetrics(metrics);
+    // Carry the replaced cursor's uncollected remote metrics so 'takeRemoteMetrics()' reports the
+    // discarded batch's shard-side work too.
+    if (metrics.remoteMetrics) {
+        if (!_remoteMetricsFromReplacedCursor) {
+            _remoteMetricsFromReplacedCursor.emplace();
+        }
+        _remoteMetricsFromReplacedCursor->add(*metrics.remoteMetrics);
+    }
+    if (metrics.createdDate) {
+        // This cursor replaced another in place; measure its lifespan from the logical stream's
+        // original creation time.
+        _createdDate = *metrics.createdDate;
+        // The replacement now owns the logical stream's lifespan accounting and records it when
+        // the stream finally closes, superseding the suppression applied at construction for a
+        // replacement discarded without being adopted.
+        _changeStreamLifespanMoved = false;
+    }
+    _numReturnedSoFar += metrics.numReturnedSoFar;
+    _lastReportedNumReturnedSoFar += metrics.lastReportedNumReturnedSoFar;
+    _docsReturned += metrics.docsReturned;
+    _bytesReturned += metrics.bytesReturned;
+    _lastReportedDocsReturned += metrics.lastReportedDocsReturned;
+    _lastReportedBytesReturned += metrics.lastReportedBytesReturned;
+    _lastReportedDocsExamined += metrics.lastReportedDocsExamined;
+    _lastReportedBytesRead += metrics.lastReportedBytesRead;
+}
+
+void ClusterClientCursorImpl::recordOrphanedLifetimeMetrics(OperationContext* opCtx,
+                                                            const LifetimeMetrics& metrics) {
+    // The cursor that took 'metrics' was killed without recording a lifespan because its lifespan
+    // accounting was moved off it; with no replacement to carry it, record the logical stream's
+    // lifespan here.
+    if (metrics.createdDate) {
+        const auto now = opCtx->getServiceContext()->getPreciseClockSource()->now();
+
+        // Clamp to values >= 0, because clock values may go backwards.
+        const int64_t lifespanUs =
+            std::max<int64_t>(0, (now - *metrics.createdDate).count() * 1000);
+        change_stream_metrics::gLifespan.record(lifespanUs);
+    }
+
+    // The replaced cursor's remote (data-bearing node) metrics were never handed to
+    // 'takeRemoteMetrics()'. The normal rebuild folds them into the replacement; with no
+    // replacement they must be recorded here, both in the getMore's diagnostics (slow-query log)
+    // and in the throughput counters below.
+    const long long remoteDocsExamined =
+        metrics.remoteMetrics ? static_cast<long long>(metrics.remoteMetrics->docsExamined) : 0;
+    const long long remoteBytesRead =
+        metrics.remoteMetrics ? static_cast<long long>(metrics.remoteMetrics->bytesRead) : 0;
+    CurOp::get(opCtx)->debug().getAdditiveMetrics().aggregateDataBearingNodeMetrics(
+        metrics.remoteMetrics);
+
+    // Flush the read counters moved off the killed cursor but never reported, mirroring the
+    // deltas 'recordChangeStreamThroughputMetricsForBatch()' would have reported.
+    if (const auto docsDelta = metrics.docsReturned - metrics.lastReportedDocsReturned;
+        docsDelta > 0) {
+        change_stream::cursorDocsReturned().add(docsDelta);
+    }
+    if (const auto bytesDelta = metrics.bytesReturned - metrics.lastReportedBytesReturned;
+        bytesDelta > 0) {
+        change_stream::cursorBytesReturned().add(bytesDelta);
+    }
+    if (const auto docsExaminedDelta = metrics.additiveMetrics.docsExamined.value_or(0) +
+            remoteDocsExamined - metrics.lastReportedDocsExamined;
+        docsExaminedDelta > 0) {
+        change_stream::cursorDocsExamined().add(docsExaminedDelta);
+    }
+    if (const auto bytesReadDelta = metrics.additiveMetrics.bytesRead.value_or(0) +
+            remoteBytesRead - metrics.lastReportedBytesRead;
+        bytesReadDelta > 0) {
+        change_stream::cursorBytesRead().add(bytesReadDelta);
+    }
 }
 
 }  // namespace mongo

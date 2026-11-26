@@ -10,6 +10,7 @@
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/pipeline/change_stream.h"
 #include "mongo/db/pipeline/expression_context.h"
+#include "mongo/db/pipeline/resume_token.h"
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/db/sharding_environment/shard_id.h"
 #include "mongo/stdx/unordered_map.h"
@@ -110,6 +111,18 @@ struct EndOfTransactionControlEvent {
 };
 
 /**
+ * A transaction that has completed for the watched scope: the accounting record with the largest
+ * commit-entry timestamp, together with the sort key (resume token) that the record arrived with.
+ * The sort key is carried alongside because the record that completes the transaction is not
+ * necessarily the last one observed, so its sort key cannot be recovered from the triggering
+ * record.
+ */
+struct CompletedEndOfTransaction {
+    EndOfTransactionControlEvent record;
+    Value sortKey;
+};
+
+/**
  * Accumulates the per-shard accounting control events observed by a single change stream, keyed by
  * (lsid, txnNumber), and decides when a transaction is complete for the stream's watched scope.
  *
@@ -127,12 +140,17 @@ public:
     ~EndOfTransactionAggregator();
 
     /**
-     * Records an accounting control event. Returns the completing event, which the caller
-     * serializes into the user-visible 'endOfTransaction' event document, or boost::none if the
-     * transaction is not yet complete for the watched scope.
+     * Records an accounting control event, arriving with 'sortKey'. Returns the completing
+     * transaction, which the caller serializes into the user-visible 'endOfTransaction' event
+     * document, or boost::none if the transaction is not yet complete for the watched scope.
      */
-    boost::optional<EndOfTransactionControlEvent> tryCompleteTransaction(
-        const EndOfTransactionControlEvent& controlEvent);
+    boost::optional<CompletedEndOfTransaction> tryCompleteTransaction(
+        const EndOfTransactionControlEvent& controlEvent, const Value& sortKey);
+
+    /**
+     * Returns whether the record's 'scopes' come from a write participant of the watched scope.
+     */
+    bool isFromWatchedScopeParticipant(const EndOfTransactionScopes& scopes) const;
 
     /**
      * The number of transactions currently tracked by this aggregator.
@@ -140,6 +158,11 @@ public:
     size_t size() const {
         return _entries.size();
     }
+
+    /**
+     * Removes any state tracked for the transaction, used when its required lookback is refused.
+     */
+    void dropTransaction(const LogicalSessionId& lsid, TxnNumber txnNumber);
 
 private:
     struct PendingTransaction {
@@ -149,6 +172,8 @@ private:
         std::set<ShardId> seen;
         // The accounting control event with the largest commit-entry timestamp observed so far.
         EndOfTransactionControlEvent completingRecord;
+        // The sort key (resume token) that 'completingRecord' arrived with.
+        Value completingSortKey;
     };
 
     // Returns the participant shards that the watched scope expects, from the accounting metadata.
@@ -214,6 +239,58 @@ private:
     boost::optional<Document> _handleAccountingControlEvent(const Document& controlEvent);
 
     /**
+     * Returns whether 'sortKey' (the completing record's token) sorts strictly before the stream's
+     * resume point, meaning it was already delivered; a token equal to it is still emitted for
+     * EnsureResumeTokenPresent.
+     */
+    bool _isBeforeResumePoint(const Value& sortKey) const;
+
+    /**
+     * The outcome of handling a record that may require an end-of-transaction lookback.
+     */
+    enum class LookbackOutcome {
+        // The record is handled normally: the caller continues processing it.
+        kProceed,
+        // A live record's required lookback was refused because it exceeded
+        // 'changeStreamEndOfTransactionMaxLookbackSeconds'; the caller must not track or emit the
+        // transaction.
+        kAbandoned,
+        // The record is below the resume point, so it is not the completing record of a live event,
+        // and its commit floor precedes the scan start, so an earlier record of the transaction was
+        // not scanned and the current scan cannot reconstruct it. The caller must not track it; a
+        // live transaction is reconstructed by the rebuild its at-or-after-resume record triggers.
+        kSkipUnreconstructible,
+    };
+
+    /**
+     * Handles an accounting record that may require an end-of-transaction lookback because its
+     * commit floor precedes the stream's scanned-from point. 'raisePosition' is the record's resume
+     * token, where a kickback is raised.
+     *
+     * A record at or after the resume point is live: within
+     * 'changeStreamEndOfTransactionMaxLookbackSeconds' it raises
+     * 'ChangeStreamEndOfTransactionBackfillRequired' and does not return; beyond it the transaction
+     * is abandoned (fatal for a 'required' stream, omitted for 'whenAvailable') and kAbandoned is
+     * returned so the caller does not track or emit it.
+     *
+     * A record below the resume point cannot be the completing record of a live event and never
+     * drives a lookback, but its transaction can still be live because its commit span can straddle
+     * the resume point. Every record of a transaction carries the same commit floor, so a floor at
+     * or after the scan start means the transaction's records were all scanned (kProceed); a floor
+     * before the scan start means an earlier record was not scanned and it cannot complete here
+     * (kSkipUnreconstructible).
+     */
+    LookbackOutcome _handleRequiredLookback(const EndOfTransactionControlEvent& controlEvent,
+                                            const Value& raisePosition);
+
+    /**
+     * Raises the internal 'ChangeStreamEndOfTransactionBackfillRequired' kickback that the router
+     * catches outside the pipeline to rebuild the stream from 'floor'. Does not return.
+     */
+    MONGO_COMPILER_NORETURN void _raiseBackfillRequired(Timestamp floor,
+                                                        const Value& raisePosition);
+
+    /**
      * Builds the executable form of '_userPipeline' into '_subExecPipeline'. A no-op when the
      * change stream has no user stages.
      */
@@ -255,6 +332,17 @@ private:
     // Whether the change stream was opened with 'showCommitTimestamp'. Controls whether the
     // synthesized event carries a 'commitTimestamp' field.
     const bool _showCommitTimestamp;
+
+    // The stream's resume point T0; only a commit entry at or after it is live.
+    Timestamp _resumePoint;
+
+    // The stream's resolved resume token; a completing record whose token sorts before it was
+    // already delivered. Absent when the stream has no resume option (unit tests).
+    boost::optional<ResumeTokenData> _resumeToken;
+
+    // The lowest timestamp the stream has scanned from: the backfilling start point when rebuilt
+    // for a lookback, otherwise T0. A live record whose commit floor precedes it needs a lookback.
+    Timestamp _scannedFrom;
 };
 
 }  // namespace mongo::exec::agg

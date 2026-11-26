@@ -54,6 +54,9 @@ describe("endOfTransaction for a sharded transaction", function () {
     let shard1Name;
 
     before(function () {
+        // Periodic noops advance each shard's high water mark, which a whole-cluster change
+        // stream (as exercised by the whole-cluster passthrough) needs before it will return
+        // events. Without them the streams opened by this test stall.
         st = new ShardingTest({
             shards: 2,
             rs: {

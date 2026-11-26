@@ -8,6 +8,7 @@ import {indexAccessOpsByName} from "jstests/libs/index_stats_utils.js";
 import {getLocalReadCount} from "jstests/libs/local_reads.js";
 import {it} from "jstests/libs/mochalite.js";
 import {getCollectionNameFromFullNamespace} from "jstests/libs/namespace_utils.js";
+import {Thread} from "jstests/libs/parallelTester.js";
 import {getFirstOplogEntry} from "jstests/replsets/rslib.js";
 import {removeShard} from "jstests/sharding/libs/remove_shard_util.js";
 import {isTimestamp} from "jstests/libs/timestamp_util.js";
@@ -1730,6 +1731,51 @@ export function withSession(conn, cb, options = {}) {
 }
 
 /**
+ * Starts a background thread that inserts one document with '_id: txnId' into 'coll' on each of the
+ * two given databases (one per shard) and commits with two-phase commit. Combined with the
+ * 'hangBeforeCommitingTxn' fail point on one shard, this makes the transaction's commit span
+ * straddle the point at which a change stream is opened.
+ *
+ * @param {string} host - The mongos host to connect to.
+ * @param {string} dbA - The database pinned to the first shard.
+ * @param {string} dbB - The database pinned to the second shard.
+ * @param {string} coll - The collection name to insert into on both databases.
+ * @param {object} [options]
+ * @param {number} [options.txnId=42] - The '_id' inserted into both collections.
+ * @returns {Thread} - The started thread; join it to wait for the commit to complete.
+ */
+export function startCommitSpanTransaction(host, dbA, dbB, coll, {txnId = 42} = {}) {
+    const txnThread = new Thread(
+        function (host, dbA, dbB, coll, txnId, withSession) {
+            withSession(
+                new Mongo(host),
+                (session) => {
+                    session.startTransaction({
+                        readConcern: {level: "snapshot"},
+                        writeConcern: {w: "majority"},
+                    });
+                    for (const dbName of [dbA, dbB]) {
+                        assert.commandWorked(
+                            session.getDatabase(dbName).getCollection(coll).insertOne({_id: txnId}),
+                        );
+                    }
+                    assert.commandWorked(session.commitTransaction_forTesting());
+                },
+                {causalConsistency: false},
+            );
+        },
+        host,
+        dbA,
+        dbB,
+        coll,
+        txnId,
+        withSession,
+    );
+    txnThread.start();
+    return txnThread;
+}
+
+/**
  * Helper function to add a new ReplSetTest shard into the cluster.
  */
 export function addShardToCluster(st, shardName, numNodes, rsNodeOptions) {
@@ -1881,12 +1927,7 @@ export const kBuiltShardCommandLogId = 10657554;
  * 3, which lets a test inspect the resume token and oplog scan start the router used for a shard.
  */
 export function shardCommandAttrsSince(conn, logOffset) {
-    return checkLog
-        .getGlobalLog(conn)
-        .slice(logOffset)
-        .map(tryParseJson)
-        .filter((entry) => entry !== null && entry.id === kBuiltShardCommandLogId)
-        .map((entry) => entry.attr);
+    return logEntriesSince(conn, logOffset, kBuiltShardCommandLogId).map((entry) => entry.attr);
 }
 
 /**
@@ -1909,6 +1950,18 @@ function tryParseJson(line) {
     } catch (e) {
         return null;
     }
+}
+
+/**
+ * Returns the parsed log entries with LOGV2 id 'logId' on 'conn' since 'logOffset'. Lines that are
+ * not valid JSON are skipped.
+ */
+function logEntriesSince(conn, logOffset, logId) {
+    return checkLog
+        .getGlobalLog(conn)
+        .slice(logOffset)
+        .map(tryParseJson)
+        .filter((entry) => entry !== null && entry.id === logId);
 }
 
 /**
@@ -1972,14 +2025,11 @@ export function awaitLogMessageCodes(conn, expectedCodes, fn, codeAssertionFnMap
  * `conn` since log offset `offsetBefore`.
  */
 function collectV2StageStateTransitions(conn, logOffset) {
-    return checkLog
-        .getGlobalLog(conn)
-        .slice(logOffset)
-        .map(tryParseJson)
-        .filter(
-            (e) => e !== null && e.id === V2TargeterLogCodes.kTopologyHandlerStageStateTransition,
-        )
-        .map((e) => ({from: e.attr.previous, to: e.attr.new}));
+    return logEntriesSince(
+        conn,
+        logOffset,
+        V2TargeterLogCodes.kTopologyHandlerStageStateTransition,
+    ).map((entry) => ({from: entry.attr.previous, to: entry.attr.new}));
 }
 
 /**

@@ -40,12 +40,16 @@ StatusWith<ClusterQueryResult> ClusterClientCursorMock::next() {
     auto out = std::move(_resultsQueue.front());
     _resultsQueue.pop();
 
-    if (!out.isOK()) {
-        return out.getStatus();
+    if (out.throwOnNext) {
+        uassertStatusOK(out.result.getStatus());
+    }
+
+    if (!out.result.isOK()) {
+        return out.result.getStatus();
     }
 
     ++_numReturnedSoFar;
-    return out.getValue();
+    return out.result.getValue();
 }
 
 BSONObj ClusterClientCursorMock::getOriginatingCommand() const {
@@ -61,11 +65,19 @@ bool ClusterClientCursorMock::partialResultsReturned() const {
 }
 
 std::size_t ClusterClientCursorMock::getNumRemotes() const {
-    MONGO_UNREACHABLE_TASSERT(11052360);
+    return 0;
 }
 
 BSONObj ClusterClientCursorMock::getPostBatchResumeToken() const {
-    MONGO_UNREACHABLE_TASSERT(11052361);
+    return _postBatchResumeToken;
+}
+
+void ClusterClientCursorMock::setPostBatchResumeToken(BSONObj resumeToken) {
+    _postBatchResumeToken = std::move(resumeToken);
+}
+
+void ClusterClientCursorMock::setOriginatingCommand(BSONObj originatingCommand) {
+    _originatingCommand = std::move(originatingCommand);
 }
 
 long long ClusterClientCursorMock::getNumReturnedSoFar() const {
@@ -90,6 +102,14 @@ bool ClusterClientCursorMock::usesChangeStreamV2ShardTargeting() const {
 
 bool ClusterClientCursorMock::requiresEndOfTransaction() const {
     return false;
+}
+
+int ClusterClientCursorMock::getEndOfTransactionRebuildCount() const {
+    return _endOfTransactionRebuildCount;
+}
+
+void ClusterClientCursorMock::setEndOfTransactionRebuildCount(int count) {
+    _endOfTransactionRebuildCount = count;
 }
 
 void ClusterClientCursorMock::setLastUseDate(Date_t now) {
@@ -133,7 +153,7 @@ bool ClusterClientCursorMock::isTailableAndAwaitData() const {
 }
 
 void ClusterClientCursorMock::queueResult(ClusterQueryResult&& result) {
-    _resultsQueue.push({std::move(result)});
+    _resultsQueue.push({std::move(result), false});
 }
 
 bool ClusterClientCursorMock::remotesExhausted() const {
@@ -149,11 +169,19 @@ bool ClusterClientCursorMock::hasBeenKilled() const {
 }
 
 void ClusterClientCursorMock::queueError(Status status) {
-    _resultsQueue.push({status});
+    _resultsQueue.push({status, false});
+}
+
+void ClusterClientCursorMock::queueThrownError(Status status) {
+    _resultsQueue.push({status, true});
 }
 
 Status ClusterClientCursorMock::setAwaitDataTimeout(Milliseconds awaitDataTimeout) {
     MONGO_UNREACHABLE_TASSERT(11052362);
+}
+
+boost::optional<Milliseconds> ClusterClientCursorMock::getAwaitDataTimeout_forTest() const {
+    MONGO_UNREACHABLE_TASSERT(13878211);
 }
 
 boost::optional<LogicalSessionId> ClusterClientCursorMock::getLsid() const {
@@ -186,6 +214,18 @@ bool ClusterClientCursorMock::shouldOmitDiagnosticInformation() const {
 
 std::unique_ptr<query_stats::Key> ClusterClientCursorMock::takeKey() {
     return nullptr;
+}
+
+ClusterClientCursor::LifetimeMetrics ClusterClientCursorMock::takeLifetimeMetrics() {
+    auto metrics = takeBaseLifetimeMetrics();
+    metrics.numReturnedSoFar = _numReturnedSoFar;
+    _numReturnedSoFar = 0;
+    return metrics;
+}
+
+void ClusterClientCursorMock::addLifetimeMetrics(const LifetimeMetrics& metrics) {
+    addBaseLifetimeMetrics(metrics);
+    _numReturnedSoFar += metrics.numReturnedSoFar;
 }
 
 }  // namespace mongo

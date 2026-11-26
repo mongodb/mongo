@@ -10,16 +10,22 @@
 #include "mongo/db/exec/document_value/value.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/change_stream.h"
+#include "mongo/db/pipeline/change_stream_end_of_transaction_backfill_required_info.h"
 #include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source_change_stream.h"
 #include "mongo/db/pipeline/document_source_change_stream_end_of_transaction.h"
 #include "mongo/db/pipeline/pipeline.h"
+#include "mongo/db/query/query_knob_descriptors_execution.h"
 #include "mongo/idl/idl_parser.h"
+#include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/str.h"
 
 #include <algorithm>
+#include <compare>
 #include <deque>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -27,6 +33,8 @@
 #include <utility>
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
+
+#define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
 namespace mongo {
 
@@ -45,6 +53,9 @@ boost::intrusive_ptr<exec::agg::Stage> documentSourceChangeStreamEndOfTransactio
 }
 
 namespace exec::agg {
+
+// Forces the backfill kickback on every accounting control event.
+MONGO_FAIL_POINT_DEFINE(changeStreamEndOfTransactionForceBackfill);
 
 REGISTER_AGG_STAGE_MAPPING(_internalChangeStreamEndOfTransaction,
                            DocumentSourceChangeStreamEndOfTransaction::id,
@@ -112,6 +123,19 @@ std::map<std::string, std::set<ShardId>> parseParticipantMap(
         }
     }
     return participants;
+}
+
+// Returns whether the resume token 'a' sorts strictly after 'b' by stream position. Used to break
+// ties between accounting records that share a cluster time so the completing record does not
+// depend on arrival order. Tokens with different versions are incomparable; fall back to the raw
+// encoding so the choice stays deterministic.
+bool resumeTokenSortsAfter(const Value& a, const Value& b) {
+    const auto cmp = ResumeToken::parse(a.getDocument()).getData() <=>
+        ResumeToken::parse(b.getDocument()).getData();
+    if (cmp != std::partial_ordering::unordered) {
+        return cmp == std::partial_ordering::greater;
+    }
+    return Value::compare(a, b, nullptr) > 0;
 }
 }  // namespace
 
@@ -223,8 +247,15 @@ std::set<ShardId> EndOfTransactionAggregator::_expectedShardsForWatchedScope(
     MONGO_UNREACHABLE_TASSERT(13766911);
 }
 
-boost::optional<EndOfTransactionControlEvent> EndOfTransactionAggregator::tryCompleteTransaction(
-    const EndOfTransactionControlEvent& controlEvent) {
+bool EndOfTransactionAggregator::isFromWatchedScopeParticipant(
+    const EndOfTransactionScopes& scopes) const {
+    // The record's shardId must be a participant of the watched scope; a shard that wrote only
+    // other collections is not, even though its record names them.
+    return _expectedShardsForWatchedScope(scopes).contains(scopes.shardId);
+}
+
+boost::optional<CompletedEndOfTransaction> EndOfTransactionAggregator::tryCompleteTransaction(
+    const EndOfTransactionControlEvent& controlEvent, const Value& sortKey) {
     // Only track transactions whose metadata references the watched scope. A transaction that does
     // not touch the scope can never complete for it, so it must not create an entry. The shard
     // withholds accounting records for scopes it does not cover, so a record that reaches the
@@ -254,9 +285,18 @@ boost::optional<EndOfTransactionControlEvent> EndOfTransactionAggregator::tryCom
     auto& entry = it->second;
     entry.expected = std::move(expected);
     entry.seen.insert(controlEvent.scopes.shardId);
-    // Accounting records are delivered in ascending (clusterTime, txnOpIndex) order, so the record
-    // observed last carries the largest commit-entry timestamp.
-    entry.completingRecord = controlEvent;
+    // The accounting records of a transaction are not guaranteed to arrive in ascending
+    // (clusterTime, txnOpIndex) order, so keep the record with the largest commit-entry timestamp
+    // rather than the last one observed. The synthesized event must sort at or after the resume
+    // point, which requires the largest timestamp; a smaller one would suppress a live event. When
+    // two records share a cluster time, the one with the larger stream position (sort key) wins, so
+    // the choice stays independent of arrival order.
+    if (inserted || controlEvent.clusterTime > entry.completingRecord.clusterTime ||
+        (controlEvent.clusterTime == entry.completingRecord.clusterTime &&
+         resumeTokenSortsAfter(sortKey, entry.completingSortKey))) {
+        entry.completingRecord = controlEvent;
+        entry.completingSortKey = sortKey;
+    }
 
     // The transaction is complete for the watched scope once every expected participant has been
     // observed. Membership is set-based, so a re-observed record for the same shard is idempotent.
@@ -265,10 +305,19 @@ boost::optional<EndOfTransactionControlEvent> EndOfTransactionAggregator::tryCom
         return boost::none;
     }
 
-    auto result = std::move(entry.completingRecord);
+    CompletedEndOfTransaction result{std::move(entry.completingRecord),
+                                     std::move(entry.completingSortKey)};
     _entries.erase(key);
     change_stream::endOfTransactionSynthesisTransactionsTracked().add(-1);
     return result;
+}
+
+void EndOfTransactionAggregator::dropTransaction(const LogicalSessionId& lsid,
+                                                 TxnNumber txnNumber) {
+    // Undo the gauge increment from tracking; otherwise it stays inflated until restart.
+    if (_entries.erase(EndOfTransactionTxnId{lsid, txnNumber}) > 0) {
+        change_stream::endOfTransactionSynthesisTransactionsTracked().add(-1);
+    }
 }
 
 ChangeStreamEndOfTransactionStage::ChangeStreamEndOfTransactionStage(
@@ -283,6 +332,20 @@ ChangeStreamEndOfTransactionStage::ChangeStreamEndOfTransactionStage(
                           pExpCtx->getChangeStreamSpec()->getShowExpandedEvents()),
       _showCommitTimestamp(pExpCtx->getChangeStreamSpec() &&
                            pExpCtx->getChangeStreamSpec()->getShowCommitTimestamp()) {
+    // A bare spec (unit tests) leaves no resume point; production always resolves one.
+    const auto& spec = pExpCtx->getChangeStreamSpec();
+    if (spec &&
+        (spec->getResumeAfter() || spec->getStartAfter() || spec->getStartAtOperationTime())) {
+        _resumeToken = change_stream::resolveResumeTokenFromSpec(pExpCtx, *spec);
+        _resumePoint = _resumeToken->clusterTime;
+    } else {
+        _resumeToken = boost::none;
+        _resumePoint = Timestamp();
+    }
+    _scannedFrom = (spec && spec->getBackfillingStartAtOperationTime())
+        ? *spec->getBackfillingStartAtOperationTime()
+        : _resumePoint;
+
     _buildSubPipeline();
 }
 
@@ -389,11 +452,121 @@ GetNextResult ChangeStreamEndOfTransactionStage::doGetNext() {
     }
 }
 
+ChangeStreamEndOfTransactionStage::LookbackOutcome
+ChangeStreamEndOfTransactionStage::_handleRequiredLookback(
+    const EndOfTransactionControlEvent& controlEvent, const Value& raisePosition) {
+    if (!_aggregator.isFromWatchedScopeParticipant(controlEvent.scopes)) {
+        return LookbackOutcome::kProceed;
+    }
+
+    // A coordinated transaction's commit entry always carries the transaction's commit timestamp
+    // (required for prepared commits); it is the stable lower bound on the oplog timestamps of the
+    // transaction's commit entries and therefore the lookback floor.
+    tassert(13878251,
+            "accounting control event is missing its commit timestamp",
+            controlEvent.commitTimestamp.has_value());
+    const Timestamp floor = *controlEvent.commitTimestamp;
+
+    // A record at or after the resume point is live; a record below it is history.
+    const bool recordIsLive = controlEvent.clusterTime >= _resumePoint;
+
+    // Test-only fail point: force the backfill kickback on a live record, even when no lookback is
+    // otherwise needed.
+    if (recordIsLive && MONGO_unlikely(changeStreamEndOfTransactionForceBackfill.shouldFail())) {
+        _raiseBackfillRequired(floor, raisePosition);
+    }
+
+    // All of a transaction's records share its commit floor, a lower bound on its commit entries. A
+    // floor at or after the scan start means every entry was scanned, so the transaction completes
+    // here and needs no lookback; a floor before the scan start means the participant set can only
+    // be reconstructed by looking back to the floor.
+    const bool needsLookback = floor < _scannedFrom;
+    if (!needsLookback) {
+        return LookbackOutcome::kProceed;
+    }
+
+    // A lookback only helps a live record. A record below the resume point cannot be the completing
+    // record of a live event, and its transaction is reconstructed by the rebuild that its
+    // at-or-after-resume record triggers, so skip it rather than track it until the stream closes.
+    if (!recordIsLive) {
+        _aggregator.dropTransaction(controlEvent.lsid, controlEvent.txnNumber);
+        return LookbackOutcome::kSkipUnreconstructible;
+    }
+
+    // The record is live and needs a lookback. Refuse it when the lookback lies further behind the
+    // resume point than the configured maximum distance. Only the floor decides this, so a record
+    // within the distance always drives a lookback, even after another floor was refused: an
+    // in-range transaction must not be lost because an unrelated out-of-range one was refused
+    // first.
+    const auto maxLookbackSeconds =
+        pExpCtx->getQueryKnobConfiguration().getChangeStreamEndOfTransactionMaxLookbackSeconds();
+    const bool lookbackExceedsMaxDistance = maxLookbackSeconds < std::numeric_limits<int>::max() &&
+        (_resumePoint.getSecs() - floor.getSecs()) > static_cast<unsigned>(maxLookbackSeconds);
+
+    if (lookbackExceedsMaxDistance) {
+        change_stream::endOfTransactionLookbackDistanceExceeded().add(1);
+
+        const auto& spec = pExpCtx->getChangeStreamSpec();
+        if (spec && change_stream::isEndOfTransactionRequired(*spec)) {
+            uasserted(ErrorCodes::ChangeStreamFatalError,
+                      "The end-of-transaction lookback required to reconstruct a transaction "
+                      "exceeds the maximum configured lookback distance "
+                      "('changeStreamEndOfTransactionMaxLookbackSeconds'), so the stream cannot "
+                      "produce its endOfTransaction event");
+        }
+
+        // 'whenAvailable': abandon the transaction and omit its event. Drop any entry already
+        // tracked for it: this record is skipped, so the entry can never complete and must not
+        // linger until the cursor closes.
+        _aggregator.dropTransaction(controlEvent.lsid, controlEvent.txnNumber);
+        LOGV2_DEBUG(13878230,
+                    1,
+                    "Refusing an end-of-transaction lookback that exceeds the maximum configured "
+                    "lookback distance; abandoning the transaction",
+                    "resumePoint"_attr = _resumePoint,
+                    "backfillFloor"_attr = floor,
+                    "maxLookbackSeconds"_attr = maxLookbackSeconds);
+        return LookbackOutcome::kAbandoned;
+    }
+
+    // Within range: kick back so the router rebuilds the stream from 'floor'.
+    _raiseBackfillRequired(floor, raisePosition);
+}
+
+MONGO_COMPILER_NORETURN void ChangeStreamEndOfTransactionStage::_raiseBackfillRequired(
+    Timestamp floor, const Value& raisePosition) {
+    // The router catches this kickback outside the pipeline and rebuilds the stream from 'floor'.
+    uassertStatusOK(Status(ChangeStreamEndOfTransactionBackfillRequiredInfo(
+                               floor, raisePosition.getDocument().toBson()),
+                           "End-of-transaction lookback required"));
+    MONGO_UNREACHABLE_TASSERT(13878231);
+}
+
 boost::optional<Document> ChangeStreamEndOfTransactionStage::_handleAccountingControlEvent(
     const Document& controlEvent) {
-    auto synthesized = _aggregator.tryCompleteTransaction(
-        EndOfTransactionControlEvent::createFromDocument(controlEvent));
+    auto parsed = EndOfTransactionControlEvent::createFromDocument(controlEvent);
+    if (_handleRequiredLookback(parsed, controlEvent.metadata().getSortKey()) !=
+        LookbackOutcome::kProceed) {
+        // The lookback was refused, or the record cannot complete within the current scan: do not
+        // track or emit the transaction.
+        return boost::none;
+    }
+    auto synthesized =
+        _aggregator.tryCompleteTransaction(parsed, controlEvent.metadata().getSortKey());
     if (!synthesized) {
+        return boost::none;
+    }
+
+    // A lookback rebuild re-scans records below the resume point, so a bystander transaction that
+    // completed there is tracked and completed even though it was already delivered; do not emit it
+    // or advance the post-batch resume token. Such a record cannot be skipped earlier: it may
+    // belong to a live transaction that straddles the resume point. Equal cluster times fall back
+    // to full token ordering (see '_isBeforeResumePoint').
+    if (synthesized->record.clusterTime < _resumePoint) {
+        return boost::none;
+    }
+    if (synthesized->record.clusterTime == _resumePoint && _resumeToken &&
+        _isBeforeResumePoint(synthesized->sortKey)) {
         return boost::none;
     }
 
@@ -401,8 +574,8 @@ boost::optional<Document> ChangeStreamEndOfTransactionStage::_handleAccountingCo
     // change-stream control metadata nor the internal accounting metadata. Its resume token is the
     // completing record's token, which is also used as the sort key so the results merger can
     // advance the post-batch resume token to the event's token.
-    Document event = synthesized->toDocument(
-        controlEvent.metadata().getSortKey(), _showExpandedEvents, _showCommitTimestamp);
+    Document event = synthesized->record.toDocument(
+        synthesized->sortKey, _showExpandedEvents, _showCommitTimestamp);
 
     // Re-apply the user pipeline stages. An event filtered out by the user stages is not emitted
     // and does not advance the post-batch resume token.
@@ -416,6 +589,18 @@ boost::optional<Document> ChangeStreamEndOfTransactionStage::_handleAccountingCo
     _pbrtAdvancer(*userResult);
     change_stream::eventEndOfTransactionEmitted().add(1);
     return userResult;
+}
+
+bool ChangeStreamEndOfTransactionStage::_isBeforeResumePoint(const Value& sortKey) const {
+    tassert(13878250, "expected a resume point", _resumeToken.has_value());
+    // Compare by stream position (ResumeTokenData::compareStreamPosition), not by the raw '_data'
+    // encoding, whose token version is ordered before the event identity and must not decide the
+    // order at equal cluster times. An endOfTransaction stream uses resume token format 2+ for the
+    // client's token and the tokens it generates (SERVER-139443), so the two always share the
+    // eventIdentifier layout and the ordering is total; an unsplit token sorts before the client's
+    // fragment token and is history too.
+    const auto controlToken = ResumeToken::parse(sortKey.getDocument()).getData();
+    return (controlToken <=> *_resumeToken) == std::partial_ordering::less;
 }
 
 }  // namespace exec::agg

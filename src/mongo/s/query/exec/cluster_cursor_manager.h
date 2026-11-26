@@ -201,9 +201,19 @@ public:
          * owned after this method completes.
          *
          * If 'Exhausted' is passed, the manager will de-register and destroy the cursor after it
-         * is returned.
+         * is returned, or when a concurrent failed rebuild marked it for removal on return.
+         *
+         * Returns true if the cursor was destroyed by this call, false if it remains registered.
          */
-        void returnCursor(CursorState cursorState);
+        bool returnCursor(CursorState cursorState);
+
+        /**
+         * Drops the underlying cursor but leaves its entry registered and in-use, so a concurrent
+         * killCursors or getMore finds it in-use rather than as CursorNotFound. A later
+         * registration that reuses the same id overwrites the entry; afterwards the PinnedCursor
+         * owns no cursor.
+         */
+        void detachCursorKeepingEntry();
 
         /**
          * Returns the cursor id for the underlying cursor, or zero if no cursor is owned.
@@ -256,7 +266,8 @@ public:
                     boost::optional<UserName> authenticatedUser,
                     UUID clientUUID,
                     boost::optional<OperationKey> opKey,
-                    NamespaceString nss)
+                    NamespaceString nss,
+                    OperationContext* registrationOwner)
             : _cursor(std::move(cursor)),
               _cursorType(cursorType),
               _cursorLifetime(cursorLifetime),
@@ -266,7 +277,8 @@ public:
               _opKey(std::move(opKey)),
               _nss(std::move(nss)),
               _originatingClient(std::move(clientUUID)),
-              _authenticatedUser(std::move(authenticatedUser)) {
+              _authenticatedUser(std::move(authenticatedUser)),
+              _registrationOwner(registrationOwner) {
             tassert(11052335, "Expected CursorEntry to own a cursor", _cursor);
         }
 
@@ -322,14 +334,22 @@ public:
          * nullptr for opCtx. Ownership of the cursor is given to the returned
          * ClusterClientCursorGuard; callers that want to assume ownership over the cursor directly
          * must unpack the cursor from the returned guard.
+         *
+         * 'pinsSinceRegistration' should be false for a command that only touches the cursor
+         * without taking it over (for example 'releaseMemory'), so a failed change stream rebuild
+         * does not treat the replacement as adopted and leave it registered.
          */
         ClusterClientCursorGuard releaseCursor(OperationContext* opCtx,
-                                               std::string_view commandName = "") {
+                                               std::string_view commandName = "",
+                                               bool pinsSinceRegistration = true) {
             invariant(!_operationUsingCursor);
             tassert(11052336, "Expected CursorEntry to own a cursor", _cursor);
             invariant(opCtx);
             _operationUsingCursor = opCtx;
             _commandUsingCursor = std::string{commandName};
+            if (pinsSinceRegistration) {
+                _pinnedSinceRegistration = true;
+            }
             return ClusterClientCursorGuard(opCtx, std::move(_cursor));
         }
 
@@ -343,6 +363,58 @@ public:
 
         OperationContext* getOperationUsingCursor() const {
             return _operationUsingCursor;
+        }
+
+        /**
+         * An entry checked out by an operation owns no cursor until the operation returns it.
+         */
+        bool ownsCursor() const {
+            return static_cast<bool>(_cursor);
+        }
+
+        /**
+         * Distinguishes a rebuild replacement some operation pinned and returned from one that was
+         * never pinned.
+         */
+        bool pinnedSinceRegistration() const {
+            return _pinnedSinceRegistration;
+        }
+
+        /**
+         * The operation that registered the cursor currently held by this entry. A transparent
+         * rebuild overwrites its placeholder in place under the same id, so this records whose
+         * replacement the entry holds and lets 'removeDetachedPlaceholder' remove only the calling
+         * operation's replacement.
+         */
+        OperationContext* getRegistrationOwner() const {
+            return _registrationOwner;
+        }
+
+        /**
+         * Set when a transparent rebuild failed while another operation was using the replacement
+         * without taking it over, so that return does not leave it registered.
+         */
+        void markRemoveOnReturn() {
+            _removeOnReturn = true;
+        }
+
+        bool removeOnReturn() const {
+            return _removeOnReturn;
+        }
+
+        /**
+         * A kill requested for the cursor while an operation was using it. Recorded on the entry so
+         * it survives the in-place replacement a transparent rebuild registers under the same id:
+         * the operation holding the cursor may never return it (for example, a rebuild that loses
+         * its re-checkout to a concurrent getMore), so whoever returns the replacement must still
+         * close it.
+         */
+        bool killRequested() const {
+            return _killRequested;
+        }
+
+        void markKillRequested() {
+            _killRequested = true;
         }
 
         std::string_view getCommandUsingCursor() const {
@@ -397,6 +469,24 @@ public:
         std::string _commandUsingCursor;
 
         /**
+         * Distinguishes a rebuild replacement that another operation pinned and returned from one
+         * that was never pinned.
+         */
+        bool _pinnedSinceRegistration = false;
+
+        /**
+         * Set when a transparent rebuild failed while another operation was using the replacement
+         * without taking it over; the entry is removed when that operation returns the cursor.
+         */
+        bool _removeOnReturn = false;
+
+        /**
+         * Set when a kill was requested for the cursor while an operation was using it. Carried
+         * onto an in-place rebuild replacement so the kill is not lost when the entry is replaced.
+         */
+        bool _killRequested = false;
+
+        /**
          * The UUID of the Client that opened the cursor.
          */
         UUID _originatingClient;
@@ -405,6 +495,13 @@ public:
          * The set of users authorized to use this cursor.
          */
         boost::optional<UserName> _authenticatedUser;
+
+        /**
+         * The operation that registered the entry's current cursor. Set on registration, including
+         * the in-place replacement a transparent rebuild registers under the same id. Only that
+         * operation may remove an unpinned replacement.
+         */
+        OperationContext* _registrationOwner = nullptr;
     };
 
     /**
@@ -476,6 +573,9 @@ public:
      *
      * This method updates the 'last active' time associated with the cursor to the current time.
      *
+     * 'pinsSinceRegistration' should be false for a command that only touches the cursor without
+     * taking it over (for example 'releaseMemory'); see CursorEntry::releaseCursor().
+     *
      * Does not block.
      */
     enum AuthCheck { kCheckSession = true, kNoCheckSession = false };
@@ -484,7 +584,8 @@ public:
                                             OperationContext* opCtx,
                                             std::function<Status(T)> authChecker,
                                             AuthCheck checkSessionAuth = kCheckSession,
-                                            std::string_view commandName = "");
+                                            std::string_view commandName = "",
+                                            bool pinsSinceRegistration = true);
 
     /**
      * Moves the given cursor to the 'pinned' state, and transfers ownership of the cursor to the
@@ -526,6 +627,19 @@ public:
      * May block waiting for other threads to finish, but does not block on the network.
      */
     Status killCursor(OperationContext* opCtx, CursorId cursorId);
+
+    /**
+     * Cleans up the entry a transparent in-place rebuild left under 'cursorId' after the rebuilding
+     * getMore failed; 'opCtx' must be the operation that detached the cursor. This is a generic
+     * cursor-manager facility for any transparent in-place rebuild, not specific to change streams
+     * or end-of-transaction rebuilds. Removes the placeholder if no replacement was registered, and
+     * kills and removes an idle replacement no operation pinned. A replacement another operation
+     * adopted is left registered; one that only touched it (for example 'releaseMemory') is told to
+     * remove it on return. A replacement another operation registered under the same id is left
+     * untouched whether it is idle or in use: only the operation that registered an unpinned
+     * replacement may remove it or mark it for removal on return.
+     */
+    void removeDetachedPlaceholder(OperationContext* opCtx, CursorId cursorId);
 
     /**
      * Same as 'killCursor' but with an 'authChecker' callback that can be used to recheck
@@ -596,12 +710,14 @@ private:
      *
      * If 'isReleaseMemory' is true the last use date and last active will not be updated.
      *
+     * Returns true if the cursor was destroyed by this call, false if it remains registered.
+     *
      * Thread-safe.
      *
      * Intentionally private.  Clients should use public methods on PinnedCursor to check a cursor
      * back in.
      */
-    void checkInCursor(std::unique_ptr<ClusterClientCursor> cursor,
+    bool checkInCursor(std::unique_ptr<ClusterClientCursor> cursor,
                        CursorId cursorId,
                        CursorState cursorState,
                        bool isReleaseMemory = false);
@@ -625,6 +741,17 @@ private:
      * Allocates a new cursor id (a positive 64 bit number) that is not already in use.
      */
     CursorId _allocateCursorId();
+
+    /**
+     * Resolves the id to register the next cursor under. Consumes a forced id set by
+     * 'setForcedCursorId', if any, and returns the iterator of an existing placeholder entry the
+     * replacement must overwrite in place (or 'end()' when there is none). Otherwise allocates a
+     * fresh, unused id.
+     *
+     * Not thread-safe.
+     */
+    std::pair<CursorId, CursorEntryMap::iterator> _resolveRegistrationCursorId(
+        WithLock, OperationContext* opCtx);
 
     /**
      * De-registers the given cursor, and returns an owned pointer to the underlying
@@ -697,5 +824,23 @@ struct ClusterCursorManager::AuthzCheckPolicy<KillCursorAuthzCheckFnInputType> {
         return authChecker({entry->getNamespace(), entry->getAuthenticatedUser()});
     }
 };
+
+/**
+ * Forces the next 'registerCursor' on this operation context to use 'cursorId' instead of a fresh
+ * id, so a caller that must preserve an existing cursor id (for example a change stream rebuild)
+ * keeps the id the client already knows. Cleared by that registration.
+ */
+void setForcedCursorId(OperationContext* opCtx, CursorId cursorId);
+
+/**
+ * Clears any override set by 'setForcedCursorId'. Must be called once the caller is done so an
+ * unconsumed override cannot be picked up by a later registration on the same operation context.
+ */
+void clearForcedCursorId(OperationContext* opCtx);
+
+/**
+ * Consumes and returns any override set by 'setForcedCursorId', or boost::none when there is none.
+ */
+boost::optional<CursorId> takeForcedCursorId(OperationContext* opCtx);
 
 }  // namespace mongo

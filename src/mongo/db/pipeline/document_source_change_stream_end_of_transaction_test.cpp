@@ -19,6 +19,7 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/change_stream.h"
 #include "mongo/db/pipeline/change_stream_constants.h"
+#include "mongo/db/pipeline/change_stream_end_of_transaction_backfill_required_info.h"
 #include "mongo/db/pipeline/change_stream_pipeline_helpers.h"
 #include "mongo/db/pipeline/change_stream_reader_builder_mock.h"
 #include "mongo/db/pipeline/change_stream_stage_test_fixture.h"
@@ -27,7 +28,9 @@
 #include "mongo/db/pipeline/optimization/optimize.h"
 #include "mongo/db/pipeline/pipeline.h"
 #include "mongo/db/pipeline/pipeline_factory.h"
+#include "mongo/db/pipeline/resume_token.h"
 #include "mongo/db/pipeline/split_pipeline.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/query_shape/serialization_options.h"
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/otel/metrics/metric_names.h"
@@ -91,6 +94,82 @@ Document makeAccountingControlEvent(const BSONObj& lsid,
     event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
     event.append("clusterTime", ts);
     event.append("wallTime", Date_t());
+    // A coordinated transaction's commit entry always carries its commit timestamp; default it to
+    // the record's cluster time so the helper mirrors the production shape.
+    event.append("commitTimestamp", commitTimestamp.value_or(ts));
+    event.append("lsid", lsid);
+    event.append("txnNumber", txnNumber);
+    event.append("endOfTransactionScopes", scopes);
+    return makeControlEvent(Document(event.obj()),
+                            DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
+                            Value(Document(BSON("_data" << "resume-token"))));
+}
+
+// Builds an accounting control event with resume token 'resumeToken' and a matching cluster time,
+// as in production.
+Document makeAccountingControlEventWithResumeToken(const BSONObj& lsid,
+                                                   std::string_view shardId,
+                                                   const Document& resumeToken,
+                                                   long long txnNumber = 7) {
+    const Timestamp ts = ResumeToken::parse(resumeToken).getClusterTime();
+    const BSONObj scopes =
+        BSON("shardId" << shardId << "collectionParticipants"
+                       << BSON("unittests.change_stream" << BSON_ARRAY(0 << 1))
+                       << "databaseParticipants" << BSON("unittests" << BSON_ARRAY(0 << 1))
+                       << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
+    BSONObjBuilder event;
+    event.append("_id", resumeToken.toBson());
+    event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
+    event.append("clusterTime", ts);
+    event.append("wallTime", Date_t());
+    event.append("commitTimestamp", ts);
+    event.append("lsid", lsid);
+    event.append("txnNumber", txnNumber);
+    event.append("endOfTransactionScopes", scopes);
+    return makeControlEvent(Document(event.obj()),
+                            DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
+                            Value(resumeToken));
+}
+
+// Builds an accounting control event that carries an explicit cross-shard commit timestamp (the
+// lookback floor).
+Document makeAccountingControlEventWithCommitTimestamp(const BSONObj& lsid,
+                                                       std::string_view shardId,
+                                                       Timestamp ts,
+                                                       Timestamp commitTimestamp,
+                                                       long long txnNumber = 7) {
+    const BSONObj scopes =
+        BSON("shardId" << shardId << "collectionParticipants"
+                       << BSON("unittests.change_stream" << BSON_ARRAY(0 << 1))
+                       << "databaseParticipants" << BSON("unittests" << BSON_ARRAY(0 << 1))
+                       << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
+    const BSONObj event =
+        BSON("_id" << BSON("_data" << "resume-token") << "operationType"
+                   << DocumentSourceChangeStream::kEndOfTransactionOpType << "clusterTime" << ts
+                   << "wallTime" << Date_t() << "lsid" << lsid << "txnNumber" << txnNumber
+                   << "commitTimestamp" << commitTimestamp << "endOfTransactionScopes" << scopes);
+    return makeControlEvent(Document(event),
+                            DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
+                            Value(Document(BSON("_data" << "resume-token"))));
+}
+
+// Builds an accounting control event whose metadata references a collection other than the watched
+// one, so the record is irrelevant to the stream.
+Document makeAccountingControlEventForUnwatchedScope(
+    const BSONObj& lsid,
+    std::string_view shardId,
+    Timestamp ts,
+    long long txnNumber = 7,
+    boost::optional<Timestamp> commitTimestamp = boost::none) {
+    const BSONObj scopes =
+        BSON("shardId" << shardId << "collectionParticipants"
+                       << BSON("someotherdb.someothercoll" << BSON_ARRAY(0 << 1))
+                       << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
+    BSONObjBuilder event;
+    event.append("_id", BSON("_data" << "resume-token"));
+    event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
+    event.append("clusterTime", ts);
+    event.append("wallTime", Date_t());
     if (commitTimestamp) {
         event.append("commitTimestamp", *commitTimestamp);
     }
@@ -102,45 +181,31 @@ Document makeAccountingControlEvent(const BSONObj& lsid,
                             Value(Document(BSON("_data" << "resume-token"))));
 }
 
-// Builds an accounting control event whose metadata references a collection other than the watched
-// one, so the record is irrelevant to the stream.
-Document makeAccountingControlEventForUnwatchedScope(const BSONObj& lsid,
-                                                     std::string_view shardId,
-                                                     Timestamp ts,
-                                                     long long txnNumber = 7) {
-    const BSONObj scopes =
-        BSON("shardId" << shardId << "collectionParticipants"
-                       << BSON("someotherdb.someothercoll" << BSON_ARRAY(0 << 1))
-                       << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
-    const BSONObj event =
-        BSON("_id" << BSON("_data" << "resume-token") << "operationType"
-                   << DocumentSourceChangeStream::kEndOfTransactionOpType << "clusterTime" << ts
-                   << "wallTime" << Date_t() << "lsid" << lsid << "txnNumber" << txnNumber
-                   << "endOfTransactionScopes" << scopes);
-    return makeControlEvent(Document(event),
-                            DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
-                            Value(Document(BSON("_data" << "resume-token"))));
-}
-
 // Builds an accounting control event for a transaction that wrote the watched collection only on
 // 'shardA' and a different collection on 'shardB'. The metadata names the watched scope, but the
 // reporting shard is not one of its participants. A shard withholds such a record, so the event is
 // constructed directly to exercise the router's defensive guard against it.
-Document makeAccountingControlEventWatchedScopeOnShardA(const BSONObj& lsid,
-                                                        std::string_view shardId,
-                                                        Timestamp ts,
-                                                        long long txnNumber = 7) {
+Document makeAccountingControlEventWatchedScopeOnShardA(
+    const BSONObj& lsid,
+    std::string_view shardId,
+    Timestamp ts,
+    long long txnNumber = 7,
+    boost::optional<Timestamp> commitTimestamp = boost::none) {
     const BSONObj scopes =
         BSON("shardId" << shardId << "collectionParticipants"
                        << BSON("unittests.change_stream" << BSON_ARRAY(0) << "otherdb.othercoll"
                                                          << BSON_ARRAY(1))
                        << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
-    const BSONObj event =
-        BSON("_id" << BSON("_data" << "resume-token") << "operationType"
-                   << DocumentSourceChangeStream::kEndOfTransactionOpType << "clusterTime" << ts
-                   << "wallTime" << Date_t() << "lsid" << lsid << "txnNumber" << txnNumber
-                   << "endOfTransactionScopes" << scopes);
-    return makeControlEvent(Document(event),
+    BSONObjBuilder event;
+    event.append("_id", BSON("_data" << "resume-token"));
+    event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
+    event.append("clusterTime", ts);
+    event.append("wallTime", Date_t());
+    event.append("commitTimestamp", commitTimestamp.value_or(ts));
+    event.append("lsid", lsid);
+    event.append("txnNumber", txnNumber);
+    event.append("endOfTransactionScopes", scopes);
+    return makeControlEvent(Document(event.obj()),
                             DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
                             Value(Document(BSON("_data" << "resume-token"))));
 }
@@ -306,8 +371,8 @@ Document makeEndOfTransactionControlEvent(ChangeStreamType scope,
     const BSONObj event =
         BSON("_id" << BSON("_data" << "resume-token") << "operationType"
                    << DocumentSourceChangeStream::kEndOfTransactionOpType << "clusterTime" << ts
-                   << "wallTime" << Date_t() << "lsid" << lsid.toBSON() << "txnNumber" << txnNumber
-                   << "endOfTransactionScopes" << scopes.obj());
+                   << "wallTime" << Date_t() << "commitTimestamp" << ts << "lsid" << lsid.toBSON()
+                   << "txnNumber" << txnNumber << "endOfTransactionScopes" << scopes.obj());
     return makeControlEvent(Document(event),
                             DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
                             Value(Document(BSON("_data" << "resume-token"))));
@@ -497,15 +562,18 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionScopesIgnoreInvalidShardIndexes) {
               (std::map<std::string, std::set<ShardId>>{{"db", {ShardId("shardC")}}}));
 }
 
-TEST_F(ChangeStreamStageTest, EndOfTransactionControlEventWithoutAccountingMetadataTasserts) {
+DEATH_TEST_REGEX_F(ChangeStreamStageTestDeathTest,
+                   EndOfTransactionControlEventWithoutAccountingMetadataTasserts,
+                   "Tripwire assertion.*13766915") {
     // An accounting control event must carry the 'endOfTransactionScopes' metadata.
     const BSONObj event =
         BSON("_id" << BSON("_data" << "resume-token") << "operationType"
                    << DocumentSourceChangeStream::kEndOfTransactionOpType << "clusterTime"
                    << Timestamp(100, 5) << "wallTime" << Date_t::fromMillisSinceEpoch(42) << "lsid"
                    << testLsid().toBSON() << "txnNumber" << 7LL);
-    ASSERT_TASSERT_CODE(EndOfTransactionControlEvent::createFromDocument(Document(event)),
-                        13766915);
+    ASSERT_THROWS_CODE(EndOfTransactionControlEvent::createFromDocument(Document(event)),
+                       AssertionException,
+                       13766915);
 }
 
 TEST_F(ChangeStreamStageTest, EndOfTransactionControlEventWithoutCommitTimestampParses) {
@@ -631,7 +699,9 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionUserDocumentWithMatchingOpTypePass
               DocumentSourceChangeStream::kEndOfTransactionOpType);
 }
 
-TEST_F(ChangeStreamStageTest, EndOfTransactionFailsOnTopologyControlEvent) {
+DEATH_TEST_REGEX_F(ChangeStreamStageTestDeathTest,
+                   EndOfTransactionFailsOnTopologyControlEvent,
+                   "Tripwire assertion.*13766906") {
     auto stage = makeStage(getExpCtx());
 
     std::deque<GetNextResult> inputs;
@@ -642,10 +712,12 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionFailsOnTopologyControlEvent) {
     auto mock = setSource(std::move(inputs), getExpCtx(), stage);
 
     // A topology control event is not an accounting event, so the stage rejects it.
-    ASSERT_TASSERT_CODE(stage->getNext(), 13766906);
+    ASSERT_THROWS_CODE(stage->getNext(), AssertionException, 13766906);
 }
 
-TEST_F(ChangeStreamStageTest, EndOfTransactionFailsOnAccountingControlEventWithUnexpectedOpType) {
+DEATH_TEST_REGEX_F(ChangeStreamStageTestDeathTest,
+                   EndOfTransactionFailsOnAccountingControlEventWithUnexpectedOpType,
+                   "Tripwire assertion.*13766903") {
     auto stage = makeStage(getExpCtx());
 
     std::deque<GetNextResult> inputs;
@@ -656,7 +728,7 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionFailsOnAccountingControlEventWithU
     auto mock = setSource(std::move(inputs), getExpCtx(), stage);
 
     // An accounting control event must carry the 'endOfTransaction' operation type.
-    ASSERT_TASSERT_CODE(stage->getNext(), 13766903);
+    ASSERT_THROWS_CODE(stage->getNext(), AssertionException, 13766903);
 }
 
 TEST_F(ChangeStreamStageTest, EndOfTransactionAccumulatesAndEmitsOnCompletion) {
@@ -697,6 +769,395 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionAccumulatesAndEmitsOnCompletion) {
     ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
 
     ASSERT_TRUE(stage->getNext().isEOF());
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionRaisesBackfillRequiredForLiveRecordBelowResumePoint) {
+    // Resume point T0 = (100, 10). A live record at (100, 20) with commit floor (90, 1) precedes
+    // the scanned-from point, so the stage must raise the backfill kickback carrying that floor.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    expCtx->setChangeStreamSpec(spec);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(90, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    try {
+        stage->getNext();
+        FAIL("expected ChangeStreamEndOfTransactionBackfillRequired");
+    } catch (const ExceptionFor<ErrorCodes::ChangeStreamEndOfTransactionBackfillRequired>& ex) {
+        auto info = ex.extraInfo<ChangeStreamEndOfTransactionBackfillRequiredInfo>();
+        ASSERT(info);
+        ASSERT_EQ(info->getBackfillFrom(), Timestamp(90, 1));
+        ASSERT_BSONOBJ_EQ(info->getRaisePosition(), BSON("_data" << "resume-token"));
+    }
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionNoBackfillRequiredForFloorAtOrAfterResumePoint) {
+    // A live record whose commit floor is at or after the resume point does not require a lookback.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    expCtx->setChangeStreamSpec(spec);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(100, 10))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    // The record is accumulated (transaction incomplete) and swallowed; no kickback is raised.
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionNoBackfillRequiredForRecordBelowResumePoint) {
+    // A record below the resume point cannot be the completing record of a live event, so it must
+    // not drive a lookback despite its earlier floor. Its floor (80, 1) precedes the scan start
+    // (100, 10), so an earlier record was not scanned and the transaction cannot complete here: it
+    // is skipped rather than tracked until the stream closes.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    expCtx->setChangeStreamSpec(spec);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(90, 5), Timestamp(80, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionSkipsSubResumeRecordBelowScanStart) {
+    // The stream scans from the backfill point F = (90, 1). A sub-resume record in [F, T0) whose
+    // commit floor (85, 1) precedes F cannot complete within the scan, because its earlier records
+    // were not scanned. It must be skipped rather than tracked until the stream closes.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setBackfillingStartAtOperationTime(Timestamp(90, 1));
+    expCtx->setChangeStreamSpec(spec);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(95, 1), Timestamp(85, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionNoBackfillRequiredAfterRebuild) {
+    // After a rebuild the stream scans from the backfill point F = (90, 1); a live record with
+    // floor exactly F does not trigger a further lookback.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setBackfillingStartAtOperationTime(Timestamp(90, 1));
+    expCtx->setChangeStreamSpec(spec);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(90, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+}
+
+#if defined(MONGO_CONFIG_DEBUG_BUILD)
+// A shard withholds records that do not reference the watched scope, so the stage asserts on such a
+// record even when its commit floor would otherwise require a lookback.
+DEATH_TEST_REGEX_F(ChangeStreamStageTestDeathTest,
+                   EndOfTransactionNoBackfillRequiredForUnwatchedScope,
+                   "accounting control event does not reference the watched scope") {
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    expCtx->setChangeStreamSpec(spec);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventForUnwatchedScope(
+            lsid, "shardA", Timestamp(100, 20), /*txnNumber=*/7, Timestamp(90, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    // The debug assertion fires before the backfill guard can raise a lookback.
+    stage->getNext();
+}
+#else
+TEST_F(ChangeStreamStageTest, EndOfTransactionNoBackfillRequiredForUnwatchedScope) {
+    // The debug assertion is compiled out, so the unwatched-scope record is swallowed without a
+    // kickback or a tracked entry.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    expCtx->setChangeStreamSpec(spec);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventForUnwatchedScope(
+            lsid, "shardA", Timestamp(100, 20), /*txnNumber=*/7, Timestamp(90, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+#endif  // defined(MONGO_CONFIG_DEBUG_BUILD)
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionNoBackfillRequiredForRecordFromNonParticipantShard) {
+    // The transaction wrote the watched collection only on 'shardA', so 'shardB''s record is from a
+    // non-participant shard and must not drive a lookback despite its earlier commit floor.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    expCtx->setChangeStreamSpec(spec);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWatchedScopeOnShardA(
+            lsid, "shardB", Timestamp(100, 20), /*txnNumber=*/7, Timestamp(90, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    // The record is swallowed without a kickback and without creating a tracked entry.
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest,
+       EndOfTransactionRefusesOversizedLookbackAndAbandonsForWhenAvailableStream) {
+    // A live record at (100, 20) has commit floor (10, 1), 90 seconds behind resume point T0 =
+    // (100, 10) and beyond the 30-second maximum, so its lookback is refused and it is abandoned.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setShowEndOfTransaction(ShowEndOfTransactionModeEnum::kWhenAvailable);
+    expCtx->setChangeStreamSpec(spec);
+
+    QueryKnobGuardForTest lookbackGuard(expCtx->getOperationContext(),
+                                        "internalChangeStreamEndOfTransactionMaxLookbackSeconds",
+                                        30);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(10, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionFailsOnOversizedLookbackForRequiredStream) {
+    // The same oversized lookback for a 'required' stream fails it with a fatal, non-resumable
+    // error rather than silently omitting the event.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setShowEndOfTransaction(ShowEndOfTransactionModeEnum::kRequired);
+    expCtx->setChangeStreamSpec(spec);
+
+    QueryKnobGuardForTest lookbackGuard(expCtx->getOperationContext(),
+                                        "internalChangeStreamEndOfTransactionMaxLookbackSeconds",
+                                        30);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(10, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamFatalError);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionRaisesBackfillRequiredWithinMaxLookbackDistance) {
+    // A lookback within the configured maximum is honored: the kickback carries the record's commit
+    // floor.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    expCtx->setChangeStreamSpec(spec);
+
+    QueryKnobGuardForTest lookbackGuard(expCtx->getOperationContext(),
+                                        "internalChangeStreamEndOfTransactionMaxLookbackSeconds",
+                                        30);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(95, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    try {
+        stage->getNext();
+        FAIL("expected ChangeStreamEndOfTransactionBackfillRequired");
+    } catch (const ExceptionFor<ErrorCodes::ChangeStreamEndOfTransactionBackfillRequired>& ex) {
+        auto info = ex.extraInfo<ChangeStreamEndOfTransactionBackfillRequiredInfo>();
+        ASSERT(info);
+        ASSERT_EQ(info->getBackfillFrom(), Timestamp(95, 1));
+    }
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionRefusesEachOversizedLookback) {
+    // Each record whose commit floor is beyond the maximum lookback distance is refused on its own
+    // floor, so neither record raises a kickback and neither is tracked.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setShowEndOfTransaction(ShowEndOfTransactionModeEnum::kWhenAvailable);
+    expCtx->setChangeStreamSpec(spec);
+
+    QueryKnobGuardForTest lookbackGuard(expCtx->getOperationContext(),
+                                        "internalChangeStreamEndOfTransactionMaxLookbackSeconds",
+                                        30);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(10, 1))));
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardB", Timestamp(100, 30), Timestamp(10, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    // Neither record raises a kickback, and neither is tracked.
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionDropsTrackedTransactionOnRefusedLookback) {
+    // When a tracked transaction's live record is refused because its floor is beyond the maximum
+    // lookback distance, its entry must be dropped or it lingers until the cursor closes.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setShowEndOfTransaction(ShowEndOfTransactionModeEnum::kWhenAvailable);
+    expCtx->setChangeStreamSpec(spec);
+
+    QueryKnobGuardForTest lookbackGuard(expCtx->getOperationContext(),
+                                        "internalChangeStreamEndOfTransactionMaxLookbackSeconds",
+                                        30);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    // An at-or-after-resume-point record tracks the transaction (txnNumber 7): its floor is its
+    // cluster time, at or after the scan start, so it is not refused, and 'shardB' is still
+    // expected, so the transaction does not complete.
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(lsid, "shardA", Timestamp(100, 15), /*txnNumber=*/7)));
+    // A different transaction's live record has an out-of-range floor and is refused, leaving the
+    // tracked transaction unaffected.
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(10, 1), /*txnNumber=*/8)));
+    // The tracked transaction's live record also has an out-of-range floor, so its lookback is
+    // refused; the tracked entry must be dropped.
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardB", Timestamp(100, 30), Timestamp(50, 1), /*txnNumber=*/7)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionRebuildsInRangeLookbackAfterARefusal) {
+    // A refused out-of-range lookback must not suppress a later in-range one: the distance check
+    // keys on each record's own floor, so a transaction whose floor is within the maximum is still
+    // reconstructed even though another transaction's floor was refused first.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setShowEndOfTransaction(ShowEndOfTransactionModeEnum::kWhenAvailable);
+    expCtx->setChangeStreamSpec(spec);
+
+    QueryKnobGuardForTest lookbackGuard(expCtx->getOperationContext(),
+                                        "internalChangeStreamEndOfTransactionMaxLookbackSeconds",
+                                        30);
+
+    auto stage = makeStage(expCtx);
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    // A live record whose floor (10, 1) is 90 seconds behind the resume point is refused.
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(10, 1), /*txnNumber=*/7)));
+    // A different transaction's live record has a floor (90, 1) within the 30-second maximum and
+    // below the scan start (100, 10), so it must still raise the kickback.
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 30), Timestamp(90, 1), /*txnNumber=*/8)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    try {
+        stage->getNext();
+        FAIL("expected ChangeStreamEndOfTransactionBackfillRequired");
+    } catch (const ExceptionFor<ErrorCodes::ChangeStreamEndOfTransactionBackfillRequired>& ex) {
+        auto info = ex.extraInfo<ChangeStreamEndOfTransactionBackfillRequiredInfo>();
+        ASSERT(info);
+        ASSERT_EQ(info->getBackfillFrom(), Timestamp(90, 1));
+    }
 }
 
 TEST_F(ChangeStreamStageTest, EndOfTransactionOperationDescriptionHonorsShowExpandedEvents) {
@@ -909,9 +1370,218 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionAdvancesPbrtOnlyWhenEventIsEmitted
     ASSERT_VALUE_EQ(advancedTokens[0]["_id"], next.getDocument()["_id"]);
 }
 
+TEST_F(ChangeStreamStageTest, EndOfTransactionDoesNotEmitSynthesizedEventBelowResumePoint) {
+    // A lookback rebuild scans from the backfill point F = (90, 1) while the resume point stays
+    // T0 = (100, 10). A bystander transaction whose records all lie in [F, T0) is tracked - a
+    // sub-resume record may belong to a transaction that straddles T0 - completes below T0, and its
+    // synthesized event is not emitted: its token sorts before the resume point, so it was already
+    // delivered.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setBackfillingStartAtOperationTime(Timestamp(90, 1));
+    expCtx->setChangeStreamSpec(spec);
+
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(lsid, "shardA", Timestamp(90, 1))));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(lsid, "shardB", Timestamp(90, 2))));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+
+    std::vector<Document> advancedTokens;
+    stage->setPbrtAdvancer_forTest(
+        [&advancedTokens](const Document& doc) { advancedTokens.push_back(doc); });
+
+    // The transaction completed for the watched scope, but no event was emitted and the post-batch
+    // resume token was not advanced with the lower token.
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    ASSERT_EQ(advancedTokens.size(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionEmitsSynthesizedEventAtOrAfterResumePoint) {
+    // A transaction whose completing record is at or after the resume point is emitted normally.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    expCtx->setChangeStreamSpec(spec);
+
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(lsid, "shardA", Timestamp(100, 20))));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(lsid, "shardB", Timestamp(100, 21))));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(next.getDocument()["clusterTime"].getTimestamp(), Timestamp(100, 21));
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest,
+       EndOfTransactionEmitsSynthesizedEventWhenCompletingRecordIsAtResumePoint) {
+    // 'shardB' completes exactly at resume point T0 = (100, 10), which as a high-water-mark token
+    // sorts before any real event at the same cluster time, so the event is emitted. The
+    // transaction straddles T0: 'shardA's record is below it, so the stream scans from the backfill
+    // point F = (90, 1), which is at or before the transaction's commit floor.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setBackfillingStartAtOperationTime(Timestamp(90, 1));
+    expCtx->setChangeStreamSpec(spec);
+
+    const BSONObj lsid = testLsid().toBSON();
+    const Document completingToken = makeResumeTokenWithEventId(
+        Timestamp(100, 10), testUuid(), Value(Document(BSON("txnNumber" << 7LL))));
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(lsid, "shardA", Timestamp(90, 1))));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid, "shardB", completingToken)));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(next.getDocument()["clusterTime"].getTimestamp(), Timestamp(100, 10));
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest,
+       EndOfTransactionSuppressesCompletionBeforeResumePointAtSameClusterTime) {
+    // The client resumed after R, an 'endOfTransaction' token at T0 = (100, 10) for txnNumber 3. A
+    // different transaction that completed at the same cluster time T0 but whose records all sort
+    // strictly before R was already delivered before the resume point, so its synthesized event
+    // must not be emitted again. This is the case a cluster-time-only comparison would miss.
+    const Timestamp t0(100, 10);
+    const auto lsid = testLsid();
+
+    const Document resumeToken =
+        makeResumeTokenWithEventId(t0, testUuid(), Value(Document(BSON("txnNumber" << 3LL))));
+
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setResumeAfter(ResumeToken::parse(resumeToken));
+    expCtx->setChangeStreamSpec(spec);
+
+    // Both records share T0 and sort before R; the completing record (shardB) carries the larger of
+    // the two tokens (txnNumber 2), so the synthesized event still sorts before R.
+    const Document shardAToken =
+        makeResumeTokenWithEventId(t0, testUuid(), Value(Document(BSON("txnNumber" << 1LL))));
+    const Document completingToken =
+        makeResumeTokenWithEventId(t0, testUuid(), Value(Document(BSON("txnNumber" << 2LL))));
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid.toBSON(), "shardA", shardAToken)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid.toBSON(), "shardB", completingToken)));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+
+    std::vector<Document> advancedTokens;
+    stage->setPbrtAdvancer_forTest(
+        [&advancedTokens](const Document& doc) { advancedTokens.push_back(doc); });
+
+    // The transaction completed for the watched scope, but no event was emitted and the post-batch
+    // resume token was not advanced with its lower token.
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    ASSERT_EQ(advancedTokens.size(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionEmitsCompletionAfterResumePointAtSameClusterTime) {
+    // The completing record shares the resume point's cluster time but its token (txnNumber 3)
+    // sorts after R (txnNumber 2), so it is genuinely new and must be emitted.
+    const Timestamp t0(100, 10);
+    const auto lsid = testLsid();
+
+    const Document resumeToken =
+        makeResumeTokenWithEventId(t0, testUuid(), Value(Document(BSON("txnNumber" << 2LL))));
+
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setResumeAfter(ResumeToken::parse(resumeToken));
+    expCtx->setChangeStreamSpec(spec);
+
+    const Document completingToken =
+        makeResumeTokenWithEventId(t0, testUuid(), Value(Document(BSON("txnNumber" << 3LL))));
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid.toBSON(), "shardA", resumeToken)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid.toBSON(), "shardB", completingToken)));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(next.getDocument()["clusterTime"].getTimestamp(), t0);
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(ChangeStreamStageTest, EndOfTransactionEmitsCompletionEqualToResumePointAtSameClusterTime) {
+    // A completion whose token equals the client's resume token must still be emitted: the
+    // downstream EnsureResumeTokenPresent stage observes it to verify resumability, then swallows
+    // the event.
+    const Timestamp t0(100, 10);
+    const auto lsid = testLsid();
+
+    const Document resumeToken =
+        makeResumeTokenWithEventId(t0, testUuid(), Value(Document(BSON("txnNumber" << 2LL))));
+
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setResumeAfter(ResumeToken::parse(resumeToken));
+    expCtx->setChangeStreamSpec(spec);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid.toBSON(), "shardA", resumeToken)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEventWithResumeToken(lsid.toBSON(), "shardB", resumeToken)));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    auto stage = makeStage(expCtx);
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    disablePbrtAdvancer(stage);
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(next.getDocument()["clusterTime"].getTimestamp(), t0);
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
 //
 // User sub-pipeline identification.
-//
 
 TEST_F(ChangeStreamStageTest, EndOfTransactionCapturesShardUserStagesInOrder) {
     unittest::ServerParameterGuard synthesisFlagEnabler(
@@ -1615,6 +2285,83 @@ TEST_F(EndOfTransactionStageMetricsTest, TrackedTransactionsDrainOnStageDestruct
         stage.reset();
     }
     ASSERT_EQ(readTrackedGaugeFromMetricTree(), trackedBefore);
+}
+
+// 'dropTransaction' must undo the tracking increment; otherwise the gauge stays inflated until the
+// process restarts, since the destructor only drains entries still in the map.
+TEST_F(EndOfTransactionStageMetricsTest, DroppedTransactionLowersTheTrackedGauge) {
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setShowEndOfTransaction(ShowEndOfTransactionModeEnum::kWhenAvailable);
+    expCtx->setChangeStreamSpec(spec);
+
+    QueryKnobGuardForTest lookbackGuard(expCtx->getOperationContext(),
+                                        "internalChangeStreamEndOfTransactionMaxLookbackSeconds",
+                                        30);
+
+    auto stage = makeStage(expCtx);
+    disablePbrtAdvancer(stage);
+
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    // The first participant record's floor is its cluster time, at or after the resume point, so
+    // the transaction is tracked but not yet complete for the watched scope.
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(lsid, "shardA", Timestamp(100, 20))));
+    // The second participant record's commit floor lies 90 seconds behind the resume point, beyond
+    // the 30-second maximum, so its lookback is refused and the transaction is abandoned.
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardB", Timestamp(100, 30), Timestamp(10, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+
+    const auto trackedBefore = readTrackedGaugeFromMetricTree();
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+    ASSERT(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    // The abandoned transaction's entry was dropped, so the gauge returns to its before-value.
+    ASSERT_EQ(readTrackedGaugeFromMetricTree(), trackedBefore);
+}
+
+// A lookback refused because its floor is beyond the maximum distance is counted by the
+// lookback-distance-exceeded metric.
+TEST_F(EndOfTransactionStageMetricsTest, LookbackDistanceExceededCountsRefusals) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(100, 10));
+    spec.setShowEndOfTransaction(ShowEndOfTransactionModeEnum::kWhenAvailable);
+    expCtx->setChangeStreamSpec(spec);
+
+    QueryKnobGuardForTest lookbackGuard(expCtx->getOperationContext(),
+                                        "internalChangeStreamEndOfTransactionMaxLookbackSeconds",
+                                        30);
+
+    auto stage = makeStage(expCtx);
+    disablePbrtAdvancer(stage);
+
+    const BSONObj lsid = testLsid().toBSON();
+    const auto refusedBefore = capturer.readInt64Counter(
+        otel::metrics::MetricNames::kChangeStreamEndOfTransactionLookbackDistanceExceeded);
+
+    std::deque<GetNextResult> inputs;
+    // A live record whose commit floor lies 90 seconds behind the resume point, beyond the
+    // 30-second maximum, is refused.
+    inputs.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventWithCommitTimestamp(
+            lsid, "shardA", Timestamp(100, 20), Timestamp(10, 1))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+
+    ASSERT(stage->getNext().isEOF());
+    ASSERT_EQ(
+        capturer.readInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamEndOfTransactionLookbackDistanceExceeded),
+        refusedBefore + 1);
 }
 
 // The event counter counts only events that survive the user pipeline: a filtered event is not

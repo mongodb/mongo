@@ -93,7 +93,8 @@ public:
                                                   opCtx,
                                                   authChecker,
                                                   ClusterCursorManager::AuthCheck::kCheckSession,
-                                                  definition()->getName());
+                                                  definition()->getName(),
+                                                  /*pinsSinceRegistration=*/false);
 
                 if (pinnedCursor.isOK()) {
                     ScopeGuard killCursorGuard([&pinnedCursor] {
@@ -144,9 +145,16 @@ public:
                     // Check the status and decide where the result should go. If releaseMemory
                     // succeeded, but operation was interrupted, cursor will be killed anyway.
                     if (response.isOK() && interruptStatus.isOK()) {
-                        cursorsReleased.push_back(id);
-                        pinnedCursor.getValue().returnCursor(
+                        // A concurrent failed change stream rebuild may mark the replacement cursor
+                        // for removal on return, so this return destroys it; report it as no longer
+                        // registered. The reverse ordering leaves only a stale status, not a leak.
+                        const bool cursorRemoved = pinnedCursor.getValue().returnCursor(
                             ClusterCursorManager::CursorState::NotExhausted);
+                        if (cursorRemoved) {
+                            cursorsNotFound.push_back(id);
+                        } else {
+                            cursorsReleased.push_back(id);
+                        }
                         killCursorGuard.dismiss();
                     } else {
                         handleError(id, response.isOK() ? interruptStatus : response);

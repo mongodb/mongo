@@ -36,6 +36,8 @@
 #include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/namespace_string_util.h"
+#include "mongo/db/pipeline/change_stream_end_of_transaction_backfill_required_info.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/change_stream_invalidation_info.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
@@ -47,6 +49,7 @@
 #include "mongo/db/query/find_common.h"
 #include "mongo/db/query/getmore_command_gen.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
+#include "mongo/db/query/query_knob_descriptors_execution.h"
 #include "mongo/db/query/query_planner_common.h"
 #include "mongo/db/query/query_request_helper.h"
 #include "mongo/db/query/query_settings/query_settings_service.h"
@@ -90,6 +93,7 @@
 #include "mongo/s/query/exec/cluster_query_result.h"
 #include "mongo/s/query/exec/collect_query_stats_mongos.h"
 #include "mongo/s/query/exec/establish_cursors.h"
+#include "mongo/s/query/planner/cluster_aggregate.h"
 #include "mongo/s/query/shard_targeting_helpers.h"
 #include "mongo/s/query_analysis_sampler_util.h"
 #include "mongo/s/transaction_router.h"
@@ -134,6 +138,16 @@ static const BSONObj kSortKeyMetaProjection = BSON("$meta" << "sortKey");
 static const BSONObj kGeoNearDistanceMetaProjection = BSON("$meta" << "geoNearDistance");
 
 const char kFindCmdName[] = "find";
+
+// Forces a getMore's end-of-transaction backfill rebuild to fail. An optional 'errorCode' field
+// overrides the default error; an optional 'phase' field ("beforeRebuild", the default, or
+// "afterRegister") selects whether the failure is injected before the nested rebuild runs or after
+// it registered the replacement cursor but before that cursor is pinned.
+MONGO_FAIL_POINT_DEFINE(failEndOfTransactionBackfillRebuild);
+
+// Pauses a getMore after the rebuild registered the replacement cursor but before pinning it, so
+// another operation can touch the replacement mid-rebuild.
+MONGO_FAIL_POINT_DEFINE(hangAfterEndOfTransactionBackfillRebuildRegister);
 
 BSONObj makeFindCommandForShards(OperationContext* opCtx,
                                  const std::set<ShardId>& shardIds,
@@ -696,6 +710,188 @@ void ensureChangeStreamEndOfTransactionStillEnabled(
               "endOfTransaction events");
 }
 
+/**
+ * The outcome of a getMore's transparent end-of-transaction change stream rebuild.
+ */
+struct EndOfTransactionBackfillRebuildOutcome {
+    // Whether the rebuilt stream registered a replacement cursor; false means it closed without
+    // a cursor and the logical stream is exhausted.
+    bool registeredReplacementCursor = true;
+
+    // The post-batch resume token to report, meaningful only when 'registeredReplacementCursor'
+    // is false and the rebuilt stream carried no token of its own.
+    BSONObj postBatchResumeToken;
+};
+
+/**
+ * Throws when the 'failEndOfTransactionBackfillRebuild' fail point is configured for 'phase'. An
+ * absent 'phase' field means "beforeRebuild"; the optional 'errorCode' field overrides the default
+ * error. Call only while the fail point is active.
+ */
+void failEndOfTransactionBackfillRebuildAtPhase(const BSONObj& data, std::string_view phase) {
+    const std::string configuredPhase =
+        data.hasField("phase") ? data["phase"].String() : "beforeRebuild";
+    if (configuredPhase != phase) {
+        return;
+    }
+    auto errorCode =
+        data["errorCode"] ? data["errorCode"].safeNumberLong() : ErrorCodes::ChangeStreamFatalError;
+    uasserted(errorCode, "Hit the 'failEndOfTransactionBackfillRebuild' fail point");
+}
+
+/**
+ * Rebuilds the change stream behind 'pinnedCursor' in place to satisfy an end-of-transaction
+ * lookback kickback, preserving the cursor id. On success the replacement cursor is moved into
+ * 'pinnedCursor'. If the rebuilt stream closed without a cursor, 'batch' is cleared and the
+ * outcome carries the resume token. Throws after removing the rebuild placeholder on failure.
+ */
+EndOfTransactionBackfillRebuildOutcome performEndOfTransactionBackfillRebuild(
+    OperationContext* opCtx,
+    const GetMoreCommandRequest& cmd,
+    AuthorizationSession* authzSession,
+    CursorId cursorId,
+    Timestamp backfillFloor,
+    const BSONObj& resumeToken,
+    StatusWith<ClusterCursorManager::PinnedCursor>& pinnedCursor,
+    std::vector<BSONObj>& batch) {
+    // Tracks the current cursor: the old one now, the replacement once the rebuild pins it.
+    auto& cursor = pinnedCursor.getValue();
+
+    // Capture what the rebuild needs before the old cursor is deregistered. Use the unredacted
+    // command, since the diagnostic copy may have had its pipeline stripped and cannot be re-run.
+    const BSONObj originatingCommand = cursor->getOriginatingCommandForEndOfTransactionRebuild();
+    const PrivilegeVector privileges = cursor->getOriginatingPrivileges();
+    const int rebuildsSoFar = cursor->getEndOfTransactionRebuildCount();
+
+    // Bound kickback-driven rebuilds over the stream's lifetime; once exhausted, fail rather
+    // than loop.
+    const int maxRebuilds =
+        QueryKnobConfiguration::get(opCtx).getChangeStreamEndOfTransactionMaxRebuilds();
+    uassert(ErrorCodes::ChangeStreamFatalError,
+            str::stream() << "The change stream exceeded the maximum number of end-of-transaction "
+                             "backfill rebuilds ('changeStreamEndOfTransactionMaxRebuilds' = "
+                          << maxRebuilds << ")",
+            rebuildsSoFar < maxRebuilds);
+
+    // The batch is discarded and re-fetched below, so drop its delivered-document accounting
+    // first to avoid double counting.
+    cursor->discardInProgressBatchMetrics();
+
+    // Move the old cursor's metrics onto the replacement so the rebuild does not reset the
+    // stream's accounting to zero.
+    auto lifetimeMetrics = cursor->takeLifetimeMetrics();
+
+    // Keep the cursor id registered across the rebuild: detaching leaves a placeholder marked
+    // in-use by this getMore, so a concurrent killCursors or getMore sees it as in-use rather
+    // than CursorNotFound, and a kill arriving during the rebuild is not lost.
+    cursor.detachCursorKeepingEntry();
+
+    // Set once the replacement cursor is pinned and the moved accounting folded into it; it then
+    // records the stream's accounting on close, so the failure path must not. If it is never
+    // adopted, the failure path records the accounting instead.
+    bool replacementAdopted = false;
+
+    EndOfTransactionBackfillRebuildOutcome outcome;
+
+    // If the rebuild leaves no adopted replacement, record the metrics moved off the old cursor
+    // so the stream's lifespan and read counters are not lost.
+    try {
+        // Force the rebuild to fail before the nested rebuild runs, so the failure-path accounting
+        // can be tested.
+        failEndOfTransactionBackfillRebuild.execute([](const BSONObj& data) {
+            failEndOfTransactionBackfillRebuildAtPhase(data, "beforeRebuild");
+        });
+
+        // Seed the nested rebuild's budget with this stream's lifetime count plus this rebuild,
+        // so the nested aggregate continues the shared budget.
+        change_stream::kEndOfTransactionRebuildState(opCtx).rebuildCount = rebuildsSoFar + 1;
+
+        auto rebuilt = ClusterAggregate::rebuildChangeStreamForBackfill(
+            opCtx, originatingCommand, privileges, backfillFloor, resumeToken, cursorId);
+        uassertStatusOK(rebuilt.getStatus());
+
+        // If the rebuilt stream closed without a cursor there is nothing to pin: remove the
+        // placeholder and close the logical stream, rather than pin an unregistered id and
+        // surface a spurious CursorNotFound.
+        if (rebuilt.getValue().getCursorId() == 0) {
+            ClusterClientCursorImpl::recordOrphanedLifetimeMetrics(opCtx, lifetimeMetrics);
+            Grid::get(opCtx)->getCursorManager()->removeDetachedPlaceholder(opCtx, cursorId);
+
+            // An empty, already-closed rebuild carries no post-batch resume token; fall back to
+            // the token last handed to the consumer so the stream ends cleanly.
+            outcome.postBatchResumeToken =
+                rebuilt.getValue().getPostBatchResumeToken().value_or(resumeToken);
+            outcome.registeredReplacementCursor = false;
+
+            // The replacement was to re-fetch this batch's events from the consumer's resume
+            // position but closed without doing so; returning the batch would hand the consumer
+            // events after the reported resume token, causing duplicates. Drop it.
+            batch.clear();
+            return outcome;
+        }
+
+        // The rebuilt cursor is registered under the same id; pin it and continue reading.
+
+        // Pause after the rebuild registered its replacement cursor but before this getMore pins
+        // it, so another operation can touch the replacement while the rebuild is in flight.
+        if (MONGO_unlikely(hangAfterEndOfTransactionBackfillRebuildRegister.shouldFail())) {
+            hangAfterEndOfTransactionBackfillRebuildRegister.pauseWhileSet();
+        }
+
+        // Fail after the rebuild succeeded, to exercise the failure path with a live replacement
+        // cursor.
+        failEndOfTransactionBackfillRebuild.execute([](const BSONObj& data) {
+            failEndOfTransactionBackfillRebuildAtPhase(data, "afterRegister");
+        });
+
+        pinnedCursor = checkOutCursorWithRetries(
+            opCtx, cursorId, authzSession, GetMoreCommandRequest::kCommandParameterFieldName);
+        uassertStatusOK(pinnedCursor.getStatus());
+
+        // Fold the moved accounting into the replacement as soon as it is pinned, so the stream
+        // records a single lifespan; from here on the failure path must not record it.
+        cursor->addLifetimeMetrics(lifetimeMetrics);
+        replacementAdopted = true;
+
+        // Honor a killCursors that arrived during the rebuild by killing the rebuilt cursor.
+        if (opCtx->isKillPending()) {
+            cursor.returnCursor(ClusterCursorManager::CursorState::Exhausted);
+            uasserted(ErrorCodes::CursorKilled, "cursor was killed while being rebuilt");
+        }
+    } catch (...) {
+        // Remove the placeholder the failed rebuild left registered. Record the moved accounting
+        // only when no replacement adopted it: an adopted one records the lifespan itself, so
+        // recording here would add a second, shortened sample.
+        Grid::get(opCtx)->getCursorManager()->removeDetachedPlaceholder(opCtx, cursorId);
+        if (!replacementAdopted) {
+            ClusterClientCursorImpl::recordOrphanedLifetimeMetrics(opCtx, lifetimeMetrics);
+        }
+        // Unconditionally rethrow the original exception after the cleanup.
+        throw;
+    }
+
+    // Carry the stream's lifetime rebuild count forward: the nested rebuild seeds the replacement
+    // from the decoration and advances it, so read it back rather than assuming exactly one.
+    cursor->setEndOfTransactionRebuildCount(
+        change_stream::kEndOfTransactionRebuildState(opCtx).rebuildCount);
+
+    // The replacement was pinned by the nested aggregate, bypassing
+    // setUpOperationContextStateForGetMore, so its results merger has no await-data timeout.
+    // Re-apply the client's timeout so this fetch waits as asked and the outbound shard getMores
+    // carry the matching 'maxTimeMS'; the opCtx-level 'waitForInsertsDeadline' still bounds it.
+    if (cursor->isTailableAndAwaitData()) {
+        tassert(
+            13878208,
+            "Cursor type does not support maxTimeMS on getMore",
+            cursor->setAwaitDataTimeout(Milliseconds{cmd.getMaxTimeMS().value_or(1000)}).isOK());
+        // The rebuild discarded the batch, so restore the await-data wait flag that a result in it
+        // may have cleared; otherwise the merger returns an empty batch without waiting.
+        awaitDataState(opCtx).shouldWaitForInserts = true;
+    }
+
+    return outcome;
+}
+
 }  // namespace
 
 
@@ -1070,17 +1266,22 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
     if (!pinnedCursor.isOK()) {
         return pinnedCursor.getStatus();
     }
+
+    // Bind the pinned cursor once. A rebuild below moves the replacement into this same
+    // 'pinnedCursor', so this reference keeps tracking the current cursor.
+    auto& cursor = pinnedCursor.getValue();
+
     tassert(11052358,
             fmt::format("Unexpected cursor id (pinned CursorId: {}, getMore CursorId: {})",
-                        pinnedCursor.getValue().getCursorId(),
+                        cursor.getCursorId(),
                         cursorId),
-            cursorId == pinnedCursor.getValue().getCursorId());
+            cursorId == cursor.getCursorId());
 
     // Ensure cursor and getMore belong the same namespace.
-    const auto genericCursor = pinnedCursor.getValue().toGenericCursor();
+    const auto genericCursor = cursor.toGenericCursor();
     if (const auto& cursorNss = genericCursor.getNs();
         cursorNss.has_value() && nss != cursorNss.get()) {
-        pinnedCursor.getValue().returnCursor(ClusterCursorManager::CursorState::NotExhausted);
+        cursor.returnCursor(ClusterCursorManager::CursorState::NotExhausted);
         return Status(ErrorCodes::Unauthorized,
                       str::stream()
                           << "Requested getMore on namespace '" << nss.toStringForErrorMsg()
@@ -1088,36 +1289,33 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
                           << cursorNss->toStringForErrorMsg());
     }
 
-    validateOperationSessionInfo(opCtx, cursorId, &pinnedCursor.getValue());
+    validateOperationSessionInfo(opCtx, cursorId, &cursor);
 
     // Ensure that the client still has the privileges to run the originating command.
-    if (!authzSession->isAuthorizedForPrivileges(
-            pinnedCursor.getValue()->getOriginatingPrivileges())) {
+    if (!authzSession->isAuthorizedForPrivileges(cursor->getOriginatingPrivileges())) {
         uasserted(ErrorCodes::Unauthorized,
                   str::stream() << "not authorized for getMore with cursor id " << cursorId);
     }
 
     // Set the originatingCommand object and the cursorID in CurOp.
     {
-        CurOp::get(opCtx)->debug().nShards = pinnedCursor.getValue()->getNumRemotes();
+        CurOp::get(opCtx)->debug().nShards = cursor->getNumRemotes();
         CurOp::get(opCtx)->debug().cursorid = cursorId;
-        CurOp::get(opCtx)->debug().isChangeStreamQuery =
-            pinnedCursor.getValue()->isChangeStreamCursor();
-        if (pinnedCursor.getValue()->isChangeStreamCursor()) {
+        CurOp::get(opCtx)->debug().isChangeStreamQuery = cursor->isChangeStreamCursor();
+        if (cursor->isChangeStreamCursor()) {
             change_stream::recordCursorBatchSize(cmd.getBatchSize());
             // The getMore's maxTimeMS is the change stream cursor's maxAwaitTimeMS.
             change_stream::recordCursorMaxAwaitTimeMS(cmd.getMaxTimeMS());
         }
         std::lock_guard<Client> lk(*opCtx->getClient());
         CurOp::get(opCtx)->setShouldOmitDiagnosticInformation(
-            lk, pinnedCursor.getValue()->shouldOmitDiagnosticInformation());
-        CurOp::get(opCtx)->setOriginatingCommand(lk,
-                                                 pinnedCursor.getValue()->getOriginatingCommand());
-        CurOp::get(opCtx)->setGenericCursor(lk, pinnedCursor.getValue().toGenericCursor());
+            lk, cursor->shouldOmitDiagnosticInformation());
+        CurOp::get(opCtx)->setOriginatingCommand(lk, cursor->getOriginatingCommand());
+        CurOp::get(opCtx)->setGenericCursor(lk, cursor.toGenericCursor());
     }
 
-    ensureChangeStreamShardTargetingStillEnabled(pinnedCursor.getValue());
-    ensureChangeStreamEndOfTransactionStillEnabled(pinnedCursor.getValue());
+    ensureChangeStreamShardTargetingStillEnabled(cursor);
+    ensureChangeStreamEndOfTransactionStillEnabled(cursor);
 
     // If the 'failGetMoreAfterCursorCheckout' failpoint is enabled, throw an exception with the
     // specified 'errorCode' value, or ErrorCodes::InternalError if 'errorCode' is omitted.
@@ -1144,8 +1342,7 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
             "waitAfterPinningCursorBeforeGetMoreBatch");
     }
 
-    auto opCtxSetupStatus =
-        setUpOperationContextStateForGetMore(opCtx, cmd, pinnedCursor.getValue());
+    auto opCtxSetupStatus = setUpOperationContextStateForGetMore(opCtx, cmd, cursor);
     if (!opCtxSetupStatus.isOK()) {
         return opCtxSetupStatus;
     }
@@ -1158,6 +1355,19 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
     bool stashedResult = false;
     bool invalidated = false;
 
+    // Cleared when a transparent rebuild succeeds but the rebuilt stream closes without a
+    // replacement cursor, so the logical stream is exhausted.
+    bool rebuiltStreamRegisteredCursor = true;
+
+    // The client's current resume position, used as the suppression point when the stream is
+    // rebuilt after an end-of-transaction lookback, so delivered events are not re-emitted. Use
+    // the token handed to the consumer, not the merger's live high-water mark, which can cover an
+    // event held back in the stash; before any batch is returned the live token is still correct.
+    BSONObj resumeToken = cursor->getResumeTokenForEndOfTransactionRebuild();
+    if (resumeToken.isEmpty()) {
+        resumeToken = cursor->getPostBatchResumeToken();
+    }
+
     // If the 'waitWithPinnedCursorDuringGetMoreBatch' fail point is enabled, set the 'msg'
     // field of this operation's CurOp to signal that we've hit this point.
     if (MONGO_unlikely(waitWithPinnedCursorDuringGetMoreBatch.shouldFail())) {
@@ -1166,77 +1376,118 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
                                                          "waitWithPinnedCursorDuringGetMoreBatch");
     }
 
-    while (!FindCommon::enoughForGetMore(batchSize, batch.size())) {
-        StatusWith<ClusterQueryResult> next =
-            Status{ErrorCodes::InternalError, "uninitialized cluster query result"};
-        try {
-            next = pinnedCursor.getValue()->next();
-        } catch (const ExceptionFor<ErrorCodes::CloseChangeStream>&) {
-            // This exception is thrown when a $changeStream stage encounters an event
-            // that invalidates the cursor. We should close the cursor and return without
-            // error.
-            cursorState = ClusterCursorManager::CursorState::Exhausted;
-            break;
-        } catch (const ExceptionFor<ErrorCodes::ChangeStreamInvalidated>& ex) {
-            // This exception is thrown when a change-stream cursor is invalidated. Set the PBRT
-            // to the resume token of the invalidating event, and mark the cursor response as
-            // invalidated. We always expect to have ExtraInfo for this error code.
-            const auto extraInfo = ex.extraInfo<ChangeStreamInvalidationInfo>();
-            tassert(5493707, "Missing ChangeStreamInvalidationInfo on exception", extraInfo);
+    // Outer loop: an end-of-transaction lookback kickback triggers an in-place rebuild under the
+    // same cursor id and restarts the batch.
+    while (true) {
+        // The response size tracker mirrors the batch, so it is reset together with it.
+        batch.clear();
+        responseSizeTracker = FindCommon::BSONArrayResponseSizeTracker{};
+        cursorState = ClusterCursorManager::CursorState::NotExhausted;
+        postBatchResumeToken = BSONObj();
+        stashedResult = false;
+        invalidated = false;
+        boost::optional<Timestamp> backfillFloor;
 
-            postBatchResumeToken = extraInfo->getInvalidateResumeToken();
-            cursorState = ClusterCursorManager::CursorState::Exhausted;
-            invalidated = true;
-            break;
-        }
-
-        if (!next.isOK()) {
-            if (next.getStatus() == ErrorCodes::MaxTimeMSExpired &&
-                pinnedCursor.getValue()->partialResultsReturned()) {
-                // Break to return partial results rather than return a MaxTimeMSExpired error
+        while (!FindCommon::enoughForGetMore(batchSize, batch.size())) {
+            StatusWith<ClusterQueryResult> next =
+                Status{ErrorCodes::InternalError, "uninitialized cluster query result"};
+            try {
+                next = cursor->next();
+            } catch (const ExceptionFor<ErrorCodes::CloseChangeStream>&) {
+                // This exception is thrown when a $changeStream stage encounters an event
+                // that invalidates the cursor. We should close the cursor and return without
+                // error.
                 cursorState = ClusterCursorManager::CursorState::Exhausted;
-                LOGV2_DEBUG(5746903,
-                            0,
-                            "Attempting to return partial results because MaxTimeMS expired and "
-                            "the query set AllowPartialResults.");
+                break;
+            } catch (const ExceptionFor<ErrorCodes::ChangeStreamInvalidated>& ex) {
+                // This exception is thrown when a change-stream cursor is invalidated. Set the PBRT
+                // to the resume token of the invalidating event, and mark the cursor response as
+                // invalidated. We always expect to have ExtraInfo for this error code.
+                const auto extraInfo = ex.extraInfo<ChangeStreamInvalidationInfo>();
+                tassert(5493707, "Missing ChangeStreamInvalidationInfo on exception", extraInfo);
+
+                postBatchResumeToken = extraInfo->getInvalidateResumeToken();
+                cursorState = ClusterCursorManager::CursorState::Exhausted;
+                invalidated = true;
+                break;
+            } catch (
+                const ExceptionFor<ErrorCodes::ChangeStreamEndOfTransactionBackfillRequired>& ex) {
+                // The synthesis stage needs to look back before the client's resume position to
+                // reconstruct its accounting state; capture the floor and rebuild below.
+                const auto info = ex.extraInfo<ChangeStreamEndOfTransactionBackfillRequiredInfo>();
+                tassert(13878207,
+                        "end-of-transaction backfill kickback is missing its extra info",
+                        info);
+
+                backfillFloor = info->getBackfillFrom();
                 break;
             }
-            return next.getStatus();
-        }
 
-        if (next.getValue().isEOF()) {
-            // We reached end-of-stream. If the cursor is not tailable, then we mark it as
-            // exhausted. If it is tailable, usually we keep it open (i.e. "NotExhausted") even when
-            // we reach end-of-stream. However, if all the remote cursors are exhausted, there is no
-            // hope of returning data and thus we need to close the mongos cursor as well.
-            if (!pinnedCursor.getValue()->isTailable() ||
-                pinnedCursor.getValue()->remotesExhausted()) {
-                cursorState = ClusterCursorManager::CursorState::Exhausted;
+            if (!next.isOK()) {
+                if (next.getStatus() == ErrorCodes::MaxTimeMSExpired &&
+                    cursor->partialResultsReturned()) {
+                    // Break to return partial results rather than return a MaxTimeMSExpired error
+                    cursorState = ClusterCursorManager::CursorState::Exhausted;
+                    LOGV2_DEBUG(
+                        5746903,
+                        0,
+                        "Attempting to return partial results because MaxTimeMS expired and "
+                        "the query set AllowPartialResults.");
+                    break;
+                }
+                return next.getStatus();
             }
+
+            if (next.getValue().isEOF()) {
+                // We reached end-of-stream. If the cursor is not tailable, then we mark it as
+                // exhausted. If it is tailable, usually we keep it open (i.e. "NotExhausted") even
+                // when we reach end-of-stream. However, if all the remote cursors are exhausted,
+                // there is no hope of returning data and thus we need to close the mongos cursor as
+                // well.
+                if (!cursor->isTailable() || cursor->remotesExhausted()) {
+                    cursorState = ClusterCursorManager::CursorState::Exhausted;
+                }
+                break;
+            }
+
+            if (!responseSizeTracker.haveSpaceForNext(*next.getValue().getResult())) {
+                cursor->queueResult(*next.getValue().getResult());
+                stashedResult = true;
+                break;
+            }
+
+            // As soon as we get a result, this operation no longer waits.
+            awaitDataState(opCtx).shouldWaitForInserts = false;
+
+            // Add doc to the batch.
+            responseSizeTracker.add(*next.getValue().getResult());
+            batch.push_back(std::move(*next.getValue().getResult()));
+
+            // Update the postBatchResumeToken. For non-$changeStream aggregations, this will be
+            // empty.
+            postBatchResumeToken = cursor->getPostBatchResumeToken();
+        }
+
+        if (!backfillFloor) {
             break;
         }
 
-        if (!responseSizeTracker.haveSpaceForNext(*next.getValue().getResult())) {
-            pinnedCursor.getValue()->queueResult(*next.getValue().getResult());
-            stashedResult = true;
+        // Rebuild in place; the batch is refetched from the replacement cursor. If the rebuild
+        // closes the stream without a replacement cursor, report it exhausted.
+        auto outcome = performEndOfTransactionBackfillRebuild(
+            opCtx, cmd, authzSession, cursorId, *backfillFloor, resumeToken, pinnedCursor, batch);
+        if (!outcome.registeredReplacementCursor) {
+            cursorState = ClusterCursorManager::CursorState::Exhausted;
+            postBatchResumeToken = std::move(outcome.postBatchResumeToken);
+            rebuiltStreamRegisteredCursor = false;
             break;
         }
-
-        // As soon as we get a result, this operation no longer waits.
-        awaitDataState(opCtx).shouldWaitForInserts = false;
-
-        // Add doc to the batch.
-        responseSizeTracker.add(*next.getValue().getResult());
-        batch.push_back(std::move(*next.getValue().getResult()));
-
-        // Update the postBatchResumeToken. For non-$changeStream aggregations, this will be empty.
-        postBatchResumeToken = pinnedCursor.getValue()->getPostBatchResumeToken();
     }
 
     // Check if the cursor is at EOF after filling the batch. This avoids keeping a cursor
     // that would immediately return no results on the next getMore.
-    if (cursorState == ClusterCursorManager::CursorState::NotExhausted &&
-        !pinnedCursor.getValue()->isTailable() && pinnedCursor.getValue()->isEOF()) {
+    if (cursorState == ClusterCursorManager::CursorState::NotExhausted && !cursor->isTailable() &&
+        cursor->isEOF()) {
         cursorState = ClusterCursorManager::CursorState::Exhausted;
     }
 
@@ -1247,7 +1498,13 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
     // For empty batches, or in the case where the final result was added to the batch rather than
     // being stashed, we update the PBRT here to ensure that it is the most recent available.
     if (idToReturn && !stashedResult) {
-        postBatchResumeToken = pinnedCursor.getValue()->getPostBatchResumeToken();
+        postBatchResumeToken = cursor->getPostBatchResumeToken();
+    }
+
+    // Record the token handed to the consumer with this batch, so a later end-of-transaction
+    // rebuild suppresses only events already seen.
+    if (idToReturn) {
+        cursor->setResumeTokenForEndOfTransactionRebuild(postBatchResumeToken);
     }
 
     auto&& opDebug = CurOp::get(opCtx)->debug();
@@ -1263,13 +1520,22 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
             ResumeToken::extractClusterTime(postBatchResumeToken));
     }
 
-    const bool partialResultsReturned = pinnedCursor.getValue()->partialResultsReturned();
-    pinnedCursor.getValue()->setLeftoverMaxTimeMicros(opCtx->getRemainingMaxTimeMicros());
-    collectQueryStatsMongos(opCtx, pinnedCursor.getValue());
+    // When the rebuilt stream closed without a cursor there is nothing pinned: the old cursor
+    // was already deregistered as exhausted.
+    bool partialResultsReturned = false;
+    if (rebuiltStreamRegisteredCursor) {
+        partialResultsReturned = cursor->partialResultsReturned();
+        cursor->setLeftoverMaxTimeMicros(opCtx->getRemainingMaxTimeMicros());
+        collectQueryStatsMongos(opCtx, cursor);
 
-    // Upon successful completion, transfer ownership of the cursor back to the cursor manager. If
-    // the cursor has been exhausted, the cursor manager will clean it up for us.
-    pinnedCursor.getValue().returnCursor(cursorState);
+        // Upon successful completion, transfer ownership of the cursor back to the cursor manager.
+        // If the cursor has been exhausted, the cursor manager will clean it up for us.
+        cursor.returnCursor(cursorState);
+    } else {
+        // With no cursor to record from, record this getMore's query stats directly so the
+        // terminal read is not dropped.
+        collectQueryStatsMongosForClosedChangeStream(opCtx);
+    }
 
     if (MONGO_unlikely(waitBeforeUnpinningOrDeletingCursorAfterGetMoreBatch.shouldFail())) {
         CurOpFailpointHelpers::waitWhileFailPointEnabled(

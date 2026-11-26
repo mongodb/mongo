@@ -12,6 +12,7 @@
 #include "mongo/db/cursor_in_use_info.h"
 #include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/pipeline/end_of_transaction_rebuild_state.h"
 #include "mongo/db/query/client_cursor/generic_cursor_utils.h"
 #include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
@@ -117,14 +118,16 @@ ClusterCursorManager::checkOutCursor<AuthzCheckFnInputType>(CursorId cursorId,
                                                             OperationContext* opCtx,
                                                             AuthzCheckFn authChecker,
                                                             AuthCheck checkSessionAuth,
-                                                            std::string_view commandName);
+                                                            std::string_view commandName,
+                                                            bool pinsSinceRegistration);
 
 template StatusWith<ClusterCursorManager::PinnedCursor> ClusterCursorManager::checkOutCursor<
     ReleaseMemoryAuthzCheckFnInputType>(CursorId cursorId,
                                         OperationContext* opCtx,
                                         ReleaseMemoryAuthzCheckFn authChecker,
                                         AuthCheck checkSessionAuth,
-                                        std::string_view commandName);
+                                        std::string_view commandName,
+                                        bool pinsSinceRegistration);
 
 
 ClusterCursorManager::PinnedCursor::PinnedCursor(ClusterCursorManager* manager,
@@ -164,12 +167,30 @@ ClusterCursorManager::PinnedCursor& ClusterCursorManager::PinnedCursor::operator
     return *this;
 }
 
-void ClusterCursorManager::PinnedCursor::returnCursor(CursorState cursorState) {
+bool ClusterCursorManager::PinnedCursor::returnCursor(CursorState cursorState) {
     tassert(11052324, "PinnedCursor does not own a cursor", _cursor);
     // Note that unpinning a cursor transfers ownership of the underlying ClusterClientCursor object
     // back to the manager.
-    _manager->checkInCursor(std::move(_cursor), _cursorId, cursorState);
+    const bool removed = _manager->checkInCursor(std::move(_cursor), _cursorId, cursorState);
     *this = PinnedCursor();
+    return removed;
+}
+
+void ClusterCursorManager::PinnedCursor::detachCursorKeepingEntry() {
+    tassert(13878234, "PinnedCursor does not own a cursor", _cursor);
+    // Kill the old cursor but leave its entry registered and in-use, so a concurrent killCursors or
+    // getMore finds it in-use rather than as CursorNotFound; the forced-id registration reuses it.
+    auto* opCtx = _cursor->getCurrentOperationContext();
+    tassert(13878233, "cursor is not attached to an operation", opCtx);
+    // This cursor bypasses 'checkInCursor()', the only place that lowers the pinned change stream
+    // cursor gauge; lower it here to avoid leaking a count per rebuild.
+    if (_cursor->isChangeStreamCursor()) {
+        change_stream_metrics::gCursorsOpenPinned.add(-1);
+    }
+    _cursor->kill(opCtx);
+    _cursor.reset();
+    _manager = nullptr;
+    _cursorId = 0;
 }
 
 CursorId ClusterCursorManager::PinnedCursor::getCursorId() const {
@@ -206,6 +227,31 @@ void ClusterCursorManager::shutdown(OperationContext* opCtx) {
     killAllCursors(opCtx);
 }
 
+std::pair<CursorId, ClusterCursorManager::CursorEntryMap::iterator>
+ClusterCursorManager::_resolveRegistrationCursorId(WithLock, OperationContext* opCtx) {
+    // A forced id lets a caller that must preserve an existing cursor id keep the id the client
+    // already knows; the detaching operation leaves a registered, in-use placeholder there. Any
+    // other forced id must be free. The placeholder's iterator is returned so that reading its
+    // identity and replacing it below reuse it instead of looking the id up again. Nothing is
+    // inserted into the map in between, so the iterator stays valid.
+    if (auto forcedCursorId = takeForcedCursorId(opCtx)) {
+        const CursorId id = *forcedCursorId;
+        auto placeholderIt = _cursorEntryMap.find(id);
+        if (placeholderIt != _cursorEntryMap.end()) {
+            tassert(13878235,
+                    "forced cursor id is held by an unexpected entry",
+                    placeholderIt->second.getOperationUsingCursor() == opCtx &&
+                        !placeholderIt->second.ownsCursor());
+        }
+        return {id, placeholderIt};
+    }
+
+    return {generic_cursor::allocateCursorId(
+                [&](CursorId candidate) -> bool { return _cursorEntryMap.count(candidate) == 0; },
+                _pseudoRandom),
+            _cursorEntryMap.end()};
+}
+
 StatusWith<CursorId> ClusterCursorManager::registerCursor(
     OperationContext* opCtx,
     std::unique_ptr<ClusterClientCursor> cursor,
@@ -228,25 +274,47 @@ StatusWith<CursorId> ClusterCursorManager::registerCursor(
     tassert(11052326, "Cursor not available", cursor);
     cursor->setLeftoverMaxTimeMicros(opCtx->getRemainingMaxTimeMicros());
 
-    auto cursorId = generic_cursor::allocateCursorId(
-        [&](CursorId cursorId) -> bool { return _cursorEntryMap.count(cursorId) == 0; },
-        _pseudoRandom);
+    auto [cursorId, placeholderIt] = _resolveRegistrationCursorId(lk, opCtx);
 
     // At most one ClusterClientCursor should be registered per aggregate. If that changes, this
     // must switch to co-owning OperationMemoryUsageTracker::getOwningIfExists() and would have to
     // clear _opCtx before parking reference on the cursor to avoid a dangling _opCtx.
     cursor->setMemoryUsageTracker(OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(opCtx));
 
+    // A transparent rebuild replaces the placeholder left by 'detachCursorKeepingEntry' in
+    // place. The replacement continues the same logical cursor, so it keeps the placeholder's
+    // identity: the client that opened the stream and the operation that created it. Stamping the
+    // rebuilding getMore's identity instead would relabel the cursor, so 'killOperations' by
+    // operation key or disconnect cleanup by client UUID would no longer find it.
+    boost::optional<OperationKey> opKey = opCtx->getOperationKey();
+    UUID clientUUID = opCtx->getClient()->getUUID();
+    if (placeholderIt != _cursorEntryMap.end()) {
+        opKey = placeholderIt->second.getOperationKey();
+        clientUUID = placeholderIt->second.originatingClientUuid();
+    }
+
     // Create a new CursorEntry and register it in the CursorEntryContainer's map.
-    auto emplaceResult = _cursorEntryMap.emplace(cursorId,
-                                                 CursorEntry(std::move(cursor),
-                                                             cursorType,
-                                                             cursorLifetime,
-                                                             now,
-                                                             authenticatedUser,
-                                                             opCtx->getClient()->getUUID(),
-                                                             opCtx->getOperationKey(),
-                                                             nss));
+    CursorEntry newEntry(std::move(cursor),
+                         cursorType,
+                         cursorLifetime,
+                         now,
+                         authenticatedUser,
+                         clientUUID,
+                         opKey,
+                         nss,
+                         opCtx);
+    if (placeholderIt != _cursorEntryMap.end()) {
+        // Overwrite in place so a kill that arrived during the rebuild is not lost. Carry the
+        // placeholder's kill onto the replacement: the rebuilding operation may lose its
+        // re-checkout to a concurrent getMore, which would otherwise leave the replacement open
+        // even though a kill was requested.
+        if (placeholderIt->second.killRequested() || placeholderIt->second.isKillPending()) {
+            newEntry.markKillRequested();
+        }
+        placeholderIt->second = std::move(newEntry);
+        return cursorId;
+    }
+    auto emplaceResult = _cursorEntryMap.emplace(cursorId, std::move(newEntry));
     tassert(11052327,
             fmt::format("A CursorEntry already exists in the map for the CursorId {}", cursorId),
             emplaceResult.second);
@@ -260,7 +328,8 @@ StatusWith<ClusterCursorManager::PinnedCursor> ClusterCursorManager::checkOutCur
     OperationContext* opCtx,
     std::function<Status(T)> authChecker,
     AuthCheck checkSessionAuth,
-    std::string_view commandName) {
+    std::string_view commandName,
+    bool pinsSinceRegistration) {
 
     std::lock_guard<std::mutex> lk(_mutex);
 
@@ -292,7 +361,7 @@ StatusWith<ClusterCursorManager::PinnedCursor> ClusterCursorManager::checkOutCur
         return cursorInUseStatus(cursorId, entry->getCommandUsingCursor());
     }
 
-    auto cursorGuard = entry->releaseCursor(opCtx, commandName);
+    auto cursorGuard = entry->releaseCursor(opCtx, commandName, pinsSinceRegistration);
 
     // We use pinning of a cursor as a proxy for active, user-initiated use of a cursor. Therefore,
     // we pass down to the logical session cache and vivify the record (updating last use).
@@ -351,7 +420,7 @@ StatusWith<ClusterCursorManager::PinnedCursor> ClusterCursorManager::checkOutCur
     return PinnedCursor(this, std::move(cursorGuard), entry->getNamespace(), cursorId);
 }
 
-void ClusterCursorManager::checkInCursor(std::unique_ptr<ClusterClientCursor> cursor,
+bool ClusterCursorManager::checkInCursor(std::unique_ptr<ClusterClientCursor> cursor,
                                          CursorId cursorId,
                                          CursorState cursorState,
                                          bool isReleaseMemory) {
@@ -372,8 +441,10 @@ void ClusterCursorManager::checkInCursor(std::unique_ptr<ClusterClientCursor> cu
     CursorEntry* entry = _getEntry(lk, cursorId);
     invariant(entry);
 
-    // killPending will be true if killCursor() was called while the cursor was in use.
-    const bool killPending = entry->isKillPending();
+    // killPending will be true if killCursor() was called while the cursor was in use, or if a
+    // kill recorded on the entry survived an in-place rebuild replacement (see
+    // CursorEntry::killRequested()).
+    const bool killPending = entry->isKillPending() || entry->killRequested();
 
     if (!isReleaseMemory) {
         entry->setLastActive(now);
@@ -390,14 +461,15 @@ void ClusterCursorManager::checkInCursor(std::unique_ptr<ClusterClientCursor> cu
 
     entry->returnCursor(std::move(cursor));
 
-    if (cursorState == CursorState::NotExhausted && !killPending) {
+    if (cursorState == CursorState::NotExhausted && !killPending && !entry->removeOnReturn()) {
         // The caller may need the cursor again.
-        return;
+        return false;
     }
 
     // After detaching the cursor, the entry will be destroyed.
     entry = nullptr;
     detachAndKillCursor(std::move(lk), opCtx, cursorId);
+    return true;
 }
 
 template <typename T>
@@ -443,6 +515,55 @@ Status ClusterCursorManager::killCursorWithAuthCheck(OperationContext* opCtx,
     return _killCursor(opCtx, cursorId, std::move(authChecker));
 }
 
+void ClusterCursorManager::removeDetachedPlaceholder(OperationContext* opCtx, CursorId cursorId) {
+    std::unique_lock<std::mutex> lk(_mutex);
+
+    auto it = _cursorEntryMap.find(cursorId);
+    if (it == _cursorEntryMap.end()) {
+        return;
+    }
+    auto& entry = it->second;
+
+    // Another operation is using the entry. If it only touched the replacement without taking it
+    // over (for example 'releaseMemory'), the entry is orphaned; mark it for removal on return.
+    // Only this operation's own replacement is orphaned: a concurrent operation's rebuild can
+    // overwrite this operation's placeholder in place under the same id with its own replacement,
+    // which this operation's cleanup must not remove.
+    if (entry.getOperationUsingCursor() != nullptr && entry.getOperationUsingCursor() != opCtx) {
+        if (!entry.pinnedSinceRegistration() && entry.getRegistrationOwner() == opCtx) {
+            entry.markRemoveOnReturn();
+        }
+        return;
+    }
+
+    // Still the placeholder this operation left behind.
+    if (!entry.ownsCursor()) {
+        _cursorEntryMap.erase(it);
+        return;
+    }
+
+    // Another operation pinned and returned the replacement; leave it registered and usable.
+    if (entry.pinnedSinceRegistration()) {
+        return;
+    }
+
+    // The replacement belongs to the operation that registered it. A concurrent operation's rebuild
+    // can overwrite this operation's placeholder in place under the same id with its own
+    // replacement; this operation's cleanup must not remove that replacement.
+    if (entry.getRegistrationOwner() != opCtx) {
+        return;
+    }
+
+    // The rebuild failed after registering this replacement and no operation pinned it. The client
+    // will not close it and change stream cursors are not timed out, so kill and remove it rather
+    // than leak it. This also covers a replacement touched only by a transient pin (for example
+    // 'releaseMemory'), whose reply may be stale.
+    auto detachedCursorGuard = entry.releaseCursor(opCtx);
+    _cursorEntryMap.erase(it);
+    lk.unlock();
+    detachedCursorGuard->kill(opCtx);
+}
+
 Status ClusterCursorManager::_killCursor(OperationContext* opCtx,
                                          CursorId cursorId,
                                          KillCursorAuthzCheckFn authChecker) {
@@ -470,6 +591,11 @@ Status ClusterCursorManager::_killCursor(OperationContext* opCtx,
     if (opUsingCursor) {
         // The caller shouldn't need to call killCursor on their own cursor.
         tassert(11052329, "Cannot call killCursor() on your own cursor", opUsingCursor != opCtx);
+        // Record the kill on the entry, not only on the operation using the cursor. The operation
+        // may never return the cursor (for example, a rebuild that loses its re-checkout to a
+        // concurrent getMore), and an in-place rebuild replacement does not carry the interrupted
+        // operation's state; the recorded kill makes whoever returns the replacement close it.
+        entry->markKillRequested();
         killOperationUsingCursor(lk, entry);
         return Status::OK();
     }
@@ -550,6 +676,7 @@ std::size_t ClusterCursorManager::killCursorsSatisfying(
 
         if (entry.getOperationUsingCursor()) {
             // Mark the OperationContext using the cursor as killed, and move on.
+            entry.markKillRequested();
             killOperationUsingCursor(lk, &entry);
             ++cursorIdEntryIt;
             continue;
@@ -714,6 +841,24 @@ StatusWith<ClusterClientCursorGuard> ClusterCursorManager::_detachCursor(WithLoc
     tassert(11052332, "CursorId not found in map", 1 == eraseResult);
 
     return std::move(cursor);
+}
+
+void setForcedCursorId(OperationContext* opCtx, CursorId cursorId) {
+    change_stream::kEndOfTransactionRebuildState(opCtx).forcedCursorId = cursorId;
+}
+
+void clearForcedCursorId(OperationContext* opCtx) {
+    change_stream::kEndOfTransactionRebuildState(opCtx).forcedCursorId = boost::none;
+}
+
+boost::optional<CursorId> takeForcedCursorId(OperationContext* opCtx) {
+    auto& forcedCursorId = change_stream::kEndOfTransactionRebuildState(opCtx).forcedCursorId;
+    if (!forcedCursorId) {
+        return boost::none;
+    }
+    const CursorId id = *forcedCursorId;
+    forcedCursorId = boost::none;
+    return id;
 }
 
 }  // namespace mongo

@@ -56,6 +56,7 @@ mongo_cc_library(
         "//src/mongo/db/auth:auth_checks",
         "//src/mongo/db/auth:authprivilege",
         "//src/mongo/db/memory_tracking",
+        "//src/mongo/db/pipeline:end_of_transaction_rebuild_state",
         "//src/mongo/db/query:command_request_response",
         "//src/mongo/db/query:query_knobs",
         "//src/mongo/db/query/client_cursor:generic_cursor",
@@ -103,6 +104,7 @@ mongo_cc_library(
         "//src/mongo/db:commands",
         "//src/mongo/db:curop_failpoint_helpers",
         "//src/mongo/db:server_base",
+        "//src/mongo/db/pipeline:change_stream_helpers",
         "//src/mongo/db/query:command_request_response",
         "//src/mongo/db/query:query_common",
         "//src/mongo/db/query/query_stats",
@@ -110,6 +112,17 @@ mongo_cc_library(
         "//src/mongo/db/shard_role/shard_catalog:raw_data_operation",
         "//src/mongo/s:sharding_router_api",
         "//src/mongo/util/concurrency:spin_lock",
+    ],
+)
+
+mongo_cc_library(
+    name = "cluster_client_cursor_mock",
+    srcs = [
+        "cluster_client_cursor_mock.cpp",
+    ],
+    deps = [
+        ":cluster_cursor",
+        "//src/mongo:base",
     ],
 )
 
@@ -151,7 +164,6 @@ mongo_cc_unit_test(
         "async_results_merger_test.cpp",
         "blocking_results_merger_test.cpp",
         "cluster_client_cursor_impl_test.cpp",
-        "cluster_client_cursor_mock.cpp",
         "cluster_cursor_manager_test.cpp",
         "cluster_exchange_test.cpp",
         "establish_cursors_test.cpp",
@@ -169,6 +181,7 @@ mongo_cc_unit_test(
     ],
     deps = [
         ":async_results_merger",
+        ":cluster_client_cursor_mock",
         ":cluster_cursor",
         ":cluster_cursor_manager",
         ":router_exec_stage",
@@ -176,6 +189,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/auth:saslauth",
         "//src/mongo/db:server_feature_flags",
         "//src/mongo/db/pipeline:aggregation_context_fixture",
+        "//src/mongo/db/pipeline:change_stream_helpers",
         "//src/mongo/db/pipeline:document_source_mock",
         "//src/mongo/db/pipeline:expression_context_for_test",
         "//src/mongo/db/query:query_request",

@@ -5,6 +5,7 @@
 
 #include "mongo/base/error_codes.h"
 #include "mongo/base/status.h"
+#include "mongo/base/status_with.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/auth/privilege.h"
@@ -16,6 +17,7 @@
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/lite_parsed_pipeline.h"
 #include "mongo/db/pipeline/resolved_namespace.h"
+#include "mongo/db/query/client_cursor/cursor_response.h"
 #include "mongo/db/router_role/router_role.h"
 #include "mongo/db/router_role/routing_cache/catalog_cache.h"
 #include "mongo/s/query/exec/cluster_client_cursor_params.h"
@@ -138,6 +140,28 @@ public:
         const PrivilegeVector& privileges,
         boost::optional<ExplainOptions::Verbosity> verbosity,
         BSONObjBuilder* result);
+
+    /**
+     * Rebuilds a change stream that raised the end-of-transaction lookback kickback. Re-runs
+     * 'originatingCommand' with the backfill start point at 'backfillFrom' and, when 'resumeToken'
+     * is non-empty, 'resumeAfter' set to it, so no delivered event is re-emitted. The rebuilt
+     * cursor keeps the client's 'forcedCursorId' and its first batch is empty.
+     */
+    static StatusWith<CursorResponse> rebuildChangeStreamForBackfill(
+        OperationContext* opCtx,
+        const BSONObj& originatingCommand,
+        const PrivilegeVector& privileges,
+        Timestamp backfillFrom,
+        const BSONObj& resumeToken,
+        CursorId forcedCursorId);
+
+    /**
+     * Interprets the reply of the nested aggregate that 'rebuildChangeStreamForBackfill' runs. When
+     * the rebuilt namespace or shard is gone, the reply is an empty, already-closed result with no
+     * command status, so it is surfaced as an empty cursor.
+     */
+    static StatusWith<CursorResponse> parseChangeStreamRebuildResponse(
+        const NamespaceString& nss, const BSONObj& aggregateResult);
 };
 
 }  // namespace mongo

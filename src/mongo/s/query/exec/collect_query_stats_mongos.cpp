@@ -3,6 +3,7 @@
 
 #include "mongo/s/query/exec/collect_query_stats_mongos.h"
 
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/query/query_stats/query_stats.h"
 #include "mongo/db/query/query_stats/supplemental_metrics_stats.h"
@@ -31,6 +32,14 @@ void collectQueryStatsMongos(OperationContext* opCtx, std::unique_ptr<query_stat
 }
 
 void collectQueryStatsMongos(OperationContext* opCtx, ClusterClientCursorGuard& cursor) {
+    // The rebuild's nested aggregate shares the getMore's OperationContext, so it must not fold the
+    // getMore's metrics into the rebuilt cursor; the enclosing getMore records them once. It also
+    // registers no query stats key (see 'parsePipelineAndRegisterQueryStats'), so the replacement
+    // cannot double count.
+    if (change_stream::kEndOfTransactionRebuildState(opCtx).rebuildInGetMore) {
+        return;
+    }
+
     auto& opDebug = CurOp::get(opCtx)->debug();
     opDebug.getAdditiveMetrics().aggregateDataBearingNodeMetrics(cursor->takeRemoteMetrics());
     cursor->updateMetrics(opDebug.getAdditiveMetrics());
@@ -74,6 +83,25 @@ void collectQueryStatsMongos(OperationContext* opCtx, ClusterCursorManager::Pinn
                                      /*supplementalMetrics=*/{},
                                      cursor->isChangeStreamCursor());
     }
+}
+
+void collectQueryStatsMongosForClosedChangeStream(OperationContext* opCtx) {
+    // The rebuild closed the stream without registering a replacement, so there is no cursor to
+    // take the getMore's metrics from. The nested rebuild recorded no query stats either (see the
+    // guard above), so record the getMore's metrics here; otherwise this terminal read is dropped
+    // from $queryStats.
+    auto& opDebug = CurOp::get(opCtx)->debug();
+    auto snapshot = query_stats::captureMetrics(
+        opCtx,
+        query_stats::microsecondsToUint64(opDebug.getAdditiveMetrics().executionTime),
+        opDebug.getAdditiveMetrics());
+
+    query_stats::writeQueryStats(opCtx,
+                                 opDebug.getQueryStatsInfo().keyHash,
+                                 nullptr,
+                                 snapshot,
+                                 /*supplementalMetrics=*/{},
+                                 /*isChangeStreamQuery=*/true);
 }
 
 void collectQueryStatsMongosReadErrored(OperationContext* opCtx, ErrorCodes::Error errorCode) {

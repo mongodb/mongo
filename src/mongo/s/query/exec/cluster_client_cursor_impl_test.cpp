@@ -12,11 +12,16 @@
 #include "mongo/db/feature_flag_test_gen.h"
 #include "mongo/db/incremental_feature_rollout.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
+#include "mongo/db/pipeline/resume_token.h"
+#include "mongo/db/query/query_stats/mock_key.h"
 #include "mongo/db/query/query_tester/mock_version_info.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/otel/metrics/metric_names.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
+#include "mongo/s/query/exec/cluster_client_cursor_guard.h"
+#include "mongo/s/query/exec/collect_query_stats_mongos.h"
 #include "mongo/s/query/exec/router_exec_stage.h"
 #include "mongo/s/query/exec/router_stage_mock.h"
 #include "mongo/unittest/unittest.h"
@@ -79,6 +84,39 @@ private:
     ErrorCodes::Error _code;
 };
 
+/**
+ * RouterExecStage that reports fixed remote (data-bearing node) metrics.
+ */
+class RouterStageRemoteMetricsMock final : public RouterExecStage {
+public:
+    RouterStageRemoteMetricsMock(OperationContext* opCtx,
+                                 query_stats::DataBearingNodeMetrics metrics)
+        : RouterExecStage(opCtx), _metrics(metrics) {}
+
+    StatusWith<ClusterQueryResult> next() final {
+        return {ClusterQueryResult()};
+    }
+
+    void kill(OperationContext*) final {}
+
+    bool remotesExhausted() const final {
+        return true;
+    }
+
+    bool isEOF() const final {
+        return true;
+    }
+
+    boost::optional<query_stats::DataBearingNodeMetrics> takeRemoteMetrics() final {
+        auto metrics = _metrics;
+        _metrics = {};
+        return metrics;
+    }
+
+private:
+    query_stats::DataBearingNodeMetrics _metrics;
+};
+
 class ClusterClientCursorImplTest : public ClockSourceMockServiceContextTest {
 protected:
     void setUp() override {
@@ -122,6 +160,46 @@ TEST_F(ClusterClientCursorImplTest, NumReturnedSoFar) {
     ASSERT_OK(result.getStatus());
     ASSERT_TRUE(result.getValue().isEOF());
     ASSERT_EQ(cursor.getNumReturnedSoFar(), 9LL);
+}
+
+TEST_F(ClusterClientCursorImplTest, ResumeTokenForEndOfTransactionRebuildOnlyMovesForward) {
+    auto mockStage = std::make_unique<RouterStageMock>(_opCtx.get());
+    ClusterClientCursorImpl cursor(
+        _opCtx.get(),
+        std::move(mockStage),
+        ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                  APIParameters(),
+                                  /*readPreference=*/boost::none,
+                                  boost::none /* repl::ReadConcernArgs */,
+                                  OperationSessionInfoFromClient()),
+        boost::none);
+
+    auto makeToken = [](Timestamp clusterTime) {
+        return ResumeToken(ResumeTokenData{clusterTime,
+                                           ResumeTokenData::kDefaultTokenVersion,
+                                           0,
+                                           boost::none,
+                                           Value(Document{{"_id", 0}})})
+            .toBSON();
+    };
+
+    const auto earlier = makeToken(Timestamp(5, 1));
+    const auto later = makeToken(Timestamp(10, 1));
+    const auto latest = makeToken(Timestamp(15, 1));
+
+    ASSERT_TRUE(cursor.getResumeTokenForEndOfTransactionRebuild().isEmpty());
+
+    cursor.setResumeTokenForEndOfTransactionRebuild(later);
+    ASSERT_BSONOBJ_EQ(later, cursor.getResumeTokenForEndOfTransactionRebuild());
+
+    // A token that sorts before the current suppression point is ignored, so a rebuild cannot
+    // replay events the consumer already processed.
+    cursor.setResumeTokenForEndOfTransactionRebuild(earlier);
+    ASSERT_BSONOBJ_EQ(later, cursor.getResumeTokenForEndOfTransactionRebuild());
+
+    // A token that moves the suppression point forward is accepted.
+    cursor.setResumeTokenForEndOfTransactionRebuild(latest);
+    ASSERT_BSONOBJ_EQ(latest, cursor.getResumeTokenForEndOfTransactionRebuild());
 }
 
 TEST_F(ClusterClientCursorImplTest, QueueResult) {
@@ -647,6 +725,554 @@ TEST_F(ClusterClientCursorImplTest, CheckChangeStreamServerStatusCursorMetrics) 
     ASSERT_EQ(histogram2.sum, 600'000);
 }
 
+TEST_F(ClusterClientCursorImplTest, ChangeStreamCursorRebuildDoesNotDoubleCountMetrics) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    using otel::metrics::MetricNames;
+
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsTotalOpened), 0);
+
+    auto makeChangeStreamCursor = [&]() {
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::make_unique<RouterStageMock>(_opCtx.get()),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    auto original = makeChangeStreamCursor();
+    const Date_t originalCreatedDate = original->getCreatedDate();
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsTotalOpened), 1);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenTotal), 1);
+
+    // Simulate a transparent in-place rebuild: capture the original's lifetime metrics, kill it,
+    // and construct a replacement under the same cursor id.
+    const Milliseconds beforeRebuildMs{100};
+    useClock()->advance(beforeRebuildMs);
+    auto lifetimeMetrics = original->takeLifetimeMetrics();
+    ASSERT_TRUE(lifetimeMetrics.createdDate.has_value());
+    ASSERT_EQ(originalCreatedDate, *lifetimeMetrics.createdDate);
+    original->kill(_opCtx.get());
+
+    // Killing the original must not record a lifespan: the logical stream is still open.
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenTotal), 0);
+
+    // The replacement is created as part of the rebuild, so it is not counted as a new stream.
+    change_stream::kEndOfTransactionRebuildState(_opCtx.get()).rebuildInProgress = true;
+    auto replacement = makeChangeStreamCursor();
+    replacement->addLifetimeMetrics(lifetimeMetrics);
+
+    // 'totalOpened' still reflects the single logical stream, and the open gauge stays balanced.
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsTotalOpened), 1);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenTotal), 1);
+
+    // The replacement inherited the original creation date, so its lifespan spans the whole stream.
+    ASSERT_EQ(originalCreatedDate, replacement->getCreatedDate());
+
+    const Milliseconds afterRebuildMs{300};
+    useClock()->advance(afterRebuildMs);
+    replacement->kill(_opCtx.get());
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsTotalOpened), 1);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenTotal), 0);
+
+    // A single lifespan sample is recorded, spanning from the original creation to the final close.
+    auto histogram = capturer.readInt64Histogram(MetricNames::kChangeStreamCursorsLifespan);
+    ASSERT_EQ(histogram.count, 1);
+    ASSERT_EQ(histogram.sum,
+              (durationCount<Milliseconds>(beforeRebuildMs) +
+               durationCount<Milliseconds>(afterRebuildMs)) *
+                  1000);
+}
+
+TEST_F(ClusterClientCursorImplTest, ChangeStreamCursorFailedRebuildStillRecordsMetrics) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    using otel::metrics::MetricNames;
+
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsTotalOpened), 0);
+
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    auto mockStage = std::make_unique<RouterStageMock>(_opCtx.get());
+    const int64_t kNumDocs = 2;
+    int64_t expectedBytes = 0;
+    for (int64_t i = 1; i <= kNumDocs; ++i) {
+        auto doc = BSON("_id" << i);
+        expectedBytes += doc.objsize();
+        mockStage->queueResult(doc);
+    }
+
+    auto cursor = std::make_unique<ClusterClientCursorImpl>(
+        _opCtx.get(),
+        std::move(mockStage),
+        ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                  APIParameters(),
+                                  /*readPreference=*/boost::none,
+                                  boost::none /* repl::ReadConcernArgs */,
+                                  OperationSessionInfoFromClient()),
+        boost::none);
+    const Date_t originalCreatedDate = cursor->getCreatedDate();
+
+    // Pull the documents without reporting them; a failed rebuild must not drop these counters.
+    for (int64_t i = 0; i < kNumDocs; ++i) {
+        ASSERT_OK(cursor->next().getStatus());
+    }
+
+    // The router captures the lifetime metrics then kills the original; since they were moved off
+    // it, the kill records no lifespan.
+    const Milliseconds beforeRebuildMs{100};
+    useClock()->advance(beforeRebuildMs);
+    auto lifetimeMetrics = cursor->takeLifetimeMetrics();
+    ASSERT_TRUE(lifetimeMetrics.createdDate.has_value());
+    ASSERT_EQ(originalCreatedDate, *lifetimeMetrics.createdDate);
+    cursor->kill(_opCtx.get());
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenTotal), 0);
+
+    // The rebuild fails, so no replacement exists; recording the orphaned snapshot must still
+    // account for the stream's lifespan and unreported read counters.
+    const Milliseconds afterFailureMs{250};
+    useClock()->advance(afterFailureMs);
+    ClusterClientCursorImpl::recordOrphanedLifetimeMetrics(_opCtx.get(), lifetimeMetrics);
+
+    // The logical stream was counted once when opened and is now closed.
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsTotalOpened), 1);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenTotal), 0);
+
+    // The lifespan spans from the original creation to the failure, recorded exactly once.
+    auto histogram = capturer.readInt64Histogram(MetricNames::kChangeStreamCursorsLifespan);
+    ASSERT_EQ(histogram.count, 1);
+    ASSERT_EQ(histogram.sum,
+              (durationCount<Milliseconds>(beforeRebuildMs) +
+               durationCount<Milliseconds>(afterFailureMs)) *
+                  1000);
+
+    // The unreported read counters are flushed rather than dropped.
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorDocsReturned), kNumDocs);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBytesReturned),
+              expectedBytes);
+}
+
+// If a replacement cursor that adopted a discarded attempt's remote metrics is killed before it
+// reports them, the adopted metrics must still be recorded rather than dropped.
+TEST_F(ClusterClientCursorImplTest, KilledReplacementStillRecordsAdoptedRemoteMetrics) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    using otel::metrics::MetricNames;
+
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorDocsExamined), 0);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBytesRead), 0);
+
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    const int64_t kDocsExamined = 17;
+    const int64_t kBytesRead = 4096;
+    query_stats::DataBearingNodeMetrics remote;
+    remote.docsExamined = kDocsExamined;
+    remote.bytesRead = kBytesRead;
+
+    auto makeCursor = [&](query_stats::DataBearingNodeMetrics metrics) {
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::make_unique<RouterStageRemoteMetricsMock>(_opCtx.get(), metrics),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+
+    // The original's lifetime metrics, including the batch's uncollected remote metrics, are moved
+    // onto the replacement, which is killed before it reports them.
+    auto original = makeCursor(remote);
+    auto lifetimeMetrics = original->takeLifetimeMetrics();
+    ASSERT_TRUE(lifetimeMetrics.remoteMetrics.has_value());
+    original->kill(_opCtx.get());
+
+    change_stream::kEndOfTransactionRebuildState(_opCtx.get()).rebuildInProgress = true;
+    // The replacement reports no remote metrics of its own, so only the adopted ones are counted.
+    auto replacement = makeCursor({});
+    replacement->addLifetimeMetrics(lifetimeMetrics);
+    replacement->kill(_opCtx.get());
+
+    // The discarded batch's shard-side read work is still reported.
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorDocsExamined),
+              kDocsExamined);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBytesRead), kBytesRead);
+}
+
+// A replacement cursor also collects remote metrics of its own from the nested aggregate's shard
+// cursors; if it is killed before it reports them, those must still be recorded.
+TEST_F(ClusterClientCursorImplTest, KilledReplacementStillRecordsItsOwnRemoteMetrics) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    using otel::metrics::MetricNames;
+
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorDocsExamined), 0);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBytesRead), 0);
+
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    const int64_t kDocsExamined = 42;
+    const int64_t kBytesRead = 8192;
+    query_stats::DataBearingNodeMetrics remote;
+    remote.docsExamined = kDocsExamined;
+    remote.bytesRead = kBytesRead;
+
+    change_stream::kEndOfTransactionRebuildState(_opCtx.get()).rebuildInProgress = true;
+    auto replacement = std::make_unique<ClusterClientCursorImpl>(
+        _opCtx.get(),
+        std::make_unique<RouterStageRemoteMetricsMock>(_opCtx.get(), remote),
+        ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                  APIParameters(),
+                                  /*readPreference=*/boost::none,
+                                  boost::none /* repl::ReadConcernArgs */,
+                                  OperationSessionInfoFromClient()),
+        boost::none);
+
+    // The replacement is killed before it reports.
+    replacement->kill(_opCtx.get());
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorDocsExamined),
+              kDocsExamined);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBytesRead), kBytesRead);
+}
+
+// When a rebuild fails with no replacement cursor, the remote metrics collected for the discarded
+// batch must still be recorded, not dropped.
+TEST_F(ClusterClientCursorImplTest, OrphanedRebuildRecordsRemoteMetrics) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    using otel::metrics::MetricNames;
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    query_stats::DataBearingNodeMetrics remote;
+    remote.docsExamined = 5;
+    remote.bytesRead = 2048;
+
+    auto cursor = std::make_unique<ClusterClientCursorImpl>(
+        _opCtx.get(),
+        std::make_unique<RouterStageRemoteMetricsMock>(_opCtx.get(), remote),
+        ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                  APIParameters(),
+                                  /*readPreference=*/boost::none,
+                                  boost::none /* repl::ReadConcernArgs */,
+                                  OperationSessionInfoFromClient()),
+        boost::none);
+
+    auto lifetimeMetrics = cursor->takeLifetimeMetrics();
+    ASSERT_TRUE(lifetimeMetrics.remoteMetrics.has_value());
+    cursor->kill(_opCtx.get());
+
+    ClusterClientCursorImpl::recordOrphanedLifetimeMetrics(_opCtx.get(), lifetimeMetrics);
+
+    // The discarded batch's shard-side work is recorded in the throughput counters.
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorDocsExamined), 5);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBytesRead), 2048);
+
+    // And in the getMore's diagnostics (slow-query log).
+    ASSERT_EQ(CurOp::get(_opCtx.get())->debug().getAdditiveMetrics().docsExamined.value_or(0), 5);
+    ASSERT_EQ(CurOp::get(_opCtx.get())->debug().getAdditiveMetrics().bytesRead.value_or(0), 2048);
+}
+
+// When a getMore rebuild discards its replacement without registering it, the replacement must not
+// record a lifespan of its own: only the getMore's orphaned-metrics path records it, exactly once.
+TEST_F(ClusterClientCursorImplTest, DiscardedRebuildReplacementDoesNotDoubleCountLifespan) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    using otel::metrics::MetricNames;
+
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsTotalOpened), 0);
+
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    auto makeChangeStreamCursor = [&]() {
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::make_unique<RouterStageMock>(_opCtx.get()),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+
+    // Open the stream and move its lifetime accounting off it, as the router does before a rebuild.
+    auto original = makeChangeStreamCursor();
+    const Date_t originalCreatedDate = original->getCreatedDate();
+    const Milliseconds beforeRebuildMs{100};
+    useClock()->advance(beforeRebuildMs);
+    auto lifetimeMetrics = original->takeLifetimeMetrics();
+    ASSERT_TRUE(lifetimeMetrics.createdDate.has_value());
+    ASSERT_EQ(originalCreatedDate, *lifetimeMetrics.createdDate);
+    original->kill(_opCtx.get());
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenTotal), 0);
+
+    // The rebuilt stream is exhausted in its first batch, so the replacement is killed without
+    // being adopted; the router sets both rebuild flags while the nested rebuild runs.
+    change_stream::kEndOfTransactionRebuildState(_opCtx.get()).rebuildInProgress = true;
+    change_stream::kEndOfTransactionRebuildState(_opCtx.get()).rebuildInGetMore = true;
+    auto replacement = makeChangeStreamCursor();
+    replacement->kill(_opCtx.get());
+
+    // The getMore records the moved accounting for the closed-without-a-cursor stream.
+    const Milliseconds afterCloseMs{250};
+    useClock()->advance(afterCloseMs);
+    ClusterClientCursorImpl::recordOrphanedLifetimeMetrics(_opCtx.get(), lifetimeMetrics);
+
+    // Exactly one logical stream was opened, and the open gauge is balanced.
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsTotalOpened), 1);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorsOpenTotal), 0);
+
+    // A single lifespan sample is recorded, spanning from the original creation to the getMore.
+    auto histogram = capturer.readInt64Histogram(MetricNames::kChangeStreamCursorsLifespan);
+    ASSERT_EQ(histogram.count, 1);
+    ASSERT_EQ(
+        histogram.sum,
+        (durationCount<Milliseconds>(beforeRebuildMs) + durationCount<Milliseconds>(afterCloseMs)) *
+            1000);
+}
+
+TEST_F(ClusterClientCursorImplTest, ChangeStreamRebuildRetainsUnredactedOriginatingCommand) {
+    // An encrypted collection's change stream redacts the diagnostic copy of its originating
+    // command (the pipeline is stripped), but the rebuild must re-run the full command, so it is
+    // retained separately.
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+    {
+        std::lock_guard<Client> lk(*_opCtx->getClient());
+        CurOp::get(_opCtx.get())->setShouldOmitDiagnosticInformation(lk, true);
+    }
+
+    const BSONObj command =
+        BSON("aggregate" << "test" << "pipeline" << BSON_ARRAY(BSON("$changeStream" << BSONObj()))
+                         << "cursor" << BSONObj());
+    auto params =
+        ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                  APIParameters(),
+                                  /*readPreference=*/boost::none,
+                                  boost::none /* repl::ReadConcernArgs */,
+                                  OperationSessionInfoFromClient());
+    params.originatingCommandObj = command;
+
+    auto cursor =
+        std::make_unique<ClusterClientCursorImpl>(_opCtx.get(),
+                                                  std::make_unique<RouterStageMock>(_opCtx.get()),
+                                                  std::move(params),
+                                                  boost::none);
+
+    // The diagnostic copy is redacted: the pipeline is gone.
+    ASSERT_FALSE(cursor->getOriginatingCommand().hasField("pipeline"));
+
+    // The rebuild copy retains the full command so the stream can be rebuilt.
+    ASSERT_BSONOBJ_EQ(command, cursor->getOriginatingCommandForEndOfTransactionRebuild());
+}
+
+TEST_F(ClusterClientCursorImplTest, NonChangeStreamCursorHasNoRebuildOriginatingCommand) {
+    // Non-change-stream cursors never need an end-of-transaction rebuild, so no unredacted copy is
+    // retained.
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = false;
+
+    auto params =
+        ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                  APIParameters(),
+                                  /*readPreference=*/boost::none,
+                                  boost::none /* repl::ReadConcernArgs */,
+                                  OperationSessionInfoFromClient());
+    params.originatingCommandObj = BSON("find" << "test");
+
+    auto cursor =
+        std::make_unique<ClusterClientCursorImpl>(_opCtx.get(),
+                                                  std::make_unique<RouterStageMock>(_opCtx.get()),
+                                                  std::move(params),
+                                                  boost::none);
+
+    ASSERT_TRUE(cursor->getOriginatingCommandForEndOfTransactionRebuild().isEmpty());
+}
+
+TEST_F(ClusterClientCursorImplTest, ResumeTokenForEndOfTransactionRebuildIsRecordedPerBatch) {
+    // The rebuild suppression point is the token the consumer was handed with the previous batch,
+    // recorded separately from the merger's live post-batch resume token.
+    auto cursor = std::make_unique<ClusterClientCursorImpl>(
+        _opCtx.get(),
+        std::make_unique<RouterStageMock>(_opCtx.get()),
+        ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                  APIParameters(),
+                                  /*readPreference=*/boost::none,
+                                  boost::none /* repl::ReadConcernArgs */,
+                                  OperationSessionInfoFromClient()),
+        boost::none);
+
+    // Nothing has been returned yet.
+    ASSERT_TRUE(cursor->getResumeTokenForEndOfTransactionRebuild().isEmpty());
+
+    auto makeToken = [](Timestamp clusterTime) {
+        return ResumeToken(ResumeTokenData{clusterTime,
+                                           ResumeTokenData::kDefaultTokenVersion,
+                                           0,
+                                           boost::none,
+                                           Value(Document{{"_id", 0}})})
+            .toBSON();
+    };
+
+    const BSONObj firstToken = makeToken(Timestamp(5, 1));
+    cursor->setResumeTokenForEndOfTransactionRebuild(firstToken);
+    ASSERT_BSONOBJ_EQ(firstToken, cursor->getResumeTokenForEndOfTransactionRebuild());
+
+    const BSONObj secondToken = makeToken(Timestamp(10, 1));
+    cursor->setResumeTokenForEndOfTransactionRebuild(secondToken);
+    ASSERT_BSONOBJ_EQ(secondToken, cursor->getResumeTokenForEndOfTransactionRebuild());
+}
+
+TEST_F(ClusterClientCursorImplTest, ChangeStreamRebuildSkipsQueryStatsCollection) {
+    auto makeCursor = [this]() -> std::unique_ptr<ClusterClientCursor> {
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::make_unique<RouterStageMock>(_opCtx.get()),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+
+    // Normally 'collectQueryStatsMongos' folds the current getMore's additive metrics into the
+    // cursor.
+    CurOp::get(_opCtx.get())->debug().getAdditiveMetrics().nBatches = 7;
+    {
+        ClusterClientCursorGuard ccc(_opCtx.get(), makeCursor());
+        collectQueryStatsMongos(_opCtx.get(), ccc);
+        ASSERT_EQ(7, ccc->getNBatches());
+    }
+
+    // A rebuild that happens while opening the stream re-runs the aggregate as the top-level
+    // command, so it must still collect query stats.
+    change_stream::kEndOfTransactionRebuildState(_opCtx.get()).rebuildInProgress = true;
+    {
+        ClusterClientCursorGuard ccc(_opCtx.get(), makeCursor());
+        collectQueryStatsMongos(_opCtx.get(), ccc);
+        ASSERT_EQ(7, ccc->getNBatches());
+    }
+
+    // A getMore rebuild runs its internal aggregate nested on the getMore's OperationContext, so it
+    // must not collect query stats; the getMore records them once when it completes.
+    change_stream::kEndOfTransactionRebuildState(_opCtx.get()).rebuildInGetMore = true;
+    {
+        ClusterClientCursorGuard ccc(_opCtx.get(), makeCursor());
+        collectQueryStatsMongos(_opCtx.get(), ccc);
+        ASSERT_EQ(0, ccc->getNBatches());
+    }
+}
+
+TEST_F(ClusterClientCursorImplTest, ChangeStreamRebuildInGetMoreDoesNotConsumeQueryStatsKey) {
+    // The nested aggregate of a getMore rebuild must not register a query stats key, or the
+    // replacement cursor would capture it and double count the stream in $queryStats. Suppression
+    // happens at registration time, so 'collectQueryStatsMongos' leaves the cursor's key untouched.
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    // Mark remotes exhausted so the guard's destructor does not kill the cursor and write query
+    // stats when the scope ends.
+    auto makeCursor = [this]() -> std::unique_ptr<ClusterClientCursor> {
+        auto stage = std::make_unique<RouterStageMock>(_opCtx.get());
+        stage->markRemotesExhausted();
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::move(stage),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+
+    // Sanity: the constructor moves the key off the getMore's OpDebug onto the replacement cursor.
+    CurOp::get(_opCtx.get())->debug().getQueryStatsInfo().key =
+        std::make_unique<query_stats::MockKey>(_opCtx.get());
+    {
+        ClusterClientCursorGuard ccc(_opCtx.get(), makeCursor());
+        ASSERT_TRUE(ccc->isChangeStreamCursor());
+        ASSERT(ccc->takeKey() != nullptr);
+    }
+
+    // Under the rebuild flag 'collectQueryStatsMongos' returns early and leaves the key in place,
+    // since the nested aggregate never registered one.
+    CurOp::get(_opCtx.get())->debug().getQueryStatsInfo().key =
+        std::make_unique<query_stats::MockKey>(_opCtx.get());
+    change_stream::kEndOfTransactionRebuildState(_opCtx.get()).rebuildInGetMore = true;
+    {
+        ClusterClientCursorGuard ccc(_opCtx.get(), makeCursor());
+        collectQueryStatsMongos(_opCtx.get(), ccc);
+        ASSERT(ccc->takeKey() != nullptr);
+    }
+}
+
+TEST_F(ClusterClientCursorImplTest, RebuildPreservesFirstResponseExecutionTime) {
+    auto makeCursor = [this]() -> std::unique_ptr<ClusterClientCursor> {
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::make_unique<RouterStageMock>(_opCtx.get()),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+
+    // The original stream records its initial batch's execution time as its first response time.
+    const Microseconds originalFirstResponse{5000};
+    auto original = makeCursor();
+    OpDebug::AdditiveMetrics originalMetrics;
+    originalMetrics.executionTime = originalFirstResponse;
+    original->updateMetrics(originalMetrics);
+
+    auto lifetimeMetrics = original->takeLifetimeMetrics();
+    ASSERT_TRUE(lifetimeMetrics.firstResponseExecutionTime.has_value());
+    ASSERT_EQ(originalFirstResponse, *lifetimeMetrics.firstResponseExecutionTime);
+
+    // The rebuild records its own later execution time; moving the original's metrics onto it must
+    // still leave the stream reporting its true first response time.
+    auto replacement = makeCursor();
+    OpDebug::AdditiveMetrics rebuildMetrics;
+    rebuildMetrics.executionTime = Microseconds{9000};
+    replacement->updateMetrics(rebuildMetrics);
+
+    replacement->addLifetimeMetrics(lifetimeMetrics);
+
+    auto replacementMetrics = replacement->takeLifetimeMetrics();
+    ASSERT_TRUE(replacementMetrics.firstResponseExecutionTime.has_value());
+    ASSERT_EQ(originalFirstResponse, *replacementMetrics.firstResponseExecutionTime);
+}
+
 TEST_F(ClusterClientCursorImplTest, ChangeStreamCursorThroughputMetrics) {
     otel::metrics::OtelMetricsCapturer capturer;
     using otel::metrics::MetricNames;
@@ -950,6 +1576,326 @@ TEST_F(ClusterClientCursorImplTest, UpdateCursorMetricsIgnoresNullOptime) {
     cursor.updateMetrics(csMetrics);
 
     ASSERT_FALSE(cursor.getChangeStreamMetrics().has_value());
+}
+
+TEST_F(ClusterClientCursorImplTest, LifetimeMetricsCanBeMovedToReplacementCursor) {
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    auto makeCursor = [this]() {
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::make_unique<RouterStageMock>(_opCtx.get()),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+
+    auto mockStage = std::make_unique<RouterStageMock>(_opCtx.get());
+    mockStage->queueResult(BSON("a" << 1));
+    mockStage->queueResult(BSON("a" << 2));
+    auto originalWithResults = std::make_unique<ClusterClientCursorImpl>(
+        _opCtx.get(),
+        std::move(mockStage),
+        ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                  APIParameters(),
+                                  /*readPreference=*/boost::none,
+                                  boost::none /* repl::ReadConcernArgs */,
+                                  OperationSessionInfoFromClient()),
+        boost::none);
+    ASSERT_OK(originalWithResults->next().getStatus());
+    ASSERT_OK(originalWithResults->next().getStatus());
+    ASSERT_EQ(2, originalWithResults->getNumReturnedSoFar());
+
+    ChangeStreamCursorMetrics csMetrics;
+    csMetrics.setOptime(Timestamp(100, 1));
+    originalWithResults->updateMetrics(csMetrics);
+
+    OpDebug::AdditiveMetrics remoteMetrics;
+    remoteMetrics.nBatches = 3;
+    remoteMetrics.docsExamined = 17;
+    remoteMetrics.bytesRead = 4096;
+    originalWithResults->updateMetrics(remoteMetrics);
+    ASSERT_EQ(3, originalWithResults->getNBatches());
+
+    auto lifetimeMetrics = originalWithResults->takeLifetimeMetrics();
+
+    // The transfer is destructive: the original cursor is left with empty metrics.
+    ASSERT_EQ(0, originalWithResults->getNumReturnedSoFar());
+    ASSERT_EQ(0, originalWithResults->getNBatches());
+    ASSERT_FALSE(originalWithResults->getChangeStreamMetrics().has_value());
+
+    // A replacement cursor adopts the original's accounting instead of starting from zero.
+    auto replacement = makeCursor();
+    ASSERT_EQ(0, replacement->getNumReturnedSoFar());
+    ASSERT_EQ(0, replacement->getNBatches());
+    ASSERT_FALSE(replacement->getChangeStreamMetrics().has_value());
+
+    replacement->addLifetimeMetrics(lifetimeMetrics);
+    ASSERT_EQ(2, replacement->getNumReturnedSoFar());
+    ASSERT_EQ(3, replacement->getNBatches());
+    ASSERT(replacement->getChangeStreamMetrics().has_value());
+    ASSERT_EQ(Timestamp(100, 1), *replacement->getChangeStreamMetrics()->getOptime());
+}
+
+// A rebuild kills the old cursor before its uncollected remote metrics reach the getMore's
+// accounting, so they must be carried to the replacement or the discarded batch's shard-side work
+// is dropped from query stats.
+TEST_F(ClusterClientCursorImplTest, RebuildCarriesRemoteMetricsToReplacementCursor) {
+    query_stats::DataBearingNodeMetrics remote;
+    remote.keysExamined = 7;
+    remote.docsExamined = 42;
+    remote.bytesRead = 4096;
+
+    auto makeParams = [] {
+        return ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                         APIParameters(),
+                                         /*readPreference=*/boost::none,
+                                         boost::none /* repl::ReadConcernArgs */,
+                                         OperationSessionInfoFromClient());
+    };
+
+    auto original = std::make_unique<ClusterClientCursorImpl>(
+        _opCtx.get(),
+        std::make_unique<RouterStageRemoteMetricsMock>(_opCtx.get(), remote),
+        makeParams(),
+        boost::none);
+
+    // The getMore pulled a batch (accumulating the shards' metrics) and is about to rebuild.
+    auto lifetimeMetrics = original->takeLifetimeMetrics();
+    ASSERT(lifetimeMetrics.remoteMetrics.has_value());
+    ASSERT_EQ(42u, lifetimeMetrics.remoteMetrics->docsExamined);
+
+    // A replacement cursor adopts the replaced cursor's uncollected remote metrics.
+    auto replacement = std::make_unique<ClusterClientCursorImpl>(
+        _opCtx.get(), std::make_unique<RouterStageMock>(_opCtx.get()), makeParams(), boost::none);
+    replacement->addLifetimeMetrics(lifetimeMetrics);
+
+    auto taken = replacement->takeRemoteMetrics();
+    ASSERT(taken.has_value());
+    ASSERT_EQ(7u, taken->keysExamined);
+    ASSERT_EQ(42u, taken->docsExamined);
+    ASSERT_EQ(4096u, taken->bytesRead);
+
+    // Taking them is destructive, so they are not double counted on the next getMore.
+    ASSERT_FALSE(replacement->takeRemoteMetrics().has_value());
+}
+
+// A rebuild discards the batch the getMore was building and re-fetches its events from the
+// consumer's resume position, so the discarded batch's accounting must not be carried onto the
+// replacement on top of the re-fetched events.
+TEST_F(ClusterClientCursorImplTest, ChangeStreamRebuildDoesNotDoubleCountDiscardedBatch) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    using otel::metrics::MetricNames;
+
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorDocsReturned), 0);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBytesReturned), 0);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBatchesReturned), 0);
+
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    auto makeStage = [this](int firstId, int count) {
+        auto stage = std::make_unique<RouterStageMock>(_opCtx.get());
+        for (int i = firstId; i < firstId + count; ++i) {
+            stage->queueResult(BSON("_id" << i));
+        }
+        return stage;
+    };
+    auto makeCursor = [this](std::unique_ptr<RouterStageMock> stage) {
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::move(stage),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+
+    int64_t deliveredBytes = 0;
+    auto pull = [&](ClusterClientCursorImpl& cursor, int count, bool delivered) {
+        for (int i = 0; i < count; ++i) {
+            auto result = cursor.next();
+            ASSERT_OK(result.getStatus());
+            ASSERT(result.getValue().getResult());
+            if (delivered) {
+                deliveredBytes += result.getValue().getResult()->objsize();
+            }
+        }
+    };
+
+    // Deliver a first batch of two documents (ids 1, 2) to the client.
+    auto original = makeCursor(makeStage(1, 5));
+    pull(*original, 2, /*delivered=*/true);
+    original->recordChangeStreamThroughputMetricsForBatch();
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorDocsReturned), 2);
+
+    // Pull two more documents (ids 3, 4) into an in-progress batch that the rebuild will discard.
+    pull(*original, 2, /*delivered=*/false);
+
+    // Simulate the rebuild: discard the in-progress batch, then move the cursor's lifetime
+    // accounting onto a replacement that re-fetches from the resume position.
+    original->discardInProgressBatchMetrics();
+    auto lifetimeMetrics = original->takeLifetimeMetrics();
+    original->kill(_opCtx.get());
+
+    auto replacement = makeCursor(makeStage(3, 3));
+    replacement->addLifetimeMetrics(lifetimeMetrics);
+
+    // The replacement re-fetches the discarded events (ids 3, 4) plus one more (id 5).
+    pull(*replacement, 3, /*delivered=*/true);
+    replacement->recordChangeStreamThroughputMetricsForBatch();
+
+    // The stream delivered five documents in total; the two discarded events must be counted once.
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorDocsReturned), 5);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBytesReturned),
+              deliveredBytes);
+    ASSERT_EQ(capturer.readInt64Counter(MetricNames::kChangeStreamCursorBatchesReturned), 2);
+    ASSERT_EQ(replacement->getNumReturnedSoFar(), 5);
+
+    replacement->kill(_opCtx.get());
+}
+
+// A rebuild must carry '_lastReportedNumReturnedSoFar' to the replacement cursor, or a second
+// rebuild in the same getMore would roll 'nDocsReturned' back to zero for the stream's life.
+TEST_F(ClusterClientCursorImplTest, RebuildCarriesLastReportedNumReturnedSoFar) {
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    auto makeStage = [this](int firstId, int count) {
+        auto stage = std::make_unique<RouterStageMock>(_opCtx.get());
+        for (int i = firstId; i < firstId + count; ++i) {
+            stage->queueResult(BSON("_id" << i));
+        }
+        return stage;
+    };
+    auto makeCursor = [this](std::unique_ptr<RouterStageMock> stage) {
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::move(stage),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+    auto pull = [&](ClusterClientCursorImpl& cursor, int count) {
+        for (int i = 0; i < count; ++i) {
+            ASSERT_OK(cursor.next().getStatus());
+        }
+    };
+
+    // Deliver a first batch of two documents (ids 1, 2) to the client.
+    auto original = makeCursor(makeStage(1, 6));
+    pull(*original, 2);
+    original->recordChangeStreamThroughputMetricsForBatch();
+
+    // Pull two more documents (ids 3, 4) into an in-progress batch, then rebuild.
+    pull(*original, 2);
+    original->discardInProgressBatchMetrics();
+    auto firstMetrics = original->takeLifetimeMetrics();
+    original->kill(_opCtx.get());
+
+    auto replacement = makeCursor(makeStage(3, 4));
+    replacement->addLifetimeMetrics(firstMetrics);
+    ASSERT_EQ(2, replacement->getNumReturnedSoFar());
+
+    // Pull one more document, then rebuild again before any batch is reported: the rollback must
+    // restore the two already-delivered documents, not zero.
+    pull(*replacement, 1);
+    replacement->discardInProgressBatchMetrics();
+    ASSERT_EQ(2, replacement->getNumReturnedSoFar());
+
+    auto secondMetrics = replacement->takeLifetimeMetrics();
+    replacement->kill(_opCtx.get());
+
+    // The count is still carried to the next replacement.
+    auto finalReplacement = makeCursor(makeStage(3, 4));
+    finalReplacement->addLifetimeMetrics(secondMetrics);
+    ASSERT_EQ(2, finalReplacement->getNumReturnedSoFar());
+
+    finalReplacement->kill(_opCtx.get());
+}
+
+// A rebuild must not make the returned-document counter diverge from the no-rebuild path when an
+// event was held back because a batch was full: 'nDocsReturned' counts every next() that yields a
+// document, so the rebuild's re-fetch must land on the same value as the re-serve.
+TEST_F(ClusterClientCursorImplTest, ChangeStreamRebuildMatchesNoRebuildCountForHeldBackEvent) {
+    CurOp::get(_opCtx.get())->debug().isChangeStreamQuery = true;
+
+    auto makeStage = [this](int firstId, int count) {
+        auto stage = std::make_unique<RouterStageMock>(_opCtx.get());
+        for (int i = firstId; i < firstId + count; ++i) {
+            stage->queueResult(BSON("_id" << i));
+        }
+        return stage;
+    };
+    auto makeCursor = [this](std::unique_ptr<RouterStageMock> stage) {
+        return std::make_unique<ClusterClientCursorImpl>(
+            _opCtx.get(),
+            std::move(stage),
+            ClusterClientCursorParams(NamespaceString::createNamespaceString_forTest("unused"),
+                                      APIParameters(),
+                                      /*readPreference=*/boost::none,
+                                      boost::none /* repl::ReadConcernArgs */,
+                                      OperationSessionInfoFromClient()),
+            boost::none);
+    };
+    auto pull = [&](ClusterClientCursorImpl& cursor, int count) {
+        for (int i = 0; i < count; ++i) {
+            auto result = cursor.next();
+            ASSERT_OK(result.getStatus());
+            ASSERT(result.getValue().getResult());
+        }
+    };
+
+    // Batch 1: deliver ids 1, 2; id 3 is pulled then held back (stashed).
+    auto original = makeCursor(makeStage(1, 5));
+    pull(*original, 2);
+    {
+        auto held = original->next();
+        ASSERT_BSONOBJ_EQ(*held.getValue().getResult(), BSON("_id" << 3));
+        original->queueResult(*held.getValue().getResult());
+    }
+    original->recordChangeStreamThroughputMetricsForBatch();
+
+    // Batch 2: re-serve id 3 from the stash, pull id 4, then rebuild.
+    pull(*original, 1);
+    pull(*original, 1);
+    original->discardInProgressBatchMetrics();
+    auto lifetimeMetrics = original->takeLifetimeMetrics();
+    original->kill(_opCtx.get());
+
+    auto replacement = makeCursor(makeStage(3, 3));
+    replacement->addLifetimeMetrics(lifetimeMetrics);
+    pull(*replacement, 3);
+    replacement->recordChangeStreamThroughputMetricsForBatch();
+
+    // Distinct docs delivered: 1, 2, 3, 4, 5. The count is 6: held-back id 3 is counted when pulled
+    // and again when re-fetched, mirroring the pull + re-serve count without a rebuild.
+    ASSERT_EQ(replacement->getNumReturnedSoFar(), 6);
+    replacement->kill(_opCtx.get());
+
+    // Control: the same delivery sequence without a rebuild; the held-back id 3 is counted when
+    // pulled and again when re-served, so the total matches.
+    auto control = makeCursor(makeStage(1, 5));
+    pull(*control, 2);
+    {
+        auto held = control->next();
+        ASSERT_BSONOBJ_EQ(*held.getValue().getResult(), BSON("_id" << 3));
+        control->queueResult(*held.getValue().getResult());
+    }
+    control->recordChangeStreamThroughputMetricsForBatch();
+    pull(*control, 3);
+    ASSERT_EQ(control->getNumReturnedSoFar(), 6);
+    control->kill(_opCtx.get());
 }
 
 // Helper used by change stream error counter tests.

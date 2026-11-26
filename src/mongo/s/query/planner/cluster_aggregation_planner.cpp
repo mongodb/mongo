@@ -117,6 +117,9 @@ MONGO_FAIL_POINT_DEFINE(shardedAggregateFailToDispatchExchangeConsumerPipeline);
 MONGO_FAIL_POINT_DEFINE(shardedAggregateFailToEstablishMergingShardCursor);
 MONGO_FAIL_POINT_DEFINE(shardedAggregateHangBeforeDispatchMergingPipeline);
 
+// Forces the nested rebuild to register no cursor.
+MONGO_FAIL_POINT_DEFINE(failEndOfTransactionBackfillRebuildNoCursor);
+
 using sharded_agg_helpers::DispatchShardPipelineResults;
 using sharded_agg_helpers::PipelineDataSource;
 using sharded_agg_helpers::SplitPipeline;
@@ -527,7 +530,13 @@ BSONObj establishMergingMongosCursor(OperationContext* opCtx,
                                          return osi;
                                      }());
 
-    params.originatingCommandObj = CurOp::get(opCtx)->opDescription().getOwned();
+    // A rebuilt change stream runs on the getMore's OperationContext, whose op description is the
+    // getMore document; prefer the original aggregate command recorded by the rebuild.
+    const auto& rebuildOriginatingCommand =
+        change_stream::kEndOfTransactionRebuildState(opCtx).originatingCommand;
+    params.originatingCommandObj = rebuildOriginatingCommand.isEmpty()
+        ? CurOp::get(opCtx)->opDescription().getOwned()
+        : rebuildOriginatingCommand;
     params.tailableMode = pipelineForMerging->getContext()->getTailableMode();
     // A batch size of 0 is legal for the initial aggregate, but not valid for getMores, the batch
     // size we pass here is used for getMores, so do not specify a batch size if the initial request
@@ -544,6 +553,11 @@ BSONObj establishMergingMongosCursor(OperationContext* opCtx,
     auto ccc = cluster_aggregation_planner::buildClusterCursor(
         opCtx, std::move(pipelineForMerging), std::move(params));
 
+    // Seed the cursor with the stream's prior rebuilds so the
+    // 'changeStreamEndOfTransactionMaxRebuilds' budget is per-stream, not restarted per rebuild.
+    ccc->setEndOfTransactionRebuildCount(
+        change_stream::kEndOfTransactionRebuildState(opCtx).rebuildCount);
+
     auto cursorState = ClusterCursorManager::CursorState::NotExhausted;
 
     rpc::OpMsgReplyBuilder replyBuilder;
@@ -554,6 +568,9 @@ BSONObj establishMergingMongosCursor(OperationContext* opCtx,
     }
     CursorResponseBuilder responseBuilder(&replyBuilder, options);
     bool stashedResult = false;
+    // The PBRT returned with this initial batch, recorded as the suppression point for a later
+    // end-of-transaction rebuild. An event held back in the stash is not suppressed.
+    BSONObj returnedPbrt;
 
     for (long long objCount = 0; objCount < batchSize; ++objCount) {
         ClusterQueryResult next;
@@ -572,7 +589,8 @@ BSONObj establishMergingMongosCursor(OperationContext* opCtx,
             const auto extraInfo = ex.extraInfo<ChangeStreamInvalidationInfo>();
             tassert(5493706, "Missing ChangeStreamInvalidationInfo on exception", extraInfo);
 
-            responseBuilder.setPostBatchResumeToken(extraInfo->getInvalidateResumeToken());
+            returnedPbrt = extraInfo->getInvalidateResumeToken();
+            responseBuilder.setPostBatchResumeToken(returnedPbrt);
             responseBuilder.setInvalidated();
             cursorState = ClusterCursorManager::CursorState::Exhausted;
             break;
@@ -606,20 +624,34 @@ BSONObj establishMergingMongosCursor(OperationContext* opCtx,
             break;
         }
         // Set the postBatchResumeToken. For non-$changeStream aggregations, this will be empty.
-        responseBuilder.setPostBatchResumeToken(ccc->getPostBatchResumeToken());
+        returnedPbrt = ccc->getPostBatchResumeToken();
+        responseBuilder.setPostBatchResumeToken(returnedPbrt);
         responseBuilder.append(nextObj);
     }
 
     // For empty batches, or in the case where the final result was added to the batch rather than
     // being stashed, we update the PBRT here to ensure that it is the most recent available.
     if (!stashedResult) {
-        responseBuilder.setPostBatchResumeToken(ccc->getPostBatchResumeToken());
+        returnedPbrt = ccc->getPostBatchResumeToken();
+        responseBuilder.setPostBatchResumeToken(returnedPbrt);
     }
+
+    // Record the token handed to the consumer with this batch, so a later end-of-transaction
+    // rebuild suppresses only events the consumer has already seen.
+    ccc->setResumeTokenForEndOfTransactionRebuild(returnedPbrt);
 
     // Check if the cursor is at EOF after filling the batch. This avoids registering a cursor
     // that would immediately return no results on the next getMore.
     if (cursorState == ClusterCursorManager::CursorState::NotExhausted && !ccc->isTailable() &&
         ccc->isEOF()) {
+        cursorState = ClusterCursorManager::CursorState::Exhausted;
+    }
+
+    // Test-only. Force the nested rebuild to register no cursor, simulating a rebuilt stream that
+    // closes immediately. Gated on 'rebuildInGetMore' so it fires only for a getMore-triggered
+    // rebuild, not the initial aggregate, to exercise the getMore's closed-without-a-cursor path.
+    if (change_stream::kEndOfTransactionRebuildState(opCtx).rebuildInGetMore &&
+        MONGO_unlikely(failEndOfTransactionBackfillRebuildNoCursor.shouldFail())) {
         cursorState = ClusterCursorManager::CursorState::Exhausted;
     }
 

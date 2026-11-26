@@ -19,6 +19,8 @@
 #include "mongo/util/modules.h"
 #include "mongo/util/time_support.h"
 
+#include <utility>
+
 #include <boost/optional.hpp>
 
 namespace mongo {
@@ -95,8 +97,21 @@ public:
 
     /**
      * Returns the original command object which created this cursor.
+     *
+     * May be redacted to omit diagnostics (e.g. an aggregate with 'encryptionInformation'); use
+     * 'getOriginatingCommandForEndOfTransactionRebuild()' to re-run it rather than display it.
      */
     virtual BSONObj getOriginatingCommand() const = 0;
+
+    /**
+     * Returns the original command needed to rebuild this change stream after an
+     * end-of-transaction backfill kickback. Unlike 'getOriginatingCommand()' it is never redacted:
+     * the rebuild re-runs the full command, and redaction strips the pipeline, so an encrypted
+     * collection's change stream would fail to rebuild. Defaults to the originating command.
+     */
+    virtual BSONObj getOriginatingCommandForEndOfTransactionRebuild() const {
+        return getOriginatingCommand();
+    }
 
     /**
      * Returns the privileges required to run a getMore against this cursor. This is the same as the
@@ -121,6 +136,23 @@ public:
      * not a $changeStream cursor.
      */
     virtual BSONObj getPostBatchResumeToken() const = 0;
+
+    /**
+     * Returns the resume token last handed to the consumer, empty until a batch has been returned.
+     * This is the suppression point used when the stream is rebuilt after an end-of-transaction
+     * lookback.
+     *
+     * Unlike 'getPostBatchResumeToken()', it excludes events held back in the stash; using that
+     * mark would silently drop a held-back event across the rebuild.
+     */
+    virtual BSONObj getResumeTokenForEndOfTransactionRebuild() const {
+        return BSONObj();
+    }
+
+    /**
+     * Records the post-batch resume token returned to the consumer for the batch just delivered.
+     */
+    virtual void setResumeTokenForEndOfTransactionRebuild(BSONObj resumeToken) {}
 
     /**
      * Returns the number of result documents returned so far by this cursor via the next() method.
@@ -176,6 +208,12 @@ public:
      * the cursor is not tailable + awaitData).
      */
     virtual Status setAwaitDataTimeout(Milliseconds awaitDataTimeout) = 0;
+
+    /**
+     * Returns the await-data timeout propagated to this cursor's results merger, if any.
+     */
+    [[MONGO_MOD_PRIVATE]] virtual boost::optional<Milliseconds> getAwaitDataTimeout_forTest()
+        const = 0;
 
     /**
      * Returns the logical session id for this cursor.
@@ -244,6 +282,18 @@ public:
     virtual bool requiresEndOfTransaction() const = 0;
 
     /**
+     * Returns the number of end-of-transaction backfill rebuilds this stream has performed,
+     * bounded by 'changeStreamEndOfTransactionMaxRebuilds'.
+     */
+    virtual int getEndOfTransactionRebuildCount() const = 0;
+
+    /**
+     * Sets the end-of-transaction backfill rebuild count, carried to the replacement cursor
+     * after a transparent rebuild.
+     */
+    virtual void setEndOfTransactionRebuildCount(int count) = 0;
+
+    /**
      * Set the last use date to the provided time.
      */
     virtual void setLastUseDate(Date_t now) = 0;
@@ -297,6 +347,65 @@ public:
     const boost::optional<ChangeStreamCursorMetrics>& getChangeStreamMetrics() const {
         return _changeStreamMetrics;
     }
+
+    /**
+     * Snapshot of the metrics accumulated over a cursor's lifetime, moved onto the transparent
+     * replacement created when a change stream is rebuilt in place after an end-of-transaction
+     * backfill kickback (see 'takeLifetimeMetrics()' / 'addLifetimeMetrics()').
+     */
+    struct LifetimeMetrics {
+        // Accumulated execution metrics.
+        OpDebug::AdditiveMetrics additiveMetrics;
+
+        // The execution time of the initial operation, before any getMore.
+        boost::optional<Microseconds> firstResponseExecutionTime;
+
+        // Change stream specific metrics (currently the change stream optime).
+        boost::optional<ChangeStreamCursorMetrics> changeStreamMetrics;
+
+        // Remote (data-bearing node) metrics not yet handed to 'takeRemoteMetrics()'. Carried to
+        // the replacement cursor so a discarded batch's shard-side work is still reported.
+        boost::optional<query_stats::DataBearingNodeMetrics> remoteMetrics;
+
+        // Creation time of the logical change stream, so the replacement measures its lifespan
+        // from the original creation, not the rebuild.
+        boost::optional<Date_t> createdDate;
+
+        // Number of documents returned to the client through this cursor.
+        long long numReturnedSoFar = 0;
+
+        // 'numReturnedSoFar' as of the most recent batch handed to the client: the point an
+        // in-progress batch rolls back to when a rebuild discards it, preserving the delivered
+        // count across a second rebuild in the same getMore.
+        long long lastReportedNumReturnedSoFar = 0;
+
+        // Change stream read throughput counters and the watermarks of how much has been reported
+        // globally; must move as a group so the replacement computes correct per-batch deltas.
+        long long docsReturned = 0;
+        long long bytesReturned = 0;
+        long long lastReportedDocsReturned = 0;
+        long long lastReportedBytesReturned = 0;
+        long long lastReportedDocsExamined = 0;
+        long long lastReportedBytesRead = 0;
+    };
+
+    /**
+     * Discards the accounting of the batch a getMore is currently building, because it is about
+     * to discard that batch and rebuild the stream in place. The replacement re-fetches the
+     * events from the consumer's resume position, so carrying their accounting would double-count
+     * them in the throughput counters and returned-document count.
+     */
+    virtual void discardInProgressBatchMetrics() {}
+
+    /**
+     * Extracts and clears the metrics accumulated over this cursor's lifetime.
+     */
+    virtual LifetimeMetrics takeLifetimeMetrics() = 0;
+
+    /**
+     * Adds a metrics snapshot previously taken from another cursor.
+     */
+    virtual void addLifetimeMetrics(const LifetimeMetrics& metrics) = 0;
 
     //
     // maxTimeMS support.
@@ -352,6 +461,33 @@ public:
     }
 
 protected:
+    // Extracts and clears the base-class lifetime metric fields. Called by subclass
+    // 'takeLifetimeMetrics()' overrides.
+    LifetimeMetrics takeBaseLifetimeMetrics() {
+        LifetimeMetrics metrics;
+        metrics.additiveMetrics = std::move(_metrics);
+        _metrics = OpDebug::AdditiveMetrics();
+        metrics.firstResponseExecutionTime = _firstResponseExecutionTime;
+        _firstResponseExecutionTime.reset();
+        metrics.changeStreamMetrics = _changeStreamMetrics;
+        _changeStreamMetrics.reset();
+        return metrics;
+    }
+
+    // Adds the base-class lifetime metric fields. Called by subclass 'addLifetimeMetrics()'
+    // overrides.
+    void addBaseLifetimeMetrics(const LifetimeMetrics& metrics) {
+        _metrics.add(metrics.additiveMetrics);
+        // The snapshot's first-response time is authoritative for the logical stream, so a
+        // replacement must report it rather than the time recorded while rebuilding.
+        if (metrics.firstResponseExecutionTime) {
+            _firstResponseExecutionTime = metrics.firstResponseExecutionTime;
+        }
+        if (metrics.changeStreamMetrics) {
+            _changeStreamMetrics = metrics.changeStreamMetrics;
+        }
+    }
+
     // Metrics that are accumulated over the lifetime of the cursor, incremented with each getMore.
     // Useful for diagnostics like queryStats.
     OpDebug::AdditiveMetrics _metrics;
