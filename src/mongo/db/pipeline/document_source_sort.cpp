@@ -430,9 +430,8 @@ boost::intrusive_ptr<DocumentSourceSort> DocumentSourceSort::createBoundedSort(
     auto ds = DocumentSourceSort::create(expCtx, pat);
 
     SortOptions opts;
-    opts.maxMemoryUsageBytes =
-        loadMemoryLimit(StageMemoryLimit::QueryMaxBlockingSortMemoryUsageBytes)
-            .get(expCtx->getOperationContext());
+    opts.MaxMemoryUsageBytes(loadMemoryLimit(StageMemoryLimit::QueryMaxBlockingSortMemoryUsageBytes)
+                                 .get(expCtx->getOperationContext()));
 
     if (limit) {
         opts.Limit(limit.value());

@@ -13,6 +13,7 @@
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/fail_point.h"
+#include "mongo/util/scopeguard.h"
 
 #include <algorithm>
 #include <ctime>
@@ -394,6 +395,308 @@ TEST_F(SorterBatchGuardTest, SpillsPerInsertionOutsideOfBatch) {
     // budget the insertions spill repeatedly. The exact range count is left unasserted because the
     // sorter also merges spilled ranges as its iterators accumulate.
     EXPECT_GT(sorter->stats().spilledRanges(), 1);
+}
+
+TEST_F(SorterBatchGuardTest, PicksUpRaisedMaxMemoryUsageBytesAfterSpillBoundary) {
+    auto spillDir = makeSpillDir();
+    size_t budgetBytes = kSpillEveryInsertionBudgetBytes;
+    auto opts = SortOptions{}.MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+    auto sorter = makeSorterWithBudget(opts, spillDir.path());
+
+    for (int i = 0; i < 12; ++i) {
+        sorter->add(i, -i);
+    }
+    EXPECT_GT(sorter->stats().spilledRanges(), 1);
+    auto spilledRangesBefore = sorter->stats().spilledRanges();
+
+    budgetBytes = kRoomyBudgetBytes;
+    for (int i = 12; i < 100; ++i) {
+        sorter->add(i, -i);
+    }
+
+    // The raised budget is picked up at the next spill boundary, which is the spill triggered by
+    // the first insertion after the raise, while the sorter still holds the old budget. Past that
+    // boundary the accumulated data stays in memory instead of spilling per insertion.
+    EXPECT_EQ(sorter->stats().spilledRanges(), spilledRangesBefore + 1);
+}
+
+TEST_F(SorterBatchGuardTest, PicksUpRaisedMaxMemoryUsageBytesAfterSpillBoundaryWithLimitedSorter) {
+    auto spillDir = makeSpillDir();
+    size_t budgetBytes = kSpillEveryInsertionBudgetBytes;
+    auto opts =
+        SortOptions{}.Limit(100).MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+    auto sorter = makeSorterWithBudget(opts, spillDir.path());
+
+    for (int i = 0; i < 12; ++i) {
+        sorter->add(i, -i);
+    }
+    EXPECT_GT(sorter->stats().spilledRanges(), 1);
+    auto spilledRangesBefore = sorter->stats().spilledRanges();
+
+    budgetBytes = kRoomyBudgetBytes;
+    for (int i = 12; i < 100; ++i) {
+        sorter->add(i, -i);
+    }
+
+    // The limited sorter picks up the raised budget at the next spill boundary just like the
+    // unlimited one: one straddling spill, then the accumulated data stays in memory.
+    EXPECT_EQ(sorter->stats().spilledRanges(), spilledRangesBefore + 1);
+}
+
+TEST_F(SorterBatchGuardTest, PicksUpLoweredMaxMemoryUsageBytesAfterSpillBoundary) {
+    auto spillDir = makeSpillDir();
+    size_t budgetBytes = kRoomyBudgetBytes;
+    auto opts = SortOptions{}.MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+    auto sorter = makeSorterWithBudget(opts, spillDir.path());
+
+    // Add until the roomy budget spills once.
+    int i = 0;
+    while (sorter->stats().spilledRanges() == 0) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 100000);
+    }
+
+    // Lower the budget, then add until the sorter spills again. That spill still runs under the
+    // roomy budget the sorter holds, but it is the boundary at which the lowered budget is
+    // picked up.
+    budgetBytes = kSpillEveryInsertionBudgetBytes;
+    while (sorter->stats().spilledRanges() == 1) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 100000);
+    }
+
+    // From that spill boundary on, every insertion spills again under the lowered budget, where
+    // under the roomy budget they would have accumulated in memory.
+    for (int numMore = 0; numMore < 12; ++numMore, ++i) {
+        sorter->add(i, -i);
+    }
+    EXPECT_GE(sorter->stats().spilledRanges(), 14);
+}
+
+TEST_F(SorterBatchGuardTest, LoweredBudgetMergesSpilledRangesBelowNewIteratorCap) {
+    auto spillDir = makeSpillDir();
+    size_t budgetBytes = kRoomyBudgetBytes;
+    auto opts = SortOptions{}.MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+    // Keep a handle on the spiller to observe the live number of spilled ranges.
+    auto spiller = FileTraits<>::makeSpiller(opts, spillDir.path());
+    auto* spillerRaw = spiller.get();
+    auto sorter = IWSorter::make(opts, IWComparator(ASC), std::move(spiller), {});
+
+    // Spill several times under the roomy budget. Its iterator reservation allows many more
+    // ranges than this, so no merge runs yet and the ranges coexist.
+    int i = 0;
+    while (spillerRaw->iterators().size() < 4) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 1000000);
+    }
+
+    // Lower the budget to one that reserves room for a single iterator, then add until the
+    // sorter spills again. That spill still runs under the roomy budget the sorter holds, but it
+    // is the boundary at which the lowered budget is picked up.
+    budgetBytes = kSpillEveryInsertionBudgetBytes;
+    auto spilledRangesBefore = sorter->stats().spilledRanges();
+    while (sorter->stats().spilledRanges() == spilledRangesBefore) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 1000000);
+    }
+
+    // That spill boundary both picked up the lowered budget and merged the pre-existing ranges
+    // down to the single iterator the lowered budget reserves room for. Without the merge target
+    // being clamped to the new iterator cap, half of the ranges would have been left open.
+    EXPECT_EQ(spillerRaw->iterators().size(), 1);
+}
+
+TEST_F(SorterBatchGuardTest, ResumedSorterReadsAndKeepsRefreshingBudgetSource) {
+    auto spillDir = makeSpillDir();
+    size_t budgetBytes = kSpillEveryInsertionBudgetBytes;
+    auto opts = SortOptions{}.MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+
+    IWSorter::PersistedState state;
+    {
+        auto sorterBeforeShutdown = IWSorter::make(
+            opts, IWComparator(ASC), FileTraits<>::makeSpiller(opts, spillDir.path()), {});
+        for (int i = 0; i < 12; ++i) {
+            sorterBeforeShutdown->add(i, -i);
+        }
+        EXPECT_GT(sorterBeforeShutdown->stats().spilledRanges(), 1);
+        state = sorterBeforeShutdown->persistDataForShutdown();
+    }
+
+    // Resume with the source now returning the roomy budget, as happens when a build resumes
+    // after the limit was raised.
+    budgetBytes = kRoomyBudgetBytes;
+    auto optsResume =
+        SortOptions{}.MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+    auto sorter = IWSorter::template makeFromExistingRanges<IWComparator>(
+        state.storageIdentifier,
+        state.ranges,
+        optsResume,
+        IWComparator(ASC),
+        FileTraits<>::makeSpillerForResume(
+            optsResume, spillDir.path(), sorter::kLatestChecksumVersion, state.storageIdentifier),
+        /*settings=*/{});
+
+    // The persisted ranges are accounted for, and the resumed sorter starts with the budget the
+    // source returns now, not the one the ranges were persisted under: adding more data than the
+    // tiny budget allows does not spill, because it fits in the roomy one.
+    auto spilledRangesBefore = sorter->stats().spilledRanges();
+    EXPECT_EQ(spilledRangesBefore, state.ranges.size());
+    int i = 12;
+    for (; i < 1000; ++i) {
+        sorter->add(i, -i);
+    }
+    EXPECT_EQ(sorter->stats().spilledRanges(), spilledRangesBefore);
+
+    // The resumed sorter keeps refreshing at spill boundaries: lower the source and add until the
+    // next spill, which still runs under the roomy budget the sorter holds.
+    budgetBytes = kSpillEveryInsertionBudgetBytes;
+    while (sorter->stats().spilledRanges() == spilledRangesBefore) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 1000000);
+    }
+
+    // From that spill boundary on, every insertion spills again under the lowered budget.
+    for (int numMore = 0; numMore < 12; ++numMore, ++i) {
+        sorter->add(i, -i);
+    }
+    EXPECT_GE(sorter->stats().spilledRanges(), spilledRangesBefore + 13);
+}
+
+TEST_F(SorterBatchGuardTest, UnchangedLimitsLogNothingAtSpillBoundaries) {
+    auto spillDir = makeSpillDir();
+    size_t budgetBytes = kSpillEveryInsertionBudgetBytes;
+    auto opts = SortOptions{}.MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+    auto sorter = makeSorterWithBudget(opts, spillDir.path());
+
+    unittest::LogCaptureGuard logs;
+    for (int i = 0; i < 12; ++i) {
+        sorter->add(i, -i);
+    }
+    EXPECT_GT(sorter->stats().spilledRanges(), 1);
+
+    // The source keeps returning the budget the sorter already holds, so no spill boundary logs
+    // an update.
+    EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 13014900)), 0);
+
+    // A change is logged exactly once, at the first spill boundary after it.
+    budgetBytes = kRoomyBudgetBytes;
+    sorter->add(100, -100);
+    EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 13014900)), 1);
+
+    // Later spill boundaries stay quiet again: force two more spills under the now-roomy budget.
+    auto spilledRangesBefore = sorter->stats().spilledRanges();
+    int i = 101;
+    while (sorter->stats().spilledRanges() < spilledRangesBefore + 2) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 1000000);
+    }
+    EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 13014900)), 1);
+}
+
+TEST_F(SorterBatchGuardTest, RaisedBudgetLetsSpilledRangesAccumulateUpToNewIteratorCap) {
+    auto spillDir = makeSpillDir();
+    size_t budgetBytes = kSpillEveryInsertionBudgetBytes;
+    auto opts = SortOptions{}.MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+    // Keep a handle on the spiller to observe the live number of spilled ranges.
+    auto spiller = FileTraits<>::makeSpiller(opts, spillDir.path());
+    auto* spillerRaw = spiller.get();
+    auto sorter = IWSorter::make(opts, IWComparator(ASC), std::move(spiller), {});
+
+    // Under the tiny budget the reservation fits a single iterator, so every spill merges the
+    // open ranges back down to one.
+    int i = 0;
+    for (; i < 12; ++i) {
+        sorter->add(i, -i);
+    }
+    EXPECT_EQ(spillerRaw->iterators().size(), 1);
+
+    // Raise the budget. The next insertion still spills under the tiny budget the sorter holds,
+    // and that spill boundary is where the raise is picked up. The two open ranges now exceed the
+    // old single-iterator cap, but no merge runs because the raised cap leaves room.
+    budgetBytes = kRoomyBudgetBytes;
+    sorter->add(i, -i);
+    ++i;
+    EXPECT_EQ(spillerRaw->iterators().size(), 2);
+
+    // One more spill under the roomy budget: ranges keep accumulating without merging.
+    auto spilledRangesBefore = sorter->stats().spilledRanges();
+    while (sorter->stats().spilledRanges() == spilledRangesBefore) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 1000000);
+    }
+    EXPECT_EQ(spillerRaw->iterators().size(), 3);
+}
+
+TEST_F(SorterBatchGuardTest, RefreshAppliesToTailSpilledAtFinalize) {
+    auto spillDir = makeSpillDir();
+    size_t budgetBytes = kRoomyBudgetBytes;
+    auto opts = SortOptions{}.MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+    auto sorter = makeSorterWithBudget(opts, spillDir.path());
+
+    // Spill once, then accumulate a tail that stays in memory under the roomy budget.
+    int i = 0;
+    while (sorter->stats().spilledRanges() == 0) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 1000000);
+    }
+    for (int n = 0; n < 100; ++n, ++i) {
+        sorter->add(i, -i);
+    }
+    auto spilledRangesBefore = sorter->stats().spilledRanges();
+
+    // The limit is lowered while the tail is in memory, so no insertion has spilled since the
+    // change.
+    budgetBytes = kSpillEveryInsertionBudgetBytes;
+
+    // finalizeSpills() spills the in-memory tail, and that spill boundary is where the lowered
+    // budget is picked up.
+    unittest::LogCaptureGuard logs;
+    sorter->finalizeSpills();
+    EXPECT_GT(sorter->stats().spilledRanges(), spilledRangesBefore);
+    EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 13014900)), 1);
+}
+
+TEST_F(SorterBatchGuardTest, PicksUpLoweredIteratorsMemoryPercentageAfterSpillBoundary) {
+    auto spillDir = makeSpillDir();
+    size_t budgetBytes = kRoomyBudgetBytes;
+    auto opts = SortOptions{}.MaxMemoryUsageBytesSource([&budgetBytes] { return budgetBytes; });
+    // Keep a handle on the spiller to observe the live number of spilled ranges.
+    auto spiller = FileTraits<>::makeSpiller(opts, spillDir.path());
+    auto* spillerRaw = spiller.get();
+    auto sorter = IWSorter::make(opts, IWComparator(ASC), std::move(spiller), {});
+
+    // Spill several times under the default 10% iterator reservation, which leaves room for many
+    // more ranges than this, so no merge runs yet.
+    int i = 0;
+    while (spillerRaw->iterators().size() < 4) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 1000000);
+    }
+
+    // Lower only the iterator percentage to one that reserves room for a single iterator. The
+    // budget does not change.
+    auto prevPercentage = maxIteratorsMemoryUsagePercentage.swap(0.0);
+    ON_BLOCK_EXIT([prevPercentage] { maxIteratorsMemoryUsagePercentage.store(prevPercentage); });
+
+    // Add until the sorter spills again under the roomy data budget it still holds. That spill
+    // boundary is where the lowered percentage is picked up, and the pre-existing ranges are
+    // merged down to the single iterator it reserves room for.
+    auto spilledRangesBefore = sorter->stats().spilledRanges();
+    while (sorter->stats().spilledRanges() == spilledRangesBefore) {
+        sorter->add(i, -i);
+        ++i;
+        ASSERT_LT(i, 1000000);
+    }
+    EXPECT_EQ(spillerRaw->iterators().size(), 1);
 }
 
 TEST_F(SorterBatchGuardTest, BatchDefersSpillUntilFinish) {

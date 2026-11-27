@@ -275,9 +275,11 @@ bool isMultikeyFromPaths(const MultikeyPaths& multikeyPaths) {
                        [](const MultikeyComponents& components) { return !components.empty(); });
 }
 
-SortOptions makeSortOptions(size_t maxMemoryUsageBytes) {
+SortOptions makeSortOptions(const std::function<size_t()>& maxMemoryUsageBytesSource) {
+    invariant(maxMemoryUsageBytesSource,
+              "initiateBulk requires a non-empty maxMemoryUsageBytesSource");
     return SortOptions()
-        .MaxMemoryUsageBytes(maxMemoryUsageBytes)
+        .MaxMemoryUsageBytesSource(maxMemoryUsageBytesSource)
         .UseMemoryPool(true)
         .Tracker(&indexBulkBuilderMetrics().sorterTracker);
 }
@@ -1079,7 +1081,6 @@ public:
     BulkBuilderImpl(const IndexCatalogEntry* entry,
                     SortedDataIndexAccessMethod* iam,
                     std::shared_ptr<Spiller> spiller,
-                    size_t maxMemoryUsageBytes,
                     const SortOptions& opts,
                     const DatabaseName& dbName,
                     ContainerWriteBehavior containerWriteBehavior);
@@ -1088,7 +1089,6 @@ public:
                     SortedDataIndexAccessMethod* iam,
                     std::shared_ptr<Spiller> spiller,
                     const IndexStateInfo& stateInfo,
-                    size_t maxMemoryUsageBytes,
                     const SortOptions& opts,
                     const DatabaseName& dbName,
                     ContainerWriteBehavior containerWriteBehavior);
@@ -1218,7 +1218,6 @@ private:
 BulkBuilderImpl::BulkBuilderImpl(const IndexCatalogEntry* entry,
                                  SortedDataIndexAccessMethod* iam,
                                  std::shared_ptr<Spiller> spiller,
-                                 size_t maxMemoryUsageBytes,
                                  const SortOptions& opts,
                                  const DatabaseName& dbName,
                                  ContainerWriteBehavior containerWriteBehavior)
@@ -1234,7 +1233,6 @@ BulkBuilderImpl::BulkBuilderImpl(const IndexCatalogEntry* entry,
                                  SortedDataIndexAccessMethod* iam,
                                  std::shared_ptr<Spiller> spiller,
                                  const IndexStateInfo& stateInfo,
-                                 size_t maxMemoryUsageBytes,
                                  const SortOptions& opts,
                                  const DatabaseName& dbName,
                                  ContainerWriteBehavior containerWriteBehavior)
@@ -1761,26 +1759,16 @@ std::unique_ptr<IndexAccessMethod::BulkBuilder> SortedDataIndexAccessMethod::ini
     const IndexCatalogEntry* entry,
     std::shared_ptr<
         sorter::Spiller<key_string::Value, mongo::NullValue, BtreeExternalSortComparison>> spiller,
-    size_t maxMemoryUsageBytes,
+    const std::function<size_t()>& maxMemoryUsageBytesSource,
     const boost::optional<IndexStateInfo>& stateInfo,
     const DatabaseName& dbName,
     const ContainerWriteBehavior containerWriteBehavior) {
-    const SortOptions& opts = makeSortOptions(maxMemoryUsageBytes);
-    return stateInfo ? std::make_unique<BulkBuilderImpl>(entry,
-                                                         this,
-                                                         std::move(spiller),
-                                                         *stateInfo,
-                                                         maxMemoryUsageBytes,
-                                                         opts,
-                                                         dbName,
-                                                         containerWriteBehavior)
-                     : std::make_unique<BulkBuilderImpl>(entry,
-                                                         this,
-                                                         std::move(spiller),
-                                                         maxMemoryUsageBytes,
-                                                         opts,
-                                                         dbName,
-                                                         containerWriteBehavior);
+    const SortOptions& opts = makeSortOptions(maxMemoryUsageBytesSource);
+    return stateInfo
+        ? std::make_unique<BulkBuilderImpl>(
+              entry, this, std::move(spiller), *stateInfo, opts, dbName, containerWriteBehavior)
+        : std::make_unique<BulkBuilderImpl>(
+              entry, this, std::move(spiller), opts, dbName, containerWriteBehavior);
 }
 
 SorterFileStats& SortedDataIndexAccessMethod::getSorterFileStats() {

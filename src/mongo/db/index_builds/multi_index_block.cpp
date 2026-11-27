@@ -118,16 +118,58 @@ auto& bytesScannedCounter = otel::metrics::MetricsService::instance().createInt6
 
 constexpr int32_t kMetricUpdateIntervalDocCount = 1000;
 
+constexpr double kBytesPerMegabyte = 1024 * 1024;
+
+// Splits a total index build memory limit across 'numIndexSpecs' index builds.
+size_t splitPerIndexBuild(size_t totalBytes, size_t numIndexSpecs) {
+    return numIndexSpecs == 0 ? 0 : totalBytes / numIndexSpecs;
+}
+
+// Computes the per-index limit, logging the parsed total when it is read from the server
+// parameter. Only called at init, where per-call logging records the build's starting memory
+// configuration.
 size_t getEachIndexBuildMaxMemoryUsageBytes(boost::optional<size_t> maxMemoryUsageBytes,
                                             size_t numIndexSpecs) {
-    if (numIndexSpecs == 0) {
-        return 0;
+    if (maxMemoryUsageBytes.has_value()) {
+        return splitPerIndexBuild(maxMemoryUsageBytes.get(), numIndexSpecs);
     }
 
-    size_t maxTotalIndexBuildMemoryBytes = maxMemoryUsageBytes.has_value()
-        ? maxMemoryUsageBytes.get()
-        : MultiIndexBlock::getTotalIndexBuildMaxMemoryUsageBytes();
-    return (maxTotalIndexBuildMemoryBytes / numIndexSpecs);
+    auto limit = index_builds::computeTotalMaxMemoryUsage();
+    if (limit.memUsageLimit < 1) {
+        if (limit.clampedToMinimum) {
+            LOGV2_WARNING(
+                10448902,
+                "maxIndexBuildMemoryUsageMegabytes computed value beneath minimum, setting to 50 "
+                "MB");
+        }
+        LOGV2(10448901,
+              "maxIndexBuildMemoryUsageMegabytes parsed as percentage-based value",
+              "percentLimit"_attr = limit.memUsageLimit,
+              "memorySizeMB"_attr = limit.memSizeMB,
+              "limitBytes"_attr = limit.limitBytes);
+    } else {
+        LOGV2(10448900,
+              "maxIndexBuildMemoryUsageMegabytes parsed as byte-based value",
+              "limitBytes"_attr = limit.limitBytes);
+    }
+    return splitPerIndexBuild(limit.limitBytes, numIndexSpecs);
+}
+
+// Returns a source of the per-index sorter memory limit, re-read at each spill boundary. An
+// explicit 'maxMemoryUsageBytes' stays fixed; otherwise the current value of the
+// 'maxIndexBuildMemoryUsageMegabytes' server parameter is used.
+std::function<size_t()> makeEachIndexBuildMaxMemoryUsageBytesSource(
+    boost::optional<size_t> maxMemoryUsageBytes, size_t numIndexSpecs) {
+    return [maxMemoryUsageBytes, numIndexSpecs] {
+        // The source is only invoked when a sorter exists, which implies at least one index spec.
+        // 'splitPerIndexBuild' itself keeps a zero guard because the init-time logging path calls
+        // it before any index spec is known.
+        invariant(numIndexSpecs > 0);
+        size_t maxTotalIndexBuildMemoryBytes = maxMemoryUsageBytes.has_value()
+            ? maxMemoryUsageBytes.get()
+            : index_builds::computeTotalMaxMemoryUsage().limitBytes;
+        return splitPerIndexBuild(maxTotalIndexBuildMemoryBytes, numIndexSpecs);
+    };
 }
 
 auto makeOnSuppressedErrorFn(const CollectionPtr& coll,
@@ -290,35 +332,30 @@ MultiIndexBlock::~MultiIndexBlock() {
 MultiIndexBlock::OnCleanUpFn MultiIndexBlock::kNoopOnCleanUpFn = []() {
 };
 
-size_t MultiIndexBlock::getTotalIndexBuildMaxMemoryUsageBytes() {
-    double memUsageLimit = maxIndexBuildMemoryUsageMegabytes.load();
+namespace index_builds {
 
-    size_t computedLimitBytes = 0;
+TotalMemoryLimit computeTotalMaxMemoryUsage() {
+    // Loaded once so that the init-path logs describe the same value as the returned limit, even
+    // if the parameter is set concurrently.
+    double memUsageLimit = maxIndexBuildMemoryUsageMegabytes.load();
+    double memSizeMB = ProcessInfo::getMemSizeMB();
+
     if (memUsageLimit < 1) {
-        ProcessInfo pi;
-        double memSizeMB = pi.getMemSizeMB();
-        computedLimitBytes = static_cast<size_t>(memUsageLimit * memSizeMB * 1024 * 1024);
-        if (computedLimitBytes < kMinIndexBuildMemSizeLimitBytes) {
-            LOGV2_WARNING(
-                10448902,
-                "maxIndexBuildMemoryUsageMegabytes computed value beneath minimum, setting to 50 "
-                "MB");
-            computedLimitBytes = kMinIndexBuildMemSizeLimitBytes;
-        }
-        LOGV2(10448901,
-              "maxIndexBuildMemoryUsageMegabytes parsed as percentage-based value",
-              "percentLimit"_attr = memUsageLimit,
-              "memorySizeMB"_attr = memSizeMB,
-              "limitBytes"_attr = computedLimitBytes);
-    } else {
-        computedLimitBytes = static_cast<size_t>(memUsageLimit * 1024 * 1024);
-        LOGV2(10448900,
-              "maxIndexBuildMemoryUsageMegabytes parsed as byte-based value",
-              "limitBytes"_attr = computedLimitBytes);
+        double unclamped = memUsageLimit * memSizeMB * kBytesPerMegabyte;
+        bool clampedToMinimum = unclamped < kMinIndexBuildMemSizeLimitBytes;
+        size_t limitBytes = std::max(static_cast<size_t>(unclamped),
+                                     static_cast<size_t>(kMinIndexBuildMemSizeLimitBytes));
+        return {limitBytes, memUsageLimit, memSizeMB, clampedToMinimum};
     }
 
-    return computedLimitBytes;
+    // Clamped because converting a double outside of size_t's range to size_t is undefined.
+    double maxLimitBytes = static_cast<double>(std::numeric_limits<size_t>::max()) / 2;
+    size_t limitBytes =
+        static_cast<size_t>(std::min(memUsageLimit * kBytesPerMegabyte, maxLimitBytes));
+    return {limitBytes, memUsageLimit, memSizeMB, /*clampedToMinimum=*/false};
 }
+
+}  // namespace index_builds
 
 void MultiIndexBlock::abortIndexBuild(OperationContext* opCtx,
                                       CollectionWriter& collection,
@@ -449,6 +486,8 @@ StatusWith<std::vector<BSONObj>> MultiIndexBlock::init(
         indexInfoObjs.reserve(indexes.size());
         std::size_t eachIndexBuildMaxMemoryUsageBytes =
             getEachIndexBuildMaxMemoryUsageBytes(maxMemoryUsageBytes, indexes.size());
+        auto eachIndexBuildMaxMemoryUsageBytesSource =
+            makeEachIndexBuildMaxMemoryUsageBytesSource(maxMemoryUsageBytes, indexes.size());
 
         // First do a pass over all indexes we have been requested to build to see if there are any
         // conflicts with existing indexes. We do this without adding anything to the index catalog
@@ -684,7 +723,7 @@ StatusWith<std::vector<BSONObj>> MultiIndexBlock::init(
                                                               collection->ns().dbName(),
                                                               _containerWriteBehavior,
                                                               std::move(spillCallbacks)),
-                                                  eachIndexBuildMaxMemoryUsageBytes,
+                                                  eachIndexBuildMaxMemoryUsageBytesSource,
                                                   stateInfo,
                                                   collection->ns().dbName(),
                                                   _containerWriteBehavior);
@@ -909,7 +948,7 @@ Status MultiIndexBlock::insertAllDocumentsInCollection(
                             collection->nss().dbName(),
                             _containerWriteBehavior,
                             nullptr),
-                getEachIndexBuildMaxMemoryUsageBytes(boost::none, _indexes.size()),
+                makeEachIndexBuildMaxMemoryUsageBytesSource(boost::none, _indexes.size()),
                 /*stateInfo=*/boost::none,
                 collection->nss().dbName(),
                 _containerWriteBehavior);

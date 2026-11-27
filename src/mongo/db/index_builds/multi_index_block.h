@@ -37,6 +37,25 @@
 #include <boost/optional/optional.hpp>
 
 namespace [[MONGO_MOD_PUBLIC]] mongo {
+
+namespace index_builds {
+
+struct TotalMemoryLimit {
+    size_t limitBytes;
+    double memUsageLimit;   // Raw 'maxIndexBuildMemoryUsageMegabytes' value.
+    double memSizeMB;       // System memory, meaningful when 'memUsageLimit' < 1.
+    bool clampedToMinimum;  // True when a percentage-based value hit the minimum limit.
+};
+
+/**
+ * Computes the total allowed memory usage for all index builds from the server parameter
+ * 'maxIndexBuildMemoryUsageMegabytes', doing all bounds checking and computing a percentage-based
+ * value if set.
+ */
+TotalMemoryLimit computeTotalMaxMemoryUsage();
+
+}  // namespace index_builds
+
 /**
  * Builds one or more indexes.
  *
@@ -57,15 +76,6 @@ public:
 
     MultiIndexBlock() = default;
     ~MultiIndexBlock();
-
-    /**
-     * Gets total allowed memory usage for all index builds from
-     * the server parameter 'maxIndexBuildMemoryUsageMegabytes'.
-     *
-     * This function does all bounds checking on the server
-     * parameter and computes a percentage-based value, if set.
-     */
-    static size_t getTotalIndexBuildMaxMemoryUsageBytes();
 
     /**
      * When this is called:

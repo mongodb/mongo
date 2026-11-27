@@ -312,8 +312,10 @@ public:
      * It is only legal to initiate bulk when the index is new and empty, or when resuming an index
      * build.
      *
-     * maxMemoryUsageBytes: amount of memory consumed before the external sorter starts spilling to
-     *                      disk
+     * maxMemoryUsageBytesSource: returns the amount of memory the external sorter may consume
+     *                            before spilling. Queried when the bulk builder is created and
+     *                            after each sorter spill, so a running build picks up changes to
+     *                            the limit at spill boundaries. Must be non-empty.
      * stateInfo: the information to use to resume the index build, or boost::none if starting a
      * new index build.
      */
@@ -324,7 +326,7 @@ public:
         std::shared_ptr<
             sorter::Spiller<key_string::Value, mongo::NullValue, BtreeExternalSortComparison>>
             spiller,
-        size_t maxMemoryUsageBytes,
+        const std::function<size_t()>& maxMemoryUsageBytesSource,
         const boost::optional<IndexStateInfo>& stateInfo,
         const DatabaseName& dbName,
         ContainerWriteBehavior containerWriteBehavior) = 0;
@@ -686,7 +688,7 @@ public:
         std::shared_ptr<
             sorter::Spiller<key_string::Value, mongo::NullValue, BtreeExternalSortComparison>>
             spiller,
-        size_t maxMemoryUsageBytes,
+        const std::function<size_t()>& maxMemoryUsageBytesSource,
         const boost::optional<IndexStateInfo>& stateInfo,
         const DatabaseName& dbName,
         ContainerWriteBehavior containerWriteBehavior) final;

@@ -56,9 +56,18 @@ or container-based) if they want to enable spilling.
 
 ### Sorter memory accounting and spilling
 
-The sorter enforces a memory budget passed in by its caller using the caller's configured
-[`maxMemoryUsageBytes`](https://github.com/mongodb/mongo/blob/65e3cec07260d56eea6f96c9edf6ab780b11b751/src/mongo/db/sorter/sorter.h#L97)
-when they construct their Sorter instances.
+The sorter enforces a memory budget passed in by its caller through the sort options, as a function
+`maxMemoryUsageBytesSource` that returns the budget. The sorter calls it once at construction and
+again after each spill completes, applying any change from that spill boundary on. Between spills
+the sorter uses a cached value, so the function is never called on the per-insertion path. The same
+refresh re-reads `maxIteratorsMemoryUsagePercentage`, so a runtime change to the split below is also
+applied at a spill boundary.
+
+The option can be set in two ways. `MaxMemoryUsageBytes(bytes)` stores a constant, which makes the
+budget refresh a no-op. `MaxMemoryUsageBytesSource(fn)` stores a live function, so a running sort
+picks up a changed limit at its next spill boundary.
+
+The budget is the total for the sorter, which it then splits as described below.
 
 #### Splitting memory between data and iterators
 
@@ -73,7 +82,7 @@ _per-iterator_ size.
 
 Let:
 
-- `M` be the initial maximum number of bytes allocated for the sorter to use.
+- `M` be the maximum number of bytes allocated for the sorter to use (the current budget).
 - `P` be fraction of the total memory budget reserved for iterators (default
   [`0.1`](https://github.com/mongodb/mongo/blob/65e3cec07260d56eea6f96c9edf6ab780b11b751/src/mongo/db/sorter/sorter.idl#L38)
   = 10%).
@@ -93,6 +102,10 @@ budget; the iterator reservation is tracked separately via an
 [internal iterator memory cap](https://github.com/mongodb/mongo/blob/65e3cec07260d56eea6f96c9edf6ab780b11b751/src/mongo/db/sorter/sorter_template_defs.h#L560).
 Throughout this documentation, we will refer to the adjusted `maxMemoryUsageBytes` as
 `dataMaxMemoryUsageBytes`.
+
+When a refreshed budget changes `M`, the sorter recomputes this whole split from the new `M`:
+`iteratorReservationBytes`, `dataMaxMemoryUsageBytes`, and the limits derived from them below
+(`maxIterators` and the fan-in limit).
 
 #### How many iterators can exist?
 

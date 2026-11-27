@@ -100,10 +100,14 @@ struct SortOptions {
     // The number of KV pairs to be returned. 0 indicates no limit.
     unsigned long long limit;
 
-    // When in-memory memory usage exceeds this value, we try to spill to the underlying sorter
-    // storage. This is approximate.
-    size_t maxMemoryUsageBytes;
     static const size_t DefaultMaxMemoryUsageBytes = 64 * 1024 * 1024;
+
+    // Returns the total memory budget, before the memory reserved for iterators is subtracted.
+    // The sorter evaluates it once at construction and again after each spill completes, applying
+    // any change from that spill boundary on; between spills the sorter uses a cached value, so
+    // the function is never called on the per-insertion path. The function and anything it captures
+    // must outlive the Sorter instance.
+    std::function<size_t()> maxMemoryUsageBytesSource;
 
     // If set, allows us to observe aggregate Sorter behaviors. The lifetime of this object must
     // exceed that of the Sorter instance; otherwise, it will lead to a user-after-free error.
@@ -123,7 +127,7 @@ struct SortOptions {
 
     SortOptions()
         : limit(0),
-          maxMemoryUsageBytes(DefaultMaxMemoryUsageBytes),
+          maxMemoryUsageBytesSource([] { return DefaultMaxMemoryUsageBytes; }),
           sorterTracker(nullptr),
           useMemPool(false),
           moveSortedDataIntoIterator(false) {}
@@ -135,8 +139,19 @@ struct SortOptions {
         return *this;
     }
 
+    // Sets a fixed budget.
     SortOptions& MaxMemoryUsageBytes(size_t newMaxMemoryUsageBytes) {
-        maxMemoryUsageBytes = newMaxMemoryUsageBytes;
+        maxMemoryUsageBytesSource = [newMaxMemoryUsageBytes] {
+            return newMaxMemoryUsageBytes;
+        };
+        return *this;
+    }
+
+    SortOptions& MaxMemoryUsageBytesSource(std::function<size_t()> newMaxMemoryUsageBytesSource) {
+        uassert(13014901,
+                "maxMemoryUsageBytesSource must be non-empty",
+                static_cast<bool>(newMaxMemoryUsageBytesSource));
+        maxMemoryUsageBytesSource = std::move(newMaxMemoryUsageBytesSource);
         return *this;
     }
 
@@ -716,16 +731,21 @@ public:
 
 protected:
     /**
-     * Spills if the in-memory data has grown past 'maxMemoryUsageBytes' and spilling is not
+     * Spills if the in-memory data has grown past '_maxMemoryUsageBytes' and spilling is not
      * currently suppressed.
      */
     void _spillIfOverBudget() {
-        if (!_spillingSuppressed && _stats.memUsage() > _opts.maxMemoryUsageBytes) {
+        if (!_spillingSuppressed && _stats.memUsage() > _maxMemoryUsageBytes) {
             spill();
         }
     }
 
     SortOptions _opts;
+
+    // The spill threshold: the budget from '_opts.maxMemoryUsageBytesSource', minus the memory a
+    // MergeableSorter reserves for spill iterators. Cached here so the per-insertion check does
+    // not call the source; refreshed at spill boundaries.
+    size_t _maxMemoryUsageBytes;
 
     boost::optional<SharedBufferFragmentBuilder> _memPool;
 
@@ -928,6 +948,7 @@ private:
     bool _checkInput;
 
     const SortOptions _opts;
+    const size_t _maxMemoryUsageBytes;
 
     using Data = std::pair<Key, Value>;
     std::priority_queue<Data, std::vector<Data>, Greater<Key, Value, Comparator>> _heap;

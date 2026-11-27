@@ -11,6 +11,7 @@
 #include "mongo/db/index/index_access_method.h"
 #include "mongo/db/index/preallocated_container_pool.h"
 #include "mongo/db/index_builds/multi_index_block_gen.h"
+#include "mongo/db/index_builds/multi_index_block_validator.h"
 #include "mongo/db/index_builds/primary_driven/util.h"
 #include "mongo/db/index_builds/primary_driven_index_build_knobs_gen.h"
 #include "mongo/db/index_builds/repl_index_build_state.h"
@@ -43,9 +44,11 @@
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/processinfo.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 
+#include <limits>
 #include <string_view>
 #include <variant>
 
@@ -226,6 +229,51 @@ private:
     boost::optional<unittest::ServerParameterGuard> _pdibEnabled;
     boost::optional<unittest::ServerParameterGuard> _resumableEnabled;
 };
+
+TEST_F(MultiIndexBlockTest, ComputeTotalIndexBuildMaxMemoryUsage) {
+    auto prevMemLimitMB = maxIndexBuildMemoryUsageMegabytes.swap(200);
+    ON_BLOCK_EXIT([prevMemLimitMB] { maxIndexBuildMemoryUsageMegabytes.store(prevMemLimitMB); });
+
+    // Byte-based values translate directly to bytes.
+    auto limit = index_builds::computeTotalMaxMemoryUsage();
+    EXPECT_EQ(limit.limitBytes, 200 * 1024 * 1024);
+    EXPECT_EQ(limit.memUsageLimit, 200);
+    EXPECT_FALSE(limit.clampedToMinimum);
+
+    // A percentage-based value that computes beneath the minimum limit is clamped to it.
+    maxIndexBuildMemoryUsageMegabytes.store(1e-9);
+    limit = index_builds::computeTotalMaxMemoryUsage();
+    EXPECT_EQ(limit.limitBytes, static_cast<size_t>(kMinIndexBuildMemSizeLimitBytes));
+    EXPECT_TRUE(limit.clampedToMinimum);
+
+    // An oversized byte-based value is clamped instead of converting an out-of-range double,
+    // which is undefined. The clamp bound is the double rounding of size_t max, divided by 2,
+    // which converts back to size_t max / 2 + 1.
+    maxIndexBuildMemoryUsageMegabytes.store(1e300);
+    EXPECT_EQ(index_builds::computeTotalMaxMemoryUsage().limitBytes,
+              std::numeric_limits<size_t>::max() / 2 + 1);
+}
+
+TEST_F(MultiIndexBlockTest, ComputeTotalIndexBuildMaxMemoryUsageFollowsRepresentationToggles) {
+    auto prevMemLimitMB = maxIndexBuildMemoryUsageMegabytes.swap(200);
+    ON_BLOCK_EXIT([prevMemLimitMB] { maxIndexBuildMemoryUsageMegabytes.store(prevMemLimitMB); });
+
+    // Byte-based value.
+    EXPECT_EQ(index_builds::computeTotalMaxMemoryUsage().limitBytes, 200 * 1024 * 1024);
+
+    // Toggled to a percentage-based value, the same re-read path returns a share of system
+    // memory. This is the computation the sorter budget source re-runs at each spill boundary.
+    maxIndexBuildMemoryUsageMegabytes.store(0.5);
+    auto limit = index_builds::computeTotalMaxMemoryUsage();
+    EXPECT_EQ(limit.limitBytes,
+              static_cast<size_t>(0.5 * ProcessInfo::getMemSizeMB() * 1024 * 1024));
+    EXPECT_EQ(limit.memSizeMB, ProcessInfo::getMemSizeMB());
+    EXPECT_FALSE(limit.clampedToMinimum);
+
+    // Toggled back to byte-based.
+    maxIndexBuildMemoryUsageMegabytes.store(10);
+    EXPECT_EQ(index_builds::computeTotalMaxMemoryUsage().limitBytes, 10 * 1024 * 1024);
+}
 
 TEST_F(MultiIndexBlockTest, CommitWithoutInsertingDocuments) {
     auto indexer = getIndexer();

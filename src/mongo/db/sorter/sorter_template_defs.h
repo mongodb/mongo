@@ -421,7 +421,8 @@ public:
                     std::shared_ptr<Spiller<Key, Value, Comparator>> spiller,
                     const Settings& settings)
         : Sorter<Key, Value>(opts), _comp(comp), _settings(settings), _spiller(std::move(spiller)) {
-        setMaxMemoryUsageBytes();
+        setMaxMemoryUsageBytes(this->_maxMemoryUsageBytes,
+                               maxIteratorsMemoryUsagePercentage.load());
     }
 
     MergeableSorter(const SortOptions& opts,
@@ -433,7 +434,8 @@ public:
           _comp(comp),
           _settings(settings),
           _spiller(std::move(spiller)) {
-        setMaxMemoryUsageBytes();
+        setMaxMemoryUsageBytes(this->_maxMemoryUsageBytes,
+                               maxIteratorsMemoryUsagePercentage.load());
     }
 
     typename Sorter<Key, Value>::PersistedState getPersistedState() override {
@@ -534,7 +536,7 @@ protected:
     size_t _spillsNumToRespectMemoryLimits = 0;
 
     size_t iteratorsMaxBytesSize =
-        1 * 1024 * 1024;  // Memory Iterators for spilled data area allowed to use.
+        kIteratorsMaxBytesSizeCap;  // Memory iterators for spilled data are allowed to use.
     size_t iteratorsMaxNum = 0;
 
     /**
@@ -551,33 +553,90 @@ protected:
             return;
         }
         _spillsNumToRespectMemoryLimits =
-            std::max(this->_opts.maxMemoryUsageBytes / _bufferSize, static_cast<std::size_t>(2));
+            std::max(this->_maxMemoryUsageBytes / _bufferSize, static_cast<std::size_t>(2));
     }
 
+    /**
+     * Queries SortOptions::maxMemoryUsageBytesSource, if set, and applies any change to the
+     * returned value as the memory budget for the accumulation cycle that follows a spill. A
+     * runtime change to 'maxIteratorsMemoryUsagePercentage' alone is also applied, since
+     * setMaxMemoryUsageBytes derives both the spill threshold and the iterator reservation from
+     * the budget and the percentage together.
+     */
+    void _refreshMaxMemoryUsageBytesAfterSpill() {
+        // Both loaded once so that the comparison below and any recompute are based on the same
+        // values, even if a setParameter lands in between.
+        size_t updatedBytes = this->_opts.maxMemoryUsageBytesSource();
+        double updatedPercentage = maxIteratorsMemoryUsagePercentage.load();
+        if (updatedBytes == _maxMemoryUsageBytesRequested &&
+            updatedPercentage == _iteratorsMemoryUsagePercentageApplied) {
+            return;
+        }
+        LOGV2_INFO(13014900,
+                   "Sorter memory limits updated at spill boundary",
+                   "oldMaxMemoryUsageBytes"_attr = _maxMemoryUsageBytesRequested,
+                   "newMaxMemoryUsageBytes"_attr = updatedBytes,
+                   "oldMaxIteratorsMemoryUsagePercentage"_attr =
+                       _iteratorsMemoryUsagePercentageApplied,
+                   "newMaxIteratorsMemoryUsagePercentage"_attr = updatedPercentage);
+        setMaxMemoryUsageBytes(updatedBytes, updatedPercentage);
+    }
+
+    /**
+     * Runs the housekeeping shared by every Sorter implementation at the end of spill(): picks up
+     * any changed memory limit now that a spill completed, then merges spilled ranges to remain
+     * below the iterator memory threshold.
+     */
+    void _refreshLimitsAndMergeSpillsAfterSpill() {
+        // A completed spill is a safe point to pick up a changed memory limit for the next
+        // accumulation cycle.
+        _refreshMaxMemoryUsageBytesAfterSpill();
+
+        // Merge spills to remain below the `iteratorsMaxBytesSize` threshold. The target is
+        // clamped to `iteratorsMaxNum` since a lowered limit may leave more spilled ranges than
+        // half of them.
+        auto& iters = this->_spiller->iterators();
+        if (iters.size() >= this->iteratorsMaxNum) {
+            this->updateSpillsNumToRespectMemoryLimits();
+            this->_mergeSpills(std::min(iters.size() / 2, this->iteratorsMaxNum),
+                               this->_spillsNumToRespectMemoryLimits);
+        }
+    }
+
+    // The total memory budget as returned by the source, before the memory reserved for
+    // iterators is subtracted.
+    size_t _maxMemoryUsageBytesRequested = 0;
+
+    // The maxIteratorsMemoryUsagePercentage value the current split was computed with.
+    double _iteratorsMemoryUsagePercentageApplied = 0;
+
 private:
-    // Update the maxMemoryUsageBytes subtracting the memory reserved for iterators. Iterators can
-    // use up to maxIteratorsMemoryUsagePercentage of the maxMemoryUsageBytes with lower bound
-    // iteratorsMaxBytesSize and upper bound 1MB.
-    void setMaxMemoryUsageBytes() {
+    // The upper bound of memory that iterators for spilled data are allowed to use.
+    static constexpr size_t kIteratorsMaxBytesSizeCap = 1 * 1024 * 1024;
+
+    // Recomputes the spill threshold from the requested total minus the memory reserved for
+    // iterators. Iterators can use up to 'iteratorsPercentage' of the requested total with lower
+    // bound iteratorsMaxBytesSize and upper bound 1MB.
+    void setMaxMemoryUsageBytes(size_t requestedBytes, double iteratorsPercentage) {
+        _maxMemoryUsageBytesRequested = requestedBytes;
+        _iteratorsMemoryUsagePercentageApplied = iteratorsPercentage;
         if (this->_spiller == nullptr) {
             this->iteratorsMaxBytesSize = 0;
             return;
         }
         _iteratorSize = this->_spiller->getStorage().getIteratorSize();
-        double percRequested = maxIteratorsMemoryUsagePercentage.load();
-        auto iteratorMemBytesRequested =
-            static_cast<size_t>(this->_opts.maxMemoryUsageBytes * percRequested);
+        this->iteratorsMaxBytesSize = kIteratorsMaxBytesSizeCap;
+        auto iteratorMemBytesRequested = static_cast<size_t>(requestedBytes * iteratorsPercentage);
         if (iteratorMemBytesRequested < this->iteratorsMaxBytesSize) {
             this->iteratorsMaxBytesSize = std::max(_iteratorSize, iteratorMemBytesRequested);
         }
         this->iteratorsMaxNum = static_cast<size_t>(this->iteratorsMaxBytesSize / _iteratorSize);
         this->iteratorsMaxBytesSize = _iteratorSize * this->iteratorsMaxNum;
 
-        if (this->iteratorsMaxBytesSize >= this->_opts.maxMemoryUsageBytes) {
-            this->_opts.MaxMemoryUsageBytes(0);
+        if (this->iteratorsMaxBytesSize >= requestedBytes) {
+            this->_maxMemoryUsageBytes = 0;
         } else {
-            this->_opts.MaxMemoryUsageBytes(this->_opts.maxMemoryUsageBytes -
-                                            this->iteratorsMaxBytesSize);
+            this->_maxMemoryUsageBytes = requestedBytes - this->iteratorsMaxBytesSize;
         }
     }
 };
@@ -755,8 +814,7 @@ private:
             // appropriate error.
             uasserted(ErrorCodes::QueryExceededMemoryLimitNoDiskUseAllowed,
                       str::stream()
-                          << "Sort exceeded memory limit of "
-                          << (this->_opts.maxMemoryUsageBytes + this->iteratorsMaxBytesSize)
+                          << "Sort exceeded memory limit of " << this->_maxMemoryUsageBytesRequested
                           << " bytes, but did not opt in to external sorting.");
         }
 
@@ -785,12 +843,7 @@ private:
 
         this->_stats.incrementSpilledRanges();
 
-        // Merge spills to remain below the `iteratorsMaxBytesSize` threshold.
-        auto& iters = this->_spiller->iterators();
-        if (iters.size() >= this->iteratorsMaxNum) {
-            this->updateSpillsNumToRespectMemoryLimits();
-            this->_mergeSpills(iters.size() / 2, this->_spillsNumToRespectMemoryLimits);
-        }
+        this->_refreshLimitsAndMergeSpillsAfterSpill();
     }
 
     // Storage for both buffers; stable so the pointers into it stay valid.
@@ -902,9 +955,9 @@ public:
 
         // Preallocate a fixed sized vector of the required size if we don't expect it to have a
         // major impact on our memory budget. This is the common case with small limits.
-        if (opts.limit <
-            std::min((opts.maxMemoryUsageBytes / 10) / sizeof(typename decltype(_data)::value_type),
-                     _data.max_size())) {
+        if (opts.limit < std::min((this->_maxMemoryUsageBytesRequested / 10) /
+                                      sizeof(typename decltype(_data)::value_type),
+                                  _data.max_size())) {
             _data.reserve(opts.limit);
         }
     }
@@ -1075,7 +1128,7 @@ private:
         // confusing without changing the results. If you want to add them back in, add an
         // extra term to each time complexity of (SPACE_COMPLEXITY * Log(BATCH_SIZE)). Also,
         // all space complexities measure disk space rather than memory since this class is
-        // O(1) in memory due to the _opts.maxMemoryUsageBytes limit.
+        // O(1) in memory due to the _maxMemoryUsageBytes limit.
 
         STLComparator less(this->_comp);  // less is "better" for TopK.
 
@@ -1124,8 +1177,7 @@ private:
             // external sorting or by catching and throwing a more appropriate error.
             uasserted(ErrorCodes::QueryExceededMemoryLimitNoDiskUseAllowed,
                       str::stream()
-                          << "Sort exceeded memory limit of "
-                          << (this->_opts.maxMemoryUsageBytes + this->iteratorsMaxBytesSize)
+                          << "Sort exceeded memory limit of " << this->_maxMemoryUsageBytesRequested
                           << " bytes, but did not opt in to external sorting. Aborting operation."
                           << " Pass allowDiskUse:true to opt in.");
         }
@@ -1144,12 +1196,7 @@ private:
         this->_stats.resetMemUsage();
         this->_stats.incrementSpilledRanges();
 
-        // Merge spills to remain below the `iteratorsMaxBytesSize` threshold.
-        auto& iters = this->_spiller->iterators();
-        if (iters.size() >= this->iteratorsMaxNum) {
-            this->updateSpillsNumToRespectMemoryLimits();
-            this->_mergeSpills(iters.size() / 2, this->_spillsNumToRespectMemoryLimits);
-        }
+        this->_refreshLimitsAndMergeSpillsAfterSpill();
     }
 
     bool _paused = false;
@@ -1173,7 +1220,10 @@ private:
 //
 
 template <typename Key, typename Value>
-Sorter<Key, Value>::Sorter(const SortOptions& opts) : SorterBase(opts.sorterTracker), _opts(opts) {
+Sorter<Key, Value>::Sorter(const SortOptions& opts)
+    : SorterBase(opts.sorterTracker),
+      _opts(opts),
+      _maxMemoryUsageBytes(opts.maxMemoryUsageBytesSource()) {
     if (opts.useMemPool) {
         _memPool.emplace(sorter::makeMemPool());
     }
@@ -1181,7 +1231,9 @@ Sorter<Key, Value>::Sorter(const SortOptions& opts) : SorterBase(opts.sorterTrac
 
 template <typename Key, typename Value>
 Sorter<Key, Value>::Sorter(const SortOptions& opts, std::string storageIdentifier)
-    : SorterBase(opts.sorterTracker), _opts(opts) {
+    : SorterBase(opts.sorterTracker),
+      _opts(opts),
+      _maxMemoryUsageBytes(opts.maxMemoryUsageBytesSource()) {
     invariant(!storageIdentifier.empty());
     if (opts.useMemPool) {
         _memPool.emplace(sorter::makeMemPool());
@@ -1220,6 +1272,7 @@ BoundedSorter<Key, Value, Comparator, BoundMaker>::BoundedSorter(
       _spiller(spiller),
       _checkInput(checkInput),
       _opts(opts),
+      _maxMemoryUsageBytes(opts.maxMemoryUsageBytesSource()),
       _heap(Greater<Key, Value, Comparator>{&compare}) {}
 
 template <typename Key, typename Value, typename Comparator, typename BoundMaker>
@@ -1239,8 +1292,8 @@ void BoundedSorter<Key, Value, Comparator, BoundMaker>::add(Key key, Value value
 
     this->_stats.incrementMemUsage(memUsage);
     this->_stats.incrementBytesSorted(memUsage);
-    if (this->_stats.memUsage() > _opts.maxMemoryUsageBytes)
-        _spill(_opts.maxMemoryUsageBytes);
+    if (this->_stats.memUsage() > _maxMemoryUsageBytes)
+        _spill(_maxMemoryUsageBytes);
 }
 
 template <typename Key, typename Value, typename Comparator, typename BoundMaker>

@@ -418,14 +418,15 @@ TEST_F(IndexAccessMethodBulkBuilder, CommitRejectsZeroInterval) {
     auto indexEntry = coll->getIndexCatalog()->findIndexByName(opCtx, indexName);
     auto indexAccessMethod = indexEntry->accessMethod()->asSortedData();
 
-    auto bulk = indexAccessMethod->initiateBulk(opCtx,
-                                                coll,
-                                                indexEntry,
-                                                /*spiller=*/nullptr,
-                                                /*maxMemoryUsageBytes=*/128 * 1024 * 1024,
-                                                /*stateInfo=*/boost::none,
-                                                nss.dbName(),
-                                                ContainerWriteBehavior::kDoNotReplicate);
+    auto bulk = indexAccessMethod->initiateBulk(
+        opCtx,
+        coll,
+        indexEntry,
+        /*spiller=*/nullptr,
+        /*maxMemoryUsageBytesSource=*/[] { return size_t(128 * 1024 * 1024); },
+        /*stateInfo=*/boost::none,
+        nss.dbName(),
+        ContainerWriteBehavior::kDoNotReplicate);
     ASSERT(bulk);
 
     auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
@@ -466,14 +467,15 @@ TEST_F(IndexAccessMethodBulkBuilder, DoneCalledTwiceThrows) {
     auto indexEntry = autoColl->getIndexCatalog()->findIndexByName(opCtx, indexName);
     auto indexAccessMethod = indexEntry->accessMethod()->asSortedData();
 
-    auto bulk = indexAccessMethod->initiateBulk(opCtx,
-                                                *autoColl,
-                                                indexEntry,
-                                                /*spiller=*/nullptr,
-                                                /*maxMemoryUsageBytes=*/128 * 1024 * 1024,
-                                                /*stateInfo=*/boost::none,
-                                                nss.dbName(),
-                                                ContainerWriteBehavior::kDoNotReplicate);
+    auto bulk = indexAccessMethod->initiateBulk(
+        opCtx,
+        *autoColl,
+        indexEntry,
+        /*spiller=*/nullptr,
+        /*maxMemoryUsageBytesSource=*/[] { return size_t(128 * 1024 * 1024); },
+        /*stateInfo=*/boost::none,
+        nss.dbName(),
+        ContainerWriteBehavior::kDoNotReplicate);
     ASSERT(bulk);
 
     bulk->done();
@@ -497,14 +499,15 @@ TEST_F(IndexAccessMethodBulkBuilder, CommitWithoutDoneThrows) {
     auto indexEntry = autoColl->getIndexCatalog()->findIndexByName(opCtx, indexName);
     auto indexAccessMethod = indexEntry->accessMethod()->asSortedData();
 
-    auto bulk = indexAccessMethod->initiateBulk(opCtx,
-                                                *autoColl,
-                                                indexEntry,
-                                                /*spiller=*/nullptr,
-                                                /*maxMemoryUsageBytes=*/128 * 1024 * 1024,
-                                                /*stateInfo=*/boost::none,
-                                                nss.dbName(),
-                                                ContainerWriteBehavior::kDoNotReplicate);
+    auto bulk = indexAccessMethod->initiateBulk(
+        opCtx,
+        *autoColl,
+        indexEntry,
+        /*spiller=*/nullptr,
+        /*maxMemoryUsageBytesSource=*/[] { return size_t(128 * 1024 * 1024); },
+        /*stateInfo=*/boost::none,
+        nss.dbName(),
+        ContainerWriteBehavior::kDoNotReplicate);
     ASSERT(bulk);
 
     ASSERT_THROWS_WITH_CHECK(
