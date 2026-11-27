@@ -45,6 +45,15 @@ import {
     withSession,
 } from "jstests/libs/query/change_stream_util.js";
 
+// Skip before starting the cluster in configurations that cannot run this test: implicit v1 change
+// streams (the 'showEndOfTransaction' option needs the v2 reader) and multiversion suites (the
+// option does not exist on every binary). Whether the feature flag is enabled on all nodes can
+// only be checked once the cluster is up; see the 'isEndOfTransactionUsable' check below.
+if (TestData.implicitChangeStreamV1 || !isShowEndOfTransactionChangeStreamOptionAvailable()) {
+    jsTest.log.info("Skipping test as endOfTransaction change events are not usable");
+    quit();
+}
+
 // Waits until one of the given participant shards has durably written the transaction's
 // 'commitTransaction' oplog entry and returns that shard. This proves a participant actually
 // committed, rather than merely having been asked to.

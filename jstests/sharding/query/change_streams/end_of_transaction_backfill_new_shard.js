@@ -28,6 +28,7 @@ import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {
     collectUntilSentinel,
     getClusterTime,
+    isShowEndOfTransactionChangeStreamOptionAvailable,
     itWhenEndOfTransactionIsUsable,
     oplogScanStart,
     shardCommandAttrsSince,
@@ -36,6 +37,15 @@ import {
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
+
+// Skip before starting the cluster in configurations that cannot run this test: implicit v1 change
+// streams (the 'showEndOfTransaction' option needs the v2 reader) and multiversion suites (the
+// option does not exist on every binary). Whether the feature flag is enabled on all nodes can
+// only be checked once the cluster is up; see the 'isEndOfTransactionUsable' check below.
+if (TestData.implicitChangeStreamV1 || !isShowEndOfTransactionChangeStreamOptionAvailable()) {
+    jsTest.log.info("Skipping test as endOfTransaction change events are not usable");
+    quit();
+}
 
 describe("a shard that joins a backfilled change stream", function () {
     const dbName = jsTestName();

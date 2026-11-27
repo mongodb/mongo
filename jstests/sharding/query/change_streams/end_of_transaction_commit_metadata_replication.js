@@ -24,7 +24,7 @@ import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_
 import {withSession} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
-describe("endOfTransactionScopes replicated to shard secondaries", function () {
+describe("endOfTransactionScopes field replicated to shard secondaries", function () {
     const dbA = jsTestName() + "_a"; // pinned to shard0
     const dbB = jsTestName() + "_b"; // pinned to shard1
     const collName = "coll";

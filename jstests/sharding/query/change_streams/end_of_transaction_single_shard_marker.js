@@ -26,7 +26,7 @@ import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_
 import {withSession} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
-describe("allowEndOfTransaction marker for a single-shard transaction", function () {
+describe("allowEndOfTransaction oplog marker for a single-shard transaction", function () {
     const dbName = jsTestName();
     const collName = "coll";
     const nss = dbName + "." + collName;

@@ -2234,7 +2234,7 @@ export function isEndOfTransactionUsable(db) {
     if (!isEndOfTransactionFlagEnabled(db)) {
         return false;
     }
-    return !FixtureHelpers.isMongos(db) || !TestData.implictChangeStreamV1;
+    return !FixtureHelpers.isMongos(db) || !TestData.implicitChangeStreamV1;
 }
 
 /**

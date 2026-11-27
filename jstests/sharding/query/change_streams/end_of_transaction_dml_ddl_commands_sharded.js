@@ -43,7 +43,7 @@ import {ShardingTest} from "jstests/libs/shardingtest.js";
 // streams (the 'showEndOfTransaction' option needs the v2 reader) and multiversion suites (the
 // option does not exist on every binary). Whether the feature flag is enabled on all nodes can
 // only be checked once the cluster is up; see the 'isEndOfTransactionUsable' check below.
-if (TestData.implictChangeStreamV1 || !isShowEndOfTransactionChangeStreamOptionAvailable()) {
+if (TestData.implicitChangeStreamV1 || !isShowEndOfTransactionChangeStreamOptionAvailable()) {
     jsTest.log.info("Skipping test as endOfTransaction change events are not usable");
     quit();
 }

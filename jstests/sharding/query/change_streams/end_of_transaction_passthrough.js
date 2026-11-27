@@ -28,12 +28,22 @@ import {after, before, describe} from "jstests/libs/mochalite.js";
 import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {
+    isShowEndOfTransactionChangeStreamOptionAvailable,
     itWhenEndOfTransactionIsUsable,
     withChangeStreamTest,
     withSession,
 } from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {isTimestamp} from "jstests/libs/timestamp_util.js";
+
+// Skip before starting the cluster in configurations that cannot run this test: implicit v1 change
+// streams (the 'showEndOfTransaction' option needs the v2 reader) and multiversion suites (the
+// option does not exist on every binary). Whether the feature flag is enabled on all nodes can
+// only be checked once the cluster is up; see the 'isEndOfTransactionUsable' check below.
+if (TestData.implicitChangeStreamV1 || !isShowEndOfTransactionChangeStreamOptionAvailable()) {
+    jsTest.log.info("Skipping test as endOfTransaction change events are not usable");
+    quit();
+}
 
 describe("endOfTransaction for a shard-local stream", function () {
     const dbA = jsTestName() + "_a"; // pinned to shard0

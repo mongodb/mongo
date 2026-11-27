@@ -16,6 +16,7 @@
  * @tags: [
  *   assumes_stable_shard_list,
  *   featureFlagEndOfTransactionChangeEventSynthesis,
+ *   requires_fcv_90,
  *   requires_sharding,
  *   uses_multi_shard_transaction,
  *   uses_transactions,
@@ -29,7 +30,7 @@ import {withSession} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {isTimestamp} from "jstests/libs/timestamp_util.js";
 
-describe("endOfTransactionScopes in commitTransaction oplog entries", function () {
+describe("endOfTransactionScopes field in commitTransaction oplog entries", function () {
     const dbA = jsTestName() + "_a"; // pinned to shard0
     const dbB = jsTestName() + "_b"; // pinned to shard1
     const dbC = jsTestName() + "_c"; // pinned to shard2
