@@ -25,13 +25,14 @@ StatusWith<SingleFieldStatsDoc> loadSingleFieldStats(OperationContext* opCtx,
     // _id match is an exact identity match.
     try {
         DBDirectClient client(opCtx);
-        const BSONObj doc = client.findOne(nss, BSON("_id" << docId));
+        BSONObj doc = client.findOne(nss, BSON("_id" << docId));
         if (doc.isEmpty()) {
             return Status(ErrorCodes::NoSuchKey,
                           str::stream()
                               << "no persisted field statistics with id '" << docId << "'");
         }
-        return SingleFieldStatsDoc::parse(doc, IDLParserContext("SingleFieldStatsDoc"));
+        return SingleFieldStatsDoc::parseOwned(std::move(doc),
+                                               IDLParserContext("SingleFieldStatsDoc"));
     } catch (const DBException& ex) {
         return ex.toStatus().withContext(
             str::stream() << "failed to load field statistics with id '" << docId << "'");
@@ -53,13 +54,14 @@ StatusWith<CompoundFieldStatsDoc> loadCompoundFieldStats(OperationContext* opCtx
     // _id match is an exact identity match.
     try {
         DBDirectClient client(opCtx);
-        const BSONObj doc = client.findOne(nss, BSON("_id" << docId));
+        BSONObj doc = client.findOne(nss, BSON("_id" << docId));
         if (doc.isEmpty()) {
             return Status(ErrorCodes::NoSuchKey,
                           str::stream()
                               << "no persisted field statistics with id '" << docId << "'");
         }
-        return CompoundFieldStatsDoc::parse(doc, IDLParserContext("CompoundFieldStatsDoc"));
+        return CompoundFieldStatsDoc::parseOwned(std::move(doc),
+                                                 IDLParserContext("CompoundFieldStatsDoc"));
     } catch (const DBException& ex) {
         return ex.toStatus().withContext(
             str::stream() << "failed to load field statistics with id '" << docId << "'");

@@ -1370,8 +1370,6 @@ TEST(CEHistogramEstimatorInterpolationTest, UniformIntArrayOnlyEstimate) {
                                           uniqueHist,
                                           minHist,
                                           maxHist,
-                                          // There are 100 non-empty int-only arrays.
-                                          TypeCounts{{value::TypeTags::NumberInt64, 100}},
                                           /*sampleSize=*/100.0);
 
     // Query in the middle of the domain: estimate from ArrayUnique histogram.
@@ -1479,8 +1477,6 @@ TEST(CEHistogramEstimatorInterpolationTest, UniformIntMixedArrayEstimate) {
                                           uniqueHist,
                                           minHist,
                                           maxHist,
-                                          // There are 94 non-empty int-only arrays.
-                                          TypeCounts{{value::TypeTags::NumberInt64, 94}},
                                           /*sampleSize=*/200.0);
 
     value::TypeTags lowTag = value::TypeTags::NumberInt64;
@@ -1815,14 +1811,12 @@ TEST(CEHistogramEstimatorDataTest, Histogram1000ArraysSmall10Buckets) {
     const ScalarHistogram aUniqueHist = createHistogram(uniqueData);
 
     TypeCounts typeCounts;
-    TypeCounts arrayTypeCounts;
     // Dataset generated as 1000 arrays of size between 3 to 5.
     typeCounts.insert({value::TypeTags::Array, 1000});
-    arrayTypeCounts.insert({value::TypeTags::NumberInt32, 1000});
 
     constexpr double collCard = 1000.0;
-    const auto ceHist = CEHistogram::make(
-        scalarHist, typeCounts, aUniqueHist, aMinHist, aMaxHist, arrayTypeCounts, collCard);
+    const auto ceHist =
+        CEHistogram::make(scalarHist, typeCounts, aUniqueHist, aMinHist, aMaxHist, collCard);
 
     std::vector<QuerySpec> querySet{{10, 20, 35.7, 93.0, 37.8, 39.0},
                                     {10, 60, 103.3, 240.0, 158.0, 196.0},
@@ -1911,14 +1905,12 @@ TEST(CEHistogramEstimatorDataTest, Histogram1000ArraysLarge10Buckets) {
     const ScalarHistogram aUniqueHist = createHistogram(uniqueData);
 
     TypeCounts typeCounts;
-    TypeCounts arrayTypeCounts;
     // Dataset generated as 1000 arrays of size between 8 to 10.
     typeCounts.insert({value::TypeTags::Array, 1000});
-    arrayTypeCounts.insert({value::TypeTags::NumberInt32, 1000});
 
     constexpr double collCard = 1000.0;
-    const auto ceHist = CEHistogram::make(
-        scalarHist, typeCounts, aUniqueHist, aMinHist, aMaxHist, arrayTypeCounts, collCard);
+    const auto ceHist =
+        CEHistogram::make(scalarHist, typeCounts, aUniqueHist, aMinHist, aMaxHist, collCard);
 
     std::vector<QuerySpec> querySet{{10, 20, 13.7, 39.0, 9.7, 26.0},
                                     {10, 60, 41.6, 108.0, 55.7, 101.0},

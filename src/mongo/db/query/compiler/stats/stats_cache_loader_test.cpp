@@ -6,6 +6,8 @@
 #include "mongo/db/dbhelpers.h"
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
+#include "mongo/db/query/compiler/ce/field_stats/field_stats_builder.h"
 #include "mongo/db/query/compiler/stats/ce_histogram.h"
 #include "mongo/db/query/compiler/stats/max_diff.h"
 #include "mongo/db/query/compiler/stats/scalar_histogram.h"
@@ -16,6 +18,7 @@
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_catalog/collection.h"
+#include "mongo/db/shard_role/shard_catalog/collection_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/database.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/unittest/unittest.h"
@@ -34,8 +37,46 @@ namespace {
 class StatsCacheLoaderTest : public StatsCacheLoaderTestFixture {
 protected:
     void createStatsCollection(NamespaceString nss);
+    void persistHistogram(const NamespaceString& nss,
+                          const std::string& path,
+                          double numDocs,
+                          double sampleRate,
+                          const CEHistogram& histogram);
     StatsCacheLoaderImpl _statsCacheLoader;
 };
+
+void StatsCacheLoaderTest::persistHistogram(const NamespaceString& nss,
+                                            const std::string& path,
+                                            double numDocs,
+                                            double sampleRate,
+                                            const CEHistogram& histogram) {
+    auto opCtx = operationContext();
+    createStatsCollection(nss);
+    const auto uuid = CollectionCatalog::get(opCtx)->lookupUUIDByNSS(opCtx, nss);
+    ASSERT(uuid);
+
+    ce::SingleFieldStatsDoc doc;
+    doc.set_id(ce::makeFieldStatsId(*uuid, {path}));
+    doc.setSchemaVersion(ce::kFieldStatsSchemaVersion);
+    doc.setCollectedAt(Date_t::now());
+    auto histogramStats = ce::makeHistogramStatistics(numDocs, sampleRate, histogram);
+    doc.setBasicStatistics(histogramStats.getBasicStatistics());
+    doc.setHistogram(std::move(histogramStats));
+
+    const auto statsNss = NamespaceString::createNamespaceString_forTest(
+        nss.dbName(), NamespaceString::kStatsFieldStatsCollectionName);
+    createStatsCollection(statsNss);
+    auto coll = acquireCollection(
+        opCtx,
+        CollectionAcquisitionRequest(statsNss,
+                                     PlacementConcern(boost::none, ShardVersion::UNTRACKED()),
+                                     repl::ReadConcernArgs::get(opCtx),
+                                     AcquisitionPrerequisites::kWrite),
+        MODE_IX);
+    WriteUnitOfWork wuow(opCtx);
+    ASSERT_OK(Helpers::insert(opCtx, coll.getCollectionPtr(), doc.toBSON()));
+    wuow.commit();
+}
 
 void StatsCacheLoaderTest::createStatsCollection(NamespaceString nss) {
     auto opCtx = operationContext();
@@ -81,32 +122,11 @@ TEST_F(StatsCacheLoaderTest, VerifyStatsLoadsScalar) {
         ScalarHistogram::make(*bounds, buckets), tc, numDocs, trueCount, falseCount);
     auto expectedSerialized = ceHist->serialize();
 
-    // Serialize histogram into a stats path.
+    // Persist the histogram in the single-field statistics document of the path.
     std::string path = "somePath";
     constexpr double sampleRate = 1.0;
-    auto serialized = stats::makeStatsPath(path, numDocs, sampleRate, ceHist);
-
-    // Initalize stats collection.
     NamespaceString nss = NamespaceString::createNamespaceString_forTest("test", "stats");
-    std::string statsColl(std::string(StatsCacheLoader::kStatsPrefix) + "." +
-                          std::string(nss.coll()));
-    NamespaceString statsNss =
-        NamespaceString::createNamespaceString_forTest(nss.db_forTest(), statsColl);
-    createStatsCollection(statsNss);
-
-    // Write serialized stats path to collection.
-    auto coll = acquireCollection(
-        operationContext(),
-        CollectionAcquisitionRequest(statsNss,
-                                     PlacementConcern(boost::none, ShardVersion::UNTRACKED()),
-                                     repl::ReadConcernArgs::get(operationContext()),
-                                     AcquisitionPrerequisites::kWrite),
-        MODE_IX);
-    {
-        WriteUnitOfWork wuow(operationContext());
-        ASSERT_OK(Helpers::insert(operationContext(), coll.getCollectionPtr(), serialized));
-        wuow.commit();
-    }
+    persistHistogram(nss, path, numDocs, sampleRate, *ceHist);
 
     // Read stats path & verify values are consistent with what we expect.
     auto actualAH = _statsCacheLoader.getStats(operationContext(), std::make_pair(nss, path)).get();
@@ -156,32 +176,11 @@ TEST_F(StatsCacheLoaderTest, VerifyStatsLoadsArray) {
     ASSERT_EQ(ceHist->getFalseCount(), 4.0);
     ASSERT_EQ(ceHist->getEmptyArrayCount(), 3.0);
 
-    // Serialize histogram into a stats path.
+    // Persist the histogram in the single-field statistics document of the path.
     std::string path = "somePath";
     constexpr double sampleRate = 1.0;
-    auto serialized = stats::makeStatsPath(path, numDocs, sampleRate, ceHist);
-
-    // Initalize stats collection.
     NamespaceString nss = NamespaceString::createNamespaceString_forTest("test", "stats");
-    std::string statsColl(std::string(StatsCacheLoader::kStatsPrefix) + "." +
-                          std::string(nss.coll()));
-    NamespaceString statsNss =
-        NamespaceString::createNamespaceString_forTest(nss.db_forTest(), statsColl);
-    createStatsCollection(statsNss);
-
-    // Write serialized stats path to collection.
-    auto coll = acquireCollection(
-        operationContext(),
-        CollectionAcquisitionRequest(statsNss,
-                                     PlacementConcern(boost::none, ShardVersion::UNTRACKED()),
-                                     repl::ReadConcernArgs::get(operationContext()),
-                                     AcquisitionPrerequisites::kWrite),
-        MODE_IX);
-    {
-        WriteUnitOfWork wuow(operationContext());
-        ASSERT_OK(Helpers::insert(operationContext(), coll.getCollectionPtr(), serialized));
-        wuow.commit();
-    }
+    persistHistogram(nss, path, numDocs, sampleRate, *ceHist);
 
     // Read stats path & verify values are consistent with what we expect.
     auto actualAH = _statsCacheLoader.getStats(operationContext(), std::make_pair(nss, path)).get();

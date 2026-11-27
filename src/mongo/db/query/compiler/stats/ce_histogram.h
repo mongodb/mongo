@@ -35,11 +35,6 @@ public:
     static std::shared_ptr<const CEHistogram> make();
 
     /**
-     * Factory method for constructing an CEHistogram using StatsPath IDL as input.
-     */
-    static std::shared_ptr<const CEHistogram> make(Statistics stats);
-
-    /**
      * Factory method for constructing a scalar histogram (no array fields).
      */
     static std::shared_ptr<const CEHistogram> make(ScalarHistogram scalar,
@@ -59,7 +54,6 @@ public:
                                                    ScalarHistogram arrayUnique,
                                                    ScalarHistogram arrayMin,
                                                    ScalarHistogram arrayMax,
-                                                   TypeCounts arrayTypeCounts,
                                                    int64_t sampleSize,
                                                    int64_t emptyArrayCount = 0,
                                                    int64_t trueCount = 0,
@@ -86,7 +80,6 @@ public:
     const ScalarHistogram& getArrayMin() const;
     const ScalarHistogram& getArrayMax() const;
     const TypeCounts& getTypeCounts() const;
-    const TypeCounts& getArrayTypeCounts() const;
 
     // Returns whether or not this histogram includes array data points.
     bool isArray() const;
@@ -117,11 +110,9 @@ public:
     // Returns the count of a type as known by the respective type counter. If the type is not
     // present in the TypeCounts map, returns 0.
     int64_t getTypeCount(sbe::value::TypeTags tag) const;
-    int64_t getArrayTypeCount(sbe::value::TypeTags tag) const;
 
     // Returns the sum of counts of all types known by the respective type counter.
     int64_t getTotalTypeCount() const;
-    int64_t getTotalArrayTypeCount() const;
 
     // Returns the proportion of the overall collection that was comprised by the sample used to
     // gnerate this histogram.
@@ -147,7 +138,6 @@ private:
                 ScalarHistogram arrayUnique,
                 ScalarHistogram arrayMin,
                 ScalarHistogram arrayMax,
-                TypeCounts arrayTypeCounts,
                 int64_t sampleSize,
                 int64_t emptyArrayCount = 0,
                 int64_t trueCount = 0,
@@ -178,22 +168,5 @@ private:
     boost::optional<ScalarHistogram> _arrayMin;
     // Contains maximum values originating from arrays **per class**.
     boost::optional<ScalarHistogram> _arrayMax;
-    // The number of values of each type inside all arrays.
-    boost::optional<TypeCounts> _arrayTypeCounts;
 };
-
-/**
- * Returns an owned BSON Object representing data matching mongo::Statistics IDL.
- */
-BSONObj makeStatistics(double documents,
-                       double sampleRate,
-                       std::shared_ptr<const CEHistogram> ceHistogram);
-
-/**
- * Returns an owned BSON Object representing data matching mongo::StatsPath IDL.
- */
-BSONObj makeStatsPath(std::string_view path,
-                      double documents,
-                      double sampleRate,
-                      std::shared_ptr<const CEHistogram> ceHistogram);
 }  // namespace mongo::stats

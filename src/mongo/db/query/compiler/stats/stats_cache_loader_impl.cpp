@@ -11,8 +11,8 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_loader.h"
 #include "mongo/db/query/compiler/stats/ce_histogram.h"
-#include "mongo/db/query/compiler/stats/stats_for_histograms_gen.h"
 #include "mongo/db/query/find_command.h"
+#include "mongo/db/shard_role/shard_role.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
@@ -26,45 +26,75 @@
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
 namespace mongo::stats {
+namespace {
+
+TypeCounts toTypeCounts(const std::vector<ce::TypeFrequency>& frequencies) {
+    TypeCounts out;
+    for (const auto& frequency : frequencies) {
+        out.emplace(deserialize(std::string{frequency.getTypeName()}), frequency.getCount());
+    }
+    return out;
+}
+
+/**
+ * Inverse of ce::makeHistogramStatistics(). The histogram is not re-validated: it was validated
+ * before it was persisted.
+ */
+std::shared_ptr<const CEHistogram> makeCEHistogramFromStatistics(
+    const ce::HistogramStatistics& histogramStats) {
+    const auto& basic = histogramStats.getBasicStatistics();
+    auto scalar = ScalarHistogram::make(histogramStats.getScalarHistogram());
+    auto typeCounts = toTypeCounts(basic.getTypeCount());
+
+    if (const auto& arrayStats = histogramStats.getArrayStatistics()) {
+        return CEHistogram::make(std::move(scalar),
+                                 std::move(typeCounts),
+                                 ScalarHistogram::make(arrayStats->getUniqueHistogram()),
+                                 ScalarHistogram::make(arrayStats->getMinHistogram()),
+                                 ScalarHistogram::make(arrayStats->getMaxHistogram()),
+                                 basic.getDocumentCount(),
+                                 basic.getEmptyArrayCount(),
+                                 basic.getTrueCount(),
+                                 basic.getFalseCount(),
+                                 basic.getNanCount(),
+                                 /*validate*/ false);
+    }
+    return CEHistogram::make(std::move(scalar),
+                             std::move(typeCounts),
+                             basic.getDocumentCount(),
+                             basic.getTrueCount(),
+                             basic.getFalseCount(),
+                             basic.getNanCount(),
+                             /*validate*/ false);
+}
+
+}  // namespace
+
 SemiFuture<StatsCacheVal> StatsCacheLoaderImpl::getStats(OperationContext* opCtx,
                                                          const StatsPathString& statsPath) {
+    const auto& [nss, path] = statsPath;
 
-    std::string statsColl(std::string{kStatsPrefix} + "." + std::string{statsPath.first.coll()});
+    // Histograms are persisted in the single-field statistics document of the path, which is keyed
+    // by collection UUID.
+    const auto coll = acquireCollectionMaybeLockFree(
+        opCtx,
+        CollectionAcquisitionRequest::fromOpCtx(opCtx, nss, AcquisitionPrerequisites::kRead));
+    uassert(ErrorCodes::NamespaceNotFound,
+            str::stream() << "Collection " << nss.toStringForErrorMsg() << " does not exist",
+            coll.exists());
+    const UUID collUuid = coll.uuid();
 
-    const auto statsNss = NamespaceStringUtil::deserialize(statsPath.first.dbName(), statsColl);
-    DBDirectClient client(opCtx);
-
-
-    FindCommandRequest findRequest{statsNss};
-    BSONObj filter = BSON("_id" << statsPath.second);
-    LOGV2_DEBUG(7085600, 1, "findRequest filter", "filter"_attr = redact(filter.toString()));
-    findRequest.setFilter(filter.getOwned());
-
-    try {
-        auto cursor = client.find(std::move(findRequest));
-
-        if (!cursor) {
-            uasserted(ErrorCodes::OperationFailed,
-                      str::stream() << "Failed to establish a cursor for reading "
-                                    << statsPath.first.toStringForErrorMsg() << ",  path "
-                                    << statsPath.second << " from local storage");
-        }
-
-        if (cursor->more()) {
-            IDLParserContext ctx("StatsPath");
-            BSONObj document = cursor->nextSafe().getOwned();
-            auto parsedStats = StatsPath::parse(document, ctx);
-            StatsCacheVal statsPtr(CEHistogram::make(parsedStats.getStatistics()));
-            return makeReadyFutureWith([this, statsPtr] { return statsPtr; }).semi();
-        }
-
+    auto doc = ce::loadSingleFieldStats(opCtx, nss.dbName(), collUuid, path);
+    if (doc.getStatus().code() == ErrorCodes::NoSuchKey ||
+        (doc.isOK() && !doc.getValue().getHistogram())) {
         uasserted(ErrorCodes::NamespaceNotFound,
-                  str::stream() << "Stats does not exists for " << statsNss.toStringForErrorMsg()
-                                << ",  path " << statsPath.second);
-    } catch (const DBException& ex) {
-        uassertStatusOK(ex.toStatus());
+                  str::stream() << "Stats does not exist for " << nss.toStringForErrorMsg()
+                                << ",  path " << path);
     }
-    MONGO_UNREACHABLE
+    uassertStatusOK(doc.getStatus());
+
+    StatsCacheVal statsPtr = makeCEHistogramFromStatistics(*doc.getValue().getHistogram());
+    return makeReadyFutureWith([statsPtr] { return statsPtr; }).semi();
 }
 
 StatusWith<std::shared_ptr<const ce::SingleFieldStats>> StatsCacheLoaderImpl::getSingleFieldStats(

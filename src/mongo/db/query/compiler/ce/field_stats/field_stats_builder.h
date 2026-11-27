@@ -8,6 +8,7 @@
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
 #include "mongo/db/query/compiler/ce/field_stats/mcv_sketch_builder.h"
 #include "mongo/db/query/compiler/ce/field_stats/ndv_sketch_builder.h"
+#include "mongo/db/query/compiler/stats/ce_histogram.h"
 #include "mongo/util/time_support.h"
 #include "mongo/util/uuid.h"
 
@@ -85,5 +86,13 @@ private:
     bool _loggedMemoryLimitExceeded = false;
     NdvSketchBuilder _ndv;
 };
+
+/**
+ * Serializes 'histogram', built from a sample of 'documents' documents drawn at 'sampleRate', into
+ * the form stored in SingleFieldStatsDoc::histogram.
+ */
+HistogramStatistics makeHistogramStatistics(double documents,
+                                            double sampleRate,
+                                            const stats::CEHistogram& histogram);
 
 }  // namespace mongo::ce

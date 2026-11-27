@@ -30,14 +30,6 @@ structs:
             bounds:
                 type: array<IDLAnyType>
 
-    TypeTag:
-        description: "SBE types and their corresponding frequencies in the histogram"
-        fields:
-            typeName:
-                type: string
-            count:
-                type: long
-
     StatsArrayHistogram:
         description: "Array Histogram"
         fields:
@@ -47,37 +39,3 @@ structs:
                 type: StatsHistogram
             uniqueHistogram:
                 type: StatsHistogram
-            typeCount:
-                type: array<TypeTag>
-
-    Statistics:
-        description: "Serialized representation of data statistics for a key path"
-        fields:
-            documents:
-                type: double
-            sampleRate:
-                type: double
-                validator: {gte: 0.0, lte: 1.0}
-            trueCount:
-                type: long
-            falseCount:
-                type: long
-            nanCount:
-                type: long
-            emptyArrayCount:
-                type: long
-            typeCount:
-                type: array<TypeTag>
-            scalarHistogram:
-                type: StatsHistogram
-            arrayStatistics:
-                type: StatsArrayHistogram
-                optional: true
-
-    StatsPath:
-        description: "Key path to statstics"
-        fields:
-            _id:
-                type: string
-            statistics:
-                type: Statistics

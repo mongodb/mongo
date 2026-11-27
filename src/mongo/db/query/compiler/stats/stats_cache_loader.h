@@ -60,8 +60,6 @@ public:
     virtual void setStatsReturnValueForTest(StatusWith<StatsCacheVal> swStats) {};
 
     virtual ~StatsCacheLoader() {}
-
-    static constexpr std::string_view kStatsPrefix = "system.statistics"sv;
 };
 
 }  // namespace mongo::stats

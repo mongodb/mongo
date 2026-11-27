@@ -395,7 +395,6 @@ std::shared_ptr<const CEHistogram> createCEHistogram(const std::vector<SBEValue>
 
     // Type counters.
     TypeCounts typeCounts;
-    TypeCounts arrayTypeCounts;
 
     // Value counters.
     double emptyArrayCount = 0;
@@ -430,15 +429,11 @@ std::shared_ptr<const CEHistogram> createCEHistogram(const std::vector<SBEValue>
                 continue;
             }
 
-            // We only count types once per occurrence per array for histogram CE.
-            std::set<value::TypeTags> perArrayTags;
             for (size_t i = 0; i < arrSize; i++) {
                 const auto elemTagVal = arr->getAt(i);
 
-                perArrayTags.insert(elemTagVal.tag);
                 if (!canEstimateTypeViaHistogram(elemTagVal.tag)) {
-                    // If the elements of this array are not histogrammable, then we can only update
-                    // the array type counters; we cannot add this value to the histogram.
+                    // Elements that are not histogrammable cannot be added to the histogram.
                     continue;
                 }
                 double doubleVal = valueToDouble(elemTagVal.tag, elemTagVal.value);
@@ -454,14 +449,6 @@ std::shared_ptr<const CEHistogram> createCEHistogram(const std::vector<SBEValue>
 
                 const auto [tagCopy, valCopy] = value::copyValue(elemTagVal.tag, elemTagVal.value);
                 arrayElements.emplace_back(tagCopy, valCopy);
-            }
-
-            // Increment array type tag counts.
-            for (auto elemTag : perArrayTags) {
-                auto arrTagCount = arrayTypeCounts.insert({elemTag, 1});
-                if (!arrTagCount.second) {
-                    ++arrTagCount.first->second;
-                }
             }
 
             updateMinMaxUniqArrayVals(arrayElements, arrayMinData, arrayMaxData, arrayUniqueData);
@@ -515,7 +502,6 @@ std::shared_ptr<const CEHistogram> createCEHistogram(const std::vector<SBEValue>
                              makeHistogram(arrayUniqueData),
                              makeHistogram(arrayMinData),
                              makeHistogram(arrayMaxData),
-                             std::move(arrayTypeCounts),
                              arrayData.size(),
                              emptyArrayCount,
                              trueCount,

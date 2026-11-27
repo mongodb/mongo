@@ -3,6 +3,7 @@
  * histograms for all indexed fields and then dispatches to the original command. It is intended to
  * be used for passthrough testing of the cost-based ranker.
  */
+import {dropHistograms} from "jstests/libs/query/histogram_stats_utils.js";
 import {
     getCollectionName,
     getInnerCommand,
@@ -79,7 +80,7 @@ export function runCommandOverride(conn, dbName, _cmdName, cmdObj, clientFunctio
     if (collectionName !== undefined && isCollectionHistogrammable(db, coll)) {
         // Drop statistics collection. This should not be necessary, but it is currently a
         // workaround for SERVER-100679.
-        db.system.statistics.getCollection(collectionName).drop();
+        dropHistograms(db, collectionName);
 
         const indexes = coll.getIndexes();
 

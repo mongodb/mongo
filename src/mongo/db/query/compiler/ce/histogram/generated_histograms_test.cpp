@@ -196,10 +196,8 @@ TEST(EstimatorTest, IntStrArrayEstimate) {
     TypeCounts typeCounts{{value::TypeTags::NumberInt64, 388},
                           {value::TypeTags::StringSmall, 319},
                           {value::TypeTags::Array, 293}};
-    TypeCounts arrayTypeCounts{{value::TypeTags::NumberInt64, 282},
-                               {value::TypeTags::StringSmall, 222}};
-    const auto ceHist = CEHistogram::make(
-        scalarHist, typeCounts, uniqueHist, minHist, maxHist, arrayTypeCounts, collCard);
+    const auto ceHist =
+        CEHistogram::make(scalarHist, typeCounts, uniqueHist, minHist, maxHist, collCard);
 
     const auto [tagLowDbl, valLowDbl] =
         std::make_pair(value::TypeTags::NumberDouble,

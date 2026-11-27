@@ -21,14 +21,6 @@
 
 namespace mongo::stats {
 namespace {
-TypeCounts mapStatsTypeCountToTypeCounts(std::vector<TypeTag> tc) {
-    TypeCounts out;
-    for (const auto& t : tc) {
-        out.emplace(deserialize(std::string{t.getTypeName()}), t.getCount());
-    }
-    return out;
-}
-
 void serializeTypeCounts(const TypeCounts& typeCounts, BSONObjBuilder& bob) {
     BSONArrayBuilder typeCountBuilder(bob.subarrayStart("typeCount"));
     for (const auto& [sbeType, count] : typeCounts) {
@@ -227,7 +219,6 @@ struct ArrayFields {
     const ScalarHistogram& arrayUnique;
     const ScalarHistogram& arrayMin;
     const ScalarHistogram& arrayMax;
-    const TypeCounts& typeCounts;
     int64_t emptyArrayCount;
 };
 
@@ -253,31 +244,6 @@ void validate(const ScalarHistogram& scalar,
                              "the empty array counter is "
                           << arrayFields->emptyArrayCount);
         }
-
-        // Validate array histograms based on array type counters. Since there is one entry per type
-        // bracket per array in the min/max histograms, ensure that there are at least as many
-        // histogrammable entries in the array type counts.
-        // Note that min/max histograms may have different type-brackets.
-        validateHistogramTypeCounts(arrayFields->typeCounts,
-                                    arrayFields->arrayMin,
-                                    // Type counts are an upper bound on ArrayMin.
-                                    std::greater_equal<int64_t>(),
-                                    0.0);
-
-        validateHistogramTypeCounts(arrayFields->typeCounts,
-                                    arrayFields->arrayMax,
-                                    // Type counts are an upper bound on ArrayMax.
-                                    std::greater_equal<int64_t>(),
-                                    0.0);
-
-        // Conversely, unique histograms are an upper bound on type counts, since they may count
-        // multiple values per type bracket. Furthermore, the min/max histograms are a "lower bound"
-        // on the unique histogram.
-        validateHistogramTypeCounts(arrayFields->typeCounts,
-                                    arrayFields->arrayUnique,
-                                    // Type counts are a lower bound on ArrayUnique.
-                                    std::less_equal<int64_t>(),
-                                    0.0);
 
         validateHistogramFrequencies(arrayFields->arrayMin,
                                      arrayFields->arrayUnique,
@@ -349,7 +315,6 @@ CEHistogram::CEHistogram(ScalarHistogram scalar,
                          ScalarHistogram arrayUnique,
                          ScalarHistogram arrayMin,
                          ScalarHistogram arrayMax,
-                         TypeCounts arrayTypeCounts,
                          int64_t sampleSize,
                          int64_t emptyArrayCount,
                          int64_t trueCount,
@@ -364,8 +329,7 @@ CEHistogram::CEHistogram(ScalarHistogram scalar,
       _sampleSize(sampleSize),
       _arrayUnique(std::move(arrayUnique)),
       _arrayMin(std::move(arrayMin)),
-      _arrayMax(std::move(arrayMax)),
-      _arrayTypeCounts(std::move(arrayTypeCounts)) {}
+      _arrayMax(std::move(arrayMax)) {}
 
 CEHistogram::CEHistogram(ScalarHistogram scalar,
                          TypeCounts typeCounts,
@@ -382,8 +346,7 @@ CEHistogram::CEHistogram(ScalarHistogram scalar,
       _sampleSize(sampleSize),
       _arrayUnique(boost::none),
       _arrayMin(boost::none),
-      _arrayMax(boost::none),
-      _arrayTypeCounts(boost::none) {}
+      _arrayMax(boost::none) {}
 
 std::shared_ptr<const CEHistogram> CEHistogram::make() {
     // No need to validate an empty histogram.
@@ -409,7 +372,6 @@ std::shared_ptr<const CEHistogram> CEHistogram::make(ScalarHistogram scalar,
                                                      ScalarHistogram arrayUnique,
                                                      ScalarHistogram arrayMin,
                                                      ScalarHistogram arrayMax,
-                                                     TypeCounts arrayTypeCounts,
                                                      int64_t sampleSize,
                                                      int64_t emptyArrayCount,
                                                      int64_t trueCount,
@@ -419,7 +381,7 @@ std::shared_ptr<const CEHistogram> CEHistogram::make(ScalarHistogram scalar,
     if (doValidation) {
         validate(scalar,
                  typeCounts,
-                 ArrayFields{arrayUnique, arrayMin, arrayMax, arrayTypeCounts, emptyArrayCount},
+                 ArrayFields{arrayUnique, arrayMin, arrayMax, emptyArrayCount},
                  sampleSize,
                  trueCount,
                  falseCount,
@@ -430,7 +392,6 @@ std::shared_ptr<const CEHistogram> CEHistogram::make(ScalarHistogram scalar,
                                                               std::move(arrayUnique),
                                                               std::move(arrayMin),
                                                               std::move(arrayMax),
-                                                              std::move(arrayTypeCounts),
                                                               sampleSize,
                                                               emptyArrayCount,
                                                               trueCount,
@@ -438,40 +399,8 @@ std::shared_ptr<const CEHistogram> CEHistogram::make(ScalarHistogram scalar,
                                                               nanCount));
 }
 
-std::shared_ptr<const CEHistogram> CEHistogram::make(Statistics stats) {
-    // Note that we don't run validation when loading a histogram from the Statistics collection
-    // because we already validated this histogram before inserting it.
-    const auto scalar = ScalarHistogram::make(stats.getScalarHistogram());
-    auto typeCounts = mapStatsTypeCountToTypeCounts(stats.getTypeCount());
-    const int64_t trueCount = stats.getTrueCount();
-    const int64_t falseCount = stats.getFalseCount();
-    const int64_t nanCount = stats.getNanCount();
-    const int64_t sampleSize = stats.getDocuments();
-
-    // If we have ArrayStatistics, we will need to initialize the array-only fields.
-    if (auto maybeArrayStats = stats.getArrayStatistics(); maybeArrayStats) {
-        return std::shared_ptr<const CEHistogram>(
-            new CEHistogram(std::move(scalar),
-                            std::move(typeCounts),
-                            ScalarHistogram::make(maybeArrayStats->getUniqueHistogram()),
-                            ScalarHistogram::make(maybeArrayStats->getMinHistogram()),
-                            ScalarHistogram::make(maybeArrayStats->getMaxHistogram()),
-                            mapStatsTypeCountToTypeCounts(maybeArrayStats->getTypeCount()),
-                            sampleSize,
-                            stats.getEmptyArrayCount(),
-                            trueCount,
-                            falseCount,
-                            nanCount));
-    }
-
-    // If we don't have ArrayStatistics available, we should construct a histogram with only scalar
-    // fields.
-    return std::shared_ptr<const CEHistogram>(new CEHistogram(
-        std::move(scalar), std::move(typeCounts), sampleSize, trueCount, falseCount, nanCount));
-}
-
 bool CEHistogram::isArray() const {
-    return _arrayUnique && _arrayMin && _arrayMax && _arrayTypeCounts;
+    return _arrayUnique && _arrayMin && _arrayMax;
 }
 
 std::string typeCountsToString(const TypeCounts& typeCounts) {
@@ -497,7 +426,6 @@ std::string CEHistogram::toString() const {
         os << ",\n arrayUnique: " << _arrayUnique->toString();
         os << ",\n arrayMin: " << _arrayMin->toString();
         os << ",\n arrayMax: " << _arrayMax->toString();
-        os << ",\n arrayTypeCounts: " << typeCountsToString(*_arrayTypeCounts);
     }
     os << "\n}\n";
     return os.str();
@@ -526,11 +454,6 @@ const TypeCounts& CEHistogram::getTypeCounts() const {
     return _typeCounts;
 }
 
-const TypeCounts& CEHistogram::getArrayTypeCounts() const {
-    tassert(7131005, "Only an array CEHistogram has array type counts.", isArray());
-    return *_arrayTypeCounts;
-}
-
 int64_t CEHistogram::getArrayCount() const {
     if (isArray()) {
         int64_t arrayCount = getTypeCount(sbe::value::TypeTags::Array);
@@ -545,16 +468,8 @@ int64_t CEHistogram::getTypeCount(sbe::value::TypeTags tag) const {
     return getTagTypeCount(getTypeCounts(), tag);
 }
 
-int64_t CEHistogram::getArrayTypeCount(sbe::value::TypeTags tag) const {
-    return getTagTypeCount(getArrayTypeCounts(), tag);
-}
-
 int64_t CEHistogram::getTotalTypeCount() const {
     return getTotalCount(getTypeCounts());
-}
-
-int64_t CEHistogram::getTotalArrayTypeCount() const {
-    return getTotalCount(getArrayTypeCounts());
 }
 
 BSONObj CEHistogram::serialize() const {
@@ -581,34 +496,11 @@ BSONObj CEHistogram::serialize() const {
         arrayStatsBuilder.append("minHistogram", getArrayMin().serialize());
         arrayStatsBuilder.append("maxHistogram", getArrayMax().serialize());
         arrayStatsBuilder.append("uniqueHistogram", getArrayUnique().serialize());
-        serializeTypeCounts(getArrayTypeCounts(), arrayStatsBuilder);
         arrayStatsBuilder.doneFast();
     }
 
     histogramBuilder.doneFast();
     return histogramBuilder.obj();
-}
-
-BSONObj makeStatistics(double documents,
-                       double sampleRate,
-                       const std::shared_ptr<const CEHistogram> ceHistogram) {
-    BSONObjBuilder builder;
-    builder.appendNumber("documents", documents);
-    builder.appendNumber("sampleRate", sampleRate);
-    builder.appendElements(ceHistogram->serialize());
-    builder.doneFast();
-    return builder.obj();
-}
-
-BSONObj makeStatsPath(std::string_view path,
-                      double documents,
-                      double sampleRate,
-                      const std::shared_ptr<const CEHistogram> ceHistogram) {
-    BSONObjBuilder builder;
-    builder.append("_id", path);
-    builder.append("statistics", makeStatistics(documents, sampleRate, ceHistogram));
-    builder.doneFast();
-    return builder.obj();
 }
 
 }  // namespace mongo::stats

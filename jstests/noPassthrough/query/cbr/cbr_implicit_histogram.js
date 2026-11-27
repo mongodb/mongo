@@ -3,6 +3,7 @@
  * histograms for indexed fields.
  */
 
+import {dropHistograms, findHistogramDocs} from "jstests/libs/query/histogram_stats_utils.js";
 import {runCommandOverride} from "jstests/libs/override_methods/query/implicit_histograms.js";
 import {OverrideHelpers} from "jstests/libs/override_methods/override_helpers.js";
 
@@ -17,7 +18,6 @@ const conn = MongoRunner.runMongod({
 const db = conn.getDB("test");
 const collName = jsTestName();
 const coll = db[collName];
-const statsColl = db.system.statistics[collName];
 
 assert.commandWorked(coll.createIndexes([{a: 1}, {a: 1, b: 1}, {"c.d": 1}, {e: "hashed"}]));
 
@@ -40,10 +40,9 @@ const testCases = [
 OverrideHelpers.overrideRunCommand(runCommandOverride);
 
 for (const tc of testCases) {
-    statsColl.drop();
+    dropHistograms(db);
     assert.commandWorked(coll.runCommand(tc.command));
-    const res = statsColl.find({}, {_id: 1}).sort({_id: 1}).toArray();
-    const paths = res.map((e) => e._id);
+    const paths = findHistogramDocs(db, collName).map((e) => e._id);
     if (tc.analyzeIsRun) {
         assert.eq(["_id", "a", "b", "c.d", "e"], paths);
     } else {

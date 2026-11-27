@@ -11,6 +11,7 @@
  * ]
  */
 
+import {findHistogramDocs} from "jstests/libs/query/histogram_stats_utils.js";
 import {DataGenerator} from "jstests/libs/query/data_generator.js";
 
 // Ensures that the generated collection does not consist of entirely of copies of the same document.
@@ -31,7 +32,7 @@ try {
     assert.eq(db[collName].getIndexes().length, 2); // _id and i_idx test index
 
     // Confirm that 'analyze' has run on all nested fields.
-    assert.eq(db["system.statistics.Test"].find().count(), 4);
+    assert.eq(findHistogramDocs(db, collName).length, 4);
 } finally {
     dg.cleanup();
 }

@@ -369,13 +369,15 @@ void runSampleMode(OperationContext* opCtx, const NamespaceString& nss) {
  * Validates the collection and scans it under one acquisition, returning the value of 'key' for
  * every sampled document. Sets 'sampleRate' to the proportion actually requested.
  */
-std::vector<stats::SBEValue> collectHistogramValues(OperationContext* opCtx,
-                                                    const NamespaceString& nss,
-                                                    std::string_view key,
-                                                    boost::optional<double>& sampleRate,
-                                                    boost::optional<int> sampleSize) {
+std::pair<UUID, std::vector<stats::SBEValue>> collectHistogramValues(
+    OperationContext* opCtx,
+    const NamespaceString& nss,
+    std::string_view key,
+    boost::optional<double>& sampleRate,
+    boost::optional<int> sampleSize) {
     std::vector<stats::SBEValue> values;
     auto coll = acquireAndValidateCollection(opCtx, nss, 6799700);
+    const UUID collUuid = coll.uuid();
     AutoStatsTracker statsTracker(opCtx,
                                   nss,
                                   Top::LockType::ReadLocked,
@@ -408,7 +410,7 @@ std::vector<stats::SBEValue> collectHistogramValues(OperationContext* opCtx,
     auto path = ExpressionFieldPath::createPathFromString(
         expCtx.get(), std::string{key}, expCtx->variablesParseState);
     if (draws == 0) {
-        return values;
+        return {collUuid, std::move(values)};
     }
     ce::SampleSpec spec{
         .nss = nss,
@@ -442,7 +444,7 @@ std::vector<stats::SBEValue> collectHistogramValues(OperationContext* opCtx,
         auto value = path->evaluate(Document(doc), &expCtx->variables, {});
         values.emplace_back(sbe::value::makeValue(value));
     }
-    return values;
+    return {collUuid, std::move(values)};
 }
 
 void runHistogramsMode(OperationContext* opCtx,
@@ -460,7 +462,7 @@ void runHistogramsMode(OperationContext* opCtx,
             "Only one of sampleRate and sampleSize may be present",
             !sampleRate || !sampleSize);
 
-    auto values = collectHistogramValues(opCtx, nss, *key, sampleRate, sampleSize);
+    auto [collUuid, values] = collectHistogramValues(opCtx, nss, *key, sampleRate, sampleSize);
 
     // We need to perform this operation with internal permissions.
     const bool wasInternalClient = isInternalClient(opCtx->getClient());
@@ -477,14 +479,24 @@ void runHistogramsMode(OperationContext* opCtx,
     if (!values.empty()) {
         auto histogram = stats::createCEHistogram(
             values, numberBuckets.value_or(stats::ScalarHistogram::kMaxBuckets));
-        const auto document = stats::makeStatsPath(
-            *key, values.size(), sampleRate.value_or(1.0), std::move(histogram));
+        const auto histogramStats =
+            ce::makeHistogramStatistics(values.size(), sampleRate.value_or(1.0), *histogram);
+
+        // The histogram lives in the single-field statistics document of the path. Only touch the
+        // histogram of an existing document, so that the sketches of a fieldStats run survive.
         const auto statsNss = NamespaceStringUtil::deserialize(
-            nss.dbName(),
-            std::string{NamespaceString::kStatisticsCollectionPrefix} + std::string{nss.coll()});
+            nss.dbName(), NamespaceString::kStatsFieldStatsCollectionName);
+        const auto docId = ce::makeFieldStatsId(collUuid, {std::string{*key}});
+        const auto histogramObj = histogramStats.toBSON();
+        const auto update = BSON(
+            "$set" << BSON("histogram" << histogramObj) << "$setOnInsert"
+                   << BSON("schemaVersion" << ce::kFieldStatsSchemaVersion << "collectedAt"
+                                           << opCtx->fastClockSource().now() << "basicStatistics"
+                                           << histogramObj["basicStatistics"]));
         DBDirectClient client(opCtx);
         uassertStatusOK(getStatusFromWriteCommandReply(
-            client.updateAcknowledged(statsNss, BSON("_id" << *key), document, /*upsert=*/true)));
+            client.updateAcknowledged(statsNss, BSON("_id" << docId), update, /*upsert=*/true)));
+        stats::StatsCatalog::get(opCtx).invalidateFieldStats(collUuid);
     }
 
     // Invalidate statistics in the cache for the analyzed path

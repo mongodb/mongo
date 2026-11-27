@@ -1,12 +1,13 @@
+import {dropHistograms, findHistogramDoc} from "jstests/libs/query/histogram_stats_utils.js";
+
 const conn = MongoRunner.runMongod();
 assert.neq(null, conn, "mongod was unable to start up");
 
 const db = conn.getDB(jsTestName());
 
 const coll = db.cqf_test_analyze_sample;
-const statscoll = db.system.statistics.cqf_test_analyze_sample;
 coll.drop();
-statscoll.drop();
+dropHistograms(db);
 
 let data = [];
 for (let i = 0; i < 10000; i++) {
@@ -16,13 +17,13 @@ for (let i = 0; i < 10000; i++) {
 assert.commandWorked(coll.insertMany(data));
 
 assert.commandWorked(db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x"}));
-const fullStats = statscoll.find({_id: "x"}).toArray()[0];
+const fullStats = findHistogramDoc(db, coll.getName(), "x");
 const fullBounds = fullStats.statistics.scalarHistogram.bounds;
 
 assert.commandWorked(
     db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleRate: 0.01}),
 );
-const sampleStats = statscoll.find({_id: "x"}).toArray()[0];
+const sampleStats = findHistogramDoc(db, coll.getName(), "x");
 const sampleBounds = sampleStats.statistics.scalarHistogram.bounds;
 
 // Use histogram bounds as a proxy to verify that sampling occured
@@ -35,14 +36,14 @@ assert.eq(100, sampleStats.statistics.documents);
 assert.commandWorked(
     db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleSize: 1000}),
 );
-const sampleSizeStats = statscoll.find({_id: "x"}).toArray()[0];
+const sampleSizeStats = findHistogramDoc(db, coll.getName(), "x");
 assert.eq(0.1, sampleSizeStats.statistics.sampleRate);
 assert.eq(1000, sampleSizeStats.statistics.documents);
 
 assert.commandWorked(
     db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleSize: 100000000}),
 );
-const sampleSizeFullStats = statscoll.find({_id: "x"}).toArray()[0];
+const sampleSizeFullStats = findHistogramDoc(db, coll.getName(), "x");
 assert.eq(1.0, sampleSizeFullStats.statistics.sampleRate);
 
 // Rates round up so a small collection still gets a draw.
@@ -51,7 +52,7 @@ assert.commandWorked(coll.insertMany([{_id: 0}, {_id: 1}, {_id: 2}]));
 assert.commandWorked(
     db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleRate: 0.01}),
 );
-assert.eq(1, statscoll.findOne({_id: "x"}).statistics.documents);
+assert.eq(1, findHistogramDoc(db, coll.getName(), "x").statistics.documents);
 
 // Test sampling on empty collection
 assert.commandWorked(coll.deleteMany({}));

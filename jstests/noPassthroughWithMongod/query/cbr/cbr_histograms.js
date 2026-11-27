@@ -6,14 +6,14 @@
  * ]
  */
 
+import {dropHistograms} from "jstests/libs/query/histogram_stats_utils.js";
 import {getRejectedPlans, getWinningPlanFromExplain} from "jstests/libs/query/analyze_plan.js";
 import {ceEqual} from "jstests/libs/query/cbr_utils.js";
 
 const collName = jsTestName();
 const coll = db[collName];
-const histogramColl = db.system.statistics[collName];
 coll.drop();
-histogramColl.drop();
+dropHistograms(db);
 
 // Generate docs with decreasing distribution
 let docs = [];
@@ -102,7 +102,7 @@ try {
 try {
     // Test if both nulls and missings are counted in the histogram estimate.
     coll.drop();
-    histogramColl.drop();
+    dropHistograms(db);
     assert.commandWorked(coll.createIndex({a: 1}));
     assert.commandWorked(
         coll.insertMany([
@@ -147,7 +147,7 @@ try {
 try {
     // Test CE module makes us of multikey metadata
     coll.drop();
-    histogramColl.drop();
+    dropHistograms(db);
     let docs = [];
     for (let i = 0; i < 100; i++) {
         docs.push({a: i});
@@ -193,7 +193,7 @@ try {
     // Test histogram CE can estimate compound index scan with only a prefix of fields having
     // histograms.
     coll.drop();
-    histogramColl.drop();
+    dropHistograms(db);
 
     let docs = [];
     for (let i = 0; i < 100; i++) {
@@ -239,7 +239,7 @@ try {
 // CBR must not treat $_internalBucketGeoWithin as a sargable leaf.
 try {
     coll.drop();
-    histogramColl.drop();
+    dropHistograms(db);
     assert.commandWorked(
         db.createCollection(coll.getName(), {
             timeseries: {timeField: "t", metaField: "meta"},

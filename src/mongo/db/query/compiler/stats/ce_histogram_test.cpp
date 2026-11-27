@@ -414,8 +414,7 @@ TEST(CEHistograms, Golden) {
                     { boundaryCount: 1.0, rangeCount: 0.0, rangeDistincts: 0.0, cumulativeCount: 3.0, cumulativeDistincts: 3.0 }
                 ],
                 bounds: [ 8, 9, 10 ]
-            },
-            typeCount: [ { typeName: "NumberInt64", count: 1.0 } ]
+            }
         }
     })");
     ASSERT_BSONOBJ_EQ(expected, ceHist->serialize());
@@ -463,8 +462,7 @@ TEST(CEHistograms, Golden) {
                     { boundaryCount: 1.0, rangeCount: 0.0, rangeDistincts: 0.0, cumulativeCount: 3.0, cumulativeDistincts: 3.0 }
                 ],
                 bounds: [ 8, 9, 10 ]
-            },
-            typeCount: [ { typeName: "NumberInt64", count: 1.0 } ]
+            }
         }
     })");
     ASSERT_BSONOBJ_EQ(expectedAreaDiff, ceHistAreaDiff->serialize());

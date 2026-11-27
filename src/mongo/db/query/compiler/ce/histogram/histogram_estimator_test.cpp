@@ -970,8 +970,6 @@ TEST(HistogramPredicateEstimationTest, IntArrayOnlyIntervalEstimate) {
                                           uniqueHist,
                                           minHist,
                                           maxHist,
-                                          // There are 100 non-empty int-only arrays.
-                                          TypeCounts{{value::TypeTags::NumberInt64, 100}},
                                           /*sampleSize=*/totalCnt.toDouble());
 
     {  // {$match: {a: {$elemMatch: {$gt: 500, $lt: 600}}}}

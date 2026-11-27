@@ -6,6 +6,7 @@
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
 #include "mongo/db/query/compiler/stats/field_values.h"
 #include "mongo/db/query/compiler/stats/value_utils.h"
+#include "mongo/idl/idl_parser.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/str.h"
@@ -235,6 +236,30 @@ CompoundFieldStatsDoc CompoundFieldStatsBuilder::getStats() const {
     doc.setDocumentCount(_documentCount);
     doc.setNdvSketches(_ndv.getStats());
     return doc;
+}
+
+HistogramStatistics makeHistogramStatistics(double documents,
+                                            double sampleRate,
+                                            const stats::CEHistogram& histogram) {
+    const BSONObj serialized = histogram.serialize();
+
+    BSONObjBuilder basic;
+    basic.append("documentCount", static_cast<long long>(documents));
+    for (const auto field : {"trueCount", "falseCount", "nanCount", "emptyArrayCount"}) {
+        basic.append(field, serialized[field].safeNumberLong());
+    }
+    basic.append("missingCount", 0LL);
+    basic.append("nonScalarCount", 0LL);
+    basic.append(serialized["typeCount"]);
+
+    BSONObjBuilder builder;
+    builder.append("sampleRate", sampleRate);
+    builder.append("basicStatistics", basic.obj());
+    builder.append(serialized["scalarHistogram"]);
+    if (auto arrayStats = serialized["arrayStatistics"]) {
+        builder.append(arrayStats);
+    }
+    return HistogramStatistics::parseOwned(builder.obj(), IDLParserContext("HistogramStatistics"));
 }
 
 }  // namespace mongo::ce

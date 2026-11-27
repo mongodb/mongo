@@ -1,3 +1,4 @@
+import {findHistogramDoc} from "jstests/libs/query/histogram_stats_utils.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 // Keep migrated documents on the donor so analyze must not count them.
@@ -52,8 +53,7 @@ assert.commandWorked(
 assert.commandWorked(db.runCommand({analyze: orphans.getName(), mode: "histograms", key: "a"}));
 let observed = 0;
 for (const shard of [st.shard0, st.shard1]) {
-    observed += shard.getDB("test").system.statistics.analyze_orphans.findOne({_id: "a"})
-        .statistics.documents;
+    observed += findHistogramDoc(shard.getDB("test"), "analyze_orphans", "a").statistics.documents;
 }
 assert.eq(20, observed);
 

@@ -3,6 +3,11 @@
  *   requires_profiling,
  * ]
  */
+import {
+    dropHistograms,
+    findHistogramDoc,
+    findHistogramDocs,
+} from "jstests/libs/query/histogram_stats_utils.js";
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {areViewlessTimeseriesEnabled} from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
 
@@ -12,11 +17,10 @@ assert.neq(null, conn, "mongod was unable to start up");
 const db = conn.getDB(jsTestName());
 
 const coll = db.cqf_analyze;
-const syscoll = db.system.statistics.cqf_analyze;
 
 function cleanup() {
     coll.drop();
-    syscoll.drop();
+    dropHistograms(db);
 }
 
 function setup() {
@@ -93,7 +97,7 @@ setup();
 
     const testAnalayzeValidKey = (keyPath, docs) => {
         coll.drop();
-        syscoll.drop();
+        dropHistograms(db);
 
         // Populate with documents.
         coll.insertMany(docs);
@@ -102,7 +106,7 @@ setup();
         const key = keyPath.join(".");
         res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: key});
         assert.commandWorked(res);
-        assert.eq(syscoll.find({_id: key}).count(), 1);
+        assert.neq(null, findHistogramDoc(db, coll.getName(), key));
     };
     // Single document single path component.
     testAnalayzeValidKey(["a"], [{a: 1}]);
@@ -232,7 +236,10 @@ assert.commandWorked(
     // Verify that we can bucket into numberic, string, and date buckets
     res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a", numberBuckets: 4});
     assert.commandWorked(res);
-    assert.eq(4, syscoll.find({_id: "a"})[0].statistics.scalarHistogram.buckets.length);
+    assert.eq(
+        4,
+        findHistogramDoc(db, coll.getName(), "a").statistics.scalarHistogram.buckets.length,
+    );
 })();
 
 cleanup();
@@ -241,7 +248,7 @@ assert.commandWorked(coll.insert(Array.from(Array(10000), (_, i) => Object.creat
 res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a"});
 assert.commandWorked(res);
 // Assert on default number of buckets
-assert.eq(100, syscoll.find({_id: "a"})[0].statistics.scalarHistogram.buckets.length);
+assert.eq(100, findHistogramDoc(db, coll.getName(), "a").statistics.scalarHistogram.buckets.length);
 
 cleanup();
 
@@ -347,7 +354,7 @@ assert.commandWorked(coll.insertMany([{a: 1}, {a: 2}, {a: 3}]));
     res = db.runCommand({analyze: coll.getName(), key: "a", mode: "histograms"});
     assert.commandWorked(res);
 
-    const stats = syscoll.find({_id: "a"}).toArray();
+    const stats = findHistogramDocs(db, coll.getName()).filter((d) => d._id === "a");
     assert.eq(1, stats.length, "expected a statistics document for key 'a'", {stats});
 })();
 
@@ -362,7 +369,7 @@ cleanup();
         assert.commandWorked(
             db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a.b"}),
         );
-        return syscoll.findOne({_id: "a.b"}).statistics;
+        return findHistogramDoc(db, coll.getName(), "a.b").statistics;
     };
     const stats = analyze();
     assert.eq(4, stats.documents);
