@@ -276,8 +276,6 @@ public:
 
     ChunkMap createMerged(ChunkVector changedChunks, bool forceAllowGaps = false) const;
 
-    BSONObj toBSON() const;
-
     std::string toString() const;
 
     static bool allElementsAreOfType(BSONType type, const BSONObj& obj);

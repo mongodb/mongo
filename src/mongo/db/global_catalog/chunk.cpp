@@ -5,8 +5,10 @@
 
 #include "mongo/base/error_codes.h"
 #include "mongo/bson/bson_field.h"
+#include "mongo/bson/util/builder.h"
 #include "mongo/db/global_catalog/shard_key_pattern.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/base64.h"
 #include "mongo/util/str.h"
 
 #include <memory>
@@ -19,6 +21,11 @@
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kSharding
 
 namespace mongo {
+
+std::string formatKeyStringForLogging(std::string_view key) {
+    constexpr auto kMaxKeyBytes = 120;  // 160 base64 characters.
+    return base64::encode(key.substr(0, kMaxKeyBytes));
+}
 
 ChunkInfo::ChunkInfo(const ChunkType& from)
     : _maxKeyString(ShardKeyPattern::toKeyString(from.getRange().getMax())),
@@ -92,7 +99,25 @@ bool ChunkInfo::containsKey(const BSONObj& shardKey) const {
 }
 
 std::string ChunkInfo::toString() const {
-    return toBSON().toString();
+    // Unlike toBSON().toString(), which can copy the (possibly very large) keys then truncate
+    // them while formatting, this method does work proportional to the size of the returned string.
+    StringBuilder sb;
+    sb << "{ min: " << getMin();
+    sb << ", max: " << getMax();
+    sb << ", maxKeyString: \"" << formatKeyStringForLogging(_maxKeyString) << '"';
+    sb << ", minKeyString: \"" << formatKeyStringForLogging(_minKeyString) << '"';
+    sb << ", shardId: " << _shardId;
+    sb << ", lastmod: " << _lastmod.toString();
+    sb << ", jumbo: " << (_jumbo.load() ? "true" : "false");
+    sb << ", history: [";
+    const char* separator = "";
+    for (const auto& entry : _history) {
+        sb << separator << "{ validAfter: " << entry.getValidAfter().toString();
+        sb << ", shard: " << entry.getShard() << " }";
+        separator = ", ";
+    }
+    sb << "] }";
+    return sb.str();
 }
 
 BSONObj ChunkInfo::toBSON() const {

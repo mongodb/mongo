@@ -656,38 +656,37 @@ ChunkMap ChunkMap::_makeUpdated(ChunkVector&& updateChunks, bool forceAllowGaps)
     return newMap;
 }
 
-BSONObj ChunkMap::toBSON() const {
-    BSONObjBuilder builder;
-
-    getVersion().serialize("startingVersion"sv, &builder);
-    builder.append("chunkCount", static_cast<int64_t>(size()));
-
-    {
-        BSONArrayBuilder arrayBuilder(builder.subarrayStart("chunks"sv));
-        for (const auto& mapIt : _chunkVectorMap) {
-            for (const auto& chunkInfoPtr : *mapIt.second) {
-                arrayBuilder.append(chunkInfoPtr->toString());
-            }
-        }
-    }
-
-    return builder.obj();
-}
-
 std::string ChunkMap::toString() const {
     StringBuilder sb;
 
     sb << "Bucket size: " << _maxChunkVectorSize << "\n";
     sb << "Num buckets: " << _chunkVectorMap.size() << "\n";
-    sb << "Num chunks: " << size() << "\n";
+    const auto numChunks = size();
+    sb << "Num chunks: " << numChunks << "\n";
     sb << "Chunks:\n";
-    size_t vectorCount{0};
-    for (const auto& mapIt : _chunkVectorMap) {
-        sb << "\t vector[" << vectorCount++ << "] key: " << mongo::base64::encode(mapIt.first)
-           << ", size: " << mapIt.second->size() << "\n";
-        for (const auto& chunkInfoPtr : *mapIt.second) {
-            sb << "\t" << chunkInfoPtr->toString() << '\n';
+    const auto chunksPrinted = [&] {
+        // Limit how much of a large routing table we format for logging.
+        constexpr int kLogSoftLimitBytes = 8 * 1024;
+        size_t chunksPrinted = 0;
+        size_t vectorCount = 0;
+        for (const auto& mapIt : _chunkVectorMap) {
+            sb << "\t vector[" << vectorCount++
+               << "] key: " << formatKeyStringForLogging(mapIt.first)
+               << ", size: " << mapIt.second->size() << "\n";
+            for (const auto& chunkInfoPtr : *mapIt.second) {
+                const auto chunk = chunkInfoPtr->toString();
+                if (sb.len() + chunk.size() > kLogSoftLimitBytes) {
+                    return chunksPrinted;
+                }
+                sb << '\t' << chunk << '\n';
+                ++chunksPrinted;
+            }
         }
+        return chunksPrinted;
+    }();
+    if (chunksPrinted < numChunks) {
+        sb << "Chunk map is too large, omitted " << (numChunks - chunksPrinted)
+           << " remaining chunks\n";
     }
 
     sb << "Shard placement versions:\n";

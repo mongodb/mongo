@@ -168,6 +168,36 @@ TEST_F(ChunkMapTest, TestAddChunk) {
     validateChunkMap(newChunkMap, {chunk});
 }
 
+using ChunkMapLogSizeTestParam = std::pair<size_t, size_t>;
+
+class ChunkMapLogSizeTest : public ChunkMapTest,
+                            public testing::WithParamInterface<ChunkMapLogSizeTestParam> {};
+
+TEST_P(ChunkMapLogSizeTest, LimitsLogSize) {
+    const auto [numChunks, keyBytes] = GetParam();
+    std::vector<BSONObj> splitPoints{getShardKeyPattern().globalMin()};
+    for (size_t i = 1; i < numChunks; ++i) {
+        auto key = std::to_string(10000 + i);
+        key.resize(keyBytes, 'x');
+        splitPoints.push_back(BSON("a" << key));
+    }
+    splitPoints.push_back(getShardKeyPattern().globalMax());
+    const ChunkVersion version({collEpoch(), collTimestamp()}, {1, 0});
+    const auto chunkMap = ChunkMap{collEpoch(), collTimestamp(), 16}.createMerged(
+        toChunkInfoPtrVector(genChunkVector(uuid(), splitPoints, version, 1)));
+    const auto output = chunkMap.toString();
+    ASSERT_LTE(output.size(), 10'000u);
+    ASSERT_STRING_CONTAINS(output, "Chunk map is too large, omitted");
+    ASSERT_STRING_CONTAINS(output, "Shard placement versions");
+    ASSERT_STRING_CONTAINS(output, "Collection placement version");
+}
+
+INSTANTIATE_TEST_SUITE_P(LargeRoutingTables,
+                         ChunkMapLogSizeTest,
+                         testing::Values(ChunkMapLogSizeTestParam{20000, 25},
+                                         ChunkMapLogSizeTestParam{25, 20000},
+                                         ChunkMapLogSizeTestParam{500, 500}));
+
 TEST_F(ChunkMapTest, ConstructChunkMapRandom) {
     auto chunkVector = toChunkInfoPtrVector(genRandomChunkVector());
 

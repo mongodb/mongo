@@ -12,6 +12,7 @@
 #include "mongo/util/modules.h"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <boost/move/utility_core.hpp>
@@ -20,6 +21,8 @@
 namespace mongo {
 
 class BSONObj;
+
+std::string formatKeyStringForLogging(std::string_view key);
 
 /**
  * Represents a cache entry for a single Chunk. Owned by a RoutingTableHistory.
