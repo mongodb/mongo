@@ -152,7 +152,7 @@ public:
     DocumentStorageIterator(DocumentStorage* storage, BSONObjIterator bsonIt);
 
     bool atEnd() const {
-        return !_bsonIt.more() && (_it == _end);
+        return _bsonCurrent.eoo() && (_it == _end);
     }
 
     const ValueElement& get() {
@@ -171,14 +171,22 @@ public:
         if (_it) {
             return _it->nameSD();
         }
-        return (*_bsonIt).fieldNameStringData();
+        return _bsonCurrent.fieldNameStringData();
     }
 
     Position position() const {
         return Position(_it->ptr() - _first->ptr());
     }
 
-    void advance();
+    void advance() {
+        if (atEnd()) {
+            return;
+        }
+
+        do {
+            advanceOne();
+        } while (shouldSkipDeleted());
+    }
 
     const ValueElement* operator->() {
         return &get();
@@ -191,20 +199,24 @@ public:
         return _it;
     }
 
-    BSONObjIterator& bsonIter() {
-        return _bsonIt;
+    BSONElement currentBSONElement() const {
+        return _bsonCurrent;
     }
 
 private:
     /** Construct a new ValueElement in the storage cache. The value is coming from the current
-     *  BSONElement pointed to by _bsonIt.
+     *  BSONElement, _bsonCurrent.
      */
     const ValueElement& constructInCache();
 
     void advanceOne() {
-        if (_bsonIt.more()) {
-            ++_bsonIt;
-            if (!_bsonIt.more()) {
+        if (!_bsonCurrent.eoo()) {
+            if (_bsonIt.more()) {
+                _bsonCurrent = _bsonIt.next();
+            } else {
+                // The backing BSON is exhausted. Mark the end of the BSON phase and start walking
+                // the cache-only entries.
+                _bsonCurrent = BSONElement{};
                 _it = _first;
             }
         } else {
@@ -214,6 +226,9 @@ private:
     bool shouldSkipDeleted();
 
     BSONObjIterator _bsonIt;
+
+    // The element _bsonIt last returned; EOO once the BSON phase is done.
+    BSONElement _bsonCurrent;
     const ValueElement* _first;
     const ValueElement* _it;
     const ValueElement* _end;

@@ -84,6 +84,7 @@ bool Document::isMetadataFieldName_cold(std::string_view s) {
 
 DocumentStorageIterator::DocumentStorageIterator(DocumentStorage* storage, BSONObjIterator bsonIt)
     : _bsonIt(std::move(bsonIt)),
+      _bsonCurrent(_bsonIt.more() ? _bsonIt.next() : BSONElement{}),
       _first(storage->begin()),
       _it(_first),
       _end(storage->end()),
@@ -95,7 +96,7 @@ DocumentStorageIterator::DocumentStorageIterator(DocumentStorage* storage, BSONO
 
 const ValueElement& DocumentStorageIterator::constructInCache() {
     // First construct the ValueElement in the document storage.
-    auto pos = _storage->constructInCache(*_bsonIt);
+    auto pos = _storage->constructInCache(_bsonCurrent);
 
     // The storage may have reallocated memory so update out pointers.
     _first = _storage->begin();
@@ -105,19 +106,9 @@ const ValueElement& DocumentStorageIterator::constructInCache() {
     return *_it;
 }
 
-void DocumentStorageIterator::advance() {
-    if (atEnd()) {
-        return;
-    }
-
-    do {
-        advanceOne();
-    } while (shouldSkipDeleted());
-}
-
 bool DocumentStorageIterator::shouldSkipDeleted() {
-    if (_bsonIt.more()) {
-        const auto fieldName = (*_bsonIt).fieldNameStringData();
+    if (!_bsonCurrent.eoo()) {
+        const auto fieldName = _bsonCurrent.fieldNameStringData();
 
         // If we strip the metadata see if a field name matches the known list. All metadata fields
         // start with '$' so optimize for a quick bailout.
@@ -609,7 +600,7 @@ void Document::toBson(BSONObjBuilder* builder, size_t recursionLevel) const {
         if (auto cached = it.cachedValue()) {
             cached->val.addToBsonObj(builder, cached->nameSD(), recursionLevel);
         } else {
-            builder->append(*it.bsonIter());
+            builder->append(it.currentBSONElement());
         }
     }
 }
@@ -658,13 +649,13 @@ void Document::toBsonStrippingMetadata(BSONObjBuilder* builder) const {
             }
             cached->val.addToBsonObj(builder, cached->nameSD(), recursionLevel);
         } else {
-            auto&& bsonIt = *it.bsonIter();
-            auto fieldName = bsonIt.fieldNameStringData();
+            auto element = it.currentBSONElement();
+            auto fieldName = element.fieldNameStringData();
             if (MONGO_unlikely(isMetadataFieldName(fieldName))) {
                 warnStripped(fieldName);
                 continue;
             }
-            builder->append(bsonIt);
+            builder->append(element);
         }
     }
 }
