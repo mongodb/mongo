@@ -13,7 +13,10 @@
 import {withTxnAndAutoRetryOnMongos} from "jstests/libs/auto_retry_transaction_in_sharding.js";
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
 import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
-import {assertEndOfTransaction, ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
+import {
+    assertNoEventsAfterEndOfTransaction,
+    ChangeStreamTest,
+} from "jstests/libs/query/change_stream_util.js";
 
 const otherCollName = "change_stream_end_of_transaction_2";
 const coll = assertDropAndRecreateCollection(db, "change_stream_end_of_transaction");
@@ -163,12 +166,12 @@ const collChanges = cst.assertNextChangesEqualWithDeploymentAwareness({
     expectedChanges: expectedChangesColl,
     expectInvalidate: true,
 });
-assertEndOfTransaction(collChanges);
+assertNoEventsAfterEndOfTransaction(collChanges);
 const dbChanges = cst.assertNextChangesEqualWithDeploymentAwareness({
     cursor: dbChangeStream,
     expectedChanges: expectedChangesDb,
     expectInvalidate: false,
 });
-assertEndOfTransaction(dbChanges);
+assertNoEventsAfterEndOfTransaction(dbChanges);
 
 cst.cleanUp();

@@ -332,26 +332,28 @@ export function assertNoChanges(cursor) {
 }
 
 /**
- * Helper to check that there are no transaction operations past end of transaction event.
+ * Helper to check that each transaction has at most one endOfTransaction event and that no event
+ * follows it.
  */
-export function assertEndOfTransaction(changes) {
+export function assertNoEventsAfterEndOfTransaction(changes) {
     const finishedTransactions = new Set();
     for (const change of changes) {
         assert.eq(
             change.hasOwnProperty("lsid"),
             change.hasOwnProperty("txnNumber"),
-            "Found change eventy with inconsistent lsid and txnNumber: " + tojson(change),
+            "Found change event with inconsistent lsid and txnNumber: " + tojson(change),
         );
         if (change.hasOwnProperty("lsid")) {
             const txnId = tojsononeline({lsid: change.lsid, txnNumber: change.txnNumber});
+            // No event of a transaction may follow its 'endOfTransaction' event, including a
+            // second 'endOfTransaction' event.
+            assert.eq(
+                finishedTransactions.has(txnId),
+                false,
+                "Found change event past endOfTransaction: " + tojson(change),
+            );
             if (change.operationType == "endOfTransaction") {
                 finishedTransactions.add(txnId);
-            } else {
-                assert.eq(
-                    finishedTransactions.has(txnId),
-                    false,
-                    "Found change event past endOfTransaction: " + tojson(change),
-                );
             }
         }
     }
@@ -529,6 +531,97 @@ export function assertNoControlEventToken(resumeToken) {
     }
 }
 
+// Top-level change event fields that the end-of-transaction validation relies on. A pipeline
+// that removes or rewrites any of them delivers post-pipeline documents the validation can no
+// longer interpret, so the checks are skipped for such streams.
+const kEndOfTransactionMetadataFields = ["lsid", "txnNumber", "commitTimestamp", "operationType"];
+
+// Returns true if the '$project' specification provably retains every field in 'fieldNames'.
+function _projectPreservesFields(spec, fieldNames) {
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+        return false;
+    }
+    const entries = Object.entries(spec);
+    // A projection is an inclusion projection as soon as it includes any field. Otherwise it is
+    // an exclusion projection that keeps every field it does not explicitly exclude.
+    const isInclusionProjection = entries.some(([field, value]) => value !== 0 && value !== false);
+    if (isInclusionProjection) {
+        // A field survives only if it is included in full, either via a literal "1"/"true" or
+        // via an exact self-reference.
+        return fieldNames.every((fieldName) =>
+            entries.some(
+                ([field, value]) =>
+                    field === fieldName &&
+                    (value === 1 || value === true || value === "$" + fieldName),
+            ),
+        );
+    }
+    // Exclusion projection: every field survives unless it is explicitly excluded. Excluding a
+    // subfield (e.g. "lsid.uid") keeps the top-level field itself.
+    return entries.every(([field]) => !fieldNames.includes(field));
+}
+
+// Returns true if 'stage' provably leaves every field in 'fieldNames' untouched at the top
+// level of the documents it emits. The analysis is deliberately conservative: it returns false
+// for any stage it cannot reason about, so the end-of-transaction validation is skipped rather
+// than failing on events that the pipeline legitimately transformed.
+function _stagePreservesFields(stage, fieldNames) {
+    if (!stage || typeof stage !== "object" || Array.isArray(stage)) {
+        return false;
+    }
+    const stageNames = Object.keys(stage);
+    if (stageNames.length !== 1) {
+        return false;
+    }
+    const stageName = stageNames[0];
+    const spec = stage[stageName];
+
+    // Stages that never add, remove, or rewrite top-level fields.
+    if (["$match", "$sort", "$limit", "$skip", "$sample"].includes(stageName)) {
+        return true;
+    }
+
+    const topLevelField = (path) => String(path).split(".")[0];
+
+    if (stageName === "$addFields" || stageName === "$set") {
+        return (
+            spec !== null &&
+            typeof spec === "object" &&
+            !Array.isArray(spec) &&
+            Object.keys(spec).every((field) => !fieldNames.includes(topLevelField(field)))
+        );
+    }
+
+    if (stageName === "$unset") {
+        const fields = Array.isArray(spec) ? spec : [spec];
+        // Removing a subfield (e.g. "lsid.uid") leaves the top-level field present.
+        return fields.every((field) => !fieldNames.includes(field));
+    }
+
+    if (stageName === "$project") {
+        return _projectPreservesFields(spec, fieldNames);
+    }
+
+    return false;
+}
+
+// Returns true if 'pipeline' is a change stream pipeline whose stages after the leading
+// '$changeStream' stage provably preserve the end-of-transaction metadata fields, so that the
+// ordering and commit-timestamp checks can be applied to the events the stream delivers.
+export function pipelinePreservesEndOfTransactionMetadata(pipeline) {
+    if (!pipeline || pipeline.length === 0) {
+        return false;
+    }
+    // The metadata fields are produced by the '$changeStream' stage, which must be the first
+    // stage. Only skip it once it has been confirmed to be that stage.
+    if (!pipeline[0] || !pipeline[0].$changeStream) {
+        return false;
+    }
+    return pipeline
+        .slice(1)
+        .every((stage) => _stagePreservesFields(stage, kEndOfTransactionMetadataFields));
+}
+
 export function ChangeStreamTest(_db, options) {
     // Keeps track of cursors opened during the test so that we can be sure to
     // clean them up before the test completes.
@@ -554,6 +647,121 @@ export function ChangeStreamTest(_db, options) {
         return token._data;
     }
 
+    // Returns true if the given change stream pipeline opted into end-of-transaction events by
+    // setting 'showEndOfTransaction' to "required" or "whenAvailable". Only such streams can
+    // observe 'endOfTransaction' events.
+    function _usesShowEndOfTransaction(pipeline) {
+        if (!pipeline || pipeline.length === 0) {
+            return false;
+        }
+        const stage = pipeline[0];
+        const options = stage && stage.$changeStream ? stage.$changeStream : {};
+        return (
+            options.showEndOfTransaction === "required" ||
+            options.showEndOfTransaction === "whenAvailable"
+        );
+    }
+
+    // Lazily determines whether the end-of-transaction ordering check may run. It requires the
+    // feature to be usable on this fixture and the test not to be a multiversion test.
+    // 'isEndOfTransactionUsable' inspects every node in the fixture, so the result is cached.
+    let _endOfTransactionUsable = null;
+    function _canVerifyEndOfTransactionOrdering() {
+        if (_endOfTransactionUsable === null) {
+            _endOfTransactionUsable = isEndOfTransactionUsable(_db);
+        }
+        return _endOfTransactionUsable;
+    }
+
+    // Asserts that a transaction produces exactly one 'endOfTransaction' event and that no event
+    // of that transaction, including a second 'endOfTransaction', is observed after it. Also
+    // asserts that the 'endOfTransaction' event carries the same 'commitTimestamp' as any earlier
+    // event of the same transaction. Both the set of finished transactions and the per-transaction
+    // commit timestamps are tracked per cursor, so the checks span batches as well as the events
+    // within a batch, in order.
+    //
+    // Tracking these transactions can in theory cause unbounded memory usage, but this is not a
+    // concern: the tracking is limited to the transactions executed by the currently active
+    // cursors, and the number of transactions is typically quite low. This is test-only
+    // instrumentation and does not affect production.
+    function _verifyEndOfTransactionOrdering(cursorInfo, events) {
+        if (!events) {
+            return;
+        }
+        if (!cursorInfo.finishedTransactions) {
+            cursorInfo.finishedTransactions = new Set();
+        }
+        if (!cursorInfo.transactionCommitTimestamps) {
+            cursorInfo.transactionCommitTimestamps = new Map();
+        }
+        const finishedTransactions = cursorInfo.finishedTransactions;
+        const transactionCommitTimestamps = cursorInfo.transactionCommitTimestamps;
+        for (const change of events) {
+            assert.eq(
+                change.hasOwnProperty("lsid"),
+                change.hasOwnProperty("txnNumber"),
+                "Found change event with inconsistent lsid and txnNumber",
+                {change},
+            );
+            if (!change.hasOwnProperty("lsid")) {
+                continue;
+            }
+            const txnId = tojsononeline({lsid: change.lsid, txnNumber: change.txnNumber});
+            // No event of a transaction may follow its 'endOfTransaction' event, including a
+            // second 'endOfTransaction' event, so this check must run before branching on the
+            // operation type rather than only in the non-'endOfTransaction' branch.
+            assert(
+                !finishedTransactions.has(txnId),
+                "Observed a transactional change event for a transaction whose " +
+                    "endOfTransaction event was already received",
+                {change, txnId},
+            );
+            if (change.operationType === "endOfTransaction") {
+                // If an earlier event of this transaction carried a 'commitTimestamp', the
+                // 'endOfTransaction' event must carry the same 'commitTimestamp'.
+                if (transactionCommitTimestamps.has(txnId)) {
+                    const expectedCommitTimestamp = transactionCommitTimestamps.get(txnId);
+                    assert(
+                        change.hasOwnProperty("commitTimestamp"),
+                        "endOfTransaction event is missing the commitTimestamp observed on an " +
+                            "earlier event of the same transaction",
+                        {change, txnId, expectedCommitTimestamp},
+                    );
+                    assert.eq(
+                        change.commitTimestamp,
+                        expectedCommitTimestamp,
+                        "endOfTransaction event has a different commitTimestamp than an earlier " +
+                            "event of the same transaction",
+                        {change, txnId},
+                    );
+                }
+                finishedTransactions.add(txnId);
+            } else if (change.hasOwnProperty("commitTimestamp")) {
+                transactionCommitTimestamps.set(txnId, change.commitTimestamp);
+            }
+        }
+    }
+
+    // Carries the end-of-transaction validation state over from 'fromCursorInfo' to
+    // 'toCursorInfo'. A restarted stream is a continuation of the same logical stream, so events
+    // observed after the restart must still be validated against transactions observed before it.
+    // The collections are copied rather than shared, so that independently opened streams and the
+    // obsolete source cursor cannot affect one another.
+    function _copyEndOfTransactionState(fromCursorInfo, toCursorInfo) {
+        if (fromCursorInfo.finishedTransactions) {
+            toCursorInfo.finishedTransactions = new Set([
+                ...(toCursorInfo.finishedTransactions || []),
+                ...fromCursorInfo.finishedTransactions,
+            ]);
+        }
+        if (fromCursorInfo.transactionCommitTimestamps) {
+            toCursorInfo.transactionCommitTimestamps = new Map([
+                ...(toCursorInfo.transactionCommitTimestamps || []),
+                ...fromCursorInfo.transactionCommitTimestamps,
+            ]);
+        }
+    }
+
     function updateResumeToken(cursor, changeEvents) {
         // This isn't fool proof since anyone can just a getMore command on the raw cursor.
         const cursorId = String(cursor.id);
@@ -563,6 +771,13 @@ export function ChangeStreamTest(_db, options) {
         const cursorInfo = _cursorData.get(cursorId);
 
         const events = changeEvents && changeEvents.length > 0 ? changeEvents : null;
+
+        // Verify that the stream never observes a transactional event after the
+        // 'endOfTransaction' event of the same transaction. Whether the checks apply to this stream
+        // was decided once, when the cursor was opened (see startWatchingChanges).
+        if (cursorInfo.verifyEndOfTransactionOrdering) {
+            _verifyEndOfTransactionOrdering(cursorInfo, events);
+        }
 
         const getRequestedResumeToken = () => {
             const cursorInfo = _cursorData.get(String(cursor.id));
@@ -733,8 +948,23 @@ export function ChangeStreamTest(_db, options) {
                 cursorInfo.querySettings = querySettings;
             }
             _cursorData.set(String(res.cursor.id), cursorInfo);
-            updateResumeToken(res.cursor, res.cursor.firstBatch);
+
+            // Register the cursor for cleanup before running any validation or feature probe, so
+            // that a failure cannot leak it. DBCommandCursor reverses 'firstBatch' in place, so
+            // validate a copy that preserves the wire order.
+            const firstBatch = [...res.cursor.firstBatch];
             _allCursors.push(new DBCommandCursor(_db, res));
+
+            // Decide once, when the cursor is opened, whether the end-of-transaction ordering
+            // checks apply to it, and cache the result for the lifetime of the cursor. The feature
+            // probe inspects every node of the fixture, so the cheap pipeline checks come first: a
+            // stream that does not opt into end-of-transaction events must never trigger the probe.
+            cursorInfo.verifyEndOfTransactionOrdering =
+                _usesShowEndOfTransaction(pipeline) &&
+                pipelinePreservesEndOfTransactionMetadata(pipeline) &&
+                _canVerifyEndOfTransactionOrdering();
+
+            updateResumeToken(res.cursor, firstBatch);
             return {...res.cursor, _changeStreamVersion: res._changeStreamVersion};
         });
     };
@@ -793,6 +1023,16 @@ export function ChangeStreamTest(_db, options) {
         }
         const newCursor = self.startWatchingChanges(params);
         Object.assign(cursor, newCursor);
+
+        // 'startWatchingChanges' installs a fresh cursorInfo for the new cursor. Carry over the
+        // end-of-transaction validation state from the cursor being replaced, otherwise an event
+        // observed after the restart could bypass the ordering and commit-timestamp checks.
+        const newCursorInfo = _cursorData.get(String(newCursor.id));
+        assert(newCursorInfo, "Missing cursor info for restarted change stream", {
+            newCursorId: String(newCursor.id),
+        });
+        _copyEndOfTransactionState(cursorInfo, newCursorInfo);
+
         logProgress("ChangeStreamTest.restartChangeStream: restart complete", {
             newCursorId: String(cursor.id),
         });

@@ -8,7 +8,10 @@
  */
 
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
-import {assertEndOfTransaction, ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
+import {
+    assertNoEventsAfterEndOfTransaction,
+    ChangeStreamTest,
+} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 const st = new ShardingTest({
@@ -175,21 +178,21 @@ const collChanges = cst.assertNextChangesEqualUnordered({
     expectedChanges: expectedChangesColl,
     expectInvalidate: true,
 });
-assertEndOfTransaction(collChanges);
+assertNoEventsAfterEndOfTransaction(collChanges);
 
 const collSessionChanges = cst.assertNextChangesEqualUnordered({
     cursor: collSessionChangeStream,
     expectedChanges: expectedChangesCollSession,
     expectInvalidate: false,
 });
-assertEndOfTransaction(collSessionChanges);
+assertNoEventsAfterEndOfTransaction(collSessionChanges);
 
 const dbChanges = cst.assertNextChangesEqualUnordered({
     cursor: dbChangeStream,
     expectedChanges: expectedChangesDb,
     expectInvalidate: true,
 });
-assertEndOfTransaction(dbChanges);
+assertNoEventsAfterEndOfTransaction(dbChanges);
 
 cst.cleanUp();
 st.stop();

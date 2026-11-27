@@ -22,7 +22,7 @@ import {withFailPointForAllShardsAndMongos} from "jstests/libs/fail_point_util.j
 import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util.js";
 import {
-    assertEndOfTransaction,
+    assertNoEventsAfterEndOfTransaction,
     itWhenEndOfTransactionIsUsable,
     withChangeStreamTest,
     withSession,
@@ -106,7 +106,7 @@ describe("change stream transaction txnOpIndex limit", function () {
                             assert.eq(changes[0].operationType, "insert", changes);
                             assert.eq(changes[0].documentKey._id, 2, changes);
                             assert.eq(changes[1].operationType, "endOfTransaction", changes);
-                            assertEndOfTransaction(changes);
+                            assertNoEventsAfterEndOfTransaction(changes);
                         });
                     });
                 });

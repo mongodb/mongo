@@ -17,7 +17,10 @@
 import {withTxnAndAutoRetryOnMongos} from "jstests/libs/auto_retry_transaction_in_sharding.js";
 import {assertDropCollection} from "jstests/libs/collection_drop_recreate.js";
 import {afterEach, beforeEach, describe, it} from "jstests/libs/mochalite.js";
-import {assertEndOfTransaction, ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
+import {
+    assertNoEventsAfterEndOfTransaction,
+    ChangeStreamTest,
+} from "jstests/libs/query/change_stream_util.js";
 
 describe("endOfTransaction event with DDL operations in a transaction", () => {
     const dbName = jsTestName() + "_db";
@@ -96,6 +99,6 @@ describe("endOfTransaction event with DDL operations in a transaction", () => {
             cursor: changeStream,
             expectedChanges,
         });
-        assertEndOfTransaction(changes);
+        assertNoEventsAfterEndOfTransaction(changes);
     });
 });

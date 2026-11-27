@@ -36,7 +36,7 @@ import {after, before, describe} from "jstests/libs/mochalite.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {runCommitThroughMongosInParallelThread} from "jstests/sharding/libs/txn_two_phase_commit_util.js";
 import {
-    assertEndOfTransaction,
+    assertNoEventsAfterEndOfTransaction,
     ChangeStreamWatchMode,
     collectUntilSentinel,
     isShowEndOfTransactionChangeStreamOptionAvailable,
@@ -288,7 +288,7 @@ describe("endOfTransaction coordinator failover mid-commit", function () {
                 for (const e of txnEvents) {
                     assert.eq(e.txnNumber, txnInfo.txnNumber, {txnEvents});
                 }
-                assertEndOfTransaction(events);
+                assertNoEventsAfterEndOfTransaction(events);
             });
         },
     );

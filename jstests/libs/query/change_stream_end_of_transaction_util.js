@@ -12,7 +12,7 @@
  */
 import {withTxnAndAutoRetryOnMongos} from "jstests/libs/auto_retry_transaction_in_sharding.js";
 import {
-    assertEndOfTransaction,
+    assertNoEventsAfterEndOfTransaction,
     collectUntilSentinel,
 } from "jstests/libs/query/change_stream_util.js";
 
@@ -92,7 +92,7 @@ export function namespaceOf(event) {
  * {data: [...], eot: event}.
  */
 export function groupAndCheckTransactions(events) {
-    assertEndOfTransaction(events);
+    assertNoEventsAfterEndOfTransaction(events);
 
     const txns = new Map();
     for (const event of events) {
@@ -159,7 +159,7 @@ export function runTxnAndDrain({
     assert.commandWorked(db[collName].insert({_id: sentinelId}, {writeConcern: {w: "majority"}}));
     const drain = (cursor) => {
         const events = collectUntilSentinel(cst, cursor, collName, sentinelId);
-        assertEndOfTransaction(events);
+        assertNoEventsAfterEndOfTransaction(events);
         return events.filter((event) => eventTxnKey(event) === txnKey(lsid, txnNumber));
     };
     return {
