@@ -689,9 +689,11 @@ public:
     virtual void setLastMaterializedLsn(uint64_t lsn) = 0;
 
     /**
-     * Configures the specified checkpoint as the starting point for recovery.
+     * Configures the specified checkpoint as the starting point for recovery. The LSN identifies
+     * the checkpoint so an abandoned checkpoint can be bounded by the last completed one.
      */
-    virtual Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata) = 0;
+    virtual Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata,
+                                                 uint64_t checkpointLsn) = 0;
 
     /**
      * Configures the storage engine as the leader, allowing it to flush checkpoints to remote

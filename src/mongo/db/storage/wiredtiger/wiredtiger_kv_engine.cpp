@@ -2256,12 +2256,15 @@ void WiredTigerKVEngine::setLastMaterializedLsn(uint64_t lsn) {
     *published = lsn;
 }
 
-Status WiredTigerKVEngine::setRecoveryCheckpointMetadata(std::string_view checkpointMetadata) {
+Status WiredTigerKVEngine::setRecoveryCheckpointMetadata(std::string_view checkpointMetadata,
+                                                         uint64_t checkpointLsn) {
     if (MONGO_unlikely(WTSetRecoveryCheckpointMetadataEBUSY.shouldFail())) {
         return {ErrorCodes::ObjectIsBusy, "failpoint WTSetRecoveryCheckpointMetadataEBUSY"};
     }
     auto getCkptMetaConfigString =
-        fmt::format("disaggregated=(checkpoint_meta=\"{}\")", checkpointMetadata);
+        fmt::format("disaggregated=(checkpoint_meta=\"{}\",checkpoint_lsn={})",
+                    checkpointMetadata,
+                    checkpointLsn);
     int ret = _conn->reconfigure(_conn, getCkptMetaConfigString.c_str());
     // EBUSY marks a transient pickup failure (busy data handles, superseded checkpoint). A
     // failed pickup does not advance the checkpoint metadata LSN, so retrying is safe.

@@ -789,8 +789,9 @@ void StorageEngineImpl::setLastMaterializedLsn(uint64_t lsn) {
     _engine->setLastMaterializedLsn(lsn);
 }
 
-Status StorageEngineImpl::setRecoveryCheckpointMetadata(std::string_view checkpointMetadata) {
-    return _engine->setRecoveryCheckpointMetadata(checkpointMetadata);
+Status StorageEngineImpl::setRecoveryCheckpointMetadata(std::string_view checkpointMetadata,
+                                                        uint64_t checkpointLsn) {
+    return _engine->setRecoveryCheckpointMetadata(checkpointMetadata, checkpointLsn);
 }
 
 void StorageEngineImpl::promoteToLeader() {

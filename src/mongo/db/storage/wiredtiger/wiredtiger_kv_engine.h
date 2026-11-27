@@ -536,7 +536,8 @@ public:
 
     void setLastMaterializedLsn(uint64_t lsn) final;
 
-    Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata) final;
+    Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata,
+                                         uint64_t checkpointLsn) final;
 
     void promoteToLeader() final;
 

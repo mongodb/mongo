@@ -122,8 +122,10 @@ public:
         _operations.push_back("setLastMaterializedLsn");
     }
 
-    Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata) final {
+    Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata,
+                                         uint64_t checkpointLsn) final {
         _operations.push_back("setRecoveryCheckpointMetadata");
+        _lastRecoveryCheckpointLsn = checkpointLsn;
         auto status = _nextRecoveryCheckpointMetadataStatus;
         _nextRecoveryCheckpointMetadataStatus = Status::OK();
         return status;
@@ -337,6 +339,10 @@ public:
         return _lastSetMaterializedLsn;
     }
 
+    uint64_t getLastRecoveryCheckpointLsn() const {
+        return _lastRecoveryCheckpointLsn;
+    }
+
     Timestamp getLastSetOldestTimestamp() const {
         return _lastSetOldestTimestamp;
     }
@@ -364,6 +370,7 @@ public:
 private:
     bool _isInLeaderMode = false;
     uint64_t _lastSetMaterializedLsn = 0;
+    uint64_t _lastRecoveryCheckpointLsn = 0;
     std::vector<std::string> _droppedSpillIdents;
     Timestamp _lastSetOldestTimestamp;
     bool _lastSetOldestTimestampForce = false;

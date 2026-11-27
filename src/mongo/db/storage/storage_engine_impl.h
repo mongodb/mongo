@@ -116,7 +116,8 @@ public:
 
     void setLastMaterializedLsn(uint64_t lsn) override;
 
-    Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata) override;
+    Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata,
+                                         uint64_t checkpointLsn) override;
 
     void promoteToLeader() override;
 

@@ -390,7 +390,8 @@ public:
     /**
      * Configures the specified checkpoint as the starting point for recovery.
      */
-    virtual Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata) {
+    virtual Status setRecoveryCheckpointMetadata(std::string_view checkpointMetadata,
+                                                 uint64_t checkpointLsn) {
         return Status::OK();
     }
 
