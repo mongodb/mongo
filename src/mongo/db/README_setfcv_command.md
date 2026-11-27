@@ -35,6 +35,8 @@ will require support assistance. Similarly, the setFeatureCompatibilityVersion c
 will also error and say that once the cluster is upgraded, FCV + binary downgrade will no longer be
 possible without support assistance.
 
+## FCV state transitions
+
 As part of an upgrade/downgrade, the FCV will transition through these states:
 
 ```
@@ -45,11 +47,28 @@ Downgrade: kVersion_X → kDowngradingFrom_X_To_Y → kDowngradingFrom_X_To_Y (i
 In above, X will be the source version that we are upgrading/downgrading from while Y is the target
 version that we are upgrading/downgrading to.
 
+### Protocol phases
+
+The FCV states above are distinct from the command's protocol phases, which are persisted in the FCV
+document in `admin.system.version`. Both upgrade and downgrade use the same phase sequence:
+
+```
+kStart → kPrepare → kComplete → kEnableTargetFeatures → kCommitAddedFeatures
+```
+
+The FCV remains in `kUpgradingFrom_X_To_Y` or `kDowngradingFrom_X_To_Y` through `kComplete`. It
+becomes `kVersion_Y` at `kEnableTargetFeatures`, while the document still records an in-progress
+transition. The steady-state document is written after `kCommitAddedFeatures`.
+
+The phase is recorded before its work runs. An interrupted command resumes from that phase, which
+may repeat partially completed work. This also applies when the FCV already equals the requested
+version but the document still contains a phase, so the work must be idempotent/retryable.
+
 These are the steps that the setFCV command goes through. See
 [adding code to the setFCV command](#adding-upgradedowngrade-related-code-to-the-setfcv-command) for
 more information on how to add upgrade/downgrade code to the command.
 
-1.  **Transition to `kUpgradingFrom_X_To_Y` or `kDowngradingFrom_X_To_Y`**
+1.  **Transition to `kUpgradingFrom_X_To_Y` or `kDowngradingFrom_X_To_Y` (`kStart`)**
 
     - In the first part, we start transition to `requestedVersion` by
       [updating the local FCV document to a `kUpgradingFrom_X_To_Y` or `kDowngradingFrom_X_To_Y` state](https://github.com/mongodb/mongo/blob/c6e5701933a98b4fe91c2409c212fcce2d3d34f0/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L430-L437),
@@ -58,7 +77,8 @@ more information on how to add upgrade/downgrade code to the command.
     - Transitioning to one of the `kUpgradingFrom_X_To_Y`/`kDowngradingFrom_X_To_Y` states updates
       the FCV document in `admin.system.version` with a new `targetVersion` field. Transitioning to
       a `kDowngradingFrom_X_to_Y` state in particular will also add a `previousVersion` field along
-      with the `targetVersion` field. These updates are done with `writeConcern: majority`.
+      with the `targetVersion` field. These updates are done with `writeConcern: majority`. The
+      document also records the current protocol phase in its `phase` field.
 
     - Transitioning to one of the `kUpgradingFrom_X_To_Y`/`kDowngradingFrom_X_to_Y`/`kVersion_Y`(on
       upgrade) states
@@ -81,19 +101,22 @@ more information on how to add upgrade/downgrade code to the command.
       kUpgradingFrom_5_0_To_5_1:
       {
           version: 5.0,
-          targetVersion: 5.1
+          targetVersion: 5.1,
+          phase: "start"
       }
 
       kDowngradingFrom_5_1_To_5_0:
       {
           version: 5.0,
           targetVersion: 5.0,
-          previousVersion: 5.1
+          previousVersion: 5.1,
+          phase: "start"
       }
       ```
 
 2.  **Run
-    [`_prepareToUpgrade` or `_prepareToDowngrade`](https://github.com/mongodb/mongo/blob/c6e5701933a98b4fe91c2409c212fcce2d3d34f0/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L497-L501):**
+    [`_prepareToUpgrade` or `_prepareToDowngrade`](https://github.com/mongodb/mongo/blob/af7dbf27c2bd023462beaea06b21402d2d1d9dc4/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L632-L647)
+    (`kPrepare`):**
 
     - First, we do any actions to prepare for upgrade/downgrade that must be taken before the global
       lock. For example, we cancel serverless migrations in this step.
@@ -118,14 +141,15 @@ more information on how to add upgrade/downgrade code to the command.
     - On this part no metadata cleanup is performed yet.
 
 3.  **Set the
-    [`isCleaningServerMetadata` flag](https://github.com/mongodb/mongo/blob/0afb563897d4db79fe50e81b07d2384e1d05a939/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L801-L827):**
+    [`isCleaningServerMetadata` flag](https://github.com/mongodb/mongo/blob/af7dbf27c2bd023462beaea06b21402d2d1d9dc4/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L661-L684)
+    (`kComplete`):**
 
     - This indicates that we have started
       [cleaning up internal server metadata](https://github.com/mongodb/mongo/blob/0afb563897d4db79fe50e81b07d2384e1d05a939/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L829-L837)
       to be consistent with the persisted formats of the new FCV.
 
       The `isCleaningServerMetadata` flag is added as a new field to the FCV document, which will
-      later be removed upon transitioning to `kVersion_Y`. This update is also done using
+      later be removed when the protocol completes. This update is also done using
       `writeConcern: majority`.
 
       After this point, if the FCV upgrade or downgrade is interrupted, it is no longer safe to
@@ -140,13 +164,14 @@ more information on how to add upgrade/downgrade code to the command.
           version: 5.0,
           targetVersion: 5.0,
           previousVersion: 5.1,
+          phase: "complete",
           isCleaningServerMetadata: true
       }
       ```
 
 4.  **Complete any
     [upgrade or downgrade specific code](https://github.com/mongodb/mongo/blob/0afb563897d4db79fe50e81b07d2384e1d05a939/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L829-L837),
-    done in `_runUpgrade` or `_runDowngrade`.**
+    done in `_runUpgrade` or `_runDowngrade` (`kComplete`).**
 
     - For downgrade, this may include cleaning up any metadata from the upgraded FCV that is not
       needed in the downgraded FCV.
@@ -154,31 +179,41 @@ more information on how to add upgrade/downgrade code to the command.
     - For upgrade, we update metadata to make sure the new features in the upgraded version work for
       both sharded and non-sharded clusters.
 
-5.  Finally, we
-    [complete transition](https://github.com/mongodb/mongo/blob/c6e5701933a98b4fe91c2409c212fcce2d3d34f0/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L541-L548)
-    by updating the local FCV document to the fully upgraded or downgraded version. As part of
-    transitioning to the `kVersion_Y` state, the `targetVersion`, `previousVersion`, and
-    `isCleaningServerMetadata` fields of the FCV document are deleted while the `version` field is
-    updated to reflect the new upgraded or downgraded state. This update is also done using
-    `writeConcern: majority`. The new in-memory FCV value will be updated to reflect the on-disk
-    changes.
+5.  **Enable target features (`kEnableTargetFeatures`).**
 
-    - After the transition, the global lock is again acquired in shared mode and then released
-      immediately. This creates a barrier for operations that acquire the global lock either in
-      exclusive or intent exclusive mode, and guarantees that we wait until operations that may run
-      on the context of the old FCV to finish before we proceed with the tasks that can only be done
-      after the FCV is fully upgraded/downgraded.
+    - The FCV document now stores `version = Y`, `targetVersion = Y`, `previousVersion = X`, and
+      `phase = enable_target_features`. This advances the effective FCV to `kVersion_Y` for both
+      upgrade and downgrade, while retaining the fields that record the in-progress transition.
+    - The global lock is again acquired in shared mode and then released immediately. This creates a
+      barrier for operations that acquire the global lock either in exclusive or intent exclusive
+      mode. Together with stale-OFCV draining, it ensures operations using the previous FCV finish
+      before `_finalizeUpgrade` or `_finalizeDowngrade` runs.
+    - Finalization is for tasks that cannot be done while FCV is still in the transitional state
+      (which behaves like the downgraded FCV). These tasks run with the target FCV active, before
+      the final steady-state FCV document write.
 
-    - Note that for an FCV upgrade, we do an extra step to run `_finalizeUpgrade` **after** updating
-      the FCV document to fully upgraded. This is for any tasks that cannot be done until after the
-      FCV is fully upgraded, because during `_runUpgrade`, the FCV is still in the transitional
-      state (which behaves like the downgraded FCV)
+6.  **Commit added features (`kCommitAddedFeatures`).**
+
+    - The command records `phase = commit_added_features` and completes this phase on the shards
+      before the final steady-state FCV document write. The effective FCV remains `kVersion_Y`. See
+      the
+      [two last phases](https://github.com/mongodb/mongo/blob/af7dbf27c2bd023462beaea06b21402d2d1d9dc4/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L698-L764).
+
+7.  Finally, we
+    [complete transition](https://github.com/mongodb/mongo/blob/af7dbf27c2bd023462beaea06b21402d2d1d9dc4/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L756-L764)
+    by updating the local FCV document to its steady-state form. The effective FCV is already
+    `kVersion_Y`; the `targetVersion`, `previousVersion`, `phase`, and `isCleaningServerMetadata`
+    fields are deleted. This update is also done using `writeConcern: majority`.
+
+Note: the intended design was that `kEnableTargetFeatures` did the draining barrier, and
+`kCommitAddedFeatures` did the finalization / metadata changes, but currently both of those are on
+\_finalizeUpgrade, which runs entirely on `kEnableTargetFeatures`.
 
 ## The SetFCV Command on Sharded Clusters
 
-On a sharded cluster, the command is driven by the config server. The config server runs a 3-phase
-protocol for updating the FCV on the cluster. Shard servers will go through all the steps outlined
-above (please read the
+On a sharded cluster, the command is driven by the config server. The config server runs a
+multi-phase protocol for updating the FCV on the cluster. Shard servers will go through all the
+steps outlined above (please read the
 [setFeatureCompatibilityVersion Command Overview section above](#setfeaturecompatibilityversion-command-overview)),
 but will be explicitly told when to do each step by the config servers. Config servers go through
 the phases in lock step with the shard servers to make sure that they are always on the same phase
@@ -196,33 +231,40 @@ fail.
 
 1. First, the config server transitions to `kUpgradingFrom_X_To_Y` or `kDowngradingFrom_X_To_Y`
    (shards are still in the old FCV).
-2. Phase-1
+2. Phase-1 (`kStart`)
    - a. Config server
      [sends phase-1 command to shards](https://github.com/mongodb/mongo/blob/c6e5701933a98b4fe91c2409c212fcce2d3d34f0/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L476).
    - b. Shard servers transition to `kUpgradingFrom_X_To_Y` or `kDowngradingFrom_X_To_Y`.
    - c. Shard servers do any
      [phase-1 tasks](https://github.com/mongodb/mongo/blob/c6e5701933a98b4fe91c2409c212fcce2d3d34f0/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L460)
      (for downgrading, this would include stopping new features).
-3. Phase-2 (throughout this phase config and shards are all in the transitional FCV)
+3. Phase-2 (`kPrepare`; throughout this phase config and shards are all in the transitional FCV)
    - a. Config server runs `_prepareToUpgrade` or `_prepareToDowngrade`, takes the global lock, and
      verifies user data compatibility for upgrade/downgrade.
    - b. Config server
      [sends phase-2 command to shards](https://github.com/mongodb/mongo/blob/c6e5701933a98b4fe91c2409c212fcce2d3d34f0/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L506-L507).
    - c. Shard servers run `_prepareToUpgrade` or `_prepareToDowngrade`, takes the global lock, and
      verifies user data compatibility for upgrade/downgrade.
-4. Phase-3
+4. Phase-3 (`kComplete`)
    - a. Config server runs `_runUpgrade` or `_runDowngrade`. This means the config server sets the
      `isCleaningServerMetadata` flag and cleans up any internal server metadata.
    - b. Config server
      [sends phase-3 command to shards](https://github.com/mongodb/mongo/blob/c6e5701933a98b4fe91c2409c212fcce2d3d34f0/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L1499).
    - c. Shard servers run `_runUpgrade` or `_runDowngrade`. This means the shard servers sets the
-     `isCleaningServerMetadata` flag and cleans up any internal server metadata.
-   - d. Shards finish and enter the fully upgraded or downgraded state (the config server is still
-     in the transitional upgrade/downgrading phase, with the `isCleaningServerMetadata` flag set).
-   - e. Config finishes and enters the fully upgraded or downgraded state.
+     `isCleaningServerMetadata` flag and cleans up any internal server metadata. Both config and
+     shards remain in the transitional FCV.
+5. Phase-4 (`kEnableTargetFeatures`)
+   - a. Config server activates the target FCV and sends phase-4 commands to shards.
+   - b. Shards activate the target FCV and run `_finalizeUpgrade` or `_finalizeDowngrade` after the
+     target-version barriers, then reply to the config server.
+   - c. Config server runs its own target-version barriers and finalization.
+6. Phase-5 (`kCommitAddedFeatures`)
+   - a. Config server records this phase and sends phase-5 commands to shards.
+   - b. Shards complete this phase and write steady-state FCV documents before replying.
+   - c. Config server writes its own steady-state FCV document.
 
-Note that if the setFCV command fails at any point between 4a and 4e, the user will not be able to
-transition back to the original upgraded FCV, since either the config server and/or the shard
+Note that if the setFCV command fails after internal metadata cleanup has started, the user will not
+be able to transition back to the original FCV, since either the config server and/or the shard
 servers are in the middle of cleaning up internal server metadata.
 
 ## Dry-run mode for setFCV Command
@@ -327,6 +369,7 @@ There are three locks used in the setFCV command:
       [upgrading → upgrading (isCleaningServerMetadata: true), or downgrading → downgrading (isCleaningServerMetadata: true)](https://github.com/mongodb/mongo/blob/a87555389a8e5e39f87db6b9b6a9309c56723378/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L812),
     - From
       [upgrading (isCleaningServerMetadata: true) → fully upgraded, or downgrading (isCleaningServerMetadata: true) → fully downgraded](https://github.com/mongodb/mongo/blob/a87555389a8e5e39f87db6b9b6a9309c56723378/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L842).
+    - For phase updates, including those that leave the effective FCV unchanged.
   - Other operations should
     [take this lock in shared mode](https://github.com/mongodb/mongo/blob/bd8a8d4d880577302c777ff961f359b03435126a/src/mongo/db/commands/feature_compatibility_version.cpp#L594-L599)
     if they want to ensure that the FCV state _does not change at all_ during the operation. See
@@ -336,6 +379,8 @@ There are three locks used in the setFCV command:
     [takes this lock in S mode and then releases it immediately](https://github.com/mongodb/mongo/blob/418028cf4dcf416d5ab87552721ed3559bce5507/src/mongo/db/commands/set_feature_compatibility_version_command.cpp#L551-L557)
     shortly after the FCV transitions to a new value (either to the upgrading/downgrading state, or
     to the fully upgrade/downgraded state).
+  - The target-FCV barrier runs during `kEnableTargetFeatures`, before `_finalizeUpgrade` or
+    `_finalizeDowngrade`, rather than after the final steady-state document write.
   - The lock creates a barrier for operations taking the global IX or X locks.
   - This is to ensure that the FCV does not _fully_ transition between the upgraded and downgraded
     versions (or vice versa) during these other operations. This is because either: _The global IX/X
@@ -381,14 +426,14 @@ by updating the local FCV document to the fully upgraded or downgraded version.
 **_All feature-specific FCV upgrade or downgrade code should go into the following functions._**
 
 `_shardServerPhase1Tasks`: This helper function is only for any actions that should be done
-specifically on shard servers during phase 1 of the 3-phase setFCV protocol for sharded clusters.
-For example, before completing phase 1, we must wait for backward incompatible ShardingCoordinators
-to finish. This is important in order to ensure that no shard that is currently a participant of
-such a backward-incompatible ShardingCoordinator can transition to the fully downgraded state (and
-thus, possibly downgrade its binary) while the coordinator is still in progress. The fact that the
-FCV has already transitioned to kDowngrading ensures that no new backward-incompatible
-ShardingCoordinators can start. We do not expect any other feature-specific work to be done in the
-'start' phase.
+specifically on shard servers during phase 1 of the multi-phase setFCV protocol for sharded
+clusters. For example, before completing phase 1, we must wait for backward incompatible
+ShardingCoordinators to finish. This is important in order to ensure that no shard that is currently
+a participant of such a backward-incompatible ShardingCoordinator can transition to the fully
+downgraded state (and thus, possibly downgrade its binary) while the coordinator is still in
+progress. The fact that the FCV has already transitioned to kDowngrading ensures that no new
+backward-incompatible ShardingCoordinators can start. We do not expect any other feature-specific
+work to be done in the 'start' phase.
 
 `_prepareToUpgrade` performs all actions and checks that need to be done before proceeding to make
 any metadata changes as part of FCV upgrade. Any new feature specific upgrade code should be placed
