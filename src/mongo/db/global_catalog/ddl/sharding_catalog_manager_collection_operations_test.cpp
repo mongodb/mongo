@@ -230,6 +230,22 @@ TEST_F(ShardingCatalogManagerCollectionOperationTest, UpdateTimeseriesBucketingP
     ASSERT_EQ(latestChunkVersion.majorVersion(), expectedMajorVersion);
 }
 
+TEST_F(ShardingCatalogManagerCollectionOperationTest,
+       EmptyBucketingOptionsAllowMixedSchemaFlagUpdate) {
+    setupTimeseriesCollection(kNss, /*fixedBucketing=*/true);
+    auto expectedFields = *getConfigCollectionEntry(kNss).getTimeseriesFields();
+    expectedFields.setTimeseriesBucketsMayHaveMixedSchemaData(false);
+
+    CollModRequest request;
+    request.setTimeseries(CollModTimeseries{});
+    request.setTimeseriesBucketsMayHaveMixedSchemaData(false);
+    auto* opCtx = operationContext();
+    ShardingCatalogManager::get(opCtx)->updateTimeSeriesBucketingParameters(opCtx, kNss, request);
+
+    ASSERT_BSONOBJ_EQ(getConfigCollectionEntry(kNss).getTimeseriesFields()->toBSON(),
+                      expectedFields.toBSON());
+}
+
 // Verifies that `updateTimeSeriesBucketingParameters` flips `fixedBucketing` from true to false
 // in the global catalog when the bucketing parameters actually change.
 TEST_F(ShardingCatalogManagerCollectionOperationTest,

@@ -577,7 +577,9 @@ void ShardingCatalogManager::updateTimeSeriesBucketingParameters(
 
             BSONObjBuilder updateBob;
 
-            if (timeseriesParameters.has_value()) {
+            // An empty bucketing spec leaves the buckets unchanged.
+            // The mixed-schema flag below can still be updated independently.
+            if (timeseriesParameters.has_value() && !timeseriesParameters->toBSON().isEmpty()) {
                 BSONObjBuilder bucketUpBob;
                 if (timeseriesParameters->getGranularity().has_value()) {
                     auto bucketSpan = timeseries::getMaxSpanSecondsFromGranularity(
