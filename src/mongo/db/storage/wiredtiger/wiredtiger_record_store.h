@@ -118,8 +118,6 @@ public:
         bool isColdCollection = false;
     };
 
-    typedef std::variant<int64_t, WiredTigerItem> CursorKey;
-
     /**
      * Parses collections options for wired tiger configuration string for table creation.
      * The document 'options' is typically obtained from the 'wiredTiger' field of

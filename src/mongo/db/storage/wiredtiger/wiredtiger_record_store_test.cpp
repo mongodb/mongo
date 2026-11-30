@@ -29,16 +29,16 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 
-#include <algorithm>
 #include <cstring>
-#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <wiredtiger.h>
 
 #include <boost/optional/optional.hpp>
+#include <fmt/format.h>
 
 namespace mongo {
 namespace {
@@ -696,109 +696,87 @@ TEST(WiredTigerRecordStoreTest, AppendCustomNumericStats) {
     ASSERT_TRUE(bytesElement.isNumber());
 }
 
-BSONObj makeBSONObjWithSize(const Timestamp& opTime, int size, char fill = 'x') {
-    BSONObj objTemplate = BSON("ts" << opTime << "str"
-                                    << "");
-    ASSERT_LTE(objTemplate.objsize(), size);
-    std::string str(size - objTemplate.objsize(), fill);
-
-    BSONObj obj = BSON("ts" << opTime << "str" << str);
-    ASSERT_EQ(size, obj.objsize());
-
-    return obj;
-}
-
-StatusWith<RecordId> insertBSONWithSize(
-    OperationContext* opCtx, KVEngine* engine, RecordStore* rs, const Timestamp& opTime, int size) {
-    BSONObj obj = makeBSONObjWithSize(opTime, size);
-
-    auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
-    StorageWriteTransaction txn(ru);
-    WiredTigerRecordStore* wtRS = checked_cast<WiredTigerRecordStore*>(rs);
-    invariant(wtRS);
-    Status status = engine->oplogDiskLocRegister(
-        *shard_role_details::getRecoveryUnit(opCtx), rs, opTime, false);
-    if (!status.isOK()) {
-        return StatusWith<RecordId>(status);
-    }
-    StatusWith<RecordId> res = rs->insertRecord(
-        opCtx, *shard_role_details::getRecoveryUnit(opCtx), obj.objdata(), obj.objsize(), opTime);
-    if (res.isOK()) {
-        txn.commit();
-    }
-    return res;
-}
-
-void testTruncateRange(int64_t numRecordsToInsert,
-                       int64_t deletionPosBegin,
+void testTruncateRange(KeyFormat keyFormat,
+                       int64_t numRecordsToInsert,
+                       boost::optional<int64_t> deletionPosBegin,
                        int64_t deletionPosEnd) {
     auto harnessHelper = newRecordStoreHarnessHelper(RecordStoreHarnessHelper::Options::Standalone);
-    std::unique_ptr<RecordStore> rs(harnessHelper->newRecordStore());
-    auto engine = harnessHelper->getEngine();
-
+    RecordStore::Options rsOptions;
+    if (keyFormat == KeyFormat::String) {
+        rsOptions = harnessHelper->clusteredRecordStoreOptions();
+    }
+    auto rs = harnessHelper->newRecordStore(rsOptions);
     auto wtRS = checked_cast<WiredTigerRecordStore*>(rs.get());
-
-    std::vector<RecordId> recordIds;
 
     auto opCtx = harnessHelper->newOperationContext();
     auto& ru = *shard_role_details::getRecoveryUnit(opCtx.get());
 
-    for (int i = 0; i < numRecordsToInsert; i++) {
-        auto recordId = insertBSONWithSize(opCtx.get(), engine, wtRS, Timestamp(1, i), 100);
-        ASSERT_OK(recordId);
-        recordIds.emplace_back(std::move(recordId.getValue()));
+    std::vector<RecordId> recordIds;
+    for (int64_t i = 0; i < numRecordsToInsert; i++) {
+        recordIds.push_back(keyFormat == KeyFormat::Long
+                                ? RecordId(i + 1)
+                                : RecordId(std::string_view{fmt::format("key{:03}", i)}));
     }
 
-    auto sizePerRecord = wtRS->approximateDataSize() / wtRS->approximateNumRecords();
-
-    std::sort(recordIds.begin(), recordIds.end());
-
-    const auto& beginId = recordIds[deletionPosBegin];
-    const auto& endId = recordIds[deletionPosEnd];
+    const auto data = "data"sv;
+    const auto sizePerRecord = static_cast<int64_t>(data.size());
     {
         StorageWriteTransaction txn(ru);
+        for (const auto& rid : recordIds) {
+            ASSERT_OK(
+                rs->insertRecord(opCtx.get(), ru, rid, data.data(), data.size(), Timestamp()));
+        }
+        txn.commit();
+    }
 
-        auto numRecordsDeleted = deletionPosEnd - deletionPosBegin + 1;
-
+    const int64_t first = deletionPosBegin.value_or(0);
+    const int64_t numRecordsDeleted = deletionPosEnd - first + 1;
+    {
+        StorageWriteTransaction txn(ru);
         ASSERT_OK(wtRS->rangeTruncate(opCtx.get(),
-                                      *shard_role_details::getRecoveryUnit(opCtx.get()),
-                                      beginId,
-                                      endId,
+                                      ru,
+                                      deletionPosBegin ? recordIds[*deletionPosBegin] : RecordId(),
+                                      recordIds[deletionPosEnd],
                                       -(sizePerRecord * numRecordsDeleted),
                                       -numRecordsDeleted));
 
         ASSERT_EQ(wtRS->approximateDataSize(),
                   sizePerRecord * (numRecordsToInsert - numRecordsDeleted));
-        ASSERT_EQ(wtRS->approximateNumRecords(), (numRecordsToInsert - numRecordsDeleted));
+        ASSERT_EQ(wtRS->approximateNumRecords(), numRecordsToInsert - numRecordsDeleted);
 
         txn.commit();
     }
-    std::set<RecordId> expectedRemainingRecordIds;
-    std::copy(recordIds.begin(),
-              recordIds.begin() + deletionPosBegin,
-              std::inserter(expectedRemainingRecordIds, expectedRemainingRecordIds.end()));
-    std::copy(recordIds.begin() + deletionPosEnd + 1,
-              recordIds.end(),
-              std::inserter(expectedRemainingRecordIds, expectedRemainingRecordIds.end()));
 
-    std::set<RecordId> actualRemainingRecordIds;
+    auto expectedRemainingRecordIds = recordIds;
+    expectedRemainingRecordIds.erase(expectedRemainingRecordIds.begin() + first,
+                                     expectedRemainingRecordIds.begin() + deletionPosEnd + 1);
 
+    std::vector<RecordId> actualRemainingRecordIds;
     auto cursor = wtRS->getCursor(opCtx.get(), ru, true);
     while (auto record = cursor->next()) {
-        actualRemainingRecordIds.emplace(record->id);
+        actualRemainingRecordIds.push_back(record->id);
     }
     ASSERT_EQ(expectedRemainingRecordIds, actualRemainingRecordIds);
 }
 TEST(WiredTigerRecordStoreTest, RangeTruncateTest) {
-    testTruncateRange(100, 3, 50);
+    testTruncateRange(KeyFormat::Long, 100, 3, 50);
 }
 TEST(WiredTigerRecordStoreTest, RangeTruncateSameValueTest) {
-    testTruncateRange(100, 3, 3);
+    testTruncateRange(KeyFormat::Long, 100, 3, 3);
 }
 DEATH_TEST(WiredTigerRecordStoreTestDeathTest,
            RangeTruncateIncorrectOrderTest,
            "Start position cannot be after end position") {
-    testTruncateRange(100, 4, 3);
+    testTruncateRange(KeyFormat::Long, 100, 4, 3);
+}
+TEST(WiredTigerRecordStoreTest, RangeTruncateUnboundedStartLong) {
+    testTruncateRange(KeyFormat::Long, 20, boost::none, 7);
+}
+TEST(WiredTigerRecordStoreTest, RangeTruncateBothBoundsString) {
+    testTruncateRange(KeyFormat::String, 20, 3, 12);
+}
+TEST(WiredTigerRecordStoreTest, RangeTruncateUnboundedStartString) {
+    testTruncateRange(KeyFormat::String, 20, boost::none, 7);
 }
 
 TEST(WiredTigerRecordStoreTest, GetLatestOplogTest) {
