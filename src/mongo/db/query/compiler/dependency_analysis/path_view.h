@@ -15,7 +15,7 @@
 #include <absl/strings/str_split.h>
 #include <boost/optional.hpp>
 
-namespace mongo::pipeline::type_system {
+namespace mongo {
 
 /**
  * A non-owning view of a dot-separated path. Performs no validation beyond rejecting embedded null
@@ -193,4 +193,4 @@ private:
     std::string_view _path;
 };
 
-}  // namespace mongo::pipeline::type_system
+}  // namespace mongo

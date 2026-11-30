@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "mongo/db/query/compiler/type_system/path_view.h"
+#include "mongo/db/query/compiler/dependency_analysis/path_view.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 
 #include <boost/optional.hpp>

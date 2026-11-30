@@ -8,7 +8,7 @@
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/field_path.h"
 #include "mongo/db/query/compiler/dependency_analysis/dependencies.h"
-#include "mongo/db/query/compiler/type_system/path_view.h"
+#include "mongo/db/query/compiler/dependency_analysis/path_view.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
@@ -26,8 +26,6 @@ class NamespaceString;
 }  // namespace mongo
 
 namespace mongo::pipeline::dependency_graph {
-
-using PathView = type_system::PathView;
 
 /**
  * Callback used to query whether a path from the input of the pipeline (i.e. the base collection)

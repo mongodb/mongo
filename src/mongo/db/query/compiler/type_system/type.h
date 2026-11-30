@@ -5,8 +5,8 @@
 
 #include "mongo/db/exec/document_value/value.h"
 #include "mongo/db/matcher/matcher_type_set.h"
+#include "mongo/db/query/compiler/dependency_analysis/path_view.h"
 #include "mongo/db/query/compiler/type_system/field_map.h"
-#include "mongo/db/query/compiler/type_system/path_view.h"
 
 #include <string>
 #include <string_view>

@@ -1184,8 +1184,7 @@ public:
      * type is what is inferred from the validator only and does not encode information from other
      * sources, such as index multikey metadata (PathArrayness).
      */
-    pipeline::type_system::Type getTypeFromSchemaForNss(pipeline::type_system::PathView path,
-                                                        const NamespaceString& nss) {
+    pipeline::type_system::Type getTypeFromSchemaForNss(PathView path, const NamespaceString& nss) {
         using namespace pipeline::type_system;
         auto type = getPathType(getSchemaTypeForNss(nss), path);
         if (type != Type::any()) {

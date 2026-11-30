@@ -1,7 +1,7 @@
 // Copyright (c) MongoDB, Inc.
 // SPDX-License-Identifier: SSPL-1.0
 
-#include "mongo/db/query/compiler/type_system/path_view.h"
+#include "mongo/db/query/compiler/dependency_analysis/path_view.h"
 
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -12,7 +12,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace mongo::pipeline::type_system {
+namespace mongo {
 namespace {
 
 using namespace std::literals::string_view_literals;
@@ -282,4 +282,4 @@ TEST(PathViewTest, IsPrefixOfWithEmptyComponents) {
 }
 
 }  // namespace
-}  // namespace mongo::pipeline::type_system
+}  // namespace mongo

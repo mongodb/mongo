@@ -55,13 +55,13 @@ public:
      * Returns whether any component of 'path' could be an array, according to '_rootType'.
      * A path whose traversal is not modelled by '_rootType' is conservatively treated as an array.
      */
-    bool canPathBeArray(pipeline::type_system::PathView path) const;
+    bool canPathBeArray(PathView path) const;
 
     /**
      * Returns the inferred type of the value at 'path'. A path that traverses a possible array is
      * not modelled and yields 'any'; a path through a non-object yields 'missing'.
      */
-    pipeline::type_system::Type getPathType(pipeline::type_system::PathView path) const;
+    pipeline::type_system::Type getPathType(PathView path) const;
 
 private:
     friend struct CollectionSchemaChecker;

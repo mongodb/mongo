@@ -112,14 +112,3 @@ mongo_cc_unit_test(
         "//src/mongo/unittest:server_parameter_guard",
     ],
 )
-
-mongo_cc_unit_test(
-    name = "path_view_test",
-    srcs = [
-        "path_view_test.cpp",
-    ],
-    tags = ["mongo_unittest_fourth_group"],
-    deps = [
-        ":type_system",
-    ],
-)

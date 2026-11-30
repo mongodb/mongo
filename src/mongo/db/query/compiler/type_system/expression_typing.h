@@ -4,8 +4,8 @@
 #pragma once
 
 #include "mongo/db/pipeline/expression.h"
+#include "mongo/db/query/compiler/dependency_analysis/path_view.h"
 #include "mongo/db/query/compiler/type_system/path_filter.h"
-#include "mongo/db/query/compiler/type_system/path_view.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 
 namespace mongo::pipeline::type_system {
