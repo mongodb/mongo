@@ -1,5 +1,6 @@
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -121,6 +122,13 @@ sh_binary(
 sh_binary(
     name = "version_expansions_generate",
     srcs = ["version_expansions_generate.sh"],
+)
+
+sh_test(
+    name = "version_expansions_generate_test",
+    size = "small",
+    srcs = ["version_expansions_generate_test.sh"],
+    data = ["version_expansions_generate.sh"],
 )
 
 sh_binary(

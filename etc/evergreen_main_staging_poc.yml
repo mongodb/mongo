@@ -790,8 +790,6 @@ buildvariants:
         distros:
           - amazon2023-arm64-latest-m8g-8xlarge
         depends_on:
-          - name: version_expansions_gen
-            variant: generate-tasks-for-version
           - name: bazel_result_tasks_gen
             variant: generate-tasks-for-version
       - name: idl_tests
@@ -1056,7 +1054,6 @@ buildvariants:
     tasks:
       - name: version_gen
       - name: version_burn_in_gen
-      - name: version_expansions_gen
       - name: bazel_result_tasks_gen
 
   # ---- from variants/rhel/test_dev.yml ----
@@ -1493,8 +1490,6 @@ buildvariants:
         distros:
           - amazon2023-arm64-latest-m8g-8xlarge
         depends_on:
-          - name: version_expansions_gen
-            variant: generate-tasks-for-version
           - name: bazel_result_tasks_gen
             variant: generate-tasks-for-version
 

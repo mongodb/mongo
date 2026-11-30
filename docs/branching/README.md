@@ -68,12 +68,12 @@ replaced with the new branch name.
 Run the following automation and verify results:
 
 ```sh
-sed -i "s/suffix\"] = \"latest\"/suffix\"] = \"v$VERSION-latest\"/g" buildscripts/generate_version_expansions.py
+sed -i "s/^latest_suffix=\"latest\"$/latest_suffix=\"v$VERSION-latest\"/" evergreen/functions/version_expansions_generate.sh
 ```
 
 In the file
-[`buildscripts/generate_version_expansions.py`](../../buildscripts/generate_version_expansions.py),
-the "latest" suffixes should be replaced with the new branch name.
+[`evergreen/functions/version_expansions_generate.sh`](../../evergreen/functions/version_expansions_generate.sh),
+the "latest" suffix should be replaced with the new branch name.
 
 #### 2. Nightly YAML
 

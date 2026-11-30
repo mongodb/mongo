@@ -7,12 +7,11 @@
 # .bazelrc.target_mongo_version; fixed-version custom builds can set
 # custom_build_base_version to override it explicitly.
 #
-# The shared per-version expansions file downloaded by "get version expansions"
-# is generated once per Evergreen version and does not know about the override,
-# so when an override is configured this script re-runs
-# version_expansions_generate.sh in-process (which reads MONGO_VERSION_OVERRIDE
-# from its environment) to overwrite src/version_expansions.yml before the
-# "apply version expansions" step applies it.
+# "get version expansions" runs before the override is known, so when an
+# override is configured this script re-runs version_expansions_generate.sh
+# in-process (which reads MONGO_VERSION_OVERRIDE from its environment) to
+# overwrite src/version_expansions.yml before the "apply version expansions"
+# step applies it.
 #
 # The override is also written to custom_build_version.yml (applied by a
 # subsequent expansions.update) so later steps see MONGO_VERSION_OVERRIDE as a
@@ -61,9 +60,9 @@ EOT
 
 cat custom_build_version.yml
 
-# Regenerate the version expansions locally, overwriting the shared per-version
-# file. version_expansions_generate.sh loads prelude.sh itself (which requires
-# the task workdir), so run it from there with the override exported.
+# Regenerate the version expansions with the override exported, overwriting the
+# file "get version expansions" wrote. version_expansions_generate.sh takes the
+# src dir relative to the task workdir, so run it from there.
 cd "${workdir}"
 export MONGO_VERSION_OVERRIDE
 bash src/evergreen/functions/version_expansions_generate.sh

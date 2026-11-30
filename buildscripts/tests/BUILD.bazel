@@ -356,15 +356,6 @@ py_test(
 )
 
 py_test(
-    name = "test_generate_version_expansions",
-    srcs = ["test_generate_version_expansions.py"],
-    visibility = ["//visibility:public"],
-    deps = [
-        "//buildscripts:generate_version_expansions",
-    ],
-)
-
-py_test(
     name = "test_gather_failed_tests",
     srcs = ["test_gather_failed_tests.py"],
     visibility = ["//visibility:public"],

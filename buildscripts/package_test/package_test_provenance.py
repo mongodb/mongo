@@ -103,10 +103,7 @@ def package_test_task_chain(api: Any, task_id: str, expected_build_id: str) -> l
                 continue
             producer = api.task_by_id(dependency["id"])
             # Shared version generation is an infrastructure dependency, not an artifact producer.
-            is_version_generation = producer.display_name in (
-                "version_gen",
-                "version_expansions_gen",
-            )
+            is_version_generation = producer.display_name == "version_gen"
             fields = (
                 ("version_id",)
                 if is_version_generation

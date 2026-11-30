@@ -786,18 +786,12 @@ assert result['status'] == 'fail'
         )
         api = mock.Mock()
         api.task_by_id.side_effect = {t.task_id: t for t in (root, package, generator)}.__getitem__
-        for task_name in ("version_gen", "version_expansions_gen"):
-            with self.subTest(task_name=task_name):
-                generator.display_name = task_name
-                generator.version_id = "version"
-                self.assertEqual(
-                    [root, package], under_test.package_test_task_chain(api, "test", "build")
-                )
-                for version_id in (None, "", "unrelated-version"):
-                    with self.subTest(version_id=version_id):
-                        generator.version_id = version_id
-                        with self.assertRaisesRegex(ValueError, "version_id"):
-                            under_test.package_test_task_chain(api, "test", "build")
+        self.assertEqual([root, package], under_test.package_test_task_chain(api, "test", "build"))
+        for version_id in (None, "", "unrelated-version"):
+            with self.subTest(version_id=version_id):
+                generator.version_id = version_id
+                with self.assertRaisesRegex(ValueError, "version_id"):
+                    under_test.package_test_task_chain(api, "test", "build")
         with self.assertRaisesRegex(ValueError, "build_id"):
             under_test.package_test_task_chain(api, "test", "wrong")
 
