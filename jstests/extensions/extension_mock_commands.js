@@ -1,7 +1,7 @@
 /**
  * Tests the behavior of the commands registered by the mock_commands extension.
  *
- * @tags: [featureFlagExtensionsAPI, featureFlagExtensionCommands]
+ * @tags: [featureFlagExtensionsAPI, featureFlagExtensionCommands, requires_fcv_91]
  */
 import {describe, it} from "jstests/libs/mochalite.js";
 

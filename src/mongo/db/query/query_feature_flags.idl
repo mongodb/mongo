@@ -240,7 +240,7 @@ feature_flags:
     featureFlagExtensionCommands:
         description: "Feature flag to enable loading extension-defined commands via the Extensions API."
         cpp_varname: gFeatureFlagExtensionCommands
-        default: false
+        default: true
         fcv_gated: false
 
     featureFlagExtensionSearchIndexManagement:

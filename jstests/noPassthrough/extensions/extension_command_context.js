@@ -3,7 +3,7 @@
  * UUID, source namespace, and view definition in the command context. Uses testEcho from the
  * mock_commands extension, which returns the command context it received.
  *
- * @tags: [featureFlagExtensionsAPI, featureFlagExtensionCommands]
+ * @tags: [featureFlagExtensionsAPI, featureFlagExtensionCommands, requires_fcv_91]
  */
 import {describe, it} from "jstests/libs/mochalite.js";
 import {getUUIDFromListCollections, extractUUIDFromObject} from "jstests/libs/uuid_util.js";

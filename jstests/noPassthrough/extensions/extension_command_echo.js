@@ -1,7 +1,7 @@
 /**
  * Tests that an extension command receives the request and the command context, and that its
  * response reaches the client.
- * @tags: [featureFlagExtensionsAPI, featureFlagExtensionCommands]
+ * @tags: [featureFlagExtensionsAPI, featureFlagExtensionCommands, requires_fcv_91]
  */
 import {describe, it} from "jstests/libs/mochalite.js";
 import {

@@ -4,7 +4,7 @@
  * namespace, extRequiresFindDb requires it on the whole database, and testEcho declares no required
  * privileges.
  *
- * @tags: [featureFlagExtensionsAPI, featureFlagExtensionCommands]
+ * @tags: [featureFlagExtensionsAPI, featureFlagExtensionCommands, requires_fcv_91]
  */
 import {describe, it} from "jstests/libs/mochalite.js";
 import {
