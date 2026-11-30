@@ -802,6 +802,10 @@ private:
         }
     }
 
+    bool spillable() override {
+        return true;
+    }
+
     void spill() override {
         if (_fillingBuffer->data.empty()) {
             return;
@@ -923,6 +927,10 @@ public:
     }
 
     void resume() override {}
+
+    bool spillable() override {
+        return false;
+    }
 
 private:
     void spill() override {
@@ -1163,6 +1171,10 @@ private:
             }
             _medianCount = 0;
         }
+    }
+
+    bool spillable() override {
+        return true;
     }
 
     void spill() override {

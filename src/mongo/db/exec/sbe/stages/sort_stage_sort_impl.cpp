@@ -175,8 +175,10 @@ public:
                                                               previousSpilledDataStorageSize);
             }
         } else if (_sorter) {
-            _sorter->spill();
-            _stage._memoryTracker.value().set(_sorter->stats().memUsage());
+            if (_sorter->spillable()) {
+                _sorter->spill();
+                _stage._memoryTracker.value().set(_sorter->stats().memUsage());
+            }
         }
     }
 

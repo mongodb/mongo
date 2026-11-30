@@ -386,13 +386,15 @@ GetNextResult BucketAutoStage::doGetNext() {
 
 void BucketAutoStage::doForceSpill() {
     if (_sorter) {
-        auto prevSorterSize = _sorter->stats().memUsage();
-        _sorter->spill();
+        if (_sorter->spillable()) {
+            auto prevSorterSize = _sorter->stats().memUsage();
+            _sorter->spill();
 
-        // The sorter's size has decreased after spilling. Subtract this freed memory from the
-        // memory tracker.
-        auto currSorterSize = _sorter->stats().memUsage();
-        _memoryTracker.add(-1 * (prevSorterSize - currSorterSize));
+            // The sorter's size has decreased after spilling. Subtract this freed memory from the
+            // memory tracker.
+            auto currSorterSize = _sorter->stats().memUsage();
+            _memoryTracker.add(-1 * (prevSorterSize - currSorterSize));
+        }
     } else if (_sortedInput && _sortedInput->spillable()) {
         SortOptions opts = makeSortOptions();
         SorterTracker tracker;

@@ -1413,7 +1413,7 @@ Status BulkBuilderImpl::insert(OperationContext* opCtx,
 void BulkBuilderImpl::done(bool forceSpill) {
     invariant(_sorter);
     tassert(12723200, "BulkBuilder::done called more than once", !_done);
-    if (forceSpill) {
+    if (forceSpill && _sorter->spillable()) {
         _sorter->spill();
     }
     _sorter->finalizeSpills();

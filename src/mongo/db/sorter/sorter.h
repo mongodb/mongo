@@ -727,6 +727,11 @@ public:
         return _memPool.get();
     }
 
+    /**
+     * Returns true iff it is valid to call spill() method on this sorter.
+     */
+    virtual bool spillable() = 0;
+
     virtual void spill() = 0;
 
 protected:

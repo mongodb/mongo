@@ -378,6 +378,10 @@ void TextOrStage::doForceSpill() {
         initSorter();
     }
 
+    if (!_sorter->spillable()) {
+        return;
+    }
+
     uassertStatusOK(ensureSufficientDiskSpaceForSpilling(
         expCtx()->getTempDir(), internalQuerySpillingMinAvailableDiskSpaceBytes.loadRelaxed()));
 

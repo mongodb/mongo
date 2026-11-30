@@ -258,7 +258,9 @@ public:
 
     void forceSpill() {
         if (_sorter) {
-            _sorter->spill();
+            if (_sorter->spillable()) {
+                _sorter->spill();
+            }
         } else if (_output) {
             if (_output->spillable()) {
                 SorterTracker tracker;
