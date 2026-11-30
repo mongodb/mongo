@@ -45,6 +45,7 @@
 #include "mongo/util/time_support.h"
 #include "mongo/util/uuid.h"
 
+#include <functional>
 #include <initializer_list>
 #include <ostream>
 #include <string>
@@ -443,7 +444,9 @@ public:
         }
     }
 
-    void runUnrecoverableErrorTest(const TestOptions& testOptions, DonorStateEnum state) {
+    void runUnrecoverableErrorTest(const TestOptions& testOptions,
+                                   DonorStateEnum state,
+                                   std::function<void(OperationContext*)> preAbortHook = {}) {
         auto doc = makeStateDocument(testOptions);
         auto instanceId =
             BSON(ReshardingDonorDocument::kReshardingUUIDFieldName << doc.getReshardingUUID());
@@ -467,6 +470,10 @@ public:
         auto abortReason = persistedDoc.getMutableState().getAbortReason();
         ASSERT(abortReason);
         ASSERT_EQ(abortReason->getIntField("code"), ErrorCodes::InternalError);
+
+        if (preAbortHook) {
+            preAbortHook(opCtx.get());
+        }
 
         donor->abort(false);
         ASSERT_OK(donor->getCompletionFuture().getNoThrow());
@@ -695,7 +702,13 @@ TEST_F(ReshardingDonorServiceTest, FailedErrorPostValidationStillRecordsAbortRea
     unittest::TassertGuard tassertGuard(1);
 
     runUnrecoverableErrorTest(TestOptions{.isAlsoRecipient = false, .performVerification = false},
-                              DonorStateEnum::kDonatingInitialData);
+                              DonorStateEnum::kDonatingInitialData,
+                              [&](OperationContext* opCtx) {
+                                  // awaitInBlockingWritesOrError() is fulfilled before
+                                  // post-transition validation reads the donor document. Aborting
+                                  // earlier would interrupt that read and skip the validation.
+                                  failpoint.wait(opCtx, 1);
+                              });
 }
 
 TEST_F(ReshardingDonorServiceTest, WritesNoOpOplogEntryOnReshardingBegin) {
