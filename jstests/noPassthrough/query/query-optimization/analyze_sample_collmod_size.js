@@ -24,7 +24,6 @@ const conn = MongoRunner.runMongod({
         featureFlagPersistentStatsCatalog: true,
         internalSamplingSizeOverride: kCbrKnobSize,
         internalJoinPlanSamplingSize: kJoinKnobSize,
-        internalQuerySamplingCEMethodForPersistentSamples: "random",
         // Explicitly disable for variants that enable these: they would override the sampling
         // technique the sample is persisted with.
         internalQuerySamplingBySequentialScan: false,
