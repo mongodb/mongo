@@ -321,7 +321,7 @@ StatusWith<PersistentSampleDoc> parsePersistentSample(const BSONObj& doc) {
     // returning it. This way, callers can copy the returned `docs` entries and keep them alive
     // independently of the parsed struct's lifetime if they want to.
     std::vector<BSONObj> ownedDocs;
-    ownedDocs.reserve(requestedSampleSize);
+    ownedDocs.reserve(parsed.getDocs().size());
     for (const BSONObj& entry : parsed.getDocs()) {
         BSONObj owned = entry;
         owned.shareOwnershipWith(ownedSource);
