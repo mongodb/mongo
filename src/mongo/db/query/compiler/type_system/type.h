@@ -4,9 +4,9 @@
 #pragma once
 
 #include "mongo/db/exec/document_value/value.h"
-#include "mongo/db/field_ref.h"
 #include "mongo/db/matcher/matcher_type_set.h"
 #include "mongo/db/query/compiler/type_system/field_map.h"
+#include "mongo/db/query/compiler/type_system/path_view.h"
 
 #include <string>
 #include <string_view>
@@ -246,7 +246,7 @@ public:
     Type getField(std::string_view fieldName) const;
 
     /// Returns whether any component of 'path' may have BSON type array.
-    bool canPathBeArray(const FieldRef& path) const;
+    bool canPathBeArray(PathView path) const;
 
     /**
      * Sets the type of the 'fieldName' field of the objects covered to 'fieldType'.
@@ -285,7 +285,7 @@ private:
  * MatchExpressions, ExpressionFieldPath and Document::getNestedField(). Traversing an array returns
  * any; traversing a scalar adds missing.
  */
-Type getPathType(const Type& type, const FieldRef& path);
+Type getPathType(const Type& type, PathView path);
 
 /// Returns the values covered by 'lhs' or by 'rhs'.
 TypeSet unionType(TypeSet lhs, TypeSet rhs);

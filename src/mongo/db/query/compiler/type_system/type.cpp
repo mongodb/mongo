@@ -577,13 +577,9 @@ Type Type::getField(std::string_view fieldName) const {
     return getFieldType(_shape, fieldName);
 }
 
-bool Type::canPathBeArray(const FieldRef& path) const {
-    if (path.numParts() == 0) {
-        return false;
-    }
-
+bool Type::canPathBeArray(PathView path) const {
     Type current = *this;
-    for (size_t i = 0; i < path.numParts(); ++i) {
+    for (std::string_view component : path.components()) {
         if (current.hasType(BSONType::array)) {
             return true;
         }
@@ -591,20 +587,20 @@ bool Type::canPathBeArray(const FieldRef& path) const {
             return false;
         }
 
-        current = current.getField(path.getPart(i));
+        current = current.getField(component);
     }
     return current.hasType(BSONType::array);
 }
 
-Type getPathType(const Type& type, const FieldRef& path) {
+Type getPathType(const Type& type, PathView path) {
     Type current = type;
-    for (size_t i = 0; i < path.numParts(); ++i) {
+    for (std::string_view component : path.components()) {
         if (current.hasType(BSONType::array)) {
             return Type::any();
         }
         bool canBeObject = current.hasType(BSONType::object);
         bool canBeScalar = current.intersects(Type::anyScalar());
-        current = canBeObject ? current.getField(path.getPart(i)) : Type::never();
+        current = canBeObject ? current.getField(component) : Type::never();
         if (canBeScalar) {
             current = unionType(std::move(current), Type::missing());
         }

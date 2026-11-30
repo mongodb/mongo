@@ -4,8 +4,8 @@
 #pragma once
 
 #include "mongo/db/pipeline/expression.h"
-#include "mongo/db/pipeline/field_path.h"
 #include "mongo/db/query/compiler/type_system/path_filter.h"
+#include "mongo/db/query/compiler/type_system/path_view.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 
 namespace mongo::pipeline::type_system {
@@ -45,18 +45,15 @@ enum class PathSemantics {
  * Returns the type 'path' evaluates to on 'inputType', when traversed following the given path
  * traversal semantics.
  */
-Type traversePath(Type inputType, const FieldPath& path, PathSemantics semantics);
+Type traversePath(Type inputType, PathView path, PathSemantics semantics);
 
 /**
  * Returns 'inputType' refined by the knowledge that a 'path' evaluated to a value of 'constraint'
  * if 'assumeTrue', and outside of it otherwise. Leaves 'inputType' unchanged if the given semantics
  * are not modelled.
  */
-Type narrowPath(Type inputType,
-                const FieldPath& path,
-                PathSemantics semantics,
-                Type constraint,
-                bool assumeTrue);
+Type narrowPath(
+    Type inputType, PathView path, PathSemantics semantics, Type constraint, bool assumeTrue);
 }  // namespace expression
 
 }  // namespace mongo::pipeline::type_system

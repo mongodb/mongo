@@ -2448,8 +2448,6 @@ TEST_F(PipelineDependencyGraphTest, MissingRenameChecksPrefixArrayness) {
 // Tests for malformed/edge-case paths
 
 TEST_F(PipelineDependencyGraphTest, PathEmptyString) {
-    // TODO(SERVER-137643): Handle paths consistently.
-    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", false};
     // Empty string field names are rejected by $set because FieldPath construction
     // requires non-empty path components.
     ASSERT_THROWS(setPipeline(R"([{$set: {"": 1}}])"), DBException);

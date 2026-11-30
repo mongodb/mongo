@@ -332,23 +332,23 @@ Type narrowType(Type inputType, const Expression* expr, bool assumeTrue, const P
 
 namespace expression {
 namespace {
-Type traverseFieldPath(Type inputType, const FieldPath& path, size_t index);
+Type traverseFieldPath(Type inputType, PathView path);
 
-/// Returns the type of the given component in the path in given object type.
-Type traverseObject(Type inputType, const FieldPath& path, size_t index) {
-    Type field = inputType.getField(path.getFieldName(index));
-    if (++index == path.getPathLength()) {
+/// Returns the type of the given path in given object type.
+Type traverseObject(Type inputType, PathView path) {
+    Type field = inputType.getField(path.front());
+    auto tail = path.tail();
+    if (!tail) {
         return field;
     }
-    return traverseFieldPath(std::move(field), path, index);
+    return traverseFieldPath(std::move(field), *tail);
 }
 
-/// Returns the type 'path' (starting from position 'index') evaluates to on inputType when
-/// traversed following FieldPath semantics.
-Type traverseFieldPath(Type inputType, const FieldPath& path, size_t index) {
+/// Returns the type 'path' evaluates to on inputType when traversed following FieldPath semantics.
+Type traverseFieldPath(Type inputType, PathView path) {
     Type result = Type::never();
     if (inputType.hasType(BSONType::object)) {
-        result = traverseObject(inputType, path, index);
+        result = traverseObject(inputType, path);
     }
     if (inputType.hasType(BSONType::array)) {
         // If there is an array along the path, we treat everything beneath it as possibly an array.
@@ -363,7 +363,7 @@ Type traverseFieldPath(Type inputType, const FieldPath& path, size_t index) {
 
 /// Returns a type describing documents where traversing 'path' following ExpressionFieldPath
 /// semantics can produce 'leaf'.
-Type documentTypeFromLeaf(const FieldPath& path, Type leaf) {
+Type documentTypeFromLeaf(PathView path, Type leaf) {
     // Traversing a path inside an array causes the result to be wrapped in an array. Hence an array
     // along the path prefix is only possible if the leaf can be one.
     Type prefixTypes = intersectType(leaf, Type::anyArray());
@@ -376,19 +376,19 @@ Type documentTypeFromLeaf(const FieldPath& path, Type leaf) {
     // Build the full nested Type based on what we know about the leaf. E.g. for the path "a.b.c",
     // the full type would be {a: prefixTypes | {b: prefixTypes | {c: leaf}}}.
     Type result = std::move(leaf);
-    for (auto i = path.getPathLength(); i-- > 0;) {
+    for (boost::optional<PathView> prefix = path; prefix; prefix = prefix->removeLast()) {
         Type object = Type::anyObject();
-        object.setField(path.getFieldName(i), std::move(result));
+        object.setField(prefix->back(), std::move(result));
         result = unionType(prefixTypes, std::move(object));
     }
     return result;
 }
 }  // namespace
 
-Type traversePath(Type inputType, const FieldPath& path, PathSemantics semantics) {
+Type traversePath(Type inputType, PathView path, PathSemantics semantics) {
     switch (semantics) {
         case PathSemantics::kFieldPath:
-            return traverseFieldPath(std::move(inputType), path, 0);
+            return traverseFieldPath(std::move(inputType), path);
         case PathSemantics::kOther:
             // Not modelled.
             return Type::any();
@@ -396,11 +396,8 @@ Type traversePath(Type inputType, const FieldPath& path, PathSemantics semantics
     MONGO_UNREACHABLE_TASSERT(13597800);
 }
 
-Type narrowPath(Type inputType,
-                const FieldPath& path,
-                PathSemantics semantics,
-                Type constraint,
-                bool assumeTrue) {
+Type narrowPath(
+    Type inputType, PathView path, PathSemantics semantics, Type constraint, bool assumeTrue) {
     // A document which cannot exist cannot be narrowed any further.
     if (inputType.isNever()) {
         return inputType;

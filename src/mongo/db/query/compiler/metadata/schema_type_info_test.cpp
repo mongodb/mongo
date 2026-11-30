@@ -120,8 +120,10 @@ TEST(SchemaTypeInfoTest, CanPathBeArrayIsTrueByDefault) {
 }
 
 TEST(SchemaTypeInfoTest, CanPathBeArrayWithEmptyPath) {
-    ASSERT_FALSE(SchemaTypeInfo().canPathBeArray(FieldRef("")));
+    ASSERT_TRUE(SchemaTypeInfo().canPathBeArray(FieldRef("")));
     ASSERT_FALSE(SchemaTypeInfo(Type::never()).canPathBeArray(FieldRef("")));
+    SchemaTypeInfo known(Type::object({{"", Type(BSONType::string, Extent::kAll)}}, Open::kNo));
+    ASSERT_FALSE(known.canPathBeArray(FieldRef("")));
 }
 
 TEST(SchemaTypeInfoTest, CanPathBeArrayWithUnusualFieldNames) {
@@ -298,9 +300,10 @@ TEST(CollectionSchemaCheckerTest, EachCheckerTracksItsOwnNamespaceIndependently)
     second.uassertIfInvalidatedAndSyncSchema(constrained, otherNss);
 }
 
-TEST(SchemaTypeInfoTest, GetPathTypeOfEmptyPathIsTheRootType) {
-    const Type root = Type::object({{"a", Type(BSONType::string, Extent::kAll)}}, Open::kYes);
-    ASSERT_TRUE(SchemaTypeInfo(root).getPathType(FieldRef("")) == root);
+TEST(SchemaTypeInfoTest, GetPathTypeOfEmptyPathIsTheEmptyField) {
+    const Type root = Type::object({{"", Type(BSONType::string, Extent::kAll)}}, Open::kYes);
+    ASSERT_TRUE(SchemaTypeInfo(root).getPathType(FieldRef("")) ==
+                Type(BSONType::string, Extent::kAll));
 }
 
 TEST(SchemaTypeInfoTest, GetPathTypeIsMissingWhenTheRootCoversNoObject) {

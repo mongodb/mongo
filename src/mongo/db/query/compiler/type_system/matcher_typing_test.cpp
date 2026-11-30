@@ -1432,7 +1432,7 @@ std::string narrowedDebugString(const std::string& query,
 }
 
 TEST(MatcherTypingTest, PathFilterSkipsPredicatesOnUnrelatedPaths) {
-    const PathFilter filter{FieldRef("x")};
+    const PathFilter filter{PathView("x")};
     for (auto query : {"{y: {$not: {$type: 'array'}}}",
                        "{xy: {$not: {$type: 'array'}}}",
                        "{'y.x': {$not: {$type: 'array'}}}"}) {
@@ -1440,20 +1440,29 @@ TEST(MatcherTypingTest, PathFilterSkipsPredicatesOnUnrelatedPaths) {
     }
 }
 
+TEST(MatcherTypingTest, PathFilterComparesEmptyPathComponents) {
+    for (auto query : {"{'a.': {$exists: true}}", "{'a..b': {$exists: true}}"}) {
+        const auto unfiltered = narrowedDebugString(query, Type::anyObject());
+        ASSERT_NE(unfiltered, "object") << query;
+        ASSERT_EQ(narrowedDebugString(query, PathFilter{PathView("a")}), unfiltered) << query;
+        ASSERT_EQ(narrowedDebugString(query, PathFilter{PathView("b")}), "object") << query;
+    }
+}
+
 TEST(MatcherTypingTest, PathFilterKeepsPredicatesOnPathAndItsPrefixes) {
-    const PathFilter filter{FieldRef("a.b"), true /*arraynessOnly*/};
+    const PathFilter filter{PathView("a.b"), true /*arraynessOnly*/};
     auto query = "{a: {$not: {$type: 'array'}}, 'a.b': {$not: {$type: 'array'}}}";
     ASSERT_EQ(narrowedDebugString(query, filter), narrowedDebugString(query, Type::anyObject()));
 }
 
 TEST(MatcherTypingTest, PathFilterSkipsPredicatesOnSiblingsOfDottedPath) {
-    const PathFilter filter{FieldRef("a.b")};
+    const PathFilter filter{PathView("a.b")};
     auto query = "{'a.b': {$not: {$type: 'array'}}, 'a.c': {$type: 'number'}}";
     ASSERT_EQ(narrowedDebugString(query, filter), "{a: ~(object|array(S))|{b: ~array, ...}, ...}");
 }
 
 TEST(MatcherTypingTest, PathFilterKeepsPredicatesOnSubpathsWhenSubfieldsAreNeeded) {
-    const PathFilter filter{FieldRef("x"), false /*arraynessOnly*/};
+    const PathFilter filter{PathView("x"), false /*arraynessOnly*/};
     auto query =
         "{x: {$not: {$type: 'array'}}, 'x.y': {$type: 'number'}, 'x.z': {$type: 'string'}}";
     ASSERT_EQ(narrowedDebugString(query, filter),
@@ -1461,21 +1470,21 @@ TEST(MatcherTypingTest, PathFilterKeepsPredicatesOnSubpathsWhenSubfieldsAreNeede
 }
 
 TEST(MatcherTypingTest, PathFilterSkipsSubpathPredicateWhichTraversesArrays) {
-    const PathFilter filter{FieldRef("x"), true /*arraynessOnly*/};
+    const PathFilter filter{PathView("x"), true /*arraynessOnly*/};
     auto query =
         "{x: {$not: {$type: 'array'}}, 'x.y': {$type: 'number'}, 'x.z': {$type: 'string'}}";
     ASSERT_EQ(narrowedDebugString(query, filter), "{x: ~array, ...}");
 }
 
 TEST(MatcherTypingTest, PathFilterSkipsSubpathPredicateWhoseLeafCanBeMissing) {
-    const PathFilter filter{FieldRef("x"), true /*arraynessOnly*/};
+    const PathFilter filter{PathView("x"), true /*arraynessOnly*/};
     ASSERT_EQ(narrowedDebugString("{'x.y': {$not: {$type: 'array'}}}", filter), "object");
     ASSERT_EQ(narrowedDebugString("{'x.y': {$exists: false}}", filter), "object");
     ASSERT_EQ(narrowedDebugString("{'x.y': {$type: 'number'}}", filter, false), "object");
 }
 
 TEST(MatcherTypingTest, PathFilterKeepsSubpathPredicateWithoutTraversalOnlyIfLeafCannotBeMissing) {
-    const PathFilter filter{FieldRef("x"), true /*arraynessOnly*/};
+    const PathFilter filter{PathView("x"), true /*arraynessOnly*/};
     const ElementPath traversed("x.y");
     const ElementPath notTraversed("x.y",
                                    ElementPath::LeafArrayBehavior::kTraverse,
@@ -1486,14 +1495,14 @@ TEST(MatcherTypingTest, PathFilterKeepsSubpathPredicateWithoutTraversalOnlyIfLea
 }
 
 TEST(MatcherTypingTest, PathFilterAppliesToInternalSchemaObjectMatch) {
-    const PathFilter filter{FieldRef("x"), true /*arraynessOnly*/};
+    const PathFilter filter{PathView("x"), true /*arraynessOnly*/};
     auto subpathQuery =
         "{'x.a': {$_internalSchemaObjectMatch: {b: {$_internalSchemaType: 'number'}}}}";
     ASSERT_EQ(
         narrowedDebugString(
             "{y: {$_internalSchemaObjectMatch: {b: {$_internalSchemaType: 'number'}}}}", filter),
         "object");
-    ASSERT_EQ(narrowedDebugString(subpathQuery, PathFilter{FieldRef("x")}),
+    ASSERT_EQ(narrowedDebugString(subpathQuery, PathFilter{PathView("x")}),
               "{x: {a: {b: number, ...}, ...}|array(S), ...}");
     ASSERT_EQ(narrowedDebugString(subpathQuery, filter), "object");
     ASSERT_EQ(narrowedDebugString(subpathQuery, filter, false), "object");
@@ -1504,7 +1513,7 @@ TEST(MatcherTypingTest, PathFilterAppliesToInternalSchemaObjectMatch) {
 }
 
 TEST(MatcherTypingTest, PathFilterTreatsSkippedPredicatesAsUnknown) {
-    const PathFilter filter{FieldRef("x")};
+    const PathFilter filter{PathView("x")};
     auto query = "{$or: [{x: {$type: 'number'}}, {y: {$type: 'string'}}]}";
     ASSERT_EQ(narrowedDebugString(query, filter), "object");
     ASSERT_EQ(narrowedDebugString(query, filter, false), "{x: ~(number|array(S)), ...}");
@@ -1514,11 +1523,11 @@ TEST(MatcherTypingTest, PathFilterTreatsSkippedPredicatesAsUnknown) {
 TEST(MatcherTypingTest, PathFilterIgnoresContradictionOnUnrelatedPath) {
     auto query = "{$and: [{y: {$exists: true}}, {y: {$exists: false}}]}";
     ASSERT_EQ(narrowedDebugString(query, Type::anyObject()), "never");
-    ASSERT_EQ(narrowedDebugString(query, PathFilter{FieldRef("x")}), "object");
+    ASSERT_EQ(narrowedDebugString(query, PathFilter{PathView("x")}), "object");
 }
 
 TEST(MatcherTypingTest, PathFilterKeepsPredicatesWithoutPath) {
-    const PathFilter filter{FieldRef("x"), true /*arraynessOnly*/};
+    const PathFilter filter{PathView("x"), true /*arraynessOnly*/};
     for (auto query : {"{$alwaysFalse: 1}", "{$expr: {$or: []}}"}) {
         ASSERT_EQ(narrowedDebugString(query, filter), "never") << query;
     }
@@ -1526,13 +1535,13 @@ TEST(MatcherTypingTest, PathFilterKeepsPredicatesWithoutPath) {
 
 TEST(MatcherTypingTest, PathFilterAppliesToExpr) {
     auto query = "{$expr: {$and: [{$eq: ['$x', 1]}, {$eq: ['$y', 'str']}, {$eq: ['$z', true]}]}}";
-    ASSERT_EQ(narrowedDebugString(query, PathFilter{FieldRef("x")}), "{x: number(S), ...}");
+    ASSERT_EQ(narrowedDebugString(query, PathFilter{PathView("x")}), "{x: number(S), ...}");
 }
 
 TEST(MatcherTypingTest, EmptyPathFilterKeepsEveryPredicate) {
     auto query = "{x: {$type: 'object'}, 'x.y': {$type: 'number'}, z: {$type: 'string'}}";
     for (bool arraynessOnly : {false, true}) {
-        ASSERT_EQ(narrowedDebugString(query, PathFilter{FieldRef(), arraynessOnly}),
+        ASSERT_EQ(narrowedDebugString(query, PathFilter{boost::none, arraynessOnly}),
                   narrowedDebugString(query, Type::anyObject()));
     }
 }
@@ -1553,7 +1562,7 @@ TEST(MatcherTypingTest, PathFilterAdmitsEveryDocumentMatcherLeavesPossible) {
         for (auto path : {"a", "a.b", "a.c", "a.0"}) {
             for (bool arraynessOnly : {false, true}) {
                 for (bool assumeTrue : {true, false}) {
-                    const PathFilter filter{FieldRef(path), arraynessOnly};
+                    const PathFilter filter{PathView(path), arraynessOnly};
                     const Type narrowed =
                         narrowType(Type::anyObject(), expr.get(), assumeTrue, filter);
                     for (const auto& document : documents) {

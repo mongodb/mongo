@@ -1342,23 +1342,23 @@ TEST(ExpressionTypingTest, PathFilterCanRefineFieldPath) {
         {"x", true, "x.y", Type::any(), false},
     };
     for (const auto& c : cases) {
-        const PathFilter filter{FieldRef(c.filterPath), c.arraynessOnly};
+        const PathFilter filter{PathView(c.filterPath), c.arraynessOnly};
         ASSERT_EQ(filter.canRefine(FieldPath(c.predicatePath), c.constraint), c.expected)
             << c.filterPath << " arraynessOnly " << c.arraynessOnly << " predicate on "
             << c.predicatePath << " " << c.constraint.toDebugString();
     }
-    const PathFilter emptyFilter{FieldRef(), true /*arraynessOnly*/};
+    const PathFilter emptyFilter{boost::none, true /*arraynessOnly*/};
     ASSERT_TRUE(emptyFilter.canRefine(FieldPath("a.b"), Type::any()));
 }
 
 TEST(ExpressionTypingTest, PathFilterSkipsComparisonsOnUnrelatedPaths) {
     auto expr = "{$and: [{$eq: ['$a', 1]}, {$eq: ['$b', 'str']}, {$eq: ['$b', true]}]}";
     ASSERT_EQ(narrowedDebugString(expr, Type::anyObject()), "never");
-    ASSERT_EQ(narrowedDebugString(expr, PathFilter{FieldRef("a")}), "{a: number(S), ...}");
+    ASSERT_EQ(narrowedDebugString(expr, PathFilter{PathView("a")}), "{a: number(S), ...}");
 }
 
 TEST(ExpressionTypingTest, PathFilterTreatsSkippedComparisonsAsUnknown) {
-    const PathFilter filter{FieldRef("x")};
+    const PathFilter filter{PathView("x")};
     ASSERT_EQ(narrowedDebugString("{$or: [{$eq: ['$x', null]}, {$eq: ['$y', 'str']}]}", filter),
               "object");
     ASSERT_EQ(
@@ -1370,7 +1370,7 @@ TEST(ExpressionTypingTest, PathFilterTreatsSkippedComparisonsAsUnknown) {
 }
 
 TEST(ExpressionTypingTest, PathFilterKeepsSubpathComparisonsOnlyIfLeafCannotBeArray) {
-    const PathFilter filter{FieldRef("x"), true /*arraynessOnly*/};
+    const PathFilter filter{PathView("x"), true /*arraynessOnly*/};
     ASSERT_EQ(narrowedDebugString("{$eq: ['$x.y', 1]}", filter), "{x: {y: number(S), ...}, ...}");
     ASSERT_EQ(narrowedDebugString("{$ne: ['$x.y', null]}", filter), "object");
     ASSERT_EQ(narrowedDebugString("{$ne: ['$x.y', null]}", filter, false),
@@ -1384,7 +1384,7 @@ TEST(ExpressionTypingTest, PathFilterNarrowsOnlyTheFilteredOperandOfFieldCompari
         openObject({{"x", allValues(BSONType::numberInt)},
                     {"y", unionType(allValues(BSONType::numberInt), allValues(BSONType::string))}});
     ASSERT_EQ(narrowType(input, expr.get(), true).toDebugString(), "{x: int(S), y: int(S), ...}");
-    ASSERT_EQ(narrowType(input, expr.get(), true, PathFilter{FieldRef("x")}).toDebugString(),
+    ASSERT_EQ(narrowType(input, expr.get(), true, PathFilter{PathView("x")}).toDebugString(),
               "{x: int(S), y: int|string, ...}");
 }
 
@@ -1393,7 +1393,7 @@ TEST(ExpressionTypingTest, PathFilterLosesOperandTypesInferredFromSkippedCompari
     // The type of 'y' is not narrowed, so the comparison of 'x' with 'y' carries no information.
     auto expr = "{$and: [{$eq: ['$y', 1]}, {$eq: ['$x', '$y']}]}";
     ASSERT_EQ(narrowedDebugString(expr, Type::anyObject()), "{x: number(S), y: number(S), ...}");
-    ASSERT_EQ(narrowedDebugString(expr, PathFilter{FieldRef("x")}), "object");
+    ASSERT_EQ(narrowedDebugString(expr, PathFilter{PathView("x")}), "object");
 }
 
 TEST(ExpressionTypingTest, PathFilterPreservesEvaluationResults) {
@@ -1407,7 +1407,7 @@ TEST(ExpressionTypingTest, PathFilterPreservesEvaluationResults) {
         auto expr = parseExpr(fromjson(spec), *expCtx);
         for (auto path : {"a", "a.b", "a.c", "c"}) {
             for (bool arraynessOnly : {false, true}) {
-                const PathFilter filter{FieldRef(path), arraynessOnly};
+                const PathFilter filter{PathView(path), arraynessOnly};
                 const auto narrowedTrue = narrowType(Type::anyObject(), expr.get(), true, filter);
                 const auto narrowedFalse = narrowType(Type::anyObject(), expr.get(), false, filter);
                 for (const auto& bson : corpus) {

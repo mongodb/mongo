@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "mongo/db/field_ref.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 
@@ -56,13 +55,13 @@ public:
      * Returns whether any component of 'path' could be an array, according to '_rootType'.
      * A path whose traversal is not modelled by '_rootType' is conservatively treated as an array.
      */
-    bool canPathBeArray(const FieldRef& path) const;
+    bool canPathBeArray(pipeline::type_system::PathView path) const;
 
     /**
      * Returns the inferred type of the value at 'path'. A path that traverses a possible array is
      * not modelled and yields 'any'; a path through a non-object yields 'missing'.
      */
-    pipeline::type_system::Type getPathType(const FieldRef& path) const;
+    pipeline::type_system::Type getPathType(pipeline::type_system::PathView path) const;
 
 private:
     friend struct CollectionSchemaChecker;

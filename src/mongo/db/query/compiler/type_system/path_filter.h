@@ -3,20 +3,21 @@
 
 #pragma once
 
-#include "mongo/db/field_ref.h"
+#include "mongo/db/query/compiler/type_system/path_view.h"
 #include "mongo/db/query/compiler/type_system/type.h"
+
+#include <boost/optional.hpp>
 
 namespace mongo {
 class ElementPath;
-class FieldPath;
 }  // namespace mongo
 
 namespace mongo::pipeline::type_system {
 
-/// Restricts narrowing to predicates which may narrow the type of the specified path. An empty path
+/// Restricts narrowing to predicates which may narrow the type of the specified path. No path
 /// denotes that we want to narrow every predicate.
 struct PathFilter {
-    FieldRef path;
+    boost::optional<PathView> path;
     /// Special case for when we only care about whether 'path' can have arrays in it. This allows
     /// us to filter out more predicates.
     bool arraynessOnly = false;
@@ -27,7 +28,7 @@ struct PathFilter {
 
     /// Returns true if a predicate requiring 'predicatePath' to evaluate to a value of
     /// 'constraint', following ExpressionFieldPath semantics, can refine the type of 'path'.
-    bool canRefine(const FieldPath& predicatePath, const Type& constraint) const;
+    bool canRefine(PathView predicatePath, const Type& constraint) const;
 };
 
 }  // namespace mongo::pipeline::type_system

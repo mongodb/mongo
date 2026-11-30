@@ -3,6 +3,7 @@
 
 #include "mongo/db/query/compiler/dependency_analysis/pipeline_dependency_graph.h"
 
+#include "mongo/bson/bson_depth.h"
 #include "mongo/bson/bsontypes.h"
 #include "mongo/bson/json.h"
 #include "mongo/db/exec/document_value/document.h"
@@ -27,7 +28,6 @@
 #include <utility>
 #include <vector>
 
-#include <absl/strings/str_split.h>
 #include <boost/optional.hpp>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
@@ -473,13 +473,9 @@ void updateMetadataForType(FieldMetadata& metadata, const Type& type) {
     metadata.canFieldBeArray &= type.hasType(BSONType::array);
 }
 
-/// Returns an iterator consisting of the individual path components that make up 'path'.
-auto splitPath(PathRef path) {
-    return absl::StrSplit(path, absl::ByChar('.'));
-}
-
 /**
  * Extracts the remaining suffix from a dotted path string after skipping 'count' path components.
+ * To be done(SERVER-137643): Change to use PathView.
  */
 std::string_view skipPathComponents(std::string_view path, size_t count) {
     size_t pos = 0;
@@ -514,6 +510,7 @@ std::string_view takePathComponents(std::string_view path, size_t count) {
  * - a -> ""
  * - a.b -> "a"
  * - a.b.c -> "a.b"
+ * To be done(SERVER-137643): Change to use PathView.
  */
 std::string_view getPathPrefix(std::string_view path) {
     if (auto idx = path.rfind('.'); idx != std::string::npos) {
@@ -595,8 +592,9 @@ struct PathMatch {
         return prefix.empty() ? field.fieldId : prefix.front();
     }
 
-    PathRef suffix() const {
-        return skipPathComponents(path, prefix.size() + 1);
+    // To be done(SERVER-137643): Change to use PathView.
+    std::string_view suffix() const {
+        return skipPathComponents(path.fullPath(), prefix.size() + 1);
     }
 
     ParsedPathView parsedSuffix() const {
@@ -604,7 +602,7 @@ struct PathMatch {
     }
 
     /// The full path. Not owned here.
-    PathRef path;
+    PathView path;
     /// The full parsed path. Owned here.
     ParsedPath parsedPath;
     /// The stage that last defined matching field.
@@ -629,14 +627,15 @@ namespace {
 /// Wrapper for the PathArrayness API passed into the graph as CanPathBeArray.
 struct CanPathBeArrayForNss {
     bool operator()(std::string_view path, const NamespaceString& nss) const {
-        return expCtx.canPathBeArrayForNss(FieldRef(path), nss);
+        auto fieldPath = fieldPathWithValidationStatus(std::string(path));
+        return !fieldPath.isOK() || expCtx.canPathBeArrayForNss(fieldPath.getValue(), nss);
     }
     ExpressionContext& expCtx;
 };
 
 struct GetTypeFromSchemaForNss {
     ts::Type operator()(std::string_view path, const NamespaceString& nss) const {
-        return expCtx.getTypeFromSchemaForNss(FieldRef(path), nss);
+        return expCtx.getTypeFromSchemaForNss(path, nss);
     }
     ExpressionContext& expCtx;
 };
@@ -697,22 +696,36 @@ private:
 }  // namespace
 
 namespace {
+/// Returns whether 'path' would pass FieldPath validation.
+/// TODO(SERVER-140403): Remove this.
+bool isValidFieldPath(PathView path) {
+    if (path.fullPath().empty()) {
+        return false;
+    }
+    size_t numComponents = 0;
+    for (std::string_view component : path.components()) {
+        if (++numComponents > BSONDepth::getMaxAllowableDepth()) {
+            return false;
+        }
+        if (!FieldPath::validateFieldName(component).isOK()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Returns the type of the given path in a value of the given type, when traversed following the
 /// semantics of an ExpressionFieldPath. If the given path is not a valid FieldPath, returns `any`.
-Type resolvePathType(Type type, PathRef path) {
-    if (path.empty()) {
-        return type;
-    }
-    auto fieldPath = fieldPathWithValidationStatus(std::string(path));
-    if (!fieldPath.isOK()) {
+Type resolvePathType(Type type, PathView path) {
+    if (!isValidFieldPath(path)) {
         return Type::any();
     }
     return ts::expression::traversePath(
-        std::move(type), fieldPath.getValue(), ts::expression::PathSemantics::kFieldPath);
+        std::move(type), path, ts::expression::PathSemantics::kFieldPath);
 }
 
 /// Returns the type of a non-array value which holds no array along the dotted 'path' below it.
-Type nonArrayPathType(PathRef path) {
+Type nonArrayPathType(std::string_view path) {
     Type type = ts::complement(Type(BSONType::array, ts::Extent::kAll));
     if (!path.empty()) {
         type.setField(takePathComponents(path, 1), nonArrayPathType(skipPathComponents(path, 1)));
@@ -732,12 +745,12 @@ public:
     }
 
     boost::intrusive_ptr<mongo::DocumentSource> getPrevModifyingStage(const DocumentSource* ds,
-                                                                      PathRef path) const {
+                                                                      PathView path) const {
         return getPrevModifyingStage(lookupPath(ds, path));
     }
 
     DeclaringStageResult getPrevModifyingStageIncludingSubpipelines(const DocumentSource* ds,
-                                                                    PathRef path) const {
+                                                                    PathView path) const {
         auto match = lookupPath(ds, path);
         // If the field is shadowed by a stage with a sub-pipeline (e.g. $lookup),
         // resolve the remaining suffix path against the sub-pipeline's graph.
@@ -759,7 +772,7 @@ public:
         return {{getPrevModifyingStage(match)}};
     }
 
-    bool canPathBeArray(const DocumentSource* ds, PathRef path) const {
+    bool canPathBeArray(const DocumentSource* ds, PathView path) const {
         const auto match = lookupPath(ds, path);
         if constexpr (kDebugBuild) {
             verifyTypeAndArraynessConsistency(match);
@@ -767,7 +780,7 @@ public:
         return canPathBeArray(match);
     }
 
-    boost::optional<Value> getConstant(const DocumentSource* ds, PathRef path) const {
+    boost::optional<Value> getConstant(const DocumentSource* ds, PathView path) const {
         auto match = lookupPath(ds, path);
         const auto [fieldId, type] = match.field;
 
@@ -816,7 +829,7 @@ public:
         return type;
     }
 
-    Type getType(const DocumentSource* ds, PathRef path) const {
+    Type getType(const DocumentSource* ds, PathView path) const {
         const auto match = lookupPath(ds, path);
         if constexpr (kDebugBuild) {
             verifyTypeAndArraynessConsistency(match);
@@ -824,15 +837,15 @@ public:
         return getType(match);
     }
 
-    Type getPathType(const DocumentSource* ds, PathRef path) const {
+    Type getPathType(const DocumentSource* ds, PathView path) const {
         // Empty path components (e.g. "a..b") are not supported in ExpressionFieldPath.
         // They are supported in match expressions but we need to return a type that's correct under
         // all path semantics.
-        if (!fieldPathWithValidationStatus(std::string(path)).isOK()) {
+        if (!isValidFieldPath(path)) {
             return Type::any();
         }
         Type docType = getDocumentType(lookupPath(ds, path), false /*arraynessOnly*/);
-        return Type(ts::getPathType(docType, FieldRef(path)).getTypeSet());
+        return Type(ts::getPathType(docType, path).getTypeSet());
     }
 
     /**
@@ -842,7 +855,7 @@ public:
      */
     template <std::predicate<const DocumentSourceMatch&, StageId> Callback>
     void forEachPossiblyNarrowingStage(const DocumentSource* ds,
-                                       PathRef path,
+                                       PathView path,
                                        const Callback& cb) const {
         forEachPossiblyNarrowingStage(lookupPath(ds, path), cb);
     }
@@ -960,13 +973,13 @@ public:
         return canBeMissing ? nullptr : graph;
     }
 
-    FieldOrigin resolveFieldOrigin(const DocumentSource* ds, PathRef path) const {
+    FieldOrigin resolveFieldOrigin(const DocumentSource* ds, PathView path) const {
         auto match = lookupPath(ds, path);
         const auto& prefix = match.prefix;
         const auto [fieldId, type] = match.field;
 
         if (type == FieldMatchType::kBaseDocument) {
-            return {FieldOriginKind::kBaseDocument, nullptr, std::string(path)};
+            return {FieldOriginKind::kBaseDocument, nullptr, std::string(path.fullPath())};
         }
 
         StageId declaringStageId = _scopes[_fields[fieldId].declaringScope].stage;
@@ -980,7 +993,7 @@ public:
 
         // Helper to check if the prefix can be array. Used when resolving {$set: {a: '$b.c'}}
         // we want to ensure 'b' is non-array (array traversal).
-        auto canPrefixRequireArrayTraversal = [&](PathRef path) {
+        auto canPrefixRequireArrayTraversal = [&](std::string_view path) {
             if (auto prefix = getPathPrefix(path); !prefix.empty()) {
                 return canPathBeArray(declaringStage.get(), prefix);
             }
@@ -1043,7 +1056,7 @@ public:
             return true;
         }
 
-        PathRef prefix = getPathPrefix(*oldPath);
+        std::string_view prefix = getPathPrefix(*oldPath);
         return !prefix.empty() && canPathBeArray(ds, prefix);
     }
 
@@ -1052,7 +1065,9 @@ public:
      * document path 'docPath'.
      */
     template <typename Callback>
-    void forEachBaseDocumentFieldAlias(ScopeId scopeId, PathRef docPath, const Callback& cb) const {
+    void forEachBaseDocumentFieldAlias(ScopeId scopeId,
+                                       PathView docPath,
+                                       const Callback& cb) const {
         auto parsedDocPath = parsePath(docPath);
         forEachFieldBreadthFirst(
             scopeId, [&](FieldId fieldId, const FieldList& prefix, const ParsedPath& fieldPath) {
@@ -1070,13 +1085,14 @@ public:
                 if (canCollectionFieldPrefixBeArray(*alias) && canRenamePrefixBeArray(fieldId)) {
                     return FieldVisit::kContinue;
                 }
-                cb(buildDottedPath(fieldPath, skipPathComponents(docPath, alias->size())));
+                cb(buildDottedPath(fieldPath,
+                                   skipPathComponents(docPath.fullPath(), alias->size())));
                 return FieldVisit::kContinue;
             });
     }
 
     boost::optional<FieldPath> getBaseDocumentFieldAlias(const DocumentSource* ds,
-                                                         PathRef docPath) const {
+                                                         PathView docPath) const {
         auto stageId = getPreviousStageId(ds);
         if (!stageId) {
             return boost::none;
@@ -1100,7 +1116,8 @@ public:
         return FieldPath(bestPrefixAlias.second);
     }
 
-    OrderedPathSet getAllBaseDocumentFieldAliases(const DocumentSource* ds, PathRef docPath) const {
+    OrderedPathSet getAllBaseDocumentFieldAliases(const DocumentSource* ds,
+                                                  PathView docPath) const {
         auto stageId = getPreviousStageId(ds);
         if (!stageId) {
             return {};
@@ -1201,7 +1218,7 @@ private:
             LOGV2_ERROR(13796302,
                         "Checking type and arrayness consistency",
                         "ns"_attr = _mainNss,
-                        "path"_attr = match.path,
+                        "path"_attr = match.path.fullPath(),
                         "pathType"_attr = pathType.toDebugString(),
                         "canPathBeArray"_attr = canBeArray,
                         "typeCanBeArray"_attr = typeCanBeArray);
@@ -1223,7 +1240,7 @@ private:
                     5,
                     "Returning arrayness for path",
                     "ns"_attr = _mainNss,
-                    "path"_attr = match.path,
+                    "path"_attr = match.path.fullPath(),
                     "origin"_attr = formatPathOrigin(match),
                     "canPathBeArray"_attr = canBeArray);
         return canBeArray;
@@ -1278,7 +1295,7 @@ private:
                     // array even if the leaf is missing.
                     canPrefixContainArrays(prefix);
             case FieldMatchType::kBaseDocument:
-                return canCollectionFieldBeArray(match.path);
+                return canCollectionFieldBeArray(match.path.fullPath());
         }
 
         MONGO_UNREACHABLE_TASSERT(12266805);
@@ -1292,7 +1309,7 @@ private:
                     5,
                     "Returning type for path",
                     "ns"_attr = _mainNss,
-                    "path"_attr = pathMatch.path,
+                    "path"_attr = pathMatch.path.fullPath(),
                     "origin"_attr = formatPathOrigin(pathMatch),
                     "pathType"_attr = pathType.toDebugString());
         return pathType;
@@ -1326,13 +1343,13 @@ private:
                     5,
                     "Type before match narrowing",
                     "ns"_attr = _mainNss,
-                    "path"_attr = pathMatch.path,
+                    "path"_attr = pathMatch.path.fullPath(),
                     "origin"_attr = formatPathOrigin(pathMatch),
                     "pathType"_attr = resolvePathType(rootType, pathMatch.path).toDebugString());
         if (rootType.isNever() || !_collectionMetadata.isPipelineTypeInferenceEnabled()) {
             return rootType;
         }
-        const ts::PathFilter pathFilter{FieldRef(pathMatch.path), arraynessOnly};
+        const ts::PathFilter pathFilter{pathMatch.path, arraynessOnly};
         forEachPossiblyNarrowingStage(
             pathMatch, [&](const DocumentSourceMatch& match, StageId matchId) {
                 rootType = ts::narrowType(
@@ -1341,7 +1358,7 @@ private:
                             5,
                             "Type after match narrowing",
                             "ns"_attr = _mainNss,
-                            "path"_attr = pathMatch.path,
+                            "path"_attr = pathMatch.path.fullPath(),
                             "origin"_attr = formatPathOrigin(pathMatch),
                             "pathType"_attr =
                                 resolvePathType(rootType, pathMatch.path).toDebugString(),
@@ -1385,7 +1402,7 @@ private:
         };
 
         const auto& prefix = match.prefix;
-        std::vector<std::string_view> components = splitPath(match.path);
+        std::vector<std::string_view> components = match.path.components();
         auto leafName = components[match.prefix.size()];
         Type currentType = objectWithField(leafName, leafType);
 
@@ -1450,10 +1467,10 @@ private:
                 fieldType = getFieldTypeFromMetadata(pathMatch.field.fieldId);
                 break;
             case FieldMatchType::kBaseDocument: {
-                auto rootType = getDocumentTypeFromCollection(pathMatch.path);
+                auto rootType = getDocumentTypeFromCollection(pathMatch.path.fullPath());
                 fieldType = resolvePathType(
                     std::move(rootType),
-                    takePathComponents(pathMatch.path, pathMatch.prefix.size() + 1));
+                    takePathComponents(pathMatch.path.fullPath(), pathMatch.prefix.size() + 1));
                 break;
             }
         }
@@ -1473,11 +1490,11 @@ private:
      * Returns the document type of the collection holding the matched path, with arrays removed
      * where the collection's path arrayness proves them absent.
      */
-    Type getDocumentTypeFromCollection(PathRef path) const {
-        const PathRef topLevelField = takePathComponents(path, 1);
+    Type getDocumentTypeFromCollection(std::string_view path) const {
+        const std::string_view topLevelField = takePathComponents(path, 1);
         Type rootType = Type::anyObject();
         rootType.setField(topLevelField, getTypeFromSchema(topLevelField));
-        if (!rootType.canPathBeArray(FieldRef(path))) {
+        if (!rootType.canPathBeArray(path)) {
             return rootType;
         }
         return ts::intersectType(std::move(rootType), getConstraintFromPathArrayness(path));
@@ -1486,7 +1503,7 @@ private:
     /**
      * Returns a Type encoding the PathArrayness information for the given path.
      */
-    Type getConstraintFromPathArrayness(PathRef path) const {
+    Type getConstraintFromPathArrayness(std::string_view path) const {
         // Probe prefixes, until we exhaust the path.
         // For 'a.b.c', check 'a.b.c' then 'a.b', then 'a'.
         for (;; path = getPathPrefix(path)) {
@@ -1972,7 +1989,7 @@ private:
     /// Looks up `path` at the input of `ds`. Similar to `lookupField()`, but returns the full path
     /// (i.e. both the matched prefix and the suffix if the field was shadowed). See the comment on
     /// `PathMatch` for more.
-    PathMatch lookupPath(const DocumentSource* ds, PathRef path, ParsedPath parsedPath) const {
+    PathMatch lookupPath(const DocumentSource* ds, PathView path, ParsedPath parsedPath) const {
         StageId stageId = getPreviousStageId(ds);
         PathMatch result{path, std::move(parsedPath), stageId, FieldMatch::baseDocument()};
         if (stageId) {
@@ -1981,7 +1998,7 @@ private:
         return result;
     }
 
-    PathMatch lookupPath(const DocumentSource* ds, PathRef path) const {
+    PathMatch lookupPath(const DocumentSource* ds, PathView path) const {
         return lookupPath(ds, path, parsePath(path));
     }
 
@@ -2103,7 +2120,7 @@ private:
         return value;
     }
 
-    bool canCollectionFieldBeArray(PathRef path) const {
+    bool canCollectionFieldBeArray(std::string_view path) const {
         const bool canBeArray = _collectionMetadata.canPathBeArray(path, _mainNss);
         LOGV2_DEBUG(13907006,
                     5,
@@ -2152,6 +2169,7 @@ private:
 
     /**
      * Joins the given parsed path and the given suffix by '.'.
+     * To be done(SERVER-137643): Change to use PathView.
      */
     std::string buildDottedPath(const ParsedPath& path, std::string_view suffix = {}) const {
         str::stream ss;
@@ -2783,9 +2801,9 @@ private:
     /**
      * Interns the path components and returns a list of string IDs.
      */
-    ParsedPath internPath(PathRef path) {
+    ParsedPath internPath(PathView path) {
         ParsedPath vec;
-        for (auto s : splitPath(path)) {
+        for (auto s : path.components()) {
             vec.push_back(_strings.intern({s.begin(), s.end()}));
         }
         return vec;
@@ -2795,9 +2813,9 @@ private:
      * Maps the path components to the interned strings.
      * Unknown components are replaced with NoStringId.
      */
-    ParsedPath parsePath(PathRef path) const {
+    ParsedPath parsePath(PathView path) const {
         ParsedPath vec;
-        for (auto s : splitPath(path)) {
+        for (auto s : path.components()) {
             auto id = _strings.lookup({s.begin(), s.end()});
             vec.push_back(id);
         }
@@ -2866,37 +2884,37 @@ DependencyGraph::DependencyGraph(DependencyGraph&&) noexcept = default;
 DependencyGraph& DependencyGraph::operator=(DependencyGraph&&) noexcept = default;
 
 boost::intrusive_ptr<mongo::DocumentSource> DependencyGraph::getPrevModifyingStage(
-    const DocumentSource* ds, PathRef path) const {
+    const DocumentSource* ds, PathView path) const {
     return _impl->getPrevModifyingStage(ds, path);
 }
 
 DeclaringStageResult DependencyGraph::getPrevModifyingStageIncludingSubpipelines_forTest(
-    const DocumentSource* ds, PathRef path) const {
+    const DocumentSource* ds, PathView path) const {
     return _impl->getPrevModifyingStageIncludingSubpipelines(ds, path);
 }
 
-bool DependencyGraph::canPathBeArray(const DocumentSource* ds, PathRef path) const {
+bool DependencyGraph::canPathBeArray(const DocumentSource* ds, PathView path) const {
     return _impl->canPathBeArray(ds, path);
 }
 
-boost::optional<Value> DependencyGraph::getConstant(const DocumentSource* ds, PathRef path) const {
+boost::optional<Value> DependencyGraph::getConstant(const DocumentSource* ds, PathView path) const {
     return _impl->getConstant(ds, path);
 }
 
-ts::Type DependencyGraph::getType(const DocumentSource* ds, PathRef path) const {
+ts::Type DependencyGraph::getType(const DocumentSource* ds, PathView path) const {
     return _impl->getType(ds, path);
 }
 
-ts::Type DependencyGraph::getPathType(const DocumentSource* ds, PathRef path) const {
+ts::Type DependencyGraph::getPathType(const DocumentSource* ds, PathView path) const {
     return _impl->getPathType(ds, path);
 }
 
-ts::Type DependencyGraph::getType_forTest(const DocumentSource* ds, PathRef path) const {
+ts::Type DependencyGraph::getType_forTest(const DocumentSource* ds, PathView path) const {
     return getType(ds, path);
 }
 
 std::vector<const DocumentSource*> DependencyGraph::getPossiblyNarrowingStages_forTest(
-    const DocumentSource* ds, PathRef path) const {
+    const DocumentSource* ds, PathView path) const {
     std::vector<const DocumentSource*> result;
     _impl->forEachPossiblyNarrowingStage(ds, path, [&](const DocumentSourceMatch& match, StageId) {
         result.push_back(&match);
@@ -2909,17 +2927,17 @@ const DependencyGraph* DependencyGraph::getSubpipelineGraph(const DocumentSource
     return _impl->getSubpipelineGraph(ds);
 }
 
-FieldOrigin DependencyGraph::resolveFieldOrigin(const DocumentSource* ds, PathRef path) const {
+FieldOrigin DependencyGraph::resolveFieldOrigin(const DocumentSource* ds, PathView path) const {
     return _impl->resolveFieldOrigin(ds, path);
 }
 
 boost::optional<FieldPath> DependencyGraph::getBaseDocumentFieldAlias(
-    const DocumentSource* ds, PathRef baseDocumentPath) const {
+    const DocumentSource* ds, PathView baseDocumentPath) const {
     return _impl->getBaseDocumentFieldAlias(ds, baseDocumentPath);
 }
 
 OrderedPathSet DependencyGraph::getAllBaseDocumentFieldAliases_forTest(
-    const DocumentSource* ds, PathRef baseDocumentPath) const {
+    const DocumentSource* ds, PathView baseDocumentPath) const {
     return _impl->getAllBaseDocumentFieldAliases(ds, baseDocumentPath);
 }
 
@@ -3106,7 +3124,7 @@ private:
         return fmt::format("scope:{}", _orderedScopeIds.get(scopeId).value);
     }
 
-    std::string formatField(PathRef name, FieldId fieldId) const {
+    std::string formatField(std::string_view name, FieldId fieldId) const {
         return fmt::format("{}:{}", name, _orderedFieldIds.get(fieldId).value);
     }
 

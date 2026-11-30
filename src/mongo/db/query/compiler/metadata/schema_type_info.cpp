@@ -20,11 +20,11 @@ void SchemaTypeInfo::populateFromValidator(const MatchExpression* validator) {
     _rootType = narrowType(Type::anyObject(), validator, /*assumeTrue=*/true);
 }
 
-bool SchemaTypeInfo::canPathBeArray(const FieldRef& path) const {
+bool SchemaTypeInfo::canPathBeArray(PathView path) const {
     return _rootType.canPathBeArray(path);
 }
 
-Type SchemaTypeInfo::getPathType(const FieldRef& path) const {
+Type SchemaTypeInfo::getPathType(PathView path) const {
     return pipeline::type_system::getPathType(_rootType, path);
 }
 

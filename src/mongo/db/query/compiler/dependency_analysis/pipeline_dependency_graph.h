@@ -8,6 +8,7 @@
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/field_path.h"
 #include "mongo/db/query/compiler/dependency_analysis/dependencies.h"
+#include "mongo/db/query/compiler/type_system/path_view.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
@@ -26,11 +27,7 @@ class NamespaceString;
 
 namespace mongo::pipeline::dependency_graph {
 
-/**
- * A dot-separated field path. Every component is interpreted as a field name and never as an
- * array index.
- */
-using PathRef = std::string_view;
+using PathView = type_system::PathView;
 
 /**
  * Callback used to query whether a path from the input of the pipeline (i.e. the base collection)
@@ -211,7 +208,7 @@ public:
      * querying for field "b.x" after this stage will return the $lookup, NOT the $set.
      */
     boost::intrusive_ptr<mongo::DocumentSource> getPrevModifyingStage(const DocumentSource* stage,
-                                                                      PathRef path) const;
+                                                                      PathView path) const;
 
     /**
      * Like getPrevModifyingStage, but additionally records the chain of intermediate sub-pipeline
@@ -224,14 +221,14 @@ public:
      * comes from the sub-pipeline's input).
      */
     DeclaringStageResult getPrevModifyingStageIncludingSubpipelines_forTest(
-        const DocumentSource* stage, PathRef path) const;
+        const DocumentSource* stage, PathView path) const;
 
     /**
      * Returns false if the path as seen at the input of 'stage' can be proven to not be an array.
      * Returns true otherwise. If 'stage' is nullptr, the path is evaluated as it appears at the end
      * of the pipeline.
      */
-    bool canPathBeArray(const DocumentSource* stage, PathRef path) const;
+    bool canPathBeArray(const DocumentSource* stage, PathView path) const;
 
     /**
      * Returns the constant value of 'path' visible to 'stage' (i.e., as it appears in the input
@@ -243,7 +240,7 @@ public:
      * not statically known, which includes the case where resolving the path would have to
      * traverse an array element.
      */
-    boost::optional<Value> getConstant(const DocumentSource* stage, PathRef path) const;
+    boost::optional<Value> getConstant(const DocumentSource* stage, PathView path) const;
 
     /**
      * Returns the type of the path at the input of 'stage'. If 'stage' is nullptr, the path is
@@ -253,19 +250,19 @@ public:
      * Document::getNestedField(). The returned type is not nested, i.e., if it's an object, it will
      * not describe the shape of the object.
      */
-    type_system::Type getPathType(const DocumentSource* stage, PathRef path) const;
+    type_system::Type getPathType(const DocumentSource* stage, PathView path) const;
 
     /**
      * Returns the result of getType(). Only used for testing.
      */
-    type_system::Type getType_forTest(const DocumentSource* stage, PathRef path) const;
+    type_system::Type getType_forTest(const DocumentSource* stage, PathView path) const;
 
     /**
      * Returns the stages we run type inference on when getType() is called for the given stage and
      * path.
      */
     std::vector<const DocumentSource*> getPossiblyNarrowingStages_forTest(
-        const DocumentSource* stage, PathRef path) const;
+        const DocumentSource* stage, PathView path) const;
 
     /**
      * Returns the dependency graph for the sub-pipeline of the given stage (e.g. $lookup,
@@ -294,13 +291,13 @@ public:
      *    'p.q' resolves to 'p.q.x', which is longer than 'r' and 's', and 'r' wins.
      */
     boost::optional<FieldPath> getBaseDocumentFieldAlias(const DocumentSource* stage,
-                                                         PathRef baseDocumentPath) const;
+                                                         PathView baseDocumentPath) const;
 
     /**
      * Like 'getBaseDocumentFieldAlias', but returns every aliasing path rather than the shortest.
      */
     OrderedPathSet getAllBaseDocumentFieldAliases_forTest(const DocumentSource* stage,
-                                                          PathRef baseDocumentPath) const;
+                                                          PathView baseDocumentPath) const;
 
     /**
      * Resolves 'path', as seen at the input of 'stage', back by a single hop toward its origin.
@@ -308,7 +305,7 @@ public:
      *
      * See FieldOrigin for more information.
      */
-    FieldOrigin resolveFieldOrigin(const DocumentSource* stage, PathRef path) const;
+    FieldOrigin resolveFieldOrigin(const DocumentSource* stage, PathView path) const;
 
     /**
      * Invalidate and recompute the graph from the stage pointed to by 'stageIt' onwards. If
@@ -396,7 +393,7 @@ private:
      * same type the matcher sees for 'path', since the matcher's array traversal semantics are
      * different in some cases.
      */
-    type_system::Type getType(const DocumentSource* stage, PathRef path) const;
+    type_system::Type getType(const DocumentSource* stage, PathView path) const;
 
     class Impl;
     std::unique_ptr<Impl> _impl;
