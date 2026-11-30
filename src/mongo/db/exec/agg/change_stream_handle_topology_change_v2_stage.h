@@ -259,6 +259,13 @@ public:
     void advancePostBatchResumeToken(const Document& event);
 
     /**
+     * Returns the cluster time of the results merger's current high water mark: the minimum
+     * promised cluster time across the merged shard cursors, so every record at or below it has
+     * already been delivered from every shard.
+     */
+    Timestamp getMergePosition() const;
+
+    /**
      * Extracts the cluster timestamp from the input document, via the '_id' field.
      * Requires the document to contain an '_id' field with the proper contents.
      */

@@ -966,6 +966,10 @@ void ChangeStreamHandleTopologyChangeV2Stage::advancePostBatchResumeToken(const 
     getSourceStage()->setHighWaterMark(event.metadata().getSortKey().getDocument().toBson());
 }
 
+Timestamp ChangeStreamHandleTopologyChangeV2Stage::getMergePosition() const {
+    return _params->cursorManager->getTimestampFromCurrentHighWaterMark();
+}
+
 boost::optional<DocumentSource::GetNextResult>
 ChangeStreamHandleTopologyChangeV2Stage::runGetNextStateMachine_forTest() {
     return _runGetNextStateMachine();

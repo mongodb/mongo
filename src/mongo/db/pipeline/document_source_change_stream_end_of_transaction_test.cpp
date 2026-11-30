@@ -36,6 +36,8 @@
 #include "mongo/otel/metrics/metric_names.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/log_capture.h"
+#include "mongo/unittest/log_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -229,8 +231,11 @@ boost::intrusive_ptr<MockStage> setSource(
 // Replaces the production post-batch resume token advancer with a no-op. The production advancer
 // requires the topology-change stage as the source, but tests attach a mock source and do not
 // exercise the merger's token.
+// The merge position provider is replaced too, with one that never advances, so that the eviction
+// sweep never fires unless a test installs its own provider.
 void disablePbrtAdvancer(const boost::intrusive_ptr<ChangeStreamEndOfTransactionStage>& stage) {
     stage->setPbrtAdvancer_forTest([](const Document&) {});
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 }
 
 bool pipelineContainsStage(const Pipeline& pipeline, std::string_view stageName) {
@@ -444,6 +449,7 @@ std::vector<Document> runEndOfTransactionStream(
     auto mock = MockStage::createForTest(std::move(inputs), expCtx);
     MockStage::setSource_forTest(endOfTransactionStage, mock.get());
     endOfTransactionStage->setPbrtAdvancer_forTest([](const Document&) {});
+    endOfTransactionStage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     std::vector<Document> results;
     while (true) {
@@ -1351,6 +1357,7 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionAdvancesPbrtOnlyWhenEventIsEmitted
     std::vector<Document> advancedTokens;
     stage->setPbrtAdvancer_forTest(
         [&advancedTokens](const Document& doc) { advancedTokens.push_back(doc); });
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     auto next = stage->getNext();
     ASSERT_TRUE(next.isAdvanced());
@@ -1396,6 +1403,7 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionDoesNotEmitSynthesizedEventBelowRe
     std::vector<Document> advancedTokens;
     stage->setPbrtAdvancer_forTest(
         [&advancedTokens](const Document& doc) { advancedTokens.push_back(doc); });
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     // The transaction completed for the watched scope, but no event was emitted and the post-batch
     // resume token was not advanced with the lower token.
@@ -1502,6 +1510,7 @@ TEST_F(ChangeStreamStageTest,
     std::vector<Document> advancedTokens;
     stage->setPbrtAdvancer_forTest(
         [&advancedTokens](const Document& doc) { advancedTokens.push_back(doc); });
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     // The transaction completed for the watched scope, but no event was emitted and the post-batch
     // resume token was not advanced with its lower token.
@@ -1719,6 +1728,7 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionUserPipelineFiltersSynthesizedEven
         makeUserPipeline(getExpCtx(), {fromjson("{$match: {operationType: 'insert'}}")});
     auto stage = make_intrusive<ChangeStreamEndOfTransactionStage>(
         kStageName, getExpCtx(), std::move(userPipeline));
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     const BSONObj lsid = testLsid().toBSON();
     std::deque<GetNextResult> inputs;
@@ -1739,6 +1749,7 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionUserPipelineTransformsSynthesizedE
         makeUserPipeline(getExpCtx(), {fromjson("{$addFields: {synthesized: true}}")});
     auto stage = make_intrusive<ChangeStreamEndOfTransactionStage>(
         kStageName, getExpCtx(), std::move(userPipeline));
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     const BSONObj lsid = testLsid().toBSON();
     std::deque<GetNextResult> inputs;
@@ -1762,10 +1773,12 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionUserPipelineFilteredEventDoesNotAd
         makeUserPipeline(getExpCtx(), {fromjson("{$match: {operationType: 'insert'}}")});
     auto stage = make_intrusive<ChangeStreamEndOfTransactionStage>(
         kStageName, getExpCtx(), std::move(userPipeline));
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     std::vector<Document> advancedTokens;
     stage->setPbrtAdvancer_forTest(
         [&advancedTokens](const Document& doc) { advancedTokens.push_back(doc); });
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     const BSONObj lsid = testLsid().toBSON();
     std::deque<GetNextResult> inputs;
@@ -1786,10 +1799,12 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionUserPipelineSurvivingEventAdvances
         makeUserPipeline(getExpCtx(), {fromjson("{$addFields: {synthesized: true}}")});
     auto stage = make_intrusive<ChangeStreamEndOfTransactionStage>(
         kStageName, getExpCtx(), std::move(userPipeline));
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     std::vector<Document> advancedTokens;
     stage->setPbrtAdvancer_forTest(
         [&advancedTokens](const Document& doc) { advancedTokens.push_back(doc); });
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     const BSONObj lsid = testLsid().toBSON();
     std::deque<GetNextResult> inputs;
@@ -1812,6 +1827,7 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionUserPipelineIsReusedForMultipleTra
         makeUserPipeline(getExpCtx(), {fromjson("{$addFields: {synthesized: true}}")});
     auto stage = make_intrusive<ChangeStreamEndOfTransactionStage>(
         kStageName, getExpCtx(), std::move(userPipeline));
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     const BSONObj lsid = testLsid().toBSON();
     std::deque<GetNextResult> inputs;
@@ -2427,6 +2443,7 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionSurvivingEventIsForwardedToThePbrt
     std::vector<Document> forwardedEvents;
     stage->setPbrtAdvancer_forTest(
         [&forwardedEvents](const Document& doc) { forwardedEvents.push_back(doc); });
+    stage->setMergePositionProvider_forTest([] { return Timestamp(); });
 
     const BSONObj lsid = testLsid().toBSON();
     std::deque<GetNextResult> inputs;
@@ -2444,6 +2461,417 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionSurvivingEventIsForwardedToThePbrt
 
     ASSERT_EQ(forwardedEvents.size(), 1UL);
     ASSERT_DOCUMENT_EQ(forwardedEvents[0], result.getDocument());
+}
+
+//
+// Eviction of overdue entries.
+//
+// The sweep compares each entry's largest timestamp against the results merger's merge position,
+// read through a provider that tests replace. The delay knob defaults to 600 seconds.
+//
+class EndOfTransactionStageEvictionTest : public ChangeStreamStageTest {
+protected:
+    boost::intrusive_ptr<ChangeStreamEndOfTransactionStage> makeEvictionStage(
+        ShowEndOfTransactionModeEnum mode, Timestamp* mergePosition) {
+        setShowEndOfTransaction(getExpCtx(), mode);
+        auto stage = makeStage(getExpCtx());
+        disablePbrtAdvancer(stage);
+        stage->setMergePositionProvider_forTest([mergePosition] { return *mergePosition; });
+        return stage;
+    }
+
+    // One participant's record for a transaction that needs both shardA and shardB.
+    static GetNextResult partialRecord(long long txnNumber, Timestamp ts) {
+        return GetNextResult::makeAdvancedControlDocument(
+            makeAccountingControlEvent(testLsid().toBSON(), "shardA", ts, txnNumber));
+    }
+};
+
+TEST_F(EndOfTransactionStageEvictionTest, WhenAvailableDropsOverdueEntryAndStreamContinues) {
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kWhenAvailable, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult(Document(BSON("operationType" << "insert"))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    // The record is swallowed and tracked; the merge position has not moved, so nothing is evicted.
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+
+    // Advance the merge position by more than the delay (600s): the entry is dropped silently.
+    mergePosition = Timestamp(701, 0);
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, EntryJustInsideTheDelayIsKept) {
+    Timestamp mergePosition(700, 99);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kWhenAvailable, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, RequiredFailsTheStreamOnOverdueEntry) {
+    Timestamp mergePosition(701, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kRequired, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    // The error names the shard whose record never arrived.
+    ASSERT_THROWS_WITH_CHECK(stage->getNext(), DBException, [](const DBException& ex) {
+        ASSERT_EQ(ex.code(), ErrorCodes::ChangeStreamFatalError);
+        ASSERT_STRING_CONTAINS(ex.reason(), "missing shards: shardB");
+    });
+    // The entry was removed before the failure, so the stage state stays consistent.
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, CompletedTransactionIsEmittedAndNotEvicted) {
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kRequired, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(testLsid().toBSON(), "shardB", Timestamp(100, 2))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    auto next = stage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_EQ(next.getDocument()["operationType"].getStringData(),
+              DocumentSourceChangeStream::kEndOfTransactionOpType);
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+
+    // Nothing is tracked any more, so a later jump of the merge position evicts nothing and a
+    // required stream does not fail.
+    mergePosition = Timestamp(100000, 0);
+    ASSERT_TRUE(stage->getNext().isEOF());
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, NoMergePositionReadWhenNothingIsTracked) {
+    int reads = 0;
+    setShowEndOfTransaction(getExpCtx(), ShowEndOfTransactionModeEnum::kRequired);
+    auto stage = makeStage(getExpCtx());
+    disablePbrtAdvancer(stage);
+    stage->setMergePositionProvider_forTest([&reads] {
+        ++reads;
+        return Timestamp(1000000, 0);
+    });
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult(Document(BSON("operationType" << "insert"))));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    ASSERT_TRUE(stage->getNext().isAdvanced());
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(reads, 0);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, WhenAvailableEvictionBumpsEvictedCounter) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kWhenAvailable, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    const auto before = capturer.readInt64Counter(
+        otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted);
+    mergePosition = Timestamp(701, 0);
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(
+        capturer.readInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted),
+        before + 1);
+}
+
+
+TEST_F(EndOfTransactionStageEvictionTest, RequiredEvictionBumpsEvictedCounterAndFailsTheStream) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        return;
+    }
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kRequired, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(partialRecord(8, Timestamp(100, 2)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+    stage->setMergePositionProvider_forTest([&] {
+        return stage->numTrackedTransactions_forTest() == 2 ? Timestamp(701, 0) : Timestamp(100, 0);
+    });
+
+    const auto before = capturer.readInt64Counter(
+        otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted);
+    ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamFatalError);
+    // Both entries removed by the sweep are counted even though the stream fails.
+    ASSERT_EQ(
+        capturer.readInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted),
+        before + 2);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, RequiredEvictionLogsOnceWithTheOldestEntry) {
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kRequired, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(partialRecord(8, Timestamp(100, 2)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    // getNext() keeps pulling until a result is produced, so the merge position moves from inside
+    // the provider once both entries are tracked; the sweep then evicts both at once.
+    stage->setMergePositionProvider_forTest([&] {
+        return stage->numTrackedTransactions_forTest() == 2 ? Timestamp(701, 0) : Timestamp(100, 0);
+    });
+    unittest::LogCaptureGuard logs;
+    ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamFatalError);
+    logs.stop();
+    // One line for the whole sweep, naming the oldest entry and counting the rest.
+    ASSERT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 13963503 << "attr" << BSON("evictedCount" << 2))),
+              1);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, WhenAvailableEvictionLogsOncePerSweep) {
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kWhenAvailable, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(partialRecord(8, Timestamp(100, 2)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    // getNext() keeps pulling until a result is produced, so the merge position moves from inside
+    // the provider once both entries are tracked; the sweep then evicts both at once.
+    unittest::LogCaptureGuard logs;
+    stage->setMergePositionProvider_forTest([&] {
+        return stage->numTrackedTransactions_forTest() == 2 ? Timestamp(701, 0) : Timestamp(100, 0);
+    });
+    ASSERT_TRUE(stage->getNext().isEOF());
+    logs.stop();
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13963504)), 1);
+    ASSERT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 13963504 << "attr" << BSON("evictedCount" << 2))),
+              1);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, MultipleEntriesWithTheSameTimestampAreAllEvicted) {
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kWhenAvailable, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(partialRecord(8, Timestamp(100, 1)));
+    inputs.push_back(partialRecord(9, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    stage->setMergePositionProvider_forTest([&] {
+        return stage->numTrackedTransactions_forTest() == 3 ? Timestamp(701, 0) : Timestamp(100, 0);
+    });
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest,
+       MultipleEntriesWithDifferentTimestampsAreEvictedOldestFirstAndYoungerOnesKept) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kWhenAvailable, &mergePosition);
+
+    // With the default 600s delay and a merge position of 850s, the entries at 100s and 200s are
+    // overdue, while the one at 650s is not.
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(8, Timestamp(200, 1)));
+    inputs.push_back(partialRecord(9, Timestamp(650, 1)));
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    boost::optional<long long> before;
+    if (capturer.canReadMetrics()) {
+        before = capturer.readInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted);
+    }
+    unittest::LogCaptureGuard logs;
+    stage->setMergePositionProvider_forTest([&] {
+        return stage->numTrackedTransactions_forTest() == 3 ? Timestamp(850, 0) : Timestamp(100, 0);
+    });
+    ASSERT_TRUE(stage->getNext().isEOF());
+    logs.stop();
+
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+    ASSERT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 13963504 << "attr" << BSON("evictedCount" << 2))),
+              1);
+    if (before) {
+        ASSERT_EQ(capturer.readInt64Counter(
+                      otel::metrics::MetricNames::
+                          kChangeStreamEndOfTransactionSynthesisTransactionsEvicted),
+                  *before + 2);
+    }
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, DelayKnobOverrideIsHonored) {
+    // With the default 600s delay an entry at 100s is kept at merge position 150s; a 1s delay
+    // evicts it.
+    unittest::ServerParameterGuard delay("internalChangeStreamEndOfTransactionEvictionDelaySeconds",
+                                         1);
+    Timestamp mergePosition(150, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kWhenAvailable, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, LookbackRebuildDoesNotEvictEntryBelowResumePoint) {
+    // A lookback rebuild resumes from T0 = (2000, 10) but scans from F = (1000, 1). The results
+    // merger's high water mark is seeded at T0 while the records in [F, T0) are still being
+    // delivered, so a record 1000s behind T0 must not look overdue (the delay is 600s) before its
+    // other participant's record has had a chance to arrive. A 'required' stream would otherwise
+    // fail.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(2000, 10));
+    spec.setBackfillingStartAtOperationTime(Timestamp(1000, 1));
+    expCtx->setChangeStreamSpec(spec);
+
+    Timestamp mergePosition(2000, 10);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kRequired, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(1000, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, LookbackRebuildAgesEntriesFromTheResumePoint) {
+    // The entry gets the full delay of oplog time past the resume point, not past its own record:
+    // at merge position (2500, 0) it is only 500s past T0 and is kept; at (2700, 0) it is more than
+    // 600s past T0 and is evicted.
+    auto expCtx = getExpCtx();
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAtOperationTime(Timestamp(2000, 10));
+    spec.setBackfillingStartAtOperationTime(Timestamp(1000, 1));
+    expCtx->setChangeStreamSpec(spec);
+
+    Timestamp mergePosition(2500, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kWhenAvailable, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(1000, 1)));
+    inputs.push_back(GetNextResult::makePauseExecution());
+    inputs.push_back(GetNextResult::makePauseExecution());
+    auto mock = setSource(std::move(inputs), expCtx, stage);
+
+    ASSERT_TRUE(stage->getNext().isPaused());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+
+    mergePosition = Timestamp(2700, 0);
+    ASSERT_TRUE(stage->getNext().isPaused());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, IgnoreRemovedShardsModeNeverEvicts) {
+    // Eviction is disabled in 'ignoreRemovedShards' mode, even for a 'required' stream whose merge
+    // position is far past the delay, and the merge position is not even read.
+    auto spec = getExpCtx()->getChangeStreamSpec();
+    ASSERT_TRUE(spec);
+    spec->setIgnoreRemovedShards(true);
+    getExpCtx()->setChangeStreamSpec(spec);
+
+    int reads = 0;
+    setShowEndOfTransaction(getExpCtx(), ShowEndOfTransactionModeEnum::kRequired);
+    auto stage = makeStage(getExpCtx());
+    disablePbrtAdvancer(stage);
+    stage->setMergePositionProvider_forTest([&reads] {
+        ++reads;
+        return Timestamp(1000000, 0);
+    });
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+    ASSERT_EQ(reads, 0);
+}
+
+TEST_F(EndOfTransactionStageEvictionTest, RequiredFailureDoesNotAdvanceTokenForCompletedEvent) {
+    // One transaction completes in the same call in which another is found overdue. The stream
+    // fails, so the completed event is never returned and must leave no emission side effects.
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kRequired, &mergePosition);
+    int pbrtAdvances = 0;
+    stage->setPbrtAdvancer_forTest([&pbrtAdvances](const Document&) { ++pbrtAdvances; });
+
+    std::deque<GetNextResult> inputs;
+    // Transaction 8 is tracked first and stays incomplete.
+    inputs.push_back(partialRecord(8, Timestamp(100, 1)));
+    // Transaction 7 completes with its second record.
+    inputs.push_back(partialRecord(7, Timestamp(690, 1)));
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(testLsid().toBSON(), "shardB", Timestamp(690, 2), 7)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    // The merge position jumps past transaction 8's delay only when the completing record is
+    // handled, which is the third sweep.
+    int sweeps = 0;
+    stage->setMergePositionProvider_forTest(
+        [&sweeps] { return ++sweeps < 3 ? Timestamp(100, 0) : Timestamp(701, 0); });
+
+    otel::metrics::OtelMetricsCapturer capturer;
+    const auto emittedBefore = capturer.canReadMetrics()
+        ? capturer.readInt64Counter(
+              otel::metrics::MetricNames::kChangeStreamEventEndOfTransactionEmitted)
+        : 0;
+
+    ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamFatalError);
+    ASSERT_EQ(pbrtAdvances, 0);
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    if (capturer.canReadMetrics()) {
+        ASSERT_EQ(capturer.readInt64Counter(
+                      otel::metrics::MetricNames::kChangeStreamEventEndOfTransactionEmitted),
+                  emittedBefore);
+    }
 }
 
 }  // namespace mongo

@@ -24,13 +24,17 @@
 
 #include <algorithm>
 #include <compare>
+#include <cstdint>
 #include <deque>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
@@ -144,6 +148,7 @@ EndOfTransactionAggregator::EndOfTransactionAggregator(
     : _changeStream(ChangeStream::buildFromExpressionContext(expCtx)) {}
 
 EndOfTransactionAggregator::~EndOfTransactionAggregator() {
+    dassert(_entries.size() == _byMaxTs.size());
     if (!_entries.empty()) {
         change_stream::endOfTransactionSynthesisTransactionsTracked().add(
             -static_cast<int64_t>(_entries.size()));
@@ -279,9 +284,6 @@ boost::optional<CompletedEndOfTransaction> EndOfTransactionAggregator::tryComple
 
     const EndOfTransactionTxnId key{controlEvent.lsid, controlEvent.txnNumber};
     auto [it, inserted] = _entries.try_emplace(key);
-    if (inserted) {
-        change_stream::endOfTransactionSynthesisTransactionsTracked().add(1);
-    }
     auto& entry = it->second;
     entry.expected = std::move(expected);
     entry.seen.insert(controlEvent.scopes.shardId);
@@ -296,6 +298,20 @@ boost::optional<CompletedEndOfTransaction> EndOfTransactionAggregator::tryComple
          resumeTokenSortsAfter(sortKey, entry.completingSortKey))) {
         entry.completingRecord = controlEvent;
         entry.completingSortKey = sortKey;
+        // Keep the age index keyed by the entry's age: its current maxTs
+        // ('completingRecord.clusterTime'), but never before the age floor. Multimap keys are
+        // immutable, so a changed age is a re-insert; the stored iterator is replaced accordingly.
+        const Timestamp age = std::max(controlEvent.clusterTime, _ageFloor);
+        if (inserted) {
+            entry.ageIndexPosition = _byMaxTs.emplace(age, key);
+        } else if (entry.ageIndexPosition->first != age) {
+            _byMaxTs.erase(entry.ageIndexPosition);
+            entry.ageIndexPosition = _byMaxTs.emplace(age, key);
+        }
+    }
+    // Both containers are now in sync; only then update the metric.
+    if (inserted) {
+        change_stream::endOfTransactionSynthesisTransactionsTracked().add(1);
     }
 
     // The transaction is complete for the watched scope once every expected participant has been
@@ -307,16 +323,55 @@ boost::optional<CompletedEndOfTransaction> EndOfTransactionAggregator::tryComple
 
     CompletedEndOfTransaction result{std::move(entry.completingRecord),
                                      std::move(entry.completingSortKey)};
-    _entries.erase(key);
-    change_stream::endOfTransactionSynthesisTransactionsTracked().add(-1);
+    _eraseEntry(it);
     return result;
+}
+
+void EndOfTransactionAggregator::_eraseEntry(EntryMap::iterator it) {
+    _byMaxTs.erase(it->second.ageIndexPosition);
+    _entries.erase(it);
+    change_stream::endOfTransactionSynthesisTransactionsTracked().add(-1);
+}
+
+std::vector<EvictedTransaction> EndOfTransactionAggregator::evictOlderThan(Timestamp mergePosition,
+                                                                           Seconds delay) {
+    std::vector<EvictedTransaction> evicted;
+    // Widen to 64 bits: 'secs' is 32-bit unsigned and 'maxTs.secs + delay' may overflow it.
+    const int64_t mergeSecs = mergePosition.getSecs();
+    while (!_byMaxTs.empty()) {
+        const auto oldest = _byMaxTs.begin();
+        // Strict: each timestamp's real time lies somewhere within its own second, so only a
+        // merge position at least one whole second beyond 'maxTs.secs + delay' guarantees that
+        // more than 'delay' seconds of oplog time have passed. A non-strict comparison could evict
+        // an entry almost immediately when the delay is small.
+        if (static_cast<int64_t>(oldest->first.getSecs()) + durationCount<Seconds>(delay) >=
+            mergeSecs) {
+            break;
+        }
+        auto it = _entries.find(oldest->second);
+        tassert(13963501,
+                "end-of-transaction age index refers to an entry that is not tracked",
+                it != _entries.end());
+        std::set<ShardId> missingShards;
+        std::set_difference(it->second.expected.begin(),
+                            it->second.expected.end(),
+                            it->second.seen.begin(),
+                            it->second.seen.end(),
+                            std::inserter(missingShards, missingShards.end()));
+        evicted.push_back(
+            {it->first, it->second.completingRecord.clusterTime, std::move(missingShards)});
+        _eraseEntry(it);
+    }
+    dassert(_entries.size() == _byMaxTs.size());
+    return evicted;
 }
 
 void EndOfTransactionAggregator::dropTransaction(const LogicalSessionId& lsid,
                                                  TxnNumber txnNumber) {
-    // Undo the gauge increment from tracking; otherwise it stays inflated until restart.
-    if (_entries.erase(EndOfTransactionTxnId{lsid, txnNumber}) > 0) {
-        change_stream::endOfTransactionSynthesisTransactionsTracked().add(-1);
+    // Goes through _eraseEntry so the age index and the tracked gauge are both released.
+    auto it = _entries.find(EndOfTransactionTxnId{lsid, txnNumber});
+    if (it != _entries.end()) {
+        _eraseEntry(it);
     }
 }
 
@@ -328,10 +383,17 @@ ChangeStreamEndOfTransactionStage::ChangeStreamEndOfTransactionStage(
       _aggregator(pExpCtx),
       _userPipeline(std::move(userPipeline)),
       _pbrtAdvancer([this](const Document& event) { _forwardPbrtToTopologyStage(event); }),
+      _mergePositionProvider([this] { return _readMergePositionFromTopologyStage(); }),
       _showExpandedEvents(pExpCtx->getChangeStreamSpec() &&
                           pExpCtx->getChangeStreamSpec()->getShowExpandedEvents()),
       _showCommitTimestamp(pExpCtx->getChangeStreamSpec() &&
-                           pExpCtx->getChangeStreamSpec()->getShowCommitTimestamp()) {
+                           pExpCtx->getChangeStreamSpec()->getShowCommitTimestamp()),
+      _endOfTransactionRequired(
+          pExpCtx->getChangeStreamSpec() &&
+          change_stream::isEndOfTransactionRequired(*pExpCtx->getChangeStreamSpec())),
+      _ignoreRemovedShards(
+          pExpCtx->getChangeStreamSpec() &&
+          static_cast<bool>(pExpCtx->getChangeStreamSpec()->getIgnoreRemovedShards())) {
     // A bare spec (unit tests) leaves no resume point; production always resolves one.
     const auto& spec = pExpCtx->getChangeStreamSpec();
     if (spec &&
@@ -346,12 +408,99 @@ ChangeStreamEndOfTransactionStage::ChangeStreamEndOfTransactionStage(
         ? *spec->getBackfillingStartAtOperationTime()
         : _resumePoint;
 
+    // A lookback rebuild resumes from the client's token, so the results merger's high water mark
+    // is seeded at the resume point while the records in [_scannedFrom, _resumePoint) are still
+    // being delivered, and the mark only moves past the seed once every shard has really passed it.
+    // Tracked entries from that range must therefore not look overdue before the scan has caught
+    // up: age them from the resume point, which gives each 'delay' seconds of oplog time past it to
+    // complete.
+    if (_scannedFrom < _resumePoint) {
+        _aggregator.setAgeFloor(_resumePoint);
+    }
+
     _buildSubPipeline();
 }
 
 void ChangeStreamEndOfTransactionStage::setPbrtAdvancer_forTest(
     EndOfTransactionPbrtAdvancer advancer) {
     _pbrtAdvancer = std::move(advancer);
+}
+
+void ChangeStreamEndOfTransactionStage::setMergePositionProvider_forTest(
+    EndOfTransactionMergePositionProvider provider) {
+    _mergePositionProvider = std::move(provider);
+}
+
+Timestamp ChangeStreamEndOfTransactionStage::_readMergePositionFromTopologyStage() {
+    auto* topologyStage = dynamic_cast<ChangeStreamHandleTopologyChangeV2Stage*>(pSource);
+    tassert(13963502,
+            "expected the end-of-transaction stage's source to be the topology-change stage",
+            topologyStage);
+    return topologyStage->getMergePosition();
+}
+
+void ChangeStreamEndOfTransactionStage::_evictStaleTransactions() {
+    // TODO SERVER-139636: enable eviction in 'ignoreRemovedShards' mode once the merge position is
+    // segment-aware and removed participants are handled by the completion predicate.
+    if (_ignoreRemovedShards || _aggregator.size() == 0) {
+        return;
+    }
+
+    const auto delay = Seconds(
+        pExpCtx->getQueryKnobConfiguration().getChangeStreamEndOfTransactionEvictionDelaySeconds());
+    const auto mergePosition = _mergePositionProvider();
+    auto evicted = _aggregator.evictOlderThan(mergePosition, delay);
+    if (evicted.empty()) {
+        return;
+    }
+
+    // Counted in both modes, so that a 'required' stream failing here is observable through the
+    // metric as well as through the error. The metric counts evicted aggregator entries, not
+    // distinct transactions. A 'required' stream fails here, so each of its entries is counted
+    // once. A 'whenAvailable' stream carries on: a record that arrives late for an evicted
+    // transaction creates a new entry, which can be evicted and counted again.
+    change_stream::endOfTransactionSynthesisTransactionsEvicted().add(
+        static_cast<int64_t>(evicted.size()));
+
+    if (_endOfTransactionRequired) {
+        // Entries were already removed, so the stage stays consistent when the stream fails. Only
+        // the oldest evicted entry is named; the rest are counted.
+        const auto& first = evicted.front();
+        LOGV2_WARNING(13963503,
+                      "Evicting stale end-of-transaction entry; failing change stream",
+                      "lsid"_attr = first.txnId.first.toBSON(),
+                      "txnNumber"_attr = first.txnId.second,
+                      "maxTs"_attr = first.maxTs,
+                      "mergePosition"_attr = mergePosition,
+                      "delaySeconds"_attr = durationCount<Seconds>(delay),
+                      "missingShards"_attr = first.missingShards,
+                      "evictedCount"_attr = evicted.size());
+        std::string missingShardsText;
+        for (const auto& shardId : first.missingShards) {
+            missingShardsText += (missingShardsText.empty() ? "" : ", ") + shardId.toString();
+        }
+        uasserted(ErrorCodes::ChangeStreamFatalError,
+                  str::stream() << "Change stream with 'showEndOfTransaction: required' could not "
+                                   "observe every participant of transaction "
+                                << first.txnId.first.toBSON() << ":" << first.txnId.second
+                                << " within " << durationCount<Seconds>(delay)
+                                << " seconds of oplog time; missing shards: " << missingShardsText);
+    }
+
+    // One line per sweep, naming the oldest entry and counting the rest, so that a persistent
+    // shard problem cannot flood the log with one line per transaction. 'evictedCount' counts
+    // entries: a transaction whose record arrived late after an earlier eviction can appear again.
+    const auto& first = evicted.front();
+    LOGV2_WARNING(13963504,
+                  "Dropping stale end-of-transaction entry; endOfTransaction event will not be "
+                  "emitted",
+                  "lsid"_attr = first.txnId.first.toBSON(),
+                  "txnNumber"_attr = first.txnId.second,
+                  "maxTs"_attr = first.maxTs,
+                  "mergePosition"_attr = mergePosition,
+                  "delaySeconds"_attr = durationCount<Seconds>(delay),
+                  "missingShards"_attr = first.missingShards,
+                  "evictedCount"_attr = evicted.size());
 }
 
 void ChangeStreamEndOfTransactionStage::_forwardPbrtToTopologyStage(const Document& event) {
@@ -421,7 +570,10 @@ GetNextResult ChangeStreamEndOfTransactionStage::doGetNext() {
         GetNextResult next = pSource->getNext();
 
         if (!next.isAdvancedControlDocument()) {
-            // Non-control results, including EOF and pause-execution, pass through unmodified.
+            // Non-control results, including EOF and pause-execution, pass through unmodified. The
+            // sweep also runs here so that an idle stream whose merge position keeps advancing
+            // still evicts.
+            _evictStaleTransactions();
             return next;
         }
 
@@ -553,6 +705,13 @@ boost::optional<Document> ChangeStreamEndOfTransactionStage::_handleAccountingCo
     }
     auto synthesized =
         _aggregator.tryCompleteTransaction(parsed, controlEvent.metadata().getSortKey());
+
+    // Sweep once this record is accounted for: a record that completes an overdue entry has
+    // already removed it, so the event is emitted instead of the entry being evicted. The sweep
+    // runs before any emission side effect (post-batch resume token advance, emitted counter), so
+    // a 'required' stream that fails here does not report an event that is never returned.
+    _evictStaleTransactions();
+
     if (!synthesized) {
         return boost::none;
     }

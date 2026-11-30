@@ -567,7 +567,7 @@ server_parameters:
             Router-side eviction delay, in seconds, for end-of-transaction tracking. The synthesis
             stage evicts a tracked transaction once the stream's merge position (the minimum
             promised sort key across the shards being merged) has advanced past the transaction's
-            maxTs by this many seconds. The delay is measured in oplog time against the merge
+            maxTs by more than this many seconds. The delay is measured in oplog time against the merge
             position, not wall-clock time. It must exceed the maximum expected commit span so that
             a merely-slow transaction is never dropped: evicting an entry means its
             endOfTransaction event is lost (a 'required' stream fails, a 'whenAvailable' stream

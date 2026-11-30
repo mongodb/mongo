@@ -563,7 +563,8 @@ inline otel::metrics::Counter<int64_t>& endOfTransactionSynthesisTransactionsEvi
         return otel::metrics::MetricsService::instance().createInt64Counter(
             otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted,
             "Number of tracked transactions evicted because an expected participant's accounting "
-            "record was never observed (whenAvailable disposition: event silently omitted).",
+            "record was never observed. The 'whenAvailable' stream silently omits the event; a "
+            "'required' stream fails with an error.",
             otel::metrics::MetricUnit::kEvents,
             opts);
     }();

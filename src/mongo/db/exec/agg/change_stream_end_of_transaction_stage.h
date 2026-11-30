@@ -14,6 +14,7 @@
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/db/sharding_environment/shard_id.h"
 #include "mongo/stdx/unordered_map.h"
+#include "mongo/util/duration.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/time_support.h"
 
@@ -25,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <boost/functional/hash.hpp>
 #include <boost/optional/optional.hpp>
@@ -111,6 +113,20 @@ struct EndOfTransactionControlEvent {
 };
 
 /**
+ * The state of a transaction that 'evictOlderThan()' has just removed from the aggregator because
+ * it was overdue while still incomplete for the watched scope. It is a detached snapshot handed to
+ * the caller; transactions that are still being tracked live in the aggregator's private
+ * 'PendingTransaction' entries.
+ */
+struct EvictedTransaction {
+    EndOfTransactionTxnId txnId;
+    // The largest commit-entry timestamp observed for the transaction; its age.
+    Timestamp maxTs;
+    // Expected participant shards for the watched scope whose record was never observed.
+    std::set<ShardId> missingShards;
+};
+
+/**
  * A transaction that has completed for the watched scope: the accounting record with the largest
  * commit-entry timestamp, together with the sort key (resume token) that the record arrived with.
  * The sort key is carried alongside because the record that completes the transaction is not
@@ -126,9 +142,9 @@ struct CompletedEndOfTransaction {
  * Accumulates the per-shard accounting control events observed by a single change stream, keyed by
  * (lsid, txnNumber), and decides when a transaction is complete for the stream's watched scope.
  *
- * This is the skeleton implementation: completion is purely set-based, driven by the participant
- * shard sets carried on the accounting control events. Shard availability, eviction and the
- * on-demand lookback are not implemented yet.
+ * Completion is purely set-based, driven by the participant shard sets carried on the accounting
+ * control events. Overdue entries can be evicted by age ('evictOlderThan()'). Shard availability
+ * and the on-demand lookback are not implemented yet.
  */
 class EndOfTransactionAggregator {
 public:
@@ -160,6 +176,32 @@ public:
     }
 
     /**
+     * Removes and returns, oldest first, every tracked transaction that is overdue: its largest
+     * observed timestamp 'maxTs' satisfies 'maxTs.secs + delay < mergePosition.secs' (the delay is
+     * oplog time, compared strictly on whole seconds so that more than 'delay' seconds have
+     * really passed). 'mergePosition' is the results merger's merge
+     * frontier: every record at or below it has already been delivered from every shard, so a
+     * record still missing is considered lost. The caller decides what an eviction means (failing
+     * the stream or silently dropping the event). Runs in O(evicted + log n).
+     */
+    std::vector<EvictedTransaction> evictOlderThan(Timestamp mergePosition, Seconds delay);
+
+    /**
+     * Sets the earliest timestamp an entry's age can have: an entry whose largest observed
+     * timestamp is earlier is aged from 'floor' instead. A stream rebuilt for a lookback uses its
+     * resume point, because the merge position is seeded there while the records before it are
+     * still being delivered. Must be set before any record is tracked.
+     */
+    void setAgeFloor(Timestamp floor) {
+        invariant(_entries.empty());
+        _ageFloor = floor;
+    }
+
+    size_t ageIndexSize_forTest() const {
+        return _byMaxTs.size();
+    }
+
+    /**
      * Removes any state tracked for the transaction, used when its required lookback is refused.
      */
     void dropTransaction(const LogicalSessionId& lsid, TxnNumber txnNumber);
@@ -172,17 +214,33 @@ private:
         std::set<ShardId> seen;
         // The accounting control event with the largest commit-entry timestamp observed so far.
         EndOfTransactionControlEvent completingRecord;
+        // This entry's node in '_byMaxTs', keyed by 'completingRecord.clusterTime'. Multimap
+        // iterators stay valid across unrelated inserts and erases; it is replaced on re-keying.
+        std::multimap<Timestamp, EndOfTransactionTxnId>::iterator ageIndexPosition;
         // The sort key (resume token) that 'completingRecord' arrived with.
         Value completingSortKey;
     };
+
+    using EntryMap =
+        stdx::unordered_map<EndOfTransactionTxnId, PendingTransaction, EndOfTransactionTxnIdHash>;
+
+    // Removes an entry from both containers and updates the tracked gauge. Every removal path
+    // must go through here so that '_entries' and '_byMaxTs' never diverge.
+    void _eraseEntry(EntryMap::iterator it);
 
     // Returns the participant shards that the watched scope expects, from the accounting metadata.
     std::set<ShardId> _expectedShardsForWatchedScope(const EndOfTransactionScopes& scopes) const;
 
     // The watched change stream, used to resolve the stream's type and namespace.
     ChangeStream _changeStream;
-    stdx::unordered_map<EndOfTransactionTxnId, PendingTransaction, EndOfTransactionTxnIdHash>
-        _entries;
+    EntryMap _entries;
+    // Age index over '_entries', ordered by each transaction's largest observed timestamp so the
+    // oldest entries can be found without scanning. A multimap: two transactions can share a
+    // timestamp. Invariant: '_byMaxTs.size() == _entries.size()'.
+    std::multimap<Timestamp, EndOfTransactionTxnId> _byMaxTs;
+
+    // See 'setAgeFloor()'.
+    Timestamp _ageFloor;
 };
 
 /**
@@ -193,6 +251,13 @@ private:
  * the results merger. Tests may replace it to observe the events that would be forwarded.
  */
 using EndOfTransactionPbrtAdvancer = std::function<void(const Document&)>;
+
+/**
+ * Returns the results merger's merge position: the cluster time up to which every merged shard has
+ * delivered all of its records. In production it reads the preceding topology-change stage; tests
+ * may replace it to drive eviction deterministically.
+ */
+using EndOfTransactionMergePositionProvider = std::function<Timestamp()>;
 
 /**
  * An internal router-side stage used as part of the V2 change streams infrastructure to synthesize
@@ -215,6 +280,11 @@ public:
      * tests can observe the events that would be forwarded to the topology-change stage.
      */
     void setPbrtAdvancer_forTest(EndOfTransactionPbrtAdvancer advancer);
+
+    /**
+     * Replaces the provider of the merge position that the eviction sweep compares against.
+     */
+    void setMergePositionProvider_forTest(EndOfTransactionMergePositionProvider provider);
 
     /**
      * The number of transactions currently tracked by the aggregator.
@@ -310,6 +380,21 @@ private:
      */
     void _forwardPbrtToTopologyStage(const Document& event);
 
+    /**
+     * Reads the merge position from the preceding 'ChangeStreamHandleTopologyChangeV2' stage. This
+     * is the production implementation of '_mergePositionProvider'.
+     */
+    Timestamp _readMergePositionFromTopologyStage();
+
+    /**
+     * Evicts every tracked transaction whose largest timestamp is at least the configured delay
+     * behind the merge position. A 'required' stream fails; a 'whenAvailable' stream drops the
+     * entry (its event is never emitted), logs, and counts the eviction. A no-op, without reading
+     * the merge position, when nothing is tracked or the stream reads in 'ignoreRemovedShards'
+     * mode (see '_ignoreRemovedShards').
+     */
+    void _evictStaleTransactions();
+
     EndOfTransactionAggregator _aggregator;
 
     // A copy of the user-defined single-document transformation stages that run on the shards, in
@@ -325,6 +410,8 @@ private:
 
     EndOfTransactionPbrtAdvancer _pbrtAdvancer;
 
+    EndOfTransactionMergePositionProvider _mergePositionProvider;
+
     // Whether the change stream was opened with 'showExpandedEvents'. Controls whether the
     // synthesized event carries an 'operationDescription' field.
     const bool _showExpandedEvents;
@@ -332,6 +419,18 @@ private:
     // Whether the change stream was opened with 'showCommitTimestamp'. Controls whether the
     // synthesized event carries a 'commitTimestamp' field.
     const bool _showCommitTimestamp;
+
+    // Whether the stream was opened with 'showEndOfTransaction: "required"'. Decides what evicting
+    // an incomplete transaction means: failing the stream versus omitting the event.
+    const bool _endOfTransactionRequired;
+
+    // Whether the stream was opened with 'ignoreRemovedShards: true'. Eviction is disabled in that
+    // mode for now: the stream is read in bounded segments, and the merge position can run past a
+    // segment's end before the next segment's records are read, so sweeping at it could evict a
+    // pending transaction (or fail a 'required' stream) prematurely. Entries whose participants
+    // include a removed shard also never complete there. Both are handled together by
+    // SERVER-139636, which needs a segment-aware progress timestamp.
+    const bool _ignoreRemovedShards;
 
     // The stream's resume point T0; only a commit entry at or after it is live.
     Timestamp _resumePoint;
