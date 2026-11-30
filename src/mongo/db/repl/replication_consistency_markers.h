@@ -18,6 +18,7 @@
 namespace [[MONGO_MOD_PUBLIC]] mongo {
 
 class BSONObj;
+class BSONObjBuilder;
 
 class OperationContext;
 class Timestamp;
@@ -41,6 +42,20 @@ struct RecordIdsGroupMembership {
     OpTime foundingOpTime;
 
     bool operator==(const RecordIdsGroupMembership&) const = default;
+
+    // The field names under which hello and replSetGetStatus report this membership. These must
+    // match the optional 'recordIdsGroupId' and 'recordIdsGroupIdFoundingOpTime' fields of the
+    // hello reply declared in hello.idl.
+    static constexpr std::string_view kGroupIdFieldName = "recordIdsGroupId";
+    static constexpr std::string_view kFoundingOpTimeFieldName = "recordIdsGroupIdFoundingOpTime";
+
+    /**
+     * Appends this membership to 'builder' for the hello and replSetGetStatus reporting surfaces:
+     * always 'recordIdsGroupId', plus 'recordIdsGroupIdFoundingOpTime' when the founding OpTime
+     * is non-null. The founding OpTime is null for the disaggregated storage sentinel membership,
+     * which no fencing entry founded.
+     */
+    void appendToBSON(BSONObjBuilder* builder) const;
 };
 
 /**
@@ -336,6 +351,25 @@ public:
      * WriteUnitOfWork commits.
      */
     virtual boost::optional<RecordIdsGroupMembership> getEffectiveRecordIdsGroupId(
+        OperationContext* opCtx) const = 0;
+
+    /**
+     * Returns the effective membership as getEffectiveRecordIdsGroupId does, except that it
+     * returns boost::none instead of asserting when the cache has not been loaded yet, i.e. when
+     * reloadEffectiveRecordIdsGroupId has not run because replication startup has not completed.
+     * "Not loaded" and "not a member" are indistinguishable to the caller.
+     *
+     * This exists for best-effort reporting surfaces (hello, replSetGetStatus) that internal
+     * collectors such as FTDC's serverStatus sample can reach before replication startup.
+     * Behavioral consumers (rid emission, rid honoring, the rid-inclusive dbhash) must use
+     * getEffectiveRecordIdsGroupId: for them, reading before the startup load is a bug and must
+     * fail loudly rather than silently report "not a member".
+     *
+     * If the persistence provider requires replicated RecordIds, this returns the sentinel
+     * membership regardless of whether the cache has been loaded, since the sentinel is not read
+     * from it.
+     */
+    virtual boost::optional<RecordIdsGroupMembership> getEffectiveRecordIdsGroupIdIfLoaded(
         OperationContext* opCtx) const = 0;
 
     /**

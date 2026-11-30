@@ -230,6 +230,22 @@ structs:
                 type: WriteConcern
                 optional: true
                 stability: internal
+            recordIdsGroupId:
+                description:
+                    "The identifier of the Replicated RecordIds group this node is a member of.
+                    Present only when the node is a member of a group. On disaggregated storage
+                    this is always present with the all-zeros sentinel groupId."
+                type: uuid
+                optional: true
+                stability: internal
+            recordIdsGroupIdFoundingOpTime:
+                description:
+                    "The OpTime of the fencing entry that founded this node's Replicated
+                    RecordIds group. Omitted when the membership has no founding entry, as with
+                    the disaggregated storage sentinel membership."
+                type: optime
+                optional: true
+                stability: internal
 
 commands:
     hello:

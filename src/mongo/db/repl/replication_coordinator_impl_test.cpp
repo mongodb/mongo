@@ -301,6 +301,50 @@ TEST_F(ReplCoordTest, StartupLoadsEffectiveRecordIdsGroupId) {
     ASSERT_EQ(membership->foundingOpTime, foundingOpTime);
 }
 
+TEST_F(ReplCoordTest, ReplSetGetStatusReportsRecordIdsGroupMembership) {
+    init();
+    auto consistencyMarkers = dynamic_cast<ReplicationConsistencyMarkersMock*>(
+        ReplicationProcess::get(getServiceContext())->getConsistencyMarkers());
+    ASSERT(consistencyMarkers);
+    start();
+
+    const auto opCtx = makeOperationContext();
+
+    // The node has no replica set config, so the status is built with InvalidReplicaSetConfig.
+    auto getStatus = [&] {
+        BSONObjBuilder statusBuilder;
+        ASSERT_EQUALS(getReplCoord()->processReplSetGetStatus(
+                          opCtx.get(),
+                          &statusBuilder,
+                          ReplicationCoordinator::ReplSetGetStatusResponseStyle::kBasic),
+                      ErrorCodes::InvalidReplicaSetConfig);
+        return statusBuilder.obj();
+    };
+
+    // No group has been founded: the reporting fields are absent.
+    {
+        const auto statusObj = getStatus();
+        ASSERT_FALSE(statusObj.hasField(RecordIdsGroupMembership::kGroupIdFieldName));
+        ASSERT_FALSE(statusObj.hasField(RecordIdsGroupMembership::kFoundingOpTimeFieldName));
+    }
+
+    const auto groupId = UUID::gen();
+    const OpTime foundingOpTime({Seconds(123), 4}, 1LL);
+    consistencyMarkers->replaceStoredRecordIdsGroupId_forTest(
+        RecordIdsGroupMembership{groupId, foundingOpTime});
+    consistencyMarkers->reloadEffectiveRecordIdsGroupId(opCtx.get());
+
+    // The membership is local state, so it is reported even though the status is incomplete.
+    const auto statusObj = getStatus();
+    ASSERT_EQ(
+        unittest::assertGet(UUID::parse(statusObj[RecordIdsGroupMembership::kGroupIdFieldName])),
+        groupId);
+    const auto foundingOpTimeElem = statusObj[RecordIdsGroupMembership::kFoundingOpTimeFieldName];
+    ASSERT_EQ(foundingOpTimeElem.type(), BSONType::object);
+    ASSERT_EQ(foundingOpTimeElem["ts"].timestamp(), foundingOpTime.getTimestamp());
+    ASSERT_EQ(foundingOpTimeElem["t"].numberLong(), foundingOpTime.getTerm());
+}
+
 TEST_F(ReplCoordTest, RecordsACleanShutdownDocumentWhenStartingUpAfterACleanShutdown) {
     init();
     const auto opCtx = makeOperationContext();

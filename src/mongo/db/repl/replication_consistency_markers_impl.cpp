@@ -681,6 +681,25 @@ ReplicationConsistencyMarkersImpl::getEffectiveRecordIdsGroupId(OperationContext
     return *_effectiveRecordIdsGroupId;
 }
 
+boost::optional<RecordIdsGroupMembership>
+ReplicationConsistencyMarkersImpl::getEffectiveRecordIdsGroupIdIfLoaded(
+    OperationContext* opCtx) const {
+    // If the persistence provider requires replicated RecordIds, every node reports the sentinel
+    // membership regardless of the persisted marker, and without any load.
+    if (rss::ReplicatedStorageService::get(opCtx)
+            .getPersistenceProvider()
+            .shouldUseReplicatedRecordIds()) {
+        return RecordIdsGroupMembership{UUID::fromCDR(std::array<unsigned char, UUID::kNumBytes>{}),
+                                        OpTime()};
+    }
+    auto lk = _effectiveRecordIdsGroupIdMutex.readLock();
+    if (!_effectiveRecordIdsGroupId.has_value()) {
+        // The cache has not been loaded yet because replication startup has not run.
+        return boost::none;
+    }
+    return *_effectiveRecordIdsGroupId;
+}
+
 void ReplicationConsistencyMarkersImpl::reloadEffectiveRecordIdsGroupId(OperationContext* opCtx) {
     // If the persistence provider requires replicated RecordIds, getEffectiveRecordIdsGroupId
     // always returns the sentinel membership and never consults the cache, so there is nothing to

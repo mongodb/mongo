@@ -4,6 +4,7 @@
 #include "mongo/db/repl/replication_consistency_markers_impl.h"
 
 #include "mongo/bson/bsonelement.h"
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/client.h"
 #include "mongo/db/dbhelpers.h"
 #include "mongo/db/namespace_string.h"
@@ -495,6 +496,70 @@ TEST_F(ReplicationConsistencyMarkersTest, EffectiveRecordIdsGroupIdCachesNonMemb
     ASSERT_EQ(membership->groupId, groupId);
 }
 
+TEST(RecordIdsGroupMembershipTest, AppendToBSON) {
+    const auto groupId = UUID::gen();
+    const OpTime foundingOpTime({Seconds(123), 4}, 1LL);
+    const RecordIdsGroupMembership membership{groupId, foundingOpTime};
+
+    BSONObjBuilder bob;
+    membership.appendToBSON(&bob);
+    const auto obj = bob.obj();
+
+    ASSERT_EQ(unittest::assertGet(UUID::parse(obj[RecordIdsGroupMembership::kGroupIdFieldName])),
+              groupId);
+    const auto foundingOpTimeElem = obj[RecordIdsGroupMembership::kFoundingOpTimeFieldName];
+    ASSERT_EQ(foundingOpTimeElem.type(), BSONType::object);
+    ASSERT_EQ(foundingOpTimeElem["ts"].timestamp(), foundingOpTime.getTimestamp());
+    ASSERT_EQ(foundingOpTimeElem["t"].numberLong(), foundingOpTime.getTerm());
+}
+
+TEST(RecordIdsGroupMembershipTest, AppendToBSONOmitsNullFoundingOpTime) {
+    // The disaggregated storage sentinel membership: all-zeros groupId, null founding OpTime.
+    const RecordIdsGroupMembership sentinel{
+        UUID::fromCDR(std::array<unsigned char, UUID::kNumBytes>{}), OpTime()};
+
+    BSONObjBuilder bob;
+    sentinel.appendToBSON(&bob);
+    const auto obj = bob.obj();
+
+    ASSERT_EQ(
+        unittest::assertGet(UUID::parse(obj[RecordIdsGroupMembership::kGroupIdFieldName])).data(),
+        (std::array<unsigned char, UUID::kNumBytes>{}));
+    ASSERT_FALSE(obj.hasField(RecordIdsGroupMembership::kFoundingOpTimeFieldName));
+}
+
+TEST_F(ReplicationConsistencyMarkersTest, EffectiveRecordIdsGroupIdIfLoaded) {
+    ReplicationConsistencyMarkersImpl consistencyMarkers(getStorageInterface(),
+                                                         kMinValidNss,
+                                                         kOplogTruncateAfterPointNss,
+                                                         kInitialSyncIdNss,
+                                                         kRecordIdsGroupIdNss);
+    auto opCtx = getOperationContext();
+
+    // Before any load (e.g. an FTDC serverStatus sample before replication startup), the
+    // if-loaded variant returns "nothing to report" where getEffectiveRecordIdsGroupId would
+    // trip the load tripwire.
+    ASSERT_FALSE(consistencyMarkers.getEffectiveRecordIdsGroupIdIfLoaded(opCtx));
+
+    // Loaded and not a member.
+    consistencyMarkers.reloadEffectiveRecordIdsGroupId(opCtx);
+    ASSERT_FALSE(consistencyMarkers.getEffectiveRecordIdsGroupIdIfLoaded(opCtx));
+
+    // Loaded and a member.
+    consistencyMarkers.createRecordIdsGroupIdCollection(opCtx);
+    const auto groupId = UUID::gen();
+    const OpTime foundingOpTime({Seconds(123), 4}, 1LL);
+    {
+        WriteUnitOfWork wuow(opCtx);
+        consistencyMarkers.setRecordIdsGroupId(opCtx, groupId, foundingOpTime);
+        wuow.commit();
+    }
+    const auto membership = consistencyMarkers.getEffectiveRecordIdsGroupIdIfLoaded(opCtx);
+    ASSERT_TRUE(membership);
+    ASSERT_EQ(membership->groupId, groupId);
+    ASSERT_EQ(membership->foundingOpTime, foundingOpTime);
+}
+
 /**
  * Attached storage in every respect except that it mandates replicated RecordIds.
  */
@@ -533,8 +598,10 @@ TEST_F(ReplicationConsistencyMarkersReplicatedRecordIdsProviderTest,
     };
 
     // The sentinel is reported without any load: when the provider mandates replicated
-    // RecordIds, the cached marker is never consulted.
+    // RecordIds, the cached marker is never consulted. The if-loaded variant also reports it,
+    // since it never reads the cache.
     assertIsAllZero();
+    ASSERT_TRUE(consistencyMarkers.getEffectiveRecordIdsGroupIdIfLoaded(opCtx));
     consistencyMarkers.reloadEffectiveRecordIdsGroupId(opCtx);
     assertIsAllZero();
 

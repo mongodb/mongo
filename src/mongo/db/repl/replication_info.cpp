@@ -33,6 +33,7 @@
 #include "mongo/db/repl/read_concern_level.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/db/repl/repl_set_config.h"
+#include "mongo/db/repl/replication_consistency_markers.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/repl/replication_process.h"
 #include "mongo/db/repl/split_horizon/split_horizon.h"
@@ -144,6 +145,19 @@ TopologyVersion appendReplicationInfo(OperationContext* opCtx,
         auto helloResponse =
             replCoord->awaitHelloResponse(opCtx, horizonParams, clientTopologyVersion, deadline);
         result->appendElements(helloResponse->toBSON(useLegacyResponseFields));
+
+        // Report this node's effective Replicated RecordIds group membership. The membership is
+        // local state, so it is reported even when the hello response above carries no replica
+        // set config. The if-loaded variant is required here: internal collectors such as FTDC's
+        // serverStatus sample can reach this section before replication startup has loaded the
+        // effective membership cache.
+        if (auto* replProcess = ReplicationProcess::get(opCtx)) {
+            if (const auto membership =
+                    replProcess->getConsistencyMarkers()->getEffectiveRecordIdsGroupIdIfLoaded(
+                        opCtx)) {
+                membership->appendToBSON(result);
+            }
+        }
         if (appendReplicationProcess) {
             replCoord->appendSecondaryInfoData(result);
         }

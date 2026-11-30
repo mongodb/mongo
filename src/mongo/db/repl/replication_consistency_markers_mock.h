@@ -70,6 +70,8 @@ public:
     boost::optional<RecordIdsGroupIdDocument> getRecordIdsGroupId(OperationContext* opCtx) override;
     boost::optional<RecordIdsGroupMembership> getEffectiveRecordIdsGroupId(
         OperationContext* opCtx) const override;
+    boost::optional<RecordIdsGroupMembership> getEffectiveRecordIdsGroupIdIfLoaded(
+        OperationContext* opCtx) const override;
     void reloadEffectiveRecordIdsGroupId(OperationContext* opCtx) override;
     void clearRecordIdsGroupId(OperationContext* opCtx) override;
 

@@ -156,6 +156,14 @@ ReplicationConsistencyMarkersMock::getEffectiveRecordIdsGroupId(OperationContext
     return _effectiveRecordIdsGroupId;
 }
 
+boost::optional<RecordIdsGroupMembership>
+ReplicationConsistencyMarkersMock::getEffectiveRecordIdsGroupIdIfLoaded(
+    OperationContext* opCtx) const {
+    // The mock's effective membership starts loaded (as not a member, matching the empty stored
+    // document), so the if-loaded variant is identical to getEffectiveRecordIdsGroupId.
+    return getEffectiveRecordIdsGroupId(opCtx);
+}
+
 void ReplicationConsistencyMarkersMock::reloadEffectiveRecordIdsGroupId(OperationContext* opCtx) {
     boost::optional<RecordIdsGroupMembership> membership;
     if (auto doc = getRecordIdsGroupId(opCtx)) {

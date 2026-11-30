@@ -3162,6 +3162,17 @@ Status ReplicationCoordinatorImpl::processReplSetGetStatus(
             _externalState->tooStale()},
         response,
         &result);
+
+    // Report this node's effective Replicated RecordIds group membership even when the rest of
+    // the status is incomplete (e.g. when the node is REMOVED): the membership is local state
+    // and remains meaningful. The if-loaded variant is required here: internal consumers can
+    // build a status response before replication startup has loaded the effective membership
+    // cache.
+    if (const auto membership =
+            _replicationProcess->getConsistencyMarkers()->getEffectiveRecordIdsGroupIdIfLoaded(
+                opCtx)) {
+        membership->appendToBSON(response);
+    }
     return result;
 }
 
