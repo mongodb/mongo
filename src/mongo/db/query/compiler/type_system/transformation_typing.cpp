@@ -13,12 +13,12 @@ Type getTransformedPrefixType(Type priorType, ModifiedPrefixPolicy policy) {
         return Type::any();
     }
     if (policy == ModifiedPrefixPolicy::kEnsureObjects) {
-        return Type::anyObject();
+        return Type::someObject();
     }
 
     Type kept = Type::never();
     if (priorType.hasType(BSONType::object)) {
-        kept = Type::anyObject();
+        kept = Type::someObject();
     }
     if (priorType.hasType(BSONType::array)) {
         kept = unionType(std::move(kept), Type::someArray());
@@ -32,7 +32,7 @@ Type getTransformedPrefixType(Type priorType, ModifiedPrefixPolicy policy) {
                                      : unionType(std::move(kept), Type::missing());
         case ModifiedPrefixPolicy::kPreserveArraysAndCreateObjects:
             return scalars.isNever() ? std::move(kept)
-                                     : unionType(std::move(kept), Type::anyObject());
+                                     : unionType(std::move(kept), Type::someObject());
         default:
             MONGO_UNREACHABLE_TASSERT(13796301);
     }

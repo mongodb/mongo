@@ -223,7 +223,9 @@ Type narrowType(Type inputType,
     if (inputType.isNever()) {
         return inputType;
     }
-    tassert(13459201, "Input type must be an object type", inputType.hasOnlyType(BSONType::object));
+    tassert(13459201,
+            fmt::format("Input type must be an object type, got {}", inputType.toDebugString()),
+            inputType.hasOnlyType(BSONType::object));
 
     NarrowTypeMatchExpressionVisitor visitor(std::move(inputType), assumeTrue, filter);
     expr->acceptVisitor(&visitor);

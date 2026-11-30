@@ -463,6 +463,10 @@ Type Type::anyObject() {
     return Type(BSONType::object, Extent::kAll);
 }
 
+Type Type::someObject() {
+    return Type(BSONType::object, Extent::kSubset);
+}
+
 Type Type::anyArray() {
     return Type(BSONType::array, Extent::kAll);
 }

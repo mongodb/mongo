@@ -16,6 +16,7 @@
 #include "mongo/db/pipeline/pipeline.h"
 #include "mongo/db/query/compiler/type_system/expression_typing.h"
 #include "mongo/db/query/compiler/type_system/matcher_typing.h"
+#include "mongo/db/query/compiler/type_system/transformation_typing.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/dynamic_bitset.h"
@@ -470,7 +471,7 @@ void updateMetadataForConstant(FieldMetadata& metadata, const Value& value) {
 }
 
 void updateMetadataForType(FieldMetadata& metadata, const Type& type) {
-    metadata.canFieldBeArray &= type.hasType(BSONType::array);
+    metadata.canFieldBeArray = type.hasType(BSONType::array);
 }
 
 
@@ -687,6 +688,42 @@ Type nonArrayPathType(boost::optional<PathView> path) {
     }
     return type;
 }
+
+/**
+ * Returns the type of the field at the given path, ignoring array alternatives on the prefix.
+ * This means an array on the non-leaf components will not contribute a type. However, a scalar will
+ * contribute 'missing'.
+ * - {a: {b: number}}, path 'a.b' -> number
+ * - {a: {b: number}|array}, path 'a.b' -> number
+ * - {a: {b: number}|number}, path 'a.b' -> number|missing
+ *
+ * We want this in one specific case and that is splicing together the prefix from the graph and the
+ * type from the collection. Specifically, when we have a path that aliases a path in the
+ * collection, but under a potentially modified prefix, the graph will already know the correct type
+ * and possibly narrower type for the modified prefix.
+ * - {$project: {a.b: '$c'}}
+ *   The project will drop 'a' if it is scalar. It will reshape 'a', if it is an array, to contain
+ *   objects with {b: "$c"}.
+ * - {$project: {a.b: 1}}, and schema={a: {b: number}|number}
+ *   The project will drop 'a', if it is the scalar case.
+ *   But the graph might know (through type inference) that 'a' is non-number,
+ *   so we should access via the graph's knowledge of 'a' instead of the schema.
+ */
+Type getFieldAtPath(Type type, PathView path) {
+    const Type scalars = Type::anyScalar();
+    for (std::string_view component : path.components()) {
+        if (!type.hasType(BSONType::object)) {
+            return Type::missing();
+        }
+        const bool hasScalar = !intersectType(type, scalars).isNever();
+        type = type.getField(component);
+        if (hasScalar) {
+            type = unionType(std::move(type), Type::missing());
+        }
+    }
+    return type;
+}
+
 }  // namespace
 
 class DependencyGraph::Impl {
@@ -797,8 +834,12 @@ public:
         if (!isValidFieldPath(path)) {
             return Type::any();
         }
-        Type docType = getDocumentType(lookupPath(ds, path), false /*arraynessOnly*/);
-        return Type(ts::getPathType(docType, path).getTypeSet());
+        return getPathType(lookupPath(ds, path));
+    }
+
+    Type getPathType(const PathMatch& pathMatch) const {
+        Type docType = getDocumentType(pathMatch, false /*arraynessOnly*/);
+        return Type(ts::getPathType(docType, pathMatch.path).getTypeSet());
     }
 
     /**
@@ -1158,6 +1199,12 @@ private:
         return formatStage(getStageId(stage.get()));
     }
 
+    /// Checks whether we are allowed to assign and change types in the pipeline.
+    bool isPipelineTypeInferenceEnabled() const {
+        return feature_flags::gFeatureFlagQueryTypeInference.checkEnabled() &&
+            _collectionMetadata.isPipelineTypeInferenceEnabled();
+    }
+
     /// Checks agreement between the type and arrayness APIs.
     void verifyTypeAndArraynessConsistency(const PathMatch& match) const {
         if (!DependencyGraph::debugVerifyTypeAndArraynessConsistency_forTest.loadRelaxed() ||
@@ -1364,7 +1411,20 @@ private:
         for (auto i = std::ssize(prefix) - 1; i >= 0; --i) {
             auto fieldName = components[i];
             // The type of the field *without* the shape - the shape will come from currentType.
-            auto prefixType = unionType(getFieldTypeFromMetadata(prefix[i]), Type::anyObject());
+            auto prefixType = getFieldTypeFromMetadata(prefix[i]);
+            if (!prefixType.hasType(BSONType::object)) {
+                // If the prefix does not allow objects, we do not add an object alternative.
+                // This can happen with arrays for example, if you have:
+                // a: array
+                // {$set: {a.b: 1}}
+                // We want a: array
+                // We do NOT want a: array|{b: 1}, since that falsely suggests an object option,
+                // when in fact we do not have it.
+                // Similar cases with {$project: {a.b: 0}} which does not imply a: {b: missing}.
+                currentType = objectWithField(fieldName, std::move(prefixType));
+                continue;
+            }
+            prefixType = unionType(std::move(prefixType), Type::anyObject());
             // The shape + all other non-object types.
             currentType = unionType(std::move(currentType), complement(Type::anyObject()));
             // Intersect to keep the currentType's shape and the alternatives from prefixType.
@@ -1400,7 +1460,7 @@ private:
                     const auto aliasPath = buildDottedPath(*alias);
                     const auto collectionPath = buildDottedPath(*alias, pathMatch.suffix());
                     auto aliasPathType =
-                        resolvePathType(getDocumentTypeFromCollection(collectionPath), aliasPath);
+                        getFieldAtPath(getDocumentTypeFromCollection(collectionPath), aliasPath);
                     // The fieldType already encodes the arrayness of the field. The alias is
                     // assigned transitively, and could go through an array-containing prefix.
                     // Example:
@@ -1419,8 +1479,9 @@ private:
                 break;
             case FieldMatchType::kBaseDocument: {
                 auto rootType = getDocumentTypeFromCollection(pathMatch.path);
-                fieldType = resolvePathType(std::move(rootType),
-                                            *pathMatch.path.takeFirst(pathMatch.prefix.size() + 1));
+                // Only an output object prefix holds the leaf, and input prefix arrays stay arrays.
+                fieldType = getFieldAtPath(std::move(rootType),
+                                           *pathMatch.path.takeFirst(pathMatch.prefix.size() + 1));
                 break;
             }
         }
@@ -1698,6 +1759,14 @@ private:
             // We already have such base field in the current scope. We can mutate the scope in this
             // case.
             newBaseField = existingBaseField;
+            // It is valid to compose the operations on a single base field:
+            // {$project: {'a.b': 1, 'a.c': '$c'}}
+            // Inclusion reads the input and writes to an initially empty output, omitting
+            // scalar 'a'. Computation reads and modifies the current output prefix, creating an
+            // object if missing. Their order does not matter: inclusion maps scalars to
+            // missing, computation maps scalars or missing to object, and inclusion preserves
+            // object. And all preserve arrays.
+            transformBaseFieldType(newBaseField, cursor.prefixPolicy);
         } else if (redeclaresBaseInExhaustiveScope) {
             // The base is redeclared by an exhaustive stage: its embedded scope starts empty and
             // is exhaustive on itself, since only the paths this stage declares survive.
@@ -1707,7 +1776,7 @@ private:
             // The output's array shape still derives from the prior value that is traversed.
             _fields[newBaseField].dependencies.insert(priorBaseField);
             _scopes[scope].fields[basePath.front()] = newBaseField;
-            populateBaseFieldMetadata(newBaseField, cursor.pathToCursor());
+            populateBaseFieldMetadata(newBaseField, cursor.pathToCursor(), cursor.prefixPolicy);
         } else {
             // No such field, we need to declare it and an embedded scope;
             // OR existing base field from previous scope, we need to re-declare the base here with
@@ -1728,11 +1797,7 @@ private:
             }
             declareScope(_scopes[scope].stage, exhaustiveEmbeddedScope, parentEmbeddedScope);
             _scopes[scope].fields[basePath.front()] = newBaseField;
-            populateBaseFieldMetadata(newBaseField, cursor.pathToCursor());
-            if (cursor.prefixPolicy == ModifiedPrefixPolicy::kEnsureObjects) {
-                // The modification modifies 'a' to a plain object, so 'a' is no longer an array.
-                _fields[newBaseField].metadata.canFieldBeArray = false;
-            }
+            populateBaseFieldMetadata(newBaseField, cursor.pathToCursor(), cursor.prefixPolicy);
         }
 
         // Finally, declare the subPath in the embeddedScope we found or created.
@@ -1927,7 +1992,7 @@ private:
                 ScopeId newEmbeddedScope = _scopes.getNextId();
                 declareScope(_scopes[scope].stage, newEmbeddedScope, ScopeId::none());
                 _fields[newBaseField].embeddedScope = newEmbeddedScope;
-                populateBaseFieldMetadata(newBaseField, cursor.pathToCursor());
+                populateBaseFieldMetadata(newBaseField, cursor.pathToCursor(), cursor.prefixPolicy);
                 includeField(
                     {cursor.fullPath, cursor.prefixPolicy, newEmbeddedScope, cursor.depth + 1});
                 break;
@@ -2022,10 +2087,15 @@ private:
     /// Records `type` as the known type for `fieldId`.
     void setType(FieldId fieldId, Type type) {
         if (type == Type::any()) {
+            // any is not stored, since it's not informative.
+            if (_types.erase(fieldId)) {
+                // If we did have a non-any type, we need to reset the metadata.
+                updateMetadataForType(_fields[fieldId].metadata, type);
+            }
             return;
         }
         updateMetadataForType(_fields[fieldId].metadata, type);
-        _types.emplace(fieldId, std::move(type));
+        _types.insert_or_assign(fieldId, std::move(type));
     }
 
     /// Returns the field's known constant Value, or boost::none if none is tracked.
@@ -2094,13 +2164,42 @@ private:
     /**
      * Populate metadata when a base field is redefined.
      */
-    void populateBaseFieldMetadata(FieldId newBaseFieldId, ParsedPathView pathToBaseField) {
+    void populateBaseFieldMetadata(FieldId newBaseFieldId,
+                                   ParsedPathView pathToBaseField,
+                                   ModifiedPrefixPolicy prefixPolicy) {
         Field& field = _fields[newBaseFieldId];
         tassert(13144901, "Base field should have an embeddedScope", field.embeddedScope);
 
-        // Check the arrayness of the base path at the input of the stage declaring the field.
+        // Check the arrayness/type of the base path at the input of the stage declaring the field.
         const auto* ds = getDeclaringDocumentSource(field.declaringScope);
-        field.metadata.canFieldBeArray = canPathBeArray(ds, buildDottedPath(pathToBaseField));
+        const std::string path = buildDottedPath(pathToBaseField);
+        auto priorField = lookupPath(ds, path);
+
+        if (isPipelineTypeInferenceEnabled()) {
+            auto type =
+                ts::transformation::getTransformedPrefixType(getType(priorField), prefixPolicy);
+            // This also updates the field metadata.
+            setType(newBaseFieldId, type);
+        } else {
+            field.metadata.canFieldBeArray = canPathBeArray(priorField);
+            if (prefixPolicy == ModifiedPrefixPolicy::kEnsureObjects) {
+                // The modification modifies 'a' to a plain object, so 'a' is no longer an array.
+                _fields[newBaseFieldId].metadata.canFieldBeArray = false;
+            }
+        }
+    }
+
+    /**
+     * Applies another modification of the stage to the type of a base field it already redefined,
+     * as the stage applies its modifications in turn to the same document.
+     */
+    void transformBaseFieldType(FieldId fieldId, ModifiedPrefixPolicy prefixPolicy) {
+        if (!isPipelineTypeInferenceEnabled()) {
+            return;
+        }
+        auto currentType = getCachedType(fieldId).value_or(Type::any());
+        setType(fieldId,
+                ts::transformation::getTransformedPrefixType(std::move(currentType), prefixPolicy));
     }
 
     /**

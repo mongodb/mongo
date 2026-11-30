@@ -176,6 +176,9 @@ public:
     /// A type covering BSONType::object.
     static Type anyObject();
 
+    /// A type covering a subset of BSONType::object.
+    static Type someObject();
+
     /// A type covering BSONType::array.
     static Type anyArray();
 

@@ -4347,10 +4347,8 @@ TEST_F(PipelineDependencyGraphTest, GetTypeFromSubPipelineWithDottedAsPath) {
         const auto subGraphType = subGraph->getType_forTest(nullptr, "b_ssn");
         ASSERT_EQ(subGraphType.toDebugString(), "number");
 
-        // TODO(SERVER-139258): Same as a few other TODOs about knowing whether the prefix field
-        // exists. We should remove the missing.
         const auto type = graph->getType_forTest(nullptr, "docs.x.b_ssn");
-        ASSERT_EQ(type.toDebugString(), "missing|number");
+        ASSERT_EQ(type.toDebugString(), "number");
     });
 }
 
@@ -4872,7 +4870,7 @@ TEST_F(PipelineDependencyGraphTest, GetTypeAfterInclusionProjectionWithMissingPr
     // The $project removes the 'p' from the document, but declares 'p' with 'a' embedded field in
     // the graph. Therefore, the types here are missing and the 'p' is not existent.
     runTest([&] {
-        ASSERT_EQ(graph->getType_forTest(stages.back().get(), "p").toDebugString(), "~array");
+        ASSERT_EQ(graph->getType_forTest(stages.back().get(), "p").toDebugString(), "missing");
         ASSERT_EQ(graph->getType_forTest(stages.back().get(), "p.a").toDebugString(), "missing");
         ASSERT_EQ(graph->getType_forTest(nullptr, "p").toDebugString(), "missing");
         ASSERT_EQ(graph->getType_forTest(nullptr, "p.a").toDebugString(), "missing");
@@ -4888,13 +4886,11 @@ TEST_F(PipelineDependencyGraphTest, GetTypeAfterInclusionRenameWithMissingPrefix
     ])");
     // The $project here will always create an object over the scalar 'p', and 'p' cannot be
     // missing, unlike with inclusion.
-    // TODO(SERVER-139258): 'p' should be object only, and p.a cannot be missing after the project.
     runTest([&] {
-        ASSERT_EQ(graph->getType_forTest(stages.back().get(), "p").toDebugString(), "~array");
-        ASSERT_EQ(graph->getType_forTest(stages.back().get(), "p.a").toDebugString(),
-                  "missing|number");
-        ASSERT_EQ(graph->getType_forTest(nullptr, "p").toDebugString(), "missing");
-        ASSERT_EQ(graph->getType_forTest(nullptr, "p.a").toDebugString(), "missing");
+        ASSERT_EQ(graph->getType_forTest(stages.back().get(), "p").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(stages.back().get(), "p.a").toDebugString(), "number");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "p").toDebugString(), "never");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "p.a").toDebugString(), "never");
     });
 }
 
@@ -4903,14 +4899,11 @@ TEST_F(PipelineDependencyGraphTest, GetTypeIgnoresRenameTypeUnderPossiblyArrayPr
         {$match: {x: {$_internalSchemaType: 'number'}}},
         {$project: {'p.a': '$x'}}
     ])");
-    // TODO(SERVER-139258): 'p' cannot be missing in this case, and neither can 'p.a'.
     runTest([&] {
         ASSERT_EQ(graph->getType_forTest(stages[1].get(), "x").toDebugString(), "number");
         ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "missing");
-        // TODO(SERVER-139258): 'p' should have some sort of object|array type.
-        ASSERT_EQ(graph->getType_forTest(nullptr, "p").toDebugString(), "any");
-        ASSERT_EQ(graph->getType_forTest(nullptr, "p.a").toDebugString(),
-                  "missing|number|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "p").toDebugString(), "object(S)|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "p.a").toDebugString(), "number|array(S)");
     });
 }
 
@@ -4920,9 +4913,9 @@ TEST_F(PipelineDependencyGraphTest, GetTypeIgnoresRenameTypeUnderNonArrayPrefix)
         {$project: {'p.a': '$x'}},
         {$match: {p: {$not: {$_internalSchemaType: 'array'}}}}
     ])");
-    // TODO(SERVER-139258): 'p' cannot be missing in this case, and neither can 'p.a'.
     runTest([&] {
-        ASSERT_EQ(graph->getType_forTest(nullptr, "p.a").toDebugString(), "missing|number");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "p").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "p.a").toDebugString(), "number");
     });
 }
 
@@ -4932,10 +4925,7 @@ TEST_F(PipelineDependencyGraphTest, GetTypeRenameUnderObjectPrefix) {
         {$match: {x: {$_internalSchemaType: 'number'}}},
         {$project: {'p.a': '$x'}}
     ])");
-    // TODO(SERVER-139258): 'p' cannot be missing in this case, and neither can 'p.a'.
-    runTest([&] {
-        ASSERT_EQ(graph->getType_forTest(nullptr, "p.a").toDebugString(), "missing|number");
-    });
+    runTest([&] { ASSERT_EQ(graph->getType_forTest(nullptr, "p.a").toDebugString(), "number"); });
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeOfDottedPathThroughPossibleArray) {
@@ -4954,7 +4944,7 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfSubpathUnderScalarPrefix) {
     ])");
     // The exclusion $project does nothing, since there is no 'x.y' path to remove.
     runTest([&] {
-        ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "~array");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "number");
         ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "missing");
     });
 }
@@ -4985,9 +4975,9 @@ TEST_F(PipelineDependencyGraphTest, GetTypeRenameOfNever) {
     runTest([&] {
         ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "never");
         ASSERT_EQ(graph->getType_forTest(nullptr, "y").toDebugString(), "never");
-        // TODO(SERVER-139258): 'a.b.c' cannot be missing here.
+        // 'a.b.c' cannot be missing here.
         // The arrayness of 'a' is inferred without the predicates on 'x', so 'a' may be an array.
-        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.c").toDebugString(), "missing|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.c").toDebugString(), "array(S)");
     });
 }
 
@@ -5003,15 +4993,13 @@ TEST_F(PipelineDependencyGraphTest, TypeOfSuffixPathAfterRename) {
     runTest([&] {
         ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "{y: number, ...}");
         // 'a' can be an array or an object with field 'b'.
-        // TODO(SERVER-139258): Report array(S)|object instead of any.
-        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "any");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)|array(S)");
         // The rename target 'a.b' can be an array(S), since the prefix 'a' could have been!
         ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(),
-                  "missing|{y: number, ...}|array(S)");
+                  "{y: number, ...}|array(S)");
         // Tricky: getType_forTest uses ExpressionFieldPath semantics, so indeed, $a.b.y will
         // produce only these types.
-        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.y").toDebugString(),
-                  "missing|number|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.y").toDebugString(), "number|array(S)");
         // getPathType must return 'any' here, since we don't
         // know how the caller will want to traverse the array that would be 'a.b'. A $match
         // expression would see the elements inside the array which could be of any type (since
@@ -5077,8 +5065,7 @@ TEST_F(PipelineDependencyGraphTest, GetTypeAfterProjectedBase) {
             'x.y.z': {$type: 'number'}
         })");
     setPipeline("[{$project: {'x.y': 1}}]");
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(),
-              "missing|{z: number|array(S), ...}");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "{z: number|array(S), ...}");
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeOfSubpathAfterProjectedBase) {
@@ -5090,7 +5077,7 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfSubpathAfterProjectedBase) {
         })");
     setPipeline("[{$project: {'x.y': 1}}]");
 
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y.z").toDebugString(), "missing|number|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y.z").toDebugString(), "number|array(S)");
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeOfSiblingOfSetPathUsesSchema) {
@@ -5100,7 +5087,7 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfSiblingOfSetPathUsesSchema) {
             'x.foo': {$type: 'number'}
         })");
     setPipeline("[{$set: {'x.y': 'str'}}]");
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x.foo").toDebugString(), "missing|number|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x.foo").toDebugString(), "number|array(S)");
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeOfSiblingOfSetPathUsesPathArrayness) {
@@ -5165,10 +5152,10 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfSchemaFieldUnderMatchedNonArrayPref
     ASSERT_EQ(schemaTypeInfo->getRootType().toDebugString(), "{x: {y: number, ...}|array(S), ...}");
     setPipeline("[{$set: {'x.z': 1}}, {$match: {x: {$not: {$type: 'array'}}}}]");
 
-    // We don't use the schema type of x because it can be an array.
-    ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x").toDebugString(), "any");
+    ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x").toDebugString(),
+              "object(S)|array(S)");
     ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x.y").toDebugString(), "any");
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "~array");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "object(S)");
     ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "any");
 }
 
@@ -5177,10 +5164,10 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfSchemaFieldUnderObjectPrefix) {
     ASSERT_EQ(schemaTypeInfo->getRootType().toDebugString(), "{x: {y: number, ...}|array(S), ...}");
     setPipeline("[{$set: {'x.z': 1}}, {$match: {x: {$_internalSchemaType: 'object'}}}]");
 
-    // We don't use the schema type of x because it can be an array.
-    ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x").toDebugString(), "any");
+    ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x").toDebugString(),
+              "object(S)|array(S)");
     ASSERT_EQ(graph->getType_forTest(stages.back().get(), "x.y").toDebugString(), "any");
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "object");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "object(S)");
     ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "any");
 }
 
@@ -5214,11 +5201,253 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfSchemaFieldUnderMixedThenMissingPre
     ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "missing");
 }
 
-TEST_F(PipelineDependencyGraphTest, GetTypeOfSchemaFieldUnderProjectedScalarPrefix) {
-    setSchemaTypeFromMatch("{x: {$_internalSchemaType: 'number'}}");
-    setPipeline("[{$project: {'x.y': 1}}]");
+TEST_F(PipelineDependencyGraphTest, InclusionWithAnyPrefix) {
+    setPipeline("[{$project: {'a.b': 1}}]");
 
-    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "missing");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "missing|object(S)|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "any");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "any");
+}
+
+TEST_F(PipelineDependencyGraphTest, InclusionWithScalarPrefix) {
+    setSchemaTypeFromMatch("{a: {$not: {$_internalSchemaType: ['object', 'array']}}}");
+    setPipeline("[{$project: {'a.b': 1}}]");
+
+    ASSERT_EQ(graph->getType_forTest(stages[0].get(), "a").toDebugString(), "~(object|array)");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "missing");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "missing");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "missing");
+}
+
+TEST_F(PipelineDependencyGraphTest, InclusionWithArrayPrefix) {
+    // Use a $match since the 'array' type from a schema reads back as 'any' due to the conservative
+    // semantics of getPathType.
+    setPipeline(
+        "[{$match: {a: {$_internalSchemaType: 'array'}}}, "
+        " {$project: {'a.b': 1}}]");
+
+    ASSERT_EQ(graph->getType_forTest(stages[1].get(), "a").toDebugString(), "array");
+    ASSERT_EQ(graph->getType_forTest(stages[1].get(), "a.b").toDebugString(), "array(S)");
+    ASSERT_EQ(graph->getType_forTest(stages[1].get(), "a.c").toDebugString(), "array(S)");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "array(S)");
+}
+
+TEST_F(PipelineDependencyGraphTest, ExclusionWithAnyPrefix) {
+    setPipeline("[{$project: {'a.b': 0}}]");
+
+    // Some objects and arrays are filtered out, but that still means 'a' can be object or array.
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "~(object(S)|array(S))");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "missing|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "any");
+}
+
+TEST_F(PipelineDependencyGraphTest, ExclusionWithScalarPrefix) {
+    setSchemaTypeFromMatch("{a: {$not: {$_internalSchemaType: ['object', 'array']}}}");
+    setPipeline("[{$project: {'a.b': 0}}]");
+
+    ASSERT_EQ(graph->getType_forTest(stages[0].get(), "a").toDebugString(), "~(object|array)");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "~(object|array)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "missing");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "missing");
+}
+
+TEST_F(PipelineDependencyGraphTest, ExclusionWithArrayPrefix) {
+    // Use a $match since the 'array' type from a schema reads back as 'any' due to the conservative
+    // semantics of getPathType.
+    setPipeline(
+        "[{$match: {a: {$_internalSchemaType: 'array'}}},"
+        " {$project: {'a.b': 0}}]");
+
+    ASSERT_EQ(graph->getType_forTest(stages[1].get(), "a").toDebugString(), "array");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "array(S)");
+}
+
+TEST_F(PipelineDependencyGraphTest, ComputedProjectionWithAnyPrefix) {
+    setPipeline("[{$project: {'a.b': 's'}}]");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "string(S)|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "any");
+}
+
+TEST_F(PipelineDependencyGraphTest, ComputedProjectionWithScalarPrefix) {
+    setSchemaTypeFromMatch("{a: {$not: {$_internalSchemaType: ['object', 'array']}}}");
+    setPipeline("[{$project: {'a.b': 's'}}]");
+
+    ASSERT_EQ(graph->getType_forTest(stages[0].get(), "a").toDebugString(), "~(object|array)");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "string(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "any");
+}
+
+TEST_F(PipelineDependencyGraphTest, ComputedProjectionWithArrayPrefix) {
+    // Use a $match since the 'array' type from a schema reads back as 'any' due to the conservative
+    // semantics of getPathType.
+    setPipeline(
+        "[{$match: {a: {$_internalSchemaType: 'array'}}},"
+        " {$project: {'a.b': 's'}}]");
+
+    ASSERT_EQ(graph->getType_forTest(stages[1].get(), "a").toDebugString(), "array");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "array(S)");
+}
+
+TEST_F(PipelineDependencyGraphTest, SetWithAnyPrefix) {
+    setPipeline("[{$set: {'a.b': 's'}}]");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "string(S)|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "any");
+}
+
+TEST_F(PipelineDependencyGraphTest, SetWithScalarPrefix) {
+    setSchemaTypeFromMatch("{a: {$not: {$_internalSchemaType: ['object', 'array']}}}");
+    setPipeline("[{$set: {'a.b': 's'}}]");
+
+    ASSERT_EQ(graph->getType_forTest(stages[0].get(), "a").toDebugString(), "~(object|array)");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "string(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "missing");
+}
+
+TEST_F(PipelineDependencyGraphTest, SetWithArrayPrefix) {
+    // Use a $match since the 'array' type from a schema reads back as 'any' due to the conservative
+    // semantics of getPathType.
+    setPipeline(
+        "[{$match: {a: {$_internalSchemaType: 'array'}}},"
+        " {$set: {'a.b': 's'}}]");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "array(S)");
+}
+
+TEST_F(PipelineDependencyGraphTest, InclusionThenComputationWithSharedPrefix) {
+    setSchemaTypeFromMatch("{a: {$not: {$_internalSchemaType: ['object', 'array']}}}");
+    setPipeline("[{$project: {'a.b': 1, 'a.c': 's'}}]");
+
+    ASSERT_EQ(graph->getType_forTest(stages[0].get(), "a").toDebugString(), "~(object|array)");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "missing");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "string(S)");
+}
+
+TEST_F(PipelineDependencyGraphTest, ComputationThenInclusionWithSharedPrefix) {
+    setSchemaTypeFromMatch("{a: {$not: {$_internalSchemaType: ['object', 'array']}}}");
+    setPipeline("[{$project: {'a.b': 's', 'a.c': 1}}]");
+
+    ASSERT_EQ(graph->getType_forTest(stages[0].get(), "a").toDebugString(), "~(object|array)");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "string(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "missing");
+}
+
+TEST_F(PipelineDependencyGraphTest, SequentialProjectionsWithOverlappingPrefixes) {
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'object'},
+        'a.b': {$_internalSchemaType: 'object'},
+        'a.c': {$_internalSchemaType: 'object'},
+        'a.b.c': {$_internalSchemaType: 'number'},
+        'a.b.d': {$_internalSchemaType: 'bool'},
+        'a.c.d': {$_internalSchemaType: 'string'}
+    })");
+    setPipeline(R"([
+        {$project: {'a.b.c': 1, 'a.b.d': 1, 'a.c.d': 1}},
+        {$project: {'a.b.c': 0}},
+        {$project: {'a.b.d': 1, 'a.b.c': 's', 'a.c.d': 1}}
+    ])");
+
+    const auto assertTypesAtStage =
+        [&](size_t stage, const std::vector<std::pair<std::string, std::string>>& expectedTypes) {
+            const auto* source = stage == stages.size() ? nullptr : stages[stage].get();
+            for (const auto& [path, expectedType] : expectedTypes) {
+                ASSERT_EQ(graph->getType_forTest(source, path).toDebugString(), expectedType);
+            }
+        };
+
+    // Types at the start of the pipeline.
+    assertTypesAtStage(0,
+                       {
+                           {"a", "{b: {c: number, d: bool, ...}, c: {d: string, ...}, ...}"},
+                           {"a.b", "{c: number, d: bool, ...}"},
+                           {"a.b.c", "number"},
+                           {"a.b.d", "bool"},
+                           {"a.c", "{d: string, ...}"},
+                           {"a.c.d", "string"},
+                       });
+    // {$project: {'a.b.c': 1, 'a.b.d': 1, 'a.c.d': 1}},
+    assertTypesAtStage(1,
+                       {
+                           {"a", "object(S)"},
+                           {"a.b", "object(S)"},
+                           {"a.b.c", "number"},
+                           {"a.b.d", "bool"},
+                           {"a.c", "object(S)"},
+                           {"a.c.d", "string"},
+                       });
+    // {$project: {'a.b.c': 0}}
+    assertTypesAtStage(2,
+                       {
+                           {"a", "object(S)"},
+                           {"a.b", "object(S)"},
+                           {"a.b.c", "missing"},
+                           {"a.b.d", "bool"},
+                           {"a.c", "object(S)"},
+                           {"a.c.d", "string"},
+                       });
+    // {$project: {'a.b.d': 1, 'a.b.c': 's', 'a.c.d': 1}}
+    assertTypesAtStage(3,
+                       {
+                           {"a", "object(S)"},
+                           {"a.b", "object(S)"},
+                           {"a.b.c", "string(S)"},
+                           {"a.b.d", "bool"},
+                           {"a.c", "object(S)"},
+                           {"a.c.d", "string"},
+                       });
+}
+
+TEST_F(PipelineDependencyGraphTest, LookupWithUnwindIndexReplacesArrayPrefix) {
+    setSchemaTypeFromMatch("{a: {$_internalSchemaType: 'array'}}");
+    setOptimizedPipeline(R"([
+        {$lookup: {from: "coll_b", as: "a.docs", pipeline: []}},
+        {$unwind: {path: "$a.docs", includeArrayIndex: "a.idx"}}
+    ])");
+
+    ASSERT_EQ(stages.size(), 1U);
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+}
+
+TEST_F(PipelineDependencyGraphTest, UnwindWithNestedIndexDiscardsInputType) {
+    setSchemaTypeFromMatch("{a: {$_internalSchemaType: 'array'}}");
+    setPipeline(R"([
+        {$unwind: {path: "$a", includeArrayIndex: "a.idx"}}
+    ])");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "any");
+}
+
+TEST_F(PipelineDependencyGraphTest, UnwindDiscardsInputType) {
+    setSchemaTypeFromMatch("{a: {$_internalSchemaType: 'array'}}");
+    setPipeline(R"([
+        {$unwind: {path: "$a"}}
+    ])");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "any");
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeHasDebugLogging) {
@@ -5248,12 +5477,11 @@ TEST_F(PipelineDependencyGraphTest, GetTypeOfUnknownSubfieldOfProjectedThenDotte
         {$match: {'a.c': {$exists: true}}}
     ])");
 
-    ASSERT_EQ(graph->getType_forTest(stages[2].get(), "a").toDebugString(), "any");
-    ASSERT_EQ(graph->getType_forTest(stages[2].get(), "a.d").toDebugString(),
-              "missing|int(S)|array(S)");
+    ASSERT_EQ(graph->getType_forTest(stages[2].get(), "a").toDebugString(), "object(S)|array(S)");
+    ASSERT_EQ(graph->getType_forTest(stages[2].get(), "a.d").toDebugString(), "int(S)|array(S)");
     ASSERT_EQ(graph->getType_forTest(stages[2].get(), "a.c").toDebugString(), "any");
-    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "any");
-    ASSERT_EQ(graph->getType_forTest(nullptr, "a.d").toDebugString(), "missing|int(S)|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)|array(S)");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "a.d").toDebugString(), "int(S)|array(S)");
     ASSERT_EQ(graph->getType_forTest(nullptr, "a.c").toDebugString(), "~missing");
 }
 
@@ -5360,10 +5588,205 @@ TEST_F(PipelineDependencyGraphTest, CollectionAliasThroughArrayPrefixCanBeArray)
     ])");
 
     runTest([&] {
-        // TODO(SERVER-139258): 'p.x.b.c' cannot be missing here.
-        ASSERT_EQ(graph->getType_forTest(nullptr, "p.x.b.c").toDebugString(),
-                  "missing|int|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "p.x.b.c").toDebugString(), "int|array(S)");
         ASSERT_EQ(graph->getType_forTest(nullptr, "y.c").toDebugString(), "int|array(S)");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, SetRenameWithScalarPrefixAndObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$not: {$_internalSchemaType: ['object', 'array']}},
+        c: {$_internalSchemaType: 'object'},
+        'c.d': {$_internalSchemaType: 'number'}
+    })");
+    setPipeline("[{$set: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "{d: number, ...}");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "number");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, SetRenameWithScalarPrefixAndArrayOrObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$not: {$_internalSchemaType: ['object', 'array']}},
+        $or: [
+            {c: {$_internalSchemaType: 'object'}, 'c.d': {$_internalSchemaType: 'number'}},
+            {c: {$_internalSchemaType: 'array'}}
+        ]
+    })");
+    setPipeline("[{$set: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "any");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "any");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, SetRenameWithArrayPrefixAndObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'array'},
+        c: {$_internalSchemaType: 'object'},
+        'c.d': {$_internalSchemaType: 'number'}
+    })");
+    setPipeline("[{$set: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(),
+                  "{d: number, ...}|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "number|array(S)");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, SetRenameWithArrayPrefixAndArrayOrObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'array'},
+        $or: [
+            {c: {$_internalSchemaType: 'object'}, 'c.d': {$_internalSchemaType: 'number'}},
+            {c: {$_internalSchemaType: 'array'}}
+        ]
+    })");
+    setPipeline("[{$set: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "any");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "any");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, SetRenameWithObjectPrefixAndObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'object'},
+        c: {$_internalSchemaType: 'object'},
+        'c.d': {$_internalSchemaType: 'number'}
+    })");
+    setPipeline("[{$set: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "{d: number, ...}");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "number");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, SetRenameWithObjectPrefixAndArrayOrObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'object'},
+        $or: [
+            {c: {$_internalSchemaType: 'object'}, 'c.d': {$_internalSchemaType: 'number'}},
+            {c: {$_internalSchemaType: 'array'}}
+        ]
+    })");
+    setPipeline("[{$set: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "any");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "any");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, ComputedProjectionRenameWithScalarPrefixAndObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$not: {$_internalSchemaType: ['object', 'array']}},
+        c: {$_internalSchemaType: 'object'},
+        'c.d': {$_internalSchemaType: 'number'}
+    })");
+    setPipeline("[{$project: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "{d: number, ...}");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "number");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest,
+       ComputedProjectionRenameWithScalarPrefixAndArrayOrObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$not: {$_internalSchemaType: ['object', 'array']}},
+        $or: [
+            {c: {$_internalSchemaType: 'object'}, 'c.d': {$_internalSchemaType: 'number'}},
+            {c: {$_internalSchemaType: 'array'}}
+        ]
+    })");
+    setPipeline("[{$project: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "any");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "any");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, ComputedProjectionRenameWithArrayPrefixAndObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'array'},
+        c: {$_internalSchemaType: 'object'},
+        'c.d': {$_internalSchemaType: 'number'}
+    })");
+    setPipeline("[{$project: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(),
+                  "{d: number, ...}|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "number|array(S)");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest,
+       ComputedProjectionRenameWithArrayPrefixAndArrayOrObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'array'},
+        $or: [
+            {c: {$_internalSchemaType: 'object'}, 'c.d': {$_internalSchemaType: 'number'}},
+            {c: {$_internalSchemaType: 'array'}}
+        ]
+    })");
+    setPipeline("[{$project: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)|array(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "any");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "any");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest, ComputedProjectionRenameWithObjectPrefixAndObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'object'},
+        c: {$_internalSchemaType: 'object'},
+        'c.d': {$_internalSchemaType: 'number'}
+    })");
+    setPipeline("[{$project: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "{d: number, ...}");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "number");
+    });
+}
+
+TEST_F(PipelineDependencyGraphTest,
+       ComputedProjectionRenameWithObjectPrefixAndArrayOrObjectSourcePrefix) {
+    setSchemaTypeFromMatch(R"({
+        a: {$_internalSchemaType: 'object'},
+        $or: [
+            {c: {$_internalSchemaType: 'object'}, 'c.d': {$_internalSchemaType: 'number'}},
+            {c: {$_internalSchemaType: 'array'}}
+        ]
+    })");
+    setPipeline("[{$project: {'a.b': '$c'}}]");
+
+    runTest([&] {
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "object(S)");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b").toDebugString(), "any");
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a.b.d").toDebugString(), "any");
     });
 }
 
@@ -5482,8 +5905,7 @@ TEST_F(PipelineDependencyGraphTest, GetPathTypeOfDottedPathUnderObjectOrScalarPr
         {$project: {'p.a': '$x'}}
     ])");
 
-    // TODO(SERVER-137963): Get rid of missing here.
-    ASSERT_EQ(graph->getPathType(nullptr, "p.a").toDebugString(), "missing|number");
+    ASSERT_EQ(graph->getPathType(nullptr, "p.a").toDebugString(), "number");
 }
 
 TEST_F(PipelineDependencyGraphTest, GetPathTypeOfContradictionIsNever) {

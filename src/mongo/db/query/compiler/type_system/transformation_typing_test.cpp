@@ -42,17 +42,17 @@ TEST(TransformedPrefixTypeTest, InclusionRemovesScalarsAndMissing) {
 TEST(TransformedPrefixTypeTest, InclusionKeepsObjectsAndArraysWithoutTheirContents) {
     ASSERT_EQ(
         inclusionOverPrefix(openObject({{"b", allValues(BSONType::numberInt)}})).toDebugString(),
-        "object");
+        "object(S)");
     ASSERT_EQ(inclusionOverPrefix(Type::anyArray()).toDebugString(), "array(S)");
 }
 
 TEST(TransformedPrefixTypeTest, InclusionOfMixedPrefixIsObjectOrArrayOrMissing) {
     auto prefix = unionType(objectOrArray(), allValues(BSONType::numberInt));
-    ASSERT_EQ(inclusionOverPrefix(prefix).toDebugString(), "missing|object|array(S)");
+    ASSERT_EQ(inclusionOverPrefix(prefix).toDebugString(), "missing|object(S)|array(S)");
 }
 
 TEST(TransformedPrefixTypeTest, InclusionOfObjectPrefixIsNeverMissing) {
-    ASSERT_EQ(inclusionOverPrefix(Type::anyObject()).toDebugString(), "object");
+    ASSERT_EQ(inclusionOverPrefix(Type::anyObject()).toDebugString(), "object(S)");
 }
 
 TEST(TransformedPrefixTypeTest, ExclusionPreservesScalarsAndMissing) {
@@ -61,12 +61,12 @@ TEST(TransformedPrefixTypeTest, ExclusionPreservesScalarsAndMissing) {
 }
 
 TEST(TransformedPrefixTypeTest, ExclusionOfUnconstrainedPrefixKeepsEveryAlternative) {
-    ASSERT_EQ(exclusionOverPrefix(Type::any()).toDebugString(), "~array(S)");
+    ASSERT_EQ(exclusionOverPrefix(Type::any()).toDebugString(), "~(object(S)|array(S))");
 }
 
 TEST(TransformedPrefixTypeTest, ComputationReplacesScalarsAndMissingWithObjects) {
-    ASSERT_EQ(computationOverPrefix(allValues(BSONType::numberInt)).toDebugString(), "object");
-    ASSERT_EQ(computationOverPrefix(Type::missing()).toDebugString(), "object");
+    ASSERT_EQ(computationOverPrefix(allValues(BSONType::numberInt)).toDebugString(), "object(S)");
+    ASSERT_EQ(computationOverPrefix(Type::missing()).toDebugString(), "object(S)");
 }
 
 TEST(TransformedPrefixTypeTest, ComputationDoesNotTurnArraysIntoObjects) {
@@ -75,7 +75,7 @@ TEST(TransformedPrefixTypeTest, ComputationDoesNotTurnArraysIntoObjects) {
 
 TEST(TransformedPrefixTypeTest, ComputationOfMixedPrefixIsObjectOrArray) {
     auto prefix = unionType(Type::someArray(), allValues(BSONType::numberInt));
-    ASSERT_EQ(computationOverPrefix(prefix).toDebugString(), "object|array(S)");
+    ASSERT_EQ(computationOverPrefix(prefix).toDebugString(), "object(S)|array(S)");
 }
 
 // {$project: {'a.b': 1, 'a.c': '$c'}}: the inclusion omits a scalar 'a', the computation creates
@@ -83,24 +83,24 @@ TEST(TransformedPrefixTypeTest, ComputationOfMixedPrefixIsObjectOrArray) {
 TEST(TransformedPrefixTypeTest, InclusionThenComputationOfScalarPrefixCreatesObject) {
     ASSERT_EQ(
         computationOverPrefix(inclusionOverPrefix(allValues(BSONType::numberInt))).toDebugString(),
-        "object");
+        "object(S)");
 }
 
 TEST(TransformedPrefixTypeTest, InclusionThenComputationOfMissingPrefixCreatesObject) {
     ASSERT_EQ(computationOverPrefix(inclusionOverPrefix(Type::missing())).toDebugString(),
-              "object");
+              "object(S)");
 }
 
 TEST(TransformedPrefixTypeTest, ComputationThenInclusionOfScalarPrefixKeepsTheCreatedObject) {
     ASSERT_EQ(
         inclusionOverPrefix(computationOverPrefix(allValues(BSONType::numberInt))).toDebugString(),
-        "object");
+        "object(S)");
 }
 
 TEST(TransformedPrefixTypeTest, InclusionThenComputationOfMixedPrefixIsObjectOrArray) {
     auto prefix = unionType(Type::someArray(), allValues(BSONType::numberInt));
     ASSERT_EQ(computationOverPrefix(inclusionOverPrefix(prefix)).toDebugString(),
-              "object|array(S)");
+              "object(S)|array(S)");
 }
 
 // The modifications of a stage see the output of the previous modification of the same prefix, so
@@ -108,7 +108,7 @@ TEST(TransformedPrefixTypeTest, InclusionThenComputationOfMixedPrefixIsObjectOrA
 TEST(TransformedPrefixTypeTest, ComputationThenInclusionOfMixedPrefixIsObjectOrArray) {
     auto prefix = unionType(Type::someArray(), allValues(BSONType::numberInt));
     ASSERT_EQ(inclusionOverPrefix(computationOverPrefix(prefix)).toDebugString(),
-              "object|array(S)");
+              "object(S)|array(S)");
 }
 
 // {$set: {'a.b': '$b', 'a.c': '$c'}}: the second computation sees the object created by the first.
@@ -127,7 +127,7 @@ TEST(TransformedPrefixTypeTest, RepeatedInclusionIsIdempotent) {
 
 TEST(TransformedPrefixTypeTest, InclusionThenComputationOfObjectPrefixKeepsObject) {
     ASSERT_EQ(computationOverPrefix(inclusionOverPrefix(Type::anyObject())).toDebugString(),
-              "object");
+              "object(S)");
 }
 
 TEST(TransformedPrefixTypeTest, InclusionThenComputationOfArrayPrefixKeepsArray) {
@@ -144,14 +144,14 @@ TEST(TransformedPrefixTypeTest, EnsureObjectsWithArrayInput) {
     auto prefix = allValues(BSONType::array);
     ASSERT_EQ(
         getTransformedPrefixType(prefix, ModifiedPrefixPolicy::kEnsureObjects).toDebugString(),
-        "object");
+        "object(S)");
 }
 
 TEST(TransformedPrefixTypeTest, EnsureObjectsYieldsObject) {
     auto prefix = allValues(BSONType::numberInt);
     ASSERT_EQ(
         getTransformedPrefixType(prefix, ModifiedPrefixPolicy::kEnsureObjects).toDebugString(),
-        "object");
+        "object(S)");
 }
 
 TEST(TransformedPrefixTypeTest, NotSupportedYieldsAny) {
