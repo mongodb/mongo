@@ -32,10 +32,13 @@ const createIdx = IndexBuildTest.startIndexBuild(
     {unique: true},
 );
 
-// When the index build starts, find its op id.
-const opId = IndexBuildTest.waitForIndexBuildToScanCollection(testDB, coll.getName(), "a_1");
+function waitForIndexBuildToScanCollection(node) {
+    const db = node.getDB(dbName);
+    const opId = IndexBuildTest.waitForIndexBuildToScanCollection(db, collName, "a_1");
+    IndexBuildTest.assertIndexBuildCurrentOpContents(db, opId);
+}
 
-IndexBuildTest.assertIndexBuildCurrentOpContents(testDB, opId);
+waitForIndexBuildToScanCollection(primary);
 
 // Step down the primary.
 assert.commandWorked(primary.adminCommand({replSetStepDown: 60, force: true}));
@@ -46,6 +49,9 @@ assert.neq(primary.port, newPrimary.port);
 
 // Insert a duplicate, which should succeed. This will cause the index build to fail later on.
 assert.commandWorked(newPrimary.getDB(dbName).getCollection(collName).insert({a: 1}));
+
+// Wait for the index build to resume on the new primary.
+waitForIndexBuildToScanCollection(newPrimary);
 
 // Wait for the index build to stop.
 IndexBuildTest.resumeIndexBuilds(primary);
