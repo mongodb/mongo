@@ -211,6 +211,16 @@ std::vector<BSONObj> executeSamplingQueryAndSample(
     return docs;
 }
 
+std::unique_ptr<sbe::PlanStage> makeLimitStage(std::unique_ptr<sbe::PlanStage> stage,
+                                               int64_t limit) {
+    return sbe::makeS<sbe::LimitSkipStage>(
+        std::move(stage),
+        sbe::makeE<sbe::EConstant>(sbe::value::TypeTags::NumberInt64,
+                                   sbe::value::bitcastFrom<int64_t>(limit)),
+        /*skip=*/nullptr,
+        /*nodeId=*/0);
+}
+
 /**
  * Constructs a sampling SBE plan using the random-walk method. The SBE plan consists of a
  * sbe::ScanStage which uses a random cursor to read documents randomly from the collection and a
@@ -226,12 +236,7 @@ makeRandomSamplingPlan(const SampleSpec& spec,
     auto stage = makeScanStage(
         collection, staticData->resultSlot, boost::none, boost::none, true, sbeYieldPolicy);
 
-    stage = sbe::makeS<sbe::LimitSkipStage>(
-        std::move(stage),
-        sbe::makeE<sbe::EConstant>(sbe::value::TypeTags::NumberInt64,
-                                   sbe::value::bitcastFrom<int64_t>(spec.requestedSampleSize)),
-        /*skip=*/nullptr,
-        /*nodeId=*/0);
+    stage = makeLimitStage(std::move(stage), spec.requestedSampleSize);
 
     maybeInjectProjection(spec, ids, stage, staticData);
 
@@ -249,10 +254,14 @@ std::pair<std::unique_ptr<sbe::PlanStage>, mongo::stage_builder::PlanStageData>
 makeChunkSamplingPlan(const SampleSpec& spec,
                       const CollectionPtr& collection,
                       PlanYieldPolicySBE* sbeYieldPolicy) {
+    const size_t numChunks = *spec.numChunks;
     auto staticData = std::make_unique<stage_builder::PlanStageStaticData>();
     sbe::value::SlotIdGenerator ids;
     staticData->resultSlot = ids.generate();
-    auto chunkSize = static_cast<int64_t>(spec.requestedSampleSize / *spec.numChunks);
+    // Round up to avoid getting undershooting requestedSampleSize. We limit the total
+    // number of samples to requestedSampleSize below.
+    const auto chunkSize = static_cast<int64_t>(spec.requestedSampleSize / numChunks +
+                                                (spec.requestedSampleSize % numChunks != 0));
 
     boost::optional<sbe::value::SlotId> outerRid = ids.generate();
     // There's no need for the outer stage to retrieve the record/document since it'll be seeked
@@ -262,25 +271,14 @@ makeChunkSamplingPlan(const SampleSpec& spec,
 
     // The outer stage randomly picks 'numChunks' RIds as the starting point of each of the chunks
     // forming the sample.
-    outerStage = sbe::makeS<sbe::LimitSkipStage>(
-        std::move(outerStage),
-        sbe::makeE<sbe::EConstant>(sbe::value::TypeTags::NumberInt64,
-                                   sbe::value::bitcastFrom<int64_t>(*spec.numChunks)),
-        /*skip=*/nullptr,
-        /*nodeId=*/0);
+    outerStage = makeLimitStage(std::move(outerStage), numChunks);
 
     // The inner stage seeks into the starting point picked by the outer stage and scans 'chunkSize'
     // documents sequentially.
     auto innerStage = makeScanStage(
         collection, staticData->resultSlot, boost::none, outerRid, false, sbeYieldPolicy);
 
-    innerStage = sbe::makeS<sbe::LimitSkipStage>(
-        std::move(innerStage),
-        sbe::makeE<sbe::EConstant>(sbe::value::TypeTags::NumberInt64,
-                                   sbe::value::bitcastFrom<int64_t>(chunkSize)),
-        /*skip=*/nullptr,
-        /*nodeId=*/0);
-
+    innerStage = makeLimitStage(std::move(innerStage), chunkSize);
 
     sbe::value::SlotVector outerProjectsSlots;
     sbe::value::SlotVector outerCorrelatedSlots{*outerRid};
@@ -290,6 +288,9 @@ makeChunkSamplingPlan(const SampleSpec& spec,
                                                 outerCorrelatedSlots,
                                                 /*predicate=*/nullptr,
                                                 /*_nodeId=*/0);
+
+    // Rounding up may produce more documents than requested across all chunks.
+    stage = makeLimitStage(std::move(stage), spec.requestedSampleSize);
 
     maybeInjectProjection(spec, ids, stage, staticData);
 
@@ -343,63 +344,40 @@ makeTestSamplingPlan(const SampleSpec& spec,
     auto stage = makeScanStage(
         collection, staticData->resultSlot, boost::none, boost::none, false, sbeYieldPolicy);
 
-    switch (technique) {
-        case SamplingTechniqueEnum::kSeqScan: {
-            // Scan the first 'sampleSize' documents sequentially from the start of the target
-            // collection in order to generate a repeatable sample.
-            stage = sbe::makeS<sbe::LimitSkipStage>(
-                std::move(stage),
-                sbe::makeE<sbe::EConstant>(
-                    sbe::value::TypeTags::NumberInt64,
-                    sbe::value::bitcastFrom<int64_t>(spec.requestedSampleSize)),
-                /*skip=*/nullptr,
-                /*nodeId=*/0);
-            break;
-        }
-        case SamplingTechniqueEnum::kStrides: {
-            const auto collCard = static_cast<size_t>(collection->numRecords(opCtx));
-            tassert(12433206,
-                    "Sample size must be greater than zero for stride sampling",
-                    spec.requestedSampleSize > 0);
-            const auto strideModulus =
-                std::max(int64_t{1}, static_cast<int64_t>(collCard / spec.requestedSampleSize));
+    if (technique == SamplingTechniqueEnum::kStrides) {
+        const auto collCard = static_cast<size_t>(collection->numRecords(opCtx));
+        tassert(12433206,
+                "Sample size must be greater than zero for stride sampling",
+                spec.requestedSampleSize > 0);
+        const auto strideModulus =
+            std::max(int64_t{1}, static_cast<int64_t>(collCard / spec.requestedSampleSize));
 
-            // Sequentially scan the collection and keep documents whose _id satisfies
-            // shardHash(_id) % strideModulus == 0, then cap the sample at 'sampleSize' documents.
-            // Use shardHash (BSONElementHasher) rather than hash (Abseil) because Abseil hash
-            // values are randomized per process and are not stable across process restarts.
-            auto hashed = sbe::makeE<sbe::EFunction>(
-                sbe::EFn::kShardHash,
-                sbe::makeEs(sbe::makeE<sbe::EFunction>(
-                    sbe::EFn::kGetField,
-                    sbe::makeEs(sbe::makeE<sbe::EVariable>(staticData->resultSlot.get()),
-                                sbe::makeE<sbe::EConstant>("_id"sv)))));
-            auto modded = sbe::makeE<sbe::EFunction>(
-                sbe::EFn::kMod,
-                sbe::makeEs(
-                    std::move(hashed),
-                    sbe::makeE<sbe::EConstant>(sbe::value::TypeTags::NumberInt64,
-                                               sbe::value::bitcastFrom<int64_t>(strideModulus))));
-            auto hashModFilter = sbe::makeE<sbe::EPrimBinary>(
-                sbe::EPrimBinary::eq,
-                std::move(modded),
+        // Sequentially scan the collection and keep documents whose _id satisfies
+        // shardHash(_id) % strideModulus == 0, then cap the sample at 'sampleSize' documents.
+        // Use shardHash (BSONElementHasher) rather than hash (Abseil) because Abseil hash
+        // values are randomized per process and are not stable across process restarts.
+        auto hashed = sbe::makeE<sbe::EFunction>(
+            sbe::EFn::kShardHash,
+            sbe::makeEs(sbe::makeE<sbe::EFunction>(
+                sbe::EFn::kGetField,
+                sbe::makeEs(sbe::makeE<sbe::EVariable>(staticData->resultSlot.get()),
+                            sbe::makeE<sbe::EConstant>("_id"sv)))));
+        auto modded = sbe::makeE<sbe::EFunction>(
+            sbe::EFn::kMod,
+            sbe::makeEs(
+                std::move(hashed),
                 sbe::makeE<sbe::EConstant>(sbe::value::TypeTags::NumberInt64,
-                                           sbe::value::bitcastFrom<int64_t>(0)));
-            stage = sbe::makeS<sbe::FilterStage<false>>(
-                std::move(stage), std::move(hashModFilter), /*nodeId=*/0);
-            stage = sbe::makeS<sbe::LimitSkipStage>(
-                std::move(stage),
-                sbe::makeE<sbe::EConstant>(
-                    sbe::value::TypeTags::NumberInt64,
-                    sbe::value::bitcastFrom<int64_t>(spec.requestedSampleSize)),
-                /*skip=*/nullptr,
-                /*nodeId=*/0);
-            break;
-        }
-        default:
-            MONGO_UNREACHABLE;
+                                           sbe::value::bitcastFrom<int64_t>(strideModulus))));
+        auto hashModFilter = sbe::makeE<sbe::EPrimBinary>(
+            sbe::EPrimBinary::eq,
+            std::move(modded),
+            sbe::makeE<sbe::EConstant>(sbe::value::TypeTags::NumberInt64,
+                                       sbe::value::bitcastFrom<int64_t>(0)));
+        stage = sbe::makeS<sbe::FilterStage<false>>(
+            std::move(stage), std::move(hashModFilter), /*nodeId=*/0);
     }
 
+    stage = makeLimitStage(std::move(stage), spec.requestedSampleSize);
     maybeInjectProjection(spec, ids, stage, staticData);
 
     stage_builder::PlanStageData data{

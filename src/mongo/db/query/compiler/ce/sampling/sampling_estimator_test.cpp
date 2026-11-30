@@ -243,7 +243,7 @@ TEST_F(SamplingEstimatorTest, ChunkSamplingProcess) {
 
     auto optCtx = operationContext();
     auto testChunkBasedSampling = [&](int chunkNum, int sampleSize) {
-        const size_t kChunkSize = sampleSize / chunkNum;
+        const size_t kChunkSize = (sampleSize + chunkNum - 1) / chunkNum;
         SamplingEstimatorForTesting samplingEstimator(optCtx,
                                                       colls,
                                                       kTestNss,
@@ -284,6 +284,7 @@ TEST_F(SamplingEstimatorTest, ChunkSamplingProcess) {
     };
 
     // Test the chunk-based sampling method with different number of chunks and sampleSize.
+    testChunkBasedSampling(10, 384);
     testChunkBasedSampling(10, 400);
     testChunkBasedSampling(20, 500);
     testChunkBasedSampling(30, 600);
@@ -298,7 +299,7 @@ TEST_F(SamplingEstimatorTest, ChunkSamplingProcessWithProjection) {
 
     auto optCtx = operationContext();
     auto testChunkBasedSampling = [&](int chunkNum, int sampleSize) {
-        const size_t kChunkSize = sampleSize / chunkNum;
+        const size_t kChunkSize = (sampleSize + chunkNum - 1) / chunkNum;
         SamplingEstimatorForTesting samplingEstimator(optCtx,
                                                       colls,
                                                       kTestNss,
@@ -345,6 +346,7 @@ TEST_F(SamplingEstimatorTest, ChunkSamplingProcessWithProjection) {
     };
 
     // Test the chunk-based sampling method with different number of chunks and sampleSize.
+    testChunkBasedSampling(10, 384);
     testChunkBasedSampling(10, 400);
     testChunkBasedSampling(20, 500);
     testChunkBasedSampling(30, 600);

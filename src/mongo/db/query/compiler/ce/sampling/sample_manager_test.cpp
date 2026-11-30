@@ -119,6 +119,54 @@ TEST_F(SamplingEstimatorTest, SampleManagerGeneratesChunkSample) {
     ASSERT_TRUE(sample.technique() == SamplingTechniqueEnum::kChunk);
 }
 
+TEST_F(SamplingEstimatorTest, SampleManagerMoreChunksThanSampleSize) {
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2)});
+
+    auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
+    MultipleCollectionAccessor colls(std::move(coll));
+    SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
+    auto sample = manager.load(operationContext(),
+                               colls,
+                               makeSpec(_kTestNss,
+                                        /*sampleSize=*/1,
+                                        SamplingCEMethodEnum::kChunk,
+                                        SamplingSourceEnum::kOnTheFlySample,
+                                        /*numChunks=*/1000));
+
+    ASSERT_TRUE(sample.technique() == SamplingTechniqueEnum::kChunk);
+    ASSERT_EQ(sample.size(), 1u);
+    ASSERT_EQ(sample.numChunks().value_or(0), 1000);
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerLimitsSamplesWhenChunkSizeRoundsUp) {
+    insertDocuments(_kTestNss,
+                    {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3), BSON("_id" << 4)});
+
+    auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
+    MultipleCollectionAccessor colls(std::move(coll));
+    SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                          nullptr /*customerQueryExpCtx*/,
+                          PSAMEQueue::get(getServiceContext()));
+    auto sample = manager.load(operationContext(),
+                               colls,
+                               makeSpec(_kTestNss,
+                                        /*sampleSize=*/3,
+                                        SamplingCEMethodEnum::kChunk,
+                                        SamplingSourceEnum::kOnTheFlySample,
+                                        /*numChunks=*/2));
+
+    ASSERT_TRUE(sample.technique() == SamplingTechniqueEnum::kChunk);
+    ASSERT_EQ(sample.numChunks().value_or(0), 2);
+    // A chunk starting at the last document can yield only one document, so
+    // both chunks starting at the last document give only 2 samples.
+    const bool bothStartAtLastDoc =
+        sample.docs()[0].getIntField("_id") == 4 && sample.docs()[1].getIntField("_id") == 4;
+    // Most importantly we have numChunks <= num docs in the sample <= sampleSize
+    ASSERT_EQ(sample.size(), bothStartAtLastDoc ? 2u : 3u);
+}
+
 TEST_F(SamplingEstimatorTest, SampleManagerLoadsPersistedSample) {
     // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
