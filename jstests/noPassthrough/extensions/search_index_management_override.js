@@ -12,7 +12,6 @@
  *
  * @tags: [featureFlagExtensionsAPI]
  */
-import {assertArrayEq} from "jstests/aggregation/extras/utils.js";
 import {describe, it} from "jstests/libs/mochalite.js";
 import {
     checkPlatformCompatibleWithExtensions,
@@ -63,20 +62,20 @@ function assertLegacyUsed(testDB) {
 }
 
 /*
- * The mock extension commands succeed and report the target namespace they were given.
+ * The extension commands manage the index in the extension's mock search index management server,
+ * so creating, updating, and dropping it all succeed.
  */
 function assertExtensionUsed(testDB) {
     for (const cmd of kSearchIndexCommands) {
-        const res = assert.commandWorked(testDB.runCommand(cmd), {cmd});
-        assert.eq(res.collection, collName, {cmd, res});
+        assert.commandWorked(testDB.runCommand(cmd), {cmd});
     }
 }
 
 /*
- * The extension $listSearchIndexes is a stub that acts as a no-op, passing documents through. The
- * legacy $listSearchIndexes throws SearchNotEnabled when search index management is not configured.
- * We can use this behavior to test whether the extension or the legacy implementation is being
- * used.
+ * The extension $listSearchIndexes lists the search indexes held by the extension's mock search
+ * index management server, of which there are none. The legacy $listSearchIndexes throws
+ * SearchNotEnabled when search index management is not configured. We can use this behavior to test
+ * whether the extension or the legacy implementation is being used.
  */
 const pipeline = [{$listSearchIndexes: {}}];
 
@@ -111,8 +110,8 @@ function runListSearchIndexesOverrideTest(conn, {shardingTest = null} = {}) {
 
     const featureFlagEnabled = readFlagValue(adminDb);
     if (featureFlagEnabled) {
-        // The extension's stub primary parser is selected and passes documents through unchanged.
-        assertArrayEq({actual: coll.aggregate(pipeline).toArray(), expected: testData});
+        // The extension's primary parser is selected, and finds no search indexes.
+        assert.eq(coll.aggregate(pipeline).toArray(), []);
     } else {
         // The legacy fallback parser is selected, which fails because search index management is
         // not configured on the node running the stage (mongod standalone, or mongos when sharded).
@@ -234,7 +233,7 @@ describe("search index management extension override", function () {
                     {topology: "sharded", mongodOptions: kEnabledOptions},
                     {topology: "sharded", mongodOptions: kDisabledOptions},
                 ],
-                // Multi-shard so the extension passthrough is exercised across shards.
+                // Multi-shard, so the stage targets a collection spread across shards.
                 {shards: 2, rs: {nodes: 2}},
             );
 
