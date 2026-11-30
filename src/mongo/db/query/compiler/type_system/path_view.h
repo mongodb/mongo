@@ -90,21 +90,49 @@ public:
     }
 
     /**
-     * Removes the first part from the path. Returns boost::none when the last part is removed.
+     * Removes the first parts from the path. Returns boost::none when the last part is removed.
      *
      * Examples:
      *   "" -> boost::none
      *   "a" -> boost::none
      *   "a.b" -> "b"
      *   "a.b.c" -> "b.c"
+     *   "a.b.c" (count = 2) -> "c"
      *   "a." -> ""
+     *   "a.b" (count = 0) -> "a.b"
      */
-    boost::optional<PathView> tail() const {
-        const auto dot = _path.find('.');
-        if (dot == std::string_view::npos) {
+    boost::optional<PathView> tail(size_t count = 1) const {
+        auto result = _path;
+        for (; count > 0; --count) {
+            const auto dot = result.find('.');
+            if (dot == std::string_view::npos) {
+                return boost::none;
+            }
+            result.remove_prefix(dot + 1);
+        }
+        return PathView(Unchecked{}, result);
+    }
+
+    /**
+     * Takes the first parts, returning the whole path if fewer parts are available.
+     * Returns boost::none when count is zero.
+     *
+     * Examples:
+     *   "" (count = 1) -> ""
+     *   "a.b.c" (count = 2) -> "a.b"
+     *   "a.b" (count = 3) -> "a.b"
+     *   ".a" (count = 1) -> ""
+     *   "a.b" (count = 0) -> boost::none
+     */
+    boost::optional<PathView> takeFirst(size_t count) const {
+        if (count == 0) {
             return boost::none;
         }
-        return PathView(Unchecked{}, _path.substr(dot + 1));
+        if (auto suffix = tail(count)) {
+            auto result = _path.substr(0, _path.size() - suffix->_path.size() - 1);
+            return PathView(Unchecked{}, result);
+        }
+        return *this;
     }
 
     /**

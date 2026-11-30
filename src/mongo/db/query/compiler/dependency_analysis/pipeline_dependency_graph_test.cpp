@@ -2516,6 +2516,15 @@ TEST_F(PipelineDependencyGraphTest, PathWithTrailingDot) {
     });
 }
 
+TEST_F(PipelineDependencyGraphTest, RenamedPathWithTrailingDotCanBeArray) {
+    pathArrayness->addPath("a", {}, true);
+    setPipeline("[{$set: {b: '$a'}}]");
+    runTest([&] {
+        ASSERT_FALSE(graph->canPathBeArray(nullptr, "b"));
+        ASSERT_TRUE(graph->canPathBeArray(nullptr, "b."));
+    });
+}
+
 TEST_F(PipelineDependencyGraphTest, PathWithBareDot) {
     // Field name "." is a bare dot which represents an empty path component.
     // $set rejects this because FieldPath construction requires non-empty components.

@@ -6,6 +6,7 @@
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 
+#include <limits>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -158,6 +159,26 @@ TEST(PathViewTest, TailExhaustsAllComponents) {
     EXPECT_FALSE(PathView{"a"sv}.tail());
 }
 
+TEST(PathViewTest, TailZeroPreservesPath) {
+    const auto result = PathView{"a.b"sv}.tail(0);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->fullPath(), "a.b"sv);
+}
+
+TEST(PathViewTest, TailCountSelectsSuffix) {
+    const auto result = PathView{"a.b.c"sv}.tail(2);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->fullPath(), "c"sv);
+}
+
+TEST(PathViewTest, TailCountExhaustsAllComponents) {
+    EXPECT_FALSE(PathView{"a.b.c"sv}.tail(3));
+}
+
+TEST(PathViewTest, TailExcessReturnsNone) {
+    EXPECT_FALSE(PathView{"a.b"sv}.tail(std::numeric_limits<size_t>::max()));
+}
+
 TEST(PathViewTest, TailReferencesSourceStorage) {
     const std::string source = "prefix.a.b.suffix";
     const auto path = std::string_view{source}.substr(source.find("a.b"), "a.b"sv.size());
@@ -165,6 +186,40 @@ TEST(PathViewTest, TailReferencesSourceStorage) {
     ASSERT_TRUE(result);
     EXPECT_EQ(result->fullPath(), "b"sv);
     EXPECT_EQ(result->fullPath().data(), path.data() + "a."sv.size());
+}
+
+TEST(PathViewTest, TakeFirstZeroReturnsNone) {
+    EXPECT_FALSE(PathView{"a.b"sv}.takeFirst(0));
+}
+
+TEST(PathViewTest, TakeFirstSelectsPrefix) {
+    const auto result = PathView{"a.b.c"sv}.takeFirst(2);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->fullPath(), "a.b"sv);
+}
+
+TEST(PathViewTest, TakeFirstRetainsEmptyComponent) {
+    const auto result = PathView{".a"sv}.takeFirst(1);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->fullPath(), ""sv);
+}
+
+TEST(PathViewTest, TakeFirstAllPreservesPath) {
+    const auto result = PathView{"a.b.c"sv}.takeFirst(3);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->fullPath(), "a.b.c"sv);
+}
+
+TEST(PathViewTest, TakeFirstExcessPreservesPath) {
+    const auto result = PathView{"a.b"sv}.takeFirst(std::numeric_limits<size_t>::max());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->fullPath(), "a.b"sv);
+}
+
+TEST(PathViewTest, TakeFirstPreservesEmptyPath) {
+    const auto result = PathView{std::string_view{}}.takeFirst(1);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->fullPath(), ""sv);
 }
 
 TEST(PathViewTest, BackSelectsLastComponent) {

@@ -473,52 +473,6 @@ void updateMetadataForType(FieldMetadata& metadata, const Type& type) {
     metadata.canFieldBeArray &= type.hasType(BSONType::array);
 }
 
-/**
- * Extracts the remaining suffix from a dotted path string after skipping 'count' path components.
- * To be done(SERVER-137643): Change to use PathView.
- */
-std::string_view skipPathComponents(std::string_view path, size_t count) {
-    size_t pos = 0;
-    for (size_t i = 0; i < count && pos < path.size(); i++) {
-        auto dot = path.find('.', pos);
-        if (dot == std::string::npos) {
-            return {};
-        }
-        pos = dot + 1;
-    }
-    return path.substr(pos);
-}
-
-/**
- * Extracts the prefix made of the first 'count' path components from a dotted path string.
- */
-std::string_view takePathComponents(std::string_view path, size_t count) {
-    size_t end = 0;
-    for (size_t i = 0, pos = 0; i < count; i++) {
-        end = path.find('.', pos);
-        if (end == std::string::npos) {
-            return path;
-        }
-        pos = end + 1;
-    }
-    return path.substr(0, end);
-}
-
-/**
- * Extracts the prefix from a dotted path.
- * Examples:
- * - a -> ""
- * - a.b -> "a"
- * - a.b.c -> "a.b"
- * To be done(SERVER-137643): Change to use PathView.
- */
-std::string_view getPathPrefix(std::string_view path) {
-    if (auto idx = path.rfind('.'); idx != std::string::npos) {
-        return path.substr(0, idx);
-    }
-    return {};
-}
-
 
 /// Result type used when looking up a field.
 enum class FieldMatchType : uint8_t {
@@ -592,9 +546,10 @@ struct PathMatch {
         return prefix.empty() ? field.fieldId : prefix.front();
     }
 
-    // To be done(SERVER-137643): Change to use PathView.
-    std::string_view suffix() const {
-        return skipPathComponents(path.fullPath(), prefix.size() + 1);
+    PathView suffix() const {
+        auto suffix = path.tail(prefix.size() + 1);
+        tassert(13764302, "Only shadowed matches have a suffix", suffix);
+        return *suffix;
     }
 
     ParsedPathView parsedSuffix() const {
@@ -725,10 +680,10 @@ Type resolvePathType(Type type, PathView path) {
 }
 
 /// Returns the type of a non-array value which holds no array along the dotted 'path' below it.
-Type nonArrayPathType(std::string_view path) {
+Type nonArrayPathType(boost::optional<PathView> path) {
     Type type = ts::complement(Type(BSONType::array, ts::Extent::kAll));
-    if (!path.empty()) {
-        type.setField(takePathComponents(path, 1), nonArrayPathType(skipPathComponents(path, 1)));
+    if (path) {
+        type.setField(path->front(), nonArrayPathType(path->tail()));
     }
     return type;
 }
@@ -758,14 +713,12 @@ public:
             ScopeId declaringScopeId = _fields[match.field.fieldId].declaringScope;
             StageId declaringStageId = _scopes[declaringScopeId].stage;
             if (auto* subGraph = getSubpipelineForPath(declaringStageId, match.parsedPath)) {
-                if (auto suffix = match.suffix(); !suffix.empty()) {
-                    auto result = subGraph->getPrevModifyingStageIncludingSubpipelines_forTest(
-                        nullptr, suffix);
-                    result.srcStages.insert(result.srcStages.begin(),
-                                            _stages[declaringStageId].documentSource);
-                    result.fromSubpipeline = true;
-                    return result;
-                }
+                auto result = subGraph->getPrevModifyingStageIncludingSubpipelines_forTest(
+                    nullptr, match.suffix());
+                result.srcStages.insert(result.srcStages.begin(),
+                                        _stages[declaringStageId].documentSource);
+                result.fromSubpipeline = true;
+                return result;
             }
         }
 
@@ -993,9 +946,9 @@ public:
 
         // Helper to check if the prefix can be array. Used when resolving {$set: {a: '$b.c'}}
         // we want to ensure 'b' is non-array (array traversal).
-        auto canPrefixRequireArrayTraversal = [&](std::string_view path) {
-            if (auto prefix = getPathPrefix(path); !prefix.empty()) {
-                return canPathBeArray(declaringStage.get(), prefix);
+        auto canPrefixRequireArrayTraversal = [&](PathView path) {
+            if (auto prefix = path.removeLast()) {
+                return canPathBeArray(declaringStage.get(), *prefix);
             }
             return false;
         };
@@ -1017,15 +970,16 @@ public:
                 if (auto* subGraph = getSubpipelineForPath(declaringStageId, match.parsedPath);
                     subGraph && !_fields[fieldId].metadata.canFieldBeArray) {
                     // Strip the embedding field path (shadowing portion).
-                    return {
-                        FieldOriginKind::kSubpipeline, declaringStage, std::string(match.suffix())};
+                    return {FieldOriginKind::kSubpipeline,
+                            declaringStage,
+                            std::string(match.suffix().fullPath())};
                 }
 
                 // The path prefix is a rename. We need to check if it's aliasing and that the full
                 // path is array-free on the prefix.
                 if (auto* oldPath = getRenameOldPath(fieldId);
                     oldPath && !canPrefixRequireArrayTraversal(*oldPath)) {
-                    auto aliasedPath = fmt::format("{}.{}", *oldPath, match.suffix());
+                    auto aliasedPath = fmt::format("{}.{}", *oldPath, match.suffix().fullPath());
                     return {FieldOriginKind::kAlias, declaringStage, aliasedPath};
                 }
                 return {FieldOriginKind::kOther, declaringStage, boost::none};
@@ -1056,8 +1010,8 @@ public:
             return true;
         }
 
-        std::string_view prefix = getPathPrefix(*oldPath);
-        return !prefix.empty() && canPathBeArray(ds, prefix);
+        auto prefix = PathView(*oldPath).removeLast();
+        return prefix && canPathBeArray(ds, *prefix);
     }
 
     /**
@@ -1085,8 +1039,7 @@ public:
                 if (canCollectionFieldPrefixBeArray(*alias) && canRenamePrefixBeArray(fieldId)) {
                     return FieldVisit::kContinue;
                 }
-                cb(buildDottedPath(fieldPath,
-                                   skipPathComponents(docPath.fullPath(), alias->size())));
+                cb(buildDottedPath(fieldPath, docPath.tail(alias->size())));
                 return FieldVisit::kContinue;
             });
     }
@@ -1266,9 +1219,7 @@ private:
                 ScopeId declaringScopeId = _fields[fieldId].declaringScope;
                 StageId declaringStageId = _scopes[declaringScopeId].stage;
                 if (auto* subGraph = getSubpipelineForPath(declaringStageId, match.parsedPath)) {
-                    if (auto suffix = match.suffix(); !suffix.empty()) {
-                        return subGraph->canPathBeArray(nullptr, suffix);
-                    }
+                    return subGraph->canPathBeArray(nullptr, match.suffix());
                 }
 
                 // Check if the shadowing field has an alias to a collection path. If so, resolve
@@ -1467,10 +1418,9 @@ private:
                 fieldType = getFieldTypeFromMetadata(pathMatch.field.fieldId);
                 break;
             case FieldMatchType::kBaseDocument: {
-                auto rootType = getDocumentTypeFromCollection(pathMatch.path.fullPath());
-                fieldType = resolvePathType(
-                    std::move(rootType),
-                    takePathComponents(pathMatch.path.fullPath(), pathMatch.prefix.size() + 1));
+                auto rootType = getDocumentTypeFromCollection(pathMatch.path);
+                fieldType = resolvePathType(std::move(rootType),
+                                            *pathMatch.path.takeFirst(pathMatch.prefix.size() + 1));
                 break;
             }
         }
@@ -1490,8 +1440,8 @@ private:
      * Returns the document type of the collection holding the matched path, with arrays removed
      * where the collection's path arrayness proves them absent.
      */
-    Type getDocumentTypeFromCollection(std::string_view path) const {
-        const std::string_view topLevelField = takePathComponents(path, 1);
+    Type getDocumentTypeFromCollection(PathView path) const {
+        const std::string_view topLevelField = path.front();
         Type rootType = Type::anyObject();
         rootType.setField(topLevelField, getTypeFromSchema(topLevelField));
         if (!rootType.canPathBeArray(path)) {
@@ -1503,17 +1453,15 @@ private:
     /**
      * Returns a Type encoding the PathArrayness information for the given path.
      */
-    Type getConstraintFromPathArrayness(std::string_view path) const {
+    Type getConstraintFromPathArrayness(PathView path) const {
         // Probe prefixes, until we exhaust the path.
         // For 'a.b.c', check 'a.b.c' then 'a.b', then 'a'.
-        for (;; path = getPathPrefix(path)) {
-            if (!canCollectionFieldBeArray(path)) {
-                return nonArrayPathType(path);
-            }
-            if (path == takePathComponents(path, 1)) {
-                return Type::any();
+        for (boost::optional<PathView> prefix = path; prefix; prefix = prefix->removeLast()) {
+            if (!canCollectionFieldBeArray(prefix->fullPath())) {
+                return nonArrayPathType(*prefix);
             }
         }
+        return Type::any();
     }
 
     boost::intrusive_ptr<DocumentSource> getPrevModifyingStage(const PathMatch& match) const {
@@ -2169,9 +2117,9 @@ private:
 
     /**
      * Joins the given parsed path and the given suffix by '.'.
-     * To be done(SERVER-137643): Change to use PathView.
      */
-    std::string buildDottedPath(const ParsedPath& path, std::string_view suffix = {}) const {
+    std::string buildDottedPath(const ParsedPath& path,
+                                boost::optional<PathView> suffix = boost::none) const {
         str::stream ss;
         for (size_t i = 0; i < path.size(); i++) {
             if (i > 0) {
@@ -2179,11 +2127,11 @@ private:
             }
             ss << _strings.get(path[i]);
         }
-        if (!suffix.empty()) {
+        if (suffix) {
             if (!path.empty()) {
                 ss << '.';
             }
-            ss << suffix;
+            ss << suffix->fullPath();
         }
         return ss;
     }
@@ -2191,7 +2139,8 @@ private:
     /**
      * Joins the given path and the given suffix by '.'.
      */
-    std::string buildDottedPath(ParsedPathView pathView, std::string_view suffix = {}) const {
+    std::string buildDottedPath(ParsedPathView pathView,
+                                boost::optional<PathView> suffix = boost::none) const {
         return buildDottedPath(ParsedPath(pathView.begin(), pathView.end()), suffix);
     }
 
