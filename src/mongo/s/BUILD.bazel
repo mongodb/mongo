@@ -364,6 +364,7 @@ mongo_cc_library(
         "//src/mongo/db/topology:remove_shard_exception",
         "//src/mongo/db/topology/cluster_parameters:cluster_server_parameter_cmds_idl",
         "//src/mongo/db/topology/user_write_block:set_user_write_block_mode_idl",
+        "//src/mongo/db/transaction:session_table_feature_flag",
         "//src/mongo/executor:async_rpc_error_info",
         "//src/mongo/executor:scoped_task_executor",
         "//src/mongo/rpc:command_status",

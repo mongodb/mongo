@@ -42,6 +42,24 @@ idl_generator(
     ],
 )
 
+idl_generator(
+    name = "session_table_feature_flag_gen",
+    src = "session_table_feature_flag.idl",
+    deps = [
+        "//src/mongo/db:basic_types_gen",
+    ],
+)
+
+mongo_cc_library(
+    name = "session_table_feature_flag",
+    srcs = [
+        ":session_table_feature_flag_gen",
+    ],
+    deps = [
+        "//src/mongo/db:server_base",
+    ],
+)
+
 mongo_cc_library(
     name = "transaction_api",
     srcs = [
@@ -84,6 +102,7 @@ mongo_cc_library(
         ":transactions_stats_gen",
     ],
     deps = [
+        ":session_table_feature_flag",
         ":transaction_operations",
         "//src/mongo/db:curop_failpoint_helpers",
         "//src/mongo/db:dbdirectclient",

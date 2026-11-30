@@ -1,0 +1,21 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+# Feature flag for the in-memory session table.
+
+global:
+    cpp_namespace: "mongo::feature_flags"
+    mod_visibility: public
+
+imports:
+    - "mongo/db/basic_types.idl"
+
+feature_flags:
+    # TODO (SERVER-139880): Make this feature flag FCV-gated.
+    featureFlagAsyncSessionTablePersistence:
+        description: >-
+            Keep session records in an in-memory table and write them to config.transactions
+            asynchronously, instead of with each retryable write and transaction.
+        cpp_varname: gFeatureFlagAsyncSessionTablePersistence
+        default: false
+        fcv_gated: false
