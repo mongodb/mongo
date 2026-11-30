@@ -16,6 +16,7 @@
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_index_cursor_generic.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_index_util.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_key_value_batch.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_kv_engine.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_prepare_conflict.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_recovery_unit.h"
@@ -862,7 +863,7 @@ public:
     }
 
     SortedDataKeyValueView nextKeyValueView(RecoveryUnit& ru, size_t maxBatch) override {
-        if (!_hasBufferedRows() || maxBatch == 0) {
+        if (!_batch.hasBuffered() || maxBatch == 0) {
             if (maxBatch == 0) {
                 _discardBatch();
             }
@@ -949,7 +950,7 @@ public:
     }
 
     void save() override {
-        _clearBatch();
+        _batch.clear();
         _repositionBeforeNext = false;
         // Make a copy of the key buffer to be used by restore()
         if (!_eof) {
@@ -1058,7 +1059,7 @@ protected:
         // Ensure an active transaction is open.
         WiredTigerRecoveryUnit::get(ru).getSession();
 
-        _clearBatch();
+        _batch.clear();
         _repositionBeforeNext = false;
 
         // We must unposition our cursor by resetting so that we can set new bounds.
@@ -1224,21 +1225,16 @@ protected:
         // Ensure an active transaction is open.
         WiredTigerRecoveryUnit::get(ru).getSession();
 
-        if (_refreshBatch(ru) == 0) {
+        invariant(_forward);
+        if (_batch.fill(_opCtx, ru, _cursor->get(), _maxBatch) == 0) {
             _eof = true;
             onEof();
             return;
         }
 
-        const WT_ITEM& key = _wtKeys[_posInBatch];
-        const WT_ITEM& value = _wtValues[_posInBatch];
-        ++_posInBatch;
-        WiredTigerItem keyItem(key.data, key.size);
-        WiredTigerItem valueItem(value.data, value.size);
-
-        checkKeyIsOrdered(keyItem);
-
-        updatePosition(ru, keyItem, valueItem);
+        const auto [key, value] = _batch.nextFromBatch();
+        checkKeyIsOrdered(key);
+        updatePosition(ru, key, value);
     }
 
     void onEof() {
@@ -1251,52 +1247,12 @@ protected:
         _id = RecordId();
     }
 
-    bool _hasBufferedRows() const {
-        return _posInBatch < _wtKeys.size();
-    }
-
-    void _clearBatch() {
-        _posInBatch = std::numeric_limits<size_t>::max();
-        _wtKeys.clear();
-        _wtValues.clear();
-    }
-
-    size_t _refreshBatch(RecoveryUnit& ru) {
-        if (_hasBufferedRows()) {
-            return _wtKeys.size() - _posInBatch;
-        }
-
-        invariant(_forward);
-        WT_CURSOR* c = _cursor->get();
-
-        _clearBatch();
-        // TODO SERVER-140011 investiage impact of allocation/initialization in resize operations.
-        _wtKeys.resize(_maxBatch);
-        _wtValues.resize(_maxBatch);
-
-        size_t returnedCount{0};
-        const int ret = wiredTigerPrepareConflictRetry(
-            *_opCtx, StorageExecutionContext::get(_opCtx)->getPrepareConflictTracker(), ru, [&] {
-                return c->next_raw_key_value_batch(
-                    c, _wtKeys.data(), _wtValues.data(), _maxBatch, &returnedCount);
-            });
-        if (ret == WT_NOTFOUND) {
-            _clearBatch();
-            return 0;
-        }
-        invariantWTOK(ret, c->session);
-        _posInBatch = 0;
-        _wtKeys.resize(returnedCount);
-        _wtValues.resize(returnedCount);
-        return returnedCount;
-    }
-
     void _discardBatch() {
-        if (!_hasBufferedRows()) {
+        if (!_batch.hasBuffered()) {
             return;
         }
         copyKey();
-        _clearBatch();
+        _batch.clear();
         _repositionBeforeNext = true;
     }
 
@@ -1352,10 +1308,8 @@ protected:
 
     bool _eof = false;
 
-    std::vector<WT_ITEM> _wtKeys;
-    std::vector<WT_ITEM> _wtValues;
+    WiredTigerKeyValueBatch _batch;
     size_t _maxBatch{1};
-    size_t _posInBatch{std::numeric_limits<size_t>::max()};
     bool _getNextFromBatch{false};
     bool _repositionBeforeNext{false};
 };

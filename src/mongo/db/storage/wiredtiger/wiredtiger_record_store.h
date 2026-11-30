@@ -20,6 +20,7 @@
 #include "mongo/db/storage/record_store_base.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_container.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_cursor.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_key_value_batch.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_recovery_unit.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_size_storer.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_util.h"
@@ -583,16 +584,12 @@ protected:
 private:
     void reportOutOfOrderRead(const RecordId& id, bool failWithOutOfOrderForTest) const;
 
-    void _clearBatch();
-    [[nodiscard]] size_t _refreshBatch();
     [[nodiscard]] Record _getFromBatch();
 
     bool _saveStorageCursorOnDetachFromOperationContext = false;
     size_t _maxBatch{1};
     bool _getNextRecordFromBatch{false};
-    size_t _posInBatch{std::numeric_limits<size_t>::max()};
-    std::vector<WT_ITEM> _wtKeys;
-    std::vector<WT_ITEM> _wtValues;
+    WiredTigerKeyValueBatch _batch;
 };
 
 /**
