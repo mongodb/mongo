@@ -34,7 +34,7 @@ PROTO_GEN_SUFFIXES = (".grpc.pb.h", ".pb.h")  # order matters only for readabili
 
 SRC_ROOT_POSIX = SRC_ROOT.as_posix()
 AUTO_HEADER_PREFIX = f"//{SRC_ROOT_POSIX}/"
-VERSION_SALT = "autoheader-v8"  # bump to force regen
+VERSION_SALT = "autoheader-v9"  # bump to force regen
 MANIFEST_PATH = SRC_ROOT / AUTO_DIR / "last_run.json"
 
 # -------- single-pass file lister (cache) --------
