@@ -23,15 +23,19 @@
 namespace mongo::repl {
 
 std::deque<PipelinedApplierWorkerPool::Worker> PipelinedApplierWorkerPool::_startWorkers(
-    size_t numWorkers, ConsumeFn consumeFn) {
+    size_t numWorkers, ConsumeFn consumeFn, const Atomic<bool>& draining) {
     LOGV2(13315500, "Starting pipelined oplog applier workers", "numWorkers"_attr = numWorkers);
     std::deque<Worker> workers(numWorkers);
     for (size_t workerIdx = 0; workerIdx < numWorkers; ++workerIdx) {
         auto& worker = workers[workerIdx];
         SerialProcessor<WorkItem>::Options opts{
-            .process = [workerIdx, &worker, consumeFn](WorkItem item) -> Status {
+            .process = [workerIdx, &worker, consumeFn, &draining](WorkItem item) -> Status {
+                const bool drainingAtStart = draining.load();
                 consumeFn(workerIdx, item);
                 worker.executed.fetchAndAddRelaxed(1);
+                if (drainingAtStart) {
+                    PipelinedApplyOtelMetrics::addOpsDrained(static_cast<int64_t>(item.ops.size()));
+                }
                 return Status::OK();
             },
             .init =
@@ -57,10 +61,6 @@ PeriodicJobAnchor PipelinedApplierWorkerPool::_makeMetricsCollector(
     }
     return runner->makeJob({
         "PipelinedApplierWorkerPool queue depth metrics",
-        // Capturing `workers` by reference is safe because `_metricsCollector` is declared after
-        // `_workers` in the class, so the periodic job will be created after and destroyed before
-        // the deque. resizeWorkers() also stops the job before replacing `_workers`, so the
-        // reference never outlives the deque it was created from.
         [&workers](auto*) {
             if (workers.empty()) {
                 return;
@@ -90,7 +90,7 @@ PeriodicJobAnchor PipelinedApplierWorkerPool::_makeMetricsCollector(
 PipelinedApplierWorkerPool::PipelinedApplierWorkerPool(size_t numWorkers, ConsumeFn consumeFn)
     : _numWorkers(numWorkers),
       _consumeFn(std::move(consumeFn)),
-      _workers(_startWorkers(numWorkers, _consumeFn)),
+      _workers(_startWorkers(numWorkers, _consumeFn, _draining)),
       _metricsCollector(_makeMetricsCollector(_workers)) {
     if (_metricsCollector.isValid()) {
         _metricsCollector.start();
@@ -116,10 +116,12 @@ void PipelinedApplierWorkerPool::enqueue(size_t workerIdx, WorkItem item) {
 }
 
 void PipelinedApplierWorkerPool::waitForIdle() {
+    _draining.store(true);
     for (auto& worker : _workers) {
         invariant(worker.processor);
         worker.processor->drain();
     }
+    _draining.store(false);
 }
 
 void PipelinedApplierWorkerPool::shutdownAndJoin() {
@@ -158,7 +160,7 @@ size_t PipelinedApplierWorkerPool::resizeWorkers(size_t newSize) {
         invariant(dropped.empty());
         worker.processor.reset();
     };
-    _workers = _startWorkers(newSize, _consumeFn);
+    _workers = _startWorkers(newSize, _consumeFn, _draining);
     _metricsCollector = _makeMetricsCollector(_workers);
     if (_metricsCollector.isValid()) {
         _metricsCollector.start();

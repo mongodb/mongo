@@ -79,6 +79,10 @@ public:
     // enqueueing.
     void waitForIdle();
 
+    bool isDraining() const {
+        return _draining.load();
+    }
+
     /**
      * Waits for all enqueued work items to be consumed, then shuts down and joins the worker
      * threads. Subsequent calls are no-ops.
@@ -114,10 +118,15 @@ private:
         Atomic<uint64_t> executed{0};
     };
 
-    [[nodiscard]] static std::deque<Worker> _startWorkers(size_t numWorkers, ConsumeFn consumeFn);
+    [[nodiscard]] static std::deque<Worker> _startWorkers(size_t numWorkers,
+                                                          ConsumeFn consumeFn,
+                                                          const Atomic<bool>& draining);
     [[nodiscard]] static PeriodicJobAnchor _makeMetricsCollector(const std::deque<Worker>& workers);
 
     Atomic<bool> _isShutdown{false};
+    // Set while waitForIdle() is draining the workers. Ops a worker starts while this is set count
+    // toward opsDrained, so ops already in flight when the flag is set are not counted.
+    Atomic<bool> _draining{false};
     mutable clang_checked::CheckedMutex<std::mutex> _mutex;
     size_t _numWorkers MONGO_LOCKING_GUARDED_BY(_mutex);
     ConsumeFn _consumeFn;

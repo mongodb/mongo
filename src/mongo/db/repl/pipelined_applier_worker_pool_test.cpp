@@ -571,5 +571,49 @@ TEST_F(PipelinedApplierWorkerPoolMetricsTest,
     }
 }
 
+TEST_F(PipelinedApplierWorkerPoolMetricsTest, OpsDrainedCountsOpsCompletedDuringWaitForIdle) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    const int64_t before =
+        _capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyOpsDrained);
+
+    auto pool = makePool(/*numWorkers=*/2);
+
+    // Enqueue some items that shouldn't contribute to the metric.
+    enqueueItem(*pool, 0, /**count=*/5);
+    enqueueItem(*pool, 1, /**count=*/5);
+    waitForConsumedCount(10);
+    pool->waitForIdle();
+    ASSERT_EQ(pool->resizeWorkers(3), 2);
+
+    unittest::JoinThread waiter;
+    {
+        ScopedBlockedWorkers _{this};
+        // Held mid-consumption, so they start before the drain and aren't counted.
+        enqueueItem(*pool, 0, /**count=*/1);
+        enqueueItem(*pool, 1, /**count=*/1);
+        waitForConsumedCount(12);
+
+        // Queued behind the held ops, so they start during the drain and are counted.
+        enqueueItem(*pool, 0, /**count=*/3);
+        enqueueItem(*pool, 1, /**count=*/2);
+
+        waiter = unittest::JoinThread{[&] {
+            pool->waitForIdle();
+        }};
+        for (int i = 0; !pool->isDraining(); ++i) {
+            ASSERT_LT(i, 10000);
+            sleepFor(Milliseconds(1));
+        }
+    }
+    waiter.join();
+
+    const int64_t after =
+        _capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyOpsDrained);
+    ASSERT_EQ(after - before, 5);
+    pool->shutdownAndJoin();
+}
+
 }  // namespace
 }  // namespace mongo::repl

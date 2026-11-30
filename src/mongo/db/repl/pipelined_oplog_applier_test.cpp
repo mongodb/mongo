@@ -5062,6 +5062,31 @@ TEST_F(PipelinedOplogApplierRunTest, OpsDispatchedCounterIgnoresEmptyPackedConta
     ASSERT_EQ(after - before, 0);
 }
 
+TEST_F(PipelinedOplogApplierRunTest, LastAppliedAdvancementsCounterCountsPublishedBatches) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    otel::metrics::OtelMetricsCapturer capturer;
+    const int64_t before = capturer.readInt64Counter(
+        otel::metrics::MetricNames::kPipelinedApplyLastAppliedAdvancements);
+
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    // 25 single-op entries with a batch limit of 8 are published as four batches: 8, 8, 8, 1.
+    setServerParameter("replBatchLimitOperations", 8);
+
+    constexpr int kNumOps = 25;
+    std::vector<OplogEntry> ops;
+    ops.reserve(kNumOps);
+    for (int i = 0; i < kNumOps; ++i) {
+        ops.push_back(insertOp(kNss, BSON("_id" << i)));
+    }
+    applyThroughBuffer(ops);
+
+    const int64_t after = capturer.readInt64Counter(
+        otel::metrics::MetricNames::kPipelinedApplyLastAppliedAdvancements);
+    ASSERT_EQ(after - before, 4);
+}
+
 TEST_F(PipelinedOplogApplierRunTest, BatchPublishMicrosHistogramRecordsEachPublishedBatch) {
     if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
         return;

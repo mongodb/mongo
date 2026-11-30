@@ -62,7 +62,6 @@ public:
     /** Records that `n` ops were successfully applied by workers. */
     static void addOpsAppliedByWorkers(int64_t n);
 
-    // TODO(SERVER-135412): Implement this metric once SERVER-134699 is merged.
     /** Records that `n` ops were drained. */
     static void addOpsDrained(int64_t n);
 
@@ -72,7 +71,6 @@ public:
     /** Sets the currently-deepest worker queue depth. */
     static void setQueueDepthMax(int64_t v);
 
-    // TODO(SERVER-135412): Implement this metric once SERVER-134697 is merged.
     /** Records that the advancer published a new lastApplied `n` more times. */
     static void addLastAppliedAdvancements(int64_t n);
 

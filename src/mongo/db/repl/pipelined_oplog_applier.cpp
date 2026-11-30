@@ -405,6 +405,7 @@ void PipelinedOplogApplier::_publishBatch(
     }
     auto _ = PipelinedApplyOtelMetrics::Timers::advancerPublishMicros();
     _replCoord->setMyLastAppliedOpTimeAndWallTimeForward(batch.lastOpTime);
+    PipelinedApplyOtelMetrics::addLastAppliedAdvancements(1);
     signalOplogWaiters();
 }
 

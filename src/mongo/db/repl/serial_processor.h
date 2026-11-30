@@ -110,9 +110,6 @@ public:
     }
 
     // Waits until no items are queued or in flight, or the processor has failed/shut down.
-    // Returns Status::OK() if the processor can accept new items.
-    // Returns status with reason `SerialProcessor::kShutdownReason` if the processor was shut down.
-    // If the worker had returned an error, returns the error status from the worker.
     void drain() {
         std::unique_lock lk{_mutex};
         invariant(_drain(lk));

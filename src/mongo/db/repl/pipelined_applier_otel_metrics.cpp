@@ -57,7 +57,6 @@ struct PipelinedApplyOtelMetricHandles {
         {.serverStatusOptions =
              ServerStatusOptions{.dottedPath = "repl.pipelinedApply.opsAppliedByWorkers"}});
 
-    // TODO(SERVER-135412): Implement this metric once SERVER-134699 is merged.
     Counter<int64_t>& opsDrained = MetricsService::instance().createInt64Counter(
         MetricNames::kPipelinedApplyOpsDrained,
         "Number of ops drained using POA",
@@ -79,7 +78,6 @@ struct PipelinedApplyOtelMetricHandles {
         {.serverStatusOptions =
              ServerStatusOptions{.dottedPath = "repl.pipelinedApply.queueDepthMax"}});
 
-    // TODO(SERVER-135412): Implement this metric once SERVER-134697 is merged.
     Counter<int64_t>& lastAppliedAdvancements = MetricsService::instance().createInt64Counter(
         MetricNames::kPipelinedApplyLastAppliedAdvancements,
         "Times the advancer published a new lastApplied",
