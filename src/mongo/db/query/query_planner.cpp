@@ -1898,7 +1898,8 @@ StatusWith<PlanRankingResult> QueryPlanner::planWithCostBasedRanking(
     std::vector<std::unique_ptr<QuerySolution>> allSoln,
     const CanonicalQuery& query,
     QueryCBRCEModeEnum ceMode,
-    bool considerZeroCESampledIXScanNonEstimable) {
+    bool considerZeroCESampledIXScanNonEstimable,
+    const ce::FieldStatsEstimator* fieldStatsEstimator) {
     using namespace cost_based_ranker;
     auto cbrMode = ceMode;
     EstimateMap estimates;
@@ -1910,7 +1911,8 @@ StatusWith<PlanRankingResult> QueryPlanner::planWithCostBasedRanking(
                                        estimates,
                                        cbrMode,
                                        *ifrContext,
-                                       considerZeroCESampledIXScanNonEstimable);
+                                       considerZeroCESampledIXScanNonEstimable,
+                                       fieldStatsEstimator);
     CostEstimator costEstimator(estimates);
 
     // TODO SERVER-136418. Consider using bitsets instead of vectors here.

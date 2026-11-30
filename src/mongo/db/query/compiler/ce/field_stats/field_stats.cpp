@@ -151,6 +151,10 @@ StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsD
             if (err > estFreq) {
                 return {ErrorCodes::BadValue, "An MCV entry's err must not exceed its estFreq"};
             }
+            if (estFreq > stats.totalDocsNum) {
+                return {ErrorCodes::BadValue,
+                        "An MCV entry's estFreq must not exceed totalDocsNum"};
+            }
             auto value = sbe::bson::convertToOwned(entry.getValue().getElement());
             const bool inserted =
                 stats.mcv
@@ -160,6 +164,10 @@ StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsD
                 return {ErrorCodes::BadValue, "The MCV list must not contain duplicate values"};
             }
             stats.headDocsNum += estFreq - err;
+            if (stats.headDocsNum > stats.totalDocsNum) {
+                return {ErrorCodes::BadValue,
+                        "The sum of the MCV entries' lower bounds must not exceed totalDocsNum"};
+            }
         }
     }
 

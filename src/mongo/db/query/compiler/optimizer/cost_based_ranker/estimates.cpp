@@ -51,6 +51,7 @@ void EstimateBase::mergeSources(const EstimateBase& other) {
             case EstimationSource::Histogram:
                 switch (b) {
                     case EstimationSource::Sampling:
+                    case EstimationSource::McvNdv:
                     case EstimationSource::Heuristics:
                     case EstimationSource::Mixed:
                     case EstimationSource::HyperLogLog:
@@ -66,6 +67,7 @@ void EstimateBase::mergeSources(const EstimateBase& other) {
                     case EstimationSource::Mixed:
                     case EstimationSource::Heuristics:
                     case EstimationSource::HyperLogLog:
+                    case EstimationSource::McvNdv:
                         return EstimationSource::Mixed;
                     case EstimationSource::Metadata:
                     case EstimationSource::Code:
@@ -77,6 +79,7 @@ void EstimateBase::mergeSources(const EstimateBase& other) {
                 switch (b) {
                     case EstimationSource::Mixed:
                     case EstimationSource::HyperLogLog:
+                    case EstimationSource::McvNdv:
                         return EstimationSource::Mixed;
                     case EstimationSource::Metadata:
                     case EstimationSource::Code:
@@ -89,6 +92,7 @@ void EstimateBase::mergeSources(const EstimateBase& other) {
                     case EstimationSource::Metadata:
                     case EstimationSource::Code:
                     case EstimationSource::HyperLogLog:
+                    case EstimationSource::McvNdv:
                         return EstimationSource::Mixed;
                     default:
                         MONGO_UNREACHABLE_TASSERT(9695204);
@@ -99,6 +103,8 @@ void EstimateBase::mergeSources(const EstimateBase& other) {
                         return EstimationSource::Metadata;
                     case EstimationSource::HyperLogLog:
                         return EstimationSource::HyperLogLog;
+                    case EstimationSource::McvNdv:
+                        return EstimationSource::McvNdv;
                     default:
                         MONGO_UNREACHABLE_TASSERT(9695203);
                 }
@@ -106,8 +112,17 @@ void EstimateBase::mergeSources(const EstimateBase& other) {
                 switch (b) {
                     case EstimationSource::HyperLogLog:
                         return EstimationSource::HyperLogLog;
+                    case EstimationSource::McvNdv:
+                        return EstimationSource::McvNdv;
                     default:
                         MONGO_UNREACHABLE_TASSERT(13366901);
+                }
+            case EstimationSource::HyperLogLog:
+                switch (b) {
+                    case EstimationSource::McvNdv:
+                        return EstimationSource::Mixed;
+                    default:
+                        MONGO_UNREACHABLE_TASSERT(13817400);
                 }
             default:
                 MONGO_UNREACHABLE_TASSERT(9695201);

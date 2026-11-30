@@ -43,7 +43,8 @@ Number of PQS-settable knobs: 80
 		"exactCE",
 		"histogramCE",
 		"samplingCE",
-		"heuristicCE"
+		"heuristicCE",
+		"mcvNdvCE"
 	],
 	"type" : "enum",
 	"wireName" : "cbrCEMode"

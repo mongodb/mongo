@@ -11,6 +11,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -183,5 +185,12 @@ StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsD
  */
 StatusWith<CompoundFieldStats> makeCompoundFieldStatsFromDoc(const CompoundFieldStatsDoc& doc,
                                                              size_t numFields);
+
+/**
+ * Returns the usable statistics of one field, or nullptr if there are none. Normally backed by the
+ * shared stats::StatsCatalog.
+ */
+using SingleFieldStatsLoader =
+    std::function<std::shared_ptr<const SingleFieldStats>(std::string_view fieldPath)>;
 
 }  // namespace mongo::ce

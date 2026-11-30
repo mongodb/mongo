@@ -27,6 +27,10 @@
 
 namespace mongo {
 
+namespace ce {
+class FieldStatsEstimator;
+}  // namespace ce
+
 class Collection;
 class CollectionPtr;
 
@@ -119,7 +123,8 @@ public:
         std::vector<std::unique_ptr<QuerySolution>> allSoln,
         const CanonicalQuery& query,
         QueryCBRCEModeEnum ceMode,
-        bool considerZeroCESampledIXScanNonEstimable = true);
+        bool considerZeroCESampledIXScanNonEstimable = true,
+        const ce::FieldStatsEstimator* fieldStatsEstimator = nullptr);
 
     /**
      * Generates and returns a query solution, given data retrieved from the plan cache.

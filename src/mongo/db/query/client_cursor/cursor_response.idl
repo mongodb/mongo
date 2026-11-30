@@ -94,6 +94,11 @@ structs:
                 type: long
                 optional: true
                 stability: unstable
+            McvNdv:
+                description: "Count of estimates computed by persisted MCV and NDV statistics."
+                type: long
+                optional: true
+                stability: unstable
 
     CursorMetrics:
         description: "A struct representing all of the metrics a cursor response can return."

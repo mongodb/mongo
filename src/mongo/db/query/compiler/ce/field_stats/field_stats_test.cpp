@@ -15,7 +15,11 @@
 #include "mongo/util/uuid.h"
 
 #include <cstdint>
+#include <limits>
+#include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -512,6 +516,31 @@ TEST(MakeFieldStatsFromDocTest, RejectsInvalidDocs) {
     ASSERT_NOT_OK(
         makeSingleFieldStatsFromDoc(
             makeSingleFieldDoc({}, 1, {.totalDocs = 100, .nullDocs = 60, .undefinedDocs = 50}))
+            .getStatus());
+}
+
+TEST(MakeFieldStatsFromDocTest, RejectsMcvCountsAboveTotalDocs) {
+    // An estimate above the collection size is not a valid count.
+    ASSERT_NOT_OK(
+        makeSingleFieldStatsFromDoc(
+            makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), 101, 0)}, 1, {.totalDocs = 100}))
+            .getStatus());
+    // Each estimate fits, but their lower bounds sum to more than the collection size.
+    ASSERT_NOT_OK(
+        makeSingleFieldStatsFromDoc(makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), 60, 0),
+                                                        makeMcvEntry(BSON("" << 2), 50, 0)},
+                                                       2,
+                                                       {.totalDocs = 100}))
+            .getStatus());
+    // Three estimates near INT64_MAX would wrap a 64-bit sum back below 'totalDocs' if the sum
+    // were only checked at the end.
+    constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
+    ASSERT_NOT_OK(
+        makeSingleFieldStatsFromDoc(makeSingleFieldDoc({makeMcvEntry(BSON("" << 1), kMax, 0),
+                                                        makeMcvEntry(BSON("" << 2), kMax, 0),
+                                                        makeMcvEntry(BSON("" << 3), kMax, 0)},
+                                                       3,
+                                                       {.totalDocs = kMax}))
             .getStatus());
 }
 

@@ -193,6 +193,7 @@ struct AggregatedCardinalityEstimationMethods {
         counts.setCode(counts.getCode().value_or(0) + other.getCode().value_or(0));
         counts.setHyperLogLog(counts.getHyperLogLog().value_or(0) +
                               other.getHyperLogLog().value_or(0));
+        counts.setMcvNdv(counts.getMcvNdv().value_or(0) + other.getMcvNdv().value_or(0));
     }
 
     /**

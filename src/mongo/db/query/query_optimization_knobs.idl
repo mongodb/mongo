@@ -36,6 +36,10 @@ enums:
             kHistogramCE: "histogramCE"
             kSamplingCE: "samplingCE"
             kHeuristicCE: "heuristicCE"
+            # Estimates queries whose filter is a conjunction of equalities from persisted MCV and
+            # NDV statistics, falling back to samplingCE for any other query. Requires
+            # internalQueryEnablePersistentNDVStats.
+            kMcvNdvCE: "mcvNdvCE"
 
     QueryMixedPlanRankingStrategy:
         mod_visibility: public

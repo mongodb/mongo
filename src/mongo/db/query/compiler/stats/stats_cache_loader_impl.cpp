@@ -97,20 +97,62 @@ SemiFuture<StatsCacheVal> StatsCacheLoaderImpl::getStats(OperationContext* opCtx
     return makeReadyFutureWith([statsPtr] { return statsPtr; }).semi();
 }
 
+namespace {
+
+/**
+ * Converts the persisted field-stats document 'swDoc' of 'paths' into statistics with 'convert'.
+ * Returns an error if there is no document, its schema version is not the current one, or the
+ * conversion fails.
+ */
+template <typename Stats, typename Doc, typename Convert>
+StatusWith<std::shared_ptr<const Stats>> convertFieldStatsDoc(StatusWith<Doc> swDoc,
+                                                              const std::vector<std::string>& paths,
+                                                              Convert convert) {
+    if (!swDoc.isOK()) {
+        LOGV2_DEBUG(13817404,
+                    5,
+                    "Found no usable persisted field statistics",
+                    "paths"_attr = paths,
+                    "reason"_attr = swDoc.getStatus());
+        return swDoc.getStatus();
+    }
+    // The _id lookup encodes the identity, but the top-level schema version comes from storage
+    // all the same; ignore a document whose version disagrees.
+    if (swDoc.getValue().getSchemaVersion() != ce::kFieldStatsSchemaVersion) {
+        LOGV2_DEBUG(13817407,
+                    5,
+                    "Ignoring persisted field statistics with inconsistent schema version",
+                    "paths"_attr = paths,
+                    "schemaVersion"_attr = swDoc.getValue().getSchemaVersion());
+        return Status(ErrorCodes::BadValue,
+                      str::stream() << "Persisted field statistics have schema version "
+                                    << swDoc.getValue().getSchemaVersion() << ", expected "
+                                    << ce::kFieldStatsSchemaVersion);
+    }
+    StatusWith<Stats> swStats = convert(swDoc.getValue());
+    if (!swStats.isOK()) {
+        LOGV2_DEBUG(13817405,
+                    5,
+                    "Ignoring unusable persisted field statistics",
+                    "paths"_attr = paths,
+                    "reason"_attr = swStats.getStatus());
+        return swStats.getStatus();
+    }
+    return std::make_shared<const Stats>(std::move(swStats.getValue()));
+}
+
+}  // namespace
+
 StatusWith<std::shared_ptr<const ce::SingleFieldStats>> StatsCacheLoaderImpl::getSingleFieldStats(
     OperationContext* opCtx,
     const DatabaseName& dbName,
     const UUID& collectionUuid,
     std::string fieldPath) {
-    auto doc = ce::loadSingleFieldStats(opCtx, dbName, collectionUuid, std::move(fieldPath));
-    if (!doc.isOK()) {
-        return doc.getStatus();
-    }
-    auto stats = ce::makeSingleFieldStatsFromDoc(doc.getValue());
-    if (!stats.isOK()) {
-        return stats.getStatus();
-    }
-    return std::make_shared<const ce::SingleFieldStats>(std::move(stats.getValue()));
+    std::vector<std::string> paths{fieldPath};
+    return convertFieldStatsDoc<ce::SingleFieldStats>(
+        ce::loadSingleFieldStats(opCtx, dbName, collectionUuid, std::move(fieldPath)),
+        paths,
+        [](const ce::SingleFieldStatsDoc& doc) { return ce::makeSingleFieldStatsFromDoc(doc); });
 }
 
 StatusWith<std::shared_ptr<const ce::CompoundFieldStats>>
@@ -119,15 +161,13 @@ StatsCacheLoaderImpl::getCompoundFieldStats(OperationContext* opCtx,
                                             const UUID& collectionUuid,
                                             std::vector<std::string> fieldPaths) {
     const size_t numFields = fieldPaths.size();
-    auto doc = ce::loadCompoundFieldStats(opCtx, dbName, collectionUuid, std::move(fieldPaths));
-    if (!doc.isOK()) {
-        return doc.getStatus();
-    }
-    auto stats = ce::makeCompoundFieldStatsFromDoc(doc.getValue(), numFields);
-    if (!stats.isOK()) {
-        return stats.getStatus();
-    }
-    return std::make_shared<const ce::CompoundFieldStats>(std::move(stats.getValue()));
+    std::vector<std::string> paths = fieldPaths;
+    return convertFieldStatsDoc<ce::CompoundFieldStats>(
+        ce::loadCompoundFieldStats(opCtx, dbName, collectionUuid, std::move(fieldPaths)),
+        paths,
+        [numFields](const ce::CompoundFieldStatsDoc& doc) {
+            return ce::makeCompoundFieldStatsFromDoc(doc, numFields);
+        });
 }
 
 }  // namespace mongo::stats

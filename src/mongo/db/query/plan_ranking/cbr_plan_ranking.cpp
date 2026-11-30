@@ -8,14 +8,24 @@
 #include "mongo/db/curop.h"
 #include "mongo/db/query/compiler/ce/exact/exact_cardinality.h"
 #include "mongo/db/query/compiler/ce/exact/exact_cardinality_impl.h"
+#include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
+#include "mongo/db/query/compiler/ce/field_stats/field_stats_estimator.h"
 #include "mongo/db/query/compiler/ce/sampling/sampling_estimator.h"
 #include "mongo/db/query/compiler/ce/sampling/sampling_estimator_impl.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/ce_utils.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/estimates.h"
+#include "mongo/db/query/compiler/stats/stats_catalog.h"
 #include "mongo/db/query/plan_ranking/plan_ranker_reason.h"
 #include "mongo/db/query/planner_analysis.h"
+#include "mongo/db/query/query_feature_flags_gen.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration.h"
+#include "mongo/db/server_options.h"
 #include "mongo/db/stats/counters.h"
+#include "mongo/db/version_context.h"
+#include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
+
+#define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
 namespace mongo {
 
@@ -72,6 +82,34 @@ bool isTriviallyEstimable(const CanonicalQuery& cq) {
     const auto pme = cq.getPrimaryMatchExpression();
     return pme->isTriviallyTrue() || pme->isTriviallyFalse();
 }
+
+/**
+ * Returns a FieldStatsEstimator for the main collection of 'query' if persisted field statistics
+ * are enabled, or nullptr otherwise. The estimator fetches the statistics lazily from the shared
+ * StatsCatalog, which converts and caches them.
+ */
+std::unique_ptr<ce::FieldStatsEstimator> makeFieldStatsEstimator(
+    OperationContext* opCtx,
+    const CanonicalQuery& query,
+    const MultipleCollectionAccessor& collections) {
+    const bool enabled = feature_flags::gFeatureFlagPersistentStats.isEnabled(
+                             VersionContext::getDecoration(opCtx),
+                             serverGlobalParams.featureCompatibility.acquireFCVSnapshot()) &&
+        query.getExpCtx()->getQueryKnobConfiguration().getEnablePersistentNDVStats();
+    const CollectionPtr& collection = collections.getMainCollection();
+    if (!enabled || !collection) {
+        return nullptr;
+    }
+
+    auto& statsCatalog = stats::StatsCatalog::get(opCtx);
+    auto singleLoader = [opCtx,
+                         &statsCatalog,
+                         dbName = collection->ns().dbName(),
+                         uuid = collection->uuid()](std::string_view path) {
+        return statsCatalog.getSingleFieldStats(opCtx, dbName, uuid, path);
+    };
+    return std::make_unique<ce::FieldStatsEstimator>(std::move(singleLoader), query.getCollator());
+}
 }  // namespace
 
 namespace plan_ranking {
@@ -115,6 +153,18 @@ StatusWith<PlanRankingResult> CBRPlanRankingStrategy::rankPlans(
         // indices, as we cannot estimate the number of keys a multikey index
         // scan would scan without sampling.
         ceMode = QueryCBRCEModeEnum::kHeuristicCE;
+    }
+
+    // mcvNdvCE estimates a query only if every predicate is an equality the persisted statistics
+    // can answer. Otherwise the whole query falls back to samplingCE, before any sample is taken.
+    std::unique_ptr<ce::FieldStatsEstimator> fieldStatsEstimator;
+    if (ceMode == QueryCBRCEModeEnum::kMcvNdvCE) {
+        fieldStatsEstimator = makeFieldStatsEstimator(opCtx, query, collections);
+        if (!fieldStatsEstimator ||
+            !fieldStatsEstimator->canEstimate(query.getPrimaryMatchExpression())) {
+            fieldStatsEstimator.reset();
+            ceMode = QueryCBRCEModeEnum::kSamplingCE;
+        }
     }
 
     if (ceMode == QueryCBRCEModeEnum::kSamplingCE) {
@@ -164,12 +214,15 @@ StatusWith<PlanRankingResult> CBRPlanRankingStrategy::rankPlans(
         CurOp::get(opCtx)->debug().getAdditiveMetrics().nDocsSampled = static_cast<uint64_t>(n);
     }
 
-    auto planRankingResult = QueryPlanner::planWithCostBasedRanking(plannerParams,
-                                                                    samplingEstimator.get(),
-                                                                    exactCardinality.get(),
-                                                                    std::move(solutions),
-                                                                    query,
-                                                                    ceMode);
+    auto planRankingResult =
+        QueryPlanner::planWithCostBasedRanking(plannerParams,
+                                               samplingEstimator.get(),
+                                               exactCardinality.get(),
+                                               std::move(solutions),
+                                               query,
+                                               ceMode,
+                                               /*considerZeroCESampledIXScanNonEstimable=*/true,
+                                               fieldStatsEstimator.get());
 
     // Calculate duration for server status metrics
     auto durationMicros = tickSource->ticksTo<Microseconds>(tickSource->getTicks() - startTicks);

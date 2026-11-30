@@ -3,6 +3,7 @@
 
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/cardinality_estimator.h"
 
+#include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/matcher/expression_array.h"
 #include "mongo/db/query/compiler/ce/histogram/histogram_estimator.h"
 #include "mongo/db/query/compiler/ce/sampling/ce_index_keystring_support.h"
@@ -71,12 +72,14 @@ CardinalityEstimator::CardinalityEstimator(const CollectionInfo& collInfo,
                                            EstimateMap& qsnEstimates,
                                            QueryCBRCEModeEnum rankerMode,
                                            IncrementalFeatureRolloutContext& ifrContext,
-                                           bool considerZeroCESampledIXScanNonEstimable)
+                                           bool considerZeroCESampledIXScanNonEstimable,
+                                           const ce::FieldStatsEstimator* fieldStatsEstimator)
     : _collCard{CardinalityEstimate{CardinalityType{collInfo.collStats->getCardinality()},
                                     EstimationSource::Metadata}},
       _inputCard{_collCard},
       _collInfo(collInfo),
       _samplingEstimator(samplingEstimator),
+      _fieldStatsEstimator(fieldStatsEstimator),
       _qsnEstimates{qsnEstimates},
       _ceMode(rankerMode),
       _considerZeroCESampledIXScanNonEstimable(considerZeroCESampledIXScanNonEstimable),
@@ -89,6 +92,9 @@ CardinalityEstimator::CardinalityEstimator(const CollectionInfo& collInfo,
         _collCard = _samplingEstimator->getCollCard();
         _inputCard = _collCard;
     }
+    tassert(13817406,
+            "fieldStatsEstimator must be set if and only if CBRCEMode is mcvNdvCE",
+            (_ceMode == QueryCBRCEModeEnum::kMcvNdvCE) == (_fieldStatsEstimator != nullptr));
     for (auto&& indexEntry : _collInfo.indexes) {
         for (auto&& indexedPath : indexEntry.keyPattern) {
             auto path = indexedPath.fieldNameStringData();
@@ -142,6 +148,7 @@ CardinalityEstimate CardinalityEstimator::clampZeroEstimate(CardinalityEstimate 
     switch (ce.source()) {
         case EstimationSource::Sampling:
         case EstimationSource::Histogram:
+        case EstimationSource::McvNdv:
         case EstimationSource::Heuristics:
         case EstimationSource::Mixed:
             return CardinalityEstimate{CardinalityType{kMinCE}, ce.source()};
@@ -350,6 +357,26 @@ CEResult CardinalityEstimator::estimate(const MatchExpression* node, const bool 
     }
 
     CEResult ceRes(ErrorCodes::CEFailure, "Unable to estimate expression");
+
+    /**
+     * Under mcvNdvCE, rankPlans() has checked FieldStatsEstimator::canEstimate() on the whole
+     * filter, so every non-AND node is an equality leaf.
+     */
+    if (_ceMode == QueryCBRCEModeEnum::kMcvNdvCE && node->matchType() != MatchExpression::AND) {
+        const auto sel = _elemMatchPathStack.empty()
+            ? _fieldStatsEstimator->tryEstimateSelectivity(node)
+            : boost::none;
+        if (!sel) {
+            return Status(ErrorCodes::UnsupportedCbrNode,
+                          str::stream()
+                              << "mcvNdvCE cannot estimate expression " << node->debugString());
+        }
+        ceRes = CEResult(exactMin(*sel * _inputCard, _inputCard));
+        if (isFilterRoot) {
+            _conjSels.emplace_back(ceRes.getValue() / _inputCard);
+        }
+        return ceRes;
+    }
 
     bool useHistogram = _ceMode == QueryCBRCEModeEnum::kHistogramCE;
 
@@ -1544,6 +1571,12 @@ CEResult CardinalityEstimator::estimate(const OrderedIntervalList* node, bool fo
         return zeroMetadataCE;
     }
 
+    if (_ceMode == QueryCBRCEModeEnum::kMcvNdvCE && !forceHistogram) {
+        // The bounds hold raw field values: isIndexScanSupported() rejects hashed and collated
+        // indexes, whose bounds hold encoded keys, in every mode other than samplingCE.
+        return estimateWithMcvNdv(node);
+    }
+
     auto localRankerMode = _ceMode;
     const bool strict = _ceMode == QueryCBRCEModeEnum::kHistogramCE || forceHistogram;
     const stats::CEHistogram* histogram = nullptr;
@@ -1589,6 +1622,30 @@ CEResult CardinalityEstimator::estimate(const OrderedIntervalList* node, bool fo
 
     resultCard = exactMin(resultCard, _inputCard);
     return resultCard;
+}
+
+CEResult CardinalityEstimator::estimateWithMcvNdv(const OrderedIntervalList* node) {
+    // The planner has checked that every predicate is an equality, so the index bounds on a
+    // predicate's field are point intervals: one per equality value. The intervals of an OIL are
+    // disjoint, so their selectivities add up. A [null, null] point is estimated as null plus
+    // missing, which matches the index bounds of {a: null}.
+    double sel = 0.0;
+    for (const auto& interval : node->intervals) {
+        boost::optional<SelectivityEstimate> pointSel;
+        if (interval.isPoint()) {
+            pointSel = _fieldStatsEstimator->tryEstimateSelectivityMatchEq(
+                node->name, sbe::bson::convertToView(interval.start));
+        }
+        if (!pointSel) {
+            return Status(ErrorCodes::UnsupportedCbrNode,
+                          str::stream() << "mcvNdvCE cannot estimate interval "
+                                        << interval.toString(true) << " on " << node->name);
+        }
+        sel += pointSel->toDouble();
+    }
+    const SelectivityEstimate totalSel{SelectivityType{std::min(sel, 1.0)},
+                                       EstimationSource::McvNdv};
+    return exactMin(totalSel * _inputCard, _inputCard);
 }
 
 void CardinalityEstimator::propagateLimit(const QuerySolutionNode* node, size_t limit) {

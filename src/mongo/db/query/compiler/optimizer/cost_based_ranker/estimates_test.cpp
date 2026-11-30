@@ -142,6 +142,7 @@ TEST(EstimatesFramework, PrintEstimates) {
 TEST(EstimatesFramework, SourceMerge) {
     CostCoefficient cc(CostCoefficientType{0.0042});  // Always of type Code
     CardinalityEstimate ce_hi(CardinalityType{1142.8}, EstimationSource::Histogram);
+    CardinalityEstimate ce_mc(CardinalityType{1142.9}, EstimationSource::McvNdv);
     CardinalityEstimate ce_sa(CardinalityType{2142.7}, EstimationSource::Sampling);
     CardinalityEstimate ce_he(CardinalityType{3142.3}, EstimationSource::Heuristics);
     CardinalityEstimate ce_mi(CardinalityType{4142.2}, EstimationSource::Mixed);
@@ -153,6 +154,7 @@ TEST(EstimatesFramework, SourceMerge) {
 
     // Code x Any = Any
     ASSERT_EQUALS((cc * ce_hi).source(), EstimationSource::Histogram);
+    ASSERT_EQUALS((cc * ce_mc).source(), EstimationSource::McvNdv);
     ASSERT_EQUALS((cc * ce_sa).source(), EstimationSource::Sampling);
     ASSERT_EQUALS((cc * ce_he).source(), EstimationSource::Heuristics);
     ASSERT_EQUALS((cc * ce_mi).source(), EstimationSource::Mixed);
@@ -168,6 +170,17 @@ TEST(EstimatesFramework, SourceMerge) {
     ASSERT_EQUALS((ce_hi + ce_me).source(), EstimationSource::Histogram);
     ASSERT_EQUALS((ce_hi + ce_co).source(), EstimationSource::Histogram);
     ASSERT_EQUALS((ce_hi + ce_hl).source(), EstimationSource::Mixed);
+    ASSERT_EQUALS((ce_hi + ce_mc).source(), EstimationSource::Mixed);
+
+    // McvNdv x Any: another statistics-backed source, with the same merge semantics as Histogram.
+    ASSERT_EQUALS((ce_mc + ce_mc).source(), EstimationSource::McvNdv);
+    ASSERT_EQUALS((ce_mc + ce_hi).source(), EstimationSource::Mixed);
+    ASSERT_EQUALS((ce_mc + ce_sa).source(), EstimationSource::Mixed);
+    ASSERT_EQUALS((ce_mc + ce_he).source(), EstimationSource::Mixed);
+    ASSERT_EQUALS((ce_mc + ce_mi).source(), EstimationSource::Mixed);
+    ASSERT_EQUALS((ce_mc + ce_me).source(), EstimationSource::McvNdv);
+    ASSERT_EQUALS((ce_mc + ce_co).source(), EstimationSource::McvNdv);
+    ASSERT_EQUALS((ce_mc + ce_hl).source(), EstimationSource::Mixed);
 
     // Sampling x Any
     ASSERT_EQUALS((ce_sa + ce_hi).source(), EstimationSource::Mixed);
@@ -177,6 +190,7 @@ TEST(EstimatesFramework, SourceMerge) {
     ASSERT_EQUALS((ce_sa + ce_me).source(), EstimationSource::Sampling);
     ASSERT_EQUALS((ce_sa + ce_co).source(), EstimationSource::Sampling);
     ASSERT_EQUALS((ce_sa + ce_hl).source(), EstimationSource::Mixed);
+    ASSERT_EQUALS((ce_sa + ce_mc).source(), EstimationSource::Mixed);
 
     // Heuristics
     ASSERT_EQUALS((ce_he + ce_hi).source(), EstimationSource::Mixed);

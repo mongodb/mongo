@@ -10,6 +10,7 @@
 #include "mongo/db/matcher/schema/expression_internal_schema_match_array_index.h"
 #include "mongo/db/matcher/schema/expression_internal_schema_object_match.h"
 #include "mongo/db/matcher/schema/expression_internal_schema_xor.h"
+#include "mongo/db/query/compiler/ce/field_stats/field_stats_estimator.h"
 #include "mongo/db/query/compiler/ce/sampling/sampling_estimator.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/ce_cache.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/ce_utils.h"
@@ -54,7 +55,8 @@ public:
                          EstimateMap& qsnEstimates,
                          QueryCBRCEModeEnum rankerMode,
                          IncrementalFeatureRolloutContext& ifrContext,
-                         bool considerZeroCESampledIXScanNonEstimable = true);
+                         bool considerZeroCESampledIXScanNonEstimable = true,
+                         const ce::FieldStatsEstimator* fieldStatsEstimator = nullptr);
 
     // Delete the copy and move constructors and assignment operator
     CardinalityEstimator(const CardinalityEstimator&) = delete;
@@ -103,6 +105,8 @@ protected:
 
     // Intervals
     CEResult estimate(const IndexBounds* node, const IndexEntry& indexEntry);
+    // Estimates an OIL of point intervals from the MCV/NDV statistics of its field.
+    CEResult estimateWithMcvNdv(const OrderedIntervalList* node);
     CEResult estimate(const OrderedIntervalList* node, bool forceHistogram = false);
 
     /**
@@ -248,6 +252,10 @@ protected:
     // from the collection. We don't own this pointer and it may be null in the case that a sampling
     // method which never uses sampling is requested.
     const ce::SamplingEstimator* _samplingEstimator;
+
+    // Estimator of equality predicates from persisted MCV and NDV statistics. Not owned; set if
+    // and only if the CE mode is mcvNdvCE.
+    const ce::FieldStatsEstimator* _fieldStatsEstimator;
 
     // A map from QSN to QSNEstimate that stores the final CE result for each QSN node.
     // Not owned by this class - it is passed by the user of this class, and is filled in with

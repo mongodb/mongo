@@ -85,10 +85,12 @@ protected:
             storageInterface()->deleteByFilter(operationContext(), statsNss(), BSON("_id" << id)));
     }
 
-    void persistSingle(const std::string& path, long long ndv) {
+    void persistSingle(const std::string& path,
+                       long long ndv,
+                       std::int32_t schemaVersion = kFieldStatsSchemaVersion) {
         SingleFieldStatsDoc doc;
         doc.set_id(makeFieldStatsId(_uuid, {path}));
-        doc.setSchemaVersion(kFieldStatsSchemaVersion);
+        doc.setSchemaVersion(schemaVersion);
         doc.setCollectedAt(Date_t::fromMillisSinceEpoch(42000));
         doc.setBasicStatistics(makeBasicStatistics());
         doc.setNdvSketch(makeSketch(ndv));
@@ -161,6 +163,12 @@ TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsOtherCollectionReturnsNull) {
 
 TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsMalformedDocReturnsNull) {
     insertStatsDoc(BSON("_id" << makeFieldStatsId(_uuid, {"a"}) << "garbage" << 1));
+    ASSERT_FALSE(getSingle("a"));
+}
+
+TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsOtherSchemaVersionReturnsNull) {
+    // The _id encodes the current schema version, but the stored field disagrees.
+    persistSingle("a", 10, kFieldStatsSchemaVersion + 1);
     ASSERT_FALSE(getSingle("a"));
 }
 

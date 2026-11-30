@@ -88,6 +88,34 @@ mongo_cc_unit_test(
     ],
 )
 
+mongo_cc_library(
+    name = "field_stats_estimator",
+    srcs = [
+        "field_stats_estimator.cpp",
+    ],
+    deps = [
+        ":field_stats",
+        "//src/mongo/db:query_expressions",
+        "//src/mongo/db:sbe_values",
+        "//src/mongo/db/query/collation:collator_interface",
+        "//src/mongo/db/query/compiler/optimizer/cost_based_ranker:estimates",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "field_stats_estimator_test",
+    srcs = [
+        "field_stats_estimator_test.cpp",
+    ],
+    tags = ["mongo_unittest_second_group"],
+    deps = [
+        ":field_stats_estimator",
+        "//src/mongo/db/pipeline:expression_context_for_test",
+        "//src/mongo/db/query/collation:collator_interface_mock",
+        "//src/mongo/db/query/compiler/stats:stats_gen",
+    ],
+)
+
 # The loader's implementation is compiled into //src/mongo/db/query/compiler/stats:stats, which
 # serves it through StatsCacheLoader: a standalone library could not depend on DBDirectClient
 # without creating a dependency cycle with query_exec. Users of this library must link "stats".

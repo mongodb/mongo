@@ -2341,6 +2341,7 @@ void verifyQueryStatsBSON(QueryStatsEntry& qse, const QueryStatsBSONParams& para
         ceMethods.setMetadata(params.cardinalityEstimationMethods.getMetadata().value_or(0));
         ceMethods.setCode(params.cardinalityEstimationMethods.getCode().value_or(0));
         ceMethods.setHyperLogLog(params.cardinalityEstimationMethods.getHyperLogLog().value_or(0));
+        ceMethods.setMcvNdv(params.cardinalityEstimationMethods.getMcvNdv().value_or(0));
         ceMethods.serialize(&methodsBuilder);
         methodsBuilder.done();
 

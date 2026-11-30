@@ -53,8 +53,9 @@ public:
 
     /**
      * Returns the persisted statistics for 'fieldPath' of the collection identified by
-     * 'collectionUuid', or nullptr if none are persisted or the persisted document is malformed.
-     * Results are served from an in-memory cache; see invalidateFieldStats().
+     * 'collectionUuid', or nullptr if none are persisted, or the persisted document is malformed or
+     * has another schema version. Results are served from an in-memory cache; see
+     * invalidateFieldStats().
      */
     std::shared_ptr<const ce::SingleFieldStats> getSingleFieldStats(OperationContext* opCtx,
                                                                     const DatabaseName& dbName,
@@ -63,9 +64,9 @@ public:
 
     /**
      * Returns the persisted statistics for the combination of 'fieldPaths' (at least two) of the
-     * collection identified by 'collectionUuid', or nullptr if none are persisted or the persisted
-     * document is malformed. The order of 'fieldPaths' does not matter. Results are served from an
-     * in-memory cache; see invalidateFieldStats().
+     * collection identified by 'collectionUuid', or nullptr if none are persisted, or the persisted
+     * document is malformed or has another schema version. The order of 'fieldPaths' does not
+     * matter. Results are served from an in-memory cache; see invalidateFieldStats().
      */
     std::shared_ptr<const ce::CompoundFieldStats> getCompoundFieldStats(
         OperationContext* opCtx,

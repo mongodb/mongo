@@ -67,6 +67,7 @@ QUERY_UTIL_NAMED_ENUM_DEFINE(EstimationUnit, ESTIMATION_UNITS_NAMES);
  * Code - the estimate is computed directly in C++, for instance a constant, expression, or
  *         computation via exactCE. Most often used for internal testing.
  * HyperLogLog - the estimate is based on HyperLogLog NDV statistics.
+ * McvNdv - the estimate is computed from most-common-value (MCV) and NDV statistics
  */
 #define ESTIMATION_SOURCE_NAMES(F) \
     F(Histogram)                   \
@@ -76,6 +77,7 @@ QUERY_UTIL_NAMED_ENUM_DEFINE(EstimationUnit, ESTIMATION_UNITS_NAMES);
     F(Metadata)                    \
     F(Code)                        \
     F(HyperLogLog)                 \
+    F(McvNdv)                      \
     F(Unknown)
 QUERY_UTIL_NAMED_ENUM_DEFINE(EstimationSource, ESTIMATION_SOURCE_NAMES);
 #undef ESTIMATION_SOURCE_NAMES
@@ -276,16 +278,17 @@ public:
      * - The combination of any other two different types of sources results in the Mixed type.
      *
      * These rules result in the following state table:
-     * ----------------------------------------------------------------------------------------
-     *             | Histogram Sampling Heuristics Mixed Metadata   Code       HyperLogLog
-     * ----------------------------------------------------------------------------------------
-     * Histogram   | Histogram Mixed    Mixed      Mixed Histogram  Histogram  Mixed
-     * Sampling    |           Sampling Mixed      Mixed Sampling   Sampling   Mixed
-     * Heuristics  |                    Heuristics Mixed Heuristics Heuristics Mixed
-     * Mixed       |                               Mixed Mixed      Mixed      Mixed
-     * Metadata    |                                     Metadata   Metadata   HyperLogLog
-     * Code        |                                                Code       HyperLogLog
-     * HyperLogLog |                                                           HyperLogLog
+     * ---------------------------------------------------------------------------------------------
+     *             | Histogram Sampling Heuristics Mixed Metadata   Code       HyperLogLog McvNdv
+     * ---------------------------------------------------------------------------------------------
+     * Histogram   | Histogram Mixed    Mixed      Mixed Histogram  Histogram  Mixed       Mixed
+     * Sampling    |           Sampling Mixed      Mixed Sampling   Sampling   Mixed       Mixed
+     * Heuristics  |                    Heuristics Mixed Heuristics Heuristics Mixed       Mixed
+     * Mixed       |                               Mixed Mixed      Mixed      Mixed       Mixed
+     * Metadata    |                                     Metadata   Metadata   HyperLogLog McvNdv
+     * Code        |                                                Code       HyperLogLog McvNdv
+     * HyperLogLog |                                                           HyperLogLog Mixed
+     * McvNdv      |                                                                       McvNdv
      */
     void mergeSources(const EstimateBase& other);
 

@@ -153,6 +153,10 @@ Status SubplanStage::pickBestPlan(const QueryPlannerParams& plannerParams,
     auto planRanker = plannerParams.planRanker;
     const bool cbrEnabled = plannerParams.isCBREnabled();
     auto rankerMode = _query->getExpCtx()->getQueryKnobConfiguration().getCBRCEMode();
+    if (rankerMode == QueryCBRCEModeEnum::kMcvNdvCE) {
+        // A rooted $or is never a conjunction of equalities, so mcvNdvCE falls back to samplingCE.
+        rankerMode = QueryCBRCEModeEnum::kSamplingCE;
+    }
     // Populating the 'topLevelSampleFieldNames' requires 2 steps:
     //  1. Extract the set of top level fields from the filter, sort and project components of the
     //  CanonicalQuery.

@@ -120,6 +120,9 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
         cardinalityEstimationMethods.setHyperLogLog(
             cardinalityEstimationMethods.getHyperLogLog().value_or(0) +
             other.cardinalityEstimationMethods.getHyperLogLog().value_or(0));
+        cardinalityEstimationMethods.setMcvNdv(
+            cardinalityEstimationMethods.getMcvNdv().value_or(0) +
+            other.cardinalityEstimationMethods.getMcvNdv().value_or(0));
         nDocsSampled += other.nDocsSampled;
         planShapeCounts.add(other.planShapeCounts);
         clusterPeakTrackedMemBytes += other.clusterPeakTrackedMemBytes;
@@ -187,6 +190,8 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
         cardinalityEstimationMethods.setHyperLogLog(
             cardinalityEstimationMethods.getHyperLogLog().value_or(0) +
             ce.getHyperLogLog().value_or(0));
+        cardinalityEstimationMethods.setMcvNdv(
+            cardinalityEstimationMethods.getMcvNdv().value_or(0) + ce.getMcvNdv().value_or(0));
         nDocsSampled += metrics.getNDocsSampled();
         if (const auto& psc = metrics.getPlanShapeCounts()) {
             planShapeCounts.add(*psc);
