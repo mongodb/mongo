@@ -3,10 +3,10 @@ filters:
   - "*":
     approvers:
       - 10gen/query-optimization
-  - "sbe_*dead_slot_elimination_md.js":
+  - "/sbe_*_md.js":
     approvers:
       - 10gen/query-execution-sbe
-  - "/expected_output/sbe_*dead_slot_elimination.md":
+  - "/expected_output/sbe_*.md":
     approvers:
       - 10gen/query-execution-sbe
   - "/join_opt/":
