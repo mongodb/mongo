@@ -266,6 +266,12 @@ TEST(LandlockConfigString, ValidatorReportsTheOffendingEntry) {
 // Path resolution tests. What a configured path turns into is what a rule ends up bound to, so
 // these cover the shapes an operator may write.
 
+// The temp directory may itself be behind a symlink (e.g. /tmp -> /data/tmp), so expected paths
+// are built from its resolved location.
+std::string canonicalTempPath(const unittest::TempDir& tempDir) {
+    return boost::filesystem::canonical(tempDir.path()).string();
+}
+
 TEST(LandlockPath, EmptyStaysEmpty) {
     auto resolved = canonicalizePathForLandlock("", "/base");
     ASSERT_EQ("", resolved.string());
@@ -292,19 +298,18 @@ TEST(LandlockPath, RootHasNoFilenameToStrip) {
 // trailing separator.
 TEST(LandlockPath, DotDotResolvesRatherThanBeingStripped) {
     unittest::TempDir tempDir("landlock_path_test");
-    const std::string viaParent = tempDir.path() + "/ftdc/..";
-    ASSERT_EQ(tempDir.path(), canonicalizePathForLandlock(viaParent, "/base").string());
+    const auto tempPath = canonicalTempPath(tempDir);
+    const std::string viaParent = tempPath + "/ftdc/..";
+    ASSERT_EQ(tempPath, canonicalizePathForLandlock(viaParent, "/base").string());
 }
 
 // Test symlinks are resolved to the right path
 TEST(LandlockPath, SymbolicLinksResolveCorrectly) {
     namespace fs = boost::filesystem;
-    boost::system::error_code ec;
 
     // create .../landlock_path_test
     unittest::TempDir tempDir("landlock_path_test");
-    const auto absTempPath = fs::absolute(tempDir.path(), ec);
-    ASSERT(!ec);
+    const fs::path absTempPath = canonicalTempPath(tempDir);
 
     const auto target = absTempPath / "symlink_target";
     const auto symlinkParent = absTempPath / "foo" / "bar";
@@ -365,7 +370,7 @@ TEST(LandlockPath, UnresolvablePathThrows) {
 // yet to create, and only the existing prefix can be canonicalized.
 TEST(LandlockPath, MissingPathResolvesRatherThanThrowing) {
     unittest::TempDir tempDir("landlock_path_test");
-    const auto missing = tempDir.path() + "/not/created/yet";
+    const auto missing = canonicalTempPath(tempDir) + "/not/created/yet";
     ASSERT_EQ(missing, canonicalizePathForLandlock(missing, "/base").string());
 }
 
@@ -374,7 +379,7 @@ TEST(LandlockPath, TrailingElementsAreStripped) {
     boost::system::error_code ec;
 
     unittest::TempDir tempDir("landlock_path_test");
-    auto absTempPath = fs::absolute(tempDir.path(), ec);
+    const fs::path absTempPath = canonicalTempPath(tempDir);
     const auto existingDir = absTempPath.string();
     const auto missingDir = (absTempPath / "ftdc").string();
 
