@@ -4,19 +4,15 @@
  * that these default values do not lead to command failure.
  */
 
-let standalone = MongoRunner.runMongod();
+// Disable recordIdsReplicated at startup, as applyOps in a mode other than kApplyOpsCmd
+// triggers an invariant when the operation is over a collection with recordIdsReplicated and
+// there is no `rid` field on the operation. We cannot add a `rid` field as it is stripped from
+// applyOps commands. The failpoint must be enabled at startup so that it also covers
+// collections created before any client command can run, such as admin.system.version.
+let standalone = MongoRunner.runMongod({
+    setParameter: {"failpoint.overrideRecordIdsReplicatedFalse": tojson({mode: "alwaysOn"})},
+});
 var db = standalone.getDB("test");
-
-// Disable recordIdsReplicated for apply_ops_mode1 as it will trigger an invariant
-// the execution of applyOps on other mode not kApplyOpsCmd when the operation is
-// over a collection with recordIdsReplicated and there is no `rid` field on the
-// operation. We cannot add `rid` field as they are stripped from applyOps commands.
-assert.commandWorked(
-    standalone.adminCommand({
-        configureFailPoint: "overrideRecordIdsReplicatedFalse",
-        mode: "alwaysOn",
-    }),
-);
 
 let coll = db.getCollection("apply_ops_mode1");
 
