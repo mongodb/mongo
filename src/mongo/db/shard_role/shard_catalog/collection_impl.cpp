@@ -74,6 +74,7 @@
 #include "mongo/util/fail_point.h"
 #include "mongo/util/string_map.h"
 
+#include <algorithm>
 #include <mutex>
 #include <string_view>
 
@@ -1051,16 +1052,18 @@ long long CollectionImpl::getCappedMaxSize() const {
 }
 
 long long CollectionImpl::numRecords(OperationContext* opCtx) const {
-    return (shouldReadFromReplicatedFastCount(opCtx, _ns))
+    const auto numRecords = (shouldReadFromReplicatedFastCount(opCtx, _ns))
         ? _shared->_recordStore->numRecords() +
             UncommittedFastCountChanges::find(opCtx, uuid()).count
         : _shared->_recordStore->approximateNumRecords();
+    return std::max(0LL, numRecords);
 }
 
 long long CollectionImpl::dataSize(OperationContext* opCtx) const {
-    return (shouldReadFromReplicatedFastCount(opCtx, _ns))
+    const auto dataSize = (shouldReadFromReplicatedFastCount(opCtx, _ns))
         ? _shared->_recordStore->dataSize() + UncommittedFastCountChanges::find(opCtx, uuid()).size
         : _shared->_recordStore->approximateDataSize();
+    return std::max(0LL, dataSize);
 }
 
 CollectionSizeCount CollectionImpl::latestSizeCount(OperationContext* opCtx) const {

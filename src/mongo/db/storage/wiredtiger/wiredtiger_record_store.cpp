@@ -703,7 +703,7 @@ void WiredTigerRecordStore::checkSize(OperationContext* opCtx, RecoveryUnit& ru)
 
 long long WiredTigerRecordStore::approximateDataSize() const {
     if (!_sizeStorer) {
-        return _dataSize.load();
+        return dataSize();
     }
 
     auto dataSize = _sizeInfo->dataSize.load();
@@ -712,7 +712,7 @@ long long WiredTigerRecordStore::approximateDataSize() const {
 
 long long WiredTigerRecordStore::approximateNumRecords() const {
     if (!_sizeStorer) {
-        return _numRecords.load();
+        return numRecords();
     }
 
     auto numRecords = _sizeInfo->numRecords.load();
@@ -1383,11 +1383,11 @@ void WiredTigerRecordStore::setApproximateSize(long long numRecords, long long d
 }
 
 int64_t WiredTigerRecordStore::numRecords() const {
-    return _numRecords.load();
+    return std::max(int64_t{0}, _numRecords.load());
 }
 
 int64_t WiredTigerRecordStore::dataSize() const {
-    return _dataSize.load();
+    return std::max(int64_t{0}, _dataSize.load());
 }
 
 void WiredTigerRecordStore::setSizeCount(int64_t size, int64_t count) {

@@ -918,7 +918,23 @@ TEST_F(ReplicatedFastCountManagerCommitTest, CommitUpdatesRecordStoreSizeCount) 
         });
         manager->commit(operationContext(), changes);
 
-        checkCommittedSizeCount(operationContext(), collA.uuid, {.size = 42 - 10, .count = 2 - 3});
+        checkCommittedSizeCount(operationContext(), collA.uuid, {.size = 42 - 10, .count = 0});
+        checkCommittedSizeCount(
+            operationContext(), collB.uuid, {.size = 111 - 11, .count = 17 - 4});
+    }
+
+    {
+        auto changes = makeUncommittedFastCountChangeMap({
+            {collA.uuid,
+             UncommittedFastCountChange{
+                 .delta = {.size = 10, .count = 2},
+                 .recordStore = rsA,
+             }},
+        });
+        manager->commit(operationContext(), changes);
+
+        // The negative count was only clamped on read, so it still offsets the new delta.
+        checkCommittedSizeCount(operationContext(), collA.uuid, {.size = 42, .count = 1});
         checkCommittedSizeCount(
             operationContext(), collB.uuid, {.size = 111 - 11, .count = 17 - 4});
     }

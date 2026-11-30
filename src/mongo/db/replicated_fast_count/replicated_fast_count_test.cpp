@@ -13,7 +13,9 @@
 #include "mongo/db/replicated_fast_count/replicated_fast_count_init.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_manager.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
+#include "mongo/db/replicated_fast_count/replicated_fast_count_uncommitted_changes.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
+#include "mongo/db/shard_role/shard_catalog/collection.h"
 #include "mongo/db/shard_role/shard_catalog/create_collection.h"
 #include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/shard_role/transaction_resources.h"
@@ -124,6 +126,86 @@ const std::function<BSONObj(int)> docGeneratorForInsert = [](int i) {
 const std::function<BSONObj(int)> docGeneratorForUpdate = [](int i) {
     return BSON("_id" << i << "x" << i << "y" << i * 2);
 };
+
+void checkCollectionSizeCount(OperationContext* opCtx,
+                              const CollectionPtr& coll,
+                              CollectionSizeCount expected) {
+    EXPECT_EQ(coll->dataSize(opCtx), expected.size);
+    EXPECT_EQ(coll->numRecords(opCtx), expected.count);
+    EXPECT_EQ(coll->latestSizeCount(opCtx), expected);
+}
+
+TEST_F(ReplicatedFastCountTest, CollectionSizeCountReadsClampNegativeCommittedValues) {
+    auto coll = acquireCollection(
+        _opCtx,
+        CollectionAcquisitionRequest::fromOpCtx(_opCtx, _nss1, AcquisitionPrerequisites::kWrite),
+        MODE_IX);
+    const auto& collection = coll.getCollectionPtr();
+    auto* recordStore = collection->getRecordStore();
+
+    recordStore->setSizeCount(/*size=*/-60, /*count=*/2);
+    checkCollectionSizeCount(_opCtx, collection, {.size = 0, .count = 2});
+
+    recordStore->setSizeCount(/*size=*/60, /*count=*/-1);
+    checkCollectionSizeCount(_opCtx, collection, {.size = 60, .count = 0});
+
+    recordStore->adjustSizeCount(/*sizeDelta=*/0, /*countDelta=*/1);
+    checkCollectionSizeCount(_opCtx, collection, {.size = 60, .count = 0});
+}
+
+TEST_F(ReplicatedFastCountTest, CollectionSizeCountReadsClampAfterUncommittedChanges) {
+    auto coll = acquireCollection(
+        _opCtx,
+        CollectionAcquisitionRequest::fromOpCtx(_opCtx, _nss1, AcquisitionPrerequisites::kWrite),
+        MODE_IX);
+    const auto& collection = coll.getCollectionPtr();
+    auto* recordStore = collection->getRecordStore();
+    recordStore->setSizeCount(/*size=*/60, /*count=*/1);
+
+    {
+        WriteUnitOfWork wuow(_opCtx);
+        UncommittedFastCountChanges::record(
+            _opCtx,
+            _nss1,
+            _uuid1,
+            {.delta = {.size = -120, .count = -2}, .recordStore = recordStore});
+        checkCollectionSizeCount(_opCtx, collection, {.size = 0, .count = 0});
+        checkUncommittedSizeCount(_opCtx, _uuid1, {.size = -120, .count = -2});
+
+        UncommittedFastCountChanges::record(
+            _opCtx, _nss1, _uuid1, {.delta = {.size = 90, .count = 3}, .recordStore = recordStore});
+        checkCollectionSizeCount(_opCtx, collection, {.size = 30, .count = 2});
+        wuow.commit();
+    }
+
+    checkCollectionSizeCount(_opCtx, collection, {.size = 30, .count = 2});
+}
+
+TEST_F(ReplicatedFastCountTest, CollectionSizeCountReadsPreserveNegativeBalancesAcrossCommit) {
+    auto coll = acquireCollection(
+        _opCtx,
+        CollectionAcquisitionRequest::fromOpCtx(_opCtx, _nss1, AcquisitionPrerequisites::kWrite),
+        MODE_IX);
+    const auto& collection = coll.getCollectionPtr();
+    auto* recordStore = collection->getRecordStore();
+    recordStore->setSizeCount(/*size=*/-60, /*count=*/-1);
+    checkCollectionSizeCount(_opCtx, collection, {.size = 0, .count = 0});
+
+    {
+        WriteUnitOfWork wuow(_opCtx);
+        UncommittedFastCountChanges::record(
+            _opCtx, _nss1, _uuid1, {.delta = {.size = 60, .count = 1}, .recordStore = recordStore});
+        checkCollectionSizeCount(_opCtx, collection, {.size = 60, .count = 1});
+
+        UncommittedFastCountChanges::record(
+            _opCtx, _nss1, _uuid1, {.delta = {.size = 60, .count = 1}, .recordStore = recordStore});
+        checkCollectionSizeCount(_opCtx, collection, {.size = 120, .count = 2});
+        checkUncommittedSizeCount(_opCtx, _uuid1, {.size = 120, .count = 2});
+        wuow.commit();
+    }
+
+    checkCollectionSizeCount(_opCtx, collection, {.size = 60, .count = 1});
+}
 
 TEST_F(ReplicatedFastCountTest, UncommittedChangesResetOnCommit) {
     unittest::ServerParameterGuard featureFlag("featureFlagReplicatedFastCount", true);

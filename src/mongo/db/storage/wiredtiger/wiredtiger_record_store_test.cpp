@@ -1509,6 +1509,47 @@ TEST(WiredTigerRecordStoreTest, AdjustAccurateSizeCount) {
     EXPECT_EQ(rs->numRecords(), 500 + 200 - 100);
 }
 
+TEST(WiredTigerRecordStoreTest, NegativeAccurateSizeCountReadsAreClampedIndependently) {
+    const auto harnessHelper(newRecordStoreHarnessHelper());
+    std::unique_ptr<RecordStore> rs(harnessHelper->newRecordStore());
+
+    rs->setSizeCount(/*size=*/-60, /*count=*/2);
+    EXPECT_EQ(rs->dataSize(), 0);
+    EXPECT_EQ(rs->numRecords(), 2);
+
+    // The negative size must remain stored, and a negative count must not hide a positive size.
+    rs->adjustSizeCount(/*sizeDelta=*/120, /*countDelta=*/-3);
+    EXPECT_EQ(rs->dataSize(), 60);
+    EXPECT_EQ(rs->numRecords(), 0);
+
+    rs->adjustSizeCount(/*sizeDelta=*/0, /*countDelta=*/1);
+    EXPECT_EQ(rs->dataSize(), 60);
+    EXPECT_EQ(rs->numRecords(), 0);
+}
+
+TEST(WiredTigerRecordStoreTest, NegativeAccurateSizeCountAdjustmentsArePreserved) {
+    const auto harnessHelper(newRecordStoreHarnessHelper());
+    std::unique_ptr<RecordStore> rs(harnessHelper->newRecordStore());
+
+    rs->setSizeCount(/*size=*/60, /*count=*/1);
+    rs->adjustSizeCount(/*sizeDelta=*/-120, /*countDelta=*/-2);
+    EXPECT_EQ(rs->dataSize(), 0);
+    EXPECT_EQ(rs->numRecords(), 0);
+
+    // Reading a negative counter must not discard the deficit before later deltas arrive.
+    rs->adjustSizeCount(/*sizeDelta=*/30, /*countDelta=*/0);
+    EXPECT_EQ(rs->dataSize(), 0);
+    EXPECT_EQ(rs->numRecords(), 0);
+
+    rs->adjustSizeCount(/*sizeDelta=*/30, /*countDelta=*/1);
+    EXPECT_EQ(rs->dataSize(), 0);
+    EXPECT_EQ(rs->numRecords(), 0);
+
+    rs->adjustSizeCount(/*sizeDelta=*/60, /*countDelta=*/1);
+    EXPECT_EQ(rs->dataSize(), 60);
+    EXPECT_EQ(rs->numRecords(), 1);
+}
+
 TEST(WiredTigerRecordStoreTest, NumRecordsAndDataSizeUseAccurateValuesWhenNoSizeStorer) {
     const auto harnessHelper(newRecordStoreHarnessHelper());
     std::unique_ptr<RecordStore> rs(harnessHelper->newRecordStore());
@@ -1528,6 +1569,21 @@ TEST(WiredTigerRecordStoreTest, NumRecordsAndDataSizeUseAccurateValuesWhenNoSize
 
     EXPECT_EQ(rs->numRecords(), 1024);
     EXPECT_EQ(rs->dataSize(), 42);
+
+    // The approximate getters must also clamp accurate counters when there is no size storer.
+    rs->adjustSizeCount(/*sizeDelta=*/-102, /*countDelta=*/-1025);
+    EXPECT_EQ(rs->approximateNumRecords(), 0);
+    EXPECT_EQ(rs->approximateDataSize(), 0);
+    EXPECT_EQ(rs->numRecords(), 0);
+    EXPECT_EQ(rs->dataSize(), 0);
+
+    rs->adjustSizeCount(/*sizeDelta=*/60, /*countDelta=*/1);
+    EXPECT_EQ(rs->approximateNumRecords(), 0);
+    EXPECT_EQ(rs->approximateDataSize(), 0);
+
+    rs->adjustSizeCount(/*sizeDelta=*/60, /*countDelta=*/1);
+    EXPECT_EQ(rs->approximateNumRecords(), 1);
+    EXPECT_EQ(rs->approximateDataSize(), 60);
 }
 
 }  // namespace
