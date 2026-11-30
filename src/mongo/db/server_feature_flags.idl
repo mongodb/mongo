@@ -382,11 +382,6 @@ feature_flags:
         cpp_varname: gFeatureFlagContinuousInternodeValidationPerDocument
         default: false
         fcv_gated: true
-    featureFlagContinuousInternodeValidationPerDocumentDurability:
-        description: "Enable 64-bit hash size for continuous internode validation per document on DSC nodes."
-        cpp_varname: gFeatureFlagContinuousInternodeValidationPerDocumentDurability
-        default: false
-        fcv_gated: true
     featureFlagContinuousInternodeValidationPerCollection:
         description: "Enable continuous internode validation per collection for DSC nodes."
         cpp_varname: gFeatureFlagContinuousInternodeValidationPerCollection
