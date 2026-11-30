@@ -35,6 +35,7 @@
 #include "mongo/util/scopeguard.h"
 
 #include <string_view>
+#include <tuple>
 
 namespace mongo {
 namespace {
@@ -1157,9 +1158,9 @@ protected:
 
     /**
      * Starts a primary-driven index build and hands it to the coordinator. Returns the future for
-     * the build's completion.
+     * the build's completion and the build's UUID.
      */
-    SharedSemiFuture<ReplIndexBuildState::IndexCatalogStats> startRunningBuild(
+    std::pair<SharedSemiFuture<ReplIndexBuildState::IndexCatalogStats>, UUID> startRunningBuild(
         const std::vector<std::string>& indexedFields = {"a"}) {
         auto opCtx = operationContext();
         {
@@ -1172,7 +1173,7 @@ protected:
         auto indexes = makeIndexes(indexedFields, _nss.dbName());
         auto buildUUID = UUID::gen();
         registry().add(buildUUID, _nss.dbName(), _collectionUUID, indexes, boost::none);
-        return unittest::assertGet(IndexBuildsCoordinator::get(opCtx)->startIndexBuild(
+        auto future = unittest::assertGet(IndexBuildsCoordinator::get(opCtx)->startIndexBuild(
             opCtx,
             _nss.dbName(),
             _collectionUUID,
@@ -1181,6 +1182,7 @@ protected:
             {.indexBuildMethod = IndexBuildMethodEnum::kPrimaryDriven,
              .indexBuildProtocol = IndexBuildProtocol::kPrimaryDriven,
              .commitQuorum = CommitQuorumOptions{CommitQuorumOptions::kPrimarySelfVote}}));
+        return {std::move(future), buildUUID};
     }
 
     index_builds::primary_driven::Registry& registry() {
@@ -1329,7 +1331,7 @@ TEST_F(UnresumedPrimaryDrivenAbortTest, AbortCollectionIndexBuildsAbortsRunningA
 
     // Park the builder thread so that its build ('a_1') is still in progress when it is aborted.
     FailPointEnableBlock hangAfterInitializingIndexBuild{"hangAfterInitializingIndexBuild"};
-    auto future = startRunningBuild({"a"});
+    auto [future, _] = startRunningBuild({"a"});
     auto unresumedBuildUUID = startUnresumedBuild({"b"});
     ASSERT_EQ(registry().all().size(), 2);
     ASSERT_EQ(numIndexesInProgress(), 2);
@@ -1440,7 +1442,7 @@ TEST_F(UnresumedPrimaryDrivenAbortTest, AbortIndexBuildByIndexNamesWhileAnotherB
     unittest::ServerParameterGuard ffPDIB("featureFlagPrimaryDrivenIndexBuilds", true);
 
     FailPointEnableBlock hangAfterInitializingIndexBuild{"hangAfterInitializingIndexBuild"};
-    auto future = startRunningBuild({"a"});
+    auto [future, _] = startRunningBuild({"a"});
     auto unresumedBuildUUID = startUnresumedBuild({"b"});
     ASSERT_EQ(numIndexesInProgress(), 2);
 
@@ -1465,6 +1467,84 @@ TEST_F(UnresumedPrimaryDrivenAbortTest, AbortIndexBuildByIndexNamesWhileAnotherB
     EXPECT_EQ(future.getNoThrow().getStatus(), ErrorCodes::IndexBuildAborted);
     EXPECT_TRUE(registry().all().empty());
     EXPECT_EQ(numIndexesInProgress(), 0);
+}
+
+TEST_F(UnresumedPrimaryDrivenAbortTest, StepUpSkipsLivePrimaryDrivenIndexBuild) {
+    // A step-up must abort an unresumed leftover build (b_1) from a previous term and skip a
+    // build (a_1) that started on this primary after step-up.
+
+    unittest::ServerParameterGuard ffContainerWrites("featureFlagContainerWrites", true);
+    unittest::ServerParameterGuard ffPDIB("featureFlagPrimaryDrivenIndexBuilds", true);
+
+    auto opObserver = OpObserverMock::install(operationContext());
+
+    SharedSemiFuture<ReplIndexBuildState::IndexCatalogStats> liveBuildFuture;
+    UUID liveBuildUUID = UUID::gen();
+    UUID leftoverBuildUUID = UUID::gen();
+    {
+        // Park the live build's builder thread so it is still running when the step-up task
+        // handles registry builds.
+        FailPointEnableBlock hangBuilderFp{"hangAfterInitializingIndexBuild"};
+        {
+            // Hold the step-up task after its wait for old-term builds and before it handles
+            // registry builds, so the live build below starts in between.
+            FailPointEnableBlock beforeResumePassFp{
+                "hangOnStepUpAsyncTaskBeforeResumingPrimaryDrivenIndexBuilds"};
+            coordinator()->onStepUp(operationContext(), /*plannedHandoff=*/false);
+            beforeResumePassFp->waitForTimesEntered(beforeResumePassFp.initialTimesEntered() + 1);
+
+            // Construct the live build: started on this primary after step-up, it must be
+            // skipped rather than aborted.
+            std::tie(liveBuildFuture, liveBuildUUID) = startRunningBuild({"a"});
+            EXPECT_TRUE(registry().contains(liveBuildUUID));
+            EXPECT_TRUE(coordinator()->isIndexBuildRunning(liveBuildUUID));
+
+            // Construct the leftover build: registered, but it never runs.
+            leftoverBuildUUID = startUnresumedBuild({"b"});
+            EXPECT_TRUE(registry().contains(leftoverBuildUUID));
+            EXPECT_FALSE(coordinator()->isIndexBuildRunning(leftoverBuildUUID));
+
+            // Before the step-up task resumes or aborts registry builds: both builds are
+            // registered with an index in progress, and nothing has been aborted.
+            ASSERT_EQ(registry().all().size(), 2);
+            EXPECT_EQ(numIndexesInProgress(), 2);
+            EXPECT_TRUE(opObserver->abortCauses.empty());
+        }
+
+        // Let the step-up task resume or abort registry builds.
+        coordinator()->awaitStepUpThread_forTestOnly();
+
+        // The live build is skipped: it stays registered and running.
+        EXPECT_TRUE(registry().contains(liveBuildUUID));
+        EXPECT_TRUE(coordinator()->isIndexBuildRunning(liveBuildUUID));
+        // The future resolves when the build finishes or fails; it is still unresolved.
+        EXPECT_FALSE(liveBuildFuture.isReady());
+
+        // The leftover build is aborted: it is deregistered and not running.
+        EXPECT_FALSE(registry().contains(leftoverBuildUUID));
+        EXPECT_FALSE(coordinator()->isIndexBuildRunning(leftoverBuildUUID));
+
+        // After the step-up task resumes or aborts registry builds: only the live build is
+        // registered and in progress, and one build was aborted with the step-up abort cause.
+        EXPECT_EQ(registry().all().size(), 1);
+        EXPECT_EQ(numIndexesInProgress(), 1);
+        ASSERT_EQ(opObserver->abortCauses.size(), 1U);
+        EXPECT_EQ(opObserver->abortCauses[0], ErrorCodes::InterruptedDueToReplStateChange);
+    }
+
+    // Confirm the live build completes.
+    EXPECT_OK(liveBuildFuture.getNoThrow().getStatus());
+    auto collection = getCollectionExclusive(operationContext(), _nss);
+    EXPECT_TRUE(collection.getCollectionPtr()->getIndexCatalog()->findIndexByName(
+        operationContext(), "a_1"));
+    // The aborted leftover build leaves no index behind.
+    EXPECT_FALSE(collection.getCollectionPtr()->getIndexCatalog()->findIndexByName(
+        operationContext(), "b_1"));
+    coordinator()->awaitNoIndexBuildInProgressForCollection(operationContext(), _collectionUUID);
+    EXPECT_TRUE(registry().all().empty());
+    EXPECT_EQ(numIndexesInProgress(), 0);
+    // The collection is left with _id and the live build's index.
+    EXPECT_EQ(numIndexesTotal(_nss), 2);
 }
 
 }  // namespace

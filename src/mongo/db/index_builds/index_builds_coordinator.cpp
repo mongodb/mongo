@@ -129,6 +129,7 @@ MONGO_FAIL_POINT_DEFINE(hangIndexBuildOnSetupBeforeTakingLocks);
 MONGO_FAIL_POINT_DEFINE(hangAbortIndexBuildByBuildUUIDAfterLocks);
 MONGO_FAIL_POINT_DEFINE(hangOnStepUpAsyncTaskBeforeCheckingCommitQuorum);
 MONGO_FAIL_POINT_DEFINE(hangOnStepUpAsyncTaskBeforeWaitingForWritable);
+MONGO_FAIL_POINT_DEFINE(hangOnStepUpAsyncTaskBeforeResumingPrimaryDrivenIndexBuilds);
 MONGO_FAIL_POINT_DEFINE(hangIndexBuildAfterReceivingCommitIndexBuildOplogEntry);
 MONGO_FAIL_POINT_DEFINE(failToCreatePendingInterceptorsOnStepUp);
 
@@ -2470,6 +2471,8 @@ void IndexBuildsCoordinator::_onStepUpAsyncTaskFn(OperationContext* opCtx,
             }
         }
 
+        hangOnStepUpAsyncTaskBeforeResumingPrimaryDrivenIndexBuilds.pauseWhileSet();
+
         _resumePrimaryDrivenIndexBuildsOnStepUp(opCtx, plannedHandoff);
 
         auto builds = activeIndexBuilds.getAllIndexBuilds();
@@ -2493,8 +2496,26 @@ void IndexBuildsCoordinator::_resumePrimaryDrivenIndexBuildsOnStepUp(OperationCo
 
     auto& pending = index_builds::getPendingInterceptors(opCtx->getServiceContext());
 
-    for (auto&& [buildUUID, build] :
-         index_builds::primary_driven::registry(opCtx->getServiceContext()).all()) {
+    const auto& leftoverBuilds =
+        index_builds::primary_driven::registry(opCtx->getServiceContext()).all();
+    LOGV2(14013201,
+          "Index build: resuming or aborting primary-driven index builds left over from a "
+          "previous term on step-up. Builds that cannot be resumed are aborted",
+          "numRegisteredBuilds"_attr = leftoverBuilds.size());
+
+    for (auto&& [buildUUID, build] : leftoverBuilds) {
+
+        // Leftover builds unregister from activeIndexBuilds when they tear down on stepdown,
+        // keeping their registry entry for the resume here. A build that is still running on this
+        // node therefore started after we became primary and is not a leftover to resume.
+        if (isIndexBuildRunning(buildUUID)) {
+            LOGV2(14013200,
+                  "Index build: skipping primary-driven index build that started on this node "
+                  "after step-up",
+                  "buildUUID"_attr = buildUUID,
+                  "collectionUUID"_attr = build.collectionUUID);
+            continue;
+        }
 
         // A step-up creates a pending interceptor for every index of a build it will resume. If
         // any is missing, writes taken since then were not recorded, so abort rather than commit
