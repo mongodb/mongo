@@ -1836,7 +1836,7 @@ protected:
         waitForPublication(prepare);
         std::vector<InternalSessionPool::Session> originalSessions;
         {
-            const auto splits = manager->getSplitSessions(*session.getSessionId(), 1);
+            const auto splits = manager->getSplitSessions_forTest(*session.getSessionId(), 1);
             ASSERT_TRUE(splits);
             ASSERT_EQ(splits->size(), 2U);
             ASSERT_EQ((*splits)[0].requesterId, 0U);
@@ -1867,7 +1867,7 @@ protected:
             serializedDrain.wait();
             // The resolving batch is dispatched, but no later document writes are dispatched.
             ASSERT_EQ(writesTo(kNss).size(), 2U);
-            const auto splits = manager->getSplitSessions(*session.getSessionId(), 1);
+            const auto splits = manager->getSplitSessions_forTest(*session.getSessionId(), 1);
             ASSERT_TRUE(splits);
             ASSERT_EQ(splits->size(), originalSessions.size());
             for (size_t i = 0; i < splits->size(); ++i) {
@@ -3991,7 +3991,7 @@ TEST_F(PipelinedOplogApplierRunTest,
         {
             const auto splits = ReplicationCoordinator::get(serviceContext)
                                     ->getSplitPrepareSessionManager()
-                                    ->getSplitSessions(*session.getSessionId(), 1);
+                                    ->getSplitSessions_forTest(*session.getSessionId(), 1);
             ASSERT_TRUE(splits);
             ASSERT_EQ(splits->front().requesterId, 3U);
         }
@@ -4253,7 +4253,7 @@ TEST_F(PipelinedOplogApplierRunTest, SplitPreparePipelinesWhileAWorkerIsHeld) {
     ASSERT_NE(writes[0].workerIdx, writes[2].workerIdx);
     ASSERT_NE(writes[1].workerIdx, writes[2].workerIdx);
     {
-        auto splits = replCoord->getSplitPrepareSessionManager()->getSplitSessions(
+        auto splits = replCoord->getSplitPrepareSessionManager()->getSplitSessions_forTest(
             *sessionInfo.getSessionId(), *sessionInfo.getTxnNumber());
         ASSERT_TRUE(splits);
         ASSERT_EQ(splits->size(), 2U);

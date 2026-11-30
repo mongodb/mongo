@@ -178,6 +178,7 @@ void InternalSessionPool::release(Session session) {
 }
 
 std::size_t InternalSessionPool::numSessionsForUser_forTest(SHA256Block userDigest) {
+    std::lock_guard<std::mutex> lock(_mutex);
     return _perUserSessionPool[userDigest].size();
 }
 

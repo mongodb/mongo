@@ -57,6 +57,19 @@ boost::optional<const std::vector<SplitSessionInfo>&> SplitPrepareSessionManager
     return it->second.second;
 }
 
+boost::optional<std::vector<SplitSessionInfo>> SplitPrepareSessionManager::getSplitSessions_forTest(
+    const LogicalSessionId& sessionId, TxnNumber txnNumber) const {
+    std::lock_guard<std::mutex> lk(_mutex);
+
+    auto it = _splitSessionMap.find(sessionId);
+    if (it == _splitSessionMap.end()) {
+        return boost::none;
+    }
+
+    invariant(txnNumber == it->second.first);
+    return it->second.second;
+}
+
 bool SplitPrepareSessionManager::isSessionSplit(const LogicalSessionId& sessionId,
                                                 TxnNumber txnNumber) const {
     std::lock_guard<std::mutex> lk(_mutex);

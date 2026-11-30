@@ -71,8 +71,18 @@ public:
      *
      * The txnNumber servers a sanity check to make sure it is the same as the one being
      * used for splitSession().
+     *
+     * The returned reference borrows the manager's storage. Callers must ensure the split
+     * sessions are not released until they finish accessing it.
      */
     boost::optional<const std::vector<SplitSessionInfo>&> getSplitSessions(
+        const LogicalSessionId& sessionId, TxnNumber txnNumber) const;
+
+    /**
+     * Returns an owned snapshot for tests that inspect split sessions while the applier is running.
+     * The snapshot remains valid if the manager subsequently releases the split sessions.
+     */
+    boost::optional<std::vector<SplitSessionInfo>> getSplitSessions_forTest(
         const LogicalSessionId& sessionId, TxnNumber txnNumber) const;
 
     /**
