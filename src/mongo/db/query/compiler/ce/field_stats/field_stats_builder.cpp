@@ -193,7 +193,7 @@ CompoundFieldStatsBuilder::CompoundFieldStatsBuilder(const std::vector<std::stri
                                                      const UUID& collectionUuid)
     : _parsedPaths(normalizeFieldStatsKeyPaths(fieldPaths)),
       _collectionUuid(collectionUuid),
-      _ndv(_parsedPaths.size()) {
+      _ndv(_parsedPaths.size(), nullptr) {
     uassert(14001802,
             "Compound field statistics require at least 2 key paths",
             _parsedPaths.size() >= 2);

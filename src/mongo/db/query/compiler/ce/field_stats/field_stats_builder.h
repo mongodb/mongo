@@ -48,7 +48,7 @@ private:
         // Arrays/objects: excluded from the type counts and sketches.
         std::int64_t nonScalarCount = 0;
         std::map<sbe::value::TypeTags, std::int64_t> typeCounts;
-        NdvSketchBuilder ndv{1};
+        NdvSketchBuilder ndv{1, nullptr};
         McvSketchBuilder mcv{1};
     };
 

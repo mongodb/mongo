@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/db/exec/sbe/values/value.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/util/modules.h"
 
 #include <cstdint>
@@ -12,7 +13,8 @@
 namespace mongo::ce {
 
 /**
- * Hashes a BSON-representable SBE value for NDV estimation using uncollated KeyString encoding.
+ * Hashes a BSON-representable SBE value for NDV estimation using KeyString encoding.
+ * With a collator, the value must be scalar. Strings use comparison keys and symbols use raw bytes.
  * Values hash equal iff their encodings match (modulo 64-bit collisions). Top-level field names
  * and BSON array element field names are ignored.
  * Deprecated Undefined and Nothing (a missing field) have identical KeyString encodings and
@@ -20,7 +22,7 @@ namespace mongo::ce {
  *
  * Fixed-seed and non-cryptographic: estimation only, no resistance to crafted collisions.
  */
-uint64_t hashValueForNdv(sbe::value::TagValueView value);
+uint64_t hashValueForNdv(sbe::value::TagValueView value, const CollatorInterface* collator);
 
 /**
  * Hashes a tuple of SBE values for composite NDV estimation by concatenating their
@@ -29,6 +31,7 @@ uint64_t hashValueForNdv(sbe::value::TagValueView value);
  * self-delimiting, so values cannot bleed across tuple positions. Per-element rules match
  * hashValueForNdv(), and a one-element tuple hashes identically to it.
  */
-uint64_t hashValuesForNdv(std::span<const sbe::value::TagValueView> values);
+uint64_t hashValuesForNdv(std::span<const sbe::value::TagValueView> values,
+                          const CollatorInterface* collator);
 
 }  // namespace mongo::ce

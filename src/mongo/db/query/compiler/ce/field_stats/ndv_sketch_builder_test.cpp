@@ -3,11 +3,10 @@
 
 #include "mongo/db/query/compiler/ce/field_stats/ndv_sketch_builder.h"
 
-#include "mongo/db/query/compiler/ce/field_stats/ndv_hashing.h"
+#include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -18,6 +17,8 @@
 namespace mongo::ce {
 namespace {
 
+using sbe::value::makeSmallString;
+using sbe::value::rawToView;
 using sbe::value::TagValueView;
 
 void assertNdvs(const NdvSketchBuilder& builder, const std::vector<long long>& expected) {
@@ -36,17 +37,15 @@ HyperLogLog deserializeSketch(const NdvSketch& sketch) {
                                                 static_cast<size_t>(registers.length())}));
 }
 
-TEST(NdvSketchBuilderTest, StrictSketchUsesSharedHash) {
-    const std::array values{TagValueView::numberInt32(7), TagValueView::null()};
+TEST(NdvSketchBuilderTest, CollatesEverySketchVariant) {
+    const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
+    const auto missing = TagValueView::nothing();
+    NdvSketchBuilder builder(3, &collator);
+    builder.accumulate(std::array{missing, missing, rawToView(makeSmallString("ABC"))});
+    builder.accumulate(std::array{missing, missing, rawToView(makeSmallString("abc"))});
 
-    NdvSketchBuilder builder(2);
-    builder.accumulate(values);
-    const auto strictSketch = deserializeSketch(builder.getStats().front());
-
-    auto expected = uassertStatusOK(HyperLogLog::create(NdvSketchBuilder::kPrecision));
-    expected.addHash(hashValuesForNdv(values));
-
-    ASSERT_TRUE(std::ranges::equal(strictSketch.registers(), expected.registers()));
+    // Two missing fields force the all-match sketch to compute its own hash.
+    assertNdvs(builder, {1, 1, 1, 1, 1});
 }
 
 TEST(NdvSketchBuilderTest, SerializedSketchesPreserveState) {
@@ -54,7 +53,7 @@ TEST(NdvSketchBuilderTest, SerializedSketchesPreserveState) {
     const auto null = TagValueView::null();
     const auto one = TagValueView::numberInt32(1);
 
-    NdvSketchBuilder builder(3);
+    NdvSketchBuilder builder(3, nullptr);
     builder.accumulate(std::array{missing, missing, one});
     builder.accumulate(std::array{null, null, one});
 
@@ -90,7 +89,7 @@ TEST(NdvSketchBuilderTest, FoldingVariantsFollowFieldOrder) {
         std::array{three, three, null},
     };
 
-    NdvSketchBuilder builder(3);
+    NdvSketchBuilder builder(3, nullptr);
     for (const auto& tuple : tuples) {
         builder.accumulate(tuple);
     }
@@ -110,7 +109,7 @@ TEST(NdvSketchBuilderTest, AllMatchFoldsMultipleMissingFields) {
     };
 
     for (const auto& [missingTuple, nullTuple] : tuplePairs) {
-        NdvSketchBuilder builder(3);
+        NdvSketchBuilder builder(3, nullptr);
         builder.accumulate(missingTuple);
         builder.accumulate(nullTuple);
 
@@ -119,7 +118,7 @@ TEST(NdvSketchBuilderTest, AllMatchFoldsMultipleMissingFields) {
 }
 
 TEST(NdvSketchBuilderTest, AllMatchEqualsStrictWithoutMissingFields) {
-    NdvSketchBuilder builder(2);
+    NdvSketchBuilder builder(2, nullptr);
     builder.accumulate(std::array{TagValueView::numberInt32(1), TagValueView::numberInt32(2)});
 
     const auto stats = builder.getStats();
@@ -132,7 +131,7 @@ TEST(NdvSketchBuilderTest, UndefinedIsNotFoldedToNull) {
     const auto null = TagValueView::null();
     const auto one = TagValueView::numberInt32(1);
 
-    NdvSketchBuilder builder(2);
+    NdvSketchBuilder builder(2, nullptr);
     builder.accumulate(std::array{undefined, one});
     builder.accumulate(std::array{null, one});
 
@@ -160,11 +159,11 @@ TEST(NdvSketchBuilderTest, PreservesLegacyDbRefHashes) {
     };
 
     for (const auto& [inputTuple, normalizedTuple] : tuplePairs) {
-        NdvSketchBuilder actual(inputTuple.size());
+        NdvSketchBuilder actual(inputTuple.size(), nullptr);
         actual.accumulate(inputTuple);
         const auto actualSketches = actual.getStats();
 
-        NdvSketchBuilder expected(normalizedTuple.size());
+        NdvSketchBuilder expected(normalizedTuple.size(), nullptr);
         expected.accumulate(normalizedTuple);
         const auto expectedSketches = expected.getStats();
 
@@ -176,11 +175,11 @@ TEST(NdvSketchBuilderTest, PreservesLegacyDbRefHashes) {
 }
 
 TEST(NdvSketchBuilderTest, RejectsZeroFields) {
-    ASSERT_TASSERT_CODE(NdvSketchBuilder(0), 13794500);
+    ASSERT_TASSERT_CODE(NdvSketchBuilder(0, nullptr), 13794500);
 }
 
 TEST(NdvSketchBuilderTest, RejectsWrongFieldValueCountBeforeUpdatingAnySketch) {
-    NdvSketchBuilder builder(2);
+    NdvSketchBuilder builder(2, nullptr);
     const auto one = TagValueView::numberInt32(1);
     ASSERT_TASSERT_CODE(builder.accumulate(std::array{one}), 13794501);
     ASSERT_TASSERT_CODE(builder.accumulate(std::array{one, one, one}), 13794501);

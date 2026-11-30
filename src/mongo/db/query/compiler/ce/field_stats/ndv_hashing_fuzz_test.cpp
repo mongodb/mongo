@@ -42,7 +42,7 @@ void assertHashEqualityMatchesWoCompare(const BSONObj& obj) {
             continue;
         }
         elements.push_back(element);
-        hashes.push_back(hashValueForNdv(sbe::bson::convertToView(element)));
+        hashes.push_back(hashValueForNdv(sbe::bson::convertToView(element), nullptr));
     }
 
     for (size_t i = 0; i < elements.size(); ++i) {
@@ -64,11 +64,11 @@ void assertHashEqualityMatchesWoCompare(const BSONObj& obj) {
     std::vector<uint64_t> tupleHashes(numTupleElements * numTupleElements);
     for (size_t i = 0; i < numTupleElements; ++i) {
         const sbe::value::TagValueView single[] = {sbe::bson::convertToView(elements[i])};
-        ASSERT_EQ(hashValuesForNdv(single), hashes[i]) << "element=" << elements[i];
+        ASSERT_EQ(hashValuesForNdv(single, nullptr), hashes[i]) << "element=" << elements[i];
         for (size_t j = 0; j < numTupleElements; ++j) {
             const sbe::value::TagValueView pair[] = {sbe::bson::convertToView(elements[i]),
                                                      sbe::bson::convertToView(elements[j])};
-            tupleHashes[i * numTupleElements + j] = hashValuesForNdv(pair);
+            tupleHashes[i * numTupleElements + j] = hashValuesForNdv(pair, nullptr);
         }
     }
     for (size_t i = 0; i < numTupleElements; ++i) {

@@ -63,7 +63,8 @@ std::int64_t roundNdvEstimate(double estimate) {
 
 }  // namespace
 
-NdvSketchBuilder::NdvSketchBuilder(size_t numFields) : _numFields(numFields) {
+NdvSketchBuilder::NdvSketchBuilder(size_t numFields, const CollatorInterface* collator)
+    : _numFields(numFields), _collator(collator) {
     tassert(13794500, "NDV sketch construction requires at least one field", _numFields > 0);
     const auto numSketches = _numFields == 1 ? 1 : _numFields + 2;
     _sketches.assign(numSketches, uassertStatusOK(HyperLogLog::create(kPrecision)));
@@ -76,7 +77,7 @@ void NdvSketchBuilder::accumulate(std::span<const TagValueView> values) {
     auto normalized = normalizeTuple(values);
     auto& tuple = normalized.values;
 
-    const uint64_t strictHash = hashValuesForNdv(tuple);
+    const uint64_t strictHash = hashValuesForNdv(tuple, _collator);
     _sketches.front().addHash(strictHash);
     if (_numFields == 1) {
         return;
@@ -93,7 +94,7 @@ void NdvSketchBuilder::accumulate(std::span<const TagValueView> values) {
 
         ++numMissing;
         tuple[i] = TagValueView::null();
-        const auto foldedHash = hashValuesForNdv(tuple);
+        const auto foldedHash = hashValuesForNdv(tuple, _collator);
         tuple[i] = TagValueView::nothing();
 
         fieldSketch.addHash(foldedHash);
@@ -112,7 +113,7 @@ void NdvSketchBuilder::accumulate(std::span<const TagValueView> values) {
         }
     }
 
-    _sketches.back().addHash(hashValuesForNdv(tuple));
+    _sketches.back().addHash(hashValuesForNdv(tuple, _collator));
 }
 
 std::vector<NdvSketch> NdvSketchBuilder::getStats() const {

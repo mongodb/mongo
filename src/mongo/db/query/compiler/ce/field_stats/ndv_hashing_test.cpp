@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/sbe/values/bson.h"
+#include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/db/storage/key_string/key_string.h"
 #include "mongo/platform/decimal128.h"
 #include "mongo/unittest/unittest.h"
@@ -20,7 +21,7 @@ namespace {
 
 // Adapt BSON test inputs to the SBE hashing API.
 uint64_t hashValueForNdv(const BSONElement& value) {
-    return ce::hashValueForNdv(sbe::bson::convertToView(value));
+    return ce::hashValueForNdv(sbe::bson::convertToView(value), nullptr);
 }
 
 uint64_t hashValuesForNdv(std::span<const BSONElement> values) {
@@ -29,7 +30,7 @@ uint64_t hashValuesForNdv(std::span<const BSONElement> values) {
     for (const auto& value : values) {
         views.push_back(sbe::bson::convertToView(value));
     }
-    return ce::hashValuesForNdv(views);
+    return ce::hashValuesForNdv(views, nullptr);
 }
 
 /**
@@ -193,8 +194,8 @@ TEST(NdvHashingTest, HashesNativeArrays) {
     const BSONObj doc = BSON("a" << BSONArray());
     const auto expectedHash = hashValueForNdv(doc.firstElement());
 
-    ASSERT_EQ(ce::hashValueForNdv(array.view()), expectedHash);
-    ASSERT_EQ(ce::hashValueForNdv(set.view()), expectedHash);
+    ASSERT_EQ(ce::hashValueForNdv(array.view(), nullptr), expectedHash);
+    ASSERT_EQ(ce::hashValueForNdv(set.view(), nullptr), expectedHash);
 }
 
 TEST(NdvHashingTest, HashesBsonArrays) {
@@ -206,7 +207,7 @@ TEST(NdvHashingTest, HashesBsonArrays) {
     const auto hash = hashValueForNdv(doc.firstElement());
 
     ASSERT_EQ(hash, hashValueForNdv(equal.firstElement()));
-    ASSERT_EQ(hash, ce::hashValueForNdv(nativeArray.view()));
+    ASSERT_EQ(hash, ce::hashValueForNdv(nativeArray.view(), nullptr));
     ASSERT_NE(hash, hashValueForNdv(reversed.firstElement()));
 }
 
@@ -234,6 +235,15 @@ TEST(NdvHashingTest, FieldNamesDoNotParticipate) {
     ASSERT_EQ(hashValueForNdv(shortName.firstElement()), hashValueForNdv(longName.firstElement()));
 }
 
+TEST(NdvHashingTest, StringHashUsesComparisonKey) {
+    const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
+    const auto upper = BSON("a" << "ABC");
+    const auto lower = BSON("a" << "abc");
+
+    ASSERT_EQ(ce::hashValueForNdv(sbe::bson::convertToView(upper.firstElement()), &collator),
+              ce::hashValueForNdv(sbe::bson::convertToView(lower.firstElement()), nullptr));
+}
+
 TEST(NdvHashingTest, MissingAndUndefinedHaveIdenticalKeyStringsAndHashes) {
     const auto missing = sbe::value::TagValueView::nothing();
     key_string::Builder missingBuilder(key_string::Version::V1, key_string::ALL_ASCENDING);
@@ -244,11 +254,11 @@ TEST(NdvHashingTest, MissingAndUndefinedHaveIdenticalKeyStringsAndHashes) {
     sbe::value::appendToKeyString(undefinedBuilder, undefined);
 
     ASSERT_EQ(missingBuilder.getValueCopy(), undefinedBuilder.getValueCopy());
-    ASSERT_EQ(ce::hashValueForNdv(missing), ce::hashValueForNdv(undefined));
+    ASSERT_EQ(ce::hashValueForNdv(missing, nullptr), ce::hashValueForNdv(undefined, nullptr));
 }
 
 TEST(NdvHashingTest, MissingHashMatchesWoCompareSemantics) {
-    const uint64_t missingHash = ce::hashValueForNdv(sbe::value::TagValueView::nothing());
+    const uint64_t missingHash = ce::hashValueForNdv(sbe::value::TagValueView::nothing(), nullptr);
     ASSERT_EQ(missingHash, hashValueForNdv(BSONElement{}));
 
     // BSON Undefined has the same encoding as missing, so the hashes must match.

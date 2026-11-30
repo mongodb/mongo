@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/db/exec/sbe/values/value.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
 #include "mongo/db/query/compiler/ce/field_stats/hyperloglog.h"
 
@@ -20,7 +21,8 @@ public:
     // 16 KiB of registers per sketch, with standard error approximately 0.81%.
     static constexpr std::int32_t kPrecision = 14;
 
-    explicit NdvSketchBuilder(size_t numFields = 1);
+    // A non-null collator must outlive the builder. nullptr selects binary comparison.
+    NdvSketchBuilder(size_t numFields, const CollatorInterface* collator);
 
     /**
      * Consumes borrowed values in a consistent field order without retaining or modifying them.
@@ -36,6 +38,7 @@ public:
 
 private:
     size_t _numFields;
+    const CollatorInterface* _collator;
     std::vector<HyperLogLog> _sketches;
 };
 

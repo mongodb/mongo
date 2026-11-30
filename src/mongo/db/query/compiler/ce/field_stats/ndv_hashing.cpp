@@ -13,23 +13,24 @@
 namespace mongo::ce {
 namespace {
 
-// Persisted sketches are built from these hashes, so everything below is an on-disk contract:
-// changes require a schema version bump. The golden values in ndv_hashing_test.cpp enforce this.
+// Persisted sketches use uncollated hashes. Changes to their encoding require a schema version
+// bump. The golden values in ndv_hashing_test.cpp enforce this.
 constexpr auto kKeyStringVersion = key_string::Version::V1;
 constexpr size_t kHashSeed = 0;
 
 }  // namespace
 
-uint64_t hashValueForNdv(sbe::value::TagValueView value) {
-    return hashValuesForNdv(std::span<const sbe::value::TagValueView>{&value, 1});
+uint64_t hashValueForNdv(sbe::value::TagValueView value, const CollatorInterface* collator) {
+    return hashValuesForNdv(std::span<const sbe::value::TagValueView>{&value, 1}, collator);
 }
 
-uint64_t hashValuesForNdv(std::span<const sbe::value::TagValueView> values) {
+uint64_t hashValuesForNdv(std::span<const sbe::value::TagValueView> values,
+                          const CollatorInterface* collator) {
     tassert(13176300, "NDV hashing requires at least one value", !values.empty());
 
     key_string::Builder builder(kKeyStringVersion, key_string::ALL_ASCENDING);
     for (auto value : values) {
-        sbe::value::appendToKeyString(builder, value);
+        sbe::value::appendToKeyString(builder, value, collator);
     }
     const auto bytes = builder.finishAndGetBuffer();
     static_assert(sizeof(size_t) == sizeof(uint64_t),
