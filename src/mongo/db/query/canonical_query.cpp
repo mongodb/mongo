@@ -102,7 +102,6 @@ CanonicalQuery::CanonicalQuery(CanonicalQueryParams&& params) {
            std::move(parsedFind),
            std::move(params.pipeline),
            params.isCountLike,
-           params.isSearchQuery,
            params.aggWithNonEmptyPipeline,
            /*optimizeMatchExpression=*/true);
 }
@@ -140,7 +139,6 @@ CanonicalQuery::CanonicalQuery(OperationContext* opCtx, const CanonicalQuery& ba
            std::move(parsedFind),
            {} /* an empty cqPipeline */,
            false,  // The parent query countLike is independent from the subquery countLike.
-           baseQuery.isSearchQuery(),
            baseQuery.aggWithNonEmptyPipeline(),
            /*optimizeMatchExpression=*/false);
 
@@ -153,7 +151,6 @@ void CanonicalQuery::initCq(boost::intrusive_ptr<ExpressionContext> expCtx,
                             std::unique_ptr<ParsedFindCommand> parsedFind,
                             std::vector<boost::intrusive_ptr<DocumentSource>> cqPipeline,
                             bool isCountLike,
-                            bool isSearchQuery,
                             bool aggWithNonEmptyPipeline,
                             bool optimizeMatchExpression) {
     _expCtx = expCtx;
@@ -208,7 +205,6 @@ void CanonicalQuery::initCq(boost::intrusive_ptr<ExpressionContext> expCtx,
     }
     setCqPipeline(std::move(cqPipeline), /*containsEntirePipeline=*/false);
     _isCountLike = isCountLike;
-    _isSearchQuery = isSearchQuery;
     _aggWithNonEmptyPipeline = aggWithNonEmptyPipeline;
 
     _disablePlanCache =

@@ -528,15 +528,6 @@ private:
         addMaker(STAGE_EQ_LOOKUP, [this] { return makeEqLookup(/*withUnwind=*/false); });
         addMaker(STAGE_EQ_LOOKUP_UNWIND, [this] { return makeEqLookup(/*withUnwind=*/true); });
         addMaker(STAGE_SENTINEL, [] { return std::make_unique<SentinelNode>(); });
-        addMaker(STAGE_SEARCH, [this] {
-            return std::make_unique<SearchNode>(_nss,
-                                                /*isSearchMeta=*/true,
-                                                BSON("query" << "q"),
-                                                /*limit=*/10,
-                                                BSON("score" << 1),
-                                                /*remoteCursorId=*/42,
-                                                BSON("var" << 1));
-        });
         addMaker(STAGE_UNPACK_TS_BUCKET, [this] {
             timeseries::BucketSpec spec{"time",
                                         std::string("tag"),

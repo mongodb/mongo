@@ -2,9 +2,7 @@
  * Tests that the batchSize field is sent to mongot correctly on GetMore requests.
  * @tags: [requires_fcv_81]
  */
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getAggPlanStage} from "jstests/libs/query/analyze_plan.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {
     mockAllRequestsWithBatchSizes,
@@ -26,16 +24,6 @@ const conn = MongoRunner.runMongod({setParameter: {mongotHost: mockConn.host}});
 let db = conn.getDB(dbName);
 let coll = db.getCollection(collName);
 coll.drop();
-
-if (
-    checkSbeRestrictedOrFullyEnabled(db) &&
-    FeatureFlagUtil.isPresentAndEnabled(db.getMongo(), "SearchInSbe")
-) {
-    jsTestLog("Skipping the test because it only applies to $search in classic engine.");
-    MongoRunner.stopMongod(conn);
-    mongotMock.stop();
-    quit();
-}
 
 const mongotQuery = {
     query: "foo",

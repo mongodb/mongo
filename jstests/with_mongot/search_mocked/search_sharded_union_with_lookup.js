@@ -6,13 +6,11 @@
  * cannot be controlled at this level). Success-path $lookup/$unionWith coverage added by
  * SERVER-131287 lives in e2e/search/search_union_with_lookup.js.
  */
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {
     getAggPlanStage,
     getAggPlanStages,
     getUnionWithStage,
 } from "jstests/libs/query/analyze_plan.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {
     getDefaultProtocolVersionForPlanShardedSearch,
@@ -407,16 +405,6 @@ for (let stage of lookupStages) {
     assert.eq(NumberLong(1), stage["nReturned"]);
 }
 
-if (
-    checkSbeRestrictedOrFullyEnabled(testDB) &&
-    FeatureFlagUtil.isPresentAndEnabled(testDB.getMongo(), "SearchInSbe")
-) {
-    jsTestLog(
-        "Skipping explain $unionWith tests because it only applies to $search in classic engine.",
-    );
-    stWithMock.stop();
-    quit();
-}
 // ----------------------
 // $unionWith explain tests
 // ----------------------

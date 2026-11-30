@@ -7,8 +7,6 @@
 
 import "jstests/libs/query/sbe_assert_error_override.js";
 
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {mongotCommandForQuery} from "jstests/with_mongot/mongotmock/lib/mongotmock.js";
 import {ShardingTestWithMongotMock} from "jstests/with_mongot/mongotmock/lib/shardingtest_with_mongotmock.js";
@@ -50,16 +48,6 @@ const st = stWithMock.st;
 
 const mongos = st.s;
 const testDb = mongos.getDB(dbName);
-
-// TODO SERVER-87335 Make this work for SBE
-if (
-    checkSbeRestrictedOrFullyEnabled(testDb) &&
-    FeatureFlagUtil.isPresentAndEnabled(testDb.getMongo(), "SearchInSbe")
-) {
-    jsTestLog("Skipping the test because it only applies to $search in classic engine.");
-    stWithMock.stop();
-    quit();
-}
 
 const coll = testDb.getCollection(collName);
 const collNS = coll.getFullName();

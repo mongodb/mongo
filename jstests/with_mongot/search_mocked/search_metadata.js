@@ -3,8 +3,6 @@
  * plumbed through the $search agg stage.
  * TODO (SERVER-139692): Remove this mocked test file now that this test has been migrated to an e2e suite. Note that the null/missing-metadata response-injection cases below are not covered by the e2e version.
  */
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {
     mongotCommandForQuery,
@@ -214,9 +212,6 @@ const collUUID = getUUIDFromListCollections(testDB, coll.getName());
 
 // Check null metadata is handled properly.
 {
-    const searchInSbe =
-        checkSbeRestrictedOrFullyEnabled(testDB) &&
-        FeatureFlagUtil.isPresentAndEnabled(testDB.getMongo(), "SearchInSbe");
     const mongotQuery = {scoreDetails: true};
     const cursorId = NumberLong(123);
     const pipeline = [
@@ -268,20 +263,16 @@ const collUUID = getUUIDFromListCollections(testDB, coll.getName());
     ];
 
     mongotMock.setMockResponses(makeHistory(response2), cursorId);
-    if (searchInSbe) {
-        assert.throwsWithCode(() => coll.aggregate(pipeline), [7856602, 8107800]);
-    } else {
-        const expectedDoc = [
-            {
-                _id: 1,
-                foo: 2,
-                score: 0.1,
-                highlights: null,
-                scoreInfo: searchScoreDetailsFirstBatch(1.21),
-            },
-        ];
-        assert.eq(coll.aggregate(pipeline, {cursor: {batchSize: 2}}).toArray(), expectedDoc);
-    }
+    const expectedDoc = [
+        {
+            _id: 1,
+            foo: 2,
+            score: 0.1,
+            highlights: null,
+            scoreInfo: searchScoreDetailsFirstBatch(1.21),
+        },
+    ];
+    assert.eq(coll.aggregate(pipeline, {cursor: {batchSize: 2}}).toArray(), expectedDoc);
 
     const response3 = [
         {_id: 1, $searchScore: 0.1, $searchHighlights: [], $searchScoreDetails: null},

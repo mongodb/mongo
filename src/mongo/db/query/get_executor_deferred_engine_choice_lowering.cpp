@@ -143,13 +143,6 @@ private:
                 !_addRootStage);
         // Remove any stages from `pipeline` that will be pushed down to SBE.
         finalizePipelineStages(_pipeline, _cq.get());
-        const auto* expCtx = _cq->getExpCtxRaw();
-        auto remoteCursors = expCtx->getExplain()
-            ? nullptr
-            : search_helpers::getSearchRemoteCursors(_cq->cqPipeline());
-        auto remoteExplains = expCtx->getExplain()
-            ? search_helpers::getSearchRemoteExplains(expCtx, _cq->cqPipeline())
-            : nullptr;
         auto nss = _cq->nss();
         tassert(11742306,
                 "Solution must be present if cachedPlanHash is present: ",
@@ -167,8 +160,8 @@ private:
                                                _rankingResult.plannerParams->providedOptions,
                                                std::move(nss),
                                                std::move(execState.sbeYieldPolicy),
-                                               std::move(remoteCursors),
-                                               std::move(remoteExplains),
+                                               /*remoteCursors=*/nullptr,
+                                               /*remoteExplains=*/nullptr,
                                                _rankingResult.cachedPlanHash,
                                                _rankingResult.planSelectionStrategy);
         }
@@ -195,8 +188,7 @@ private:
                                                       *_cq.get(),
                                                       _collections,
                                                       sbeYieldPolicy.get(),
-                                                      preparingFromSbeCache,
-                                                      remoteCursors.get());
+                                                      preparingFromSbeCache);
 
         // Count queries are not supported in SBE
         buildRejectedExecutableTreesForExplain(solution.get(), /*isCountQuery=*/false);
@@ -214,8 +206,8 @@ private:
                                            _rankingResult.cachedPlanHash,
                                            /*usedJoinOpt=*/false,
                                            /*rejectedJoinPlans=*/{},
-                                           std::move(remoteCursors),
-                                           std::move(remoteExplains),
+                                           /*remoteCursors=*/nullptr,
+                                           /*remoteExplains=*/nullptr,
                                            extractMps(),
                                            std::move(_rankingResult.maybeExplainData),
                                            _rankingResult.planSelectionStrategy);

@@ -176,36 +176,6 @@ public:
         return _spec.getSortSpec();
     }
 
-    size_t getRemoteCursorId() {
-        return _remoteCursorId;
-    }
-
-    void setRemoteCursorVars(boost::optional<BSONObj> remoteCursorVars) {
-        if (remoteCursorVars) {
-            _remoteCursorVars = remoteCursorVars->getOwned();
-        }
-    }
-
-    boost::optional<BSONObj> getRemoteCursorVars() const {
-        return _remoteCursorVars;
-    }
-
-    void setCursor(std::unique_ptr<executor::TaskExecutorCursor> cursor) {
-        _cursor = std::move(cursor);
-    }
-
-    std::unique_ptr<executor::TaskExecutorCursor> getCursor() {
-        return std::move(_cursor);
-    }
-
-    void setMetadataCursor(std::unique_ptr<executor::TaskExecutorCursor> cursor) {
-        _metadataCursor = std::move(cursor);
-    }
-
-    std::unique_ptr<executor::TaskExecutorCursor> getMetadataCursor() {
-        return std::move(_metadataCursor);
-    }
-
     void setDocsNeededBounds(DocsNeededBounds bounds) {
         _spec.setDocsNeededBounds(bounds);
     }
@@ -224,18 +194,6 @@ private:
     // protocol version was not stamped by a router). Distinguishes the router-side split from a
     // shard reparsing a router-sent spec in distributedPlanLogic().
     bool _plannedShardedSearchLocally = false;
-
-    // An unique id of search stage in the pipeline, currently it is hard coded to 0 because we can
-    // only have one search stage and sub-pipelines are not in the same PlanExecutor.
-    // We should assign unique ids when we have everything in a single PlanExecutorSBE.
-    size_t _remoteCursorId{0};
-
-    // The mongot data and metadata cursors for search. We establish the cursors before query
-    // planning, use this object to temporarily store the cursors, and will transfer the cursors to
-    // corresponding SBE executors when build PlanExecutorSBE.
-    std::unique_ptr<executor::TaskExecutorCursor> _cursor;
-    std::unique_ptr<executor::TaskExecutorCursor> _metadataCursor;
-    boost::optional<BSONObj> _remoteCursorVars;
 };
 
 }  // namespace mongo

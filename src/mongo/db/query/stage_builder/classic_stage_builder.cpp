@@ -581,7 +581,6 @@ std::unique_ptr<PlanStage> ClassicStageBuilder::build(const QuerySolutionNode* r
             case STAGE_SENTINEL:
             case STAGE_UPDATE:
             case STAGE_UNWIND:
-            case STAGE_SEARCH:
             case kNumStageTypes: {
                 LOGV2_WARNING(4615604,
                               "Can't build exec tree for node",

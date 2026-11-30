@@ -556,16 +556,6 @@ void qsnToBson(const QuerySolutionNode* node,
 
             break;
         }
-        case STAGE_SEARCH: {
-            auto sn = static_cast<const SearchNode*>(node);
-            bob->append(
-                "nss",
-                NamespaceStringUtil::serialize(sn->nss, SerializationContext::stateDefault()));
-            bob->append("isSearchMeta", sn->isSearchMeta);
-            bob->appendNumber("remoteCursorId", static_cast<long long>(sn->remoteCursorId));
-            bob->append("searchQuery", sn->searchQuery);
-            break;
-        }
         case STAGE_EOF: {
             auto eofn = static_cast<const EofNode*>(node);
             bob->append("type", eof_node::typeStr(eofn->type));

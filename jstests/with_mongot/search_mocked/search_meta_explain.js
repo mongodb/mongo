@@ -6,8 +6,6 @@
  * payloads, controlled metadata-cursor getMore.
  * @tags: [requires_fcv_81]
  */
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {mongotCommandForQuery, MongotMock} from "jstests/with_mongot/mongotmock/lib/mongotmock.js";
 import {
@@ -29,16 +27,6 @@ const coll = db.search;
 coll.drop();
 const collName = coll.getName();
 const explainObject = getDefaultLastExplainContents();
-
-if (
-    checkSbeRestrictedOrFullyEnabled(db) &&
-    FeatureFlagUtil.isPresentAndEnabled(db.getMongo(), "SearchInSbe")
-) {
-    jsTestLog("Skipping the test because it only applies to $search in classic engine.");
-    MongoRunner.stopMongod(conn);
-    mongotmock.stop();
-    quit();
-}
 
 assert.commandWorked(coll.insert({_id: 1, name: "Chekhov"}));
 assert.commandWorked(coll.insert({_id: 2, name: "Dostoevsky"}));

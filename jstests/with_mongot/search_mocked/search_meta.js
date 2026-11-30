@@ -2,9 +2,6 @@
  * Verify that `$searchMeta` extracts SEARCH_META variable returned by mongot.
  * TODO (SERVER-139692): Remove this mocked test file now that this test has been migrated to an e2e suite. Note that the slow-query-log 'slowQueryLog' passthrough assertion below is not covered by the e2e version.
  */
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-import {getPlanStages} from "jstests/libs/query/analyze_plan.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {mongotCommandForQuery, MongotMock} from "jstests/with_mongot/mongotmock/lib/mongotmock.js";
 
@@ -119,22 +116,7 @@ const cursorId = NumberLong(17);
 
     const explain = coll.explain("queryPlanner").aggregate([{$searchMeta: searchQuery}]);
 
-    if (
-        checkSbeRestrictedOrFullyEnabled(testDB) &&
-        FeatureFlagUtil.isPresentAndEnabled(testDB.getMongo(), "SearchInSbe")
-    ) {
-        const winningPlan = explain.queryPlanner.winningPlan;
-        const searchPlan = getPlanStages(winningPlan.queryPlan, "SEARCH");
-        assert.eq(1, searchPlan.length, searchPlan);
-        assert(searchPlan[0].hasOwnProperty("isSearchMeta"), searchPlan);
-        assert(searchPlan[0]["isSearchMeta"], searchPlan);
-
-        assert.eq(1, winningPlan.remotePlans.length, winningPlan);
-        const remotePlan = winningPlan.remotePlans[0];
-        assert.eq(explainContents, remotePlan.explain, remotePlan);
-    } else {
-        assert(explain.stages[0].hasOwnProperty("$searchMeta"), explain.stages);
-    }
+    assert(explain.stages[0].hasOwnProperty("$searchMeta"), explain.stages);
 }
 
 // Verify that the count from SEARCH_META winds up in the slow query logs even on a normal search

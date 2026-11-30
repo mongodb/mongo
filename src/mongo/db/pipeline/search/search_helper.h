@@ -11,7 +11,6 @@
 #include "mongo/db/pipeline/resolved_namespace.h"
 #include "mongo/db/pipeline/shard_role_transaction_resources_stasher_for_pipeline.h"
 #include "mongo/db/pipeline/visitors/docs_needed_bounds_gen.h"
-#include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
 #include "mongo/db/query/plan_yield_policy.h"
 #include "mongo/db/query/search/internal_search_mongot_remote_spec_gen.h"
 #include "mongo/db/query/search/search_task_executors.h"
@@ -207,36 +206,6 @@ std::unique_ptr<Pipeline> prepareSearchForTopLevelPipelineLegacyExecutor(
  */
 void desugarSearchPipeline(Pipeline* pipeline);
 
-/**
- * Establishes the cursor for $search queries run in SBE.
- */
-void establishSearchCursorsSBE(boost::intrusive_ptr<ExpressionContext> expCtx,
-                               DocumentSource* stage,
-                               std::unique_ptr<PlanYieldPolicy>);
-
-/**
- * Encode $search/$searchMeta to SBE plan cache.
- * Returns true if $search/$searchMeta is at the front of the 'pipeline' and encoding is done.
- */
-bool encodeSearchForSbeCache(const boost::intrusive_ptr<ExpressionContext>& expCtx,
-                             DocumentSource* ds,
-                             BufBuilder* bufBuilder);
-/**
- * Establishes the metadata cursor for $search queries run in SBE.
- */
-void establishSearchMetaCursorSBE(const boost::intrusive_ptr<ExpressionContext>& expCtx,
-                                  DocumentSource* stage,
-                                  std::unique_ptr<PlanYieldPolicy>);
-
-std::unique_ptr<executor::TaskExecutorCursor> getSearchMetadataCursor(DocumentSource* ds);
-
-std::unique_ptr<RemoteCursorMap> getSearchRemoteCursors(
-    const std::vector<boost::intrusive_ptr<DocumentSource>>& cqPipeline);
-
-std::unique_ptr<RemoteExplainVector> getSearchRemoteExplains(
-    const ExpressionContext* expCtx,
-    const std::vector<boost::intrusive_ptr<DocumentSource>>& cqPipeline);
-
 boost::optional<SearchQueryViewSpec> getViewFromExpCtx(
     boost::intrusive_ptr<ExpressionContext> expCtx);
 
@@ -265,12 +234,6 @@ void promoteStoredSourceOrAddIdLookup(
     bool isStoredSource,
     boost::optional<long long> limit,
     boost::optional<SearchQueryViewSpec> view);
-
-/**
- * Creates a Search QSN from the given DocumentSource stage, if isSearchStage(stage) or
- * isSearchMetaStage(stage) return 'true'. Else, an error is thrown.
- */
-std::unique_ptr<SearchNode> getSearchNode(NamespaceString nss, DocumentSource* stage);
 
 /**
  * Returns true if the router indicated an extension feature flag is enabled but the extension is

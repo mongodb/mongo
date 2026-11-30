@@ -12,7 +12,6 @@
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
 #include "mongo/db/exec/sbe/match_path.h"
 #include "mongo/db/exec/sbe/sort_spec.h"
-#include "mongo/db/exec/sbe/stages/search_cursor.h"
 #include "mongo/db/exec/sbe/values/arith_common.h"
 #include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/exec/sbe/values/value.h"
@@ -42,7 +41,6 @@
 #include "mongo/db/query/datetime/date_time_support.h"
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
-#include "mongo/db/query/search/mongot_cursor.h"
 #include "mongo/db/query/shard_filterer_factory_impl.h"
 #include "mongo/db/query/stage_builder/sbe/gen_accumulator.h"
 #include "mongo/db/query/stage_builder/sbe/gen_coll_scan.h"
@@ -112,62 +110,6 @@ std::pair<SbStage, PlanStageSlots> generateEofPlan(StageBuilderState& state,
     return {std::move(stage), std::move(outputs)};
 }
 
-// Fill in the search slots based on initial cursor response from mongot.
-void prepareSearchQueryParameters(PlanStageData* data, const CanonicalQuery& cq) {
-    if (cq.cqPipeline().empty() || !cq.isSearchQuery() || !cq.getExpCtxRaw()->getUUID()) {
-        return;
-    }
-
-    // Build a SearchNode in order to retrieve the search info.
-    auto sn = search_helpers::getSearchNode(cq.nss(), cq.cqPipeline().front().get());
-
-    auto& env = data->env;
-
-    // Set values for QSN slots.
-    if (sn->limit) {
-        env->resetSlot(env->getSlot("searchLimit"sv),
-                       sbe::value::TypeTags::NumberInt64,
-                       *sn->limit,
-                       /*owned=*/true);
-    }
-
-    if (sn->sortSpec) {
-        auto sortSpec = std::make_unique<sbe::SortSpec>(*sn->sortSpec, cq.getExpCtx());
-        env->resetSlot(env->getSlot("searchSortSpec"sv),
-                       sbe::value::TypeTags::sortSpec,
-                       sbe::value::bitcastFrom<sbe::SortSpec*>(sortSpec.release()),
-                       /*owned=*/true);
-    }
-
-    if (auto remoteVars = sn->remoteCursorVars) {
-        auto name = Variables::getBuiltinVariableName(Variables::kSearchMetaId);
-        // Variables on the cursor must be an object.
-        auto varsObj = remoteVars->getField(name);
-        if (varsObj.ok()) {
-            auto [tag, val] = sbe::bson::convertToOwned(varsObj).releaseToRaw();
-            env->resetSlot(env->getSlot(name), tag, val, /*owned=*/true);
-            // Both the SBE and the classic portions of the query can reference the same value,
-            // and this is the only place to set the value if using SBE so we don't worry about
-            // inconsistency.
-            cq.getExpCtx()->variables.setReservedValue(
-                Variables::kSearchMetaId, mongo::Value(varsObj), /*isConstant=*/true);
-            if (varsObj.type() == BSONType::object) {
-                auto metaValObj = varsObj.embeddedObject();
-                if (metaValObj.hasField("count")) {
-                    auto& opDebug = CurOp::get(cq.getOpCtx())->debug();
-                    opDebug.mongotCountVal = metaValObj.getField("count").wrap();
-                }
-
-                if (metaValObj.hasField(mongot_cursor::kSlowQueryLogFieldName)) {
-                    auto& opDebug = CurOp::get(cq.getOpCtx())->debug();
-                    opDebug.mongotSlowQueryLog =
-                        metaValObj.getField(mongot_cursor::kSlowQueryLogFieldName)
-                            .wrap(mongot_cursor::kSlowQueryLogFieldName);
-                }
-            }
-        }
-    }
-}
 }  // namespace
 
 SbSlotVector getSlotsToForward(StageBuilderState& state,
@@ -324,34 +266,7 @@ void prepareSlotBasedExecutableTree(OperationContext* opCtx,
     }
 
     // Re-binding clustered collection scan bounds for cached SBE plans is no longer supported.
-
-    prepareSearchQueryParameters(data, cq);
 }  // prepareSlotBasedExecutableTree
-
-std::pair<std::unique_ptr<sbe::PlanStage>, PlanStageData> buildSearchMetadataExecutorSBE(
-    OperationContext* opCtx,
-    const ExpressionContext& expCtx,
-    size_t remoteCursorId,
-    RemoteCursorMap* remoteCursors,
-    PlanYieldPolicySBE* yieldPolicy) {
-    Environment env(std::make_unique<sbe::RuntimeEnvironment>());
-    std::unique_ptr<PlanStageStaticData> data(std::make_unique<PlanStageStaticData>());
-    sbe::value::SlotIdGenerator slotIdGenerator;
-    data->resultSlot = slotIdGenerator.generate();
-
-    auto stage = sbe::SearchCursorStage::createForMetadata(expCtx.getNamespaceString(),
-                                                           expCtx.getUUID(),
-                                                           data->resultSlot,
-                                                           remoteCursorId,
-                                                           yieldPolicy,
-                                                           /*planNodeId=*/PlanNodeId{});
-
-    env.ctx.remoteCursors = remoteCursors;
-    stage->attachToOperationContext(opCtx);
-    stage->prepare(env.ctx);
-    data->cursorType = CursorTypeEnum::SearchMetaResult;
-    return std::make_pair(std::move(stage), PlanStageData(std::move(env), std::move(data)));
-}
 
 namespace {
 void getAllNodesByTypeHelper(const QuerySolutionNode* root,

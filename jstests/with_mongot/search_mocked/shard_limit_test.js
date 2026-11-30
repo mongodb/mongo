@@ -4,9 +4,6 @@
  * Mock-only explain format (limit absorption). Cannot migrate to
  * real-mongot E2E.
  */
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-import {getAggPlanStages} from "jstests/libs/query/analyze_plan.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {
     getDefaultProtocolVersionForPlanShardedSearch,
@@ -35,15 +32,7 @@ const st = stWithMock.st;
 const mongos = st.s;
 const testDB = mongos.getDB(dbName);
 const testColl = testDB.getCollection(collName);
-let protocolVersion = null;
-
-const searchInSbe =
-    checkSbeRestrictedOrFullyEnabled(testDB) &&
-    FeatureFlagUtil.isPresentAndEnabled(testDB.getMongo(), "SearchInSbe");
-
-if (!searchInSbe) {
-    protocolVersion = getDefaultProtocolVersionForPlanShardedSearch();
-}
+const protocolVersion = getDefaultProtocolVersionForPlanShardedSearch();
 
 // Shard the test collection, split it at {_id: 10}, and move the higher chunk to shard1.
 assert.commandWorked(
@@ -88,22 +77,15 @@ function runTestOnPrimaries(testFn, cursorId) {
 }
 
 function assertLimitAbsorbed(explainRes, query) {
-    if (searchInSbe) {
-        let limitStages = getAggPlanStages(explainRes, "LIMIT");
-        for (let [_, limitObj] of Object.entries(limitStages)) {
-            assert.eq(7, limitObj["limitAmount"], explainRes);
-        }
-    } else {
-        let shardsArray = explainRes["shards"];
+    let shardsArray = explainRes["shards"];
 
-        for (let [_, individualShardObj] of Object.entries(shardsArray)) {
-            let stages = individualShardObj["stages"];
-            // Assert limit was pushed down to shards.
-            if ("returnStoredSource" in query) {
-                assert.eq(stages[0]["$_internalSearchMongotRemote"].limit, 7, explainRes);
-            } else {
-                assert.eq(stages[1]["$_internalSearchIdLookup"].limit, 7, explainRes);
-            }
+    for (let [_, individualShardObj] of Object.entries(shardsArray)) {
+        let stages = individualShardObj["stages"];
+        // Assert limit was pushed down to shards.
+        if ("returnStoredSource" in query) {
+            assert.eq(stages[0]["$_internalSearchMongotRemote"].limit, 7, explainRes);
+        } else {
+            assert.eq(stages[1]["$_internalSearchIdLookup"].limit, 7, explainRes);
         }
     }
 }

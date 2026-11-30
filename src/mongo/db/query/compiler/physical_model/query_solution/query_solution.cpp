@@ -151,10 +151,6 @@ boost::optional<NamespaceString> getNamespace(const QuerySolutionNode* qsn) {
         return node->nss;
     }
 
-    if (auto node = dynamic_cast<const SearchNode*>(qsn)) {
-        return node->nss;
-    }
-
     if (auto node = dynamic_cast<const GeoNear2DNode*>(qsn)) {
         return node->nss;
     }
@@ -2204,37 +2200,6 @@ void SentinelNode::appendToString(str::stream* ss, int indent) const {
     tassert(11986301, "Expected the sentinel node to have 0 or 1 children", children.size() <= 1);
     if (children.size() == 1) {
         children[0]->appendToString(ss, indent + 2);
-    }
-}
-
-std::unique_ptr<QuerySolutionNode> SearchNode::clone() const {
-    auto copy = std::make_unique<SearchNode>(
-        nss, isSearchMeta, searchQuery, limit, sortSpec, remoteCursorId, remoteCursorVars);
-    copy->physicalProps = physicalProps;
-    return copy;
-}
-
-void SearchNode::appendToString(str::stream* ss, int indent) const {
-    addIndent(ss, indent);
-    *ss << "SEARCH\n";
-    addIndent(ss, indent + 1);
-    *ss << "ns = " << toStringForLogging(nss) << '\n';
-    addIndent(ss, indent + 1);
-    *ss << "isSearchMeta = " << isSearchMeta << '\n';
-    addIndent(ss, indent + 1);
-    *ss << "searchQuery = " << searchQuery << '\n';
-    *ss << "remoteCursorId = " << remoteCursorId << '\n';
-    if (limit) {
-        addIndent(ss, indent + 1);
-        *ss << "limit = " << limit << '\n';
-    }
-    if (sortSpec) {
-        addIndent(ss, indent + 1);
-        *ss << "sortSpec = " << *sortSpec << '\n';
-    }
-    if (remoteCursorVars) {
-        addIndent(ss, indent + 1);
-        *ss << "remoteCursorVars = " << *remoteCursorVars << '\n';
     }
 }
 

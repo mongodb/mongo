@@ -143,9 +143,6 @@ public:
      */
     static BSONObj getPostBatchResumeToken(const exec::agg::Pipeline* pipeline);
 
-    // Returns true if the $search pipeline is eligible for SBE execution, which it never is.
-    static bool isSearchPresentAndEligibleForSbe(const Pipeline* pipeline);
-
     /**
      * Whether the pipeline can consume reordered scan/fetch output before a blocking stage.
      * Stops at stages that depend on input order or select a subset of the input. Must be called
@@ -178,12 +175,6 @@ private:
                                                Pipeline* pipeline,
                                                const DocumentSourceSort* sort,
                                                DocumentSourceInternalUnpackBucket* unpack);
-
-    static BuildQueryExecutorResult buildInnerQueryExecutorSearch(
-        const MultipleCollectionAccessor& collections,
-        const NamespaceString& nss,
-        const AggregateCommandRequest* aggRequest,
-        Pipeline* pipeline);
 
     /**
      * Build a PlanExecutor and prepare a callback to create a special DocumentSourceGeoNearCursor

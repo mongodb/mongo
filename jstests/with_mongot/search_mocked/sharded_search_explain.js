@@ -6,7 +6,6 @@
  * injected explain payloads.
  */
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {verifyShardsPartExplainOutput} from "jstests/with_mongot/common_utils.js";
 import {
@@ -37,15 +36,6 @@ const st = stWithMock.st;
 
 const mongos = st.s;
 const testDB = mongos.getDB(dbName);
-if (
-    checkSbeRestrictedOrFullyEnabled(testDB) &&
-    FeatureFlagUtil.isPresentAndEnabled(testDB.getMongo(), "SearchInSbe")
-) {
-    jsTestLog("Skipping the test because it only applies to $search in classic engine.");
-    stWithMock.stop();
-    quit();
-}
-
 assert.commandWorked(
     mongos.getDB("admin").runCommand({enableSharding: dbName, primaryShard: st.shard0.name}),
 );

@@ -208,36 +208,6 @@ StatusWith<std::unique_ptr<PlanExecutor, PlanExecutor::Deleter>> getExecutorFind
         pipeline);
 }
 
-StatusWith<std::unique_ptr<PlanExecutor, PlanExecutor::Deleter>> getSearchMetadataExecutorSBE(
-    OperationContext* opCtx,
-    const NamespaceString& nss,
-    const ExpressionContext& expCtx,
-    std::unique_ptr<executor::TaskExecutorCursor> metadataCursor) {
-    // For metadata executor, we always have only one remote cursor, any id will work.
-    const size_t metadataCursorId = 0;
-    auto remoteCursors = std::make_unique<RemoteCursorMap>();
-    remoteCursors->insert({metadataCursorId, std::move(metadataCursor)});
-
-    MultipleCollectionAccessor emptyMca;
-    auto sbeYieldPolicy =
-        PlanYieldPolicySBE::make(opCtx, PlanYieldPolicy::YieldPolicy::YIELD_AUTO, emptyMca, nss);
-    auto root = stage_builder::buildSearchMetadataExecutorSBE(
-        opCtx, expCtx, metadataCursorId, remoteCursors.get(), sbeYieldPolicy.get());
-    return plan_executor_factory::make(opCtx,
-                                       /*cq=*/nullptr,
-                                       /*solution=*/nullptr,
-                                       std::move(root),
-                                       emptyMca,
-                                       /*plannerOptions=*/{},
-                                       nss,
-                                       std::move(sbeYieldPolicy),
-                                       /*isFromPlanCache=*/false,
-                                       /*cachedPlanHash=*/boost::none,
-                                       /*usedJoinOpt=*/false,
-                                       /*rejectedJoinPlans=*/{},
-                                       std::move(remoteCursors));
-}
-
 namespace {
 
 /**

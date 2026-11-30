@@ -58,9 +58,8 @@ bool isQuerySbeCompatible(const CollectionPtr& collection,
     }
 
     // Queries against the oplog are not supported. Also queries on the inner side of a $lookup are
-    // not considered for SBE except search queries.
-    if ((expCtx->getInLookup() && !cq.isSearchQuery()) || nss.isOplog() ||
-        !cq.metadataDeps().none()) {
+    // not considered for SBE.
+    if (expCtx->getInLookup() || nss.isOplog() || !cq.metadataDeps().none()) {
         return false;
     }
 

@@ -34,7 +34,6 @@
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/document_source_match.h"
 #include "mongo/db/pipeline/expression_context.h"
-#include "mongo/db/pipeline/search/search_helper.h"
 #include "mongo/db/query/analyze_regex.h"
 #include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/compiler/logical_model/projection/projection.h"
@@ -1214,7 +1213,7 @@ void encodePipeline(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                 // We do not use explode for sort optimization for a $match stage, since it is not
                 // a part of index selection.
                 /*hasSort=*/false);
-        } else if (!search_helpers::encodeSearchForSbeCache(expCtx, documentSource, bufBuilder)) {
+        } else {
             encodeKeyForPipelineStage(documentSource, serializedArray, bufBuilder);
         }
     }  // for each stage in 'cqPipeline'
@@ -1346,8 +1345,7 @@ CanonicalQuery::PlanCacheCommandKey encodeForPlanCacheCommand(const Pipeline& pi
             StringBuilder keyBuilder;
             encodeKeyForMatch(matchStage->getMatchExpression(), &keyBuilder);
             bufBuilder.appendCStr(keyBuilder.stringData());
-        } else if (!search_helpers::encodeSearchForSbeCache(
-                       pipeline.getContext(), documentSource, &bufBuilder)) {
+        } else {
             encodeKeyForPipelineStage(documentSource, serializedArray, &bufBuilder);
         }
     }  // for each stage in 'pipeline'

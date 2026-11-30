@@ -4,8 +4,6 @@
  *
  * @tags: [featureFlagExtensionsAPI, featureFlagExtensionStubParsers]
  */
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {
     checkPlatformCompatibleWithExtensions,
@@ -29,14 +27,6 @@ withExtensionsAndMongot(
     (conn, mongotMock) => {
         const dbName = "test";
         const db = conn.getDB(dbName);
-
-        if (
-            checkSbeRestrictedOrFullyEnabled(db) &&
-            FeatureFlagUtil.isPresentAndEnabled(db.getMongo(), "SearchInSbe")
-        ) {
-            jsTest.log.info("Skipping: $search in SBE uses a different cursor-establishment path.");
-            return;
-        }
 
         // Pin oversubscriptionFactor to 1.0 so the expected batchSize is deterministic and directly
         // reflects the bounds we compute.

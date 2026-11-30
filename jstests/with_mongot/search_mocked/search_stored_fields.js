@@ -5,8 +5,6 @@
  * e2e/search/search_stored_fields.js.
  */
 import {arrayEq} from "jstests/aggregation/extras/utils.js";
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {
     MongotMock,
@@ -148,19 +146,12 @@ const searchQuery = {
                 },
             },
         ];
-        if (
-            checkSbeRestrictedOrFullyEnabled(testDB) &&
-            FeatureFlagUtil.isPresentAndEnabled(testDB.getMongo(), "SearchInSbe")
-        ) {
-            assert.throwsWithCode(() => coll.aggregate(pipeline).toArray(), 7856301);
-        } else {
-            let expected = [{_id: 4, score: 0.2, meta: {value: 42}}];
-            let aggResults = coll.aggregate(pipeline).toArray();
-            assert(
-                arrayEq(expected, aggResults),
-                "Expected:\n" + tojson(expected) + "\nGot:\n" + tojson(aggResults),
-            );
-        }
+        let expected = [{_id: 4, score: 0.2, meta: {value: 42}}];
+        let aggResults = coll.aggregate(pipeline).toArray();
+        assert(
+            arrayEq(expected, aggResults),
+            "Expected:\n" + tojson(expected) + "\nGot:\n" + tojson(aggResults),
+        );
     }
 
     MongoRunner.stopMongod(conn);

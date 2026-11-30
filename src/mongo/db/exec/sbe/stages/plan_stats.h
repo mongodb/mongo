@@ -411,27 +411,6 @@ struct PlanStatsNumReadsVisitor : PlanStatsVisitorBase<true> {
     size_t numReads = 0;
 };
 
-struct SearchStats : public SpecificStats {
-    std::unique_ptr<SpecificStats> clone() const final {
-        return std::make_unique<SearchStats>(*this);
-    }
-
-    uint64_t estimateObjectSizeInBytes() const final {
-        return sizeof(*this);
-    }
-
-    void acceptVisitor(PlanStatsConstVisitor* visitor) const final {
-        visitor->visit(this);
-    }
-
-    void acceptVisitor(PlanStatsMutableVisitor* visitor) final {
-        visitor->visit(this);
-    }
-
-    long long msWaitingForMongot{0};
-    long long batchNum{0};
-};
-
 struct TsBucketToBlockStats final : public SpecificStats {
     std::unique_ptr<SpecificStats> clone() const final {
         return std::make_unique<TsBucketToBlockStats>(*this);

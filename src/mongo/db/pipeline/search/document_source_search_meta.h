@@ -72,36 +72,9 @@ public:
         return make_intrusive<DocumentSourceSearchMeta>(std::move(spec), expCtx, executor);
     }
 
-    size_t getRemoteCursorId() {
-        return _remoteCursorId;
-    }
-
-    void setRemoteCursorVars(boost::optional<BSONObj> remoteCursorVars) {
-        if (remoteCursorVars) {
-            _remoteCursorVars = remoteCursorVars->getOwned();
-        }
-    }
-
-    boost::optional<BSONObj> getRemoteCursorVars() const {
-        return _remoteCursorVars;
-    }
-
-    std::unique_ptr<executor::TaskExecutorCursor> getCursor() {
-        return std::move(_sharedState->_cursor);
-    }
-
-
 private:
     friend boost::intrusive_ptr<exec::agg::Stage> documentSourceSearchMetaToStageFn(
         const boost::intrusive_ptr<DocumentSource>&);
-
-    // An unique id of search stage in the pipeline, currently it is hard coded to 0 because we can
-    // only have one search stage and sub-pipelines are not in the same PlanExecutor.
-    // We should assign unique ids when we have everything in a single PlanExecutorSBE.
-    // TODO SERVER-109825: This should be moved to SearchMetaStage class.
-    size_t _remoteCursorId{0};
-
-    boost::optional<BSONObj> _remoteCursorVars;
 };
 
 }  // namespace mongo

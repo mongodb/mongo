@@ -77,13 +77,6 @@ void prepareSlotBasedExecutableTree(OperationContext* opCtx,
                                     bool preparingFromSbeCache,
                                     RemoteCursorMap* remoteCursors = nullptr);
 
-std::pair<std::unique_ptr<sbe::PlanStage>, PlanStageData> buildSearchMetadataExecutorSBE(
-    OperationContext* opCtx,
-    const ExpressionContext& expCtx,
-    size_t remoteCursorId,
-    RemoteCursorMap* remoteCursors,
-    PlanYieldPolicySBE* yieldPolicy);
-
 /**
  * The PlanStageSlots class is used by SlotBasedStageBuilder to return the output slots produced
  * after building a stage.

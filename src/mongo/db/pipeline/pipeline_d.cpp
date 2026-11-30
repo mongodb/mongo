@@ -50,7 +50,6 @@
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/db/pipeline/optimization/optimize.h"
 #include "mongo/db/pipeline/pipeline.h"
-#include "mongo/db/pipeline/search/search_helper.h"
 #include "mongo/db/pipeline/skip_and_limit.h"
 #include "mongo/db/pipeline/stage_constraints.h"
 #include "mongo/db/pipeline/transformer_interface.h"
@@ -69,7 +68,6 @@
 #include "mongo/db/query/plan_executor_impl.h"
 #include "mongo/db/query/plan_yield_policy.h"
 #include "mongo/db/query/plan_yield_policy_impl.h"
-#include "mongo/db/query/plan_yield_policy_remote_cursor.h"
 #include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
@@ -671,12 +669,7 @@ PipelineD::BuildQueryExecutorResult PipelineD::buildInnerQueryExecutor(
     const NamespaceString& nss,
     const AggregateCommandRequest* aggRequest,
     Pipeline* pipeline) {
-    // We skip the 'requiresInputDocSource' check in the case of pushing $search down into SBE,
-    // as $search has 'requiresInputDocSource' as false.
-    bool skipRequiresInputDocSourceCheck = isSearchPresentAndEligibleForSbe(pipeline);
-
-    if (!skipRequiresInputDocSourceCheck && !pipeline->empty() &&
-        !pipeline->peekFront()->constraints().requiresInputDocSource) {
+    if (!pipeline->empty() && !pipeline->peekFront()->constraints().requiresInputDocSource) {
         return {};
     }
 
@@ -702,9 +695,6 @@ PipelineD::BuildQueryExecutorResult PipelineD::buildInnerQueryExecutor(
     // otherwise, create a generic DocumentSourceCursor.
     if (!pipeline->empty() && pipeline->peekFront()->isInstanceOf<DocumentSourceGeoNear>()) {
         return buildInnerQueryExecutorGeoNear(collections, nss, aggRequest, pipeline);
-    } else if (search_helpers::isSearchPipeline(pipeline) ||
-               search_helpers::isSearchMetaPipeline(pipeline)) {
-        return buildInnerQueryExecutorSearch(collections, nss, aggRequest, pipeline);
     } else {
         return buildInnerQueryExecutorGeneric(collections, nss, aggRequest, pipeline);
     }
@@ -1117,12 +1107,11 @@ StatusWith<std::unique_ptr<CanonicalQuery>> createCanonicalQuery(
         }
     }(std::move(leadingMatch), std::move(findCommand));
 
-    StatusWith<std::unique_ptr<CanonicalQuery>> swCq = CanonicalQuery::make(
-        {.expCtx = expCtx,
-         .parsedFind = std::move(parsedFind),
-         .isCountLike = *shouldProduceEmptyDocs,
-         .isSearchQuery = PipelineD::isSearchPresentAndEligibleForSbe(pipeline),
-         .aggWithNonEmptyPipeline = !pipeline->empty()});
+    StatusWith<std::unique_ptr<CanonicalQuery>> swCq =
+        CanonicalQuery::make({.expCtx = expCtx,
+                              .parsedFind = std::move(parsedFind),
+                              .isCountLike = *shouldProduceEmptyDocs,
+                              .aggWithNonEmptyPipeline = !pipeline->empty()});
 
     if (!swCq.isOK()) {
         return swCq.getStatus();
@@ -1781,59 +1770,6 @@ boost::optional<TraversalPreference> createTimeSeriesTraversalPreference(
     return traversalPreference;
 }
 
-PipelineD::BuildQueryExecutorResult PipelineD::buildInnerQueryExecutorSearch(
-    const MultipleCollectionAccessor& collections,
-    const NamespaceString& nss,
-    const AggregateCommandRequest* aggRequest,
-    Pipeline* pipeline) {
-    uassert(7856009,
-            "Cannot have exchange specified in a $search pipeline",
-            !aggRequest || !aggRequest->getExchange());
-
-    auto expCtx = pipeline->getContext();
-
-    DocumentSource* searchStage = pipeline->peekFront();
-    auto yieldPolicy = PlanYieldPolicyRemoteCursor::make(
-        expCtx->getOperationContext(), PlanYieldPolicy::YieldPolicy::YIELD_AUTO, collections, nss);
-
-    if (!expCtx->getExplain()) {
-        if (search_helpers::isSearchPipeline(pipeline)) {
-            search_helpers::establishSearchCursorsSBE(expCtx, searchStage, std::move(yieldPolicy));
-        } else if (search_helpers::isSearchMetaPipeline(pipeline)) {
-            search_helpers::establishSearchMetaCursorSBE(
-                expCtx, searchStage, std::move(yieldPolicy));
-        } else {
-            tasserted(7856008, "Not search pipeline in buildInnerQueryExecutorSearch");
-        }
-    }
-
-    auto [executor, callback, additionalExecutors] =
-        buildInnerQueryExecutorGeneric(collections, nss, aggRequest, pipeline);
-
-    const CanonicalQuery* cq = executor->getCanonicalQuery();
-
-    if (!cq->cqPipeline().empty() &&
-        search_helpers::isSearchStage(cq->cqPipeline().front().get())) {
-        // The $search is pushed down into SBE executor.
-        if (auto cursor = search_helpers::getSearchMetadataCursor(searchStage)) {
-            // Create a yield policy for metadata cursor.
-            // This pipeline does not hold any ShardRole resources, so pass an empty
-            // MultipleCollectionAccessor.
-            MultipleCollectionAccessor emptyMca;
-            auto metadataYieldPolicy =
-                PlanYieldPolicyRemoteCursor::make(expCtx->getOperationContext(),
-                                                  PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                                                  emptyMca,
-                                                  nss);
-            cursor->updateYieldPolicy(std::move(metadataYieldPolicy));
-
-            additionalExecutors.push_back(uassertStatusOK(getSearchMetadataExecutorSBE(
-                expCtx->getOperationContext(), nss, *expCtx, std::move(cursor))));
-        }
-    }
-    return {std::move(executor), callback, std::move(additionalExecutors)};
-}
-
 PipelineD::BuildQueryExecutorResult PipelineD::buildInnerQueryExecutorGeneric(
     const MultipleCollectionAccessor& collections,
     const NamespaceString& nss,
@@ -2234,10 +2170,6 @@ BSONObj PipelineD::getPostBatchResumeToken(const exec::agg::Pipeline* pipeline) 
         return docSourceCursor->getPostBatchResumeToken();
     }
     return BSONObj{};
-}
-
-bool PipelineD::isSearchPresentAndEligibleForSbe(const Pipeline* pipeline) {
-    return false;
 }
 
 StatusWith<std::unique_ptr<CanonicalQuery>> createCanonicalQuery(

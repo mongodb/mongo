@@ -2165,68 +2165,6 @@ struct SentinelNode : public QuerySolutionNode {
     std::unique_ptr<QuerySolutionNode> clone() const final;
 };
 
-struct SearchNode : public QuerySolutionNode {
-    SearchNode() = default;
-
-    SearchNode(NamespaceString nss,
-               bool isSearchMeta,
-               BSONObj searchQuery,
-               boost::optional<long long> limit,
-               boost::optional<BSONObj> sortSpec,
-               size_t remoteCursorId,
-               boost::optional<BSONObj> remoteCursorVars)
-        : nss(std::move(nss)),
-          isSearchMeta(isSearchMeta),
-          searchQuery(searchQuery),
-          limit(limit),
-          sortSpec(sortSpec),
-          remoteCursorId(remoteCursorId),
-          remoteCursorVars(remoteCursorVars) {}
-
-    StageType getType() const override {
-        return STAGE_SEARCH;
-    }
-
-    void appendToString(str::stream* ss, int indent) const override;
-
-    bool fetched() const override {
-        return true;
-    }
-
-    FieldAvailability getFieldAvailability(const std::string& field) const override {
-        return FieldAvailability::kFullyProvided;
-    }
-
-    bool sortedByDiskLoc() const override {
-        return false;
-    }
-
-    const ProvidedSortSet& providedSorts() const final {
-        return kEmptySet;
-    }
-
-    std::unique_ptr<QuerySolutionNode> clone() const final;
-
-    NamespaceString nss;
-
-    /**
-     * True for $searchMeta, False for $search query.
-     */
-    bool isSearchMeta;
-
-    const BSONObj searchQuery;
-
-    /**
-     * The extractable limit from the user pipeline, if any. Used to feed the 'searchLimit' slot
-     * for SBE limit pushdown/parameterization.
-     */
-    boost::optional<long long> limit;
-
-    boost::optional<BSONObj> sortSpec;
-    size_t remoteCursorId;
-    boost::optional<BSONObj> remoteCursorVars;
-};
-
 /**
  * Represents a node to unpack time-series buckets into measurements. Currently we only support
  * unpacking buckets with a statically known set of fields in SBE.

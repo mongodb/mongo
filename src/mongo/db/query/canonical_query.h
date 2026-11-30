@@ -39,7 +39,6 @@ struct [[MONGO_MOD_NEEDS_REPLACEMENT]] CanonicalQueryParams {
     std::variant<std::unique_ptr<ParsedFindCommand>, ParsedFindCommandParams> parsedFind;
     std::vector<boost::intrusive_ptr<DocumentSource>> pipeline = {};
     bool isCountLike = false;
-    bool isSearchQuery = false;
     // True if this query comes from an aggregation command with a non-empty pipeline.
     bool aggWithNonEmptyPipeline = false;
 };
@@ -307,11 +306,6 @@ public:
         return _inputParamIdToExpressionMap.size();
     }
 
-    // Return true if the cqPipeline starts with $search or $searchMeta.
-    bool isSearchQuery() const {
-        return _isSearchQuery;
-    }
-
     bool isExplainAndCacheIneligible() const {
         return getExplain() && !getExpCtxRaw()->getInLookup();
     }
@@ -343,7 +337,6 @@ private:
                 std::unique_ptr<ParsedFindCommand> parsedFind,
                 std::vector<boost::intrusive_ptr<DocumentSource>> cqPipeline,
                 bool isCountLike,
-                bool isSearchQuery,
                 bool aggWithNonEmptyPipeline,
                 bool optimizeMatchExpression);
 
@@ -405,9 +398,6 @@ private:
     // the first $group stage needs to access field "y" and this access cannot be incorporated into
     // the index scan.
     bool _isCountLike = false;
-
-
-    bool _isSearchQuery = false;
 
     bool _forSubPlanner = false;
 

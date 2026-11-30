@@ -82,8 +82,6 @@ std::string_view nodeStageTypeToString(const QuerySolutionNode* node, bool brief
             return "RETURN_KEY"sv;
         case STAGE_SAMPLE_FROM_TIMESERIES_BUCKET:
             return "SAMPLE_FROM_TIMESERIES_BUCKET"sv;
-        case STAGE_SEARCH:
-            return "SEARCH"sv;
         case STAGE_SHARDING_FILTER:
             return "SHARDING_FILTER"sv;
         case STAGE_SKIP:

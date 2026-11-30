@@ -26,7 +26,6 @@
 #include "mongo/db/shard_role/shard_catalog/index_catalog_entry.h"
 #include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/update/update_driver.h"
-#include "mongo/executor/task_executor_cursor.h"
 #include "mongo/util/modules.h"
 
 #include <cstddef>
@@ -74,12 +73,6 @@ getExecutorFind(OperationContext* opCtx,
                 Pipeline* pipeline = nullptr,
                 bool needsMerge = false,
                 boost::optional<TraversalPreference> traversalPreference = boost::none);
-
-StatusWith<std::unique_ptr<PlanExecutor, PlanExecutor::Deleter>> getSearchMetadataExecutorSBE(
-    OperationContext* opCtx,
-    const NamespaceString& nss,
-    const ExpressionContext& expCtx,
-    std::unique_ptr<executor::TaskExecutorCursor> metadataCursor);
 
 /**
  * Attempts to get a query solution that uses a DISTINCT_SCAN, intended for either a "distinct"

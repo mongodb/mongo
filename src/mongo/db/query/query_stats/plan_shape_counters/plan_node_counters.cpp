@@ -167,7 +167,6 @@ void QsnNodeCountAnalyzer::preVisit(const QuerySolutionNode& node) {
         case STAGE_QUEUED_DATA:
         case STAGE_RECORD_STORE_FAST_COUNT:
         case STAGE_SAMPLE_FROM_TIMESERIES_BUCKET:
-        case STAGE_SEARCH:
         case STAGE_SENTINEL:
         case STAGE_SPOOL:
         case STAGE_SUBPLAN:

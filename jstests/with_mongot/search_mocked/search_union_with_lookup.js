@@ -5,9 +5,7 @@
  * cannot be controlled at this level). The success-path coverage added by SERVER-131287 lives in
  * e2e/search/search_union_with_lookup.js.
  */
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getAggPlanStage} from "jstests/libs/query/analyze_plan.js";
-import {checkSbeRestrictedOrFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {getUUIDFromListCollections} from "jstests/libs/uuid_util.js";
 import {prepareUnionWithExplain} from "jstests/with_mongot/common_utils.js";
 import {mongotCommandForQuery, MongotMock} from "jstests/with_mongot/mongotmock/lib/mongotmock.js";
@@ -619,18 +617,6 @@ assert.commandWorked(
         cursor: {},
     }),
 );
-
-if (
-    checkSbeRestrictedOrFullyEnabled(db) &&
-    FeatureFlagUtil.isPresentAndEnabled(db.getMongo(), "SearchInSbe")
-) {
-    jsTestLog(
-        "Skipping explain tests with $lookup and $unionWith because it only applies to $search in classic engine.",
-    );
-    MongoRunner.stopMongod(conn);
-    mongotmock.stop();
-    quit();
-}
 
 // Test explain execution stats of $unionWith and $lookup with $search and $searchMeta.
 for (const currentVerbosity of ["executionStats", "allPlansExecution"]) {
