@@ -1341,6 +1341,37 @@ TEST_F(ReshardingCoordinatorServiceTest, MultipleReshardingOperationsFail) {
     runReshardingToCompletion(TransitionFunctionMap{}, std::move(stateTransitionsGuard));
 }
 
+TEST_F(ReshardingCoordinatorServiceTest, GetOrCreateCoordinatorJoinsRunningOperation) {
+    auto service = checked_cast<ReshardingCoordinatorService*>(_service);
+    const auto makeRequestedDoc = [&](const ShardKeyPattern& newShardKey) {
+        return insertStateAndCatalogEntries(CoordinatorStateEnum::kUnused,
+                                            _originalEpoch,
+                                            UUID::gen(),
+                                            _originalNss,
+                                            _tempNss,
+                                            newShardKey,
+                                            makeDefaultReshardingOptions());
+    };
+
+    auto stateTransitionsGuard = std::make_unique<PauseDuringStateTransitions>(
+        controller(), defaultReshardingCompletionStates());
+    auto coordinator = initializeAndGetCoordinator();
+
+    ASSERT_EQ(service->getOrCreateCoordinator(operationContext(),
+                                              makeRequestedDoc(_newShardKey),
+                                              FixedFCVRegion{operationContext()}),
+              coordinator);
+
+    ASSERT_THROWS_CODE(
+        service->getOrCreateCoordinator(operationContext(),
+                                        makeRequestedDoc(ShardKeyPattern(BSON("otherKey" << 1))),
+                                        FixedFCVRegion{operationContext()}),
+        DBException,
+        ErrorCodes::ReshardCollectionInProgress);
+
+    runReshardingToCompletion(TransitionFunctionMap{}, std::move(stateTransitionsGuard));
+}
+
 class ReshardingCoordinatorServiceConcurrentReshardingTest
     : public ReshardingCoordinatorServiceTest {
 public:

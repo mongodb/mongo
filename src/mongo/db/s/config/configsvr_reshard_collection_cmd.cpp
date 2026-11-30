@@ -45,12 +45,10 @@
 #include "mongo/rpc/op_msg.h"
 #include "mongo/s/request_types/reshard_collection_gen.h"
 #include "mongo/s/resharding/common_types_gen.h"
-#include "mongo/s/resharding/resharding_coordinator_service_conflicting_op_in_progress_info.h"
 #include "mongo/s/resharding/resharding_feature_flag_gen.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/clock_source.h"
 #include "mongo/util/decorable.h"
-#include "mongo/util/fail_point.h"
 #include "mongo/util/future.h"
 #include "mongo/util/str.h"
 #include "mongo/util/time_support.h"
@@ -67,8 +65,6 @@
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kCommand
 
 namespace mongo {
-
-MONGO_FAIL_POINT_DEFINE(reshardCollectionJoinedExistingOperation);
 
 namespace {
 
@@ -226,17 +222,17 @@ public:
             repl::ReplClientInfo::forClient(opCtx->getClient()).setLastOpToSystemLastOpTime(opCtx);
         }
 
-        /**
-         * Helper function to create a new instance or join the existing resharding operation to
-         * prevent generating a new resharding instance if the same command is issued consecutively
-         * due to client disconnect etc.
-         */
+    private:
         std::shared_ptr<const ReshardingCoordinator> getOrCreateReshardingCoordinator(
             OperationContext* opCtx,
             const ReshardingCoordinatorDocument& coordinatorDoc,
-            const FixedFCVRegion& fcvRegion);
+            const FixedFCVRegion& fcvRegion) {
+            auto registry = repl::PrimaryOnlyServiceRegistry::get(opCtx->getServiceContext());
+            auto service = checked_cast<ReshardingCoordinatorService*>(
+                registry->lookupServiceByName(ReshardingCoordinatorService::kServiceName));
+            return service->getOrCreateCoordinator(opCtx, coordinatorDoc, fcvRegion);
+        }
 
-    private:
         NamespaceString ns() const override {
             return request().getCommandParameter();
         }
@@ -274,31 +270,6 @@ public:
     }
 };
 MONGO_REGISTER_COMMAND(ConfigsvrReshardCollectionCommand).forShard();
-
-std::shared_ptr<const ReshardingCoordinator>
-ConfigsvrReshardCollectionCommand::Invocation::getOrCreateReshardingCoordinator(
-    OperationContext* opCtx,
-    const ReshardingCoordinatorDocument& coordinatorDoc,
-    const FixedFCVRegion& fcvRegion) {
-    try {
-        auto registry = repl::PrimaryOnlyServiceRegistry::get(opCtx->getServiceContext());
-        auto service = registry->lookupServiceByName(ReshardingCoordinatorService::kServiceName);
-        auto instance =
-            ReshardingCoordinator::getOrCreate(opCtx, service, coordinatorDoc.toBSON(), fcvRegion);
-
-        return std::shared_ptr<const ReshardingCoordinator>(instance);
-    } catch (
-        const ExceptionFor<ErrorCodes::ReshardingCoordinatorServiceConflictingOperationInProgress>&
-            ex) {
-        reshardCollectionJoinedExistingOperation.pauseWhileSet(opCtx);
-        return checked_pointer_cast<const ReshardingCoordinator>(
-            ex.extraInfo<ReshardingCoordinatorServiceConflictingOperationInProgressInfo>()
-                ->getInstance());
-
-    } catch (const ExceptionFor<ErrorCodes::ConflictingOperationInProgress>& ex) {
-        uasserted(ErrorCodes::ReshardCollectionInProgress, ex.toStatus().reason());
-    }
-}
 
 }  // namespace
 }  // namespace mongo

@@ -54,6 +54,16 @@ public:
     }
 
     /**
+     * Creates a new operation from 'coordinatorDoc' or joins the existing one for the same
+     * resharding, which prevents generating a new instance if the same command is issued
+     * consecutively due to client disconnect etc.
+     */
+    [[MONGO_MOD_PRIVATE]] std::shared_ptr<const ReshardingCoordinator> getOrCreateCoordinator(
+        OperationContext* opCtx,
+        const ReshardingCoordinatorDocument& coordinatorDoc,
+        const FixedFCVRegion& fcvRegion);
+
+    /**
      * Tries to abort all active reshardCollection operations. Note that this doesn't differentiate
      * between operations interrupted due to stepdown or abort. Callers who wish to confirm that
      * the abort successfully went through should follow up with an inspection on the resharding

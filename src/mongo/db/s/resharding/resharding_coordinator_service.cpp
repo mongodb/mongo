@@ -11,12 +11,16 @@
 #include "mongo/db/s/resharding/resharding_util.h"
 #include "mongo/s/resharding/resharding_coordinator_service_conflicting_op_in_progress_info.h"
 #include "mongo/s/resharding/resharding_feature_flag_gen.h"
+#include "mongo/util/fail_point.h"
 
 #include <algorithm>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kResharding
 
 namespace mongo {
+
+MONGO_FAIL_POINT_DEFINE(reshardCollectionJoinedExistingOperation);
+
 namespace {
 
 const Backoff kExponentialBackoff(Seconds(1), Milliseconds::max());
@@ -169,6 +173,25 @@ void checkAbleToStartNewInstance(OperationContext* opCtx,
 }
 
 }  // namespace
+
+std::shared_ptr<const ReshardingCoordinator> ReshardingCoordinatorService::getOrCreateCoordinator(
+    OperationContext* opCtx,
+    const ReshardingCoordinatorDocument& coordinatorDoc,
+    const FixedFCVRegion& fcvRegion) {
+    try {
+        return std::shared_ptr<const ReshardingCoordinator>(
+            ReshardingCoordinator::getOrCreate(opCtx, this, coordinatorDoc.toBSON(), fcvRegion));
+    } catch (
+        const ExceptionFor<ErrorCodes::ReshardingCoordinatorServiceConflictingOperationInProgress>&
+            ex) {
+        reshardCollectionJoinedExistingOperation.pauseWhileSet(opCtx);
+        return checked_pointer_cast<const ReshardingCoordinator>(
+            ex.extraInfo<ReshardingCoordinatorServiceConflictingOperationInProgressInfo>()
+                ->getInstance());
+    } catch (const ExceptionFor<ErrorCodes::ConflictingOperationInProgress>& ex) {
+        uasserted(ErrorCodes::ReshardCollectionInProgress, ex.toStatus().reason());
+    }
+}
 
 void ReshardingCoordinatorService::checkIfConflictsWithOtherInstances(
     OperationContext* opCtx,
