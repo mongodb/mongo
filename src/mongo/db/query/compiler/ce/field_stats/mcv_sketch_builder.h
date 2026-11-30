@@ -29,13 +29,18 @@ public:
     void accumulate(std::span<const sbe::value::TagValueView> values);
 
     /**
-     * Each retained value's true frequency lies in [estFreq - err, estFreq].
+     * Each retained value's true frequency lies in [estFreq - err, estFreq]. Keeps only the heavy
+     * hitters relative to the number of values accumulated into each sketch so far.
      */
     std::vector<McvSketch> getStats() const;
 
 private:
     // Deque constructs nonmovable sketches in place without relocating existing elements.
     std::deque<stats::SpaceSavingSketch> _sketches;
+
+    // Number of values accumulated into each sketch; a value skipped as nullish or oversized
+    // does not count. Used as the input size when extracting heavy hitters.
+    std::vector<size_t> _numAccumulated;
 };
 
 }  // namespace mongo::ce

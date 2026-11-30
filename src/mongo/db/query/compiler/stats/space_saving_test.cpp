@@ -330,6 +330,73 @@ TEST(SpaceSavingTest, GuaranteedTopKResumesAfterWeakEntry) {
         {MCVEntry{intValue(1), 10, 3}, MCVEntry{intValue(2), 7, 0}, MCVEntry{intValue(3), 6, 0}}};
     ASSERT_EQ(result.getGuaranteedTopK(), 2);
 }
+
+// Tests for filterHeavyHitters().
+TEST(SpaceSavingTest, FilterHeavyHittersMinSupportFraction) {
+    // Input size 5000: the min support is 5, and an estimate equal to it is kept.
+    auto result = MostCommonValues{
+        {MCVEntry{intValue(1), 100, 0}, MCVEntry{intValue(2), 5, 0}, MCVEntry{intValue(3), 4, 0}},
+        5000};
+    SpaceSavingSketch::filterHeavyHitters(result._entries, result._inputSize);
+    ASSERT_EQ(result._entries.size(), 2);
+    ASSERT_EQ(result._entries[0].value, intValue(1));
+    ASSERT_EQ(result._entries[1].value, intValue(2));
+}
+
+TEST(SpaceSavingTest, FilterHeavyHittersMinSupportLowBound) {
+    // Input size 100000: the min support is min(100, 10) = 10.
+    auto result = MostCommonValues{{MCVEntry{intValue(1), 500, 0},
+                                    MCVEntry{intValue(2), 50, 0},
+                                    MCVEntry{intValue(3), 10, 0},
+                                    MCVEntry{intValue(4), 9, 0}},
+                                   100000};
+    SpaceSavingSketch::filterHeavyHitters(result._entries, result._inputSize);
+    ASSERT_EQ(result._entries.size(), 3);
+    ASSERT_EQ(result._entries[0].value, intValue(1));
+    ASSERT_EQ(result._entries[1].value, intValue(2));
+    ASSERT_EQ(result._entries[2].value, intValue(3));
+}
+
+TEST(SpaceSavingTest, FilterHeavyHittersErrorBoundIsInclusive) {
+    // err <= 0.5 * estFreq: an error of 5 on an estimate of 10 passes, an error of 6 does not.
+    auto result =
+        MostCommonValues{{MCVEntry{intValue(1), 10, 5}, MCVEntry{intValue(2), 10, 6}}, 100};
+    SpaceSavingSketch::filterHeavyHitters(result._entries, result._inputSize);
+    ASSERT_EQ(result._entries.size(), 1);
+    ASSERT_EQ(result._entries[0].value, intValue(1));
+}
+
+TEST(SpaceSavingTest, FilterHeavyHittersCustomBounds) {
+    // maxRelErr = 0.2, minSupport = 100, input size 100000: the min support is 100 and err must be
+    // at most a fifth of estFreq.
+    auto result = MostCommonValues{{MCVEntry{intValue(1), 500, 99},
+                                    MCVEntry{intValue(2), 400, 81},
+                                    MCVEntry{intValue(3), 100, 0},
+                                    MCVEntry{intValue(4), 99, 0}},
+                                   100000};
+    SpaceSavingSketch::filterHeavyHitters(result._entries, result._inputSize, 0.2, 100);
+    ASSERT_EQ(result._entries.size(), 2);
+    ASSERT_EQ(result._entries[0].value, intValue(1));
+    ASSERT_EQ(result._entries[1].value, intValue(3));
+}
+
+TEST(SpaceSavingTest, FilterHeavyHittersScansPastRemovedEntries) {
+    // Removed entries (1 and 3) are interleaved with kept ones (2 and 4); the order is kept.
+    auto result = MostCommonValues{{MCVEntry{intValue(1), 100, 60},
+                                    MCVEntry{intValue(2), 50, 10},
+                                    MCVEntry{intValue(3), 40, 30},
+                                    MCVEntry{intValue(4), 30, 0}},
+                                   1000};
+    SpaceSavingSketch::filterHeavyHitters(result._entries, result._inputSize);
+    ASSERT_EQ(result._entries.size(), 2);
+    ASSERT_EQ(result._entries[0].value, intValue(2));
+    ASSERT_EQ(result._entries[0].estFreq, 50);
+    ASSERT_EQ(result._entries[0].err, 10);
+    ASSERT_EQ(result._entries[1].value, intValue(4));
+    ASSERT_EQ(result._entries[1].estFreq, 30);
+    ASSERT_EQ(result._entries[1].err, 0);
+}
+
 TEST(SpaceSavingTest, CollatorMergesEquivalentStrings) {
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
     SpaceSavingSketch sketch(kMinNumCounters, &collator);

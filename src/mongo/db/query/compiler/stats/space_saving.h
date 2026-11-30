@@ -94,6 +94,30 @@ public:
      */
     std::vector<MCVEntry> getTopK() const;
 
+    // Default bounds for extracting heavy hitters from the top-k list. An entry is kept only if
+    // estFreq >= min(kMinSupportFraction * inputSize, kMinSupport) and
+    // err <= kMaxRelErr * estFreq.
+    static constexpr double kMinSupportFraction = 0.001;
+    static constexpr double kMinSupport = 10;
+    static constexpr double kMaxRelErr = 0.5;
+
+    /**
+     * Removes in place the entries whose estimate suggests that it is not a heavy hitter to be
+     * kept in the MCV list, keeping the order of the remaining ones. An entry is kept if both:
+     *   1. estFreq >= min(kMinSupportFraction * inputSize, minSupport);
+     *   2. err <= maxRelErr * estFreq.
+     * The error term is not monotonic along the sorted entries, so every entry is tested.
+     */
+    static void filterHeavyHitters(std::vector<MCVEntry>& entries,
+                                   size_t inputSize,
+                                   double maxRelErr = kMaxRelErr,
+                                   double minSupport = kMinSupport);
+
+    /**
+     * Returns getTopK() filtered by filterHeavyHitters() with the default bounds.
+     */
+    std::vector<MCVEntry> getHeavyHitters(size_t inputSize) const;
+
     size_t numCounters() const {
         return _counters.size();
     }
@@ -154,7 +178,8 @@ private:
 
 /**
  * Result of a Space-Saving top-k computation: the most common values (MCVs) with their
- * estimated frequencies and error terms.
+ * estimated frequencies and error terms. Used only by tests and benchmarks; production code uses
+ * SpaceSavingSketch directly.
  */
 struct MostCommonValues {
     /**

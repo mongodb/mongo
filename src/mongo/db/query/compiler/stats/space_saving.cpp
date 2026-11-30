@@ -115,6 +115,23 @@ std::vector<MCVEntry> SpaceSavingSketch::getTopK() const {
     return entries;
 }
 
+void SpaceSavingSketch::filterHeavyHitters(std::vector<MCVEntry>& entries,
+                                           size_t inputSize,
+                                           double maxRelErr,
+                                           double minSupport) {
+    const double threshold = std::min(kMinSupportFraction * inputSize, minSupport);
+    std::erase_if(entries, [&](const MCVEntry& entry) {
+        return entry.estFreq < threshold ||
+            static_cast<double>(entry.err) > maxRelErr * entry.estFreq;
+    });
+}
+
+std::vector<MCVEntry> SpaceSavingSketch::getHeavyHitters(size_t inputSize) const {
+    auto entries = getTopK();
+    filterHeavyHitters(entries, inputSize);
+    return entries;
+}
+
 MostCommonValues MostCommonValues::make(const std::vector<SBEValue>& values,
                                         size_t k,
                                         const CollatorInterface* collator) {

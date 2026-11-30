@@ -24,7 +24,7 @@ constexpr int kMaxMcvValueSizeBytes = 1024;
 
 }  // namespace
 
-McvSketchBuilder::McvSketchBuilder(size_t numFields) {
+McvSketchBuilder::McvSketchBuilder(size_t numFields) : _numAccumulated(numFields, 0) {
     for (size_t i = 0; i < numFields; ++i) {
         _sketches.emplace_back(kMaxMcvCountersPerField, /*collator=*/nullptr);
     }
@@ -41,6 +41,7 @@ void McvSketchBuilder::accumulate(std::span<const sbe::value::TagValueView> valu
             continue;
         }
         _sketches[i].increment(stats::SBEValue(value.copy().releaseToRaw()));
+        ++_numAccumulated[i];
     }
 }
 
@@ -48,8 +49,9 @@ std::vector<McvSketch> McvSketchBuilder::getStats() const {
     std::vector<McvSketch> sketches;
     sketches.reserve(_sketches.size());
 
-    for (const auto& fieldSketch : _sketches) {
-        auto counters = fieldSketch.getTopK();
+    for (size_t i = 0; i < _sketches.size(); ++i) {
+        const auto& fieldSketch = _sketches[i];
+        auto counters = fieldSketch.getHeavyHitters(_numAccumulated[i]);
         std::ranges::sort(counters, [](const auto& lhs, const auto& rhs) {
             return stats::compareValues(lhs.value.getTag(),
                                         lhs.value.getValue(),
@@ -58,7 +60,7 @@ std::vector<McvSketch> McvSketchBuilder::getStats() const {
         });
 
         std::vector<McvEntry> entries;
-        entries.reserve(fieldSketch.numCounters());
+        entries.reserve(counters.size());
 
         for (const auto& counter : counters) {
             BSONObjBuilder valueBuilder;

@@ -109,6 +109,17 @@ TEST(McvSketchBuilderTest, CapsCountersPerField) {
     ASSERT_EQ(builder.getStats()[0].getEntries().size(), 100u);
 }
 
+TEST(McvSketchBuilderTest, MinimumSupportUsesAccumulatedValues) {
+    // With 2000 accumulated values the minimum support is 2, so a value seen once is dropped.
+    McvSketchBuilder builder(1);
+    accumulateTuple(builder, BSON("a" << 1));
+    assertSketches(builder.getStats(), {{makeEntry(BSON("value" << 1))}});
+    for (int i = 0; i < 2000; ++i) {
+        accumulateTuple(builder, BSON("a" << 2));
+    }
+    assertSketches(builder.getStats(), {{makeEntry(BSON("value" << 2), 2000)}});
+}
+
 TEST(McvSketchBuilderTest, MismatchedTupleSizesLeaveExistingSketchesUnchanged) {
     for (const auto& tuple : {BSON("a" << 3), BSON("a" << 3 << "b" << 4 << "c" << 5)}) {
         SCOPED_TRACE(tuple);
