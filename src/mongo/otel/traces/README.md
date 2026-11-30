@@ -54,19 +54,28 @@ in [`telemetry_context.h`](../telemetry_context.h) for details.
 
 ## Span Names
 
-All span names must be registered in the [`span_names`](span/span_names.h) namespace. This central
-registry helps the N&O team see how spans are being used, enforce conventions, and develop
-optimizations.
+All span names must be registered in the span-name registry,
+[`spans.yaml`](span/weaver/registry/model/spans.yaml). This central registry helps the DINO team see
+how spans are being used, enforce conventions, and develop optimizations.
 
-When adding a new span, add a `SPAN_NAME_` entry to `span_names.h`, grouped under your team name:
+When adding a new span, add an entry to the registry under `weaver/registry/model/`, grouped under
+your team name. The build runs [Weaver](span/weaver/README.md), a code generator much like IDL, over
+the registry and generates a `SpanName` constant `span_names::k<MySpan>` for the new span (see
+[`spans-names.j2`](span/weaver/templates/cpp/spans-names.j2)):
 
-```cpp
-// My Team Spans
-SPAN_NAME_(kMySpan, "my_feature.do_work");
+```yaml
+- id: my_feature.do_work
+  type: span
+  span_kind: internal
+  brief: "My team's span."
+  stability: development
+  annotations:
+    mongo.class_name: MySpan
 ```
 
-It is atypical but possible for span names to be registered dynamically (e.g., for command names).
-Consult the N&O team if you think you have a new case for dynamically-registered span names.
+It is atypical but possible for span names to be registered dynamically (e.g., for command names);
+those declarations live in [`span_name.h`](span/span_name.h). Consult the DINO team if you think you
+have a new case for dynamically-registered span names.
 
 ### Naming Conventions
 

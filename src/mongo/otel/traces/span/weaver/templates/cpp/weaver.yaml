@@ -1,0 +1,24 @@
+# Weaver generator configuration for the MongoDB span registry.
+
+text_maps:
+  # C++ member/parameter type per semconv attribute type. semconv 'int' is 64-bit;
+  # int32 attributes are not expressible, so all int attributes are int64_t.
+  cpp_type:
+    string: "std::string"
+    int: "int64_t"
+    boolean: "bool"
+    double: "double"
+
+templates:
+  - template: "spans-names.j2"
+    filter: >-
+      {
+        spans: .groups
+        | map(select(.type == "span"))
+        | sort_by(.id)
+      }
+    application_mode: single
+    file_name: "span_names.h"
+
+whitespace_control:
+  trim: true

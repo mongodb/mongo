@@ -17,11 +17,11 @@ private:
     };
 
 public:
-    /** N&O team must own all uses of this passkey variable. */
+    /** DINO team must own all uses of this passkey variable. */
     [[MONGO_MOD_PRIVATE]] static constexpr Passkey passkeyForNetworkingAndObservabilityOnly{};
 
     /**
-     * Note that this requires a passkey for construction, which only N&O code is allowed to use.
+     * Note that this requires a passkey for construction, which only DINO code is allowed to use.
      */
     constexpr SpanName(Passkey, std::string_view name) : _name(name) {}
 
@@ -36,5 +36,16 @@ public:
 private:
     std::string_view _name;
 };
+
+/**
+ * Registers a span name for a `mongo::Command`.
+ */
+[[MONGO_MOD_PUBLIC]] const SpanName& registerCommandSpanName(std::string_view name);
+
+/**
+ * Returns a SpanName for `name`, registering if not present, which will be valid for the lifetime
+ * of the process.
+ */
+[[MONGO_MOD_PUBLIC]] const SpanName& getOrRegisterCommandSpanName(std::string_view name);
 
 }  // namespace mongo::otel::traces

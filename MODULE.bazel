@@ -1111,3 +1111,6 @@ use_repo(codeowners_validator_extension, "codeowners_validator")
 
 codeowners_binary_extension = use_extension("@bazel_rules_mongo//codeowners:codeowners_binary.bzl", "codeowners_binary_extension")
 use_repo(codeowners_binary_extension, "codeowners_binary")
+
+weaver_binary_extension = use_extension("@bazel_rules_mongo//weaver:weaver_binary.bzl", "weaver_binary_extension")
+use_repo(weaver_binary_extension, "weaver_binary")

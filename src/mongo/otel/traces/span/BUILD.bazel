@@ -17,6 +17,7 @@ mongo_cc_library(
     deps = [
         "//src/mongo/db:server_base",
         "//src/mongo/otel:otel_base",
+        "//src/mongo/util/concurrency:spin_lock",
         "//src/third_party/opentelemetry-cpp/api",
     ],
 )
@@ -35,10 +36,37 @@ mongo_cc_unit_test(
     ],
 )
 
+filegroup(
+    name = "generated_span_names",
+    srcs = [
+        "span_name.h",
+        ":span_names.h",
+    ],
+)
+
+genrule(
+    name = "typed_spans_gen",
+    outs = [
+        "span_names.h",
+    ],
+    cmd = "$(location //src/mongo/otel/traces/span/weaver:generate_spans) --weaver $(location @weaver_binary//:weaver) --weaver-posix $(location @weaver_binary//:weaver_posix) --out $(RULEDIR)",
+    tools = [
+        "//src/mongo/otel/traces/span/weaver:generate_spans",
+        "@weaver_binary//:weaver",
+        "@weaver_binary//:weaver_posix",
+    ],
+)
+
 mongo_cc_library(
     name = "span",
-    srcs = ["span.cpp"],
+    srcs = [
+        "span.cpp",
+    ],
+    hdrs = [
+        "span.h",
+    ],
     deps = [
+        ":span_name",
         ":span_names",
         "//src/mongo/base:system_error",
         "//src/mongo/db:server_base",
@@ -85,7 +113,10 @@ mongo_cc_library(
 mongo_cc_library(
     name = "span_names",
     srcs = ["span_names.cpp"],
-    hdrs = ["span_names.h"],
+    hdrs = [
+        "span_name.h",
+        ":span_names.h",
+    ],
     deps = [
         ":span_name",
         "//src/mongo:base",
@@ -100,6 +131,7 @@ mongo_cc_unit_test(
         "tracing_test",
     ],
     deps = [
+        ":span",
         ":span_names",
         "//src/mongo/otel/traces/sampler",
     ],

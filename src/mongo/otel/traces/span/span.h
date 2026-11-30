@@ -7,6 +7,7 @@
 #include "mongo/config.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/otel/telemetry_context.h"
+#include "mongo/otel/traces/span/span_name.h"
 #include "mongo/otel/traces/span/span_names.h"
 #include "mongo/util/modules.h"
 

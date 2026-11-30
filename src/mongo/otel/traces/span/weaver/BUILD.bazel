@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+
+py_binary(
+    name = "generate_spans",
+    srcs = ["generate.py"],
+    data = glob(
+        include = [
+            "registry/**/*.yaml",
+            "test/**/*.yaml",
+            "templates/**",
+        ],
+    ),
+    main = "generate.py",
+    visibility = [
+        "//src/mongo/otel/traces/span:__pkg__",
+        "//src/mongo/otel/traces/span:__subpackages__",
+    ],
+)

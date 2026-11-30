@@ -45,6 +45,8 @@ _FILE_LIST_CACHE: list[str] | None = None
 # Val: absolute Bazel label of the generator target to depend on.
 GEN_HEADER_REMAP = {
     "mongo/config.h": f"//{SRC_ROOT_POSIX}/mongo:mongo_config_header",
+    # Weaver-generated span-name registry (genrule //src/mongo/otel/traces/span:typed_spans_gen)
+    "mongo/otel/traces/span/span_names.h": f"//{SRC_ROOT_POSIX}/mongo/otel/traces/span:generated_span_names",
     "mongo/scripting/mozjs/wasm/api.h": f"//{SRC_ROOT_POSIX}/mongo/scripting/mozjs/wasm:api.h",
 }
 

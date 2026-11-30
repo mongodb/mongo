@@ -1,0 +1,2 @@
+# Empty package marker; the repository rule lives in weaver_binary.bzl and is
+# consumed through the module extension in the root MODULE.bazel.

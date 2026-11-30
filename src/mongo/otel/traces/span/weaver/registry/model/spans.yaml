@@ -1,0 +1,412 @@
+# Registry of OpenTelemetry span names, in Weaver semconv format.
+#
+# Each entry generates a SpanName constant (k<Name>, under the span_names namespace). Weaver
+# merges all files in this directory; group ids must be unique across files.
+#
+# Full field definitions and the registry schema:
+#   https://github.com/open-telemetry/weaver/blob/main/schemas/semconv-syntax.md
+#
+# Group fields the templates read:
+#   id:        the OpenTelemetry span name, e.g. "resharding_coordinator.run".
+#   brief:     description, emitted as the generated constant's comment.
+#   annotations.mongo.class_name: the registry entry name; the generated constant is
+#              k<class_name>. Required, since the constant name cannot be derived from the
+#              dotted span name.
+# Other fields (span_kind, extends, attributes, attribute groups) are accepted by Weaver but not
+# yet read by the templates.
+#
+
+# ---- Generic / fallback spans ----
+groups:
+  - id: mongorpc
+    type: span
+    span_kind: internal
+    brief: A generic RPC span, used as a fallback when the command name is unavailable.
+    stability: development
+    annotations:
+      mongo.class_name: MongoRPC
+    attributes: []
+  - id: attribute_group.reshardinguuid
+    type: attribute_group
+    brief: Attributes shared by every resharding span.
+    stability: development
+    attributes:
+      - id: reshardingUUID
+        type: string
+        stability: development
+        requirement_level: required
+        brief: The UUID of the resharding operation.
+
+  - id: reshard_collection_cmd.invocation.typed_run
+    type: span
+    span_kind: internal
+    brief: The invocation of the reshardCollection command's typed run on the config server coordinator.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardCollectionCmdInvocationTypedRun
+    attributes: []
+
+  - id: resharding_coordinator.run
+    type: span
+    span_kind: internal
+    brief: The resharding coordinator's top-level run loop.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorRun
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.run_until_ready_to_commit
+    type: span
+    span_kind: internal
+    brief: The portion of the coordinator's run loop before it is ready to commit the resharding operation.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorRunUntilReadyToCommit
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.committing
+    type: span
+    span_kind: internal
+    brief: The coordinator's committing phase.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorCommitting
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.after_finish
+    type: span
+    span_kind: internal
+    brief: The coordinator's after finish step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorAfterFinish
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.wait_for_commit_monitor
+    type: span
+    span_kind: internal
+    brief: The coordinator's wait for commit monitor step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorWaitForCommitMonitor
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.finalize
+    type: span
+    span_kind: internal
+    brief: The coordinator's finalize step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorFinalize
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.recipient_post_cloning_delta_collector
+    type: span
+    span_kind: internal
+    brief: The coordinator's recipient post cloning delta collector step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorRecipientPostCloningDeltaCollector
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.await_all_donors_ready_to_donate
+    type: span
+    span_kind: internal
+    brief: The coordinator's await all donors ready to donate step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorAwaitAllDonorsReadyToDonate
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.await_all_recipients_cloning
+    type: span
+    span_kind: internal
+    brief: The coordinator's await all recipients cloning step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorAwaitAllRecipientsCloning
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.fetch_and_persist_num_documents_to_clone_from_donors
+    type: span
+    span_kind: internal
+    brief: The coordinator's fetch and persist num documents to clone from donors step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorFetchAndPersistNumDocumentsToCloneFromDonors
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.await_all_recipients_finished_cloning
+    type: span
+    span_kind: internal
+    brief: The coordinator's await all recipients finished cloning step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorAwaitAllRecipientsFinishedCloning
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.notify_donors_cloning_complete
+    type: span
+    span_kind: internal
+    brief: The coordinator's notify donors cloning complete step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorNotifyDonorsCloningComplete
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.await_all_recipients_finished_applying
+    type: span
+    span_kind: internal
+    brief: The coordinator's await all recipients finished applying step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorAwaitAllRecipientsFinishedApplying
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.tell_all_participants_resharding_ready_to_commit
+    type: span
+    span_kind: internal
+    brief: The coordinator's tell all participants resharding ready to commit step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorTellAllParticipantsReshardingReadyToCommit
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.await_all_recipients_in_strict_consistency
+    type: span
+    span_kind: internal
+    brief: The coordinator's await all recipients in strict consistency step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorAwaitAllRecipientsInStrictConsistency
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_coordinator.donor_post_cloning_delta_collector
+    type: span
+    span_kind: internal
+    brief: The coordinator's donor post cloning delta collector step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingCoordinatorDonorPostCloningDeltaCollector
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_donor_service.donor_state_machine.run
+    type: span
+    span_kind: internal
+    brief: The donor state machine's run loop.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingDonorStateMachineRun
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_donor_service.on_preparing_to_donate_calculate_timestamp_then_transition_to_donating_initial_data
+    type: span
+    span_kind: internal
+    brief: The donor's on preparing to donate calculate timestamp then transition to donating initial data step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingDonorOnPreparingToDonateCalculateTimestampThenTransitionToDonatingInitialData
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_donor_service.await_all_recipients_done_cloning_then_transition_to_donating_oplog_entries
+    type: span
+    span_kind: internal
+    brief: The donor's await all recipients done cloning then transition to donating oplog entries step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingDonorAwaitAllRecipientsDoneCloningThenTransitionToDonatingOplogEntries
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_donor_service.create_and_start_change_streams_monitor
+    type: span
+    span_kind: internal
+    brief: The donor's create and start change streams monitor step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingDonorCreateAndStartChangeStreamsMonitor
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_donor_service.await_all_recipients_done_applying_then_transition_to_preparing_to_block_writes
+    type: span
+    span_kind: internal
+    brief: The donor's await all recipients done applying then transition to preparing to block writes step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingDonorAwaitAllRecipientsDoneApplyingThenTransitionToPreparingToBlockWrites
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_donor_service.write_transaction_oplog_entry_then_transition_to_blocking_writes
+    type: span
+    span_kind: internal
+    brief: The donor's write transaction oplog entry then transition to blocking writes step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingDonorWriteTransactionOplogEntryThenTransitionToBlockingWrites
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_donor_service.run_until_blocking_writes_or_errored
+    type: span
+    span_kind: internal
+    brief: The donor's run until blocking writes or errored step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingDonorRunUntilBlockingWritesOrErrored
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_donor_service.notify_coordinator_and_await_decision
+    type: span
+    span_kind: internal
+    brief: The donor's notify coordinator and await decision step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingDonorNotifyCoordinatorAndAwaitDecision
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_recipient_service.run
+    type: span
+    span_kind: internal
+    brief: The recipient state machine's run loop.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingRecipientRun
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_recipient_service.await_all_donors_prepared_to_donate_then_transition_to_creating_collection
+    type: span
+    span_kind: internal
+    brief: The recipient's await all donors prepared to donate then transition to creating collection step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingRecipientAwaitAllDonorsPreparedToDonateThenTransitionToCreatingCollection
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_recipient_service.create_temporary_resharding_collection_then_transition_to_cloning
+    type: span
+    span_kind: internal
+    brief: The recipient's create temporary resharding collection then transition to cloning step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingRecipientCreateTemporaryReshardingCollectionThenTransitionToCloning
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_recipient_service.clone_then_transition_to_building_index
+    type: span
+    span_kind: internal
+    brief: The recipient's clone then transition to building index step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingRecipientCloneThenTransitionToBuildingIndex
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_recipient_service.build_index_then_transition_to_applying
+    type: span
+    span_kind: internal
+    brief: The recipient's build index then transition to applying step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingRecipientBuildIndexThenTransitionToApplying
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_recipient_service.create_and_start_change_streams_monitor
+    type: span
+    span_kind: internal
+    brief: The recipient's create and start change streams monitor step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingRecipientCreateAndStartChangeStreamsMonitor
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_recipient_service.await_all_donors_blocking_writes_then_transition_to_strict_consistency
+    type: span
+    span_kind: internal
+    brief: The recipient's await all donors blocking writes then transition to strict consistency step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingRecipientAwaitAllDonorsBlockingWritesThenTransitionToStrictConsistency
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_recipient_service.run_until_strict_consistency_or_errored
+    type: span
+    span_kind: internal
+    brief: The recipient's run until strict consistency or errored step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingRecipientRunUntilStrictConsistencyOrErrored
+    extends: attribute_group.reshardinguuid
+    attributes: []
+
+  - id: resharding_recipient_service.notify_coordinator_and_await_decision
+    type: span
+    span_kind: internal
+    brief: The recipient's notify coordinator and await decision step.
+    stability: development
+    annotations:
+      mongo.class_name: ReshardingRecipientNotifyCoordinatorAndAwaitDecision
+    extends: attribute_group.reshardinguuid
+    attributes: []
+  - id: test_only.span1
+    type: span
+    span_kind: internal
+    brief: Test-only span name.
+    stability: development
+    annotations:
+      mongo.class_name: Test1
+    attributes: []
+
+  - id: test_only.span2
+    type: span
+    span_kind: internal
+    brief: Test-only span name.
+    stability: development
+    annotations:
+      mongo.class_name: Test2
+    attributes: []
+
+  - id: test_only.span3
+    type: span
+    span_kind: internal
+    brief: Test-only span name.
+    stability: development
+    annotations:
+      mongo.class_name: Test3
+    attributes: []
+
+  - id: test_only.span4
+    type: span
+    span_kind: internal
+    brief: Test-only span name.
+    stability: development
+    annotations:
+      mongo.class_name: Test4
+    attributes: []

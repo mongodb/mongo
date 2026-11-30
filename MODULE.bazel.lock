@@ -847,6 +847,19 @@
         }
       }
     },
+    "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_binary_extension": {
+      "general": {
+        "bzlTransitiveDigest": "F9anzV5y8BObClVH6GETbEhysedQDY3eKf5UVdEYfkw=",
+        "usagesDigest": "wJDAwefWzQUIi8Pu7p5oBqgG34J9YHA6RwILS17TC08=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "weaver_binary": {
+            "repoRuleId": "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_binary_repository",
+            "attributes": {}
+          }
+        }
+      }
+    },
     "@@buildifier_prebuilt+//:defs.bzl%buildifier_prebuilt_deps_extension": {
       "general": {
         "bzlTransitiveDigest": "vrtlES3DVEBqvd1ZGBE7hO1K0f2v+wLoYRE1NjDq2Gg=",
