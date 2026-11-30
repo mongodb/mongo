@@ -216,6 +216,13 @@ TEST_F(SbBlueprintSlotUsageEqualityTest, DifferentDefiningNodesAreNotEqual) {
     ASSERT_FALSE(undefined == defined);
 }
 
+TEST_F(SbBlueprintSlotUsageEqualityTest, AddingUseOfUntrackedSlotMatchesRebuiltSummary) {
+    auto outside = slot().getId();
+    auto usage = build({});
+    usage.addUse(outside);
+    ASSERT_TRUE(usage == build(sbe::makeSV(outside)));
+}
+
 TEST_F(SbBlueprintSlotUsageEqualityTest, SlotsWithNoUsesAndNoDefinerDoNotAffectEquality) {
     // 'outside' has the highest slot id and no definer, so only 'withOutside' has an entry for it.
     auto outside = slot().getId();

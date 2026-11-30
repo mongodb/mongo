@@ -7,18 +7,21 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
 #include "mongo/db/exec/sbe/makeobj_spec.h"
+#include "mongo/db/exec/sbe/util/debug_print.h"
 #include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/exec/sbe/vm/vm.h"
 #include "mongo/db/query/stage_builder/sbe/abt/syntax/expr.h"
 #include "mongo/db/query/stage_builder/sbe/gen_helpers.h"
+#include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_dead_slot_elimination.h"
+#include "mongo/db/query/stage_builder/sbe/sbe_stage_lowering.h"
 #include "mongo/db/query/stage_builder/sbe/sbexpr.h"
 #include "mongo/db/query/stage_builder/sbe/sbexpr_helpers.h"
 #include "mongo/db/query/stage_builder/sbe/tests/sbe_builder_test_fixture.h"
-#include "mongo/db/query/stage_builder/sbe/type_signature.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/str.h"
+#include "mongo/util/uuid.h"
 
 #include <functional>
 #include <string>
@@ -94,8 +97,6 @@ protected:
         std::string name;
         std::function<SbExpr()> call;
         std::string field;
-        // What the helper is told about the call's input.
-        TypeSignature inputType;
         Expect expect;
     };
 
@@ -147,7 +148,7 @@ protected:
     void run(std::vector<Case> cases) {
         for (auto& c : cases) {
             auto call = c.call().extractABT();
-            auto read = readFieldThroughMakeObj(call, c.field, c.inputType);
+            auto read = readFieldThroughMakeObj(call, c.field);
             ASSERT_EQ(read.has_value(), c.expect == Expect::kReads) << c.name;
             if (!read) {
                 continue;
@@ -171,8 +172,6 @@ protected:
     }
 
     const BSONObj doc = BSON("a" << 1 << "b" << BSON_ARRAY(1 << 2));
-    const TypeSignature object = TypeSignature::kObjectType;
-    const TypeSignature unknown = TypeSignature::kAnyType;
 };
 
 TEST_F(SbBlueprintReadFieldThroughMakeObjTest, KeptAndDroppedFields) {
@@ -180,36 +179,31 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, KeptAndDroppedFields) {
         return makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::Keep{}));
     };
     run({
-        {"kept field", [&] { return makeObj(keepA(), slot(doc)); }, "a", object, Expect::kReads},
+        {"kept field", [&] { return makeObj(keepA(), slot(doc)); }, "a", Expect::kReads},
         {"unlisted field of an open spec",
          [&] { return makeObj(keepA(), slot(doc)); },
          "b",
-         object,
          Expect::kReads},
         {"kept field the input lacks",
          [&] { return makeObj(keepA(), slot(doc)); },
          "z",
-         object,
          Expect::kReads},
         {"dropped field",
          [&] {
              return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::Drop{})), slot(doc));
          },
          "a",
-         object,
          Expect::kReads},
         {"unlisted field of a closed spec",
          [&] {
              return makeObj(makeSpec(Scope::kClosed, {"a"}, acts(MakeObjSpec::Keep{})), slot(doc));
          },
          "b",
-         object,
          Expect::kReads},
         // Reading the field from the input would evaluate the input again.
         {"kept field of an input that isn't a slot",
          [&] { return makeObj(keepA(), getField(slot(BSON("sub" << doc)), "sub")); },
          "a",
-         object,
          Expect::kDeclines},
     });
 }
@@ -219,11 +213,7 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetAndAddedFields) {
         return makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::SetArg{0}), nonObj, depth);
     };
     run({
-        {"set field",
-         [&] { return makeObj(setC(), slot(doc), slot(7)); },
-         "c",
-         object,
-         Expect::kReads},
+        {"set field", [&] { return makeObj(setC(), slot(doc), slot(7)); }, "c", Expect::kReads},
         {"added field",
          [&] {
              return makeObj(makeSpec(Scope::kClosed, {"c"}, acts(MakeObjSpec::AddArg{0})),
@@ -231,43 +221,50 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetAndAddedFields) {
                             b().makeInt32Constant(7));
          },
          "c",
-         object,
          Expect::kReads},
-        // What a non-object input becomes depends on the spec, so the input must be known to be an
-        // object.
-        {"set field over a non-object input",
+        {"set field over a scalar input",
          [&] { return makeObj(setC(), slot(5), slot(7)); },
          "c",
-         unknown,
-         Expect::kDeclines},
+         Expect::kReads},
+        {"added field over an array input",
+         [&] {
+             return makeObj(makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::AddArg{0})),
+                            slot(BSON_ARRAY(doc)),
+                            slot(7));
+         },
+         "c",
+         Expect::kReads},
+        {"set field over a missing input",
+         [&] { return makeObj(setC(), slot(sbe::value::TagValueOwned::nothing()), slot(7)); },
+         "c",
+         Expect::kReads},
+        {"set field with a missing argument",
+         [&] { return makeObj(setC(), slot(BSON("c" << 5)), b().makeNothingConstant()); },
+         "c",
+         Expect::kReads},
         {"non-object input that makes the result Nothing",
          [&] { return makeObj(setC(NonObj::kReturnNothing), slot(5), slot(7)); },
          "c",
-         unknown,
          Expect::kDeclines},
-        {"object input to a spec that returns Nothing otherwise",
-         [&] { return makeObj(setC(NonObj::kReturnNothing), slot(doc), slot(7)); },
+        {"spec that returns the non-object input unchanged",
+         [&] { return makeObj(setC(NonObj::kReturnInput), slot(5), slot(7)); },
          "c",
-         object,
-         Expect::kReads},
+         Expect::kDeclines},
         // A spec that traverses arrays turns an array input into an array of objects.
-        {"traversing spec over an input that may be an array",
+        {"array input with positive traversal depth",
+         [&] { return makeObj(setC(NonObj::kNewObj, 1), slot(BSON_ARRAY(doc)), slot(7)); },
+         "c",
+         Expect::kDeclines},
+        {"array input with unlimited traversal depth",
          [&] {
              return makeObj(setC(NonObj::kNewObj, boost::none), slot(BSON_ARRAY(doc)), slot(7));
          },
          "c",
-         unknown,
          Expect::kDeclines},
-        {"traversing spec over an object input",
-         [&] { return makeObj(setC(NonObj::kNewObj, boost::none), slot(doc), slot(7)); },
-         "c",
-         object,
-         Expect::kReads},
         // Reading the argument would evaluate it again.
         {"argument that isn't a slot or a constant",
          [&] { return makeObj(setC(), slot(doc), getField(slot(doc), "a")); },
          "c",
-         object,
          Expect::kDeclines},
     });
 }
@@ -282,7 +279,6 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetValues) {
                             slot(arraySetOf(1)));
          },
          "c",
-         object,
          Expect::kReads},
         {"kept set field of an SBE object",
          [&] {
@@ -292,7 +288,6 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetValues) {
                             slot(std::move(obj)));
          },
          "a",
-         object,
          Expect::kReads},
     });
 }
@@ -313,7 +308,6 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, CallsThatAreNotRead) {
                  slot(arraySetOf(1)));
          },
          "c",
-         object,
          Expect::kDeclines},
         {"lambda field",
          [&] {
@@ -323,7 +317,6 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, CallsThatAreNotRead) {
                             b().makeLocalLambda(frameId, b().makeVariable(SbVar{frameId, 0})));
          },
          "a",
-         object,
          Expect::kDeclines},
         {"nested object field",
          [&] {
@@ -334,18 +327,157 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, CallsThatAreNotRead) {
                  slot(doc));
          },
          "a",
-         object,
          Expect::kDeclines},
-        {"not a makeObj() call",
-         [&] { return getField(slot(doc), "a"); },
-         "a",
-         object,
-         Expect::kDeclines},
+        {"not a makeObj() call", [&] { return getField(slot(doc), "a"); }, "a", Expect::kDeclines},
         {"newObj() call",
          [&] { return b().makeFunction(sbe::EFn::kNewObj, b().makeStrConstant("a"), slot(7)); },
          "a",
-         object,
          Expect::kDeclines},
+    });
+}
+
+class SbBlueprintMakeObjRewriteTest : public SbBlueprintReadFieldThroughMakeObjTest {
+protected:
+    struct Plan {
+        SbStage root;
+        sbe::value::SlotVector liveSlots;
+    };
+
+    SbBlueprintRewriteResult rewrite(SbStage root,
+                                     const sbe::value::SlotVector& liveSlots,
+                                     boost::optional<size_t> budget = boost::none) {
+        auto& blueprint = _state->blueprint();
+        auto usage = SbBlueprintSlotUsage::build(blueprint, root.idx(), liveSlots);
+        SbBlueprintRewriteRules rules;
+        rules.push_back(makeDeadSlotEliminationRule());
+        rules.push_back(makeReadFieldThroughMakeObjRule());
+        auto result = runSbeBlueprintRewrites(
+            _state->opCtx, &blueprint, &usage, root.release(), rules, budget.value_or(100));
+        if (budget) {
+            ASSERT_EQ(result.firings, *budget);
+        } else {
+            ASSERT_TRUE(result.converged);
+        }
+        ASSERT_TRUE(usage == SbBlueprintSlotUsage::build(blueprint, result.root, liveSlots));
+        return result;
+    }
+
+    const SbBlueprintProject& projectAt(SbBlueprintNodeIdx idx) {
+        return std::get<SbBlueprintProject>(_state->blueprint()[idx]);
+    }
+
+    void runGoldenTest(const std::function<Plan(SbBuilder&)>& build) {
+        auto buildPlan = [&] {
+            _slotIdGenerator = sbe::value::SlotIdGenerator{};
+            _frameIdGenerator = sbe::value::FrameIdGenerator{};
+            SbBuilder builder{*_state, 1};
+            return build(builder);
+        };
+
+        _gctx->printTestHeader(unittest::GoldenTestContext::HeaderFormat::Text);
+        auto& out = _gctx->outStream();
+        auto before = buildPlan();
+        out << "Live slots:";
+        for (auto slotId : before.liveSlots) {
+            out << " s" << slotId;
+        }
+        out << "\n\nBefore:\n" << printPlan(before.root.release()) << '\n';
+
+        auto plan = buildPlan();
+        auto full = rewrite(std::move(plan.root), plan.liveSlots);
+        ASSERT_GT(full.firings, 0U);
+        auto finalPlan = printPlan(full.root);
+        for (size_t budget = 1; budget < full.firings; ++budget) {
+            auto partialPlan = buildPlan();
+            auto partial = rewrite(std::move(partialPlan.root), partialPlan.liveSlots, budget);
+            out << "\nAfter firing " << budget << ":\n" << printPlan(partial.root) << '\n';
+        }
+        out << "\nAfter firing " << full.firings << ":\n" << finalPlan << '\n';
+        _gctx->verifyOutput();
+    }
+
+    const UUID _uuid = UUID::gen();
+
+private:
+    std::string printPlan(SbBlueprintNodeIdx root) {
+        auto stage = lowerSbeBlueprint(_state->blueprint(), root, *_state);
+        sbe::DebugPrintInfo info{};
+        return replaceUuid(sbe::DebugPrinter().print(*stage, info), _uuid);
+    }
+};
+
+TEST_F(SbBlueprintMakeObjRewriteTest, RemovesObjectAfterRewritingNestedReads) {
+    SbBuilder builder{*_state, 1};
+    auto scan = builder.makeCoScan(1);
+    auto scanIdx = scan.idx();
+    auto input = slot(doc).toSlot();
+    auto [producer, objects] = builder.makeProject(
+        std::move(scan), makeObj(makeSpec(Scope::kOpen, {"b"}, acts(MakeObjSpec::Drop{})), input));
+    auto producerIdx = producer.idx();
+    auto [consumer, outputs] = builder.makeProject(std::move(producer),
+                                                   b().makeBinaryOp(abt::Operations::Add,
+                                                                    getField(objects[0], "a"),
+                                                                    getField(objects[0], "a")),
+                                                   getField(objects[0], "b"));
+
+    const auto result = rewrite(std::move(consumer), {outputs[0].getId(), outputs[1].getId()});
+    ASSERT_TRUE(std::holds_alternative<SbBlueprintLowered>(_state->blueprint()[producerIdx]));
+    ASSERT_EQ(projectAt(result.root).child.value, scanIdx.value);
+
+    auto lowered = lowerSbeBlueprint(_state->blueprint(), result.root, *_state);
+    auto accessors =
+        prepareTree(&_env.ctx, lowered.get(), {outputs[0].getId(), outputs[1].getId()});
+    lowered->open(false);
+    ASSERT_EQ(lowered->getNext(), sbe::PlanState::ADVANCED);
+    auto [sumTag, sumVal] = accessors[0]->getViewOfValue();
+    ASSERT_EQ(sumTag, TypeTags::NumberInt32);
+    ASSERT_EQ(sbe::value::bitcastTo<int32_t>(sumVal), 2);
+    ASSERT_EQ(accessors[1]->getViewOfValue().tag, TypeTags::Nothing);
+    ASSERT_EQ(lowered->getNext(), sbe::PlanState::IS_EOF);
+    lowered->close();
+}
+
+TEST_F(SbBlueprintMakeObjRewriteTest, DoesNotRewriteFiltersOrSkipThem) {
+    SbBuilder builder{*_state, 1};
+    auto [producer, objects] = builder.makeProject(
+        builder.makeCoScan(1),
+        makeObj(makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::Keep{})), slot(doc)));
+    auto filter = builder.makeFilter(
+        std::move(producer), b().makeFunction(sbe::EFn::kExists, getField(objects[0], "a")));
+    auto [consumer, outputs] = builder.makeProject(std::move(filter), getField(objects[0], "a"));
+
+    ASSERT_EQ(rewrite(std::move(consumer), {outputs[0].getId()}).firings, 0U);
+}
+
+TEST_F(SbBlueprintMakeObjRewriteTest, StackedObjectsAreRemovedOneAtATime) {
+    runGoldenTest([&](SbBuilder& builder) {
+        auto [scan, record, recordId, scanFields] = builder.makeScan(_uuid, DatabaseName::kAdmin);
+        auto drop = [&](SbSlot input, std::string field) {
+            return makeObj(makeSpec(Scope::kOpen, {std::move(field)}, acts(MakeObjSpec::Drop{})),
+                           input);
+        };
+        auto [inner, innerObjects] = builder.makeProject(std::move(scan), drop(record, "x"));
+        auto [outer, outerObjects] =
+            builder.makeProject(std::move(inner), drop(innerObjects[0], "y"));
+        auto [root, outputs] = builder.makeProject(
+            std::move(outer), getField(outerObjects[0], "a"), getField(outerObjects[0], "x"));
+        return Plan{std::move(root), {outputs[0].getId(), outputs[1].getId()}};
+    });
+}
+
+TEST_F(SbBlueprintMakeObjRewriteTest, NewObjAllowsArgumentSubstitution) {
+    runGoldenTest([&](SbBuilder& builder) {
+        auto [scan, record, recordId, fields] =
+            builder.makeScan(_uuid, DatabaseName::kAdmin, true, {"input", "replacement"});
+        auto set = [&](SbSlot input) {
+            return makeObj(
+                makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::SetArg{0})), input, fields[1]);
+        };
+        auto [producer, objects] =
+            builder.makeProject(std::move(scan), set(record), set(fields[0]));
+        auto [root, outputs] = builder.makeProject(
+            std::move(producer), getField(objects[0], "a"), getField(objects[1], "a"));
+        return Plan{std::move(root), {outputs[0].getId(), outputs[1].getId()}};
     });
 }
 
@@ -356,7 +488,7 @@ DEATH_TEST_F(SbBlueprintReadFieldThroughMakeObjDeathTest,
              "13888800") {
     auto call = makeObj(makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::SetArg{0})), slot(doc))
                     .extractABT();
-    readFieldThroughMakeObj(call, "c", object);
+    readFieldThroughMakeObj(call, "c");
 }
 }  // namespace
 }  // namespace mongo::stage_builder

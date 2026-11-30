@@ -71,6 +71,8 @@ public:
      */
     size_t numUses(sbe::value::SlotId slot) const;
 
+    void addUse(sbe::value::SlotId slot);
+
     /**
      * Records that one read of 'slot' was removed from the tree. Returns how many reads are left.
      */

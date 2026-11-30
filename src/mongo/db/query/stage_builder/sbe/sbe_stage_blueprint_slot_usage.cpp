@@ -55,9 +55,7 @@ SbBlueprintSlotUsage SbBlueprintSlotUsage::build(SbBlueprint& blueprint,
     SbBlueprintSlotUsage usage;
     auto addUses = [&](const sbe::value::SlotVector& slots) {
         for (auto slot : slots) {
-            const size_t idx = slotIndex(slot);
-            growTo(usage._slots, idx);
-            ++usage._slots[idx].numUses;
+            usage.addUse(slot);
         }
     };
     addUses(rootUses);
@@ -116,6 +114,12 @@ boost::optional<SbBlueprintNodeIdx> SbBlueprintSlotUsage::getDefiningNode(
 size_t SbBlueprintSlotUsage::numUses(sbe::value::SlotId slot) const {
     const size_t idx = slotIndex(slot);
     return idx < _slots.size() ? _slots[idx].numUses : 0;
+}
+
+void SbBlueprintSlotUsage::addUse(sbe::value::SlotId slot) {
+    const size_t idx = slotIndex(slot);
+    growTo(_slots, idx);
+    ++_slots[idx].numUses;
 }
 
 size_t SbBlueprintSlotUsage::removeUse(sbe::value::SlotId slot) {

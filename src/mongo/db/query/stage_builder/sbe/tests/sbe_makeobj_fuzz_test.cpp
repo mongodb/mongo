@@ -14,6 +14,7 @@
 #include "mongo/db/query/stage_builder/sbe/abt/syntax/expr.h"
 #include "mongo/db/query/stage_builder/sbe/abt_lower.h"
 #include "mongo/db/query/stage_builder/sbe/builder_data.h"
+#include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_makeobj.h"
 #include "mongo/db/query/stage_builder/sbe/sbexpr.h"
 #include "mongo/util/overloaded_visitor.h"
 #include "mongo/util/testing_proctor.h"
@@ -112,11 +113,11 @@ auto callDomain() {
         fuzztest::Arbitrary<bool>());
 }
 
-auto chainDomain() {
+auto chainDomain(size_t minCalls = 2, size_t maxCalls = kMaxChainLength) {
     using Behavior = MakeObjSpec::NonObjInputBehavior;
     return fuzztest::StructOf<ChainSpec>(
         valueDomain(),
-        fuzztest::VectorOf(callDomain()).WithMinSize(2).WithMaxSize(kMaxChainLength),
+        fuzztest::VectorOf(callDomain()).WithMinSize(minCalls).WithMaxSize(maxCalls),
         fuzztest::Arbitrary<bool>(),
         fuzztest::ElementOf({Behavior::kNewObj, Behavior::kReturnInput, Behavior::kReturnNothing}),
         fuzztest::OptionalOf(fuzztest::InRange<int32_t>(0, 2)));
@@ -188,6 +189,11 @@ class MakeObjCase {
     };
 
 public:
+    abt::ABT makeSingleCall(const ChainSpec& spec) {
+        auto input = bindValue(makeValue(spec.input), /*slot=*/true);
+        return makeCall(spec.calls.front(), input, spec, /*top=*/true);
+    }
+
     std::vector<abt::ABT> makeCalls(const ChainSpec& chain) {
         // Bind the bottom input once so the candidate and reference read the same value.
         auto input = bindValue(makeValue(chain.input), /*slot=*/true);
@@ -290,6 +296,37 @@ private:
     sbe::value::SlotIdGenerator _slotIds;
     abt_lower::SlotVarMap _slots;
 };
+
+void MakeObjFieldReadsAgree(const ChainSpec& spec, int fieldIdx) {
+    MakeObjCase fixture;
+    auto makeObj = fixture.makeSingleCall(spec);
+    const auto field = sbe::positionalName(fieldIdx);
+    auto replacement = readFieldThroughMakeObj(makeObj, field);
+
+    const auto& actions = spec.calls.front().actions;
+    const bool writesField = fieldIdx < actions.size() && actions[fieldIdx] &&
+        std::holds_alternative<WriteSpec>(*actions[fieldIdx]);
+    const bool alwaysProducesObject =
+        spec.topBehavior == MakeObjSpec::NonObjInputBehavior::kNewObj && spec.topDepth == 0;
+    const bool shouldRewrite = !spec.bsonTop && (!writesField || alwaysProducesObject);
+    ASSERT_EQ(replacement.has_value(), shouldRewrite)
+        << "field: " << field << "\nmakeObj: " << abt::ExplainGenerator::explainV2(makeObj);
+    if (!replacement) {
+        return;
+    }
+
+    auto reference = abt::make<abt::FunctionCall>(
+        sbe::EFn::kGetField, abt::makeSeq(std::move(makeObj), abt::Constant::str(field)));
+    auto expected = fixture.evaluate(reference);
+    auto actual = fixture.evaluate(*replacement);
+    EXPECT_TRUE(expected.binaryEqual(actual))
+        << "expected " << expected << ", got " << actual << "\n"
+        << "original: " << abt::ExplainGenerator::explainV2(reference) << "\n"
+        << "replacement: " << abt::ExplainGenerator::explainV2(*replacement);
+}
+
+FUZZ_TEST(MakeObjFuzzTest, MakeObjFieldReadsAgree)
+    .WithDomains(chainDomain(1, 1), fuzztest::InRange(0, kNumFieldNames));
 
 // This identity property exercises case generation and VM evaluation without a fusion dependency.
 // Lower calls produce objects at depth zero. The top call varies its BSON conversion, behavior,

@@ -1,0 +1,28 @@
+# Golden test output of SbBlueprintMakeObjRewriteTest/StackedObjectsAreRemovedOneAtATime
+Live slots: s5 s6
+
+Before:
+[1] project [s5 = getField(s4, "a"), s6 = getField(s4, "x")] 
+[1] project [s4 = makeObj(MakeObjSpec([y], Open, NewObj, 0), s3)] 
+[1] project [s3 = makeObj(MakeObjSpec([x], Open, NewObj, 0), s1)] 
+[1] scan generic [s1 = record, s2 = recordId] @"UUID" 
+
+After firing 1:
+[1] project [s5 = getField(s3, "a"), s6 = getField(s3, "x")] 
+[1] project [s4 = makeObj(MakeObjSpec([y], Open, NewObj, 0), s3)] 
+[1] project [s3 = makeObj(MakeObjSpec([x], Open, NewObj, 0), s1)] 
+[1] scan generic [s1 = record, s2 = recordId] @"UUID" 
+
+After firing 2:
+[1] project [s5 = getField(s3, "a"), s6 = getField(s3, "x")] 
+[1] project [s3 = makeObj(MakeObjSpec([x], Open, NewObj, 0), s1)] 
+[1] scan generic [s1 = record, s2 = recordId] @"UUID" 
+
+After firing 3:
+[1] project [s5 = getField(s1, "a"), s6 = Nothing] 
+[1] project [s3 = makeObj(MakeObjSpec([x], Open, NewObj, 0), s1)] 
+[1] scan generic [s1 = record, s2 = recordId] @"UUID" 
+
+After firing 4:
+[1] project [s5 = getField(s1, "a"), s6 = Nothing] 
+[1] scan generic [s1 = record, s2 = recordId] @"UUID" 

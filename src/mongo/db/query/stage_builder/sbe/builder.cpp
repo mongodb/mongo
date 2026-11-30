@@ -52,6 +52,7 @@
 #include "mongo/db/query/stage_builder/sbe/gen_projection.h"
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint.h"
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_dead_slot_elimination.h"
+#include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_makeobj.h"
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_rewrite.h"
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_slot_usage.h"
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_lowering.h"
@@ -1052,6 +1053,7 @@ SlotBasedStageBuilder::PlanType SlotBasedStageBuilder::build(const QuerySolution
         auto usage = SbBlueprintSlotUsage::build(_state.blueprint(), stage.idx(), rootUses);
         SbBlueprintRewriteRules rules;
         rules.push_back(makeDeadSlotEliminationRule());
+        rules.push_back(makeReadFieldThroughMakeObjRule());
         auto rewrite = runSbeBlueprintRewrites(
             _state.opCtx,
             &_state.blueprint(),

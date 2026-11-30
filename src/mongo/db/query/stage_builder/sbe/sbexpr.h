@@ -554,6 +554,14 @@ public:
      */
     abt::ABT extractABT();
 
+    abt::ABT* tryGetABT() {
+        return holdsAbtInternal() ? &getAbtInternal() : nullptr;
+    }
+
+    const abt::ABT* tryGetABT() const {
+        return holdsAbtInternal() ? &getAbtInternal() : nullptr;
+    }
+
     bool hasTypeSignature() const {
         return _typeSig.has_value();
     }
