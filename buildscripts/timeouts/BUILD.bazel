@@ -7,10 +7,6 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         dependency(
-            "shrub-py",
-            group = "testing",
-        ),
-        dependency(
             "structlog",
             group = "evergreen",
         ),
