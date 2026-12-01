@@ -234,10 +234,18 @@ OplogEntry makeDBCheckBatchEntry(int t, const NamespaceString& nss, boost::optio
 }
 
 /**
- * Generates a New Primary batch oplog entry with the given number used for the timestamp.
+ * Generates a New Primary batch oplog entry with the given number used for the timestamp,
+ * announcing 'recordIdsGroup' if given.
  */
-OplogEntry makeNewPrimaryBatchEntry(int t) {
-    BSONObj oField = BSON(kNewPrimaryMsgField << kNewPrimaryMsg);
+OplogEntry makeNewPrimaryBatchEntry(
+    int t, const boost::optional<RecordIdsGroupMembership>& recordIdsGroup) {
+    NewPrimaryNoopObject o;
+    o.setMsg(kNewPrimaryMsg);
+    if (recordIdsGroup) {
+        o.setRecordIdsGroup(
+            NewPrimaryRecordIdsGroup{recordIdsGroup->groupId, recordIdsGroup->foundingOpTime});
+    }
+    BSONObj oField = o.toBSON();
     return {DurableOplogEntry(OpTime(Timestamp(t, 1), 1),  // optime
                               OpTypeEnum::kNoop,           // op type
                               {},                          // namespace

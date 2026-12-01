@@ -11,8 +11,10 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/namespace_string_util.h"
 #include "mongo/db/repl/container_oplog_entry_gen.h"
+#include "mongo/db/repl/replication_consistency_markers.h"
 #include "mongo/db/server_options.h"
 #include "mongo/db/shard_role/shard_catalog/index_descriptor.h"
+#include "mongo/logv2/log.h"
 #include "mongo/logv2/redaction.h"
 #include "mongo/shell/bench.h"
 #include "mongo/util/str.h"
@@ -587,6 +589,31 @@ bool DurableOplogEntry::isNewPrimaryNoop() const {
     return false;
 }
 
+boost::optional<RecordIdsGroupMembership> DurableOplogEntry::getNewPrimaryRecordIdsGroup() const {
+    if (!isNewPrimaryNoop()) {
+        return boost::none;
+    }
+
+    try {
+        const auto o =
+            NewPrimaryNoopObject::parse(getObject(), IDLParserContext("NewPrimaryNoopObject"));
+        const auto& group = o.getRecordIdsGroup();
+        if (!group) {
+            // A groupless primary announces no group.
+            return boost::none;
+        }
+        return RecordIdsGroupMembership{group->getGroupId(), group->getFoundingOpTime()};
+    } catch (const DBException& ex) {
+        // A malformed group is not a usable announcement, so treat the primary as groupless.
+        LOGV2_WARNING(13977000,
+                      "Ignoring malformed Replicated RecordIds group in new-primary no-op",
+                      "error"_attr = redact(ex.toStatus()),
+                      "opTime"_attr = getOpTime(),
+                      "o"_attr = redact(getObject()));
+        return boost::none;
+    }
+}
+
 bool DurableOplogEntry::isIndexCommandType() const {
     return getOpType() == OpTypeEnum::kCommand &&
         ((getCommandType() == CommandTypeEnum::kCreateIndexes) ||
@@ -888,6 +915,10 @@ bool OplogEntry::isSingleOplogEntryTransactionWithCommand() const {
 
 bool OplogEntry::isNewPrimaryNoop() const {
     return _entry.isNewPrimaryNoop();
+}
+
+boost::optional<RecordIdsGroupMembership> OplogEntry::getNewPrimaryRecordIdsGroup() const {
+    return _entry.getNewPrimaryRecordIdsGroup();
 }
 
 bool OplogEntry::shouldLogAsDDLOperation() const {

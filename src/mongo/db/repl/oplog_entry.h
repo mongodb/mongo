@@ -45,6 +45,8 @@
 namespace mongo {
 namespace [[MONGO_MOD_PUBLIC]] repl {
 
+struct RecordIdsGroupMembership;  // Defined in replication_consistency_markers.h.
+
 /**
  * The first oplog entry is a no-op with this message in its "msg" field.
  */
@@ -721,6 +723,14 @@ public:
     bool isNewPrimaryNoop() const;
 
     /**
+     * Returns the Replicated RecordIds group (groupId, foundingOpTime) announced by this entry if
+     * it is a new-primary no-op whose primary held a groupId, and boost::none otherwise (not a
+     * new-primary no-op, or a groupless primary's no-op). A malformed or incomplete announced group
+     * is logged and treated as groupless.
+     */
+    boost::optional<RecordIdsGroupMembership> getNewPrimaryRecordIdsGroup() const;
+
+    /**
      * Returns true if the oplog entry is for a CRUD operation.
      */
     static bool isCrudOpType(OpTypeEnum opType);
@@ -915,6 +925,7 @@ public:
     bool isSingleOplogEntryTransaction() const;
     bool isSingleOplogEntryTransactionWithCommand() const;
     bool isNewPrimaryNoop() const;
+    boost::optional<RecordIdsGroupMembership> getNewPrimaryRecordIdsGroup() const;
 
     /**
      * Returns whether this oplog entry contains a DDL operation. Used to determine whether to

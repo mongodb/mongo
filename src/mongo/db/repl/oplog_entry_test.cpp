@@ -19,6 +19,7 @@
 #include "mongo/db/repl/oplog_entry_test_helpers.h"
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/optime_base_gen.h"
+#include "mongo/db/repl/replication_consistency_markers.h"
 #include "mongo/db/service_context_d_test_fixture.h"
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/db/session/logical_session_id_helpers.h"
@@ -35,6 +36,7 @@
 #include "mongo/util/uuid.h"
 #include "mongo/util/version/releases.h"
 
+#include <array>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -2724,6 +2726,126 @@ TEST_F(OplogEntryTest, SizeMetadataMultiOpEmptyArray) {
         std::get_if<std::vector<MultiOpSizeMetadata>>(&parsedSizeMetadata.value());
     ASSERT_NE(parsedMultiOpSizeMetadata, nullptr);
     ASSERT_EQ(parsedMultiOpSizeMetadata->size(), 0);
+}
+
+// -------- The new-primary no-op's announced Replicated RecordIds group --------
+
+OplogEntry makeNoopEntry(const BSONObj& o) {
+    BSONObjBuilder bob;
+    bob.appendElements(OpTime({Seconds(10), 1}, 1LL).toBSON());
+    bob.append("v", OplogEntry::kOplogVersion);
+    bob.append("op", "n");
+    bob.append("ns", "");
+    bob.append("wall", Date_t());
+    bob.append("o", o);
+    return unittest::assertGet(OplogEntry::parse(bob.obj()));
+}
+
+// Builds a new-primary no-op 'o' whose 'recordIdsGroup' is the given sub-object.
+BSONObj newPrimaryO(const BSONObj& recordIdsGroup) {
+    return BSON("msg" << "new primary" << "recordIdsGroup" << recordIdsGroup);
+}
+
+// Builds a 'recordIdsGroup' sub-object with a valid groupId and the given foundingOpTime.
+BSONObj groupWithFoundingOpTime(const BSONObj& foundingOpTime) {
+    BSONObjBuilder bob;
+    UUID::gen().appendToBuilder(&bob, "groupId");
+    bob.append("foundingOpTime", foundingOpTime);
+    return bob.obj();
+}
+
+TEST(OplogEntryNewPrimaryRecordIdsGroupTest, AnnouncedGroupIsReturned) {
+    const RecordIdsGroupMembership expected{UUID::gen(), OpTime({Seconds(10), 1}, 3LL)};
+    BSONObjBuilder group;
+    expected.groupId.appendToBuilder(&group, "groupId");
+    group.append("foundingOpTime", expected.foundingOpTime.toBSON());
+
+    auto entry = makeNoopEntry(newPrimaryO(group.obj()));
+    EXPECT_TRUE(entry.isNewPrimaryNoop());
+    EXPECT_EQ(entry.getNewPrimaryRecordIdsGroup(), expected);
+}
+
+TEST(OplogEntryNewPrimaryRecordIdsGroupTest, GrouplessPrimaryAnnouncesNoGroup) {
+    auto entry = makeNoopEntry(BSON("msg" << "new primary"));
+    EXPECT_TRUE(entry.isNewPrimaryNoop());
+    EXPECT_FALSE(entry.getNewPrimaryRecordIdsGroup());
+}
+
+TEST(OplogEntryNewPrimaryRecordIdsGroupTest, OnlyNewPrimaryNoopsAnnounce) {
+    // Other no-op writers, e.g. appendOplogNote, put arbitrary objects in 'o'. A field that happens
+    // to share the name is not an announcement unless the entry is the new-primary no-op.
+    auto entry = makeNoopEntry(
+        BSON("msg" << "periodic noop" << "recordIdsGroup"
+                   << groupWithFoundingOpTime(OpTime({Seconds(10), 1}, 3LL).toBSON())));
+    EXPECT_FALSE(entry.isNewPrimaryNoop());
+    EXPECT_FALSE(entry.getNewPrimaryRecordIdsGroup());
+}
+
+void assertRejectedAsMalformed(const BSONObj& o, int expectedCode) {
+    ASSERT_THROWS_CODE(NewPrimaryNoopObject::parse(o, IDLParserContext("NewPrimaryNoopObject")),
+                       DBException,
+                       expectedCode);
+}
+
+TEST(OplogEntryNewPrimaryRecordIdsGroupTest, MalformedRecordIdsGroupIsTreatedAsGroupless) {
+    auto entry = makeNoopEntry(newPrimaryO(BSON("groupId" << UUID::gen())));
+    EXPECT_TRUE(entry.isNewPrimaryNoop());
+    EXPECT_FALSE(entry.getNewPrimaryRecordIdsGroup());
+}
+
+TEST(OplogEntryNewPrimaryRecordIdsGroupTest, MalformedRecordIdsGroupIsRejected) {
+    // Not an object.
+    assertRejectedAsMalformed(BSON("msg" << "new primary" << "recordIdsGroup" << 5),
+                              ErrorCodes::TypeMismatch);
+    // Group membership is the (groupId, foundingOpTime) pair, so a half-announced group is
+    // rejected.
+    assertRejectedAsMalformed(newPrimaryO(BSON("groupId" << UUID::gen())),
+                              ErrorCodes::IDLFailedToParse);
+    assertRejectedAsMalformed(
+        newPrimaryO(BSON("foundingOpTime" << OpTime({Seconds(10), 1}, 3LL).toBSON())),
+        ErrorCodes::IDLFailedToParse);
+}
+
+TEST(OplogEntryNewPrimaryRecordIdsGroupTest, MalformedGroupIdIsRejected) {
+    const auto foundingOpTime = OpTime({Seconds(10), 1}, 3LL).toBSON();
+    assertRejectedAsMalformed(
+        newPrimaryO(BSON("groupId" << "not-a-uuid" << "foundingOpTime" << foundingOpTime)),
+        ErrorCodes::TypeMismatch);
+    // A 16-byte binData that is not of the UUID subtype.
+    const std::array<char, 16> bytes{};
+    assertRejectedAsMalformed(
+        newPrimaryO(BSON("groupId" << BSONBinData(bytes.data(), bytes.size(), BinDataGeneral)
+                                   << "foundingOpTime" << foundingOpTime)),
+        ErrorCodes::TypeMismatch);
+}
+
+TEST(OplogEntryNewPrimaryRecordIdsGroupTest, MalformedFoundingOpTimeIsRejected) {
+    const auto withFoundingOpTime = [](const BSONObj& foundingOpTime) {
+        return newPrimaryO(groupWithFoundingOpTime(foundingOpTime));
+    };
+
+    // Not an object.
+    BSONObjBuilder notAnObject;
+    UUID::gen().appendToBuilder(&notAnObject, "groupId");
+    notAnObject.append("foundingOpTime", 5);
+    assertRejectedAsMalformed(newPrimaryO(notAnObject.obj()), 10065);
+    // No timestamp.
+    assertRejectedAsMalformed(withFoundingOpTime(BSON("t" << 3LL)), ErrorCodes::IDLFailedToParse);
+    // A timestamp of the wrong type.
+    assertRejectedAsMalformed(withFoundingOpTime(BSON("ts" << "x" << "t" << 3LL)),
+                              ErrorCodes::TypeMismatch);
+    // No real term: missing, null or undefined (which OpTime parsing alone would default), or
+    // explicitly the uninitialized term.
+    assertRejectedAsMalformed(withFoundingOpTime(BSON("ts" << Timestamp(10, 1))),
+                              ErrorCodes::BadValue);
+    assertRejectedAsMalformed(withFoundingOpTime(BSON("ts" << Timestamp(10, 1) << "t" << BSONNULL)),
+                              ErrorCodes::BadValue);
+    assertRejectedAsMalformed(
+        withFoundingOpTime(BSON("ts" << Timestamp(10, 1) << "t" << BSONUndefined)),
+        ErrorCodes::BadValue);
+    assertRejectedAsMalformed(
+        withFoundingOpTime(BSON("ts" << Timestamp(10, 1) << "t" << OpTime::kUninitializedTerm)),
+        ErrorCodes::BadValue);
 }
 
 }  // namespace

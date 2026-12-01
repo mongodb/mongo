@@ -40,7 +40,7 @@ export function basicReplsetTest(signal, ssl_options1, ssl_options2, ssl_name) {
     );
 
     // Ensure the primary logs an n-op to the oplog upon transitioning to primary.
-    assert.gt(primary.getDB("local").oplog.rs.count({op: "n", o: {msg: "new primary"}}), 0);
+    assert.gt(primary.getDB("local").oplog.rs.count({op: "n", "o.msg": "new primary"}), 0);
 
     // Here's how you save something to primary
     primary.getDB("foo").foo.save({a: 1000});

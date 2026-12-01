@@ -170,6 +170,7 @@ mongo_cc_library(
     ],
     deps = [
         ":optime",
+        ":replication_consistency_markers_idl",
         "//src/mongo/db:multitenancy",
         "//src/mongo/db:server_base",
         "//src/mongo/db:server_feature_flags",
@@ -1923,6 +1924,7 @@ mongo_cc_library(
     }),
     deps = [
         ":oplog_entry",
+        ":replication_consistency_markers_idl",
         "//src/mongo/db:change_stream_pre_image_util",
         "//src/mongo/db:server_base",
         "//src/mongo/db/commands:txn_cmd_request",

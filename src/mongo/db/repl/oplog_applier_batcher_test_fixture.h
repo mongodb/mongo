@@ -10,6 +10,7 @@
 #include "mongo/db/repl/oplog_buffer.h"
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/optime.h"
+#include "mongo/db/repl/replication_consistency_markers.h"
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/stdx/condition_variable.h"
 #include "mongo/util/concurrency/with_lock.h"
@@ -78,7 +79,8 @@ OplogEntry makeDBCheckBatchEntry(int t,
                                  const NamespaceString& nss,
                                  boost::optional<UUID> uuid = boost::none);
 
-OplogEntry makeNewPrimaryBatchEntry(int t);
+OplogEntry makeNewPrimaryBatchEntry(
+    int t, const boost::optional<RecordIdsGroupMembership>& recordIdsGroup = boost::none);
 
 OplogEntry makeApplyOpsOplogEntry(int t,
                                   bool prepare,

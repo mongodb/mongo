@@ -108,6 +108,33 @@ types:
         # std::vector<StmtId> is not a view.
         is_view: false
 structs:
+    NewPrimaryRecordIdsGroup:
+        description: >-
+            The Replicated RecordIds group a new primary announces in its new-primary no-op. Group
+            membership is the (groupId, foundingOpTime) pair, so both fields are required.
+        strict: false
+        fields:
+            groupId:
+                type: uuid
+                description: "The identifier of the primary's Replicated RecordIds group."
+            foundingOpTime:
+                type: optime
+                description: "The OpTime of the fencing entry that minted the groupId."
+                validator: {callback: "validateNewPrimaryFoundingOpTime"}
+
+    NewPrimaryNoopObject:
+        description: "The 'o' field of the no-op a node writes when it becomes primary."
+        strict: false
+        fields:
+            msg:
+                type: string
+                description: "Always 'new primary'."
+            recordIdsGroup:
+                type: NewPrimaryRecordIdsGroup
+                optional: true
+                description: >-
+                    The primary's Replicated RecordIds group. Absent when the primary is groupless.
+
     DurableReplOperation:
         description:
             "A document that represents an operation. Should never be used directly in

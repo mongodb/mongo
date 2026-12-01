@@ -54,5 +54,12 @@ std::vector<StmtId> parseZeroOneManyStmtId(const BSONElement& element) {
     return result;
 }
 
+Status validateNewPrimaryFoundingOpTime(const OpTime& foundingOpTime) {
+    if (foundingOpTime.getTerm() == OpTime::kUninitializedTerm) {
+        return {ErrorCodes::BadValue, "'foundingOpTime' must carry a term"};
+    }
+    return Status::OK();
+}
+
 }  // namespace repl
 }  // namespace mongo

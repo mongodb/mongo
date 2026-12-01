@@ -9,6 +9,7 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/repl/oplog_applier_batcher_test_fixture.h"
 #include "mongo/db/repl/oplog_buffer_blocking_queue.h"
+#include "mongo/db/repl/replication_consistency_markers.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/storage/storage_options.h"
@@ -384,6 +385,30 @@ TEST_F(OplogApplierTest, GetNextApplierBatchGroupsNewPrimary) {
     batch = unittest::assertGet(_applier->getNextApplierBatch(opCtx(), _limits)).getBatch();
     ASSERT_EQUALS(1U, batch.size()) << toString(batch);
     ASSERT_EQUALS(srcOps[10], batch[0]);
+}
+
+TEST_F(OplogApplierTest, GetNextApplierBatchGroupsNewPrimaryAnnouncingRecordIdsGroup) {
+    // A new-primary no-op that announces a Replicated RecordIds group is still recognized as a
+    // new-primary no-op, so it starts a new batch.
+    std::vector<OplogEntry> srcOps;
+    auto nss = NamespaceString::createNamespaceString_forTest(dbName, "bar");
+    srcOps.push_back(makeInsertOplogEntry(1, nss));
+    srcOps.push_back(makeNewPrimaryBatchEntry(
+        2, RecordIdsGroupMembership{UUID::gen(), OpTime(Timestamp(2, 1), 1)}));
+    srcOps.push_back(makeInsertOplogEntry(3, nss));
+    EXPECT_TRUE(srcOps[1].isNewPrimaryNoop());
+    EXPECT_TRUE(srcOps[1].getNewPrimaryRecordIdsGroup());
+
+    _applier->enqueue(opCtx(), srcOps.cbegin(), srcOps.cend());
+
+    // 1st batch: [insert]
+    auto batch = unittest::assertGet(_applier->getNextApplierBatch(opCtx(), _limits)).getBatch();
+    ASSERT_EQUALS(1U, batch.size()) << toString(batch);
+    ASSERT_EQUALS(srcOps[0], batch[0]);
+
+    // 2nd batch starts with the new-primary no-op.
+    batch = unittest::assertGet(_applier->getNextApplierBatch(opCtx(), _limits)).getBatch();
+    ASSERT_EQUALS(srcOps[1], batch[0]);
 }
 
 TEST_F(OplogApplierTest, GetNextApplierBatchChecksBatchLimitsForNumberOfOperations) {
