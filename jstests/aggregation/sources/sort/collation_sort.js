@@ -91,7 +91,7 @@ assert.eq(
 );
 
 // Test that sort inside a $facet respects the collation.
-const results = coll
+let results = coll
     .aggregate(
         [
             {
@@ -110,3 +110,32 @@ const results = coll
 assert.eq(1, results.length);
 assert.eq(1, results[0].fct.length);
 assert.eq([9, 8, 7, 6, 5, 4, 3, 2, 1], results[0].fct[0].out);
+
+// Test using arrays of words
+coll.drop();
+assert.commandWorked(
+    coll.insertMany([
+        {_id: 1, payload: [{word: [{id: "peach is pêche"}, {id: "coast is côté"}]}]},
+        {_id: 2, payload: [{word: [{id: "peach is pêche"}, {id: "coast is coté"}]}]},
+        {_id: 3, payload: [{word: [{id: "peach is pêche"}, {id: "coast is côte"}]}]},
+        {_id: 4, payload: [{word: [{id: "peach is pèché"}, {id: "coast is côté"}]}]},
+        {_id: 5, payload: [{word: [{id: "peach is pèché"}, {id: "coast is coté"}]}]},
+        {_id: 6, payload: [{word: [{id: "peach is pèché"}, {id: "coast is côte"}]}]},
+        {_id: 7, payload: [{word: [{id: "peach is pêché"}, {id: "coast is côté"}]}]},
+        {_id: 8, payload: [{word: [{id: "peach is pêché"}, {id: "coast is coté"}]}]},
+        {_id: 9, payload: [{word: [{id: "peach is pêché"}, {id: "coast is côte"}]}]},
+    ]),
+);
+
+results = coll
+    .aggregate(
+        [
+            {$sort: {"payload.word.id": 1, _id: -1}},
+            {$limit: 4},
+            {$group: {_id: null, out: {$push: "$_id"}}},
+        ],
+        frenchAccentOrdering,
+    )
+    .toArray();
+assert.eq(1, results.length);
+assert.eq([9, 6, 3, 8], results[0].out);
