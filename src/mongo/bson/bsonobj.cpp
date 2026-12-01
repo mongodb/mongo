@@ -581,7 +581,7 @@ BSONElement BSONObj::getField(std::string_view name) const {
         const int valueSize = BSONElement::valueSizeFromBuffer(std::span{elem, end}, fieldNameSize);
         const auto totalSize = static_cast<int64_t>(valueSize) + 1 + fieldNameSize;
         // Leave room for the terminating EOO byte.
-        bson_details::tassertBSONOverread(totalSize < end - elem);
+        bson_details::assertBSONOverread(totalSize < end - elem);
         return totalSize;
     };
 

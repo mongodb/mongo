@@ -65,14 +65,14 @@ inline void assertElementWithinBuffer(std::span<const char> buffer,
                                       int fieldNameSize,
                                       int valueSize) {
     // Only allow eoo byte at the end of the BSONObj.
-    tassertBSONOverread(!buffer.empty());
+    assertBSONOverread(!buffer.empty());
     if (buffer.front() == stdx::to_underlying(BSONType::eoo)) {
         // Check if there's an eoo byte not at the end.
-        tassertBSONOverread(buffer.size() == 1);
+        assertBSONOverread(buffer.size() == 1);
     } else {
         // Non eoo elements must end before the eoo byte.
         const int avail = buffer.size() - (fieldNameSize + 1);
-        tassertBSONOverread(valueSize < avail);
+        assertBSONOverread(valueSize < avail);
     }
 }
 }  // namespace bson_details
@@ -812,7 +812,7 @@ private:
 
     void _checkEoo(int size) const {
         // Casting mimics type extraction in BSONElement::type().
-        bson_details::tassertBSONOverread(_isEooAt(size - 1));
+        bson_details::assertBSONOverread(_isEooAt(size - 1));
     }
 
     const char* _end() const {
@@ -820,10 +820,10 @@ private:
     }
 
     int _checkSpanGetSize(std::span<const char> buffer, int maxSize) const {
-        bson_details::tassertBSONOverread(buffer.size() >= static_cast<size_t>(kMinBSONLength));
+        bson_details::assertBSONOverread(buffer.size() >= static_cast<size_t>(kMinBSONLength));
         const int size = objsize();
-        bson_details::tassertBSONOverread(size >= static_cast<int>(kMinBSONLength) &&
-                                          static_cast<size_t>(size) <= buffer.size());
+        bson_details::assertBSONOverread(size >= static_cast<int>(kMinBSONLength) &&
+                                         static_cast<size_t>(size) <= buffer.size());
         // size <= buffer.size() does not cap the object: the span can be larger than
         // BufferMaxSize. The minimum length was already checked above.
         if (MONGO_unlikely(size > maxSize)) {
@@ -1002,7 +1002,7 @@ public:
 
     MONGO_COMPILER_ALWAYS_INLINE BSONElement next() {
         // Ensure we're creating a valid span.
-        bson_details::tassertBSONOverread(_pos && _pos <= _eoo);
+        bson_details::assertBSONOverread(_pos && _pos <= _eoo);
         auto buffer = std::span{_pos, _eoo + 1};
         auto fieldNameSize = BSONElement::fieldNameSizeFromBuffer(buffer);
         auto valueSize = BSONElement::valueSizeFromBuffer(buffer, fieldNameSize);
@@ -1031,7 +1031,7 @@ public:
 
     BSONElement operator*() {
         // Ensure we're creating a valid span.
-        bson_details::tassertBSONOverread(_pos && _pos <= _eoo);
+        bson_details::assertBSONOverread(_pos && _pos <= _eoo);
         std::span buffer{_pos, _eoo + 1};
         auto fieldNameSize = BSONElement::fieldNameSizeFromBuffer(buffer);
         auto valueSize = BSONElement::valueSizeFromBuffer(buffer, fieldNameSize);

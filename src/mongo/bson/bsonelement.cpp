@@ -15,6 +15,7 @@
 #include "mongo/bson/generator_extended_relaxed_2_0_0.h"
 #include "mongo/bson/generator_legacy_strict.h"
 #include "mongo/logv2/log.h"
+#include "mongo/platform/atomic.h"
 #include "mongo/platform/compiler.h"
 #include "mongo/stdx/utility.h"
 #include "mongo/util/decimal_counter.h"
@@ -32,9 +33,20 @@
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kDefault
 
 namespace mongo {
+namespace {
+Atomic<bool> gUassertedBSONOverread_ForTest{false};
+}  // namespace
+
 namespace bson_details {
-MONGO_COMPILER_NOINLINE void tassertedBSONOverread() {
+MONGO_COMPILER_NOINLINE void assertedBSONOverread() {
+    if (gUassertedBSONOverread_ForTest.loadRelaxed()) {
+        uasserted(ErrorCodes::BSONInternalError, "Invalid BSONObj or BSONElement detected");
+    }
     tasserted(ErrorCodes::BSONInternalError, "Invalid BSONObj or BSONElement detected");
+}
+
+void setUassertedBSONOverread_ForTest(bool enabled) {
+    gUassertedBSONOverread_ForTest.store(enabled);
 }
 }  // namespace bson_details
 using namespace std::literals::string_view_literals;
@@ -270,7 +282,7 @@ int BSONElement::compareElements(const BSONElement& l,
                                  const BSONElement& r,
                                  ComparisonRulesSet rules,
                                  const StringDataComparator* comparator) {
-    bson_details::tassertBSONOverread(l.canonicalType() == r.canonicalType());
+    bson_details::assertBSONOverread(l.canonicalType() == r.canonicalType());
     switch (l.type()) {
         case BSONType::eoo:
         case BSONType::undefined:  // EOO and Undefined are same canonicalType
@@ -641,7 +653,7 @@ int BSONElement::computeRegexSize(const char* elem,
 
     auto checkOffsetInBound = [&](int offset) {
         if (bufferSize) {
-            bson_details::tassertBSONOverread(offset < *bufferSize);
+            bson_details::assertBSONOverread(offset < *bufferSize);
         }
         return offset;
     };

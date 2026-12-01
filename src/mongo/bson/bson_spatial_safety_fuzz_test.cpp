@@ -322,9 +322,9 @@ public:
         // Ignore the debugger trap (which fails the fuzz test) used by some assertions.
         std::signal(SIGTRAP, SIG_IGN);
 
-        // Malformed input is expected to trip tasserts constantly, so skip the logged
-        // error block when that happens.
-        setLogErrorBlockOnTassertFailure_ForTest(false);
+        // Malformed input is expected to trip tasserts constantly, so downgrade them
+        // to uasserts so they don't bloat the log.
+        bson_details::setUassertedBSONOverread_ForTest(true);
     }
 
     // Copies raw bytes into a SharedBuffer.

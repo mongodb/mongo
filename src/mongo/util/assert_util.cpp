@@ -40,7 +40,6 @@ Atomic<bool> shouldLogScopedDebugInfoInAssertUtil{true};
 
 namespace {
 Atomic<bool> gScopedDebugInfoStackEnabled{true};
-Atomic<bool> gLogErrorBlockOnTassertFailure_ForTest{true};
 
 void logScopedDebugInfo() {
     if (!shouldLogScopedDebugInfoInAssertUtil.load()) {
@@ -89,10 +88,6 @@ void setScopedDebugInfoStackEnabled(bool newVal) {
 
 bool getScopedDebugInfoStackEnabled() {
     return gScopedDebugInfoStackEnabled.loadRelaxed();
-}
-
-void setLogErrorBlockOnTassertFailure_ForTest(bool enabled) {
-    gLogErrorBlockOnTassertFailure_ForTest.store(enabled);
 }
 
 AssertionCount assertionCount;
@@ -361,9 +356,7 @@ void tassertNoThrowFailed(const Status& status, SourceLocation loc) {
     bumpAssertion(AssertionKind::kTripwire);
     LOGV2_ERROR(
         TRIPWIRE_ASSERTION_ID, "Tripwire assertion", "error"_attr = status, "location"_attr = loc);
-    if (gLogErrorBlockOnTassertFailure_ForTest.loadRelaxed()) {
-        logErrorBlock();
-    }
+    logErrorBlock();
     breakpoint();
 }
 

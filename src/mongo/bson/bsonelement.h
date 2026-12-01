@@ -43,16 +43,22 @@
 
 namespace mongo {
 namespace bson_details {
-MONGO_COMPILER_NORETURN void tassertedBSONOverread();
+MONGO_COMPILER_NORETURN void assertedBSONOverread();
 
 /**
- * Prefer this over `tassert` for errors within BSON hot paths.
+ * Test-only. When enabled, `assertedBSONOverread()` throws via `uasserted` instead of
+ * `tasserted`: the same error code and exception.
+ */
+void setUassertedBSONOverread_ForTest(bool enabled);
+
+/**
+ * Prefer this over asserts for errors within BSON hot paths.
  * It avoids inline argument-setup and code-size overhead at
  * each call site.
  */
-MONGO_COMPILER_ALWAYS_INLINE inline void tassertBSONOverread(bool cond) {
+MONGO_COMPILER_ALWAYS_INLINE inline void assertBSONOverread(bool cond) {
     if (MONGO_unlikely(!cond)) {
-        tassertedBSONOverread();
+        assertedBSONOverread();
     }
 }
 }  // namespace bson_details
@@ -148,16 +154,16 @@ public:
         int32_t size = kFixedSizes[type];
         if (isVariableTypeByte(type)) {
             // These types use a 32-bit int to store their size
-            bson_details::tassertBSONOverread(fieldNameSize + 1 + sizeof(int32_t) <= buffer.size());
+            bson_details::assertBSONOverread(fieldNameSize + 1 + sizeof(int32_t) <= buffer.size());
             int32_t embeddedSize =
                 ConstDataView(buffer.data() + fieldNameSize + 1).read<LittleEndian<int32_t>>();
             // Ensure embeddedSize is at least the minimum required size for its type.
-            bson_details::tassertBSONOverread(embeddedSize >= kMinEmbeddedSize[type]);
+            bson_details::assertBSONOverread(embeddedSize >= kMinEmbeddedSize[type]);
             // Use unsigned arithmetic to allow overflow. Overflow may cause the size to be
             // negative, which is caught by the next check.
             size = static_cast<int32_t>(static_cast<uint32_t>(size) +
                                         static_cast<uint32_t>(embeddedSize));
-            bson_details::tassertBSONOverread(size >= 1);
+            bson_details::assertBSONOverread(size >= 1);
         }
         if (MONGO_unlikely(!size)) {
             // 0 means we have a regex, minkey, maxkey, or invalid element
@@ -172,7 +178,7 @@ public:
      * includes the null terminator.
      */
     MONGO_COMPILER_ALWAYS_INLINE static int fieldNameSizeFromBuffer(std::span<const char> buffer) {
-        bson_details::tassertBSONOverread(buffer.size() >= 1);
+        bson_details::assertBSONOverread(buffer.size() >= 1);
         const auto begin = buffer.data();
         const auto bound = begin + buffer.size();
         auto ptr = begin;
@@ -181,7 +187,7 @@ public:
         // also handles the EOO case, where the type byte is 0.
         while (ptr < bound && *ptr)
             ++ptr;
-        bson_details::tassertBSONOverread(ptr < bound);
+        bson_details::assertBSONOverread(ptr < bound);
         return static_cast<int>(ptr - begin);
     }
 
@@ -204,7 +210,7 @@ public:
         : _data(buffer.data()), _fieldNameSize(fieldNameSizeFromBuffer(buffer)) {
         const auto valSize = valueSizeFromBuffer(buffer, _fieldNameSize);
         const auto totalSize = static_cast<int64_t>(valSize) + 1 + _fieldNameSize;
-        bson_details::tassertBSONOverread(totalSize <= static_cast<int64_t>(buffer.size()));
+        bson_details::assertBSONOverread(totalSize <= static_cast<int64_t>(buffer.size()));
     }
 
     /**
@@ -1203,20 +1209,20 @@ private:
 
     void _checkCodeWScope() const {
         const int totalSize = _valuestrsizeUnchecked();
-        bson_details::tassertBSONOverread(totalSize >= kMinCodeWScopeSize);
+        bson_details::assertBSONOverread(totalSize >= kMinCodeWScopeSize);
 
         const int codeLen = ConstDataView(value() + sizeof(int32_t)).read<LittleEndian<int32_t>>();
         const int maxCodeLen = totalSize - kCodeWScopeHeaderSize - kMinScopeObjSize;
-        bson_details::tassertBSONOverread(codeLen > 0 && codeLen <= maxCodeLen);
+        bson_details::assertBSONOverread(codeLen > 0 && codeLen <= maxCodeLen);
 
         const char* code = value() + kCodeWScopeHeaderSize;
-        bson_details::tassertBSONOverread(code[codeLen - 1] == '\0');
+        bson_details::assertBSONOverread(code[codeLen - 1] == '\0');
 
         const char* scopePtr = code + codeLen;
         const int scopeSize = ConstDataView(scopePtr).read<LittleEndian<int32_t>>();
         const int maxScopeSize = totalSize - kCodeWScopeHeaderSize - codeLen;
-        bson_details::tassertBSONOverread(scopeSize >= kMinScopeObjSize &&
-                                          scopeSize <= maxScopeSize);
+        bson_details::assertBSONOverread(scopeSize >= kMinScopeObjSize &&
+                                         scopeSize <= maxScopeSize);
     }
 
     const char* _codeWScopeCodeUnchecked() const {
@@ -1299,7 +1305,7 @@ private:
     //   [int32 nsLenWithNull][char[nsLenWithNull] ns][byte[12] oid]
     void _validateDBRef() const {
         const int nsLen = _valuestrsizeUnchecked();
-        bson_details::tassertBSONOverread(nsLen > 0 && valuestr()[nsLen - 1] == '\0');
+        bson_details::assertBSONOverread(nsLen > 0 && valuestr()[nsLen - 1] == '\0');
     }
 
     const char* _dbrefNSUnchecked() const {
@@ -1323,7 +1329,7 @@ private:
      * and opting for the uassert throwing `chk` for all accessors.
      */
     MONGO_COMPILER_ALWAYS_INLINE void _checkType(BSONType expected) const {
-        bson_details::tassertBSONOverread(type() == expected);
+        bson_details::assertBSONOverread(type() == expected);
     }
 
     /**
@@ -1337,26 +1343,26 @@ private:
         const auto actualSize = kFixedSizes[t];
         const auto expectedSize = kFixedSizes[static_cast<uint8_t>(expected)];
         const auto isFixedSize = t < 32 && !((1u << t) & kVariableSizeMask);
-        bson_details::tassertBSONOverread(isFixedSize && actualSize >= expectedSize);
+        bson_details::assertBSONOverread(isFixedSize && actualSize >= expectedSize);
     }
 
     MONGO_COMPILER_ALWAYS_INLINE void _checkStringLike() const {
         const auto t = type();
         // Expect most callers of this function will be on string types.
         if (MONGO_unlikely(t != BSONType::string)) {
-            bson_details::tassertBSONOverread(t == BSONType::symbol || t == BSONType::code ||
-                                              t == BSONType::dbRef);
+            bson_details::assertBSONOverread(t == BSONType::symbol || t == BSONType::code ||
+                                             t == BSONType::dbRef);
         }
     }
 
     MONGO_COMPILER_ALWAYS_INLINE void _checkObjectLike() const {
         const auto t = type();
-        bson_details::tassertBSONOverread(t == BSONType::object || t == BSONType::array);
+        bson_details::assertBSONOverread(t == BSONType::object || t == BSONType::array);
     }
 
     MONGO_COMPILER_ALWAYS_INLINE void _checkVariableSize() const {
         const auto t = static_cast<uint8_t>(type());
-        bson_details::tassertBSONOverread(t < 32 && ((1u << t) & kVariableSizeMask));
+        bson_details::assertBSONOverread(t < 32 && ((1u << t) & kVariableSizeMask));
     }
 
     const BSONElement& chk(BSONType t) const {
