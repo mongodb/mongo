@@ -124,6 +124,11 @@ overrides:
     - task: ^no_passthrough_disagg_override_replsets
       exec_timeout: 160 # 160min
 
+  # Runs the same disagg change stream FSM tasks as atlas-ubuntu2204-arm64 (BF-47429).
+  atlas-amazon2023-arm64:
+    - task: ^disagg_change_streams_sharding_fsm
+      idle_timeout: 12
+
   enterprise-amazon2023-arm64:
     - task: aggregation_blockprocessing_fuzzer
       exec_timeout: 600 # 10 hours
@@ -471,5 +476,9 @@ overrides:
       exec_timeout: 240 # 4 hours
 
   atlas-ubuntu2204-arm64:
+    # These tests run ~5-6 min and print nothing to stdout, but the computed idle timeout has
+    # been as low as 5 min (BF-47429). Pin it above the largest computed value seen (12 min).
+    - task: ^disagg_change_streams_sharding_fsm
+      idle_timeout: 12
     - task: ^no_passthrough_disagg_override_replsets
       exec_timeout: 160 # 160min
