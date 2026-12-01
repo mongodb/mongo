@@ -838,19 +838,19 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
         tassert(12016315,
                 "Expected random mode",
                 qkc.getJoinReorderMode() == JoinReorderModeEnum::kRandom);
-        // Randomly reorder joins (while still passing through bottom-up enumerator). NOTE:
-        // this currently ignores all query knobs other than the random seed & plan tree
-        // shape, but could easily be modified to take the values of other query knobs as
-        // "overrides".
-        return constructSolutionWithRandomOrder(ctx,
-                                                &cardEstimator,
-                                                &costEstimator,
-                                                qkc.getRandomJoinOrderSeed(),
-                                                getPlanTreeShape(qkc.getJoinPlanTreeShape()),
-                                                getEnabledJoinMethods(qkc),
-                                                /*enableHJOrderPruning=*/false,
-                                                /*maxRandomHintRetries=*/3,
-                                                *metrics.planEnumerationMetrics);
+        // Randomly reorder joins (while still passing through bottom-up enumerator).
+        auto strategy = getEnumerationStrategy(qkc);
+        return constructSolutionWithRandomOrder(
+            ctx,
+            &cardEstimator,
+            &costEstimator,
+            EnumerationStrategy::make(strategy.planShape,
+                                      strategy.mode,
+                                      strategy.joinMethods,
+                                      /*enableHJOrderPruning=*/false),
+            qkc.getRandomJoinOrderSeed(),
+            /*maxRandomHintRetries=*/3,
+            *metrics.planEnumerationMetrics);
     }();
     uassertStatusOK(swReordered.getStatus());
     auto reordered = std::move(swReordered.getValue());

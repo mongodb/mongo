@@ -40,16 +40,14 @@ struct ReorderedJoinSolution {
  * however, if they're not null, costs and cardinalities of all join plan nodes will be generated.
  *
  * A random method will be picked for each subset according to the provided seed, from the join
- * methods enabled in 'enabledJoinMethods'.
+ * methods enabled in 'strategy'.
  */
 StatusWith<ReorderedJoinSolution> constructSolutionWithRandomOrder(
     const JoinReorderingContext& ctx,
     JoinCardinalityEstimator* estimator,
     JoinCostEstimator* coster,
+    EnumerationStrategy strategy,
     int seed,
-    PlanTreeShape planShape,
-    EnabledJoinMethods enabledJoinMethods,
-    bool enableHJOrderPruning,
     size_t maxRandomHintRetries,
     OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics& metrics);
 
