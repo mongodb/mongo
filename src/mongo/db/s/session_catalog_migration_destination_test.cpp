@@ -1504,6 +1504,45 @@ TEST_F(SessionCatalogMigrationDestinationTest, ShouldJoinProperlyAfterNetworkErr
     ASSERT_FALSE(sessionMigration.getErrMsg().empty());
 }
 
+TEST_F(SessionCatalogMigrationDestinationTest,
+       ContextsLeftOnTheMigrationTokenScaleWithBatchesNotEntries) {
+    constexpr size_t kBatchesWithEntries = 4;
+    constexpr size_t kEntriesPerBatch = 25;
+    // finishSessionExpectSuccess() fetches two more batches, both empty, and the final majority
+    // wait uses one more context.
+    constexpr size_t kBatches = kBatchesWithEntries + 2;
+    constexpr size_t kMaxCallbacksPerBatch = 2;
+    constexpr size_t kMaxCallbacks = kBatches * kMaxCallbacksPerBatch + 1;
+
+    SessionCatalogMigrationDestination sessionMigration(
+        kNs, kFromShard, migrationSessionId(), migrationId(), _cancellationSource.token());
+    sessionMigration.start(getServiceContext());
+
+    OperationSessionInfo sessionInfo;
+    sessionInfo.setSessionId(makeLogicalSessionIdForTest());
+    sessionInfo.setTxnNumber(1);
+
+    StmtId stmtId = 0;
+    for (size_t batch = 0; batch < kBatchesWithEntries; ++batch) {
+        std::vector<OplogEntry> entries;
+        for (size_t entry = 0; entry < kEntriesPerBatch; ++entry, ++stmtId) {
+            entries.push_back(makeOplogEntry(OpTime(Timestamp(100, stmtId + 1), 1),
+                                             OpTypeEnum::kInsert,
+                                             BSON("x" << stmtId),
+                                             boost::none,
+                                             sessionInfo,
+                                             Date_t::now(),
+                                             {stmtId}));
+        }
+        returnOplog(entries);
+    }
+    finishSessionExpectSuccess(&sessionMigration);
+    ASSERT_EQ(sessionMigration.getSessionOplogEntriesMigrated(),
+              kBatchesWithEntries * kEntriesPerBatch);
+
+    ASSERT_LTE(_cancellationSource.getNumCancellationCallbacks_forTest(), kMaxCallbacks);
+}
+
 TEST_F(SessionCatalogMigrationDestinationTest, ShouldJoinProperlyForResponseWithNoOplog) {
     SessionCatalogMigrationDestination sessionMigration(
         kNs, kFromShard, migrationSessionId(), migrationId(), _cancellationSource.token());
@@ -2330,6 +2369,33 @@ TEST_F(SessionCatalogMigrationDestinationTest,
     // The statement below was executed in the prepared internal transaction which should have
     // committed successfully.
     ASSERT(txnParticipant.checkStatementExecuted(opCtx, oplog1.getStatementIds().front()));
+}
+
+TEST_F(SessionCatalogMigrationDestinationTest, CancellingParentTokenInterruptsEntryInProgress) {
+    FailPointEnableBlock hangWhileProcessingEntry("hangWhileProcessingSessionOplogEntry");
+
+    SessionCatalogMigrationDestination sessionMigration(
+        kNs, kFromShard, migrationSessionId(), migrationId(), _cancellationSource.token());
+    sessionMigration.start(getServiceContext());
+
+    OperationSessionInfo sessionInfo;
+    sessionInfo.setSessionId(makeLogicalSessionIdForTest());
+    sessionInfo.setTxnNumber(1);
+    returnOplog({makeOplogEntry(OpTime(Timestamp(80, 2), 1),
+                                OpTypeEnum::kInsert,
+                                BSON("x" << 80),
+                                boost::none,
+                                sessionInfo,
+                                Date_t::now(),
+                                {45})});
+    hangWhileProcessingEntry->waitForTimesEntered(hangWhileProcessingEntry.initialTimesEntered() +
+                                                  1);
+
+    _cancellationSource.cancel();
+    sessionMigration.join();
+
+    ASSERT_TRUE(SessionCatalogMigrationDestination::State::ErrorOccurred ==
+                sessionMigration.getState());
 }
 
 TEST_F(SessionCatalogMigrationDestinationTest,

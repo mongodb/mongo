@@ -65,6 +65,7 @@ namespace mongo {
 namespace {
 
 MONGO_FAIL_POINT_DEFINE(interruptBeforeProcessingPrePostImageOriginatingOp);
+MONGO_FAIL_POINT_DEFINE(hangWhileProcessingSessionOplogEntry);
 
 const auto kOplogField = "oplog";
 const WriteConcernOptions kMajorityWC(WriteConcernOptions::kMajority,
@@ -278,12 +279,17 @@ void SessionCatalogMigrationDestination::_retrieveSessionStateFromSource(Service
             }
         }
 
+        // A CancelableOperationContext leaves a callback on its token until the token's source is
+        // cancelled or dismissed. Registering this batch's contexts on a source that is dismissed
+        // once the batch is processed leaves one callback per batch on _cancellationToken instead
+        // of one per entry. See SERVER-103945.
+        CancellationSource batchCancellationSource(_cancellationToken);
         BSONObj nextBatch;
         BSONArray oplogArray;
         {
             auto executor = Grid::get(service)->getExecutorPool()->getFixedExecutor();
             auto uniqueCtx = CancelableOperationContext(
-                cc().makeOperationContext(), _cancellationToken, executor);
+                cc().makeOperationContext(), batchCancellationSource.token(), executor);
             auto opCtx = uniqueCtx.get();
             opCtx->setAlwaysInterruptAtStepDownOrUp_UNSAFE();
 
@@ -352,7 +358,8 @@ void SessionCatalogMigrationDestination::_retrieveSessionStateFromSource(Service
                     return !oplogEntry["needsRetryImage"].eoo() ||
                         !oplogEntry["preImageOpTime"].eoo() || !oplogEntry["postImageOpTime"].eoo();
                 });
-            lastResult = _processSessionOplog(oplogEntry, lastResult, service, _cancellationToken);
+            lastResult = _processSessionOplog(
+                oplogEntry, lastResult, service, batchCancellationSource.token());
         }
     }
 
@@ -448,6 +455,7 @@ SessionCatalogMigrationDestination::_processSessionOplog(const BSONObj& oplogBSO
     // entriesMigrated counter to signal that we have succesfully recieved the oplog
     // from the source and have processed it.
     _sessionOplogEntriesMigrated.addAndFetch(1);
+    hangWhileProcessingSessionOplogEntry.pauseWhileSet(opCtx);
 
     bool beganOrContinuedTxn = false;
     bool appendedOplogEntry = false;
