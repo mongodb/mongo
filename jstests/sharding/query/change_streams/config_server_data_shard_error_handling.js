@@ -8,15 +8,20 @@
  *  do_not_run_in_whole_cluster_passthrough,
  *  requires_sharding,
  *  requires_fcv_83,
+ *  requires_fcv_90,
  *  requires_persistence,
+ *  assumes_stable_shard_list,
  * ]
  */
+import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {
     ChangeStreamTest,
+    isEndOfTransactionUsable,
     isResumableChangeStreamError,
+    waitForClusterTime,
 } from "jstests/libs/query/change_stream_util.js";
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
+import {setParametersOnAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {assertDropCollection} from "jstests/libs/collection_drop_recreate.js";
 
 // Simplify the comparison for the events received. Match only the fields present in expected.
@@ -75,12 +80,13 @@ function verifyEvents({
         cursor: cursor,
         expectedChanges: expectedChanges,
     });
-    return true;
 }
 
 // Kills all shards and verifies that we throw an error associated to the cs cursor.
 function killShardAndTestErrorForChangeStream({sharding, changeStream, cursor}) {
-    sharding.stopAllShards(); // Stop all shards.
+    // Skip the data-consistency checks and collection validation before shutdown, as we are about
+    // to kill the shards anyway; 'forRestart' avoids cleaning up the dbpaths we restart from.
+    sharding.stopAllShards({skipCheckDBHashes: true, skipValidation: true}, true);
 
     let infoMessage = "";
     assert.soon(() => {
@@ -97,10 +103,16 @@ function killShardAndTestErrorForChangeStream({sharding, changeStream, cursor}) 
         }
     }, "Test Failed: " + infoMessage);
 
-    sharding.restartAllShards(); // Restart shards.
+    sharding.restartAllShards();
 }
 
-function createChangeStream({db, coll, allCluster = false}) {
+function createChangeStream({
+    db,
+    coll,
+    allCluster = false,
+    endOfTransactionUsable = false,
+    startAtOperationTime,
+}) {
     const cst = new ChangeStreamTest(db, {eventModifier: filterToExpectedKeys});
     const cursor = cst.startWatchingChanges({
         pipeline: [
@@ -109,6 +121,8 @@ function createChangeStream({db, coll, allCluster = false}) {
                     showExpandedEvents: true,
                     showSystemEvents: true,
                     allChangesForCluster: allCluster,
+                    ...(startAtOperationTime ? {startAtOperationTime} : {}),
+                    ...(endOfTransactionUsable ? {showEndOfTransaction: "required"} : {}),
                 },
             },
         ],
@@ -117,68 +131,124 @@ function createChangeStream({db, coll, allCluster = false}) {
     return [cst, cursor];
 }
 
-// Create a single-shard cluster for this test.
-const st = new ShardingTest({
-    shards: 1,
-    rs: {nodes: 3, setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1}},
+describe("change stream event sequence and error handling", function () {
+    let st;
+    let adminDB;
+    let testDB;
+    let testColl;
+    let endOfTransactionUsable;
+    let startAtOperationTime;
+
+    before(function () {
+        // Create a single-shard cluster for this test.
+        st = new ShardingTest({
+            shards: 1,
+            rs: {
+                nodes: 3,
+                setParameter: {
+                    // TODO SERVER-140361: remove once the legacy feature flag and its
+                    // implementation are deleted.
+                    featureFlagEndOfTransactionChangeEvent: false,
+                    writePeriodicNoops: true,
+                    periodicNoopIntervalSecs: 1,
+                },
+            },
+            other: {
+                // Advance the config server's oplog too, since a whole-cluster stream opens a
+                // cursor on it.
+                configOptions: {
+                    setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1},
+                },
+            },
+        });
+
+        adminDB = st.s.getDB("admin");
+        testDB = st.s.getDB(jsTestName());
+        testColl = testDB[jsTestName()];
+
+        endOfTransactionUsable = isEndOfTransactionUsable(adminDB);
+
+        assertDropCollection(testDB, testColl.getName());
+
+        // Record a timestamp before the events below are generated. Each scope opens its own
+        // change stream from this timestamp in the corresponding 'it' block.
+        startAtOperationTime = waitForClusterTime(adminDB, st);
+
+        // Generate the events that all three scopes observe.
+        function setupCollection() {
+            //Setup sharding using _id.
+            st.shardColl(testColl, {_id: 1}, false);
+
+            // Build an index and insert some documents.
+            assert.commandWorked(testColl.createIndex({a: 1}));
+            assert.commandWorked(testColl.insert({_id: 0, a: 0}));
+            assert.commandWorked(testColl.insert({_id: 1, a: 1}));
+
+            // Reshard the collection.
+            assert.commandWorked(
+                st.s.adminCommand({
+                    reshardCollection: testColl.getFullName(),
+                    key: {a: 1},
+                    numInitialChunks: 1,
+                }),
+            );
+        }
+
+        // The resharding internal transaction must carry the 'allowEndOfTransaction' marker so
+        // that the streams (opted in below) observe its 'endOfTransaction' event. Keep the
+        // parameter enabled for the whole test: the streams are opened with
+        // 'showEndOfTransaction: required', which fails on getMore if the parameter is disabled.
+        if (endOfTransactionUsable) {
+            setParametersOnAllNonConfigNodes(adminDB.getMongo(), {allowEndOfTransaction: true});
+        }
+
+        setupCollection();
+    });
+
+    after(function () {
+        if (st) {
+            st.stop();
+        }
+    });
+
+    // Opens a change stream on the given scope, verifies that it emits the expected resharding
+    // events, then kills the shards and verifies that reading the stream reports a resumable error.
+    function runScopeChecks({db, coll, allCluster = false, isCollectionChangeStream = false}) {
+        const [changeStream, cursor] = createChangeStream({
+            db,
+            coll,
+            allCluster,
+            endOfTransactionUsable,
+            startAtOperationTime,
+        });
+        try {
+            verifyEvents({
+                changeStream,
+                cursor,
+                isCollectionChangeStream,
+                endOfTransactionChangeEvent: endOfTransactionUsable,
+            });
+
+            // Kill all shards and verify the change stream reports a resumable error.
+            killShardAndTestErrorForChangeStream({sharding: st, changeStream, cursor});
+        } finally {
+            changeStream.cleanUp();
+        }
+    }
+
+    it("emits the expected resharding events and reports resumable errors for a cluster-scoped change stream", function () {
+        runScopeChecks({db: adminDB, coll: 1, allCluster: true});
+    });
+
+    it("emits the expected resharding events and reports resumable errors for a database-scoped change stream", function () {
+        runScopeChecks({db: testDB, coll: 1});
+    });
+
+    it("emits the expected resharding events and reports resumable errors for a collection-scoped change stream", function () {
+        runScopeChecks({
+            db: testDB,
+            coll: testColl.getName(),
+            isCollectionChangeStream: true,
+        });
+    });
 });
-
-const adminDB = st.s.getDB("admin");
-const testDB = st.s.getDB(jsTestName());
-const testColl = testDB[jsTestName()];
-
-assertDropCollection(testDB, testColl.getName());
-
-const [dbCS, dbCursor] = createChangeStream({db: testDB, coll: 1});
-const [collCS, collCursor] = createChangeStream({db: testDB, coll: testColl.getName()});
-const [clusterCS, allClusterCursor] = createChangeStream({db: adminDB, coll: 1, allCluster: true});
-
-//Setup sharding using _id.
-st.shardColl(testColl, {_id: 1}, false);
-
-// Build an index and insert some documents.
-assert.commandWorked(testColl.createIndex({a: 1}));
-assert.commandWorked(testColl.insert({_id: 0, a: 0}));
-assert.commandWorked(testColl.insert({_id: 1, a: 1}));
-
-// Reshard the collection.
-assert.commandWorked(
-    st.s.adminCommand({
-        reshardCollection: testColl.getFullName(),
-        key: {a: 1},
-        numInitialChunks: 1,
-    }),
-);
-
-// Verify events for all changestreams.
-const isEndOfTransactionEnabled = FeatureFlagUtil.isEnabled(st.s, "EndOfTransactionChangeEvent");
-verifyEvents({
-    changeStream: clusterCS,
-    cursor: allClusterCursor,
-    endOfTransactionChangeEvent: isEndOfTransactionEnabled,
-});
-verifyEvents({
-    changeStream: dbCS,
-    cursor: dbCursor,
-    endOfTransactionChangeEvent: isEndOfTransactionEnabled,
-});
-verifyEvents({
-    changeStream: collCS,
-    cursor: collCursor,
-    isCollectionChangeStream: true,
-    endOfTransactionChangeEvent: isEndOfTransactionEnabled,
-});
-
-// Kill all shards and verify changestream errors.
-killShardAndTestErrorForChangeStream({
-    sharding: st,
-    changeStream: clusterCS,
-    cursor: allClusterCursor,
-});
-killShardAndTestErrorForChangeStream({sharding: st, changeStream: dbCS, cursor: dbCursor});
-killShardAndTestErrorForChangeStream({sharding: st, changeStream: collCS, cursor: collCursor});
-
-dbCS.cleanUp();
-collCS.cleanUp();
-clusterCS.cleanUp();
-st.stop();
