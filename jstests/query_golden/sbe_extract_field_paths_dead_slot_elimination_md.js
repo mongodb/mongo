@@ -62,7 +62,6 @@ describe("Extract field paths dead slot elimination", function () {
                     internalQueryFrameworkControl: "trySbeEngine",
                     featureFlagCostBasedRanker: false,
                     featureFlagSbeEfficientBoundaryMaterialization: true,
-                    featureFlagSbeAccumulators: true,
                     featureFlagSbeCompactHashAgg: false,
                     featureFlagSbeStreamingGroup: false,
                     featureFlagExtractFieldPathsSbeStage: true,

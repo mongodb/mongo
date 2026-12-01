@@ -46,13 +46,6 @@ feature_flags:
         fcv_gated: false
         incremental_rollout_phase: release
 
-    featureFlagSbeAccumulators:
-        description: "Feature flag to enable single-purpose SBE $group accumulators."
-        cpp_varname: gFeatureFlagSbeAccumulators
-        default: true
-        fcv_gated: false
-        incremental_rollout_phase: release
-
     featureFlagSbeAccumulatorExpressions:
         description:
             "Feature flag to enable SBE lowering of accumulators used as expressions, i.e. $sum,

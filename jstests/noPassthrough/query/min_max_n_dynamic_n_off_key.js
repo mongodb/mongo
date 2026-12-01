@@ -32,19 +32,14 @@ const pipeline = [
 ];
 const expected = [{_id: "x", m: [0, 1, 2, 3, 4, 5]}];
 
-function runWithEngine(frameworkControl, sbeAccumulators) {
+function runWithEngine(frameworkControl) {
     assert.commandWorked(
-        db.adminCommand({
-            setParameter: 1,
-            featureFlagSbeAccumulators: sbeAccumulators,
-            internalQueryFrameworkControl: frameworkControl,
-        }),
+        db.adminCommand({setParameter: 1, internalQueryFrameworkControl: frameworkControl}),
     );
     return coll.aggregate(pipeline).toArray();
 }
 
-assert.eq(runWithEngine("trySbeRestricted", true), expected);
-assert.eq(runWithEngine("forceClassicEngine", true), expected);
-assert.eq(runWithEngine("trySbeRestricted", false), expected);
+assert.eq(runWithEngine("trySbeRestricted"), expected);
+assert.eq(runWithEngine("forceClassicEngine"), expected);
 
 MongoRunner.stopMongod(conn);

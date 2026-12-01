@@ -748,15 +748,10 @@ SbHashAggAccumulatorVector generateScalarAccumulators(StageBuilderState& state,
     SbHashAggAccumulatorVector accumulatorList;
     auto rootSlot = outputs.getResultObjIfExists();
 
-    bool enableSinglePurposeAccumulators = state.expCtx->getIfrContext()->getSavedFlagValue(
-        feature_flags::gFeatureFlagSbeAccumulators);
-
     for (const auto& accStmt : groupNode.accumulators) {
         AccumOp accOp(accStmt);
 
-        if (compact ||
-            (enableSinglePurposeAccumulators &&
-             accOp.canBuildSinglePurposeAccumulator(/*compact=*/false))) {
+        if (compact || accOp.canBuildSinglePurposeAccumulator(/*compact=*/false)) {
             SbSlot outSlot(state.slotId());
             SbSlot spillSlot(state.slotId());
             auto inputExpression =

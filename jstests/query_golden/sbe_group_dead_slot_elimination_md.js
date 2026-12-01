@@ -73,7 +73,6 @@ describe("Scalar group dead slot elimination", function () {
                             internalQueryFrameworkControl: "trySbeEngine",
                             featureFlagCostBasedRanker: false,
                             featureFlagSbeEfficientBoundaryMaterialization: true,
-                            featureFlagSbeAccumulators: true,
                             featureFlagSbeBlueprintRewrites: rewrites,
                             featureFlagSbeCompactHashAgg: false,
                             featureFlagSbeStreamingGroup: false,

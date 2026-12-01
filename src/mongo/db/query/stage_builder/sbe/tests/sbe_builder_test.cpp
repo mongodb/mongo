@@ -177,18 +177,14 @@ TEST_F(SbeStageBuilderTest, StreamingGroupEmitsGroupOnKeyChange) {
 TEST_F(SbeStageBuilderTest, StreamingGroupUsesCompactAccumulatorsRegardlessOfHashAggFlags) {
     for (bool compact : {false, true}) {
         unittest::ServerParameterGuard compactFlag("featureFlagSbeCompactHashAgg", compact);
-        for (bool singlePurpose : {false, true}) {
-            unittest::ServerParameterGuard accumulatorsFlag("featureFlagSbeAccumulators",
-                                                            singlePurpose);
-            // Non-clustered input distinguishes streaming from hash aggregation. Streaming
-            // accumulators use compact states regardless of the hash-aggregation feature flags.
-            assertStreamingGroupResults(
-                {fromjson("{a: 1, b: 2}"), fromjson("{a: 2, b: 3}"), fromjson("{a: 1, b: 4}")},
-                fromjson("{_id: '$a', s: {$sum: '$b'}, p: {$push: '$b'}, n: {$sum: 1}}"),
-                {fromjson("{_id: 1, s: 2, p: [2], n: 1}"),
-                 fromjson("{_id: 2, s: 3, p: [3], n: 1}"),
-                 fromjson("{_id: 1, s: 4, p: [4], n: 1}")});
-        }
+        // Non-clustered input distinguishes streaming from hash aggregation. Streaming accumulators
+        // use compact states regardless of the hash-aggregation feature flag.
+        assertStreamingGroupResults(
+            {fromjson("{a: 1, b: 2}"), fromjson("{a: 2, b: 3}"), fromjson("{a: 1, b: 4}")},
+            fromjson("{_id: '$a', s: {$sum: '$b'}, p: {$push: '$b'}, n: {$sum: 1}}"),
+            {fromjson("{_id: 1, s: 2, p: [2], n: 1}"),
+             fromjson("{_id: 2, s: 3, p: [3], n: 1}"),
+             fromjson("{_id: 1, s: 4, p: [4], n: 1}")});
     }
 }
 

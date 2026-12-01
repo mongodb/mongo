@@ -51,7 +51,6 @@ release:
   featureFlagImprovedDepsAnalysis: {}
   featureFlagMultiPlanLimiter: {}
   featureFlagSamplingCEKeystringEstimation: {}
-  featureFlagSbeAccumulators: {}
   featureFlagSbeNonLeadingMatch: {}
   featureFlagSbeTransformStages: {}
   featureFlagSbeUpgradeBinaryTrees: {}
