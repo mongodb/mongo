@@ -27,7 +27,7 @@ git clone --branch=v0.4.0-evergreen-master \
 # the jepsen_io_mongodb_branch expansion so the replica-set and sharded tasks
 # can pin different tags/branches; it defaults to the sharded feature branch
 # until that work is tagged.
-JEPSEN_IO_MONGODB_BRANCH="${jepsen_io_mongodb_branch:-v0.4.0}"
+JEPSEN_IO_MONGODB_BRANCH="${jepsen_io_mongodb_branch:-v0.4.1}"
 git clone --branch="${JEPSEN_IO_MONGODB_BRANCH}" \
     "https://x-access-token:${jepsen_io_github_token}@github.com/10gen/jepsen-io-mongodb.git" \
     jepsen/docker/control/mongodb
