@@ -1,0 +1,19 @@
+{
+  "name": "wiredtiger",
+  "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
+  "features": {
+    "unit-tests": {
+      "description": "Libraries used by unit testing",
+      "dependencies": [
+        "catch2"
+      ]
+    }
+  },
+  "overrides": [
+    {
+      "name": "catch2",
+      "version": "2.13.9",
+      "port-version": 1
+    }
+  ]
+}

@@ -26,7 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import wttest
+import wiredtiger, wttest
 from wtscenario import make_scenarios
 
 # Verify prefetch for in-memory databases is not allowed.
@@ -49,6 +49,14 @@ class test_prefetch03(wttest.WiredTigerTestCase):
         # and a message should be logged if the in-memory configuration is set.
         if 'in_memory=true' not in self.conn_cfg:
             self.reopen_conn(".", self.conn_cfg)
+            # With pre-fetching available, enabling it on the session works.
+            self.conn.open_session('prefetch=(enabled=true)').close()
         else:
             with self.expectedStdoutPattern('prefetch configuration is incompatible with in-memory configuration'):
                 self.reopen_conn(".", self.conn_cfg)
+            # The pre-fetch server startup re-parses the configuration after connection
+            # configuration forced pre-fetching off, so check the forcing held: enabling
+            # pre-fetching on the session must fail rather than silently succeed.
+            self.assertRaisesWithMessage(wiredtiger.WiredTigerError,
+                lambda: self.conn.open_session('prefetch=(enabled=true)'),
+                '/pre-fetching cannot be enabled for the session/')

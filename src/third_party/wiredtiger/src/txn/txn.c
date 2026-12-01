@@ -1155,7 +1155,9 @@ __txn_search_prepared_op(WT_SESSION_IMPL *session, WT_BTREE *btree, WT_ITEM *key
         *cursorp = NULL;
         if (cursor != NULL)
             WT_RET(cursor->close(cursor));
-        WT_RET(__wt_open_cursor(session, btree->dhandle->name, NULL, open_cursor_cfg, &cursor));
+        /* Resolve against the tree held by the transaction, even if its handle is outdated. */
+        session->dhandle = btree->dhandle;
+        WT_RET(__wt_curfile_open_from_handle(session, open_cursor_cfg, &cursor));
         *cursorp = cursor;
     }
 

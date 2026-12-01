@@ -34,11 +34,14 @@ from wtscenario import make_scenarios
 # A walk blocked on a stable prepared update, whose node then steps down, resumes from the key it
 # stopped at. The stable cursor is reopened on the follower's checkpoint like any other, which holds
 # no prepared update, so the walk returns the stopped key with its value from before the update.
+# Leaving the prepared transaction unresolved at demotion deliberately bypasses the write-drain
+# requirement; the supported sequence resolves it before demotion.
 @disagg_test_class
 class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     def conn_config(self):
-        return 'statistics=(all),precise_checkpoint=true,' \
-            'debug_mode=(disagg_stepdown_prepare=true),' \
+        debug_config = '' if self.resolve_before_demotion else \
+            'debug_mode=(disagg_stepdown_prepare=true),'
+        return 'statistics=(all),precise_checkpoint=true,' + debug_config + \
             'disaggregated=(role="leader",stepdown_write_mirroring=' + \
             str(self.write_mirroring).lower() + ')'
 
@@ -53,10 +56,18 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
         ('unmirrored', dict(write_mirroring=False)),
         ('mirrored', dict(write_mirroring=True)),
     ]
-    scenarios = make_scenarios(disagg_storages, directions, mirroring_modes)
+    resolution_times = [
+        ('before_demotion', dict(resolve_before_demotion=True)),
+        ('debug_after_demotion', dict(resolve_before_demotion=False)),
+    ]
+    scenarios = make_scenarios(disagg_storages, directions, mirroring_modes, resolution_times)
 
     test_name = __qualname__
     uri = f'layered:{test_name}'
+
+    def check_prepared_cleanup(self, session):
+        if not self.resolve_before_demotion:
+            self.assertEqual(session.rollback_transaction(), 0)
 
     def test_walk_blocked_across_step_down(self):
         self.set_global_ts(1, 1)
@@ -80,6 +91,8 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
             '/conflict with a prepared update/')
 
         self.set_step_down_ts(15)
+        if self.resolve_before_demotion:
+            prepare_session.rollback_transaction()
         self.complete_step_down(15)
 
         restore_before = self.get_stat(wiredtiger.stat.conn.layered_curs_restore_walk)
@@ -90,16 +103,11 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
             [('key20', 'v'), ('key30', 'v')] if self.forward else [('key20', 'v'), ('key10', 'v')])
         restore_after = self.get_stat(wiredtiger.stat.conn.layered_curs_restore_walk)
 
-        # Resetting releases the position, which pins the live stable table. Resolving a straddling
-        # prepared transaction on the follower is not supported yet (FIXME-WT-19187), so the
-        # rollback can be refused.
+        # Resetting releases the position, which pins the live stable table.
         cursor.reset()
         self.session.rollback_transaction()
         cursor.close()
-        try:
-            prepare_session.rollback_transaction()
-        except wiredtiger.WiredTigerError:
-            self.assertEqual(prepare_session.get_last_error()[1], wiredtiger.WT_CONFLICT_DISAGG)
+        self.check_prepared_cleanup(prepare_session)
         prepare_cursor.close()
         prepare_session.close()
         self.assertEqual(restore_after, restore_before + 1)
@@ -144,6 +152,8 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
         second.close()
 
         self.set_step_down_ts(32)
+        if self.resolve_before_demotion:
+            first.rollback_transaction()
         self.complete_step_down(32)
 
         returned = []
@@ -151,16 +161,11 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
             returned.append(cursor.get_key())
         self.assertEqual(returned, ['key4', 'key2'] if self.forward else ['key6', 'key8'])
 
-        # Resetting releases the position, which pins the live stable table. Resolving a straddling
-        # prepared transaction on the follower is not supported yet (FIXME-WT-19187), so the
-        # rollback can be refused.
+        # Resetting releases the position, which pins the live stable table.
         cursor.reset()
         self.session.rollback_transaction()
         cursor.close()
-        try:
-            first.rollback_transaction()
-        except wiredtiger.WiredTigerError:
-            self.assertEqual(first.get_last_error()[1], wiredtiger.WT_CONFLICT_DISAGG)
+        self.check_prepared_cleanup(first)
         first_cursor.close()
         first.close()
 

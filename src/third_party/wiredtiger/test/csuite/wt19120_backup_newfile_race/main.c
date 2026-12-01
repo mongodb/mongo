@@ -71,7 +71,7 @@ on_alarm(int signo)
     static const char msg[] = "backup cursor open did not return\n";
 
     (void)signo;
-    (void)write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    testutil_ignore_ret(write(STDERR_FILENO, msg, sizeof(msg) - 1));
     _exit(EXIT_FAILURE);
 }
 

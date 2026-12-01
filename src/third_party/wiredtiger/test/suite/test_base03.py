@@ -26,6 +26,7 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
+import unittest
 import wttest
 
 # Cursor operations
@@ -53,6 +54,9 @@ class test_base03(wttest.WiredTigerTestCase):
         """
         try:
             self.session.create(name, args)
+        except unittest.SkipTest:
+            # A hook can skip the test from inside the create call, which is not an error.
+            raise
         except:
             print('**** ERROR in session.create("' + name + '","' + args + '") ***** ')
             raise

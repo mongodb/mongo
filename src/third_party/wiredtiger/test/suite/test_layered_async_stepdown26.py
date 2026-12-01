@@ -394,9 +394,6 @@ class test_layered_async_stepdown26_search(LayeredStepdownMixin, wttest.WiredTig
         finally:
             self.session.rollback_transaction()
             cursor.close()
-            try:
-                prepared.rollback_transaction()
-            except wiredtiger.WiredTigerError:
-                self.assertEqual(prepared.get_last_error()[1], wiredtiger.WT_CONFLICT_DISAGG)
+            self.assertEqual(prepared.rollback_transaction(), 0)
             prepare_cursor.close()
             prepared.close()
