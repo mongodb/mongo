@@ -62,10 +62,11 @@ std::string provenanceToString(SessionCatalog::Provenance provenance) {
 static constexpr size_t kMinAutoPartitions = 1;
 static constexpr size_t kMaxAutoPartitions = 64;
 
-// Auto-sizes from the cores this process may use when 'sessionCatalogPartitions' is 0.
-size_t computeNumPartitions() {
-    if (gSessionCatalogPartitions > 0) {
-        return static_cast<size_t>(gSessionCatalogPartitions);
+}  // namespace
+
+size_t SessionCatalog::computeNumPartitions(int& numPartitionsParameter) {
+    if (numPartitionsParameter > 0) {
+        return static_cast<size_t>(numPartitionsParameter);
     }
 
     const auto numPartitions =
@@ -74,14 +75,12 @@ size_t computeNumPartitions() {
                    kMaxAutoPartitions);
 
     // So getParameter reports the partitions in use rather than 0.
-    gSessionCatalogPartitions = static_cast<int>(numPartitions);
+    numPartitionsParameter = static_cast<int>(numPartitions);
 
     return numPartitions;
 }
 
-}  // namespace
-
-SessionCatalog::SessionCatalog() : _partitions(computeNumPartitions()) {
+SessionCatalog::SessionCatalog() : _partitions(computeNumPartitions(gSessionCatalogPartitions)) {
     for (size_t i = 0; i < _partitions.size(); ++i) {
         const auto label = fmt::format("partition_{}", i);
         ObservableMutexRegistry::get().add(
@@ -460,10 +459,12 @@ bool SessionCatalog::getDisallowNewTransactions() {
     return _disallowNewTransactions.load();
 }
 
+size_t SessionCatalog::computePartitionIndex(const LogicalSessionId& lsid, size_t numPartitions) {
+    return UUID::Hash{}(lsid.getId()) % numPartitions;
+}
+
 SessionCatalog::Partition& SessionCatalog::_partitionFor(const LogicalSessionId& lsid) {
-    // Hash only the 'id' component, which parent and child sessions share, so a whole session
-    // family maps to one partition without materializing the parent lsid.
-    return _partitions[UUID::Hash{}(lsid.getId()) % _partitions.size()];
+    return _partitions[computePartitionIndex(lsid, _partitions.size())];
 }
 
 SessionCatalog::Partition::Locked SessionCatalog::_lockPartition(const LogicalSessionId& lsid) {

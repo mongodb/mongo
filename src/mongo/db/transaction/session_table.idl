@@ -1,0 +1,23 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+# Server parameters for the in-memory session table.
+
+global:
+    cpp_namespace: "mongo"
+    mod_visibility: private
+
+server_parameters:
+    sessionTablePartitions:
+        description: >-
+            Number of partitions the in-memory session table is split into, at most 1024. Any
+            value up to that is used as given. 0, the default, sizes it at twice the number of
+            cores available to the process, capped at 64.
+        set_at: startup
+        cpp_vartype: int
+        cpp_varname: gSessionTablePartitions
+        default: 0
+        validator:
+            gte: 0
+            lte: 1024
+        redact: false

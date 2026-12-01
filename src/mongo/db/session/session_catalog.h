@@ -49,6 +49,16 @@ inline const void*& heldPartition() {
     thread_local const void* held = nullptr;
     return held;
 }
+
+/**
+ * The session table partition which the calling thread currently holds, or null. A thread may
+ * lock a session table partition while it holds a catalog partition, but must not lock a catalog
+ * partition or a second table partition while it holds a table partition. Debug builds check both.
+ */
+inline const void*& heldTablePartition() {
+    thread_local const void* held = nullptr;
+    return held;
+}
 }  // namespace session_catalog_detail
 
 /**
@@ -137,6 +147,21 @@ public:
 
     SessionCatalog();
     ~SessionCatalog();
+
+    /**
+     * Returns the partition count that 'numPartitionsParameter', a startup parameter, sets. Any
+     * positive value is used as given. 0 means twice the number of cores available to the
+     * process, between 1 and 64; that count is then stored in 'numPartitionsParameter', so
+     * getParameter reports the partitions in use rather than 0.
+     */
+    static size_t computeNumPartitions(int& numPartitionsParameter);
+
+    /**
+     * Returns the index, below 'numPartitions', of the partition that holds 'lsid'. It hashes only
+     * the lsid's 'id', which a parent session shares with its internal child sessions, so a whole
+     * session family maps to one partition.
+     */
+    static size_t computePartitionIndex(const LogicalSessionId& lsid, size_t numPartitions);
 
     /**
      * Retrieves the session transaction table associated with the service or operation context.
@@ -338,7 +363,8 @@ private:
         template <typename P>
         class LockedImpl {
         public:
-            explicit LockedImpl(P& partition) : _lock(partition._mutex), _partition(&partition) {
+            explicit LockedImpl(P& partition)
+                : _lock(_checkLockOrder(partition._mutex)), _partition(&partition) {
                 _prevHeld = std::exchange(session_catalog_detail::heldPartition(), &partition);
             }
 
@@ -362,6 +388,15 @@ private:
             }
 
         private:
+            // Runs before '_lock' locks 'mutex', so the check fires instead of a deadlock.
+            static ObservableMutex<std::mutex>& _checkLockOrder(
+                ObservableMutex<std::mutex>& mutex) {
+                dassert(!session_catalog_detail::heldTablePartition(),
+                        "Locked a session catalog partition while holding a session table "
+                        "partition");
+                return mutex;
+            }
+
             std::unique_lock<ObservableMutex<std::mutex>> _lock;
             P* _partition;
             const void* _prevHeld;

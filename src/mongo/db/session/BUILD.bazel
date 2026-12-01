@@ -122,6 +122,18 @@ idl_generator(
     ],
 )
 
+mongo_cc_library(
+    name = "session_txn_record",
+    srcs = [
+        ":session_txn_record_gen",
+    ],
+    deps = [
+        "//src/mongo/db:server_base",
+        "//src/mongo/db/replicated_fast_count:durable_size_metadata_idl",
+        "//src/mongo/idl:idl_parser",
+    ],
+)
+
 idl_generator(
     name = "session_catalog_gen",
     src = "session_catalog.idl",
@@ -258,12 +270,12 @@ mongo_cc_library(
         "session_catalog_mongod.cpp",
         "session_txn_record_helpers.cpp",
         ":internal_transactions_reap_service_gen",
-        ":session_txn_record_gen",
     ],
     deps = [
         ":kill_sessions",
         ":logical_session_id_helpers",
         ":session_catalog",
+        ":session_txn_record",
         "//src/mongo/db:dbdirectclient",
         "//src/mongo/db:internal_transactions_feature_flag",
         "//src/mongo/db:server_base",

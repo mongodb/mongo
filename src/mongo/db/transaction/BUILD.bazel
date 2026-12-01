@@ -141,6 +141,45 @@ mongo_cc_library(
     ],
 )
 
+idl_generator(
+    name = "session_table_gen",
+    src = "session_table.idl",
+)
+
+mongo_cc_library(
+    name = "session_table",
+    srcs = [
+        "session_table.cpp",
+        ":session_table_gen",
+    ],
+    deps = [
+        "//src/mongo/db:server_base",
+        "//src/mongo/db/replicated_fast_count:durable_size_metadata_idl",
+        "//src/mongo/db/session:session_catalog",
+        "//src/mongo/db/session:session_txn_record",
+        "//src/mongo/util/tracking",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "session_table_test",
+    srcs = [
+        "session_table_test.cpp",
+    ],
+    tags = [
+        "mongo_unittest_second_group",
+    ],
+    deps = [
+        ":session_table",
+        "//src/mongo/db:server_base",
+        "//src/mongo/db/replicated_fast_count:durable_size_metadata_idl",
+        "//src/mongo/db/session:logical_session_id_helpers",
+        "//src/mongo/db/session:session_catalog",
+        "//src/mongo/db/session:session_txn_record",
+        "//src/mongo/util:processinfo",
+    ],
+)
+
 mongo_cc_unit_test(
     name = "db_transaction_test",
     srcs = [
