@@ -238,6 +238,36 @@ class SelectionTest(unittest.TestCase):
         server = next(check for check in selected.checks if check.spec.check_id == "bazel.server")
         self.assertEqual(server.spec.phase, CheckPhase.PREFLIGHT_SERIAL)
 
+    def test_format_also_formats_aspio_java_files(self):
+        selected = select_checks(
+            (
+                CandidateFile(
+                    "src/mongo/db/modules/enterprise/src/streams/aspio/src/main/java/Service.java",
+                    ChangeStatus.MODIFIED,
+                ),
+            ),
+            groups=["format"],
+        )
+        self.assertIn(
+            "format.aspio-java-format", {check.spec.check_id for check in selected.checks}
+        )
+
+    def test_aspio_java_files_select_the_formatting_check(self):
+        cases = {
+            "src/mongo/db/modules/enterprise/src/streams/aspio/src/main/java/Service.java": True,
+            "monguard/driver_tests/java/Test.java": False,
+            "src/mongo/db/modules/enterprise/src/streams/exec/planner.cpp": False,
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                selected = select_checks(
+                    (CandidateFile(path, ChangeStatus.MODIFIED),), groups=["lint"]
+                )
+                self.assertEqual(
+                    "lint.aspio-java-format" in {check.spec.check_id for check in selected.checks},
+                    expected,
+                )
+
     def test_lint_always_checks_formatter_version_pin(self):
         selected = select_checks(
             (CandidateFile("README.md", ChangeStatus.MODIFIED),), groups=["lint"]
@@ -596,6 +626,48 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual(
                     tool_args,
                     ["--origin-branch", requested, "--expansions-file", "../expansions.yml"],
+                )
+
+    @mock.patch.object(adapters.platform, "machine", return_value="x86_64")
+    @mock.patch.object(adapters.platform, "system", return_value="Linux")
+    @mock.patch.object(adapters, "run_subprocess", return_value=RunOutcome(0))
+    def test_aspio_java_format_checks_or_fixes_matched_files(self, run, _system, _machine):
+        context = _context(Path("."), ())
+        for fix, expected in ((False, ["A.java"]), (True, ["--fix", "A.java"])):
+            with self.subTest(fix=fix):
+                context.fix = fix
+                adapters.run_aspio_java_format(context, ("A.java",))
+                command = run.call_args.args[0]
+                self.assertIn("//buildscripts:aspio_java_format", command)
+                self.assertEqual(command[command.index("--") + 1 :], expected)
+        context.fix = False
+        context.all_files = True
+        adapters.run_aspio_java_format(context, ("A.java",))
+        self.assertNotIn("--", run.call_args.args[0])
+
+    @mock.patch.object(adapters.platform, "machine", return_value="AMD64")
+    @mock.patch.object(adapters.platform, "system", return_value="Windows")
+    @mock.patch.object(adapters, "run_subprocess", return_value=RunOutcome(0))
+    def test_aspio_java_format_runs_on_windows_x86_64(self, run, _system, _machine):
+        context = _context(Path("."), ())
+        result = adapters.run_aspio_java_format(context, ("A.java",))
+        self.assertEqual(result.returncode, 0)
+        self.assertIsNone(result.skipped_reason)
+        self.assertIn("//buildscripts:aspio_java_format", run.call_args.args[0])
+
+    def test_aspio_java_format_skips_hosts_without_a_native_formatter(self):
+        context = _context(Path("."), ())
+        for system, machine in (("Windows", "ARM64"), ("Darwin", "x86_64"), ("Linux", "s390x")):
+            with (
+                self.subTest(system=system, machine=machine),
+                mock.patch.object(adapters.platform, "system", return_value=system),
+                mock.patch.object(adapters.platform, "machine", return_value=machine),
+            ):
+                result = adapters.run_aspio_java_format(context, ("A.java",))
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(
+                    result.skipped_reason,
+                    f"google-java-format has no native build for {system} {machine}",
                 )
 
     def test_formatter_version_pin_skips_unsupported_hosts(self):

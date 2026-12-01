@@ -417,6 +417,37 @@ def run_streams_coverage(context: CheckContext, files: tuple[str, ...]) -> RunOu
     return _run_lint_stage(context, files, "streams-coverage")
 
 
+# Mirrors URLS_MAP in bazel/format/google_java_format.bzl: the platforms for which
+# google-java-format publishes a native build.
+_GOOGLE_JAVA_FORMAT_PLATFORMS = frozenset(
+    {
+        ("Linux", "x86_64"),
+        ("Linux", "amd64"),
+        ("Linux", "aarch64"),
+        ("Linux", "arm64"),
+        ("Darwin", "arm64"),
+        ("Windows", "amd64"),
+    }
+)
+
+
+def run_aspio_java_format(context: CheckContext, files: tuple[str, ...]) -> RunOutcome:
+    system, machine = platform.system(), platform.machine()
+    if (system, machine.lower()) not in _GOOGLE_JAVA_FORMAT_PLATFORMS:
+        return RunOutcome(
+            0, skipped_reason=f"google-java-format has no native build for {system} {machine}"
+        )
+    if not context.all_files and not files:
+        return RunOutcome(0, skipped_reason="no existing matched files to check")
+    tool_args = ["--fix"] if context.fix else []
+    if not context.all_files:
+        tool_args.extend(files)
+    return run_subprocess(
+        _bazel_run_command(context, "//buildscripts:aspio_java_format", tool_args),
+        cwd=context.repo_root,
+    )
+
+
 def run_markdown_links(context: CheckContext, files: tuple[str, ...]) -> RunOutcome:
     return _run_lint_stage(context, files, "markdown-links")
 

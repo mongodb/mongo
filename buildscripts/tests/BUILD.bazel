@@ -632,6 +632,13 @@ py_test(
 )
 
 py_test(
+    name = "test_aspio_java_format",
+    srcs = ["test_aspio_java_format.py"],
+    visibility = ["//visibility:public"],
+    deps = ["//buildscripts:aspio_java_format"],
+)
+
+py_test(
     name = "test_lint_backports_required_multiversion",
     srcs = ["test_lint_backports_required_multiversion.py"],
     visibility = ["//visibility:public"],

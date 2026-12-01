@@ -732,6 +732,18 @@ py_binary(
 )
 
 py_binary(
+    name = "aspio_java_format",
+    srcs = ["aspio_java_format.py"],
+    args = [
+        "--google-java-format",
+        "$(location @google_java_format//:google-java-format)",
+    ],
+    data = ["@google_java_format//:google-java-format"],
+    main = "aspio_java_format.py",
+    visibility = ["//visibility:public"],
+)
+
+py_binary(
     name = "yamllinters",
     srcs = [
         "coverity_linter.py",
