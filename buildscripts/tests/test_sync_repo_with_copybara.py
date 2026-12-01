@@ -5204,6 +5204,60 @@ class TestBlockedBranches(CopybaraTestCase):
 
 
 class TestMainWorkflow(CopybaraTestCase):
+    def test_main_skips_config_head_mismatch_only_on_waterfall(self):
+        runner = sync_repo_with_copybara
+        for requester in ("commit", "ad_hoc"):
+            with self.subTest(requester=requester), repo_temp_directory() as tmpdir:
+                expansions = {
+                    "project": runner.EXPECTED_EVERGREEN_PROJECT,
+                    "requester": requester,
+                    "task_id": "copybara-task",
+                }
+                argv = ["sync_repo_with_copybara.py", "--workflow=prod", "--branches=master"]
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch.object(runner.os, "getcwd", return_value=tmpdir),
+                    patch.object(runner, "read_config_file", return_value=expansions),
+                    patch.object(
+                        runner,
+                        "get_copybara_tokens",
+                        return_value={
+                            runner.SOURCE_REPO_URL: "source-token",
+                            runner.PUBLIC_GITHUB_APP_REPO_URL: "public-token",
+                        },
+                    ),
+                    patch.object(runner, "get_remote_branch_head", return_value="old-head"),
+                    patch.object(runner, "run_git_remote_command"),
+                    patch.object(runner, "run_command", side_effect=["", "new-head\n"]),
+                    patch.object(runner, "pull_copybara_image") as mock_pull_image,
+                    patch.object(runner, "get_evergreen_api") as mock_get_api,
+                    redirect_stdout(io.StringIO()) as output,
+                ):
+                    if requester == "commit":
+                        send_slack = mock_get_api.return_value.send_slack_message
+                        send_slack.side_effect = [RuntimeError("unavailable"), None]
+                        self.assertIsNone(runner.main())
+                        self.assertEqual(
+                            [send.kwargs["target"] for send in send_slack.call_args_list],
+                            ["#devprod-build-automation", "#devprod-server-copybara"],
+                        )
+                        for send in send_slack.call_args_list:
+                            message = send.kwargs["msg"]
+                            self.assertIn("Copybara sync skipped", message)
+                            self.assertIn(
+                                "resolved new-head, expected latest master HEAD old-head", message
+                            )
+                            self.assertIn("https://spruce.mongodb.com/task/copybara-task", message)
+                        self.assertIn(
+                            "Could not send Copybara Slack notification", output.getvalue()
+                        )
+                    else:
+                        with self.assertRaises(SystemExit) as failure:
+                            runner.main()
+                        self.assertEqual(failure.exception.code, 1)
+                        mock_get_api.assert_not_called()
+                    mock_pull_image.assert_not_called()
+
     @patch("buildscripts.copybara.sync_repo_with_copybara.run_command")
     def test_pulls_published_copybara_image(self, mock_run_command):
         sync_repo_with_copybara.pull_copybara_image()
