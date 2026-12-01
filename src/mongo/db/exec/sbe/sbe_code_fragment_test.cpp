@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <ostream>
+#include <string>
 #include <utility>
 
 namespace mongo::sbe {
@@ -21,7 +22,7 @@ public:
     SBECodeFragmentTest() : GoldenSBETestFixture() {}
 
     // Pretty prints 'code', executes it, and pretty prints the result.
-    void runTest(const vm::CodeFragment& code) {
+    value::TagValueMaybeOwned runTest(const vm::CodeFragment& code) {
         std::ostream& os = gctx->outStream();
 
         printCodeFragment(code);
@@ -32,6 +33,7 @@ public:
         os << "-- RESULT:" << std::endl;
         makeValuePrinter(os).writeValueToStream(res.tag(), res.value());
         os << std::endl << std::endl;
+        return res;
     }
 
     // Pretty prints 'code' without attempting to execute it.
@@ -617,6 +619,37 @@ TEST_F(SBECodeFragmentTest, AppendMakeOwn) {
 
         runTest(code);
     }
+}
+
+// Regression test for SERVER-140026: makeOwn on a non-moveable frame variable that is already owned
+// transfers ownership to the pushed copy; the frame slot must not be left as an alias of the
+// released value, otherwise a later read of the variable is a use-after-free.
+TEST_F(SBECodeFragmentTest, MakeOwnOnOwnedFrameVarDoesNotLeaveDanglingAlias) {
+    const std::string str = "one not too short string, so that it is heap allocated";
+    auto strValue = value::makeBigString(str);
+    value::TagValueOwned strOwned = value::TagValueOwned::fromRaw(strValue);
+    FrameId frameId = 10;
+
+    vm::CodeFragment code;
+    code.declareFrame(frameId);
+    // Slot 0 of the frame holds an owned heap value (like the result of a $cond bound by $let).
+    code.appendConstVal(strValue.first, strValue.second);
+    code.appendMakeOwn({});
+
+    // Not the last use of the variable, so it is not moved from: moveFrom == false.
+    code.appendMakeOwn({0, false, frameId});
+    // The consumer releases the owned value.
+    code.appendPop();
+
+    // Next use of the variable.
+    code.appendLocalVal(frameId, 0, false);
+    code.removeFrame(frameId);
+    code.appendSwapAndPop(1);
+
+    auto res = runTest(code);
+
+    ASSERT_TRUE(value::isString(res.tag()));
+    ASSERT_EQ(value::getStringView(res.tag(), res.value()), str);
 }
 
 TEST_F(SBECodeFragmentTest, DeclareFrameNotEmptyStack) {

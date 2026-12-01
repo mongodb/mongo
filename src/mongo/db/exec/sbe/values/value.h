@@ -287,7 +287,7 @@ inline constexpr bool isCollatableType(TypeTags tag) noexcept {
 }
 
 inline constexpr bool isShallowType(TypeTags tag) noexcept {
-    return tag <= TypeTags::EndOfShallowTypeTags;
+    return tag <= TypeTags::EndOfShallowTypeTags || tag == TypeTags::bsonUndefined;
 }
 
 inline constexpr BSONType tagToType(TypeTags tag) noexcept {

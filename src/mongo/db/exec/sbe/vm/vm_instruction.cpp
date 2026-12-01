@@ -489,18 +489,10 @@ void ByteCode::runInternal(const CodeFragment* code,
     INSTRUCTION(makeOwn) {
         auto [popParam, moveFromParam, offsetParam] =
             Instruction::Parameter::decodeParam(pcPointer);
-        auto [owned, tag, val] = moveFromStack(offsetParam);
-        if (!owned) {
-            // Value is not owned, make a copy.
-            std::tie(tag, val) = value::copyValue(tag, val);
-        }
-        // Pop the stack entry if required, otherwise invalidate it to avoid the error
-        // "swapping stack entries containing the same value".
-        if (popParam) {
-            popStack();
-        } else {
-            setTagToNothing(offsetParam);
-        }
+
+        auto [tag, val] =
+            getMaybeOwnedFromStack(offsetParam, popParam).moveToOwned().releaseToRaw();
+
         pushStack(true, tag, val);
     }
     DISPATCH();

@@ -23,6 +23,8 @@ last-patch:
   all:
     - test_file: jstests/aggregation/expressions/comparison_missing_and_key_values.js
       ticket: SERVER-131544
+    - test_file: jstests/aggregation/expressions/cond.js
+      ticket: SERVER-140026
     - test_file: jstests/aggregation/optimization/do_not_push_match_past_rename_onto_dotted_path.js
       ticket: SERVER-132414
     - test_file: jstests/aggregation/sources/lookup/lookup_large_documents.js
@@ -172,6 +174,8 @@ last-continuous:
       ticket: SERVER-129785
     - test_file: jstests/aggregation/expressions/comparison_missing_and_key_values.js
       ticket: SERVER-131544
+    - test_file: jstests/aggregation/expressions/cond.js
+      ticket: SERVER-140026
     - test_file: jstests/aggregation/expressions/const_literal_bindata_restricted_subtypes.js
       ticket: SERVER-129785
     - test_file: jstests/aggregation/expressions/convert_bindata_restricted_subtypes.js
@@ -405,6 +409,8 @@ last-lts:
       ticket: SERVER-129785
     - test_file: jstests/aggregation/expressions/comparison_missing_and_key_values.js
       ticket: SERVER-131544
+    - test_file: jstests/aggregation/expressions/cond.js
+      ticket: SERVER-140026
     - test_file: jstests/aggregation/expressions/const_literal_bindata_restricted_subtypes.js
       ticket: SERVER-129785
     - test_file: jstests/aggregation/expressions/convert_bindata_restricted_subtypes.js

@@ -1,0 +1,13 @@
+# Golden test output of SBECodeFragmentTest/MakeOwnOnOwnedFrameVarDoesNotLeaveDanglingAlias
+-- CODE:
+[0x0000-0x001a] stackSize: 1, maxStackSize: 2
+0x0000: pushConstVal(value: "one not too short string, so that it is heap allocated");
+0x000a: makeOwn(popParam: 1, moveFromParam: 1, offsetParam: 0);
+0x000c: makeOwn(popParam: 0, moveFromParam: 0, offsetParam: 0);
+0x0012: pop();
+0x0013: pushLocalVal(arg: 0);
+0x0018: swapAndPop(arg: 1);
+
+-- RESULT:
+"one not too short string, so that it is heap allocated"
+

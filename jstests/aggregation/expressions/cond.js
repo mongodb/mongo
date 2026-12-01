@@ -85,3 +85,28 @@ assert.eq(
         ])
         .map((doc) => doc.meal),
 );
+
+assert(coll.drop());
+for (let i = 0; i < 20; ++i) coll.insert({_id: i, x: i % 5});
+assert.eq(
+    coll
+        .aggregate([
+            {
+                $project: {
+                    r: {
+                        $let: {
+                            vars: {v: {$cond: [{$gte: ["$x", 0]}, {$gt: ["$x", 2]}, "$$REMOVE"]}},
+                            in: {$cond: ["$$v", {$not: ["$$v"]}, "else"]},
+                        },
+                    },
+                },
+            },
+            {$group: {_id: "$r", c: {$sum: 1}}},
+            {$sort: {_id: 1}},
+        ])
+        .toArray(),
+    [
+        {_id: "else", c: 12},
+        {_id: false, c: 8},
+    ],
+);
