@@ -9,12 +9,15 @@
 #include "mongo/db/curop.h"
 #include "mongo/db/service_context_d_test_fixture.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
+#include "mongo/db/shard_role/lock_manager/locker.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/storage/storage_engine_test_fixture.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/platform/compiler.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/concurrency/notification.h"
+#include "mongo/util/time_support.h"
 
 #include <string>
 #include <vector>
@@ -967,20 +970,15 @@ TEST_F(CollectionMarkersTest, SamplingWorksWithTruncate) {
         opCtx.get(), coll->getRecordStore(), &mockTickSource, {Milliseconds(0)});
 
     // Synchronize to avoid sampling the collection before the yield thread is ready.
-    std::mutex waitingMutex;
-    std::unique_lock waitingLock(waitingMutex);
-    stdx::condition_variable waitingCv;
+    Notification<Locker*> lockerReady;
 
     Atomic<bool> hasYielded(false);
-    stdx::thread yieldNotifier([this, &collNs, &hasYielded, &waitingCv, &waitingMutex] {
+    stdx::thread yieldNotifier([this, &collNs, &hasYielded, &lockerReady] {
         ThreadClient client(getServiceContext()->getService());
         auto innerOpCtx = cc().makeOperationContext();
         auto opCtx = innerOpCtx.get();
 
-        {
-            std::unique_lock readyLock(waitingMutex);
-        }
-        waitingCv.notify_one();
+        lockerReady.set(shard_role_details::getLocker(opCtx));
 
         // We won't be able to acquire the write lock until the read yields.
         AutoGetCollection coll(opCtx, collNs, MODE_X);
@@ -991,8 +989,11 @@ TEST_F(CollectionMarkersTest, SamplingWorksWithTruncate) {
         hasYielded.store(true);
     });
 
-    waitingCv.wait(waitingLock);
-    opCtx->sleepFor(Milliseconds{1});
+    // Wait until the writer is queued on the lock, so the first yield lets it through.
+    auto locker = lockerReady.get();
+    while (!locker->getWaitingResource().isValid()) {
+        sleepmillis(1);
+    }
 
     // When we truncate underneath the random cursor it will return nullopt.
     EXPECT_FALSE(hasYielded.load());
@@ -1021,20 +1022,15 @@ TEST_F(CollectionMarkersTest, ScanningWorksWithTruncate) {
         opCtx.get(), coll->getRecordStore(), &mockTickSource, {Milliseconds(0)});
 
     // Synchronize to avoid scanning the collection before the yield thread is ready.
-    std::mutex waitingMutex;
-    std::unique_lock waitingLock(waitingMutex);
-    stdx::condition_variable waitingCv;
+    Notification<Locker*> lockerReady;
 
     Atomic<bool> hasYielded(false);
-    stdx::thread yieldNotifier([this, &collNs, &hasYielded, &waitingCv, &waitingMutex] {
+    stdx::thread yieldNotifier([this, &collNs, &hasYielded, &lockerReady] {
         ThreadClient client(getServiceContext()->getService());
         auto innerOpCtx = cc().makeOperationContext();
         auto opCtx = innerOpCtx.get();
 
-        {
-            std::unique_lock readyLock(waitingMutex);
-        }
-        waitingCv.notify_one();
+        lockerReady.set(shard_role_details::getLocker(opCtx));
 
         // We won't be able to acquire the write lock until the read yields.
         AutoGetCollection coll(opCtx, collNs, MODE_X);
@@ -1045,8 +1041,11 @@ TEST_F(CollectionMarkersTest, ScanningWorksWithTruncate) {
         hasYielded.store(true);
     });
 
-    waitingCv.wait(waitingLock);
-    opCtx->sleepFor(Milliseconds{1});
+    // Wait until the writer is queued on the lock, so the first yield lets it through.
+    auto locker = lockerReady.get();
+    while (!locker->getWaitingResource().isValid()) {
+        sleepmillis(1);
+    }
 
     // When we truncate underneath the random cursor it will return nullopt.
     EXPECT_FALSE(hasYielded.load());
