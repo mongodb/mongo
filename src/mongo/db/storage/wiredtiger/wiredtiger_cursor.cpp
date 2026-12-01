@@ -57,7 +57,7 @@ WiredTigerCursor::WiredTigerCursor(Params params,
     const char* configStr = nullptr;
 
     // If we have uncommon cursor options, use a costlier string builder.
-    if (params.readOnce || params.random || params.sizeStats) {
+    if (params.readOnce || params.random || params.sizeStats || params.blindRemove) {
         str::stream builder;
         if (params.readOnce) {
             builder << "read_once=true,";
@@ -69,6 +69,10 @@ WiredTigerCursor::WiredTigerCursor(Params params,
 
         if (params.sizeStats) {
             builder << "debug=(size_stats=true),";
+        }
+
+        if (params.blindRemove) {
+            builder << "blind_remove=true,";
         }
 
         // Add this option last as the string does not have a trailing comma.

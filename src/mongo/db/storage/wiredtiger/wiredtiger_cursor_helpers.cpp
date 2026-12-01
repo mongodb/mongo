@@ -8,10 +8,13 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/admission/write_throttler_admission_context.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/rss/replicated_storage_service.h"
+#include "mongo/db/storage/storage_options.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options_gen.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_recovery_unit.h"
 #include "mongo/platform/compiler.h"
 #include "mongo/platform/random.h"
+#include "mongo/util/assert_util.h"
 #include "mongo/util/stacktrace.h"
 #include "mongo/util/testing_proctor.h"
 
@@ -89,6 +92,9 @@ int wiredTigerCursorUpdate(WiredTigerRecoveryUnit& ru, WT_CURSOR* cursor) {
 }
 
 int wiredTigerCursorRemove(WiredTigerRecoveryUnit& ru, WT_CURSOR* cursor) {
+    dassert(!(cursor->flags & WT_CURSTD_BLIND_REMOVE) ||
+                canUseBlindRemove(ru.getOperationContext()),
+            "Illegal use of a blind_remove cursor");
     int ret = cursor->remove(cursor);
     if (MONGO_likely(ret == 0)) {
         ru.setTxnModified();
@@ -121,6 +127,18 @@ bool chooseBlindWriteOverwrite(bool defaultOverwrite,
         return false;
     }
     return prng.trueWithProbability(ratio);
+}
+
+bool chooseBlindRemove(OperationContext* opCtx) {
+    return gWiredTigerBlindRemoveEnabled.load() && canUseBlindRemove(opCtx);
+}
+
+bool canUseBlindRemove(OperationContext* opCtx) {
+    if (storageGlobalParams.magicRestore || !opCtx || opCtx->isEnforcingConstraints()) {
+        return false;
+    }
+    auto& provider = rss::ReplicatedStorageService::get(opCtx).getPersistenceProvider();
+    return provider.shouldUseBlindWriteWhenSafe(opCtx);
 }
 
 namespace {

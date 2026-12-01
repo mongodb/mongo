@@ -10,6 +10,7 @@
 
 namespace mongo {
 
+class OperationContext;
 class PseudoRandom;
 
 // Helper functions that wrap around their respective WT_CURSOR data modification calls. These are
@@ -32,5 +33,19 @@ int wiredTigerCursorRemove(WiredTigerRecoveryUnit&, WT_CURSOR* cursor);
 bool chooseBlindWriteOverwrite(bool defaultOverwrite,
                                bool providerAllowsBlindWrite,
                                PseudoRandom& prng);
+
+/**
+ * Returns true if a remove should open its cursor with `blind_remove`: wiredTigerBlindRemoveEnabled
+ * is true and canUseBlindRemove() holds.
+ */
+bool chooseBlindRemove(OperationContext* opCtx);
+
+/**
+ * Returns true if 'opCtx' may use a `blind_remove` cursor: the node is not in point-in-time
+ * restore, the operation does not enforce constraints, and the persistence provider allows blind
+ * writes. Follower oplog application is the main such case. Ignores wiredTigerBlindRemoveEnabled,
+ * which can be turned off after the cursor is opened.
+ */
+bool canUseBlindRemove(OperationContext* opCtx);
 
 }  // namespace mongo

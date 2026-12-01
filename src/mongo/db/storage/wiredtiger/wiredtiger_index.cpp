@@ -332,14 +332,12 @@ void WiredTigerIndex::unindex(OperationContext* opCtx,
 
     auto& wtRu = WiredTigerRecoveryUnit::get(ru);
 
-    auto& pp = rss::ReplicatedStorageService::get(opCtx).getPersistenceProvider();
-    // TODO(SERVER-137754): Open this cursor with blind_remove when wiredTigerBlindRemoveEnabled
-    // allows it. Overwrite does not change WT_CURSOR::remove, so this sampling no longer skips the
-    // stable-table lookup; the remove still checks whether the key exists.
-    const bool allowOverwrite = chooseBlindWriteOverwrite(/*defaultOverwrite=*/false,
-                                                          pp.shouldUseBlindWriteWhenSafe(opCtx),
-                                                          opCtx->getClient()->getPrng());
-    auto cursorParams = getWiredTigerCursorParams(wtRu, _container.tableId(), allowOverwrite);
+    auto cursorParams =
+        getWiredTigerCursorParams(wtRu, _container.tableId(), /*allowOverwrite=*/false);
+    // An old-format unique index may hold the key in an older format. Its remove tries the new
+    // format first and, on WT_NOTFOUND, retries with the old one. A blind remove does not return
+    // WT_NOTFOUND, which would skip that retry.
+    cursorParams.blindRemove = !hasOldFormatVersion() && chooseBlindRemove(opCtx);
     WiredTigerCursor curwrap(std::move(cursorParams), _container.uri(), *wtRu.getSession());
     wtRu.assertInActiveTxn();
     WT_CURSOR* c = curwrap.get();

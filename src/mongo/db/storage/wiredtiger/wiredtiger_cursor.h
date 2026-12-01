@@ -39,6 +39,9 @@ public:
         // the summary when the scan completes. Requires an ordered walk, so it is incompatible with
         // 'random'.
         bool sizeStats{false};
+        // When 'true', opens the cursor with `blind_remove`, so a remove will succeed whether or
+        // not the key exists.
+        bool blindRemove{false};
     };
 
     /**
