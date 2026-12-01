@@ -890,6 +890,170 @@ INSTANTIATE_TEST_SUITE_P(NullValueSorterWrites,
                          testing::Values(ContainerWriterMode::Single, ContainerWriterMode::Batched),
                          testing::PrintToStringParamName{});
 
+/**
+ * A sorter key whose serialized size is controlled by the test: a 4 byte length prefix followed by
+ * 'payloadSize' filler bytes, so 'serializedSize()' is exactly 'payloadSize + 4'.
+ */
+class SizedKey {
+public:
+    struct SorterDeserializeSettings {};  // unused
+
+    static SizedKey withSerializedSize(int64_t serializedSize) {
+        invariant(serializedSize >= 4);
+        return SizedKey{static_cast<int>(serializedSize - 4)};
+    }
+
+    int64_t serializedSize() const {
+        return _payloadSize + 4;
+    }
+
+    void serializeForSorter(BufBuilder& buf) const {
+        buf.appendNum(_payloadSize);
+        buf.appendBuf(std::string(_payloadSize, 'x').data(), _payloadSize);
+    }
+
+    static SizedKey deserializeForSorter(BufReader& buf, const SorterDeserializeSettings&) {
+        const int size = buf.read<LittleEndian<int>>();
+        buf.skip(size);
+        return SizedKey{size};
+    }
+
+    int memUsageForSorter() const {
+        return sizeof(*this);
+    }
+
+    SizedKey getOwned() const {
+        return *this;
+    }
+
+    void makeOwned() {}
+
+private:
+    explicit SizedKey(int payloadSize) : _payloadSize(payloadSize) {}
+
+    int _payloadSize;
+};
+
+/**
+ * Tests that 'addAlreadySortedBatch' honors its 'maxBytes' budget when entries have very different
+ * sizes, including entries that individually exceed the budget (e.g. a valid ~16MB index key).
+ */
+class SortedContainerWriterBatchBytesTest : public SortedContainerWriterTest {
+public:
+    static constexpr int64_t kMaxBytes = 4 * 1024 * 1024;
+    static constexpr int64_t kSmallEntry = 100 * 1024;
+
+    struct BatchResult {
+        int64_t kvPairsWritten;
+        int64_t bytesWritten;
+    };
+
+    /**
+     * Writes entries with the given serialized sizes through 'addAlreadySortedBatch', calling it
+     * repeatedly on the remainder (as the spiller does) until everything is written. Returns the
+     * result of each call, and checks that the container ends up with every entry in order.
+     */
+    std::vector<BatchResult> writeAll(const std::vector<int64_t>& serializedSizes,
+                                      int64_t maxBytes = kMaxBytes) {
+        auto opCtx = makeOperationContext();
+        auto* replCoordMock = dynamic_cast<repl::ReplicationCoordinatorMock*>(
+            repl::ReplicationCoordinator::get(opCtx.get()));
+        ASSERT(replCoordMock);
+        replCoordMock->alwaysAllowWrites(true);
+
+        ViewableIntegerKeyedContainer container;
+        container.setIdent(std::make_shared<Ident>("sorted_container_writer_batch_bytes_test"));
+        SortOptions opts;
+        auto& ru = *shard_role_details::getRecoveryUnit(opCtx.get());
+        SorterContainerStats stats(&this->sorterTracker);
+        SortedContainerWriter<SizedKey, NullValue> writer(
+            *opCtx,
+            ru,
+            container,
+            stats,
+            opts,
+            /*startingKey=*/0,
+            sorter::kLatestChecksumVersion,
+            SortedContainerWriter<SizedKey, NullValue>::Settings{});
+
+        std::vector<std::pair<SizedKey, NullValue>> data;
+        for (auto size : serializedSizes) {
+            data.emplace_back(SizedKey::withSerializedSize(size), NullValue{});
+        }
+
+        std::vector<BatchResult> results;
+        for (size_t i = 0; i < data.size();) {
+            const auto result = writer.addAlreadySortedBatch(
+                std::span<const std::pair<SizedKey, NullValue>>(data).subspan(i), maxBytes);
+            ASSERT_GT(result.kvPairsWritten, 0) << "no progress at entry " << i;
+            results.push_back({static_cast<int64_t>(result.kvPairsWritten),
+                               static_cast<int64_t>(result.bytesWritten)});
+            i += static_cast<size_t>(result.kvPairsWritten);
+        }
+
+        ASSERT_EQ(container.entries().size(), serializedSizes.size());
+        for (size_t i = 0; i < serializedSizes.size(); ++i) {
+            EXPECT_EQ(container.entries()[i].first, static_cast<int64_t>(i));
+            EXPECT_EQ(static_cast<int64_t>(container.entries()[i].second.size()),
+                      serializedSizes[i]);
+        }
+
+        // A batch may exceed the budget only if it is a single entry that is itself over budget.
+        for (const auto& r : results) {
+            EXPECT_TRUE(r.bytesWritten <= maxBytes || r.kvPairsWritten == 1)
+                << "batch of " << r.kvPairsWritten << " entries wrote " << r.bytesWritten
+                << " bytes, over the budget of " << maxBytes;
+        }
+        return results;
+    }
+
+    static std::vector<int64_t> counts(const std::vector<BatchResult>& results) {
+        std::vector<int64_t> out;
+        for (const auto& r : results) {
+            out.push_back(r.kvPairsWritten);
+        }
+        return out;
+    }
+};
+
+// 39 x 100KB is ~3.9MB, just under the 4MB budget. The next entry is just over 12MB. Writing it
+// into the same batch would produce a ~16MB batch, so it must be deferred and written alone.
+TEST_F(SortedContainerWriterBatchBytesTest, NearlyFullBatchDefersHugeFinalEntry) {
+    std::vector<int64_t> sizes(39, kSmallEntry);
+    sizes.push_back(12 * 1024 * 1024 + 1);
+
+    const auto results = writeAll(sizes);
+    ASSERT_EQ(counts(results), (std::vector<int64_t>{39, 1}));
+    EXPECT_EQ(results[0].bytesWritten, 39 * kSmallEntry);
+    EXPECT_EQ(results[1].bytesWritten, 12 * 1024 * 1024 + 1);
+}
+
+// Same, but with an entry that is only slightly over the remaining budget.
+TEST_F(SortedContainerWriterBatchBytesTest, EntryJustOverBudgetIsDeferred) {
+    std::vector<int64_t> sizes(39, kSmallEntry);
+    sizes.push_back(kMaxBytes - 39 * kSmallEntry + 1);
+
+    EXPECT_EQ(counts(writeAll(sizes)), (std::vector<int64_t>{39, 1}));
+}
+
+// A lone entry larger than the whole budget (a valid ~16MB index key) is still written, by itself.
+TEST_F(SortedContainerWriterBatchBytesTest, SingleEntryLargerThanBudgetIsWrittenAlone) {
+    const int64_t huge = 16 * 1024 * 1024 - 1024;
+    const auto results = writeAll({huge});
+    ASSERT_EQ(counts(results), (std::vector<int64_t>{1}));
+    EXPECT_EQ(results[0].bytesWritten, huge);
+}
+
+// An entry that brings the batch to exactly the budget is included, not deferred.
+TEST_F(SortedContainerWriterBatchBytesTest, EntryLandingExactlyOnBudgetIsIncluded) {
+    const int64_t quarter = kMaxBytes / 4;
+    std::vector<int64_t> sizes(5, quarter);
+
+    const auto results = writeAll(sizes);
+    ASSERT_EQ(counts(results), (std::vector<int64_t>{4, 1}));
+    EXPECT_EQ(results[0].bytesWritten, kMaxBytes);
+}
+
 class ContainerBasedSpillerTest : public ServiceContextMongoDTest,
                                   public testing::WithParamInterface<std::tuple<int64_t, int64_t>> {
 public:

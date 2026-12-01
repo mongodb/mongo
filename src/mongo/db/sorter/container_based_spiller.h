@@ -332,8 +332,9 @@ public:
      * batched write -- the container reuses one cursor for the whole range, and the oplog entries
      * for the consecutive keys collapse into one -- advancing the container key range.
      *
-     * Stops early once the serialized size of the entries written reaches 'maxBytes', so the entry
-     * that crosses the threshold is still written and at least one entry is always written.
+     * Stops once appending another entry would make the serialized size of the batch reach
+     * 'maxBytes', so the batch never exceeds 'maxBytes' except that the first entry is always
+     * written in full, even if it alone is larger than 'maxBytes'.
      * Returns the number of entries written, which is less than 'data.size()' if 'maxBytes' was
      * reached.
      */
@@ -356,7 +357,15 @@ public:
                 const int start = buffer.len();
                 key.serializeForSorter(buffer);
                 val.serializeForSorter(buffer);
-                extents.push_back({start, buffer.len() - start});
+                const int len = buffer.len() - start;
+                // Roll back and stop before this entry if it would push the batch over budget,
+                // unless it is the first entry: at least one entry is always written, however
+                // large, so the caller never spins without making progress.
+                if (!extents.empty() && start + len > maxBytes) {
+                    buffer.setlen(start);
+                    break;
+                }
+                extents.push_back({start, len});
                 if (buffer.len() >= maxBytes) {
                     break;
                 }
