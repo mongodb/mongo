@@ -112,7 +112,7 @@ TEST_F(ClusterFindTest, GetMoreEnforcesEndOfTransactionRebuildBudgetFromCursorLi
     // A change stream cursor that has already spent its whole rebuild budget.
     auto cursor = std::make_unique<ClusterClientCursorMock>(
         boost::none, boost::none, /*killCallback=*/[] {}, /*isChangeStreamCursor=*/true);
-    cursor->setEndOfTransactionRebuildCount(budget);
+    cursor->getChangeStreamState().rebuildCount = budget;
 
     // The synthesis stage raises the kickback as an exception, which the getMore must reject
     // because the budget is spent.
@@ -157,7 +157,7 @@ TEST_F(ClusterFindTest, GetMoreCountsTheRebuildTowardsTheStreamLifetimeBudget) {
     // A change stream cursor that has not rebuilt yet, below the budget.
     auto cursor = std::make_unique<ClusterClientCursorMock>(
         boost::none, boost::none, /*killCallback=*/[] {}, /*isChangeStreamCursor=*/true);
-    cursor->setEndOfTransactionRebuildCount(0);
+    cursor->getChangeStreamState().rebuildCount = 0;
     cursor->queueThrownError(
         Status(ChangeStreamEndOfTransactionBackfillRequiredInfo(Timestamp(1, 1), BSONObj()),
                "forced end-of-transaction lookback"));

@@ -140,28 +140,6 @@ public:
         const PrivilegeVector& privileges,
         boost::optional<ExplainOptions::Verbosity> verbosity,
         BSONObjBuilder* result);
-
-    /**
-     * Rebuilds a change stream that raised the end-of-transaction lookback kickback. Re-runs
-     * 'originatingCommand' with the backfill start point at 'backfillFrom' and, when 'resumeToken'
-     * is non-empty, 'resumeAfter' set to it, so no delivered event is re-emitted. The rebuilt
-     * cursor keeps the client's 'forcedCursorId' and its first batch is empty.
-     */
-    static StatusWith<CursorResponse> rebuildChangeStreamForBackfill(
-        OperationContext* opCtx,
-        const BSONObj& originatingCommand,
-        const PrivilegeVector& privileges,
-        Timestamp backfillFrom,
-        const BSONObj& resumeToken,
-        CursorId forcedCursorId);
-
-    /**
-     * Interprets the reply of the nested aggregate that 'rebuildChangeStreamForBackfill' runs. When
-     * the rebuilt namespace or shard is gone, the reply is an empty, already-closed result with no
-     * command status, so it is surfaced as an empty cursor.
-     */
-    static StatusWith<CursorResponse> parseChangeStreamRebuildResponse(
-        const NamespaceString& nss, const BSONObj& aggregateResult);
 };
 
 }  // namespace mongo

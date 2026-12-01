@@ -12,6 +12,7 @@
 #include "mongo/db/query/query_settings/query_settings_gen.h"
 #include "mongo/db/query/query_shape/query_shape.h"
 #include "mongo/db/session/logical_session_id.h"
+#include "mongo/s/query/exec/change_stream_cursor_state.h"
 #include "mongo/s/query/exec/cluster_client_cursor_params.h"
 #include "mongo/s/query/exec/cluster_query_result.h"
 #include "mongo/s/query/exec/router_exec_stage.h"
@@ -98,20 +99,9 @@ public:
     /**
      * Returns the original command object which created this cursor.
      *
-     * May be redacted to omit diagnostics (e.g. an aggregate with 'encryptionInformation'); use
-     * 'getOriginatingCommandForEndOfTransactionRebuild()' to re-run it rather than display it.
+     * May be redacted to omit diagnostics (e.g. an aggregate with 'encryptionInformation').
      */
     virtual BSONObj getOriginatingCommand() const = 0;
-
-    /**
-     * Returns the original command needed to rebuild this change stream after an
-     * end-of-transaction backfill kickback. Unlike 'getOriginatingCommand()' it is never redacted:
-     * the rebuild re-runs the full command, and redaction strips the pipeline, so an encrypted
-     * collection's change stream would fail to rebuild. Defaults to the originating command.
-     */
-    virtual BSONObj getOriginatingCommandForEndOfTransactionRebuild() const {
-        return getOriginatingCommand();
-    }
 
     /**
      * Returns the privileges required to run a getMore against this cursor. This is the same as the
@@ -136,23 +126,6 @@ public:
      * not a $changeStream cursor.
      */
     virtual BSONObj getPostBatchResumeToken() const = 0;
-
-    /**
-     * Returns the resume token last handed to the consumer, empty until a batch has been returned.
-     * This is the suppression point used when the stream is rebuilt after an end-of-transaction
-     * lookback.
-     *
-     * Unlike 'getPostBatchResumeToken()', it excludes events held back in the stash; using that
-     * mark would silently drop a held-back event across the rebuild.
-     */
-    virtual BSONObj getResumeTokenForEndOfTransactionRebuild() const {
-        return BSONObj();
-    }
-
-    /**
-     * Records the post-batch resume token returned to the consumer for the batch just delivered.
-     */
-    virtual void setResumeTokenForEndOfTransactionRebuild(BSONObj resumeToken) {}
 
     /**
      * Returns the number of result documents returned so far by this cursor via the next() method.
@@ -282,16 +255,10 @@ public:
     virtual bool requiresEndOfTransaction() const = 0;
 
     /**
-     * Returns the number of end-of-transaction backfill rebuilds this stream has performed,
-     * bounded by 'changeStreamEndOfTransactionMaxRebuilds'.
+     * Returns the change stream state for this cursor. Empty for non-change-stream cursors.
+     * The state is owned by the cursor; callers must not retain the reference past its lifetime.
      */
-    virtual int getEndOfTransactionRebuildCount() const = 0;
-
-    /**
-     * Sets the end-of-transaction backfill rebuild count, carried to the replacement cursor
-     * after a transparent rebuild.
-     */
-    virtual void setEndOfTransactionRebuildCount(int count) = 0;
+    virtual change_stream::ChangeStreamState& getChangeStreamState() = 0;
 
     /**
      * Set the last use date to the provided time.

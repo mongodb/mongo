@@ -338,10 +338,10 @@ private:
      * token, where a kickback is raised.
      *
      * A record at or after the resume point is live: within
-     * 'changeStreamEndOfTransactionMaxLookbackSeconds' it raises
-     * 'ChangeStreamEndOfTransactionBackfillRequired' and does not return; beyond it the transaction
-     * is abandoned (fatal for a 'required' stream, omitted for 'whenAvailable') and kAbandoned is
-     * returned so the caller does not track or emit it.
+     * 'changeStreamEndOfTransactionMaxLookbackSeconds' it raises a
+     * 'ChangeStreamEndOfTransactionBackfillRequired' exception and does not return; beyond it the
+     * transaction is abandoned (fatal for a 'required' stream, omitted for 'whenAvailable') and
+     * kAbandoned is returned so the caller does not track or emit it.
      *
      * A record below the resume point cannot be the completing record of a live event and never
      * drives a lookback, but its transaction can still be live because its commit span can straddle

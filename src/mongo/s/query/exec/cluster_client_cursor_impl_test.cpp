@@ -187,19 +187,19 @@ TEST_F(ClusterClientCursorImplTest, ResumeTokenForEndOfTransactionRebuildOnlyMov
     const auto later = makeToken(Timestamp(10, 1));
     const auto latest = makeToken(Timestamp(15, 1));
 
-    ASSERT_TRUE(cursor.getResumeTokenForEndOfTransactionRebuild().isEmpty());
+    ASSERT_FALSE(cursor.getChangeStreamState().resumeToken.has_value());
 
-    cursor.setResumeTokenForEndOfTransactionRebuild(later);
-    ASSERT_BSONOBJ_EQ(later, cursor.getResumeTokenForEndOfTransactionRebuild());
+    cursor.getChangeStreamState().advanceResumeToken(later);
+    ASSERT_EQ(ResumeToken::parse(later).getData(), *cursor.getChangeStreamState().resumeToken);
 
     // A token that sorts before the current suppression point is ignored, so a rebuild cannot
     // replay events the consumer already processed.
-    cursor.setResumeTokenForEndOfTransactionRebuild(earlier);
-    ASSERT_BSONOBJ_EQ(later, cursor.getResumeTokenForEndOfTransactionRebuild());
+    cursor.getChangeStreamState().advanceResumeToken(earlier);
+    ASSERT_EQ(ResumeToken::parse(later).getData(), *cursor.getChangeStreamState().resumeToken);
 
     // A token that moves the suppression point forward is accepted.
-    cursor.setResumeTokenForEndOfTransactionRebuild(latest);
-    ASSERT_BSONOBJ_EQ(latest, cursor.getResumeTokenForEndOfTransactionRebuild());
+    cursor.getChangeStreamState().advanceResumeToken(latest);
+    ASSERT_EQ(ResumeToken::parse(latest).getData(), *cursor.getChangeStreamState().resumeToken);
 }
 
 TEST_F(ClusterClientCursorImplTest, QueueResult) {
@@ -1092,7 +1092,7 @@ TEST_F(ClusterClientCursorImplTest, ChangeStreamRebuildRetainsUnredactedOriginat
     ASSERT_FALSE(cursor->getOriginatingCommand().hasField("pipeline"));
 
     // The rebuild copy retains the full command so the stream can be rebuilt.
-    ASSERT_BSONOBJ_EQ(command, cursor->getOriginatingCommandForEndOfTransactionRebuild());
+    ASSERT_BSONOBJ_EQ(command, cursor->getChangeStreamState().originatingCommand);
 }
 
 TEST_F(ClusterClientCursorImplTest, NonChangeStreamCursorHasNoRebuildOriginatingCommand) {
@@ -1114,7 +1114,7 @@ TEST_F(ClusterClientCursorImplTest, NonChangeStreamCursorHasNoRebuildOriginating
                                                   std::move(params),
                                                   boost::none);
 
-    ASSERT_TRUE(cursor->getOriginatingCommandForEndOfTransactionRebuild().isEmpty());
+    ASSERT_TRUE(cursor->getChangeStreamState().originatingCommand.isEmpty());
 }
 
 TEST_F(ClusterClientCursorImplTest, ResumeTokenForEndOfTransactionRebuildIsRecordedPerBatch) {
@@ -1131,7 +1131,7 @@ TEST_F(ClusterClientCursorImplTest, ResumeTokenForEndOfTransactionRebuildIsRecor
         boost::none);
 
     // Nothing has been returned yet.
-    ASSERT_TRUE(cursor->getResumeTokenForEndOfTransactionRebuild().isEmpty());
+    ASSERT_FALSE(cursor->getChangeStreamState().resumeToken.has_value());
 
     auto makeToken = [](Timestamp clusterTime) {
         return ResumeToken(ResumeTokenData{clusterTime,
@@ -1143,12 +1143,14 @@ TEST_F(ClusterClientCursorImplTest, ResumeTokenForEndOfTransactionRebuildIsRecor
     };
 
     const BSONObj firstToken = makeToken(Timestamp(5, 1));
-    cursor->setResumeTokenForEndOfTransactionRebuild(firstToken);
-    ASSERT_BSONOBJ_EQ(firstToken, cursor->getResumeTokenForEndOfTransactionRebuild());
+    cursor->getChangeStreamState().advanceResumeToken(firstToken);
+    ASSERT_EQ(ResumeToken::parse(firstToken).getData(),
+              *cursor->getChangeStreamState().resumeToken);
 
     const BSONObj secondToken = makeToken(Timestamp(10, 1));
-    cursor->setResumeTokenForEndOfTransactionRebuild(secondToken);
-    ASSERT_BSONOBJ_EQ(secondToken, cursor->getResumeTokenForEndOfTransactionRebuild());
+    cursor->getChangeStreamState().advanceResumeToken(secondToken);
+    ASSERT_EQ(ResumeToken::parse(secondToken).getData(),
+              *cursor->getChangeStreamState().resumeToken);
 }
 
 TEST_F(ClusterClientCursorImplTest, ChangeStreamRebuildSkipsQueryStatsCollection) {

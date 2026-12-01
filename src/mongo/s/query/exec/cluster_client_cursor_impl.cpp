@@ -10,7 +10,6 @@
 #include "mongo/db/curop.h"
 #include "mongo/db/incremental_feature_rollout.h"
 #include "mongo/db/pipeline/change_stream_helpers.h"
-#include "mongo/db/pipeline/resume_token.h"
 #include "mongo/db/query/client_cursor/generic_cursor_utils.h"
 #include "mongo/db/query/query_stats/query_stats.h"
 #include "mongo/db/query/tailable_mode_gen.h"
@@ -26,7 +25,6 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/clock_source.h"
 
-#include <compare>
 #include <memory>
 #include <utility>
 
@@ -120,8 +118,13 @@ ClusterClientCursorImpl::ClusterClientCursorImpl(OperationContext* opCtx,
 
     // Retain the unredacted command before the diagnostic copy below is redacted.
     if (_isChangeStreamQuery) {
-        _originatingCommandForEndOfTransactionRebuild = _params.originatingCommandObj;
+        _changeStreamState.originatingCommand = _params.originatingCommandObj;
     }
+
+    // Seed the stream's prior rebuild count so the 'changeStreamEndOfTransactionMaxRebuilds' budget
+    // is per-stream, not restarted by a rebuild.
+    _changeStreamState.rebuildCount =
+        change_stream::kEndOfTransactionRebuildState(opCtx).rebuildCount;
 
     _params.originatingCommandObj = generic_cursor::maybeRedactOriginatingCommand(
         _params.originatingCommandObj, _shouldOmitDiagnosticInformation);
@@ -166,8 +169,13 @@ ClusterClientCursorImpl::ClusterClientCursorImpl(OperationContext* opCtx,
 
     // Retain the unredacted command before the diagnostic copy below is redacted.
     if (_isChangeStreamQuery) {
-        _originatingCommandForEndOfTransactionRebuild = _params.originatingCommandObj;
+        _changeStreamState.originatingCommand = _params.originatingCommandObj;
     }
+
+    // Seed the stream's prior rebuild count so the 'changeStreamEndOfTransactionMaxRebuilds' budget
+    // is per-stream, not restarted by a rebuild.
+    _changeStreamState.rebuildCount =
+        change_stream::kEndOfTransactionRebuildState(opCtx).rebuildCount;
 
     _params.originatingCommandObj = generic_cursor::maybeRedactOriginatingCommand(
         _params.originatingCommandObj, _shouldOmitDiagnosticInformation);
@@ -331,10 +339,6 @@ BSONObj ClusterClientCursorImpl::getOriginatingCommand() const {
     return _params.originatingCommandObj;
 }
 
-BSONObj ClusterClientCursorImpl::getOriginatingCommandForEndOfTransactionRebuild() const {
-    return _originatingCommandForEndOfTransactionRebuild;
-}
-
 const PrivilegeVector& ClusterClientCursorImpl::getOriginatingPrivileges() const& {
     return _params.originatingPrivileges;
 }
@@ -350,25 +354,6 @@ std::size_t ClusterClientCursorImpl::getNumRemotes() const {
 
 BSONObj ClusterClientCursorImpl::getPostBatchResumeToken() const {
     return _root->getPostBatchResumeToken();
-}
-
-BSONObj ClusterClientCursorImpl::getResumeTokenForEndOfTransactionRebuild() const {
-    return _resumeTokenForEndOfTransactionRebuild;
-}
-
-void ClusterClientCursorImpl::setResumeTokenForEndOfTransactionRebuild(BSONObj resumeToken) {
-    // The suppression point must only move forward: it is the consumer's reached position. A
-    // rebuild closing with an empty batch can report a token at that position but never one that
-    // sorts before it; ignoring such a token keeps a later rebuild from replaying processed events.
-    if (!_resumeTokenForEndOfTransactionRebuild.isEmpty() && !resumeToken.isEmpty() &&
-        ResumeToken::parse(resumeToken)
-                .getData()
-                .compareStreamPosition(
-                    ResumeToken::parse(_resumeTokenForEndOfTransactionRebuild).getData())
-                .ordering == std::partial_ordering::less) {
-        return;
-    }
-    _resumeTokenForEndOfTransactionRebuild = std::move(resumeToken);
 }
 
 long long ClusterClientCursorImpl::getNumReturnedSoFar() const {
@@ -481,12 +466,8 @@ bool ClusterClientCursorImpl::requiresEndOfTransaction() const {
     return _requiresEndOfTransaction;
 }
 
-int ClusterClientCursorImpl::getEndOfTransactionRebuildCount() const {
-    return _endOfTransactionRebuildCount;
-}
-
-void ClusterClientCursorImpl::setEndOfTransactionRebuildCount(int count) {
-    _endOfTransactionRebuildCount = count;
+change_stream::ChangeStreamState& ClusterClientCursorImpl::getChangeStreamState() {
+    return _changeStreamState;
 }
 
 void ClusterClientCursorImpl::setLastUseDate(Date_t now) {

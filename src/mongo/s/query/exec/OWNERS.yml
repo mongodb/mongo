@@ -13,3 +13,9 @@ filters:
   - "collect_query_stats_mongos.*":
     approvers:
       - 10gen/query-integration-observability
+  - "end_of_transaction_backfill_rebuild*":
+    approvers:
+      - 10gen/query-execution-change-streams
+  - "change_stream_cursor_state*":
+    approvers:
+      - 10gen/query-execution-change-streams

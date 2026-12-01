@@ -19,6 +19,7 @@
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/db/session/logical_session_id_gen.h"
 #include "mongo/executor/task_executor.h"
+#include "mongo/s/query/exec/change_stream_cursor_state.h"
 #include "mongo/s/query/exec/cluster_client_cursor.h"
 #include "mongo/s/query/exec/cluster_client_cursor_guard.h"
 #include "mongo/s/query/exec/cluster_client_cursor_params.h"
@@ -83,8 +84,6 @@ public:
 
     BSONObj getOriginatingCommand() const final;
 
-    BSONObj getOriginatingCommandForEndOfTransactionRebuild() const final;
-
     const PrivilegeVector& getOriginatingPrivileges() const& final;
     void getOriginatingPrivileges() && = delete;
 
@@ -93,10 +92,6 @@ public:
     std::size_t getNumRemotes() const final;
 
     BSONObj getPostBatchResumeToken() const final;
-
-    BSONObj getResumeTokenForEndOfTransactionRebuild() const final;
-
-    void setResumeTokenForEndOfTransactionRebuild(BSONObj resumeToken) final;
 
     long long getNumReturnedSoFar() const final;
 
@@ -138,9 +133,7 @@ public:
 
     bool requiresEndOfTransaction() const final;
 
-    int getEndOfTransactionRebuildCount() const final;
-
-    void setEndOfTransactionRebuildCount(int count) final;
+    change_stream::ChangeStreamState& getChangeStreamState() final;
 
     void setLastUseDate(Date_t now) final;
 
@@ -313,20 +306,9 @@ private:
     // the router getMore precondition to fail the cursor if the feature is turned off.
     bool _requiresEndOfTransaction = false;
 
-    // The unredacted originating command, retained only for change stream cursors so an
-    // end-of-transaction rebuild can re-run the client's full command even when
-    // '_params.originatingCommandObj' was redacted for diagnostics. Empty otherwise.
-    BSONObj _originatingCommandForEndOfTransactionRebuild;
-
-    // Number of end-of-transaction backfill rebuilds performed so far, preserved across a
-    // transparent rebuild.
-    int _endOfTransactionRebuildCount = 0;
-
-    // The resume token returned to the consumer with the most recent batch. Unlike
-    // 'getPostBatchResumeToken()', it excludes events pulled from the merger but held back in the
-    // stash, so it is the correct suppression point when the stream is rebuilt after an
-    // end-of-transaction lookback.
-    BSONObj _resumeTokenForEndOfTransactionRebuild;
+    // Per-cursor change stream state (currently the end-of-transaction backfill rebuild state).
+    // Empty for non-change-stream cursors.
+    change_stream::ChangeStreamState _changeStreamState;
 
     // Tracks if kill() has been called on the cursor. Multiple calls to kill() is an error.
     bool _hasBeenKilled = false;

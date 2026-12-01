@@ -553,11 +553,6 @@ BSONObj establishMergingMongosCursor(OperationContext* opCtx,
     auto ccc = cluster_aggregation_planner::buildClusterCursor(
         opCtx, std::move(pipelineForMerging), std::move(params));
 
-    // Seed the cursor with the stream's prior rebuilds so the
-    // 'changeStreamEndOfTransactionMaxRebuilds' budget is per-stream, not restarted per rebuild.
-    ccc->setEndOfTransactionRebuildCount(
-        change_stream::kEndOfTransactionRebuildState(opCtx).rebuildCount);
-
     auto cursorState = ClusterCursorManager::CursorState::NotExhausted;
 
     rpc::OpMsgReplyBuilder replyBuilder;
@@ -637,8 +632,10 @@ BSONObj establishMergingMongosCursor(OperationContext* opCtx,
     }
 
     // Record the token handed to the consumer with this batch, so a later end-of-transaction
-    // rebuild suppresses only events the consumer has already seen.
-    ccc->setResumeTokenForEndOfTransactionRebuild(returnedPbrt);
+    // rebuild suppresses only events the consumer has already seen. A replacement cursor's merger
+    // is seeded from the rebuild's 'startAfter' suppression point (see RouterStagePipeline), so on
+    // a fresh cursor this already is the consumer's position, not a token that sorts before it.
+    ccc->getChangeStreamState().advanceResumeToken(returnedPbrt);
 
     // Check if the cursor is at EOF after filling the batch. This avoids registering a cursor
     // that would immediately return no results on the next getMore.

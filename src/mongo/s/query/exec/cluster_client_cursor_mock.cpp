@@ -77,7 +77,8 @@ void ClusterClientCursorMock::setPostBatchResumeToken(BSONObj resumeToken) {
 }
 
 void ClusterClientCursorMock::setOriginatingCommand(BSONObj originatingCommand) {
-    _originatingCommand = std::move(originatingCommand);
+    _originatingCommand = originatingCommand;
+    _changeStreamState.originatingCommand = std::move(originatingCommand);
 }
 
 long long ClusterClientCursorMock::getNumReturnedSoFar() const {
@@ -104,12 +105,8 @@ bool ClusterClientCursorMock::requiresEndOfTransaction() const {
     return false;
 }
 
-int ClusterClientCursorMock::getEndOfTransactionRebuildCount() const {
-    return _endOfTransactionRebuildCount;
-}
-
-void ClusterClientCursorMock::setEndOfTransactionRebuildCount(int count) {
-    _endOfTransactionRebuildCount = count;
+change_stream::ChangeStreamState& ClusterClientCursorMock::getChangeStreamState() {
+    return _changeStreamState;
 }
 
 void ClusterClientCursorMock::setLastUseDate(Date_t now) {

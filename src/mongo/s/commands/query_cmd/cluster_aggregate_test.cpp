@@ -316,32 +316,8 @@ TEST_F(ClusterAggregateTest, SeedsEndOfTransactionRebuildCountIntoRegisteredCurs
     auto pinnedCursor =
         unittest::assertGet(cursorManager->checkOutCursorNoAuthCheck(cursorId, opCtx.get()));
 
-    ASSERT_EQ(2, pinnedCursor->getEndOfTransactionRebuildCount());
+    ASSERT_EQ(2, pinnedCursor->getChangeStreamState().rebuildCount);
     pinnedCursor.returnCursor(ClusterCursorManager::CursorState::Exhausted);
-}
-
-// If the rebuilt namespace or shard is gone, the nested aggregate returns an empty, already-closed
-// result (cursor id 0, no resume token, no status) that the getMore treats as a closed cursor.
-TEST_F(ClusterAggregateTest,
-       ParseChangeStreamRebuildResponseAcceptsEmptyResultWithoutCommandStatus) {
-    const BSONObj emptyResult =
-        fromjson("{cursor: {id: NumberLong(0), ns: \"test.coll\", firstBatch: []}}");
-
-    auto response = ClusterAggregate::parseChangeStreamRebuildResponse(kNss, emptyResult);
-    ASSERT_OK(response.getStatus()) << response.getStatus();
-    ASSERT_EQ(CursorId(0), response.getValue().getCursorId());
-    ASSERT_FALSE(response.getValue().getPostBatchResumeToken().has_value());
-    ASSERT_TRUE(response.getValue().getBatch().empty());
-}
-
-// A normal rebuild reply carries the command status and is parsed as usual.
-TEST_F(ClusterAggregateTest, ParseChangeStreamRebuildResponseParsesNormalResult) {
-    const BSONObj okResult =
-        fromjson("{ok: 1, cursor: {id: NumberLong(0), ns: \"test.coll\", firstBatch: []}}");
-
-    auto response = ClusterAggregate::parseChangeStreamRebuildResponse(kNss, okResult);
-    ASSERT_OK(response.getStatus()) << response.getStatus();
-    ASSERT_EQ(CursorId(0), response.getValue().getCursorId());
 }
 
 TEST_F(ClusterAggregateTest, ExhaustsRetriesOnRepeatedIFRFlagKickbacks) {

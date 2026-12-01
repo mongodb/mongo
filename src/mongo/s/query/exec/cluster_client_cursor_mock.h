@@ -18,6 +18,7 @@
 #include "mongo/db/repl/read_concern_args.h"
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/db/session/logical_session_id_gen.h"
+#include "mongo/s/query/exec/change_stream_cursor_state.h"
 #include "mongo/s/query/exec/cluster_client_cursor.h"
 #include "mongo/s/query/exec/cluster_query_result.h"
 #include "mongo/util/duration.h"
@@ -121,9 +122,7 @@ public:
 
     bool requiresEndOfTransaction() const final;
 
-    int getEndOfTransactionRebuildCount() const final;
-
-    void setEndOfTransactionRebuildCount(int count) final;
+    change_stream::ChangeStreamState& getChangeStreamState() final;
 
     void setPostBatchResumeToken(BSONObj resumeToken);
 
@@ -205,7 +204,7 @@ private:
 
     bool _isChangeStreamCursor;
 
-    int _endOfTransactionRebuildCount = 0;
+    change_stream::ChangeStreamState _changeStreamState;
 
     BSONObj _postBatchResumeToken;
 
