@@ -12,6 +12,7 @@
 #include "mongo/db/exec/sbe/stages/co_scan.h"
 #include "mongo/db/exec/sbe/stages/compact_hash_agg.h"
 #include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
+#include "mongo/db/exec/sbe/stages/exchange_gather.h"
 #include "mongo/db/exec/sbe/stages/extract_field_paths.h"
 #include "mongo/db/exec/sbe/stages/fetch.h"
 #include "mongo/db/exec/sbe/stages/filter.h"
@@ -381,6 +382,12 @@ struct Lowerer {
                                           _state.allowDiskUse,
                                           _state.yieldPolicy,
                                           node.nodeId);
+    }
+
+    std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintExchangeGather node) {
+        auto child = lower(node.child);
+        return sbe::makeS<sbe::ExchangeGather>(
+            std::move(child), std::move(node.inputVals), node.dop, _state.yieldPolicy, node.nodeId);
     }
 
     std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintUnique node) {

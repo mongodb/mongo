@@ -107,6 +107,7 @@ mongo_cc_library(
         "gen_abt_helpers.cpp",
         "gen_accumulator.cpp",
         "gen_coll_scan.cpp",
+        "gen_exchange.cpp",
         "gen_expression.cpp",
         "gen_extract_field_paths.cpp",
         "gen_filter.cpp",

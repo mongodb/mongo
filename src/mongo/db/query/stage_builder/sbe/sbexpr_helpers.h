@@ -572,6 +572,8 @@ public:
                                                     const SbSlotVector& blockSlots,
                                                     SbSlot bitmapSlot);
 
+    SbStage makeExchangeGather(SbStage stage, const SbSlotVector& inputVals, size_t dop);
+
     std::pair<SbStage, SbSlotVector> makeUnion(SbStage::Vector stages,
                                                const std::vector<SbSlotVector>& slots);
 

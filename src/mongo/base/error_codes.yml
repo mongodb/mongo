@@ -1440,5 +1440,8 @@ error_codes:
   # event by the router's top-level pipeline; never surfaced to a client.
   - {code: 540, name: ChangeStreamErrorEventBypass, categories: [InternalOnly]}
 
+  # Thrown internally to signal that a parallel plan cannot be lowered to an executable SBE plan
+  - {code: 541, name: UnsupportedParallelPlan}
+
   # ^^^^
   # Add new codes, sequentially numbered, above.

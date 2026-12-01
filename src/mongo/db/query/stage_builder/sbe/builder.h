@@ -1102,6 +1102,9 @@ private:
     std::pair<SbStage, PlanStageSlots> buildUnpackTsBucket(const QuerySolutionNode* root,
                                                            const PlanStageReqs& reqs);
 
+    std::pair<SbStage, PlanStageSlots> buildExchange(const QuerySolutionNode* root,
+                                                     const PlanStageReqs& reqs);
+
     /**
      * This struct is used to record a plan for how to produce a materialized result object.
      * 'ResultPlan' is used by getResultPlan() and makeResultUsingPlan().

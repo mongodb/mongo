@@ -7,6 +7,7 @@
  */
 
 import {after, afterEach, before, describe, it} from "jstests/libs/mochalite.js";
+import {getWinningPlanFromExplain} from "jstests/libs/query/analyze_plan.js";
 
 describe("explain of the parallel planner", function () {
     let conn;
@@ -151,6 +152,15 @@ describe("explain of the parallel planner", function () {
             assert.eq("COLLSCAN", planner.parallelPlan.inputStage.stage, "unexpected input", {
                 planner,
             });
+            const sbePlan = getWinningPlanFromExplain(explain, true /* isSBEPlan */);
+            const {system} = assert.commandWorked(db.adminCommand({hostInfo: 1}));
+            const availableCores = system.numCoresAvailableToProcess ?? system.numCores;
+            assert.eq(
+                availableCores >= 2,
+                sbePlan.stages.includes("exchange_gather"),
+                () =>
+                    `Unexpected SBE plan for ${availableCores} available cores: ${sbePlan.stages}`,
+            );
         });
     });
 });

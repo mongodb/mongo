@@ -742,6 +742,14 @@ SbStage SbBuilder::makeSort(const VariableTypes& varTypes,
                         &varTypes);
 }
 
+SbStage SbBuilder::makeExchangeGather(SbStage stage, const SbSlotVector& inputVals, size_t dop) {
+    return addBlueprint(_state,
+                        SbBlueprintExchangeGather{.child = stage.release(),
+                                                  .nodeId = _nodeId,
+                                                  .inputVals = lower(inputVals),
+                                                  .dop = dop});
+}
+
 namespace {
 
 // Converts 'accumulatorList' into blueprint accumulators, allocating an out slot for each

@@ -528,6 +528,7 @@ boost::optional<UnfetchedIxscans> getUnfetchedIxscans(const QuerySolutionNode* r
                 ixscans.push_back(node);
                 break;
             }
+            case STAGE_EXCHANGE:
             case STAGE_LIMIT:
             case STAGE_SKIP:
             case STAGE_MATCH:

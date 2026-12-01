@@ -600,6 +600,11 @@ void checkExtractFieldPaths(SlotMembershipChecker& c) {
             {in});
 }
 
+void checkExchange(SlotMembershipChecker& c) {
+    auto field = c.slot();
+    c.check(SbBlueprintExchangeGather{.inputVals = {field}, .dop = 4}, {}, {field});
+}
+
 // Check that every node type reports its def() and use() correctly.
 TEST(SbBlueprintNodeSlotMembership, EverySlotMemberIsReported) {
     SlotMembershipChecker c;
@@ -636,6 +641,7 @@ TEST(SbBlueprintNodeSlotMembership, EverySlotMemberIsReported) {
     checkFetch(c);
     checkBatchedFetch(c);
     checkExtractFieldPaths(c);
+    checkExchange(c);
 
     // SbBlueprintLowered is a tombstone with no slots, so it has no case.
     ASSERT_EQ(c.numCheckedNodeTypes(), std::variant_size_v<SbBlueprintNode> - 1)

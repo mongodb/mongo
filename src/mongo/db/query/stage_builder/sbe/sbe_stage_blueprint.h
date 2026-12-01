@@ -575,6 +575,30 @@ struct SbBlueprintSort {
 };
 
 /**
+ * ExchangeGather. A binding reflector: only 'inputVals' remain visible above it.
+ */
+struct SbBlueprintExchangeGather {
+    SbBlueprintNodeIdx child;
+    PlanNodeId nodeId{kEmptyPlanNodeId};
+    sbe::value::SlotVector inputVals;
+    size_t dop{0};
+
+    void def(SbSlotCollector&) const {}
+
+    void use(SbSlotCollector& out) const {
+        out.add(inputVals);
+    }
+
+    template <typename F>
+    void visitChildren(F&& fn) {
+        fn(child);
+    }
+
+    template <typename F>
+    void visitExprs(F&&) {}
+};
+
+/**
  * UniqueStage (hash-based deduplication).
  */
 struct SbBlueprintUnique {
@@ -1563,6 +1587,7 @@ using SbBlueprintNode = std::variant<SbBlueprintLowered,
                                      SbBlueprintProject,
                                      SbBlueprintLimitSkip,
                                      SbBlueprintSort,
+                                     SbBlueprintExchangeGather,
                                      SbBlueprintUnique,
                                      SbBlueprintUniqueRoaring,
                                      SbBlueprintUnwind,

@@ -615,6 +615,7 @@ void QsnAnalysis::analyzeTree(const QuerySolutionNode* root) {
 
 void QsnAnalysis::analyzeQsNode(const QuerySolutionNode* qsNode, QsnInfo& qsnInfo) {
     switch (qsNode->getType()) {
+        case STAGE_EXCHANGE:
         case STAGE_LIMIT:
         case STAGE_SKIP:
         case STAGE_MATCH:
