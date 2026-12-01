@@ -81,30 +81,30 @@ describe("query.join log component", function () {
 
     it("emits join optimization logs with the Q_JOIN component when no plan found", function () {
         assert.commandWorked(this.db.setLogLevel(5, "query.join"));
-        assert.throwsWithCode(
-            () =>
-                this.baseColl
-                    .aggregate(
-                        [
-                            {
-                                $lookup: {
-                                    from: this.foreignColl.getName(),
-                                    localField: "b",
-                                    foreignField: "b",
-                                    as: "joined",
-                                },
-                            },
-                            {$unwind: "$joined"},
-                        ],
-                        {
-                            querySettings: {
-                                queryKnobs: {enableNestedLoopJoin: false, enableHashJoin: false},
-                            },
+        // Disabling both join methods that can join without an index on 'b' leaves enumeration
+        // with no plan. Planning is then retried with the query settings ignored, so the query
+        // succeeds, but the failed first attempt still logs that no plan was found.
+        const results = this.baseColl
+            .aggregate(
+                [
+                    {
+                        $lookup: {
+                            from: this.foreignColl.getName(),
+                            localField: "b",
+                            foreignField: "b",
+                            as: "joined",
                         },
-                    )
-                    .toArray(),
-            ErrorCodes.QueryRejectedBySettings,
-        );
+                    },
+                    {$unwind: "$joined"},
+                ],
+                {
+                    querySettings: {
+                        queryKnobs: {enableNestedLoopJoin: false, enableHashJoin: false},
+                    },
+                },
+            )
+            .toArray();
+        assert.eq(results.length, 2, "unexpected results", {results});
 
         const globalLog = assert.commandWorked(this.db.adminCommand({getLog: "global"}));
         const line = findMatchingLogLine(globalLog.log, {id: 13827603, c: "Q_JOIN"});

@@ -10,7 +10,11 @@
  */
 
 import {getPlanStage} from "jstests/libs/query/analyze_plan.js";
-import {JoinOptStage} from "jstests/libs/query/join_utils.js";
+import {
+    JoinOptStage,
+    joinOptUsed,
+    usedIndexedNestLoopJoinEmbedding,
+} from "jstests/libs/query/join_utils.js";
 
 const conn = MongoRunner.runMongod({
     setParameter: {
@@ -110,8 +114,18 @@ function getPipeline(foreignColl) {
 function assertINLJFails(baseColl, foreignColl) {
     assert.throwsWithCode(
         () => baseColl.aggregate(getPipeline(foreignColl)).toArray(),
-        [ErrorCodes.QueryFeatureNotAllowed, ErrorCodes.QueryRejectedBySettings],
+        ErrorCodes.QueryFeatureNotAllowed,
     );
+}
+
+/**
+ * Asserts that the forced INLJ fails enumeration, so the retry ignores the hint and avoids INLJ.
+ */
+function assertINLJRetriedWithoutHint(baseColl, foreignColl) {
+    const explain = baseColl.explain().aggregate(getPipeline(foreignColl));
+    assert(joinOptUsed(explain), "expected the retry to use join optimization", {explain});
+    assert(!usedIndexedNestLoopJoinEmbedding(explain), "unexpected INLJ", {explain});
+    assert.eq(baseColl.aggregate(getPipeline(foreignColl)).toArray().length, 3);
 }
 
 /**
@@ -137,26 +151,35 @@ function assertINLJSucceeds() {
     validateINLJ(foreign.explain().aggregate(getPipeline(local)));
 }
 
-function testVariousIndexScenarios(badIndexDesc, badIndexOpts = {}, skipHappyPath = false) {
+function testVariousIndexScenarios(
+    badIndexDesc,
+    badIndexOpts = {},
+    skipHappyPath = false,
+    // For a bad index that still lets join optimization prove the join field is never an array (a
+    // non-simple collation index, unlike hashed, partial, etc.). The join stays eligible, so the
+    // forced INLJ fails in enumeration and is retried without the join hint.
+    retriesWithoutHint = false,
+) {
+    const assertNoINLJ = retriesWithoutHint ? assertINLJRetriedWithoutHint : assertINLJFails;
     // Local good, foreign bad.
     assert.commandWorked(local.dropIndexes());
     assert.commandWorked(foreign.dropIndexes());
     assert.commandWorked(local.createIndex({a: 1}));
     assert.commandWorked(foreign.createIndex(badIndexDesc, badIndexOpts));
-    assertINLJFails(local, foreign); // Make foreign use INLJProbe.
+    assertNoINLJ(local, foreign); // Make foreign use INLJProbe.
 
     // Foreign good, local bad.
     assert.commandWorked(local.dropIndexes());
     assert.commandWorked(foreign.dropIndexes());
     assert.commandWorked(local.createIndex(badIndexDesc, badIndexOpts));
     assert.commandWorked(foreign.createIndex({a: 1}));
-    assertINLJFails(foreign, local); // Make local use INLJProbe.
+    assertNoINLJ(foreign, local); // Make local use INLJProbe.
 
     // Both bad.
     assert.commandWorked(foreign.dropIndexes());
     assert.commandWorked(foreign.createIndex(badIndexDesc, badIndexOpts));
-    assertINLJFails(local, foreign);
-    assertINLJFails(foreign, local);
+    assertNoINLJ(local, foreign);
+    assertNoINLJ(foreign, local);
 
     if (skipHappyPath) {
         return;
@@ -181,7 +204,7 @@ testVariousIndexScenarios({"a": 1, "$**": 1}, {"wildcardProjection": {"_id": 1}}
 testVariousIndexScenarios({"a": 1}, {hidden: true}, true);
 testVariousIndexScenarios({"a": 1}, {partialFilterExpression: {a: {$gt: 0}}}, true);
 testVariousIndexScenarios({"a": 1}, {sparse: true}, true);
-testVariousIndexScenarios({"a": 1}, {collation: {locale: "en"}}, true);
+testVariousIndexScenarios({"a": 1}, {collation: {locale: "en"}}, true, true);
 
 setupGeo2d();
 testVariousIndexScenarios({a: "2d"}, {}, true);

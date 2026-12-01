@@ -43,6 +43,7 @@ public:
         if (metrics.fallbackReason) {
             fallbackReasonCounts[*metrics.fallbackReason] = 1;
         }
+        joinOptRetried.aggregate(metrics.joinOptRetried);
         if (const auto& pe = metrics.planEnumerationMetrics) {
             planEnumerationMetrics = PlanEnumerationMetrics{
                 1,
@@ -90,6 +91,8 @@ public:
     // in the output. Read alongside 'joinOptimizable', which says whether such an execution
     // fell back entirely or was optimized over a shortened prefix.
     std::map<join_ordering::JoinFallbackReason, int64_t> fallbackReasonCounts;
+
+    AggregatedBool joinOptRetried;
 
     AggregatedMetric<int64_t> numNamespaces;
     AggregatedMetric<int64_t> numLookupsInSuffix;

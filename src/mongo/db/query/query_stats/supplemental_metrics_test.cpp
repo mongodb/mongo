@@ -187,6 +187,7 @@ TEST(SupplementalMetricsStats, JoinOptimizationMetrics) {
             "JoinOptimization": {
                 "updateCount": 1,
                 "joinOptimizable": {"true": 1, "false": 0},
+                "joinOptRetried": {"true": 0, "false": 1},
                 "numNamespaces": {"sum": 5, "max": 5, "min": 5, "sumOfSquares": {"$numberDecimal":"25"}},
                 "numLookupsInSuffix": {"sum": 3, "max": 3, "min": 3, "sumOfSquares": {"$numberDecimal":"9"}},
                 "numSuffixSourcesPushedToSbe": {"sum": 2, "max": 2, "min": 2, "sumOfSquares": {"$numberDecimal":"4"}},
@@ -247,6 +248,7 @@ TEST(SupplementalMetricsStats, JoinOptimizationMetrics) {
     m2.isStar = true;
     m2.isCycle = false;
     m2.isChain = true;
+    m2.joinOptRetried = true;
     m2.joinModelingTimeMicros = 50;
     m2.sbeLoweringTimeMicros = 20;
     // On second hit, we're likely to have a cached plan (no enumeration metrics). Note that the
@@ -260,6 +262,7 @@ TEST(SupplementalMetricsStats, JoinOptimizationMetrics) {
             "JoinOptimization": {
                 "updateCount": 2,
                 "joinOptimizable": {"true": 1, "false": 1},
+                "joinOptRetried": {"true": 1, "false": 1},
                 "numNamespaces": {"sum": 7, "max": 5, "min": 2, "sumOfSquares": {"$numberDecimal":"29"}},
                 "numLookupsInSuffix": {"sum": 4, "max": 3, "min": 1, "sumOfSquares": {"$numberDecimal":"10"}},
                 "numSuffixSourcesPushedToSbe": {"sum": 2, "max": 2, "min": 0, "sumOfSquares": {"$numberDecimal":"4"}},

@@ -28,6 +28,7 @@ describe("join optimization serverStatus metrics", function () {
         "numApproxLeafPagesUnavailable",
         "numSuffixSourcesPushedToSbe",
         "numResidualClassicSources",
+        "numJoinOptRetries",
     ];
 
     const kHistograms = [

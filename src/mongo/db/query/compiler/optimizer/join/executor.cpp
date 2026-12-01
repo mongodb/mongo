@@ -608,6 +608,186 @@ std::unique_ptr<PlanExecutor, PlanExecutor::Deleter> buildExecutorFromCachedPlan
                                        PlanSelectionStrategy::kJoinCachedPlan);
 }
 
+/**
+ * One planning attempt: single-table access planning and join enumeration. 'ctx' is reused between
+ * retries, and each attempt overwrites 'ctx.singleTableAccess' and 'ctx.perCollIdxs' (via
+ * 'enumerationIdxs'). If 'ignoreQuerySettings' is set, the attempt ignores index hints, the join
+ * hint, and the join method knobs, and enumerates with the default strategy. On failure, records a
+ * fallback reason and returns the error status.
+ */
+StatusWith<ReorderedJoinSolution> planJoin(
+    OperationContext* opCtx,
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    const MultipleCollectionAccessor& graphOnlyMca,
+    JoinReorderingContext& ctx,
+    AvailableIndexes& enumerationIdxs,
+    const AvailableIndexes& eligibleIdxs,
+    const boost::optional<EnumerationStrategy>& originalHintedStrat,
+    const boost::optional<JoinPlanCacheMiss>& cacheMiss,
+    OpDebug::JoinOptimizationMetrics& metrics,
+    bool ignoreQuerySettings) {
+    const auto& qkc = expCtx->getQueryKnobConfiguration();
+    auto& peMetrics = *metrics.planEnumerationMetrics;
+
+    const size_t baseOptions = ignoreQuerySettings ? QueryPlannerParams::IGNORE_QUERY_SETTINGS
+                                                   : QueryPlannerParams::DEFAULT;
+
+    auto swAccessPlans = singleTableAccessPlans(
+        opCtx, graphOnlyMca, ctx.joinGraph, *ctx.samplingEstimators, peMetrics, baseOptions);
+
+    if (!swAccessPlans.isOK()) {
+        metrics.fallbackReason = JoinFallbackReason::kFailedToGetSingleTableAccessViaCBR;
+        return swAccessPlans.getStatus();
+    }
+
+    ctx.singleTableAccess = std::move(swAccessPlans.getValue());
+
+    const bool cacheWinningPlan = cacheMiss && canCacheAccessPlans(ctx.singleTableAccess);
+
+    const auto indexHints =
+        ignoreQuerySettings ? boost::none : expCtx->getQuerySettings().getIndexHints();
+    const auto hintedStrat = ignoreQuerySettings ? boost::none : originalHintedStrat;
+    const auto strat = ignoreQuerySettings ? EnumerationStrategy{} : getEnumerationStrategy(qkc);
+
+    // Restrict enumeration to the hinted indexes, if any. This updates 'ctx.perCollIdxs'.
+    enumerationIdxs = indexHints
+        ? filterIndexesByQuerySettings(eligibleIdxs, graphOnlyMca, *indexHints)
+        : eligibleIdxs;
+
+    JoinCardinalityEstimator cardEstimator(
+        JoinCardinalityEstimator::make(ctx, *ctx.samplingEstimators, peMetrics));
+    JoinCostEstimatorImpl costEstimator(ctx, cardEstimator);
+
+    StatusWith<ReorderedJoinSolution> swReordered = [&]() {
+        // Time required to generate a QSN by any method, even if we fail to generate a QSN.
+        Timer planEnumerationTimer;
+        ON_BLOCK_EXIT([&] {
+            peMetrics.planEnumerationTimeMicros += planEnumerationTimer.micros();
+            peMetrics.ceTimeMicros += cardEstimator.getEstimationTimeMicros();
+        });
+        sleepWhileEnumeratingJoinPlans.execute(
+            [](const BSONObj& data) { sleepmillis(data["ms"].numberInt()); });
+
+        if (hintedStrat || qkc.getJoinReorderMode() == JoinReorderModeEnum::kBottomUp) {
+            uassert(12016318,
+                    "Cannot have hinted & random mode",
+                    !hintedStrat || qkc.getJoinReorderMode() != JoinReorderModeEnum::kRandom);
+            // Optimize join order using bottom-up Sellinger-style algorithm.
+            // Note: a hint will avoid invoking random reordering.
+            return constructSolutionBottomUp(ctx,
+                                             cardEstimator,
+                                             costEstimator,
+                                             hintedStrat ? *hintedStrat : strat,
+                                             /*populateCachedPlan=*/cacheWinningPlan,
+                                             peMetrics);
+        }
+
+        tassert(12016315,
+                "Expected random mode",
+                qkc.getJoinReorderMode() == JoinReorderModeEnum::kRandom);
+        // Randomly reorder joins (while still passing through bottom-up enumerator).
+        return constructSolutionWithRandomOrder(
+            ctx,
+            &cardEstimator,
+            &costEstimator,
+            EnumerationStrategy::make(strat.planShape,
+                                      strat.mode,
+                                      strat.joinMethods,
+                                      /*enableHJOrderPruning=*/false),
+            qkc.getRandomJoinOrderSeed(),
+            /*maxRandomHintRetries=*/3,
+            peMetrics);
+    }();
+
+    if (!swReordered.isOK()) {
+        metrics.fallbackReason = JoinFallbackReason::kFailedToEnumerateJoinPlans;
+        return swReordered.getStatus();
+    }
+
+    return swReordered;
+}
+
+/**
+ * Returns true if the error 'code' from a planning attempt that honored query settings could have
+ * been caused by them. A failed single-table plan needs index hints to be a candidate for a retry.
+ * A failed enumeration needs index hints, a join hint, or a restriction on the join methods, set
+ * globally or in the query settings.
+ */
+bool shouldRetryWithoutSettings(const ErrorCodes::Error code,
+                                const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                                const boost::optional<EnumerationStrategy>& hintedStrat) {
+    if (code != ErrorCodes::NoQueryExecutionPlans && code != ErrorCodes::QueryRejectedBySettings) {
+        return false;
+    }
+
+    const bool hasIndexHints = expCtx->getQuerySettings().getIndexHints().has_value();
+    if (code == ErrorCodes::NoQueryExecutionPlans) {
+        return hasIndexHints;
+    }
+
+    const bool hasJoinMethodRestrictions = hintedStrat.has_value() ||
+        !getEnabledJoinMethods(expCtx->getQueryKnobConfiguration()).all();
+    return hasIndexHints || hasJoinMethodRestrictions;
+}
+
+/**
+ * Plans the join. If the failure could have been caused by the query settings, retries once with
+ * the settings ignored.
+ */
+StatusWith<ReorderedJoinSolution> planJoinWithRetry(
+    OperationContext* opCtx,
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    const MultipleCollectionAccessor& graphOnlyMca,
+    JoinReorderingContext& ctx,
+    AvailableIndexes& enumerationIdxs,
+    const AvailableIndexes& eligibleIdxs,
+    const boost::optional<EnumerationStrategy>& hintedStrat,
+    const boost::optional<JoinPlanCacheMiss>& cacheMiss,
+    OpDebug::JoinOptimizationMetrics& metrics) {
+    // Save so a successful retry doesn't store a stale fallback from before the retry; see below.
+    const auto priorFallbackReason = metrics.fallbackReason;
+
+    auto swReordered = planJoin(opCtx,
+                                expCtx,
+                                graphOnlyMca,
+                                ctx,
+                                enumerationIdxs,
+                                eligibleIdxs,
+                                hintedStrat,
+                                cacheMiss,
+                                metrics,
+                                /*ignoreQuerySettings=*/false);
+
+    if (shouldRetryWithoutSettings(swReordered.getStatus().code(), expCtx, hintedStrat)) {
+        LOGV2_DEBUG(13967800,
+                    2,
+                    "Encountered planning error while running join optimization with query "
+                    "settings. Retrying without query settings.",
+                    "querySettings"_attr = expCtx->getQuerySettings(),
+                    "error"_attr = swReordered.getStatus());
+        CurOp::get(opCtx)->debug().failedPlanningWithQuerySettings = true;
+        metrics.joinOptRetried = true;
+
+        // The failed first attempt records a fallback reason, but if the retry succeeds, that
+        // reason would be stale. Restore the value from before the first attempt, which may be a
+        // reason the model builder recorded (e.g. 'kUnsupportedStage'), instead of clearing it.
+        metrics.fallbackReason = priorFallbackReason;
+
+        swReordered = planJoin(opCtx,
+                               expCtx,
+                               graphOnlyMca,
+                               ctx,
+                               enumerationIdxs,
+                               eligibleIdxs,
+                               hintedStrat,
+                               cacheMiss,
+                               metrics,
+                               /*ignoreQuerySettings=*/true);
+    }
+
+    return swReordered;
+}
+
 }  // namespace
 
 /**
@@ -710,7 +890,6 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
 
     const auto qkc = expCtx->getQueryKnobConfiguration();
     const auto& querySettings = expCtx->getQuerySettings();
-    const auto& hintSpecs = querySettings.getIndexHints();
     const auto eligibleIdxs = extractINLJEligibleIndexes(model.getGraph(), graphOnlyMca);
 
     // Consult the join plan cache before running single-table access planning. Set iff the cache
@@ -758,29 +937,19 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     samplingEstimators = makeSamplingEstimators(
         graphOnlyMca, model.getGraph(), yieldPolicy, model.getJoinExpCtx(), peMetrics);
 
-    // Select access plans for each table in the join.
-    auto swAccessPlans = singleTableAccessPlans(
-        opCtx, graphOnlyMca, model.getGraph(), samplingEstimators, peMetrics);
-    if (!swAccessPlans.isOK()) {
-        metrics.fallbackReason = JoinFallbackReason::kFailedToGetSingleTableAccessViaCBR;
-        return swAccessPlans.getStatus();
-    }
-    auto singleTableAccess = std::move(swAccessPlans.getValue());
-
-    const bool cacheWinningPlan = cacheMiss && canCacheAccessPlans(singleTableAccess);
-
-    const auto& enumerationIdxs = hintSpecs
-        ? filterIndexesByQuerySettings(eligibleIdxs, graphOnlyMca, *hintSpecs)
-        : eligibleIdxs;
-
     PerCollUniqueFieldInfo uniqueFieldInfo;
     if (qkc.getEnableJoinOptimizationUseIndexUniqueness()) {
         uniqueFieldInfo = buildUniqueFieldInfo(eligibleIdxs);
     }
 
+    // The indexes 'ctx.perCollIdxs' refers to, set during each planning attempt.
+    AvailableIndexes enumerationIdxs;
+
+    // Planning inputs reused by a retry. 'singleTableAccess' and 'perCollIdxs' (via
+    // 'enumerationIdxs') are overwritten during each planning attempt.
     JoinReorderingContext ctx{.joinGraph = model.getGraph(),
                               .resolvedPaths = model.getResolvedPaths(),
-                              .singleTableAccess = std::move(singleTableAccess),
+                              .singleTableAccess = {},
                               .perCollIdxs = enumerationIdxs,
                               .catStats = createCatalogStats(opCtx, graphOnlyMca),
                               .uniqueFieldInfo = std::move(uniqueFieldInfo),
@@ -799,10 +968,6 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     }
     peMetrics.numApproxLeafPagesUnavailable = static_cast<int>(collectionsWithoutPageCount.size());
 
-    JoinCardinalityEstimator cardEstimator(
-        JoinCardinalityEstimator::make(ctx, samplingEstimators, peMetrics));
-    JoinCostEstimatorImpl costEstimator(ctx, cardEstimator);
-
     // Inject delay for testing purposes (allows tests to verify optimizationTimeMillis is
     // measured).
     if (MONGO_unlikely(sleepWhileJoinOptimizing.shouldFail())) {
@@ -810,49 +975,20 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
             [](const BSONObj& data) { sleepmillis(data["ms"].numberInt()); });
     }
 
-    StatusWith<ReorderedJoinSolution> swReordered = [&]() {
-        // Time required to generate a QSN by any method- even if we fail to generate a QSN.
-        Timer planEnumerationTimer;
-        ON_BLOCK_EXIT([&] {
-            peMetrics.planEnumerationTimeMicros = planEnumerationTimer.micros();
-            peMetrics.ceTimeMicros = cardEstimator.getEstimationTimeMicros();
-        });
-        sleepWhileEnumeratingJoinPlans.execute(
-            [](const BSONObj& data) { sleepmillis(data["ms"].numberInt()); });
+    auto swReordered = planJoinWithRetry(opCtx,
+                                         expCtx,
+                                         graphOnlyMca,
+                                         ctx,
+                                         enumerationIdxs,
+                                         eligibleIdxs,
+                                         hintedStrat,
+                                         cacheMiss,
+                                         metrics);
 
-        if (hintedStrat || qkc.getJoinReorderMode() == JoinReorderModeEnum::kBottomUp) {
-            uassert(12016318,
-                    "Cannot have hinted & random mode",
-                    !hintedStrat || qkc.getJoinReorderMode() != JoinReorderModeEnum::kRandom);
-            // Optimize join order using bottom-up Sellinger-style algorithm.
-            // Note: a hint will avoid invoking random reordering.
-            return constructSolutionBottomUp(ctx,
-                                             cardEstimator,
-                                             costEstimator,
-                                             hintedStrat ? std::move(*hintedStrat)
-                                                         : getEnumerationStrategy(qkc),
-                                             /*populateCachedPlan=*/cacheWinningPlan,
-                                             *metrics.planEnumerationMetrics);
-        }
-
-        tassert(12016315,
-                "Expected random mode",
-                qkc.getJoinReorderMode() == JoinReorderModeEnum::kRandom);
-        // Randomly reorder joins (while still passing through bottom-up enumerator).
-        auto strategy = getEnumerationStrategy(qkc);
-        return constructSolutionWithRandomOrder(
-            ctx,
-            &cardEstimator,
-            &costEstimator,
-            EnumerationStrategy::make(strategy.planShape,
-                                      strategy.mode,
-                                      strategy.joinMethods,
-                                      /*enableHJOrderPruning=*/false),
-            qkc.getRandomJoinOrderSeed(),
-            /*maxRandomHintRetries=*/3,
-            *metrics.planEnumerationMetrics);
-    }();
-    uassertStatusOK(swReordered.getStatus());
+    if (!swReordered.isOK()) {
+        // Bail out of join optimization if the retry fails.
+        return swReordered.getStatus();
+    }
     auto reordered = std::move(swReordered.getValue());
 
     // Hash the join plan before the suffix pushdown below extends it, as the rejected plans carry
@@ -871,7 +1007,7 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     hangAfterJoinModelConstruction.pauseWhileSet(opCtx);
 
     // A cacheable plan runs a trial to establish its baseline before the executor is built.
-    const bool runBaselineTrial = cacheWinningPlan && reordered.cachedJoinPlan;
+    const bool runBaselineTrial = reordered.cachedJoinPlan != nullptr;
 
     // Lower to SBE. A plan that will run a trial is prepared by the trial instead.
     auto [planStagesAndData, sbeYieldPolicy] = lowerWinningJoinPlan(opCtx,
@@ -934,11 +1070,8 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
         // cache is enabled.
         const JoinPlanCacheKey joinPlanCacheKey = cacheMiss
             ? cacheMiss->key
-            : makeJoinPlanCacheKey(opCtx,
-                                   model.getGraph(),
-                                   model.getResolvedPaths(),
-                                   graphOnlyMca,
-                                   expCtx->getQuerySettings());
+            : makeJoinPlanCacheKey(
+                  opCtx, model.getGraph(), model.getResolvedPaths(), graphOnlyMca, querySettings);
         explainData.joinPlanCacheKeyHash = joinPlanCacheKey.hash();
         explainData.preExtensionWinningPlanHash = joinPlanHash;
         // Sort for a deterministic explain output.

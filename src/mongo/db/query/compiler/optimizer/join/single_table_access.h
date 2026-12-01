@@ -5,6 +5,7 @@
 #include "mongo/db/query/compiler/optimizer/join/join_graph.h"
 #include "mongo/db/query/compiler/optimizer/join/join_reordering_context.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
+#include "mongo/db/query/query_planner_params.h"
 #include "mongo/util/modules.h"
 
 #pragma once
@@ -32,13 +33,16 @@ SamplingEstimatorMap makeSamplingEstimators(
  * an 'EstimateMap' with cardinality and cost estimates for every QSN in the winning plans, and
  * per-NodeId summaries of each winning plan (root output cardinality and CBR CPU cost) plus the
  * catalog-reported cardinality of each base collection. Records the time spent planning in
- * 'metrics.cbrPlanningTimeMicros', even if planning fails.
+ * 'metrics.cbrPlanningTimeMicros', even if planning fails. 'baseOptions' are QueryPlannerParams
+ * options (e.g. IGNORE_QUERY_SETTINGS) that are applied to every table's planning in addition to
+ * the defaults chosen by this function.
  */
 StatusWith<SingleTableAccessPlansResult> singleTableAccessPlans(
     OperationContext* opCtx,
     const MultipleCollectionAccessor& collections,
     const JoinGraph& model,
     const SamplingEstimatorMap& samplingEstimators,
-    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics& metrics);
+    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics& metrics,
+    size_t baseOptions = QueryPlannerParams::DEFAULT);
 
 }  // namespace mongo::join_ordering

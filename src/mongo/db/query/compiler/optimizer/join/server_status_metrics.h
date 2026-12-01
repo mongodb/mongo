@@ -69,6 +69,10 @@ struct JoinOptimizationServerStatusMetrics {
     Counter64& optimized = *MetricBuilder<Counter64>{"query.joinOptimization.joinOptimizedTrue"};
     JoinFallbackReasonCounters& fallbackReasons =
         *CustomMetricBuilder<JoinFallbackReasonCounters>{"query.joinOptimization.fallbackReasons"};
+    // Number of aggregations whose first planning attempt failed with the query settings and was
+    // retried while ignoring them.
+    Counter64& numJoinOptRetries =
+        *MetricBuilder<Counter64>{"query.joinOptimization.numJoinOptRetries"};
 
     // These counters aggregate the total number of enumerations, join nodes of each type, sampling
     // calls, etc across all queries that go through join optimization.

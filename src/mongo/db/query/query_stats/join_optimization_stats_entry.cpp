@@ -55,6 +55,7 @@ void JoinOptimizationStatsEntry::appendTo(BSONObjBuilder& builder) const {
     metricsEntryBuilder.append("updateCount", static_cast<long long>(updateCount));
     joinOptimizable.appendTo(metricsEntryBuilder, "joinOptimizable");
     appendReasonCounts(metricsEntryBuilder, kFallbackReasonSection, fallbackReasonCounts);
+    joinOptRetried.appendTo(metricsEntryBuilder, "joinOptRetried");
     numNamespaces.appendTo(metricsEntryBuilder, "numNamespaces");
     numLookupsInSuffix.appendTo(metricsEntryBuilder, "numLookupsInSuffix");
     numSuffixSourcesPushedToSbe.appendTo(metricsEntryBuilder, "numSuffixSourcesPushedToSbe");
@@ -125,6 +126,7 @@ void JoinOptimizationStatsEntry::updateStats(const SupplementalStatsEntry* other
     combineBool(isCycle, updateVal->isCycle);
     combineBool(isChain, updateVal->isChain);
     combineReasonCounts(fallbackReasonCounts, updateVal->fallbackReasonCounts);
+    combineBool(joinOptRetried, updateVal->joinOptRetried);
     numNamespaces.combine(updateVal->numNamespaces);
     numLookupsInSuffix.combine(updateVal->numLookupsInSuffix);
     numSuffixSourcesPushedToSbe.combine(updateVal->numSuffixSourcesPushedToSbe);

@@ -427,6 +427,8 @@ public:
         // is why the join-graph prefix stopped growing and the query was only optimized over that
         // prefix.
         boost::optional<join_ordering::JoinFallbackReason> fallbackReason;
+        // Whether the query was retried without query settings after failing to plan with them.
+        bool joinOptRetried = false;
         // Number of unique namespaces that were pushed into the join model.
         int numNamespaces = 0;
         // Number of $lookup stages that remained in the non-join-reorderable query suffix.

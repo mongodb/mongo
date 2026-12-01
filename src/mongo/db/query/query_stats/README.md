@@ -292,6 +292,7 @@ over all recorded executions of the shape. Boolean metrics are `AggregatedBool`s
 | `updateCount`                      | count            | Number of executions of this shape aggregated into this entry. Denominator for the metrics below.      |
 | `joinOptimizable`                  | bool             | Whether the query was eligible for join optimization.                                                  |
 | `fallbackReasons`                  | sparse counts    | Why join optimization stopped, broken down by reason. See [Fallback Reasons](#fallback-reasons).       |
+| `joinOptRetried`                   | bool             | Whether the query was retried without query settings after failing to plan with them.                  |
 | `numNamespaces`                    | counter          | Total number of namespaces in the query.                                                               |
 | `numLookupsInSuffix`               | counter          | Number of `$lookup` stages in the query that could not be pushed into the join graph.                  |
 | `numJoinGraphNodes`                | counter          | Number of nodes in the join graph.                                                                     |

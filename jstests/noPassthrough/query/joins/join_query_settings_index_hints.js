@@ -1,9 +1,7 @@
 /**
  * Verifies that join optimization respects query settings 'indexHints'. An indexed nested loop join
  * only probes hinted indexes. When no hinted index can be probed or answer a filter, the plan uses
- * collection scans without INLJ, and a forced INLJ is rejected. With 'notablescan', join
- * optimization bails out when the hints leave a collection with no access path, and a '.hint()'
- * still makes join optimization bail out.
+ * collection scans without INLJ, and a '.hint()' still makes join optimization bail out.
  *
  * @tags: [
  *   requires_fcv_91,
@@ -44,7 +42,6 @@ function usesCollScan(explain) {
 
 // Query knobs that leave INLJ as the only enabled join method.
 const kForceInlj = {enableHashJoin: false, enableNestedLoopJoin: false};
-const kNoTableScan = {noTableScan: true};
 
 describe("join optimization with query settings indexHints", function () {
     before(function () {
@@ -191,54 +188,7 @@ describe("join optimization with query settings indexHints", function () {
             assert(usesCollScan(explain), "expected collection scans as access paths", {explain});
             assertArrayEq({actual: this.results(this.joinPipeline, settings), expected});
         });
-
-        it("rejects forced INLJ when no hinted index can be probed", function () {
-            // Neither '_id' (base) nor 'c_1' (foreign) can join 'fk' == 'k', so INLJ is impossible.
-            const settings = this.settings({
-                hints: [
-                    this.hintsFor(this.base, [{_id: 1}]),
-                    this.hintsFor(this.foreign, [{c: 1}]),
-                ],
-                knobs: kForceInlj,
-            });
-
-            // TODO SERVER-139678: This error comes from enumeration. Once planning is
-            // retried without indexHints, this test should no longer assert a failure.
-            assert.commandFailedWithCode(
-                this.db.runCommand({
-                    aggregate: this.base.getName(),
-                    pipeline: this.joinPipeline,
-                    cursor: {},
-                    querySettings: settings,
-                }),
-                ErrorCodes.QueryRejectedBySettings,
-            );
-        });
     });
-
-    describe("interaction with 'notablescan'", function () {
-        it("bails out of join optimization when no hinted index can answer a filter", function () {
-            // Same settings as the collection scan test above, which gets collection scans because
-            // join optimization lifts the restriction that hints without '$natural' impose.
-            // 'notablescan' is still honored, so the base side's filter (k < 5) has no access path
-            // ('k_1' is excluded by the hints) and join optimization bails out.
-            // TODO SERVER-139678: Once retry is implemented, this test should assert that index
-            // hints are ignored instead of the fallback to non-join planning.
-            const settings = this.settings({
-                hints: [
-                    this.hintsFor(this.base, [{_id: 1}]),
-                    this.hintsFor(this.foreign, [{c: 1}]),
-                ],
-                knobs: kNoTableScan,
-            });
-
-            const explain = this.explain(this.joinPipeline, settings);
-            assert(!joinOptUsed(explain), "expected join optimization to bail out", {explain});
-        });
-    });
-
-    // TODO SERVER-139678: Once retry is implemented, test that a retried plan that ignores query
-    // settings can be stored and read from the join plan cache.
 
     describe("interaction with .hint()", function () {
         it("bails out of join optimization when '.hint()' is set", function () {

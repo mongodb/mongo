@@ -235,6 +235,14 @@ public:
     const EnabledJoinMethods joinMethods;
     const bool enableHJOrderPruning;
 
+    // The default strategy, used when the query settings are ignored: zig-zag plan shape, the
+    // cheapest plan at every level, all join methods enabled, and hash join order pruning.
+    EnumerationStrategy()
+        : EnumerationStrategy(PlanTreeShape::ZIG_ZAG,
+                              PerSubsetLevelEnumerationMode{PlanEnumerationMode::CHEAPEST},
+                              EnabledJoinMethods{},
+                              /*enableHJOrderPruning=*/true) {}
+
     // For conflicting 'planShape'/'joinMethods', we drop the offending setting and continue
     // planning without it.
     static EnumerationStrategy make(PlanTreeShape planShape,

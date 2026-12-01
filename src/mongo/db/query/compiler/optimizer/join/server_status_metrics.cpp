@@ -15,6 +15,9 @@ void recordJoinOptimizationMetrics(const OpDebug::JoinOptimizationMetrics& metri
     if (metrics.fallbackReason) {
         joinOptMetrics.fallbackReasons.increment(*metrics.fallbackReason);
     }
+    if (metrics.joinOptRetried) {
+        joinOptMetrics.numJoinOptRetries.increment(1);
+    }
     joinOptMetrics.numSuffixSourcesPushedToSbe.increment(metrics.numSuffixSourcesPushedToSbe);
     joinOptMetrics.numResidualClassicSources.increment(metrics.numResidualClassicSources);
     joinOptMetrics.numJoinGraphNodes.increment(metrics.numJoinGraphNodes);

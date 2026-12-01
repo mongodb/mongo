@@ -228,11 +228,12 @@ StatusWith<SingleTableAccessPlansResult> singleTableAccessPlans(
     const MultipleCollectionAccessor& collections,
     const JoinGraph& graph,
     const SamplingEstimatorMap& samplingEstimators,
-    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics& metrics) {
+    OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics& metrics,
+    size_t baseOptions) {
     // Record the planning time even if we bail out, so that the cost of an unsuccessful attempt is
     // visible.
     Timer cbrPlanningTimer;
-    ON_BLOCK_EXIT([&]() { metrics.cbrPlanningTimeMicros = cbrPlanningTimer.micros(); });
+    ON_BLOCK_EXIT([&]() { metrics.cbrPlanningTimeMicros += cbrPlanningTimer.micros(); });
     sleepWhileCbrPlanningForJoinOptimization.execute([](const BSONObj& data) {
         if (data.isEmpty()) {
             sleepWhileCbrPlanningForJoinOptimization.pauseWhileSet();
@@ -283,7 +284,7 @@ StatusWith<SingleTableAccessPlansResult> singleTableAccessPlans(
         MultipleCollectionAccessor singleMca{singleAcq};
 
         const auto& qkc = node.accessPath->getExpCtx()->getQueryKnobConfiguration();
-        size_t options = QueryPlannerParams::DEFAULT;
+        size_t options = baseOptions;
         // Note this is a different default from the classic 'find()' codepath. This is done to
         // prevent the optimizer from choosing unselective index scans which perform a lot of random
         // IO when a collection scan is better. The impact of this can be multiplied in join plans
