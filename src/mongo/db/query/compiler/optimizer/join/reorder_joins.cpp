@@ -464,33 +464,25 @@ std::vector<NodeId> pickRandomJoinOrder(const JoinReorderingContext& ctx,
 PerSubsetLevelEnumerationMode makeRandomizedEnumerationHint(
     const JoinReorderingContext& ctx,
     random_utils::PseudoRandomGenerator& rand,
-    PlanTreeShape planShape,
-    boost::optional<JoinMethod> overrideMethod) {
+    PlanTreeShape planShape) {
     auto nodes = pickRandomJoinOrder(ctx, rand);
 
     // If we are given a specific shape of plan, make sure we only produce a hint that would be
     // valid for that shape, otherwise randomize the shape by randomly picking which side to add the
     // next base node to.
-    auto pickChildSide = [planShape, &rand, overrideMethod]() {
+    auto pickChildSide = [planShape, &rand]() {
         switch (planShape) {
             case PlanTreeShape::LEFT_DEEP:
                 return false;
             case PlanTreeShape::RIGHT_DEEP:
                 return true;
-            case PlanTreeShape::ZIG_ZAG: {
-                if (overrideMethod &&
-                    (*overrideMethod == JoinMethod::INLJ || *overrideMethod == JoinMethod::NLJ)) {
-                    // We only allow NLJ/INLJ to take a base node on the RHS.
-                    return false;
-                }
+            case PlanTreeShape::ZIG_ZAG:
                 return rand.generateRandomBool();
-            }
         };
         MONGO_UNREACHABLE_TASSERT(11458201);
     };
 
-    // If we're given a specific method, use that for every join- otherwise, randomly pick between
-    // available methods.
+    // TODO SERVER-139747: Make random plan enumeration respect query settings.
     auto pickMethod = [&rand,
                        &ctx](NodeId node, NodeSet prevNodeSet, bool isLeftChild, size_t level) {
         if (isLeftChild && level > 1) {
@@ -528,8 +520,7 @@ PerSubsetLevelEnumerationMode makeRandomizedEnumerationHint(
     for (auto&& node : nodes) {
         // NOTE: both of these are ignored for the first hint/ the base node.
         bool isLeftChild = pickChildSide();
-        auto method =
-            overrideMethod ? *overrideMethod : pickMethod(node, prevSubset, isLeftChild, level);
+        auto method = pickMethod(node, prevSubset, isLeftChild, level);
         modes.push_back({level,
                          // When a plan is fully hinted, we only have one option at each subset
                          // anyway- pick the cheapest one.
@@ -549,7 +540,7 @@ StatusWith<ReorderedJoinSolution> constructSolutionWithRandomOrder(
     JoinCostEstimator* coster,
     int seed,
     PlanTreeShape planShape,
-    boost::optional<JoinMethod> method,
+    EnabledJoinMethods enabledJoinMethods,
     bool enableHJOrderPruning,
     size_t maxRandomHintRetries,
     OpDebug::JoinOptimizationMetrics::PlanEnumerationMetrics& metrics) {
@@ -560,7 +551,7 @@ StatusWith<ReorderedJoinSolution> constructSolutionWithRandomOrder(
         if (tries > 0) {
             LOGV2_DEBUG(11458205, 5, "Hint failed, trying again", "try"_attr = tries);
         }
-        auto mode = makeRandomizedEnumerationHint(ctx, rand, planShape, method);
+        auto mode = makeRandomizedEnumerationHint(ctx, rand, planShape);
         LOGV2_DEBUG(11458203,
                     5,
                     "Generated random order with hint",
@@ -573,11 +564,8 @@ StatusWith<ReorderedJoinSolution> constructSolutionWithRandomOrder(
             ctx,
             estimator,
             coster,
-            EnumerationStrategy::make(planShape,
-                                      std::move(mode),
-                                      method ? EnabledJoinMethods::only(*method)
-                                             : EnabledJoinMethods{},
-                                      enableHJOrderPruning));
+            EnumerationStrategy::make(
+                planShape, std::move(mode), enabledJoinMethods, enableHJOrderPruning));
         peCtx.enumerateJoinSubsets();
 
         if (peCtx.enumerationSuccessful()) {

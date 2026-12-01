@@ -322,7 +322,7 @@ describe("replanning on a cache hit", function () {
                     },
                 );
             },
-            {internalJoinMethod: "HJ"},
+            {internalEnableNestedLoopJoin: false, internalEnableIndexedNestedLoopJoin: false},
         );
     });
 

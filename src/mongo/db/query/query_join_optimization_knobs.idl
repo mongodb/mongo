@@ -32,16 +32,6 @@ enums:
             kRightDeep: "rightDeep"
             kZigZag: "zigZag"
 
-    ForcedJoinMethod:
-        mod_visibility: public
-        description: "Enum for forcing a specific join method."
-        type: string
-        values:
-            kAny: "any"
-            kHJ: "HJ"
-            kINLJ: "INLJ"
-            kNLJ: "NLJ"
-
 server_parameters:
     internalEnableJoinOptimization:
         mod_visibility: needs_replacement
@@ -185,22 +175,6 @@ server_parameters:
         annotations:
             query_knob:
                 wire_name: enableJoinOptimizationUseIndexUniqueness
-
-    internalJoinMethod:
-        mod_visibility: public
-        description: >-
-            Forces all joins produced by the join optimizer to use the specified method.
-            When set to "any" (default), the optimizer picks the method itself.
-        set_at: [startup, runtime]
-        cpp_class:
-            name: ForcedJoinMethod
-            data: WithOnUpdateHook<synchronized_value<ForcedJoinMethodEnum>>
-        default:
-            expr: ForcedJoinMethodEnum::kAny
-        redact: false
-        annotations:
-            query_knob:
-                wire_name: joinMethod
 
     internalEnableHashJoin:
         description: >-

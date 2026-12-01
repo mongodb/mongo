@@ -70,25 +70,7 @@ PlanTreeShape getPlanTreeShape(JoinPlanTreeShapeEnum shape) {
     }
 }
 
-boost::optional<JoinMethod> getJoinMethod(ForcedJoinMethodEnum algorithm) {
-    switch (algorithm) {
-        case ForcedJoinMethodEnum::kAny:
-            return boost::none;
-        case ForcedJoinMethodEnum::kHJ:
-            return JoinMethod::HJ;
-        case ForcedJoinMethodEnum::kINLJ:
-            return JoinMethod::INLJ;
-        case ForcedJoinMethodEnum::kNLJ:
-            return JoinMethod::NLJ;
-        default:
-            MONGO_UNREACHABLE_TASSERT(12018700);
-    }
-}
-
 EnabledJoinMethods getEnabledJoinMethods(const QueryKnobConfiguration& qkc) {
-    if (auto joinMethod = getJoinMethod(qkc.getJoinMethod())) {
-        return EnabledJoinMethods::only(*joinMethod);
-    }
     EnabledJoinMethods enabledJoinMethods;
     if (!qkc.getEnableHashJoin()) {
         enabledJoinMethods.unset(JoinMethod::HJ);
@@ -122,14 +104,9 @@ PerSubsetLevelEnumerationMode getMode(size_t minLevel,
 EnumerationStrategy getEnumerationStrategy(const QueryKnobConfiguration& qkc) {
     auto minLevel = qkc.getInternalMinAllPlansEnumerationSubsetLevel();
     auto maxLevel = qkc.getInternalMaxAllPlansEnumerationSubsetLevel();
-    auto joinMethod = getJoinMethod(qkc.getJoinMethod());
-
-    auto methodHint = joinMethod
-        ? boost::optional<JoinHint>(JoinHint{boost::none, *joinMethod, boost::none})
-        : boost::none;
 
     return EnumerationStrategy::make(getPlanTreeShape(qkc.getJoinPlanTreeShape()),
-                                     getMode(minLevel, maxLevel, methodHint),
+                                     getMode(minLevel, maxLevel),
                                      getEnabledJoinMethods(qkc),
                                      qkc.getEnableJoinEnumerationHJOrderPruning());
 }
@@ -870,7 +847,7 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
                                                 &costEstimator,
                                                 qkc.getRandomJoinOrderSeed(),
                                                 getPlanTreeShape(qkc.getJoinPlanTreeShape()),
-                                                getJoinMethod(qkc.getJoinMethod()),
+                                                getEnabledJoinMethods(qkc),
                                                 /*enableHJOrderPruning=*/false,
                                                 /*maxRandomHintRetries=*/3,
                                                 *metrics.planEnumerationMetrics);

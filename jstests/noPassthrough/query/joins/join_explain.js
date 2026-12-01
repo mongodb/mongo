@@ -318,12 +318,19 @@ runTest(pipeline, true /* expectRejected */);
 // subset as rejected: the NLJ plan is the one rejected plan that explain reports as cached.
 {
     const twoWayPipeline = pipeline.slice(0, 3);
-    assert.commandWorked(conn.adminCommand({setParameter: 1, internalJoinMethod: "NLJ"}));
+    assert.commandWorked(
+        conn.adminCommand({
+            setParameter: 1,
+            internalEnableHashJoin: false,
+            internalEnableIndexedNestedLoopJoin: false,
+        }),
+    );
     coll1.aggregate(twoWayPipeline).toArray();
     assert.commandWorked(
         conn.adminCommand({
             setParameter: 1,
-            internalJoinMethod: "any",
+            internalEnableHashJoin: true,
+            internalEnableIndexedNestedLoopJoin: true,
             internalMinAllPlansEnumerationSubsetLevel: 0,
         }),
     );
