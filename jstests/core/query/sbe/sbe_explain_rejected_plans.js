@@ -9,7 +9,7 @@
  * ]
  */
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
+import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {
     getExecutionStages,
     getPlanStages,
@@ -17,15 +17,17 @@ import {
     getRejectedPlans,
     getWinningPlanFromExplain,
 } from "jstests/libs/query/analyze_plan.js";
-import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
 
-const isSBEEnabled = checkSbeFullyEnabled(db);
-if (!isSBEEnabled) {
-    jsTestLog("Skipping test because SBE is disabled");
+const coll = assertDropAndRecreateCollection(db, "sbe_explain_rejected_plans");
+const primary = FixtureHelpers.getPrimaryForNodeHostingDatabase(db);
+const {internalQueryFrameworkControl} = assert.commandWorked(
+    primary.adminCommand({getParameter: 1, internalQueryFrameworkControl: 1}),
+);
+if (internalQueryFrameworkControl !== "trySbeEngine") {
+    jsTestLog("Skipping test because internalQueryFrameworkControl is not trySbeEngine");
     quit();
 }
 
-const coll = assertDropAndRecreateCollection(db, "sbe_explain_rejected_plans");
 assert.commandWorked(coll.createIndex({a: 1}));
 assert.commandWorked(coll.createIndex({b: 1}));
 assert.commandWorked(coll.createIndex({a: 1, b: 1}));

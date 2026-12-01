@@ -26,7 +26,6 @@
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/log_test.h"
-#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/util/assert_util.h"
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kTest
@@ -385,12 +384,12 @@ TEST_F(DeferredEngineChoiceLoweringTest, MultiplanningUsesEof) {
 
         if (shouldUseSbe) {
             ASSERT(dynamic_cast<PlanExecutorSBE*>(exec.get()))
-                << " numDocs: " << numDocs << " hasGroupPipeline: " << hasGroupPipeline
-                << " shouldUseSbe: " << shouldUseSbe << " found: SBE";
+                << "Expected SBE, numDocs: " << numDocs
+                << " hasGroupPipeline: " << hasGroupPipeline;
         } else {
             ASSERT(dynamic_cast<PlanExecutorImpl*>(exec.get()))
-                << " numDocs: " << numDocs << " hasGroupPipeline: " << hasGroupPipeline
-                << " shouldUseSbe: " << shouldUseSbe << " found: classic";
+                << "Expected classic, numDocs: " << numDocs
+                << " hasGroupPipeline: " << hasGroupPipeline;
         }
     };
 
@@ -402,10 +401,11 @@ TEST_F(DeferredEngineChoiceLoweringTest, MultiplanningUsesEof) {
         testExpectedEngine(numDocs, /*hasGroupPipeline=*/false, /*shouldUseSbe=*/false);
     }
 
-    unittest::ServerParameterGuard sbeFullController{"featureFlagSbeFull", true};
+    QueryKnobGuardForTest framework{
+        operationContext(), "internalQueryFrameworkControl", "trySbeEngine"};
     for (int numDocs : numDocsCases) {
         bool hitEof = numDocs < 100;
-        // With SBE full enabled, we can use SBE even when there is no pipeline. We should use the
+        // With trySbeEngine, we can use SBE even when there is no pipeline. We should use the
         // EOF optimization (classic) if it's not a debug build and we hit EOF.
         testExpectedEngine(numDocs, /*hasGroupPipeline=*/false, kDebugBuild || !hitEof);
         // If there is a pipeline, SBE is always used.

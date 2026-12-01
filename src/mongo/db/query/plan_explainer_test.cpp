@@ -23,6 +23,7 @@
 #include "mongo/db/query/plan_explainer_sbe.h"
 #include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/plan_yield_policy.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/query_settings/query_knob_overrides.h"
 #include "mongo/db/query/query_settings/query_settings_context_test_util.h"
 #include "mongo/db/query/query_settings/query_settings_gen.h"
@@ -61,6 +62,10 @@ protected:
     void tearDown() final {
         expCtx.reset();
         CatalogTestFixture::tearDown();
+    }
+
+    QueryKnobGuardForTest useSbe() {
+        return {operationContext(), "internalQueryFrameworkControl", "trySbeEngine"};
     }
 
     void insertDocuments(const NamespaceString& nss, int count) {
@@ -240,7 +245,7 @@ TEST_F(PlanExplainerTest, GetReportedVersionReflectsV3Verbosities) {
 
 TEST_F(PlanExplainerTest, SBESingleSolutionPlanExplain) {
     // Same as above, but with SBE enabled.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     auto exec = buildFindExecAndIter(fromjson("{c: {$eq: 1}}"));
     auto& explainer = exec->getPlanExplainer();
 
@@ -267,7 +272,7 @@ TEST_F(PlanExplainerTest, ClassicSingleSolutionPlanExplainDiagnostics) {
 
 TEST_F(PlanExplainerTest, SBESingleSolutionPlanExplainDiagnostics) {
     // Same as above, but with SBE enabled.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     auto exec = buildFindExecAndIter(fromjson("{c: {$eq: 1}}"));
 
     auto explainDiagnostics = printExplainDiagnostics(exec.get());
@@ -575,7 +580,7 @@ TEST_F(PlanExplainerTest, GetPlanEntriesV3SingleSolutionSparseStatistics) {
 }
 
 TEST_F(PlanExplainerTest, GetPlanEntriesV3SBESingleSolution) {
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     auto exec = buildFindExecAndIter(fromjson("{c: {$eq: 1}}"));
     auto& explainer = exec->getPlanExplainer();
     ASSERT(explainer.isSbeExplainer());
@@ -607,7 +612,7 @@ TEST_F(PlanExplainerTest, GetPlanEntriesV3SBEMultiPlanner) {
     // A multi-planned SBE query. The candidates were ranked by the classic runtime planner, so the
     // entries are that planner's trial trees with the winner first and the compiled SBE tree
     // attached to it.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     expCtx->setExplain(ExplainOptions::Verbosity::kPlannerStats);
     auto exec = buildFindExecAndIter(fromjson("{a: {$gte: 0}, b: {$gte: 0}}"));
     auto& explainer = exec->getPlanExplainer();
@@ -661,7 +666,7 @@ TEST_F(PlanExplainerTest, GetPlanEntriesV3SBEMultiPlanner) {
 TEST_F(PlanExplainerTest, V3SbeQueryReportsMultiPlannerReason) {
     // A multi-planned SBE query explained at a V3 verbosity must report why the deciding ranker was
     // chosen.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
 
     expCtx->setExplain(ExplainOptions::Verbosity::kPlannerStats);
     auto exec = buildFindExecAndIter(fromjson("{a: {$gte: 0}, b: {$gte: 0}}"));
@@ -704,10 +709,11 @@ TEST_F(PlanExplainerTest, V3SbeQueryReportsMultiPlannerReason) {
 
 TEST_F(PlanExplainerTest, GetPlanEntriesV3SBEPlannerChoiceIsStructureOnly) {
     // As on the classic engine, plannerChoice renders the same plans[] shape.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     expCtx->setExplain(ExplainOptions::Verbosity::kPlannerChoice);
     auto exec = buildFindExecAndIter(fromjson("{a: {$gte: 0}, b: {$gte: 0}}"));
     auto& explainer = exec->getPlanExplainer();
+    ASSERT(explainer.isSbeExplainer());
 
     auto entries =
         explainer.getPlanEntries(explainPolicyFor(ExplainOptions::Verbosity::kPlannerChoice),
@@ -999,7 +1005,7 @@ TEST_F(PlanExplainerTest, SBEGetPlanEntriesLegacyMultiPlanner) {
     // trial trees enumerated by the embedded classic runtime-planner explainer. The classic
     // explainer reports its own winner too, which must be dropped so the winner is not duplicated
     // and the rejected plans are not shifted by one.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     expCtx->setExplain(ExplainOptions::Verbosity::kQueryPlanner);
     auto exec = buildFindExecAndIter(fromjson("{a: {$gte: 0}, b: {$gte: 0}}"));
     auto& explainer = exec->getPlanExplainer();
@@ -1071,7 +1077,7 @@ TEST_F(PlanExplainerTest, V3ExecStatsSectionMatchesLegacyExecStatsSection) {
 
 TEST_F(PlanExplainerTest, SBEMultiPlannerExplain) {
     // Same as above, but with SBE enabled.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     auto exec = buildFindExecAndIter(fromjson("{a: {$gte: 0}, b: {$gte: 0}}"));
     auto& explainer = exec->getPlanExplainer();
 
@@ -1098,7 +1104,7 @@ TEST_F(PlanExplainerTest, ClassicMultiPlannerExplainDiagnostics) {
 
 TEST_F(PlanExplainerTest, SBEMultiPlannerExplainDiagnostics) {
     // Same as above, but with SBE enabled.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     auto exec = buildFindExecAndIter(fromjson("{a: {$gte: 0}, b: {$gte: 0}}"));
 
     auto explainDiagnostics = printExplainDiagnostics(exec.get());
@@ -1283,7 +1289,7 @@ TEST_F(PlanExplainerTest, ClassicPipelinePlanExplain) {
 
 TEST_F(PlanExplainerTest, SBEPipelinePlanExplain) {
     // Same as above, with SBE enabled.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     auto stages =
         std::vector{fromjson("{$match: {a: {$gte: 0}, b: {$gte: 0}}}"),
                     fromjson("{$redact: {$cond: {if: '$a', then: '$$PRUNE', else: '$$DESCEND'}}}")};
@@ -1309,7 +1315,7 @@ TEST_F(PlanExplainerTest, ClassicPipelinePlanExplainDiagnostics) {
 
 TEST_F(PlanExplainerTest, SBEPipelinePlanExplainDiagnostics) {
     // Same as above, with SBE enabled.
-    unittest::ServerParameterGuard sbeFullController("featureFlagSbeFull", true);
+    auto framework = useSbe();
     auto stages =
         std::vector{fromjson("{$match: {a: {$gte: 0}, b: {$gte: 0}}}"),
                     fromjson("{$redact: {$cond: {if: '$a', then: '$$PRUNE', else: '$$DESCEND'}}}")};

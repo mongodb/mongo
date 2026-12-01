@@ -133,9 +133,6 @@ EngineSelectionResult chooseEngine(OperationContext* opCtx,
     // 'canonicalQuery'. This must be done _before_ engine selection.
     attachPipelineStages(collections, pipeline, needsMerge, cq, std::move(plannerParams));
 
-    if (feature_flags::gFeatureFlagSbeFull.isEnabled()) {
-        return {EngineChoice::kSbe, nullptr};
-    }
     return shouldUseRegularSbeDeferredEngineSelection(
         opCtx, *cq, mainColl, solution, extendSolutionWithPipelineFn);
 }

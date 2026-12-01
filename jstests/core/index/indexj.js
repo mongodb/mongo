@@ -8,15 +8,12 @@
 //   # Different assertions are made depending on whether SBE or classic is used. Implicitly
 //   # creating an index can change which engine is used.
 //   assumes_no_implicit_index_creation,
-//   # This test assumes that either SBE or classic is fully enabled and that we're not running in
-//   # a mixed version cluster.
 //   requires_fcv_63,
 //   # During fcv upgrade/downgrade the engine might not be what we expect.
 //   cannot_run_during_upgrade_downgrade,
 // ]
 
-import {getPlanStages} from "jstests/libs/query/analyze_plan.js";
-import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
+import {getEngine, getPlanStages} from "jstests/libs/query/analyze_plan.js";
 
 const t = db[jsTestName()];
 t.drop();
@@ -68,20 +65,10 @@ assert.commandWorked(t.insert({a: 2, b: 2}));
 // SBE or the classic engine. This is because the classic engine will use a multi-interval index
 // scan whereas SBE will decompose the intervals into a set of single-interval bounds and will end
 // up examining 0 keys.
-const isSBEEnabled = checkSbeFullyEnabled(db);
-let expectedKeys = isSBEEnabled ? 0 : 3;
-let errMsg = function (explainWithKeysExamined) {
-    // Check if sbe is enabled instead of using the cached value.
-    return (
-        "Chosen plan examined " +
-        explainWithKeysExamined.keysExamined +
-        " keys. isSBEEnabled: " +
-        checkSbeFullyEnabled(db) +
-        ". explain: " +
-        explainWithKeysExamined.explain
-    );
-};
 let keysExaminedRet = keysExamined({a: {$in: [1, 2]}, b: {$gt: 1, $lt: 2}}, {a: 1, b: 1});
+const isSBEEnabled = getEngine(keysExaminedRet.explain) === "sbe";
+let expectedKeys = isSBEEnabled ? 0 : 3;
+const errMsg = ({explain}) => ({engine: getEngine(explain), explain});
 assert.eq(keysExaminedRet.keysExamined, expectedKeys, errMsg(keysExaminedRet));
 
 keysExaminedRet = keysExamined(

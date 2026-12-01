@@ -64,8 +64,5 @@ assertLuUsage(
     },
     "sbe",
 );
-// forceClassic should force LU to use classic, even with the deferred get executor on.
 assertLuUsage({internalQueryFrameworkControl: "forceClassicEngine"}, "classic");
-// SBE full and trySBE should force LU to use SBE, even with the deferred get executor off.
-assertLuUsage({featureFlagSbeFull: true}, "sbe");
 assertLuUsage({internalQueryFrameworkControl: "trySbeEngine"}, "sbe");

@@ -13,10 +13,14 @@ describe("explain of the parallel planner", function () {
     let conn;
     let db;
     let coll;
-    // The engine the server picks on its own, restored after the case that forces classic.
-    let defaultFrameworkControl;
 
     const filter = {a: {$gte: 0}};
+    const defaultParams = {
+        internalQueryFrameworkControl: "trySbeEngine",
+        internalQueryEnableParallelQuery: true,
+        internalQueryMaxDegreeOfParallelism: 4,
+        internalQueryParallelQueryMinCollectionSizeBytes: 0,
+    };
 
     function setParams(params) {
         assert.commandWorked(db.adminCommand({setParameter: 1, ...params}));
@@ -27,29 +31,14 @@ describe("explain of the parallel planner", function () {
     }
 
     before(function () {
-        conn = MongoRunner.runMongod({
-            setParameter: {
-                featureFlagSbeFull: true,
-                internalQueryEnableParallelQuery: true,
-                internalQueryMaxDegreeOfParallelism: 4,
-                internalQueryParallelQueryMinCollectionSizeBytes: 0,
-            },
-        });
+        conn = MongoRunner.runMongod({setParameter: {...defaultParams}});
         db = conn.getDB(jsTestName());
         coll = db.coll;
         assert.commandWorked(coll.insert([{a: 1}, {a: 2}]));
-        defaultFrameworkControl = assert.commandWorked(
-            db.adminCommand({getParameter: 1, internalQueryFrameworkControl: 1}),
-        ).internalQueryFrameworkControl;
     });
 
     afterEach(function () {
-        setParams({
-            internalQueryEnableParallelQuery: true,
-            internalQueryMaxDegreeOfParallelism: 4,
-            internalQueryParallelQueryMinCollectionSizeBytes: 0,
-            internalQueryFrameworkControl: defaultFrameworkControl,
-        });
+        setParams(defaultParams);
     });
 
     after(function () {
