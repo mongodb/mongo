@@ -392,11 +392,6 @@ shfmt = use_repo_rule("//bazel/format:shfmt.bzl", "shfmt")
 
 shfmt(name = "shfmt")
 
-# Java formatter for ASPIO's sources, used by //buildscripts:aspio_java_format.
-google_java_format = use_repo_rule("//bazel/format:google_java_format.bzl", "google_java_format")
-
-google_java_format(name = "google_java_format")
-
 # GPG bundle used by //bazel/signing and the mongot extension signing key rules.
 gpg_bundle_repo = use_repo_rule("//bazel/gpg:gpg.bzl", "gpg_bundle_repo")
 
