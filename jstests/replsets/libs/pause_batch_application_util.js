@@ -1,5 +1,5 @@
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
+import {isPipelinedOplogApplierAvailable} from "jstests/replsets/libs/pipelined_oplog_applier_util.js";
 
 const kBatchBoundaryFailPoint = "pauseBatchApplicationBeforeCompletion";
 const kPipelinedWorkerFailPoint = "pausePipelinedApplierWorkerBeforeNextBatch";
@@ -18,10 +18,8 @@ const kPipelinedWorkerFailPoint = "pausePipelinedApplierWorkerBeforeNextBatch";
  * before this function is called.
  */
 export function configurePauseBatchApplicationBeforeCompletion(conn) {
-    // Accept either a connection or a db; FeatureFlagUtil requires a db.
-    const db = typeof conn.getDB === "function" ? conn.getDB("admin") : conn;
     let workerFp;
-    if (FeatureFlagUtil.isPresentAndEnabled(db, "PipelinedOplogApplier")) {
+    if (isPipelinedOplogApplierAvailable(conn)) {
         workerFp = configureFailPoint(conn, kPipelinedWorkerFailPoint);
     }
     const fp = configureFailPoint(conn, kBatchBoundaryFailPoint);

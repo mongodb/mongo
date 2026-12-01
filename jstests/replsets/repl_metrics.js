@@ -4,6 +4,7 @@
  * @tags: [multiversion_incompatible]
  */
 import {ReplSetTest} from "jstests/libs/replsettest.js";
+import {isPipelinedOplogApplierAvailable} from "jstests/replsets/libs/pipelined_oplog_applier_util.js";
 
 // Compares only key sets, ignoring the values
 function verifySameProperties(actual, expected, prefix = "") {
@@ -113,6 +114,27 @@ const expectedReplSection = {
         "numReplCoordMutexAcquisitionsInOplogServerStatus": 0,
     },
 };
+if (isPipelinedOplogApplierAvailable(primary)) {
+    expectedReplSection["pipelinedApply"] = {
+        "opsQueued": 0,
+        "opsDispatched": 0,
+        "opsAppliedByWorkers": 0,
+        "opsDrained": 0,
+        "queueDepthMin": 0,
+        "queueDepthMax": 0,
+        "lastAppliedAdvancements": 0,
+        "batchPublishMicros": 0,
+        "batcherWaitMicros": 0,
+        "dispatchMicros": 0,
+        "backpressureMicros": 0,
+        "drainMicros": 0,
+        "serializedApplyMicros": 0,
+        "publishWaitMicros": 0,
+        "workerApplyMicros": 0,
+        "advancerPublishMicros": 0,
+        "advancerMultikeyMicros": 0,
+    };
+}
 const expectedIntentRegistrySection = {
     "intentsDeclaredForREAD": 0,
     "intentsDeclaredForWRITE": 0,
