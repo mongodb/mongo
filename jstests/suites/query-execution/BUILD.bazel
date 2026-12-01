@@ -27,6 +27,7 @@ resmoke_suite_test(
         "ci-development-critical-single-variant",
         "common",
         "jscore",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -45,6 +46,7 @@ resmoke_suite_test(
         "ci-all-variants",
         "common",
         "concurrency",
+        "release_critical",
     ],
     target_compatible_with = select({
         "@platforms//cpu:ppc64le": ["@platforms//:incompatible"],
@@ -82,6 +84,7 @@ resmoke_suite_test(
         "aggregation",
         "ci-default",
         "common",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -97,6 +100,7 @@ resmoke_suite_test(
         "aggregation",
         "ci-default",
         "no_async",
+        "release_critical",
         "sharded",
     ],
     deps = [
@@ -114,6 +118,7 @@ resmoke_suite_test(
     tags = [
         "aggregation",
         "ci-default",
+        "release_critical",
         "secondary_reads",
     ],
     deps = [
@@ -129,6 +134,7 @@ resmoke_suite_test(
     tags = [
         "aggregation",
         "ci-default",
+        "release_critical",
         "secondary_reads",
         "sharded",
     ],
@@ -175,7 +181,10 @@ resmoke_suite_test(
     name = "aggregation_pqs_hints",
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/aggregation_pqs_hints.yml",
     shard_count = 3,
-    tags = ["ci-default"],
+    tags = [
+        "ci-default",
+        "release_critical",
+    ],
     target_compatible_with = select({
         "//bazel/config:asan_enabled": ["@platforms//:incompatible"],
         "//bazel/config:ubsan_enabled": ["@platforms//:incompatible"],
@@ -192,7 +201,10 @@ resmoke_suite_test(
     name = "aggregation_sharded_collections_pqs_hints",
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/aggregation_sharded_collections_pqs_hints.yml",
     shard_count = 8,
-    tags = ["ci-default"],
+    tags = [
+        "ci-default",
+        "release_critical",
+    ],
     target_compatible_with = select({
         "//bazel/config:asan_enabled": ["@platforms//:incompatible"],
         "//bazel/config:ubsan_enabled": ["@platforms//:incompatible"],
@@ -211,6 +223,7 @@ resmoke_suite_test(
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/replica_sets_jscore_pqs_index_filters.yml",
     tags = [
         "ci-default",
+        "release_critical",
         "requires_all_feature_flags",
         "sbe_only",
     ],
@@ -225,6 +238,7 @@ resmoke_suite_test(
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/sharded_collections_pqs_index_filters.yml",
     tags = [
         "ci-default",
+        "release_critical",
         "requires_all_feature_flags",
         "sbe_only",
     ],
@@ -240,6 +254,7 @@ resmoke_suite_test(
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/sharding_pqs_index_filters.yml",
     tags = [
         "ci-default",
+        "release_critical",
         "requires_all_feature_flags",
         "sbe_only",
     ],
@@ -382,6 +397,7 @@ resmoke_suite_test(
     shard_count = 50,
     tags = [
         "ci-default",
+        "release_critical",
     ],
     target_compatible_with = select({
         "//bazel/config:asan_enabled": ["@platforms//:incompatible"],
@@ -401,7 +417,10 @@ resmoke_suite_test(
     size = "large",
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/sharded_collections_query_shape_hash_stability.yml",
     shard_count = 50,
-    tags = ["ci-default"],
+    tags = [
+        "ci-default",
+        "release_critical",
+    ],
     target_compatible_with = select({
         "//bazel/config:asan_enabled": ["@platforms//:incompatible"],
         "//bazel/config:ubsan_enabled": ["@platforms//:incompatible"],
@@ -416,26 +435,12 @@ resmoke_suite_test(
 )
 
 resmoke_suite_test(
-    name = "sharding_api_strict_passthrough",
-    config = "//buildscripts/resmokeconfig:suites/sharding_api_strict_passthrough.yml",
-    shard_count = 2,
-    tags = [
-        "ci-default",
-        "sharding",
-    ],
-    deps = [
-        "//src/mongo/db:mongod",
-        "//src/mongo/s:mongos",
-        "//src/mongo/shell:mongo",
-    ],
-)
-
-resmoke_suite_test(
     name = "sharding_pqs_hints",
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/sharding_pqs_hints.yml",
     shard_count = 20,
     tags = [
         "ci-default",
+        "release_critical",
     ],
     target_compatible_with = select({
         "//bazel/config:asan_enabled": ["@platforms//:incompatible"],
@@ -469,6 +474,7 @@ resmoke_suite_test(
         "common",
         "incompatible_debug_mode",
         "jstestfuzz",
+        "non_deterministic",
         "non_required",
         "random_name",
         "require_npm",
@@ -494,6 +500,7 @@ resmoke_suite_test(
         "ci-default",
         "common",
         "concurrency",
+        "release_critical",
         "repl",
     ],
     target_compatible_with = select({
@@ -563,6 +570,7 @@ resmoke_suite_test(
     tags = [
         "ci-default",
         "incompatible_with_bazel_remote_test",  # express_pbt.js times out after 16 minutes
+        "release_critical",
         "requires_xlarge_host",
     ],
     target_compatible_with = select({
@@ -586,6 +594,7 @@ resmoke_suite_test(
     tags = [
         "ci-default",
         "incompatible_with_bazel_remote_test",  # express_pbt.js times out after 16 minutes
+        "release_critical",
         "requires_large_host",
     ],
     target_compatible_with = select({
@@ -625,6 +634,7 @@ resmoke_suite_test(
         "common",
         "incompatible_development_variant",
         "no_debug_mode",
+        "non_deterministic",
         "random_name",
         "require_npm",
         "timeseries",
@@ -664,6 +674,7 @@ resmoke_suite_test(
         "common",
         "incompatible_debug_mode",
         "incompatible_development_variant",
+        "non_deterministic",
         "random_name",
         "require_npm",
         "timeseries",
@@ -705,6 +716,7 @@ resmoke_suite_test(
         "common",
         "incompatible_debug_mode",
         "random_name",
+        "release_critical",
         "require_npm",
         "timeseries",
     ],
@@ -747,6 +759,7 @@ resmoke_suite_test(
         "common",
         "incompatible_debug_mode",
         "incompatible_development_variant",
+        "non_deterministic",
         "random_name",
         "require_npm",
         "wildcard",
@@ -757,22 +770,6 @@ resmoke_suite_test(
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
-    deps = [
-        "//src/mongo/db:mongod",
-        "//src/mongo/shell:mongo",
-    ],
-)
-
-resmoke_suite_test(
-    name = "concurrency_compute_mode",
-    config = "//buildscripts/resmokeconfig:suites/concurrency_compute_mode.yml",
-    tags = [
-        "ci-default",
-        "compute_mode",
-        "concurrency",
-        "incompatible_debug_mode",
-        "no_passthrough",
-    ],
     deps = [
         "//src/mongo/db:mongod",
         "//src/mongo/shell:mongo",
@@ -814,6 +811,7 @@ resmoke_suite_test(
         "ci-default",
         "incompatible_debug_mode",
         "incompatible_with_bazel_remote_test",  # Requires `git`
+        "release_critical",
         "requires_all_feature_flags",
     ],
     target_compatible_with = select({
@@ -839,6 +837,7 @@ resmoke_suite_test(
         "ci-default",
         "incompatible_debug_mode",
         "incompatible_with_bazel_remote_test",  # Requires `git`
+        "release_critical",
         "requires_all_feature_flags",
     ],
     target_compatible_with = select({
@@ -895,22 +894,6 @@ resmoke_suite_test(
     ],
 )
 
-resmoke_suite_test(
-    name = "core_high_yielding",
-    config = "//buildscripts/resmokeconfig:suites/core_high_yielding.yml",
-    shard_count = 10,
-    tags = [
-        "ci-default",
-        "common",
-        "jscore",
-    ],
-    deps = [
-        "//src/mongo/db:mongod",
-        "//src/mongo/s:mongos",
-        "//src/mongo/shell:mongo",
-    ],
-)
-
 jstestfuzz_generate(
     name = "aggregation_multiversion_fuzzer_deterministic_tests",
     bundle = "@jstestfuzz_deterministic//:bundle",
@@ -940,6 +923,7 @@ jstestfuzz_generate(
             "incompatible_debug_mode",
             "multiversion",
             "random_name",
+            "release_critical",
             "require_npm",
         ],
         target_compatible_with = select({
@@ -993,6 +977,7 @@ jstestfuzz_generate(
             "incompatible_debug_mode",
             "multiversion",
             "random_name",
+            "release_critical",
             "require_npm",
         ],
         target_compatible_with = select({
@@ -1026,6 +1011,7 @@ resmoke_suite_test(
     tags = [
         "bulk_write",
         "ci-default",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -1042,6 +1028,7 @@ resmoke_suite_test(
     tags = [
         "bulk_write",
         "ci-default",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -1057,6 +1044,7 @@ resmoke_suite_test(
     tags = [
         "bulk_write",
         "ci-default",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -1071,6 +1059,7 @@ resmoke_suite_test(
     tags = [
         "bulk_write",
         "ci-default",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -1086,6 +1075,7 @@ resmoke_suite_test(
     tags = [
         "bulk_write",
         "ci-default",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -1104,6 +1094,7 @@ resmoke_suite_test(
     tags = [
         "bulk_write",
         "ci-default",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -1120,6 +1111,7 @@ resmoke_suite_test(
     tags = [
         "bulk_write",
         "ci-default",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -1134,6 +1126,7 @@ resmoke_suite_test(
     tags = [
         "bulk_write",
         "ci-default",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -1164,6 +1157,7 @@ resmoke_suite_test(
     tags = [
         "bulk_write",
         "ci-default",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",

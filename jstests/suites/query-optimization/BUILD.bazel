@@ -630,3 +630,19 @@ resmoke_suite_test(
         "//src/mongo/shell:mongo",
     ],
 )
+
+resmoke_suite_test(
+    name = "sharding_api_strict_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/sharding_api_strict_passthrough.yml",
+    shard_count = 2,
+    tags = [
+        "ci-default",
+        "release_critical",
+        "sharding",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)

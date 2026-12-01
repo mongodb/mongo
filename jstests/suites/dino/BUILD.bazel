@@ -1301,3 +1301,19 @@ resmoke_suite_test(
         "//src/mongo/shell:mongo",
     ],
 )
+
+resmoke_suite_test(
+    name = "concurrency_compute_mode",
+    config = "//buildscripts/resmokeconfig:suites/concurrency_compute_mode.yml",
+    tags = [
+        "ci-default",
+        "compute_mode",
+        "concurrency",
+        "incompatible_debug_mode",
+        "no_passthrough",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/shell:mongo",
+    ],
+)

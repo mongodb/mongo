@@ -26,6 +26,7 @@ resmoke_suite_test(
         "aggregation",
         "ci-all-variants",
         "common",
+        "release_critical",
     ],
     deps = [
         "//src/mongo/db:mongod",
@@ -47,6 +48,7 @@ resmoke_suite_test(
         "auth",
         "ci-all-variants",
         "common",
+        "release_critical",
     ],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
@@ -71,6 +73,7 @@ resmoke_suite_test(
         "aggregation",
         "ci-all-variants",
         "read_write_concern",
+        "release_critical",
     ],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
@@ -94,6 +97,7 @@ resmoke_suite_test(
         "aggregation",
         "ci-all-variants",
         "common",
+        "release_critical",
         "sharded",
     ],
     target_compatible_with = select({
