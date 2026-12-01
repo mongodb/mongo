@@ -673,7 +673,7 @@ SamplingMetadata SamplingEstimatorImpl::getSamplingMetadata() const {
     meta.technique = _sample->technique();
     meta.numChunks = _sample->numChunks();
     meta.createdAt = _sample->createdAt();
-    meta.numPages = _sample->numPages();
+    meta.numPages = _sample->numPagesInFullSample();
     return meta;
 }
 

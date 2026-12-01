@@ -51,6 +51,31 @@ UUID collectionUuid(OperationContext* opCtx, const NamespaceString& nss) {
     return acquireCollectionForSampling(opCtx, nss).getCollectionPtr()->uuid();
 }
 
+// Returns the ids of every doc across all pages of `pages` in order.
+std::vector<int> collectPagedDocIds(const std::vector<BSONObj>& pages) {
+    std::vector<int> ids;
+    for (const auto& page : pages) {
+        auto swParsed = parsePersistentSample(page);
+        ASSERT_OK(swParsed.getStatus());
+        const std::vector<int> pageIds = idsOf(swParsed.getValue().getDocs());
+        ids.insert(ids.end(), pageIds.begin(), pageIds.end());
+    }
+    return ids;
+}
+
+// Returns the `_id`s of the docs of every persisted sample page in `samplesNss`, in page order.
+std::vector<int> persistedSampleDocIds(OperationContext* opCtx, const NamespaceString& samplesNss) {
+    DBDirectClient client(opCtx);
+    FindCommandRequest findCmd(samplesNss);
+    findCmd.setSort(BSON("_id" << 1));
+    std::vector<BSONObj> pages;
+    auto cursor = client.find(std::move(findCmd));
+    while (cursor->more()) {
+        pages.push_back(cursor->next());
+    }
+    return collectPagedDocIds(pages);
+}
+
 StatusWith<PersistedSampleSummary> refreshRandomSample(OperationContext* opCtx,
                                                        const NamespaceString& nss,
                                                        size_t sampleSize) {
@@ -85,7 +110,7 @@ TEST_F(SamplingEstimatorTest, SampleManagerGeneratesOnTheFlyWhenNoPersistedSampl
         ASSERT_EQUALS(doc.getStringField("tag"), "live");
     }
     ASSERT_FALSE(sample.isPersisted());
-    ASSERT_FALSE(sample.numPages().has_value());
+    ASSERT_FALSE(sample.numPagesInFullSample().has_value());
     ASSERT_TRUE(sample.technique() == SamplingTechniqueEnum::kRandom);
 }
 
@@ -187,7 +212,7 @@ TEST_F(SamplingEstimatorTest, SampleManagerLoadsPersistedSample) {
                           PSAMEQueue::get(getServiceContext()));
     auto sample = manager.load(operationContext(), colls, makeSpec(_kTestNss, 2));
     assertIsPersistedPrefix(sample, 2);
-    ASSERT_EQUALS(sample.numPages().value_or(0), 1u);
+    ASSERT_EQUALS(sample.numPagesInFullSample().value_or(0), 1u);
     ASSERT_TRUE(sample.technique() == SamplingTechniqueEnum::kRandom);
 }
 
@@ -342,6 +367,30 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshGeneratesAndPersistsSample) {
     ASSERT_OK(loaded.getStatus());
     ASSERT_EQUALS(loaded.getValue().size(), 2u);
     ASSERT_TRUE(loaded.getValue().isPersisted());
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRefreshShufflesFullCollScanSample) {
+    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
+    constexpr int kNumDocs = 50;
+    std::vector<BSONObj> docs;
+    std::vector<int> collectionOrderIds;
+    for (int i = 0; i < kNumDocs; ++i) {
+        docs.push_back(BSON("_id" << i));
+        collectionOrderIds.push_back(i);
+    }
+    insertDocuments(_kTestNss, docs);
+
+    // The requested size covers the collection, so the whole collection is sampled.
+    const auto summary = refreshRandomSample(operationContext(), _kTestNss, 100);
+    ASSERT_OK(summary);
+    ASSERT_TRUE(summary.getValue().samplingMethod == SamplingTechniqueEnum::kFullCollScan);
+
+    const auto ids = persistedSampleDocIds(
+        operationContext(),
+        NamespaceStringUtil::deserialize(_kTestNss.dbName(), kSamplesCollectionName));
+    ASSERT_NE(ids, collectionOrderIds);
+    ASSERT_TRUE(std::is_permutation(ids.begin(), ids.end(), collectionOrderIds.begin()));
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsIfCollectionDoesNotExist) {
@@ -959,19 +1008,6 @@ std::vector<BSONObj> makeRandomSamplePageDocs(const std::vector<BSONObj>& sample
                                         /*genId=*/1,
                                         sample,
                                         Date_t::now());
-}
-
-// Returns the ids of every doc across all pages of `pages` in order.
-std::vector<int> collectPagedDocIds(const std::vector<BSONObj>& pages) {
-    std::vector<int> ids;
-    for (const auto& page : pages) {
-        auto swParsed = parsePersistentSample(page);
-        ASSERT_OK(swParsed.getStatus());
-        for (const auto& doc : swParsed.getValue().getDocs()) {
-            ids.push_back(doc["_id"].numberInt());
-        }
-    }
-    return ids;
 }
 
 // Builds a sample of `numDocs` small docs with ids [0, numDocs), replacing the docs at

@@ -61,7 +61,7 @@ public:
         _sample = wasPersisted ? Sample::makePersisted(std::move(sample),
                                                        sampleTechnique,
                                                        Date_t::now(),
-                                                       /*numPages=*/1)
+                                                       /*numPagesInFullSample=*/1)
                                : Sample::makeOnTheFly(std::move(sample), sampleTechnique);
         _uniqueDocCount = boost::none;
     }
@@ -419,6 +419,11 @@ void persistSampleForTest(OperationContext* opCtx,
                           size_t requestedSampleSize,
                           int numDocs,
                           BSONObj overrides = BSONObj());
+
+/**
+ * Returns the integer `_id`s of 'docs', in order.
+ */
+std::vector<int> idsOf(const std::vector<BSONObj>& docs);
 
 /**
  * Asserts that 'sample' holds the docs persisted by persistSampleForTest(), {_id: 0}, ...,

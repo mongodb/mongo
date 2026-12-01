@@ -30,7 +30,7 @@ public:
                       technique,
                       /*isPersisted=*/false,
                       /*createdAt=*/Date_t::now(),
-                      /*numPages=*/boost::none,
+                      /*numPagesInFullSample=*/boost::none,
                       numChunks);
     }
 
@@ -38,8 +38,9 @@ public:
     static Sample makePersisted(std::vector<BSONObj> docs,
                                 SamplingTechniqueEnum technique,
                                 Date_t createdAt,
-                                size_t numPages) {
-        return Sample(std::move(docs), technique, /*isPersisted=*/true, createdAt, numPages);
+                                size_t numPagesInFullSample) {
+        return Sample(
+            std::move(docs), technique, /*isPersisted=*/true, createdAt, numPagesInFullSample);
     }
 
     const std::vector<BSONObj>& docs() const {
@@ -70,10 +71,11 @@ public:
     }
 
     /**
-     * Number of page documents the persisted sample was reassembled from. Unset for OTF samples.
+     * Number of page documents the persisted sample was reassembled from. Unset for OTF
+     * samples.
      */
-    const boost::optional<size_t>& numPages() const {
-        return _numPages;
+    const boost::optional<size_t>& numPagesInFullSample() const {
+        return _numPagesInFullSample;
     }
 
     /**
@@ -88,20 +90,20 @@ private:
            SamplingTechniqueEnum technique,
            bool isPersisted,
            Date_t createdAt,
-           boost::optional<size_t> numPages,
+           boost::optional<size_t> numPagesInFullSample,
            boost::optional<int> numChunks = boost::none)
         : _docs(std::move(docs)),
           _techniqueUsed(technique),
           _isPersisted(isPersisted),
           _createdAt(createdAt),
-          _numPages(numPages),
+          _numPagesInFullSample(numPagesInFullSample),
           _numChunks(numChunks) {}
 
     std::vector<BSONObj> _docs;
     SamplingTechniqueEnum _techniqueUsed;
     bool _isPersisted;
     Date_t _createdAt;
-    boost::optional<size_t> _numPages;
+    boost::optional<size_t> _numPagesInFullSample;
     boost::optional<int> _numChunks;
 };
 

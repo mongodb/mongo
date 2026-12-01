@@ -8,6 +8,7 @@
 #include "mongo/bson/bsonmisc.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/client.h"
 #include "mongo/db/collection_crud/collection_write_path.h"
 #include "mongo/db/commands/feature_compatibility_version.h"
 #include "mongo/db/commands/server_status/histogram_server_status_metric.h"
@@ -403,6 +404,14 @@ StatusWith<PersistedSampleSummary> SampleManager::persistAndReplaceExisting(
         ? samplingMethodToTechnique(spec.sampleGenerationMethod)
         : actualSamplingMethod;
 
+    // If it's a full coll scan, shuffle the sample to avoid bias towards the beginning of the
+    // collection when a prefix of the sample is used.
+    std::vector<BSONObj> docsToPersist = sample.docs();
+    if (actualSamplingMethod == SamplingTechniqueEnum::kFullCollScan) {
+        std::shuffle(
+            docsToPersist.begin(), docsToPersist.end(), opCtx->getClient()->getPrng().urbg());
+    }
+
     if (MONGO_unlikely(hangBeforePersistingSample.shouldFail())) {
         hangBeforePersistingSample.pauseWhileSet();
     }
@@ -477,7 +486,7 @@ StatusWith<PersistedSampleSummary> SampleManager::persistAndReplaceExisting(
                                                                          actualSamplingMethod,
                                                                          spec.requestedSampleSize,
                                                                          genId,
-                                                                         sample.docs(),
+                                                                         docsToPersist,
                                                                          createdAt);
             pagesPersisted = pageDocs.size();
             totalBytesPersisted = 0;

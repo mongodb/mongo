@@ -146,6 +146,38 @@ StatusWith<std::vector<BSONObj>> findPersistentSamplePages(OperationContext* opC
     return pages;
 }
 
+/**
+ * Keeps a subset of the given docs in their original order and spaced as evenly as possible across
+ * all of them. Keeps every doc if there are no more than `numDocsToKeep`.
+ */
+void keepEvenlySpacedDocs(std::vector<BSONObj>& docs, size_t numDocsToKeep) {
+    const size_t numDocs = docs.size();
+    if (numDocs <= numDocsToKeep) {
+        return;
+    }
+    for (size_t i = 0; i < numDocsToKeep; ++i) {
+        // Each move only overwrites a doc that was already kept or skipped.
+        docs[i] = std::move(docs[i * numDocs / numDocsToKeep]);
+    }
+    docs.resize(numDocsToKeep);
+}
+
+/**
+ * Keeps the necessary subset of `docs` by modifying in place.
+ */
+void keepNeededSubset(std::vector<BSONObj>& docs,
+                      size_t requestedSampleSize,
+                      bool isStridesSample) {
+    if (docs.size() <= requestedSampleSize) {
+        return;
+    }
+    if (isStridesSample) {
+        keepEvenlySpacedDocs(docs, requestedSampleSize);
+    } else {
+        docs.resize(requestedSampleSize);
+    }
+}
+
 }  // namespace
 
 std::string makePersistentSampleId(const UUID& collectionUuid, int pageNo, uint64_t genId) {
@@ -505,7 +537,7 @@ StatusWith<Sample> PersistentSampleLoader::tryLoad(const SampleSpec& spec) {
         return generation.getStatus();
     }
 
-    const size_t numPagesInSample = generation.getValue().numPages();
+    const size_t numPagesInFullSample = generation.getValue().numPages();
     auto reassembled = reassemblePersistentSample(generation.getValue());
 
     if (!reassembled.isOK()) {
@@ -524,13 +556,16 @@ StatusWith<Sample> PersistentSampleLoader::tryLoad(const SampleSpec& spec) {
         return tooSmall;
     }
 
-    // Consumers requesting a smaller sample use only its prefix of the requested size.
-    const std::vector<BSONObj>& persistedDocs = persisted.getDocs();
-    const size_t numDocsToUse = std::min(persistedDocs.size(), spec.requestedSampleSize);
-    std::vector<BSONObj> docs(persistedDocs.begin(), persistedDocs.begin() + numDocsToUse);
+    // Consumers requesting a smaller sample use only the subset of the requested size.
+    std::vector<BSONObj> docs = persisted.getDocs();
+    keepNeededSubset(docs,
+                     spec.requestedSampleSize,
+                     persisted.getSamplingMethod() == SamplingTechniqueEnum::kStrides);
 
-    auto sample = Sample::makePersisted(
-        std::move(docs), persisted.getSamplingMethod(), persisted.getCreatedAt(), numPagesInSample);
+    auto sample = Sample::makePersisted(std::move(docs),
+                                        persisted.getSamplingMethod(),
+                                        persisted.getCreatedAt(),
+                                        numPagesInFullSample);
 
     recordPersistentSampleSuccess(tickSource, startTicks, sample, totalPagesRead);
 

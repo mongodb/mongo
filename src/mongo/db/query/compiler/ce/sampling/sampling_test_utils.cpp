@@ -761,6 +761,15 @@ void persistSampleForTest(OperationContext* opCtx,
         /*clustered=*/true);
 }
 
+std::vector<int> idsOf(const std::vector<BSONObj>& docs) {
+    std::vector<int> ids;
+    ids.reserve(docs.size());
+    for (const auto& doc : docs) {
+        ids.push_back(doc["_id"].numberInt());
+    }
+    return ids;
+}
+
 void assertIsPersistedPrefix(const Sample& sample, size_t expectedSize) {
     ASSERT_TRUE(sample.isPersisted());
     ASSERT_EQUALS(sample.size(), expectedSize);

@@ -2425,7 +2425,7 @@ TEST_F(SamplingEstimatorTest, TryLoadReportsPagesReadAndBsonBytes) {
     ASSERT_OK(result.getStatus());
     const auto& sample = result.getValue();
 
-    ASSERT_EQUALS(sample.numPages().value_or(0), 2u);
+    ASSERT_EQUALS(sample.numPagesInFullSample().value_or(0), 2u);
     ASSERT_EQUALS(sample.size(), 3u);
     ASSERT_BSONOBJ_EQ(sample.docs()[0], persistedDocs[0]);
     ASSERT_BSONOBJ_EQ(sample.docs()[1], persistedDocs[1]);

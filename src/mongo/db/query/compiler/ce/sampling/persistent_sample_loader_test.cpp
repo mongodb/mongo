@@ -873,7 +873,7 @@ TEST_F(SamplingEstimatorTest, PersistentLoaderUsesPrefixOfLargerSample) {
         auto loaded = loader.tryLoad(makeSpec(_kTestNss, requestedSize));
         ASSERT_OK(loaded.getStatus());
         assertIsPersistedPrefix(loaded.getValue(), requestedSize);
-        ASSERT_EQUALS(loaded.getValue().numPages().value_or(0), 1u);
+        ASSERT_EQUALS(loaded.getValue().numPagesInFullSample().value_or(0), 1u);
     }
 }
 
@@ -909,6 +909,119 @@ TEST_F(SamplingEstimatorTest, PersistentLoaderUsesPrefixOfFullCollScanSample) {
     // The sample's requested size still bounds which requests it can serve.
     ASSERT_EQUALS(loader.tryLoad(makeSpec(_kTestNss, 11)).getStatus().code(),
                   ErrorCodes::NoSuchKey);
+}
+
+TEST_F(SamplingEstimatorTest, PersistentLoaderUsesEvenlySpacedDocsOfLargerStridesSample) {
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
+    insertDocuments(_kTestNss, {BSON("_id" << 1 << "tag" << "live")});
+    persistSampleForTest(operationContext(),
+                         _kTestNss,
+                         SamplingTechniqueEnum::kStrides,
+                         /*requestedSampleSize=*/10,
+                         /*numDocs=*/10);
+
+    auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
+    MultipleCollectionAccessor colls(std::move(coll));
+    PersistentSampleLoader loader(operationContext(),
+                                  colls,
+                                  PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+                                  nullptr /*customerQueryExpCtx*/);
+    auto loaded = loader.tryLoad(makeSpec(_kTestNss, 5));
+    ASSERT_OK(loaded.getStatus());
+    ASSERT_TRUE(loaded.getValue().isPersisted());
+    ASSERT_TRUE(loaded.getValue().technique() == SamplingTechniqueEnum::kStrides);
+    ASSERT_EQ(idsOf(loaded.getValue().docs()), (std::vector<int>{0, 2, 4, 6, 8}));
+}
+
+// Persists a `method` sample of `nss` whose pages hold {_id: 0}, {_id: 1}, ... in order, with
+// `pageSizes[i]` docs on page i.
+void persistSampleWithPageSizes(OperationContext* opCtx,
+                                const NamespaceString& nss,
+                                SamplingTechniqueEnum method,
+                                size_t requestedSampleSize,
+                                const std::vector<int>& pageSizes) {
+    const UUID uuid = [&] {
+        auto srcColl = acquireCollectionForSampling(opCtx, nss);
+        return srcColl.getCollectionPtr()->uuid();
+    }();
+    const int numPages = static_cast<int>(pageSizes.size());
+    std::vector<BSONObj> pages;
+    int nextId = 0;
+    for (int pageNo = 0; pageNo < numPages; ++pageNo) {
+        std::vector<BSONObj> docs;
+        for (int i = 0; i < pageSizes[pageNo]; ++i) {
+            docs.push_back(BSON("_id" << nextId++));
+        }
+        pages.push_back(buildPage(uuid,
+                                  {.method = method,
+                                   .requestedSampleSize = requestedSampleSize,
+                                   .pageNo = pageNo,
+                                   .numPages = numPages,
+                                   .docs = std::move(docs)}));
+    }
+    createCollAndInsertDocuments(
+        opCtx,
+        NamespaceStringUtil::deserialize(nss.dbName(), kSamplesCollectionName),
+        pages,
+        /*clustered=*/true);
+}
+
+// Returns the `_id`s of the docs loaded from the persisted sample of `nss` for a request of
+// `requestedSampleSize` docs.
+std::vector<int> loadedIds(OperationContext* opCtx,
+                           const NamespaceString& nss,
+                           size_t requestedSampleSize) {
+    auto coll = acquireCollectionForSampling(opCtx, nss);
+    MultipleCollectionAccessor colls(std::move(coll));
+    PersistentSampleLoader loader(
+        opCtx, colls, PlanYieldPolicy::YieldPolicy::YIELD_AUTO, nullptr /*customerQueryExpCtx*/);
+    auto loaded = loader.tryLoad(makeSpec(nss, requestedSampleSize));
+    ASSERT_OK(loaded.getStatus());
+    return idsOf(loaded.getValue().docs());
+}
+
+TEST_F(SamplingEstimatorTest, PersistentLoaderUsesPrefixOfLargerMultiPageSample) {
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
+    for (auto method : {SamplingTechniqueEnum::kRandom,
+                        SamplingTechniqueEnum::kFullCollScan,
+                        SamplingTechniqueEnum::kSeqScan}) {
+        // Each method's sample is persisted in its own database's samples collection.
+        const std::string dbName = str::stream() << "TestDB_" << idlSerialize(method);
+        const auto nss = NamespaceString::createNamespaceString_forTest(dbName, "TestColl");
+        createCollAndInsertDocuments(
+            operationContext(), nss, {BSON("_id" << 1 << "tag" << "live")});
+        persistSampleWithPageSizes(
+            operationContext(), nss, method, /*requestedSampleSize=*/10, /*pageSizes=*/{4, 4, 2});
+
+        ASSERT_EQ(loadedIds(operationContext(), nss, 1), (std::vector<int>{0}))
+            << idlSerialize(method);
+        ASSERT_EQ(loadedIds(operationContext(), nss, 4), (std::vector<int>{0, 1, 2, 3}))
+            << idlSerialize(method);
+        ASSERT_EQ(loadedIds(operationContext(), nss, 5), (std::vector<int>{0, 1, 2, 3, 4}))
+            << idlSerialize(method);
+        ASSERT_EQ(loadedIds(operationContext(), nss, 10),
+                  (std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}))
+            << idlSerialize(method);
+    }
+}
+
+TEST_F(SamplingEstimatorTest, PersistentLoaderUsesEvenlySpacedDocsOfLargerMultiPageStridesSample) {
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
+    insertDocuments(_kTestNss, {BSON("_id" << 1 << "tag" << "live")});
+    persistSampleWithPageSizes(operationContext(),
+                               _kTestNss,
+                               SamplingTechniqueEnum::kStrides,
+                               /*requestedSampleSize=*/10,
+                               /*pageSizes=*/{4, 4, 2});
+
+    ASSERT_EQ(loadedIds(operationContext(), _kTestNss, 1), (std::vector<int>{0}));
+    ASSERT_EQ(loadedIds(operationContext(), _kTestNss, 3), (std::vector<int>{0, 3, 6}));
+    ASSERT_EQ(loadedIds(operationContext(), _kTestNss, 4), (std::vector<int>{0, 2, 5, 7}));
+    ASSERT_EQ(loadedIds(operationContext(), _kTestNss, 5), (std::vector<int>{0, 2, 4, 6, 8}));
+    ASSERT_EQ(loadedIds(operationContext(), _kTestNss, 9),
+              (std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8}));
+    ASSERT_EQ(loadedIds(operationContext(), _kTestNss, 10),
+              (std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}));
 }
 
 TEST_F(SamplingEstimatorTest, PersistentLoaderUsesSampleWithFewerDocsThanItsRequestedSize) {
@@ -994,7 +1107,7 @@ TEST_F(SamplingEstimatorTest, PersistentLoaderLoadsSampleWithGenIdInItsIds) {
                                   nullptr /*customerQueryExpCtx*/);
     auto loaded = loader.tryLoad(makeSpec(_kTestNss, persistedDocs.size()));
     ASSERT_OK(loaded.getStatus());
-    ASSERT_EQUALS(loaded.getValue().numPages().value(), 2u);
+    ASSERT_EQUALS(loaded.getValue().numPagesInFullSample().value(), 2u);
     ASSERT_EQUALS(loaded.getValue().size(), persistedDocs.size());
     for (size_t i = 0; i < persistedDocs.size(); ++i) {
         ASSERT_BSONOBJ_EQ(loaded.getValue().docs()[i], persistedDocs[i]);
@@ -1077,7 +1190,7 @@ TEST_F(SamplingEstimatorTest, PersistentLoaderLoadsHighestCompleteGeneration) {
     const long long pagesReadBefore = pagesReadBucketCount(4);
     auto loaded = loader.tryLoad(makeSpec(_kTestNss, 2));
     ASSERT_OK(loaded.getStatus());
-    ASSERT_EQUALS(loaded.getValue().numPages().value(), 2u);
+    ASSERT_EQUALS(loaded.getValue().numPagesInFullSample().value(), 2u);
     ASSERT_EQUALS(loaded.getValue().size(), 2u);
     for (const auto& doc : loaded.getValue().docs()) {
         ASSERT_EQUALS(doc["genId"].numberInt(), 10);
