@@ -224,6 +224,10 @@ public:
                   "StubPersistenceProvider::supportsCompaction() method not implemented");
     }
 
+    bool supportsFilesystemBackup() const override {
+        return true;
+    }
+
     bool supportsClassicMagicRestore() const override {
         uasserted(mongo::ErrorCodes::NotImplemented,
                   "StubPersistenceProvider::supportsClassicMagicRestore() method not implemented");

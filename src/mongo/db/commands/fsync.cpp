@@ -19,6 +19,7 @@
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
@@ -470,24 +471,24 @@ void FSyncLockThread::run() {
             }
         }
 
-        bool successfulFsyncLock = false;
+        bool backupModeStarted = false;
         auto backupCursorHooks = BackupCursorHooks::get(_serviceContext);
         try {
-            writeConflictRetry(&opCtx,
-                               "beginBackup",
-                               NamespaceString(DatabaseName::kGlobal),
-                               [&opCtx, backupCursorHooks, &successfulFsyncLock, storageEngine] {
-                                   if (backupCursorHooks->enabled()) {
-                                       backupCursorHooks->fsyncLock(&opCtx);
-                                       successfulFsyncLock = true;
-                                   } else {
-                                       // Have the uassert be caught by the DBException
-                                       // block. Maintain "allowFsyncFailure" compatibility in
-                                       // community.
-                                       uassertStatusOK(storageEngine->beginBackup());
-                                       successfulFsyncLock = true;
-                                   }
-                               });
+            const auto& provider =
+                rss::ReplicatedStorageService::get(&opCtx).getPersistenceProvider();
+            if (provider.supportsFilesystemBackup()) {
+                writeConflictRetry(&opCtx,
+                                   "beginBackup",
+                                   NamespaceString(DatabaseName::kGlobal),
+                                   [&opCtx, backupCursorHooks, storageEngine] {
+                                       if (backupCursorHooks->enabled()) {
+                                           backupCursorHooks->fsyncLock(&opCtx);
+                                       } else {
+                                           uassertStatusOK(storageEngine->beginBackup());
+                                       }
+                                   });
+                backupModeStarted = true;
+            }
         } catch (const DBException& e) {
             if (_allowFsyncFailure) {
                 LOGV2_WARNING(20470,
@@ -512,7 +513,7 @@ void FSyncLockThread::run() {
             fsyncCore.releaseFsyncLockSyncCV.wait_for(stateLock, Seconds(60).toSystemDuration());
         }
 
-        if (successfulFsyncLock) {
+        if (backupModeStarted) {
             if (backupCursorHooks->enabled()) {
                 backupCursorHooks->fsyncUnlock(&opCtx);
             } else {

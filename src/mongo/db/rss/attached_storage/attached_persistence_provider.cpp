@@ -195,6 +195,10 @@ bool AttachedPersistenceProvider::supportsCompaction() const {
     return true;
 }
 
+bool AttachedPersistenceProvider::supportsFilesystemBackup() const {
+    return true;
+}
+
 bool AttachedPersistenceProvider::supportsClassicMagicRestore() const {
     return true;
 }

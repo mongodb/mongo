@@ -243,6 +243,11 @@ public:
     virtual bool supportsCompaction() const = 0;
 
     /**
+     * Whether the provider's data can be backed up by copying local storage-engine files.
+     */
+    virtual bool supportsFilesystemBackup() const = 0;
+
+    /**
      * If true, the provider supports using magic restore in classic mode.
      */
     virtual bool supportsClassicMagicRestore() const = 0;

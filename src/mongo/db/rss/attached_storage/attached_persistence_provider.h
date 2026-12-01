@@ -195,6 +195,8 @@ public:
      */
     bool supportsCompaction() const override;
 
+    bool supportsFilesystemBackup() const override;
+
     /**
      * We support using magic restore in classic mode.
      */
