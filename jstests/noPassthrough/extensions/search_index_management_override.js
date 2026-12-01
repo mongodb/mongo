@@ -20,7 +20,11 @@ import {
 
 checkPlatformCompatibleWithExtensions();
 
-const kSearchIndexManagementExtension = {"libsearch_index_management_extension.so": {}};
+const kSearchIndexManagementExtension = {
+    "libsearch_index_management_extension.so": {
+        searchIndexManagementHostAndPort: "localhost:27017",
+    },
+};
 const collName = jsTestName();
 
 const kSearchIndexCommands = [

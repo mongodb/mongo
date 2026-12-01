@@ -17,7 +17,11 @@ import {
 
 checkPlatformCompatibleWithExtensions();
 
-const kSearchIndexManagementExtension = {"libsearch_index_management_extension.so": {}};
+const kSearchIndexManagementExtension = {
+    "libsearch_index_management_extension.so": {
+        searchIndexManagementHostAndPort: "localhost:27017",
+    },
+};
 const kDefinition = {mappings: {dynamic: true}};
 const kNewDefinition = {mappings: {dynamic: false, fields: {a: {type: "string"}}}};
 

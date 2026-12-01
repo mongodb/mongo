@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -51,6 +52,12 @@ constexpr int kViewOverridesCurrentCode = 10623005;
 
 constexpr std::string_view kViewErrorPrefix =
     "Cannot perform a search operation as the view definition is incompatible with Atlas Search: ";
+
+/**
+ * Mirrors the built-in searchIndexManagementHostAndPort server parameter. The mock never contacts
+ * the host, so any non-empty value configures search index management.
+ */
+std::string hostAndPort;
 
 /**
  * 'coll' is the user-specified collection or view, and 'sourceColl' is the collection that backs
@@ -342,6 +349,9 @@ mongo::BSONObj sendManageSearchIndexRequest(const mongo::BSONObj& request) {
 mongo::BSONObj runSearchIndexCommand(const mongo::BSONObj& userCommand,
                                      const ::MongoExtensionCommandContext& ctx,
                                      const sdk::CommandExecutionContextHandle& execCtx) {
+    sdk_uassert(mongo::ErrorCodes::SearchNotEnabled,
+                "Using Atlas Search Database Commands requires additional configuration.",
+                !hostAndPort.empty());
     const auto target = targetFromCommandContext(ctx);
     sdk_uassert(mongo::ErrorCodes::NamespaceNotFound,
                 fmt::format("Error retrieving collection UUID and view info :: caused by :: "
@@ -690,6 +700,17 @@ public:
 class ListSearchIndexesStageDescriptor
     : public sdk::TestStageDescriptor<"$listSearchIndexes", ListSearchIndexesParseNode> {
 public:
+    // Reported before any syntax error. Unlike the built-in, which checks only when queries are
+    // expected to execute, parse() runs on every path, so an unconfigured node reports
+    // SearchNotEnabled even for parse-only paths.
+    std::unique_ptr<sdk::AggStageParseNode> parse(mongo::BSONObj stageBson) const override {
+        sdk_uassert(mongo::ErrorCodes::SearchNotEnabled,
+                    "Using Atlas Search Database Commands and the $listSearchIndexes aggregation "
+                    "stage requires additional configuration.",
+                    !hostAndPort.empty());
+        return TestStageDescriptor::parse(std::move(stageBson));
+    }
+
     void validate(const mongo::BSONObj& spec) const override {
         sdk::uassertKnownFields(spec, kStageName, {"id", "name"});
         const auto id = sdk::optionalStringField(spec, kStageName, "id");
@@ -703,6 +724,11 @@ public:
 class SearchIndexManagementExtension : public sdk::Extension {
 public:
     void initialize(const sdk::HostPortalHandle& portal) override {
+        const YAML::Node options = portal->getExtensionOptions();
+        if (const auto host = options["searchIndexManagementHostAndPort"]) {
+            hostAndPort = host.as<std::string>();
+        }
+
         _registerCommand<CreateSearchIndexesCommandDescriptor>(portal);
         _registerCommand<UpdateSearchIndexCommandDescriptor>(portal);
         _registerCommand<DropSearchIndexCommandDescriptor>(portal);
