@@ -37,18 +37,20 @@ void validateCheckpoint(const CheckpointContents& standby,
                         const CheckpointContents& primary,
                         ReportingStrategy reportingStrategy);
 
-/**
- * Returns true if the provided oplog entry is a replicated metadata checkpoint, and false
- * otherwise.
- */
-bool isCheckpointApplyOpsEntry(const repl::OplogEntry& entry);
+struct ParsedCheckpoint {
+    CheckpointContents checkpoint;
+    Timestamp validAsOf;
+    Timestamp ts;
+
+    bool operator==(const ParsedCheckpoint&) const = default;
+};
 
 /**
- * Parses a replicated metadata checkpoint entry and returns the per-collection replicated metadata
- * it contains.
+ * Parses the provided `entry` if it is a replicated metadata checkpoint. Otherwise, returns
+ * `boost::none`.
  */
 // TODO(SERVER-136501): Handle chained applyOps entries.
-CheckpointContents parseCheckpoint(const repl::OplogEntry& entry);
+boost::optional<ParsedCheckpoint> tryParseCheckpoint(const repl::OplogEntry& entry);
 
 /**
  * Record of replicated metadata derived from an oplog entry during oplog application. Stored by
@@ -206,9 +208,9 @@ private:
     void recordWatermark(Timestamp watermarkTs);
 
     /**
-     * Copies the provided `entry` into `_checkpoints` for validation later.
+     * Moves the provided `checkpoint` into `_checkpoints` for validation later.
      */
-    void recordCheckpoint(const repl::OplogEntry& entry);
+    void recordCheckpoint(ParsedCheckpoint checkpoint);
 
     /**
      * Records the provided replicated metadata in `o2` and `ts` into a `ValidatorInterval` or
@@ -246,6 +248,6 @@ private:
     /**
      * List of checkpoints to be validated. Sorted in increasing timestamp order.
      */
-    std::vector<repl::OplogEntry> _checkpoints;
+    std::vector<ParsedCheckpoint> _checkpoints;
 };
 }  // namespace mongo::replicated_fast_count

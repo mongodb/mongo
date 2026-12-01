@@ -8,6 +8,7 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/repl/apply_ops_command_info.h"
 #include "mongo/db/repl/oplog_entry.h"
+#include "mongo/db/repl/oplog_entry_test_helpers.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
 #include "mongo/db/replicated_fast_count/size_count_checkpoint_flusher.h"
 #include "mongo/db/replicated_fast_count/size_count_store.h"
@@ -446,7 +447,9 @@ TEST(ValidateCheckpointTest, MissingRemovalLogsError) {
     EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 13626006)), 1);
 }
 
+using test_helpers::getLatestApplyOpsForFastCountStore;
 using test_helpers::getOplogEntriesMatching;
+using test_helpers::makeCheckpointEntry;
 using test_helpers::makeWatermarkEntry;
 
 class CheckpointOplogParsingTest : public CatalogTestFixture {
@@ -500,33 +503,29 @@ TEST_F(CheckpointOplogParsingTest, ClassifiesEntriesOnRealOplog) {
         flusher::flush(operationContext(), *sizeCountStore, *timestampStore, batch).has_value());
     flusher::writeWatermark(operationContext());
 
-    // Check isCheckpointApplyOpsEntry() correctly matches on checkpoint.
     const std::vector<repl::OplogEntry> checkpointEntries =
         getOplogEntriesMatching(operationContext(), [](const repl::OplogEntry& entry) {
-            return isCheckpointApplyOpsEntry(entry);
+            return tryParseCheckpoint(entry).has_value();
         });
     ASSERT_EQ(checkpointEntries.size(), 1);
     EXPECT_EQ(checkpointEntries.front().getOpType(), repl::OpTypeEnum::kCommand);
     EXPECT_EQ(checkpointEntries.front().getCommandType(), repl::CommandTypeEnum::kApplyOps);
 
-    // Check isCheckpointApplyOpsEntry() does not match on watermark.
     const std::vector<repl::OplogEntry> watermarkEntries =
         getOplogEntriesMatching(operationContext(), [](const repl::OplogEntry& entry) {
             return entry.getOpType() == repl::OpTypeEnum::kNoop &&
                 entry.getObject()["msg"].valueStringData() == kWatermarkMsg;
         });
     ASSERT_EQ(watermarkEntries.size(), 1);
-    EXPECT_FALSE(isCheckpointApplyOpsEntry(watermarkEntries.front()));
+    EXPECT_FALSE(tryParseCheckpoint(watermarkEntries.front()).has_value());
 
-    // Check isCheckpointApplyOpsEntry() does not match on user write.
     const std::vector<repl::OplogEntry> insertEntries =
         getOplogEntriesMatching(operationContext(), [](const repl::OplogEntry& entry) {
             return entry.getOpType() == repl::OpTypeEnum::kInsert;
         });
     ASSERT_EQ(insertEntries.size(), 1);
-    EXPECT_FALSE(isCheckpointApplyOpsEntry(insertEntries.front()));
+    EXPECT_FALSE(tryParseCheckpoint(insertEntries.front()).has_value());
 
-    // Check isCheckpointApplyOpsEntry() does not match on user applyOps.
     const Timestamp watermarkTs = watermarkEntries.front().getTimestamp();
     BSONArrayBuilder innerOpsBuilder;
     innerOpsBuilder.append(BSON("op" << "i"
@@ -541,12 +540,12 @@ TEST_F(CheckpointOplogParsingTest, ClassifiesEntriesOnRealOplog) {
     }};
     test_helpers::writeToOplog(operationContext(), userApplyOps);
 
-    EXPECT_FALSE(isCheckpointApplyOpsEntry(userApplyOps));
+    EXPECT_FALSE(tryParseCheckpoint(userApplyOps).has_value());
 
     const std::vector<repl::OplogEntry> userApplyOpsEntries =
         getOplogEntriesMatching(operationContext(), [](const repl::OplogEntry& entry) {
             return entry.getCommandType() == repl::CommandTypeEnum::kApplyOps &&
-                !isCheckpointApplyOpsEntry(entry);
+                !tryParseCheckpoint(entry).has_value();
         });
     ASSERT_EQ(userApplyOpsEntries.size(), 1);
 }
@@ -570,18 +569,20 @@ TEST_F(CheckpointOplogParsingTest, ParseCheckpointReadsRealFlushedCheckpoints) {
         ASSERT_TRUE(flusher::flush(operationContext(), *sizeCountStore, *timestampStore, batch)
                         .has_value());
 
-        const CheckpointContents contents =
-            parseCheckpoint(test_helpers::getLatestApplyOpsForFastCountStore(operationContext()));
-        ASSERT_EQ(contents.size(), 2);
-        ASSERT_TRUE(contents.contains(uuidA));
-        ASSERT_TRUE(contents.contains(uuidB));
-        EXPECT_EQ(contents.at(uuidA)->sizeCount.size, 30);
-        EXPECT_EQ(contents.at(uuidA)->sizeCount.count, 2);
-        ASSERT_TRUE(contents.at(uuidA)->hash.has_value());
-        EXPECT_EQ(*contents.at(uuidA)->hash, int64_t(12345));
-        EXPECT_EQ(contents.at(uuidB)->sizeCount.size, 50);
-        EXPECT_EQ(contents.at(uuidB)->sizeCount.count, 5);
-        EXPECT_FALSE(contents.at(uuidB)->hash.has_value());
+        const repl::OplogEntry entry = getLatestApplyOpsForFastCountStore(operationContext());
+        const boost::optional<ParsedCheckpoint> checkpoint = tryParseCheckpoint(entry);
+        const ParsedCheckpoint expected{
+            .checkpoint = {{uuidA,
+                            CollectionReplicatedMetadata{
+                                .sizeCount = CollectionSizeCount{.size = 30, .count = 2},
+                                .hash = 12345}},
+                           {uuidB,
+                            CollectionReplicatedMetadata{
+                                .sizeCount = CollectionSizeCount{.size = 50, .count = 5}}}},
+            .validAsOf = *batch.lastTimestamp,
+            .ts = entry.getTimestamp()};
+        ASSERT_TRUE(checkpoint.has_value());
+        EXPECT_EQ(*checkpoint, expected);
     }
 
     {
@@ -598,15 +599,20 @@ TEST_F(CheckpointOplogParsingTest, ParseCheckpointReadsRealFlushedCheckpoints) {
         ASSERT_TRUE(flusher::flush(operationContext(), *sizeCountStore, *timestampStore, batch)
                         .has_value());
 
-        const CheckpointContents contents =
-            parseCheckpoint(test_helpers::getLatestApplyOpsForFastCountStore(operationContext()));
-        ASSERT_EQ(contents.size(), 2);
-        EXPECT_EQ(contents.at(uuidA)->sizeCount.size, 60);
-        EXPECT_EQ(contents.at(uuidA)->sizeCount.count, 4);
-        ASSERT_TRUE(contents.at(uuidA)->hash.has_value());
-        EXPECT_EQ(*contents.at(uuidA)->hash, int64_t(12348));
-        EXPECT_EQ(contents.at(uuidB)->sizeCount.size, 100);
-        EXPECT_EQ(contents.at(uuidB)->sizeCount.count, 10);
+        const repl::OplogEntry entry = getLatestApplyOpsForFastCountStore(operationContext());
+        const boost::optional<ParsedCheckpoint> checkpoint = tryParseCheckpoint(entry);
+        const ParsedCheckpoint expected{
+            .checkpoint = {{uuidA,
+                            CollectionReplicatedMetadata{
+                                .sizeCount = CollectionSizeCount{.size = 60, .count = 4},
+                                .hash = 12348}},
+                           {uuidB,
+                            CollectionReplicatedMetadata{
+                                .sizeCount = CollectionSizeCount{.size = 100, .count = 10}}}},
+            .validAsOf = *batch.lastTimestamp,
+            .ts = entry.getTimestamp()};
+        ASSERT_TRUE(checkpoint.has_value());
+        EXPECT_EQ(*checkpoint, expected);
     }
 
     {
@@ -616,10 +622,13 @@ TEST_F(CheckpointOplogParsingTest, ParseCheckpointReadsRealFlushedCheckpoints) {
         ASSERT_TRUE(flusher::flush(operationContext(), *sizeCountStore, *timestampStore, dropBatch)
                         .has_value());
 
-        const CheckpointContents contents =
-            parseCheckpoint(test_helpers::getLatestApplyOpsForFastCountStore(operationContext()));
-        ASSERT_EQ(contents.size(), 1);
-        EXPECT_FALSE(contents.at(uuidA).has_value());
+        const repl::OplogEntry entry = getLatestApplyOpsForFastCountStore(operationContext());
+        const boost::optional<ParsedCheckpoint> checkpoint = tryParseCheckpoint(entry);
+        const ParsedCheckpoint expected{.checkpoint = {{uuidA, boost::none}},
+                                        .validAsOf = *dropBatch.lastTimestamp,
+                                        .ts = entry.getTimestamp()};
+        ASSERT_TRUE(checkpoint.has_value());
+        EXPECT_EQ(*checkpoint, expected);
     }
 }
 
@@ -648,7 +657,7 @@ TEST_F(CheckpointOplogParsingTest, SplitFlushEntriesAreNotClassifiedAsCheckpoint
         });
     ASSERT_EQ(applyOpsEntries.size(), 2);
     for (const auto& entry : applyOpsEntries) {
-        ASSERT_FALSE(isCheckpointApplyOpsEntry(entry));
+        ASSERT_FALSE(tryParseCheckpoint(entry).has_value());
     }
 
     SizeCountCheckpointValidator validator;
@@ -672,21 +681,161 @@ TEST_F(CheckpointOplogParsingTest, SplitFlushEntriesAreNotClassifiedAsCheckpoint
     }
 }
 
-TEST(ParseCheckpointTest, ContainerInsertMissingValueMasserts) {
-    BSONArrayBuilder innerOpsBuilder;
-    innerOpsBuilder.append(BSON(
-        "op" << "ci" << "ns" << NamespaceString::kContainerNamespace.ns_forTest() << "container"
-             << ident::kFastCountMetadataStore << "o" << BSON("k" << UUID::gen())));
+using repl::makeCommandOplogEntry;
 
-    const repl::OplogEntry checkpointEntry = repl::DurableOplogEntry{repl::DurableOplogEntryParams{
-        .opTime = repl::OpTime(Timestamp(1, 1), 1),
+TEST(ParseCheckpointTest, ContainerInsertMissingValueMasserts) {
+    for (const auto& container :
+         {ident::kFastCountMetadataStore, ident::kFastCountMetadataStoreTimestamps}) {
+        BSONArrayBuilder innerOpsBuilder;
+        innerOpsBuilder.append(
+            BSON("op" << "ci" << "ns" << NamespaceString::kContainerNamespace.ns_forTest()
+                      << "container" << container << "o" << BSON("k" << UUID::gen())));
+
+        const repl::OplogEntry checkpointEntry =
+            repl::DurableOplogEntry{repl::DurableOplogEntryParams{
+                .opTime = repl::OpTime(Timestamp(1, 1), 1),
+                .opType = repl::OpTypeEnum::kCommand,
+                .nss = NamespaceString::kAdminCommandNamespace,
+                .oField = BSON("applyOps" << innerOpsBuilder.arr()),
+                .wallClockTime = Date_t::now(),
+            }};
+
+        ASSERT_THROWS_CODE(tryParseCheckpoint(checkpointEntry), DBException, 13647900);
+    }
+}
+
+TEST(ParseCheckpointTest, EmptyApplyOpsIsNotCheckpoint) {
+    const repl::OplogEntry entry = makeCommandOplogEntry(repl::OpTime(Timestamp(10, 1), 1),
+                                                         NamespaceString::kAdminCommandNamespace,
+                                                         BSON("applyOps" << BSONArray()));
+    EXPECT_FALSE(tryParseCheckpoint(entry).has_value());
+}
+
+TEST(ParseCheckpointTest, NonApplyOpsCommandIsNotCheckpoint) {
+    const repl::OplogEntry entry = repl::DurableOplogEntry{repl::DurableOplogEntryParams{
+        .opTime = repl::OpTime(Timestamp(10, 1), 1),
         .opType = repl::OpTypeEnum::kCommand,
         .nss = NamespaceString::kAdminCommandNamespace,
-        .oField = BSON("applyOps" << innerOpsBuilder.arr()),
+        .oField = BSON("create" << "collection"),
         .wallClockTime = Date_t::now(),
     }};
+    EXPECT_FALSE(tryParseCheckpoint(entry).has_value());
+}
 
-    ASSERT_THROWS_CODE(parseCheckpoint(checkpointEntry), DBException, 13647900);
+TEST(ParseCheckpointTest, TimestampStoreFirstReturnsContentsAndValidAsOf) {
+    const UUID uuid = UUID::gen();
+    const Timestamp validAsOf(5, 2);
+    const CollectionReplicatedMetadata metadata{
+        .sizeCount = CollectionSizeCount{.size = 30, .count = 2}, .hash = 42};
+    const repl::OplogEntry original = makeCheckpointEntry(validAsOf, {{uuid, metadata}});
+    const std::vector<BSONObj> operations =
+        repl::ApplyOpsCommandInfo::parse(original.getObject()).getOperations();
+    const repl::OplogEntry entry = makeCommandOplogEntry(
+        repl::OpTime(Timestamp(10, 1), 1),
+        NamespaceString::kAdminCommandNamespace,
+        BSON("applyOps" << BSON_ARRAY(operations.back() << operations.front())));
+
+    const boost::optional<ParsedCheckpoint> checkpoint = tryParseCheckpoint(entry);
+    const ParsedCheckpoint expected{
+        .checkpoint = {{uuid, metadata}}, .validAsOf = validAsOf, .ts = Timestamp(10, 1)};
+    ASSERT_TRUE(checkpoint.has_value());
+    EXPECT_EQ(*checkpoint, expected);
+}
+
+TEST(ParseCheckpointTest, RequiresBothMetadataAndTimestampStoreWrites) {
+    const repl::OplogEntry original =
+        makeCheckpointEntry(Timestamp(5, 2), {{UUID::gen(), CollectionReplicatedMetadata{}}});
+    const std::vector<BSONObj> operations =
+        repl::ApplyOpsCommandInfo::parse(original.getObject()).getOperations();
+
+    for (const BSONObj& operation : operations) {
+        const repl::OplogEntry entry =
+            makeCommandOplogEntry(repl::OpTime(Timestamp(10, 1), 1),
+                                  NamespaceString::kAdminCommandNamespace,
+                                  BSON("applyOps" << BSON_ARRAY(operation)));
+        EXPECT_FALSE(tryParseCheckpoint(entry).has_value());
+    }
+}
+
+TEST(ParseCheckpointTest, UnrelatedContainerBeforeFastCountWritesIsNotCheckpoint) {
+    const repl::OplogEntry original =
+        makeCheckpointEntry(Timestamp(5, 2), {{UUID::gen(), CollectionReplicatedMetadata{}}});
+    const std::vector<BSONObj> operations =
+        repl::ApplyOpsCommandInfo::parse(original.getObject()).getOperations();
+    const BSONObj metadataWrite = operations.front();
+    const BSONObj timestampWrite = operations.back();
+    const BSONObj unrelated =
+        BSON("op" << "cd" << "ns" << "admin.$cmd" << "container" << "unrelated"
+                  << "o" << BSON("k" << 1LL));
+    const repl::OplogEntry entry = makeCommandOplogEntry(
+        repl::OpTime(Timestamp(10, 1), 1),
+        NamespaceString::kAdminCommandNamespace,
+        BSON("applyOps" << BSON_ARRAY(unrelated << metadataWrite << timestampWrite)));
+    EXPECT_FALSE(tryParseCheckpoint(entry).has_value());
+}
+
+DEATH_TEST(ParseCheckpointDeathTest, UnrelatedContainerAfterMetadataWriteTasserts, "13773602") {
+    const repl::OplogEntry original =
+        makeCheckpointEntry(Timestamp(5, 2), {{UUID::gen(), CollectionReplicatedMetadata{}}});
+    const std::vector<BSONObj> operations =
+        repl::ApplyOpsCommandInfo::parse(original.getObject()).getOperations();
+    const BSONObj metadataWrite = operations.front();
+    const BSONObj unrelated =
+        BSON("op" << "cd" << "ns" << "admin.$cmd" << "container" << "unrelated"
+                  << "o" << BSON("k" << 1LL));
+
+    const repl::OplogEntry entry =
+        makeCommandOplogEntry(repl::OpTime(Timestamp(10, 1), 1),
+                              NamespaceString::kAdminCommandNamespace,
+                              BSON("applyOps" << BSON_ARRAY(metadataWrite << unrelated)));
+    tryParseCheckpoint(entry);
+}
+
+DEATH_TEST(ParseCheckpointDeathTest, UnrelatedContainerAfterTimestampWriteTasserts, "13773602") {
+    const repl::OplogEntry original =
+        makeCheckpointEntry(Timestamp(5, 2), {{UUID::gen(), CollectionReplicatedMetadata{}}});
+    const std::vector<BSONObj> operations =
+        repl::ApplyOpsCommandInfo::parse(original.getObject()).getOperations();
+    const BSONObj timestampWrite = operations.back();
+    const BSONObj unrelated =
+        BSON("op" << "cd" << "ns" << "admin.$cmd" << "container" << "unrelated"
+                  << "o" << BSON("k" << 1LL));
+
+    const repl::OplogEntry entry =
+        makeCommandOplogEntry(repl::OpTime(Timestamp(10, 1), 1),
+                              NamespaceString::kAdminCommandNamespace,
+                              BSON("applyOps" << BSON_ARRAY(timestampWrite << unrelated)));
+    tryParseCheckpoint(entry);
+}
+
+DEATH_TEST(ParseCheckpointDeathTest, MultipleTimestampStoreWritesTasserts, "13773600") {
+    const repl::OplogEntry original =
+        makeCheckpointEntry(Timestamp(5, 2), {{UUID::gen(), CollectionReplicatedMetadata{}}});
+    std::vector<BSONObj> operations =
+        repl::ApplyOpsCommandInfo::parse(original.getObject()).getOperations();
+    operations.push_back(operations.back());
+
+    tryParseCheckpoint(makeCommandOplogEntry(repl::OpTime(Timestamp(10, 1), 1),
+                                             NamespaceString::kAdminCommandNamespace,
+                                             BSON("applyOps" << operations)));
+}
+
+DEATH_TEST(ParseCheckpointDeathTest, TimestampStoreValueMissingValidAsOfTasserts, "13773601") {
+    const repl::OplogEntry original =
+        makeCheckpointEntry(Timestamp(5, 2), {{UUID::gen(), CollectionReplicatedMetadata{}}});
+    std::vector<BSONObj> operations =
+        repl::ApplyOpsCommandInfo::parse(original.getObject()).getOperations();
+    const BSONObj value = BSON("valid-as-of" << 1);
+    BSONObjBuilder object;
+    object.append("k", 1LL);
+    object.appendBinData("v", value.objsize(), BinDataType::BinDataGeneral, value.objdata());
+    operations.back() =
+        BSON("op" << "ci" << "ns" << "admin.$cmd" << "container"
+                  << ident::kFastCountMetadataStoreTimestamps << "o" << object.obj());
+
+    tryParseCheckpoint(makeCommandOplogEntry(repl::OpTime(Timestamp(10, 1), 1),
+                                             NamespaceString::kAdminCommandNamespace,
+                                             BSON("applyOps" << operations)));
 }
 
 DEATH_TEST(ParseCheckpointDeathTest, TimestampContainerDeleteTasserts, "13647901") {
@@ -703,14 +852,14 @@ DEATH_TEST(ParseCheckpointDeathTest, TimestampContainerDeleteTasserts, "13647901
         .wallClockTime = Date_t::now(),
     }};
 
-    isCheckpointApplyOpsEntry(checkpointEntry);
+    tryParseCheckpoint(checkpointEntry);
 }
 
 DEATH_TEST(ParseCheckpointDeathTest, NonContainerOpInFastCountLedEntryTasserts, "13722400") {
     BSONArrayBuilder innerOpsBuilder;
-    innerOpsBuilder.append(BSON(
-        "op" << "ci" << "ns" << NamespaceString::kContainerNamespace.ns_forTest() << "container"
-             << ident::kFastCountMetadataStore << "o" << BSON("k" << UUID::gen())));
+    const repl::OplogEntry validCheckpoint =
+        makeCheckpointEntry(Timestamp(1, 1), {{UUID::gen(), CollectionReplicatedMetadata{}}});
+    innerOpsBuilder.append(validCheckpoint.getObject()["applyOps"].Obj().firstElement().Obj());
     innerOpsBuilder.append(BSON("op" << "i"
                                      << "ns" << NamespaceString::kContainerNamespace.ns_forTest()
                                      << "o" << BSON("_id" << 1)));
@@ -723,7 +872,7 @@ DEATH_TEST(ParseCheckpointDeathTest, NonContainerOpInFastCountLedEntryTasserts, 
         .wallClockTime = Date_t::now(),
     }};
 
-    isCheckpointApplyOpsEntry(checkpointEntry);
+    tryParseCheckpoint(checkpointEntry);
 }
 
 const Timestamp kAdopt{Seconds(50), 0};
