@@ -317,15 +317,15 @@ class TestStageTarget(_TmpDirTest):
         # One worker-hour in the 2 vCPU pool.
         self.assertEqual(
             staged.engflow_cost,
-            {"estimated_cost_usd": 0.314, "worker_hours": 1.0, "rate_usd_per_worker_hour": 0.314},
+            {"estimated_cost_usd": 0.028, "worker_hours": 1.0, "rate_usd_per_worker_hour": 0.028},
         )
         self.assertEqual(
             vrt.command_completion(staged)["external_metadata"],
             {
                 "engflow_invocation_id": "inv-1",
-                "estimated_cost_usd": 0.314,
+                "estimated_cost_usd": 0.028,
                 "worker_hours": 1.0,
-                "rate_usd_per_worker_hour": 0.314,
+                "rate_usd_per_worker_hour": 0.028,
             },
         )
         # The estimate survives the staging being reused, e.g. for a target held back with cores.

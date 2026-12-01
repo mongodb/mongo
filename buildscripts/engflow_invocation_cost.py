@@ -33,8 +33,12 @@ import requests
 import typer
 
 # Pricing inputs. Change these when the rates or the fleet mix change.
-SPOT_USD_PER_VCPU_HOUR = 0.13
-ON_DEMAND_USD_PER_VCPU_HOUR = 0.22
+# Hardware cost of an m8g vCPU (a Graviton vCPU is a full core) in us-east-1 after our discounts:
+#   spot: ~$0.015 average on the large sizes (12xlarge and up) x 0.74 (26% global compute discount)
+#   on demand: $0.0449 list x 0.625 (60% savings plan at 80% utilization and 75% coverage:
+#       0.75 * 0.40 / 0.80 + 0.25) x 0.74 = ~$0.021
+SPOT_USD_PER_VCPU_HOUR = 0.011
+ON_DEMAND_USD_PER_VCPU_HOUR = 0.021
 # Share of worker time that runs on spot instances; the rest runs on demand.
 SPOT_FRACTION = 0.70
 
@@ -365,8 +369,8 @@ def format_report(invocations: list[InvocationUsage]) -> str:
     lines = [
         f"Estimated remote execution spend of this task: {at_least}${total_vcpu_hours * rate:.2f} "
         f"({total_vcpu_hours:.1f} vCPU-hours at ${rate:.3f} per vCPU-hour: "
-        f"{SPOT_FRACTION:.0%} spot at ${SPOT_USD_PER_VCPU_HOUR:.2f}, "
-        f"{1 - SPOT_FRACTION:.0%} on demand at ${ON_DEMAND_USD_PER_VCPU_HOUR:.2f})"
+        f"{SPOT_FRACTION:.0%} spot at ${SPOT_USD_PER_VCPU_HOUR:.3f}, "
+        f"{1 - SPOT_FRACTION:.0%} on demand at ${ON_DEMAND_USD_PER_VCPU_HOUR:.3f})"
     ]
     unknown_pools: set[str] = set()
     for invocation in invocations:

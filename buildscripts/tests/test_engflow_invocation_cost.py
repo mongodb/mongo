@@ -22,7 +22,7 @@ def worker_time(pool: str, seconds: float) -> dict:
 
 class TestBlendedRate(unittest.TestCase):
     def test_default_rate_blends_spot_and_on_demand(self):
-        self.assertAlmostEqual(0.157, under_test.blended_usd_per_vcpu_hour())
+        self.assertAlmostEqual(0.014, under_test.blended_usd_per_vcpu_hour())
 
     def test_rate_follows_the_module_variables(self):
         self.assertAlmostEqual(
@@ -62,16 +62,16 @@ class TestPoolCost(unittest.TestCase):
     def test_cost_scales_with_the_vcpus_of_the_pool(self):
         one_hour = under_test.PoolUsage(actions=1, worker_seconds=3600)
 
-        self.assertAlmostEqual(0.157, under_test.pool_cost_usd("test_runner_arm64_1core", one_hour))
-        self.assertAlmostEqual(0.314, under_test.pool_cost_usd("test_runner_arm64_2core", one_hour))
-        self.assertAlmostEqual(0.628, under_test.pool_cost_usd("test_runner_arm64_4core", one_hour))
+        self.assertAlmostEqual(0.014, under_test.pool_cost_usd("test_runner_arm64_1core", one_hour))
+        self.assertAlmostEqual(0.028, under_test.pool_cost_usd("test_runner_arm64_2core", one_hour))
+        self.assertAlmostEqual(0.056, under_test.pool_cost_usd("test_runner_arm64_4core", one_hour))
 
     def test_unknown_pool_is_priced_with_the_fallback_vcpus(self):
         one_hour = under_test.PoolUsage(actions=1, worker_seconds=3600)
 
         self.assertEqual(under_test.UNKNOWN_POOL_VCPUS, under_test.pool_vcpus("brand_new_pool"))
         self.assertAlmostEqual(
-            0.157 * under_test.UNKNOWN_POOL_VCPUS,
+            0.014 * under_test.UNKNOWN_POOL_VCPUS,
             under_test.pool_cost_usd("brand_new_pool", one_hour),
         )
 
@@ -329,8 +329,8 @@ class TestTargetCostFromBep(unittest.TestCase):
 
         # Two shards of 1800 seconds in the 1 vCPU pool; time spent queued holds no worker.
         self.assertAlmostEqual(1.0, cost.worker_hours)
-        self.assertAlmostEqual(0.157, cost.usd_per_worker_hour)
-        self.assertAlmostEqual(0.157, cost.estimated_usd)
+        self.assertAlmostEqual(0.014, cost.usd_per_worker_hour)
+        self.assertAlmostEqual(0.014, cost.estimated_usd)
 
     def test_rate_of_a_worker_hour_scales_with_the_vcpus_of_the_pool(self):
         for size, vcpus in (("SMALL", 1), ("MEDIUM", 1), ("LARGE", 2), ("ENORMOUS", 4)):
@@ -343,8 +343,8 @@ class TestTargetCostFromBep(unittest.TestCase):
                     ]
                 )
 
-                self.assertAlmostEqual(0.157 * vcpus, cost.usd_per_worker_hour)
-                self.assertAlmostEqual(0.157 * vcpus, cost.estimated_usd)
+                self.assertAlmostEqual(0.014 * vcpus, cost.usd_per_worker_hour)
+                self.assertAlmostEqual(0.014 * vcpus, cost.estimated_usd)
 
     def test_x86_tests_are_priced_with_the_x86_pools(self):
         cost = self._cost(
@@ -356,7 +356,7 @@ class TestTargetCostFromBep(unittest.TestCase):
         )
 
         # The largest x86 pool has 2 vCPUs where the largest arm64 one has 4.
-        self.assertAlmostEqual(0.314, cost.estimated_usd)
+        self.assertAlmostEqual(0.028, cost.estimated_usd)
 
     def test_retried_attempts_are_all_priced(self):
         cost = self._cost(
@@ -397,7 +397,7 @@ class TestTargetCostFromBep(unittest.TestCase):
         )
 
         self.assertAlmostEqual(1.0, cost.worker_hours)
-        self.assertAlmostEqual(0.157, cost.estimated_usd)
+        self.assertAlmostEqual(0.014, cost.estimated_usd)
 
     def test_target_whose_pool_is_unknown_has_no_cost(self):
         events = [
@@ -442,12 +442,12 @@ class TestFormatReport(unittest.TestCase):
         report = under_test.format_report(invocations)
         lines = report.splitlines()
 
-        # 1 + 4 + 1 = 6 vCPU-hours at $0.157.
-        self.assertIn("$0.94", lines[0])
+        # 1 + 4 + 1 = 6 vCPU-hours at $0.014.
+        self.assertIn("$0.08", lines[0])
         self.assertIn("6.0 vCPU-hours", lines[0])
-        self.assertIn("$0.157", lines[0])
-        self.assertIn("70% spot at $0.13", lines[0])
-        self.assertIn("30% on demand at $0.22", lines[0])
+        self.assertIn("$0.014", lines[0])
+        self.assertIn("70% spot at $0.011", lines[0])
+        self.assertIn("30% on demand at $0.021", lines[0])
         self.assertIn("build-uuid", report)
         self.assertIn("test-uuid", report)
         # Pools are listed most expensive first within an invocation.
@@ -476,7 +476,7 @@ class TestFormatReport(unittest.TestCase):
         report = under_test.format_report(invocations)
 
         self.assertIn("15 of 18 remote actions", report)
-        self.assertIn("at least $0.16", report.splitlines()[0])
+        self.assertIn("at least $0.01", report.splitlines()[0])
 
     def test_complete_invocation_is_not_reported_as_a_lower_bound(self):
         invocations = [
