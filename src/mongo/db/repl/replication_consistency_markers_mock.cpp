@@ -113,8 +113,6 @@ BSONObj ReplicationConsistencyMarkersMock::getInitialSyncId(OperationContext* op
     return _initialSyncId;
 }
 
-void ReplicationConsistencyMarkersMock::createRecordIdsGroupIdCollection(OperationContext* opCtx) {}
-
 namespace {
 RecordIdsGroupIdDocument makeRecordIdsGroupIdDocument(const RecordIdsGroupMembership& membership) {
     RecordIdsGroupIdDocument doc;

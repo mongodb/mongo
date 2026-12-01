@@ -63,7 +63,6 @@ public:
     void clearInitialSyncId(OperationContext* opCtx) override;
     BSONObj getInitialSyncId(OperationContext* opCtx) override;
 
-    void createRecordIdsGroupIdCollection(OperationContext* opCtx) override;
     void setRecordIdsGroupId(OperationContext* opCtx,
                              const UUID& groupId,
                              const OpTime& foundingOpTime) override;

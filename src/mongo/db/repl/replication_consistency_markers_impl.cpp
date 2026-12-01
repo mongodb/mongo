@@ -16,6 +16,7 @@
 #include "mongo/db/repl/storage_interface.h"
 #include "mongo/db/rss/persistence_provider.h"
 #include "mongo/db/rss/replicated_storage_service.h"
+#include "mongo/db/server_feature_flags_gen.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
@@ -510,8 +511,20 @@ ReplicationConsistencyMarkersImpl::refreshOplogTruncateAfterPointIfPrimary(
 }
 
 Status ReplicationConsistencyMarkersImpl::createInternalCollections(OperationContext* opCtx) {
-    for (const auto& nss :
-         std::vector<NamespaceString>({_oplogTruncateAfterPointNss, _minValidNss})) {
+    std::vector<NamespaceString> collections = {_oplogTruncateAfterPointNss, _minValidNss};
+    // The recordIdsGroupId collection is created here, untimestamped like the others, so that it
+    // exists on every node before any fencing entry is written or applied. (Ignore FCV check) the
+    // flag cannot be toggled at runtime, so the parameter value is the whole decision, and FCV may
+    // be uninitialized when this runs at startup. When the persistence provider mandates
+    // replicated RecordIds, membership is the fixed sentinel and no marker is ever stored, so the
+    // collection is never needed.
+    if (gFeatureFlagRecordIdsReplicated.isEnabledAndIgnoreFCVUnsafe() &&
+        !rss::ReplicatedStorageService::get(opCtx)
+             .getPersistenceProvider()
+             .shouldUseReplicatedRecordIds()) {
+        collections.push_back(_recordIdsGroupIdNss);
+    }
+    for (const auto& nss : collections) {
         auto status = _storageInterface->createCollection(opCtx, nss, CollectionOptions());
         if (!status.isOK() && status.code() != ErrorCodes::NamespaceExists) {
             return {ErrorCodes::CannotCreateCollection,
@@ -569,22 +582,6 @@ BSONObj ReplicationConsistencyMarkersImpl::getInitialSyncId(OperationContext* op
     return BSONObj();
 }
 
-void ReplicationConsistencyMarkersImpl::createRecordIdsGroupIdCollection(OperationContext* opCtx) {
-    // Creation is an untimestamped catalog operation that manages its own WriteUnitOfWork, so it
-    // must run before the fencing entry's WriteUnitOfWork opens, never inside it.
-    invariant(!shard_role_details::getLocker(opCtx)->inAWriteUnitOfWork(),
-              "createRecordIdsGroupIdCollection manages its own WriteUnitOfWork and must be "
-              "called outside of any active WriteUnitOfWork");
-    auto status =
-        _storageInterface->createCollection(opCtx, _recordIdsGroupIdNss, CollectionOptions());
-    if (!status.isOK() && status.code() != ErrorCodes::NamespaceExists) {
-        LOGV2_FATAL(13810501,
-                    "Failed to create collection",
-                    logAttrs(_recordIdsGroupIdNss),
-                    "error"_attr = status);
-    }
-}
-
 void ReplicationConsistencyMarkersImpl::setRecordIdsGroupId(OperationContext* opCtx,
                                                             const UUID& groupId,
                                                             const OpTime& foundingOpTime) {
@@ -594,6 +591,12 @@ void ReplicationConsistencyMarkersImpl::setRecordIdsGroupId(OperationContext* op
         shard_role_details::getLocker(opCtx)->inAWriteUnitOfWork(),
         "setRecordIdsGroupId must be called within the fencing entry's WriteUnitOfWork so that "
         "the write is timestamped");
+    auto ru = shard_role_details::getRecoveryUnit(opCtx);
+    invariant(ru->isTimestamped(),
+              "setRecordIdsGroupId must be called within a timestamped WriteUnitOfWork");
+    invariant(ru->getTimestamp() == foundingOpTime.getTimestamp(),
+              "setRecordIdsGroupId must be called within a WriteUnitOfWork timestamped at the "
+              "fencing entry's OpTime");
 
     RecordIdsGroupIdDocument doc;
     doc.set_id(kRecordIdsGroupIdDocId);
@@ -614,7 +617,7 @@ void ReplicationConsistencyMarkersImpl::setRecordIdsGroupId(OperationContext* op
         MODE_IX);
     invariant(collection.exists(),
               "setRecordIdsGroupId requires the recordIdsGroupId collection to have been created "
-              "first, see createRecordIdsGroupIdCollection");
+              "first, see createInternalCollections");
 
     // A groupId is only ever written while groupless: minted by a groupless primary, or adopted at
     // initial sync completion onto an empty (or cleared) collection. A node that already holds a
@@ -635,6 +638,10 @@ void ReplicationConsistencyMarkersImpl::setRecordIdsGroupId(OperationContext* op
                                                 collection.getCollectionPtr(),
                                                 InsertStatement(doc.toBSON()),
                                                 /*opDebug=*/nullptr));
+    LOGV2(13992102,
+          "Set the recordIdsGroupId marker",
+          "groupId"_attr = groupId,
+          "foundingOpTime"_attr = foundingOpTime);
 
     // Publish the new membership to the in-memory cache only once the marker write commits, so
     // hot-path readers of getEffectiveRecordIdsGroupId never observe an uncommitted mint and an
@@ -727,28 +734,74 @@ void ReplicationConsistencyMarkersImpl::reloadEffectiveRecordIdsGroupId(Operatio
 }
 
 void ReplicationConsistencyMarkersImpl::clearRecordIdsGroupId(OperationContext* opCtx) {
-    // Clears are always drops of the whole collection, never untimestamped document writes:
-    // untimestamped writes to this timestamped document would rewrite its history and break
-    // snapshot isolation. Dropping a collection that does not exist is a no-op.
-    //
-    // The drop rides the caller's WriteUnitOfWork: for fenced clears that is the fencing
-    // entry's WriteUnitOfWork, so the drop commits atomically with the fence at its timestamp.
-    // This mirrors StorageInterfaceImpl::dropCollection minus its WriteUnitOfWork.
     invariant(shard_role_details::getLocker(opCtx)->inAWriteUnitOfWork(),
               "clearRecordIdsGroupId must be called within a WriteUnitOfWork");
+    auto ru = shard_role_details::getRecoveryUnit(opCtx);
 
-    // Publish the cleared membership to the in-memory cache only once the drop commits (see
-    // setRecordIdsGroupId). This is registered before the early return below so that the cache is
-    // cleared even when there is nothing to drop.
-    shard_role_details::getRecoveryUnit(opCtx)->onCommit(
-        [this](OperationContext*, boost::optional<Timestamp>) {
+    // The WriteUnitOfWork's timestampedness selects the shape of the clear: fenced callers (a
+    // mismatched new-primary noop or a setFCV downgrade on a replica set member) ride the fencing
+    // entry's timestamped WriteUnitOfWork; unfenced callers (the flag-off startup clear, a
+    // standalone clear, or an FCV downgrade on a standalone) open their own untimestamped one.
+    if (ru->isTimestamped()) {
+        // A fenced clear deletes the document at the fencing entry's timestamp and leaves the
+        // collection in place.
+
+        // Publish the cleared membership to the in-memory cache only once the delete commits (see
+        // setRecordIdsGroupId). This is registered before the early returns below so that the
+        // cache is cleared even when there is nothing to delete.
+        ru->onCommit([this](OperationContext*, boost::optional<Timestamp>) {
             auto lk = _effectiveRecordIdsGroupIdMutex.writeLock();
             // Loaded, and not a member. Assigning boost::none would mark it unloaded instead.
             _effectiveRecordIdsGroupId.emplace(boost::none);
         });
 
-    AllowLockAcquisitionOnTimestampedUnitOfWork allowLockAcquisition(
-        shard_role_details::getLocker(opCtx));
+        AllowLockAcquisitionOnTimestampedUnitOfWork allowLockAcquisition(
+            shard_role_details::getLocker(opCtx));
+        auto collection = acquireCollection(
+            opCtx,
+            CollectionAcquisitionRequest(_recordIdsGroupIdNss,
+                                         PlacementConcern{boost::none, ShardVersion::UNTRACKED()},
+                                         repl::ReadConcernArgs::get(opCtx),
+                                         AcquisitionPrerequisites::kWrite),
+            MODE_IX);
+        if (!collection.exists()) {
+            // Nothing to delete: the collection is absent, for example on a node running with
+            // the feature flag off, where it is never created.
+            return;
+        }
+        const auto& collectionPtr = collection.getCollectionPtr();
+        auto idIndex = collectionPtr->getIndexCatalog()->findIdIndex(opCtx);
+        invariant(idIndex, "The recordIdsGroupId collection must have an _id index");
+        auto recordId = idIndex->accessMethod()->asSortedData()->findSingle(
+            opCtx, *ru, collectionPtr, idIndex, BSON("_id" << kRecordIdsGroupIdDocId));
+        if (recordId.isNull()) {
+            // Nothing to delete: the document is absent.
+            return;
+        }
+        collection_internal::deleteDocument(opCtx,
+                                            collectionPtr,
+                                            kUninitializedStmtId,
+                                            recordId,
+                                            /*opDebug=*/nullptr);
+        LOGV2(13992100,
+              "Cleared the recordIdsGroupId marker at the fencing entry's timestamp",
+              "timestamp"_attr = ru->getTimestamp());
+        return;
+    }
+
+    // An unfenced clear drops the whole collection, untimestamped like its creation (see above).
+    // Dropping a collection that does not exist is a no-op. This mirrors
+    // StorageInterfaceImpl::dropCollection minus its WriteUnitOfWork.
+
+    // Publish the cleared membership to the in-memory cache only once the drop commits (see
+    // setRecordIdsGroupId). This is registered before the early return below so that the cache is
+    // cleared even when there is nothing to drop.
+    ru->onCommit([this](OperationContext*, boost::optional<Timestamp>) {
+        auto lk = _effectiveRecordIdsGroupIdMutex.writeLock();
+        // Loaded, and not a member. Assigning boost::none would mark it unloaded instead.
+        _effectiveRecordIdsGroupId.emplace(boost::none);
+    });
+
     AutoGetDb autoDb(opCtx, _recordIdsGroupIdNss.dbName(), MODE_IX);
     if (!autoDb.getDb()) {
         // Database does not exist, so there is nothing to do.
@@ -756,6 +809,7 @@ void ReplicationConsistencyMarkersImpl::clearRecordIdsGroupId(OperationContext* 
     }
     Lock::CollectionLock collLock(opCtx, _recordIdsGroupIdNss, MODE_X);
     fassert(13810504, autoDb.getDb()->dropCollectionEvenIfSystem(opCtx, _recordIdsGroupIdNss));
+    LOGV2(13992101, "Dropped the recordIdsGroupId collection");
 }
 
 }  // namespace repl

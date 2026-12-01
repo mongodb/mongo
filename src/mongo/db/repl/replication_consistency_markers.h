@@ -103,8 +103,9 @@ struct RecordIdsGroupMembership {
  * marker for set-wide Replicated RecordIds. A node honors recordIds carried in the oplog if and
  * only if this document is present. Membership is only ever acquired by a primary minting the
  * groupId (fenced by the new-primary noop or the setFCV upgrade-complete write) or by initial
- * sync inheriting the sync source's marker, and is only ever lost by dropping the collection,
- * fenced at or before the first op applied not honoring recordIds.
+ * sync inheriting the sync source's marker, and is only ever lost by a clear: a fenced clear
+ * deletes the document at the fencing entry's timestamp, and an unfenced clear drops the
+ * collection untimestamped. See clearRecordIdsGroupId.
  *
  * Example of all fields:
  * {
@@ -262,7 +263,13 @@ public:
 
     /**
      * Create the set of collections required for steady-state replication to work. E.g: `minvalid`
-     * or `oplogTruncateAfterPoint`.
+     * or `oplogTruncateAfterPoint`. The creations are untimestamped and idempotent.
+     *
+     * This includes 'local.replset.recordIdsGroupId' when the recordIdsReplicated feature flag is
+     * enabled, so that the collection exists on every such node before any fencing entry is
+     * written or applied (see clearRecordIdsGroupId), unless the persistence provider mandates
+     * replicated RecordIds: then membership is the fixed sentinel and no marker is ever stored, so
+     * the collection is not created.
      */
     virtual Status createInternalCollections(OperationContext* opCtx) = 0;
 
@@ -285,17 +292,6 @@ public:
     // -------- Replicated RecordIds Group Id ----------
 
     /**
-     * Creates the 'local.replset.recordIdsGroupId' collection if it does not already exist.
-     *
-     * This is an untimestamped catalog operation that manages its own WriteUnitOfWork, so it must
-     * be called outside of any active WriteUnitOfWork, before opening the fencing entry's
-     * WriteUnitOfWork that setRecordIdsGroupId is called within.
-     *
-     * This fasserts on failure.
-     */
-    virtual void createRecordIdsGroupIdCollection(OperationContext* opCtx) = 0;
-
-    /**
      * Inserts the recordIdsGroupId document {_id: 'recordIdsGroupId', groupId, foundingOpTime},
      * where 'foundingOpTime' is the OpTime of the fencing entry that minted the groupId.
      *
@@ -303,7 +299,8 @@ public:
      * reverts them together with the data. To that end, this must be called within an active
      * WriteUnitOfWork whose commit timestamp is the fencing entry's (the new-primary noop's
      * WriteUnitOfWork on a minting primary, or the setFCV upgrade-complete WriteUnitOfWork), and
-     * the collection must already exist (see createRecordIdsGroupIdCollection). This shares the
+     * the collection must already exist. It is only ever created at startup or initial sync,
+     * never on demand at mint time (see createInternalCollections). This shares the
      * fencing entry's WriteUnitOfWork so that mints are atomic with their fencing entries.
      * Secondaries never acquire a groupId during oplog application. The announced fields in the
      * new-primary noop are read-only for them and only feed the membership comparison, and
@@ -396,23 +393,18 @@ public:
     virtual void reloadEffectiveRecordIdsGroupId(OperationContext* opCtx) = 0;
 
     /**
-     * Clears the recordIdsGroupId by dropping the collection. Clears are always collection drops,
-     * never untimestamped document writes: untimestamped writes to this timestamped document would
-     * rewrite its history and break snapshot isolation.
+     * Clears the recordIdsGroupId. The shape of the clear depends on the WriteUnitOfWork it is
+     * called within:
      *
-     * Must be called within an active WriteUnitOfWork, and for fenced clears (a mismatched
-     * new-primary noop or a setFCV downgrade) that WriteUnitOfWork must commit at the fencing
-     * entry's timestamp. On the primary that means riding the fencing write's own WriteUnitOfWork
-     * (the setFCV downgrade write). On secondaries the applier wraps the entry in a
-     * WriteUnitOfWork committing at the entry's timestamp, so the drop lands at the fencing
-     * timestamp even though the oplog insert itself commits on a separate writer thread. The
-     * timestamp atomicity is load-bearing: the table is not logged, so rollback-to-stable reverts
-     * it to the last stable checkpoint together with the data. If the drop committed in a later
-     * WriteUnitOfWork than the fencing entry, a checkpoint covering the entry but not the drop
-     * followed by a crash would leave the marker present while oplog replay resumes past the
-     * fencing entry, and the node would carry a stale groupId into the new term. Callers without
-     * a fencing entry (the flag-off startup clear and the standalone first-write clear) open their
-     * own WriteUnitOfWork around the call.
+     *  - Within the fencing entry's timestamped WriteUnitOfWork (a fenced clear: a mismatched
+     *    new-primary noop or a setFCV downgrade on a replica set member), this deletes the
+     *    document and leaves the collection in place, so the delete commits atomically with the
+     *    fencing entry at its timestamp and rollback-to-stable reverts them together.
+     *
+     *  - Within an untimestamped WriteUnitOfWork (the flag-off startup clear, the standalone
+     *    first-write clear, or an FCV downgrade on a standalone), this drops the collection,
+     *    untimestamped like its creation, and replication startup can recreate it (see
+     *    createInternalCollections) when the feature flag is on.
      *
      * It is idempotent. Storage errors fassert. A WriteConflictException escapes to the caller so
      * that the whole fencing WriteUnitOfWork retries; this method must not retry internally
