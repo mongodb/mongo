@@ -156,6 +156,11 @@ void addDelta(ReplicatedMetadataDelta& entry, const ReplicatedMetadataDelta& del
 void validateCheckpoint(const CheckpointContents& standby,
                         const CheckpointContents& primary,
                         ReportingStrategy reportingStrategy) {
+    bool failed = false;
+    auto reportFailure = [&](int code, std::string message) {
+        failed = true;
+        report(reportingStrategy, code, std::move(message));
+    };
     int64_t entriesValidated = 0;
     int64_t hashesValidated = 0;
     for (const auto& [uuid, metadata] : primary) {
@@ -168,14 +173,13 @@ void validateCheckpoint(const CheckpointContents& standby,
         const auto standbyIt = standby.find(uuid);
         if (standbyIt == standby.end()) {
             if (metadata.has_value()) {
-                report(reportingStrategy,
-                       13626001,
-                       fmt::format("Replicated metadata checkpoint contains a write for collection "
-                                   "{} which the standby observed no changes for",
-                                   uuid.toString()));
+                reportFailure(13626001,
+                              fmt::format("Replicated metadata checkpoint contains a write for "
+                                          "collection "
+                                          "{} which the standby observed no changes for",
+                                          uuid.toString()));
             } else {
-                report(
-                    reportingStrategy,
+                reportFailure(
                     13626002,
                     fmt::format("Replicated metadata checkpoint is missing collection {} which the "
                                 "standby did not observe as dropped",
@@ -189,27 +193,26 @@ void validateCheckpoint(const CheckpointContents& standby,
         const bool primaryRemoved = !metadata.has_value();
         const bool standbyRemoved = !standbyIt->second.has_value();
         if (primaryRemoved && !standbyRemoved) {
-            report(reportingStrategy,
-                   13626003,
-                   fmt::format("Replicated metadata checkpoint drops collection {} "
-                               "which the standby did not observe as dropped",
-                               uuid.toString()));
+            reportFailure(13626003,
+                          fmt::format("Replicated metadata checkpoint drops collection {} "
+                                      "which the standby did not observe as dropped",
+                                      uuid.toString()));
         } else if (!primaryRemoved && standbyRemoved) {
-            report(reportingStrategy,
-                   13626004,
-                   fmt::format("Replicated metadata checkpoint writes collection {} which the "
-                               "standby observed as dropped",
-                               uuid.toString()));
+            reportFailure(
+                13626004,
+                fmt::format("Replicated metadata checkpoint writes collection {} which the "
+                            "standby observed as dropped",
+                            uuid.toString()));
         } else if (!primaryRemoved && !standbyRemoved) {
             // Check that the metadata match if neither collection was dropped.
             if (*standbyIt->second != *metadata) {
-                report(reportingStrategy,
-                       13626005,
-                       fmt::format("Replicated metadata checkpoint mismatch for collection {}: "
-                                   "standby {{{}}}, primary checkpoint has {{{}}}",
-                                   uuid.toString(),
-                                   standbyIt->second->toString(),
-                                   metadata->toString()));
+                reportFailure(
+                    13626005,
+                    fmt::format("Replicated metadata checkpoint mismatch for collection {}: "
+                                "standby {{{}}}, primary checkpoint has {{{}}}",
+                                uuid.toString(),
+                                standbyIt->second->toString(),
+                                metadata->toString()));
             }
         }
     }
@@ -221,19 +224,26 @@ void validateCheckpoint(const CheckpointContents& standby,
     // return is an optimization. If the sizes are not equal, we will discover the missing
     // entry or entries below.
     if (standby.size() == primary.size() && reportingStrategy == ReportingStrategy::kFassert) {
+        incrementValidatorSuccessCount();
         return;
     }
 
     // Check each entry in `standby` exists in `primary`, i.e., `standby` ⊆ `primary`.
     for (const auto& [uuid, metadata] : standby) {
         if (!primary.contains(uuid)) {
-            report(reportingStrategy,
-                   13626006,
-                   fmt::format("Replicated metadata checkpoint is missing a write for collection "
-                               "{} which the standby observed changed (state: {})",
-                               uuid.toString(),
-                               metadata ? "active" : "dropped"));
+            reportFailure(13626006,
+                          fmt::format("Replicated metadata checkpoint is missing a write for "
+                                      "collection "
+                                      "{} which the standby observed changed (state: {})",
+                                      uuid.toString(),
+                                      metadata ? "active" : "dropped"));
         }
+    }
+
+    if (failed) {
+        incrementValidatorFailureCount();
+    } else {
+        incrementValidatorSuccessCount();
     }
 }
 
@@ -500,7 +510,6 @@ void SizeCountCheckpointValidator::mergeAndValidate(OperationContext* opCtx,
         } else {
             validateCheckpoint(standby, primary, ReportingStrategy::kLogError);
         }
-        incrementCheckpointsValidatedCount();
 
         // After validating the checkpoint, we consider all intervals with cutoff <= validAsOf
         // validated. This includes intervals/watermarks that do not have an associated checkpoint.

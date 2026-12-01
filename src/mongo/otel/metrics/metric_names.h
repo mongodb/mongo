@@ -671,8 +671,10 @@ public:
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.replicatedFastCount.checkpoint."
             "sizeCountEntriesProcessed");
-    static constexpr MetricName kReplicatedFastCountCheckpointsValidated = MetricNameMaker::make(
-        "mongodb.serverStatus.metrics.replicatedFastCount.checkpointsValidated");
+    static constexpr MetricName kReplicatedFastCountValidationSuccessCount = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.replicatedFastCount.validation.successCount");
+    static constexpr MetricName kReplicatedFastCountValidationFailureCount = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.replicatedFastCount.validation.failureCount");
     static constexpr MetricName kReplicatedFastCountValidationEntriesValidated =
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.replicatedFastCount.validation.entriesValidated");

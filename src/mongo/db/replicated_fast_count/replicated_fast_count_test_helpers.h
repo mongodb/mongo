@@ -551,11 +551,14 @@ struct ValidatorMetricValues {
     int64_t recorded;
     int64_t evicted;
     int64_t skipped;
-    int64_t validated;
+    // Number of checkpoints validated successfully.
+    int64_t succeeded;
+    // Number of checkpoints that failed validation.
+    int64_t failed;
 };
 
 /**
- * Asserts all four counters. Does nothing when OTel metrics are unavailable, so tests that do not
+ * Asserts all five counters. Does nothing when OTel metrics are unavailable, so tests that do not
  * otherwise need OTel keep exercising the validator in such builds.
  */
 void expectValidatorMetrics(otel::metrics::OtelMetricsCapturer& capturer,

@@ -193,6 +193,7 @@ DEATH_TEST(ValidateCheckpointDeathTest, SizeMismatchFasserts, "13626005") {
 }
 
 TEST(ValidateCheckpointTest, SizeMismatchLogsError) {
+    otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     CheckpointContents expected;
     expected[uuid] =
@@ -206,6 +207,14 @@ TEST(ValidateCheckpointTest, SizeMismatchLogsError) {
     logs.stop();
 
     EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 13626005)), 1);
+    if (capturer.canReadMetrics()) {
+        EXPECT_EQ(capturer.readInt64Counter(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationSuccessCount),
+                  0);
+        EXPECT_EQ(capturer.readInt64Counter(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationFailureCount),
+                  1);
+    }
 }
 
 DEATH_TEST(ValidateCheckpointDeathTest, CountMismatchFasserts, "13626005") {
@@ -672,7 +681,10 @@ TEST_F(CheckpointOplogParsingTest, SplitFlushEntriesAreNotClassifiedAsCheckpoint
         // mergeAndValidate() should validate zero checkpoints because no checkpoint oplog entries
         // were found.
         EXPECT_EQ(capturer.readInt64Counter(
-                      otel::metrics::MetricNames::kReplicatedFastCountCheckpointsValidated),
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationSuccessCount),
+                  0);
+        EXPECT_EQ(capturer.readInt64Counter(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationFailureCount),
                   0);
         // A split checkpoint is not recognized as a checkpoint, so it is not counted as skipped.
         EXPECT_EQ(capturer.readInt64Counter(
@@ -989,7 +1001,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, BatchWithNoCheckpointNotAdopted
                                CollectionReplicatedMetadata{
                                    .sizeCount = CollectionSizeCount{.size = 999, .count = 9}}}})},
         {});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, CheckpointWithoutWatermarkNotAdopted) {
@@ -1003,7 +1016,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, CheckpointWithoutWatermarkNotAd
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, checkpoint.getTimestamp());
     ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
     // The checkpoint is skipped, and with no watermark nothing is recorded or evicted.
-    expectValidatorMetrics(capturer, {.recorded = 0, .evicted = 0, .skipped = 1, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 0, .evicted = 0, .skipped = 1, .succeeded = 0, .failed = 0});
     ASSERT_FALSE(validator.hasBaseline());
     applyBatch(
         validator,
@@ -1013,7 +1027,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, CheckpointWithoutWatermarkNotAd
                                CollectionReplicatedMetadata{
                                    .sizeCount = CollectionSizeCount{.size = 999, .count = 9}}}})},
         {});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 2, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 2, .succeeded = 0, .failed = 0});
     ASSERT_TRUE(validator.hasBaseline());
 }
 
@@ -1039,7 +1054,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointBatchAdopted) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 7, .count = 3},
                                   .hash = 0b1111}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
     ASSERT_TRUE(validator.hasBaseline());
     applyBatch(validator,
                {makeWatermarkEntry(kEnd),
@@ -1054,7 +1070,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointBatchAdopted) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 5, .count = 0},
                                   .hash = 0b0101}}}});
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, MultiCheckpointBatchAdopted) {
@@ -1094,7 +1111,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, MultiCheckpointBatchAdopted) {
           .uuid = uuid,
           .delta = ReplicatedMetadataDelta{
               .metadata = {.sizeCount = CollectionSizeCount{.size = 5, .count = 0}}}}});
-    expectValidatorMetrics(capturer, {.recorded = 3, .evicted = 3, .skipped = 2, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 3, .evicted = 3, .skipped = 2, .succeeded = 1, .failed = 0});
     if (capturer.canReadMetrics()) {
         EXPECT_EQ(capturer.readInt64Counter(
                       otel::metrics::MetricNames::kReplicatedFastCountValidatorCallCount),
@@ -1130,7 +1148,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, RepairHashSetReplacesPersistent
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
                                            .hash = 0b1111}}})};
     applyBatch(validator, ops, {});
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointAdoptedMultipleCollections) {
@@ -1158,7 +1177,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointAdoptedMultiple
                                CollectionReplicatedMetadata{
                                    .sizeCount = CollectionSizeCount{.size = 4, .count = 8}}}})},
         {});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
     applyBatch(
         validator,
         {makeWatermarkEntry(kEnd),
@@ -1170,7 +1190,8 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointAdoptedMultiple
           .uuid = uuidA,
           .delta = ReplicatedMetadataDelta{
               .metadata = {.sizeCount = CollectionSizeCount{.size = 11, .count = -2}}}}});
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
 }
 
 class SizeCountCheckpointValidatorTest : public SizeCountCheckpointValidatorRecoveryTest {
@@ -1207,7 +1228,8 @@ TEST_F(SizeCountCheckpointValidatorTest, NoWatermarkNoCheckpointPasses) {
                     .uuid = uuid,
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}}});
-    expectValidatorMetrics(capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairPreprocessingCanRunConcurrentlyWithWorkerMerges) {
@@ -1277,18 +1299,23 @@ TEST_F(SizeCountCheckpointValidatorTest, FutureCheckpointWaitsForAppliedThroughT
         makeCheckpointEntry(kT3, {{uuid, makeSizeCount({.size = 15, .count = 2})}}));
     validator.mergeAndValidate(
         operationContext(), {{makeDelta(kT0, uuid, {10, 1})}}, oplogUuid, kT0);
-    expectValidatorMetrics(metrics, {.recorded = 2, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        metrics, {.recorded = 2, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
 
     // Equality at a watermark permits validation, while the next checkpoint remains pending.
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT1);
-    expectValidatorMetrics(metrics, {.recorded = 2, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        metrics, {.recorded = 2, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT2);
-    expectValidatorMetrics(metrics, {.recorded = 2, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        metrics, {.recorded = 2, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
     validator.mergeAndValidate(
         operationContext(), {{makeDelta(kT2, uuid, {5, 1})}}, oplogUuid, kT3);
-    expectValidatorMetrics(metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+    expectValidatorMetrics(
+        metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kEnd);
-    expectValidatorMetrics(metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+    expectValidatorMetrics(
+        metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, AdoptionWaitsForCheckpointEntryToBeApplied) {
@@ -1306,9 +1333,11 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, AdoptionWaitsForCheckpointEntry
     validator.preprocessOplogEntry(makeWatermarkEntry(kT1));
     validator.preprocessOplogEntry(repl::OplogEntry(builder.obj()));
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT1);
-    expectValidatorMetrics(metrics, {.recorded = 1, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        metrics, {.recorded = 1, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT3);
-    expectValidatorMetrics(metrics, {.recorded = 1, .evicted = 1, .skipped = 1, .validated = 0});
+    expectValidatorMetrics(
+        metrics, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, WatermarkThenCheckpointAcrossBatches) {
@@ -1323,7 +1352,8 @@ TEST_F(SizeCountCheckpointValidatorTest, WatermarkThenCheckpointAcrossBatches) {
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}}});
     applyBatch(validator, {makeWatermarkEntry(kT1)}, {});
     // The watermark survives the batch boundary until its checkpoint arrives.
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
     applyBatch(
         validator,
         {makeCheckpointEntry(kT1,
@@ -1331,7 +1361,8 @@ TEST_F(SizeCountCheckpointValidatorTest, WatermarkThenCheckpointAcrossBatches) {
                                CollectionReplicatedMetadata{
                                    .sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}})},
         {});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, TwoWatermarksTwoCheckpoints) {
@@ -1361,7 +1392,8 @@ TEST_F(SizeCountCheckpointValidatorTest, TwoWatermarksTwoCheckpoints) {
              .uuid = uuid,
              .delta = ReplicatedMetadataDelta{
                  .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}}});
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, TwoWatermarksCheckpointForSecondOnly) {
@@ -1393,7 +1425,8 @@ TEST_F(SizeCountCheckpointValidatorTest, TwoWatermarksCheckpointForSecondOnly) {
              .delta = ReplicatedMetadataDelta{
                  .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 2}}}}});
     // The checkpoint evicts kT1 and kT3 but not the newer kT4 watermark.
-    expectValidatorMetrics(capturer, {.recorded = 3, .evicted = 2, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 3, .evicted = 2, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, CreatedAndDroppedInBatchExcluded) {
@@ -1590,7 +1623,8 @@ TEST_F(SizeCountCheckpointValidatorTest, DeltasPastNewestWatermarkStayOutOfCheck
              .uuid = tailUuid,
              .delta = ReplicatedMetadataDelta{
                  .metadata = {.sizeCount = CollectionSizeCount{.size = 30, .count = 3}}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, ExcludesOplogUuidFromCheckpointPayloads) {
@@ -1611,10 +1645,11 @@ TEST_F(SizeCountCheckpointValidatorTest, ExcludesOplogUuidFromCheckpointPayloads
                  .uuid = collB,
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
-TEST_F(SizeCountCheckpointValidatorTest, CheckpointsValidatedCounterIncrementsWhenParamOn) {
+TEST_F(SizeCountCheckpointValidatorTest, CheckpointValidationSuccessCounterIncrementsWhenParamOn) {
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     const std::vector<repl::OplogEntry> ops{
@@ -1630,10 +1665,11 @@ TEST_F(SizeCountCheckpointValidatorTest, CheckpointsValidatedCounterIncrementsWh
                     .uuid = uuid,
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
-TEST_F(SizeCountCheckpointValidatorTest, CheckpointsValidatedCounterIncrementsWhenParamOff) {
+TEST_F(SizeCountCheckpointValidatorTest, CheckpointValidationSuccessCounterIncrementsWhenParamOff) {
     unittest::ServerParameterGuard fassertOnPerCollectionContinuousInternodeValidationFailure{
         "fassertOnPerCollectionContinuousInternodeValidationFailure", false};
     otel::metrics::OtelMetricsCapturer capturer;
@@ -1652,7 +1688,8 @@ TEST_F(SizeCountCheckpointValidatorTest, CheckpointsValidatedCounterIncrementsWh
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}}});
     // Eviction does not depend on the parameter, so memory is bounded even with validation off.
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, ValidationCountsIncludeHashComparisons) {
@@ -1683,7 +1720,8 @@ TEST_F(SizeCountCheckpointValidatorTest, ValidationCountsIncludeHashComparisons)
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 2},
                                      .hash = boost::none}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
     if (capturer.canReadMetrics()) {
         EXPECT_EQ(capturer.readInt64Counter(
                       otel::metrics::MetricNames::kReplicatedFastCountValidationEntriesValidated),
@@ -1701,18 +1739,21 @@ TEST_F(SizeCountCheckpointValidatorTest, WatermarksWithoutCheckpointsAreNotEvict
 
     // The gap between recorded and evicted watermarks is the number of intervals the validator is
     // retaining in memory.
-    expectValidatorMetrics(capturer, {.recorded = 3, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 3, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, ResetWithPendingIntervalsIncrementsWatermarksEvicted) {
     otel::metrics::OtelMetricsCapturer capturer;
     applyBatch(validator, {makeWatermarkEntry(kT1), makeWatermarkEntry(kT2)}, {});
     applyBatch(validator, {makeWatermarkEntry(kT3)}, {});
-    expectValidatorMetrics(capturer, {.recorded = 3, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 3, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
 
     validator.reset();
 
-    expectValidatorMetrics(capturer, {.recorded = 3, .evicted = 3, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 3, .evicted = 3, .skipped = 0, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, ResetBetweenSecondaryTermsAdoptsFreshHashBaseline) {
@@ -1731,14 +1772,16 @@ TEST_F(SizeCountCheckpointValidatorTest, ResetBetweenSecondaryTermsAdoptsFreshHa
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
                                   .hash = 0b0101}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
 
     // Between secondary terms, reset clears the validator's in-memory baseline, watermarks, and
     // deltas, not the persisted metadata. Validation must adopt a fresh checkpoint before resuming.
     ASSERT_TRUE(validator.hasBaseline());
     validator.reset();
     ASSERT_FALSE(validator.hasBaseline());
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 0, .failed = 0});
     test_helpers::insertSizeCountEntry(
         operationContext(),
         *sizeCountStore,
@@ -1752,7 +1795,8 @@ TEST_F(SizeCountCheckpointValidatorTest, ResetBetweenSecondaryTermsAdoptsFreshHa
                                           .sizeCount = CollectionSizeCount{.size = 40, .count = 2},
                                           .hash = 0b1000}}})},
                {});
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 0, .failed = 0});
     applyBatch(validator,
                {makeWatermarkEntry(kEnd),
                 makeCheckpointEntry(kEnd,
@@ -1765,7 +1809,8 @@ TEST_F(SizeCountCheckpointValidatorTest, ResetBetweenSecondaryTermsAdoptsFreshHa
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 5, .count = 1},
                                   .hash = 0b0010}}}});
-    expectValidatorMetrics(capturer, {.recorded = 3, .evicted = 3, .skipped = 1, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 3, .evicted = 3, .skipped = 1, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, DeltaAfterNewestWatermarkCarriesIntoNextInterval) {
@@ -1784,7 +1829,8 @@ TEST_F(SizeCountCheckpointValidatorTest, DeltaAfterNewestWatermarkCarriesIntoNex
                 makeCheckpointEntry(kEnd, {{uuid, makeSizeCount({.size = 15, .count = 2})}})},
                {});
 
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, ValidationUsesBaselineAdvancedWhileDisabled) {
@@ -1799,7 +1845,8 @@ TEST_F(SizeCountCheckpointValidatorTest, ValidationUsesBaselineAdvancedWhileDisa
                    {makeDelta(kT0, uuid, {.size = 10, .count = 1})});
     }
 
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 
     // The expected contents are the baseline advanced while disabled plus the new delta. A baseline
     // that did not advance would not match the primary's (15, 2) and would fassert.
@@ -1808,7 +1855,8 @@ TEST_F(SizeCountCheckpointValidatorTest, ValidationUsesBaselineAdvancedWhileDisa
                 makeCheckpointEntry(kT3, {{uuid, makeSizeCount({.size = 15, .count = 2})}})},
                {makeDelta(kT2, uuid, {.size = 5, .count = 1})});
 
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, DeltasFromMultipleWorkerBuffersAreMerged) {
@@ -1831,7 +1879,8 @@ TEST_F(SizeCountCheckpointValidatorTest, DeltasFromMultipleWorkerBuffersAreMerge
     };
     validator.mergeAndValidate(operationContext(), buffers, oplogUuid, kT3);
 
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 class SizeCountCheckpointValidatorDeathTest : public SizeCountCheckpointValidatorTest {};
@@ -1938,7 +1987,8 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossDeltasAndCheckpoints) {
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
                                      .hash = 0b1000}}}});
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossIntervalsForLaterCheckpoint) {
@@ -1966,7 +2016,8 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossIntervalsForLaterCheckp
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
                                      .hash = 0b0101}}}});
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossBatchesBeforeWatermark) {
@@ -1986,7 +2037,8 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossBatchesBeforeWatermark)
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
                                      .hash = 0b0101}}}});
-    expectValidatorMetrics(capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
     // The delta past the watermark belongs to a later checkpoint.
     const std::vector<repl::OplogEntry> ops{
         makeWatermarkEntry(kT1),
@@ -2003,7 +2055,8 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesFoldAcrossBatchesBeforeWatermark)
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 40, .count = 1},
                                      .hash = 0b1000}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, HashesValidatePerCollection) {
@@ -2034,7 +2087,8 @@ TEST_F(SizeCountCheckpointValidatorTest, HashesValidatePerCollection) {
                     .delta = ReplicatedMetadataDelta{
                         .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
                                      .hash = 0b0101}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetOverridesPreviousHashAcrossBatches) {
@@ -2056,7 +2110,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetOverridesPreviousHashAcros
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 15, .count = 2},
                                            .hash = 0b1111}}})};
     applyBatch(validator, ops, {});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetSkipsPreviousHashInSameBatch) {
@@ -2083,7 +2138,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetSkipsPreviousHashInSameBat
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 7, .count = 1},
                                   .hash = 0b0010}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetDoesNotChangeEarlierInterval) {
@@ -2110,7 +2166,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetDoesNotChangeEarlierInterv
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
                                   .hash = 0b0011}}}});
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetNoWatermarkCheckedLater) {
@@ -2118,7 +2175,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetNoWatermarkCheckedLater) {
     const UUID uuid = UUID::gen();
     applyBatch(
         validator, {makeRepairNoopEntry(kT1, uuid, BSON("sz" << 2 << "hSet" << 0b1111))}, {});
-    expectValidatorMetrics(capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
     const std::vector<repl::OplogEntry> ops{
         makeWatermarkEntry(kT2),
         makeCheckpointEntry(
@@ -2133,7 +2191,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetNoWatermarkCheckedLater) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 3, .count = 1},
                                   .hash = 0b0010}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, MalformedRepairNoopIgnored) {
@@ -2161,7 +2220,8 @@ TEST_F(SizeCountCheckpointValidatorTest, MalformedRepairNoopIgnored) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 2, .count = 1},
                                   .hash = boost::none}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairNoopEmptyMetadataIgnored) {
@@ -2179,7 +2239,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairNoopEmptyMetadataIgnored) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 2, .count = 1},
                                   .hash = boost::none}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetForOplogUuidExcluded) {
@@ -2200,7 +2261,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetForOplogUuidExcluded) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 2, .count = 1},
                                   .hash = boost::none}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairNoopBothHashFieldsIgnored) {
@@ -2218,7 +2280,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairNoopBothHashFieldsIgnored) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 2, .count = 1},
                                   .hash = boost::none}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairSizeOnly) {
@@ -2239,7 +2302,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairSizeOnly) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
                                   .hash = 0b0011}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairCountOnly) {
@@ -2260,7 +2324,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairCountOnly) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
                                   .hash = 0b0011}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairDiffOnly) {
@@ -2281,7 +2346,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairDiffOnly) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
                                   .hash = 0b0011}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairSetOnly) {
@@ -2302,7 +2368,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairSetOnly) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 10, .count = 1},
                                   .hash = 0b0011}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, LatestHashSetInBatchWins) {
@@ -2337,7 +2404,8 @@ TEST_F(SizeCountCheckpointValidatorTest, LatestHashSetInBatchWins) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 3, .count = 1},
                                   .hash = 0b0010}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetWithNoneHashBaseline) {
@@ -2360,7 +2428,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetWithNoneHashBaseline) {
                                   // Here, the hash is set to boost::none. The repair entry sets it
                                   // to 0b1111 after.
                                   .hash = boost::none}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetAcrossIntervals) {
@@ -2382,7 +2451,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetAcrossIntervals) {
               CollectionReplicatedMetadata{.sizeCount = CollectionSizeCount{.size = 3, .count = 1},
                                            .hash = 0b1000}}})};
     applyBatch(validator, ops, {});
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetWithCreate) {
@@ -2404,7 +2474,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetWithCreate) {
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 0, .count = 0},
                                   .hash = kEmptyCollectionValidationHash},
                      .state = DDLState::kCreated}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetThenDrop) {
@@ -2418,7 +2489,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairHashSetThenDrop) {
                {{.ts = Timestamp(Seconds(220), 0),
                  .uuid = adoptUuid,
                  .delta = ReplicatedMetadataDelta{.state = DDLState::kDropped}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, DropThenRepairHashSet) {
@@ -2432,7 +2504,8 @@ TEST_F(SizeCountCheckpointValidatorTest, DropThenRepairHashSet) {
                {{.ts = kT0,
                  .uuid = adoptUuid,
                  .delta = ReplicatedMetadataDelta{.state = DDLState::kDropped}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, RepairCommandAndCRUD) {
@@ -2461,7 +2534,8 @@ TEST_F(SizeCountCheckpointValidatorTest, RepairCommandAndCRUD) {
                  .delta = ReplicatedMetadataDelta{
                      .metadata = {.sizeCount = CollectionSizeCount{.size = 4, .count = 1},
                                   .hash = 0b0100}}}});
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 DEATH_TEST_F(SizeCountCheckpointValidatorDeathTest,

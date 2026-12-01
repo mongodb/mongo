@@ -120,13 +120,19 @@ auto& tailerWatermarksSeenCounter = MetricsService::instance().createInt64Counte
     {.serverStatusOptions = ServerStatusOptions{
          .dottedPath = "replicatedFastCount.tailer.watermarksSeen", .role = ClusterRole::None}});
 
-// The number of replicated metadata checkpoints validated during oplog application.
-auto& checkpointsValidatedCounter = MetricsService::instance().createInt64Counter(
-    MetricNames::kReplicatedFastCountCheckpointsValidated,
-    "Total number of replicated fast count checkpoints validated",
+auto& validationSuccessCount = MetricsService::instance().createInt64Counter(
+    MetricNames::kReplicatedFastCountValidationSuccessCount,
+    "Total number of replicated metadata checkpoints that validated successfully",
     MetricUnit::kEvents,
     {.serverStatusOptions = ServerStatusOptions{
-         .dottedPath = "replicatedFastCount.checkpointsValidated", .role = ClusterRole::None}});
+         .dottedPath = "replicatedFastCount.validation.successCount", .role = ClusterRole::None}});
+
+auto& validationFailureCount = MetricsService::instance().createInt64Counter(
+    MetricNames::kReplicatedFastCountValidationFailureCount,
+    "Total number of replicated metadata checkpoints that failed validation in log-only mode",
+    MetricUnit::kEvents,
+    {.serverStatusOptions = ServerStatusOptions{
+         .dottedPath = "replicatedFastCount.validation.failureCount", .role = ClusterRole::None}});
 
 auto& entriesValidatedCounter = MetricsService::instance().createInt64Counter(
     MetricNames::kReplicatedFastCountValidationEntriesValidated,
@@ -265,8 +271,12 @@ void incrementTailerWatermarksSeenCount() {
     tailerWatermarksSeenCounter.add(1);
 }
 
-void incrementCheckpointsValidatedCount() {
-    checkpointsValidatedCounter.add(1);
+void incrementValidatorSuccessCount() {
+    validationSuccessCount.add(1);
+}
+
+void incrementValidatorFailureCount() {
+    validationFailureCount.add(1);
 }
 
 void incrementEntriesValidatedCount(int64_t count) {

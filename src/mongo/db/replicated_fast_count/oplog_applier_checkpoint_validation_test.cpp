@@ -202,6 +202,7 @@ protected:
 };
 
 TEST_F(CheckpointValidationTest, CheckpointValidationLogsErrorsWhenInternodeValidationDisabled) {
+    otel::metrics::OtelMetricsCapturer capturer;
     unittest::ServerParameterGuard fassertOnPerCollectionContinuousInternodeValidationFailure(
         "fassertOnPerCollectionContinuousInternodeValidationFailure", false);
     const Timestamp watermarkTs = nextOpTime().getTimestamp();
@@ -218,6 +219,8 @@ TEST_F(CheckpointValidationTest, CheckpointValidationLogsErrorsWhenInternodeVali
     logs.stop();
 
     EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 13626001)), 1);
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 0, .failed = 1});
 }
 
 TEST_F(CheckpointValidationTest, NoMetricsOrValidationWhenPerCollectionValidationDisabled) {
@@ -239,7 +242,8 @@ TEST_F(CheckpointValidationTest, NoMetricsOrValidationWhenPerCollectionValidatio
     logs.stop();
 
     EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << 13626001)), 0);
-    expectValidatorMetrics(capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .validated = 0});
+    expectValidatorMetrics(
+        capturer, {.recorded = 0, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(CheckpointValidationTest, CheckpointValidatesCrudDeltas) {
@@ -292,7 +296,8 @@ TEST_F(CheckpointHashValidationTest, CheckpointValidatesCrudHashes) {
                      {.sizeCount = CollectionSizeCount{.size = kDoc1Updated.objsize(), .count = 1},
                       .hash = kDoc1UpdatedHash});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SingleWorkerCheckpointHashValidationTest, CheckpointValidatesGroupedInsertHashes) {
@@ -307,7 +312,8 @@ TEST_F(SingleWorkerCheckpointHashValidationTest, CheckpointValidatesGroupedInser
         {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + kDoc2.objsize(), .count = 2},
          .hash = kDoc1Hash ^ kDoc2Hash});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(SingleWorkerCheckpointHashValidationTest, GroupedInsertWithHashOnlyOnFirstEntry) {
@@ -351,7 +357,8 @@ TEST_F(SingleWorkerCheckpointHashValidationTest,
         {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + kDoc2.objsize(), .count = 2},
          .hash = kDoc1Hash ^ kDoc2Hash});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 DEATH_TEST_F(CheckpointHashValidationDeathTest,
@@ -511,7 +518,8 @@ TEST_F(CheckpointHashValidationTest, RepairHashSetValidatesThroughOplogApplicati
         oplog,
         {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + 3, .count = 2}, .hash = hash});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(CheckpointHashValidationTest, SizeCountOnlyRepairLeavesHashUnchanged) {
@@ -525,7 +533,8 @@ TEST_F(CheckpointHashValidationTest, SizeCountOnlyRepairLeavesHashUnchanged) {
                      {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + 7, .count = 3},
                       .hash = kDoc1Hash});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(CheckpointHashValidationTest, RepairHashTrackedInCheckpoint) {
@@ -546,7 +555,8 @@ TEST_F(CheckpointHashValidationTest, RepairHashTrackedInCheckpoint) {
                      {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + 3, .count = 2},
                       .hash = setHash ^ secondDiff});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(CheckpointValidationTest, RepairHashSetForUnknownUuidValidates) {
@@ -564,7 +574,8 @@ TEST_F(CheckpointValidationTest, RepairHashSetForUnknownUuidValidates) {
           .metadata = CollectionReplicatedMetadata{
               .sizeCount = CollectionSizeCount{.size = 5, .count = 2}, .hash = 0b1111}}}));
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(CheckpointHashValidationTest, InvalidRepairEntryIgnoredInOplogApplication) {
@@ -578,7 +589,8 @@ TEST_F(CheckpointHashValidationTest, InvalidRepairEntryIgnoredInOplogApplication
         oplog,
         {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1}, .hash = kDoc1Hash});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(CheckpointHashValidationTest, RepairWithNonNumericHashFieldIgnored) {
@@ -596,7 +608,8 @@ TEST_F(CheckpointHashValidationTest, RepairWithNonNumericHashFieldIgnored) {
         oplog,
         {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1}, .hash = kDoc1Hash});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(CheckpointHashValidationTest, RepairWithBothHashFieldsIgnored) {
@@ -612,7 +625,8 @@ TEST_F(CheckpointHashValidationTest, RepairWithBothHashFieldsIgnored) {
         oplog,
         {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1}, .hash = kDoc1Hash});
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 DEATH_TEST_F(CheckpointHashValidationDeathTest,
@@ -752,7 +766,8 @@ TEST_F(PreparedTransactionHashValidationTest, PreparedInsertSetsHashToNone) {
                    .sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
                    // TODO(SERVER-138784): Expect a real hash here.
                    .hash = boost::none}}})}));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PreparedTransactionHashValidationTest, PreparedUpdateSetsHashToNone) {
@@ -809,7 +824,8 @@ TEST_F(PreparedTransactionHashValidationTest, PreparedUpdateSetsHashToNone) {
                                                                     .count = 2},
                                    // TODO(SERVER-138784): Expect a real hash here.
                                    .hash = boost::none}}})}));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PreparedTransactionHashValidationTest, PreparedDeleteSetsHashToNone) {
@@ -862,7 +878,8 @@ TEST_F(PreparedTransactionHashValidationTest, PreparedDeleteSetsHashToNone) {
                    .sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
                    // TODO(SERVER-138784): Expect a real hash here.
                    .hash = boost::none}}})}));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PreparedTransactionHashValidationTest, PreparedTxnOpDeltasNotCounted) {
@@ -900,7 +917,8 @@ TEST_F(PreparedTransactionHashValidationTest, PreparedTxnOpDeltasNotCounted) {
                .metadata = CollectionReplicatedMetadata{
                    .sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
                    .hash = kDoc1Hash}}})}));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 
     const OplogEntry commit = makePreparedCommitEntry(
         prepare.getOpTime(),
@@ -918,7 +936,8 @@ TEST_F(PreparedTransactionHashValidationTest, PreparedTxnOpDeltasNotCounted) {
                    .sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + 500, .count = 11},
                    // TODO(SERVER-138784): Expect a real hash here.
                    .hash = boost::none}}})}));
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(PreparedTransactionHashValidationTest, PreparedTxnOpsAndCommitInSameBatch) {
@@ -954,7 +973,8 @@ TEST_F(PreparedTransactionHashValidationTest, PreparedTxnOpsAndCommitInSameBatch
                    .sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
                    // TODO(SERVER-138784): Expect a real hash here.
                    .hash = boost::none}}})}));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PreparedTransactionHashValidationTest, AbortedPreparedTxnChangesNothing) {
@@ -1015,7 +1035,8 @@ TEST_F(PreparedTransactionHashValidationTest, AbortedPreparedTxnChangesNothing) 
                .metadata = CollectionReplicatedMetadata{
                    .sizeCount = CollectionSizeCount{.size = kDoc2.objsize(), .count = 1},
                    .hash = computeDocValidationHash(kDoc2)}}})}));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
     ASSERT_EQUALS(readSessionRecord().getField("state").str(), "aborted");
 }
 
@@ -1104,7 +1125,8 @@ TEST_F(PreparedTransactionHashValidationTest, MultiNamespacePreparedTxnChangesEa
                    .sizeCount = CollectionSizeCount{.size = docYUpdated.objsize(), .count = 1},
                    // TODO(SERVER-138784): Expect a real hash here.
                    .hash = boost::none}}})}));
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PreparedTransactionHashValidationTest, PreparedTxnCommitWithoutApplierPrepare) {
@@ -1149,7 +1171,8 @@ TEST_F(PreparedTransactionHashValidationTest, PreparedTxnCommitWithoutApplierPre
                    .sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1},
                    .hash = boost::none}}})}));
     //...and successfuly validates it.
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 
@@ -1897,7 +1920,8 @@ TEST_F(CheckpointValidationTest, CheckpointValidationAfterStepdownResetAdoptsChe
                   .hash = doc1Hash}}}));
         ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
     }
-    expectValidatorMetrics(capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 
     oplogApplier->resetCheckpointValidator();
 
@@ -1921,7 +1945,8 @@ TEST_F(CheckpointValidationTest, CheckpointValidationAfterStepdownResetAdoptsChe
                   .hash = adoptedHash}}}));
         ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
     }
-    expectValidatorMetrics(capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .validated = 1});
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
 
     const BSONObj doc3 = BSON("_id" << 3);
     const int64_t doc3Hash = computeDocValidationHash(doc3);
@@ -1941,7 +1966,8 @@ TEST_F(CheckpointValidationTest, CheckpointValidationAfterStepdownResetAdoptsChe
                   .hash = adoptedHash ^ doc3Hash}}}));
         ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
     }
-    expectValidatorMetrics(capturer, {.recorded = 3, .evicted = 3, .skipped = 1, .validated = 2});
+    expectValidatorMetrics(
+        capturer, {.recorded = 3, .evicted = 3, .skipped = 1, .succeeded = 2, .failed = 0});
 }
 
 }  // namespace

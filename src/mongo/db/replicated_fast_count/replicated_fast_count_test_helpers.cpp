@@ -48,8 +48,10 @@ ValidatorMetricValues readValidatorMetrics(otel::metrics::OtelMetricsCapturer& c
         .recorded = capturer.readInt64Counter(MetricNames::kReplicatedFastCountWatermarksRecorded),
         .evicted = capturer.readInt64Counter(MetricNames::kReplicatedFastCountWatermarksEvicted),
         .skipped = capturer.readInt64Counter(MetricNames::kReplicatedFastCountCheckpointsSkipped),
-        .validated =
-            capturer.readInt64Counter(MetricNames::kReplicatedFastCountCheckpointsValidated),
+        .succeeded =
+            capturer.readInt64Counter(MetricNames::kReplicatedFastCountValidationSuccessCount),
+        .failed =
+            capturer.readInt64Counter(MetricNames::kReplicatedFastCountValidationFailureCount),
     };
 }
 }  // namespace
@@ -962,7 +964,8 @@ void expectValidatorMetrics(otel::metrics::OtelMetricsCapturer& capturer,
     EXPECT_EQ(actual.recorded, expected.recorded);
     EXPECT_EQ(actual.evicted, expected.evicted);
     EXPECT_EQ(actual.skipped, expected.skipped);
-    EXPECT_EQ(actual.validated, expected.validated);
+    EXPECT_EQ(actual.succeeded, expected.succeeded);
+    EXPECT_EQ(actual.failed, expected.failed);
 }
 
 }  // namespace mongo::replicated_fast_count::test_helpers

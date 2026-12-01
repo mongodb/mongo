@@ -41,7 +41,8 @@ void incrementUpdateCount();
 
 void incrementWatermarksWrittenCount();
 void incrementTailerWatermarksSeenCount();
-void incrementCheckpointsValidatedCount();
+void incrementValidatorSuccessCount();
+void incrementValidatorFailureCount();
 void incrementEntriesValidatedCount(int64_t count);
 void incrementHashesValidatedCount(int64_t count);
 void incrementWatermarksRecordedCount();

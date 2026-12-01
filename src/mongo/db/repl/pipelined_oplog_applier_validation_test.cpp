@@ -223,7 +223,7 @@ protected:
                 applyAndValidate(pipelined);
             }
             replicated_fast_count::test_helpers::expectValidatorMetrics(
-                metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+                metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
         }
 
         const auto classicNss =
@@ -261,7 +261,7 @@ protected:
             }
         }
         replicated_fast_count::test_helpers::expectValidatorMetrics(
-            metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .validated = 2});
+            metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
     }
 
     // Checks the committed contributions rather than the number of apply attempts.
@@ -434,7 +434,7 @@ TEST_F(PipelinedCheckpointValidationTest, PreprocessingSkipsEntriesAtOrBeforeBeg
     fillWriterVectors(
         options, false, _opCtx.get(), &batch.ops, &writers, &batch.derivedOps, &_validator);
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 0, .skipped = 0, .validated = 0});
+        metrics, {.recorded = 1, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointValidationTest, DisabledValidationDoesNotAllocateBuffers) {
@@ -482,13 +482,13 @@ TEST_F(PipelinedCheckpointValidationTest,
     dispatch({watermark, checkpoint});
     validateAndPublish(batch);
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 0, .skipped = 0, .validated = 0});
+        metrics, {.recorded = 1, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
     _pool->waitForIdle();
     auto later = _tracker.popCompletedBatch(Milliseconds(0));
     ASSERT_TRUE(later);
     validateAndPublish(*later);
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+        metrics, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointValidationTest, RepairHashSetPrecedesEarlierBatchMerge) {
@@ -543,14 +543,14 @@ TEST_F(PipelinedCheckpointValidationTest, FutureRepairDoesNotChangeEarlierCheckp
     // The later repair and checkpoint are recorded before the earlier checkpoint validates.
     validateAndPublish(earlier);
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+        metrics, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
     _pool->waitForIdle();
     auto later = _tracker.popCompletedBatch(Milliseconds(0));
     ASSERT_TRUE(later);
     assertInsertRecords(*later, {second});
     validateAndPublish(*later);
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 2, .skipped = 0, .validated = 2});
+        metrics, {.recorded = 1, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointValidationTest, LaterCompletedBatchCannotMergeAheadOfSlowWorker) {
@@ -729,7 +729,7 @@ TEST_F(PipelinedCheckpointValidationTest, AdvancerValidatesAllWorkerBuffersBefor
                   ops.back().getOpTime(), watermark.getOpTime(), checkpoint.getOpTime()}));
     ASSERT_EQ(contributingWorkers, (std::vector<size_t>{2, 0, 0}));
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+        metrics, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointValidationTest, CompletedBatchSizeMismatchLogsError) {

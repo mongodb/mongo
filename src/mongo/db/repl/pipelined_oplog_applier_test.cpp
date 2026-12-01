@@ -2104,7 +2104,7 @@ TEST_F(PipelinedCheckpointAdoptionTest, OrdinaryAndAdoptionBatchesPipelineBehind
     finishApplier();
     assertPublished(nextCp);
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 2, .evicted = 2, .skipped = 1, .validated = 1});
+        metrics, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointAdoptionTest, AdoptionReleasesSnapshotBeforeMultikeyPublication) {
@@ -2140,7 +2140,7 @@ TEST_F(PipelinedCheckpointAdoptionTest, AdoptionReleasesSnapshotBeforeMultikeyPu
     awaitPublished(nextCp);
     finishApplier();
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 2, .evicted = 2, .skipped = 1, .validated = 1});
+        metrics, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointAdoptionTest, AdoptionBlocksLaterDispatchThroughScanAndPublication) {
@@ -2176,7 +2176,7 @@ TEST_F(PipelinedCheckpointAdoptionTest, AdoptionBlocksLaterDispatchThroughScanAn
     assertPublished(nextCp);
     // If the scan saw nextCp's later metadata, this validation would double-count the insert.
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 2, .skipped = 1, .validated = 1});
+        metrics, {.recorded = 1, .evicted = 2, .skipped = 1, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointAdoptionTest, MissedWatermarkDoesNotRemoveBarrierAndLaterDeltasSurvive) {
@@ -2212,7 +2212,7 @@ TEST_F(PipelinedCheckpointAdoptionTest, MissedWatermarkDoesNotRemoveBarrierAndLa
     }
     finishApplier();
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 2, .evicted = 2, .skipped = 2, .validated = 1});
+        metrics, {.recorded = 2, .evicted = 2, .skipped = 2, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointAdoptionTest, CheckpointBatchesPipelineAfterAdoption) {
@@ -2238,7 +2238,7 @@ TEST_F(PipelinedCheckpointAdoptionTest, CheckpointBatchesPipelineAfterAdoption) 
     }
     finishApplier();
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 2, .skipped = 0, .validated = 2});
+        metrics, {.recorded = 1, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointAdoptionTest, DisabledValidationAddsNoCheckpointBarrier) {
@@ -2265,7 +2265,7 @@ TEST_F(PipelinedCheckpointAdoptionTest, DisabledValidationAddsNoCheckpointBarrie
     }
     finishApplier();
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 0, .evicted = 0, .skipped = 0, .validated = 0});
+        metrics, {.recorded = 0, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointAdoptionTest, DispatchedBatchRetainsValidationAfterDisablement) {
@@ -2287,7 +2287,7 @@ TEST_F(PipelinedCheckpointAdoptionTest, DispatchedBatchRetainsValidationAfterDis
     }
     finishApplier();
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 0, .evicted = 1, .skipped = 1, .validated = 0});
+        metrics, {.recorded = 0, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointAdoptionTest, StepUpDrainResetsBaselineAndRestoresAdoptionBarrier) {
@@ -2318,7 +2318,7 @@ TEST_F(PipelinedCheckpointAdoptionTest, StepUpDrainResetsBaselineAndRestoresAdop
     }
     finishApplier();
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 0, .evicted = 1, .skipped = 1, .validated = 0});
+        metrics, {.recorded = 0, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
 }
 
 TEST_F(PipelinedCheckpointAdoptionTest, ValidationBuffersFollowLiveWorkerResize) {
@@ -2350,7 +2350,7 @@ TEST_F(PipelinedCheckpointAdoptionTest, ValidationBuffersFollowLiveWorkerResize)
     awaitPublished(cp);
     finishApplier();
     replicated_fast_count::test_helpers::expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 1, .skipped = 0, .validated = 1});
+        metrics, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
 }
 
 TEST_F(PipelinedOplogApplierRunTest, AppliesEveryBatchInTheBufferOnTheWorkers) {
