@@ -577,7 +577,7 @@ BSONElement BSONObj::getField(std::string_view name) const {
 
     // Helper lambda to calculate the total size of the element for iteration, while performing
     // spatial safety checks.
-    auto checkAndGetTotalSize = [&](int fieldNameSize) -> int64_t {
+    auto checkAndGetTotalSize = [end](const char* elem, int fieldNameSize) -> int64_t {
         const int valueSize = BSONElement::valueSizeFromBuffer(std::span{elem, end}, fieldNameSize);
         const auto totalSize = static_cast<int64_t>(valueSize) + 1 + fieldNameSize;
         // Leave room for the terminating EOO byte.
@@ -599,7 +599,7 @@ BSONElement BSONObj::getField(std::string_view name) const {
         // If the field name is found and complete, return the element.
         if (!*++ptr) {
             const int fieldNameSize = ptr - elem;
-            checkAndGetTotalSize(fieldNameSize);
+            checkAndGetTotalSize(elem, fieldNameSize);
             return BSONElement(std::span{elem, end}, fieldNameSize, BSONElement::TrustedInitTag{});
         }
 
@@ -612,7 +612,7 @@ next:
 
         // 'ptr - elem' counts the type byte, so it is the field name size including its NUL
         // terminator, as expected by _valuesizeForType.
-        elem += checkAndGetTotalSize(ptr - elem);
+        elem += checkAndGetTotalSize(elem, ptr - elem);
     }
     return BSONElement();
 }
