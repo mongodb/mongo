@@ -1,6 +1,7 @@
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel:mongo_src_rules.bzl", "windows_rc_rule")
+load("//bazel:mongo_src_rules.bzl", "mongo_cc_binary", "windows_rc_rule")
+load(":windows_pdb_name_test.bzl", "windows_pdb_name_test")
 load(":windows_rc_action_test.bzl", "windows_rc_action_analysis_test", "windows_rc_native_action_analysis_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -83,6 +84,23 @@ py_test(
     srcs = ["windows_container_action_wrapper_test.py"],
     main = "windows_container_action_wrapper_test.py",
     deps = [":windows_container_action_wrapper_lib"],
+)
+
+mongo_cc_binary(
+    name = "windows_pdb_name_fixture",
+    srcs = ["windows_pdb_name_fixture.cpp"],
+    skip_global_deps = [
+        "allocator",
+        "libunwind",
+    ],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+windows_pdb_name_test(
+    name = "windows_pdb_name_test",
+    tags = ["manual"],  # The target under test requires a Windows SDK sysroot.
+    target_under_test = ":windows_pdb_name_fixture",
 )
 
 windows_rc_rule(

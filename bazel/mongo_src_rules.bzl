@@ -717,7 +717,11 @@ def _mongo_cc_binary_and_test(
         "copts": copts,
         "data": data + SANITIZER_DATA + ["//bazel:test_wrapper"],
         "tags": tags,
+        # Record the final PDB basename exported by windows_extraction.
         "linkopts": linkopts + rpath_flags + select({
+            "//bazel/config:windows_debug_symbols_enabled": ["-PDBALTPATH:" + name.split("/")[-1] + ".pdb"],
+            "//conditions:default": [],
+        }) + select({
             "//bazel/config:thin_lto_enabled": ["-Wl,--threads=" + str(NUM_CPUS)],
             "//conditions:default": [],
         }) + select({
