@@ -268,10 +268,12 @@ namespace mongo {
 namespace __coverity_template__ {
 
 class synchronized_value {
+    struct AcquireLock {};
+
 public:
     class UpdateGuard {
     public:
-        explicit UpdateGuard(synchronized_value* sv) : _sv(sv) {
+        UpdateGuard(synchronized_value* sv, AcquireLock) : _sv(sv) {
             __coverity_lock_alias__(this, _sv);
             __coverity_exclusive_lock_acquire__(this);
         }
@@ -307,13 +309,13 @@ public:
     };
 
     UpdateGuard synchronize() {
-        return UpdateGuard(this);
+        return UpdateGuard(this, AcquireLock{});
     }
     UpdateGuard operator->() {
-        return UpdateGuard(this);
+        return synchronize();
     }
     UpdateGuard operator*() {
-        return UpdateGuard(this);
+        return synchronize();
     }
 };
 

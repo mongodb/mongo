@@ -190,12 +190,18 @@ echo "Compiling user model file into Coverity xmldb format"
 # cov-analyze picks up the xmldb from <covIdir>/config/user_models.xmldb automatically
 # as its default model location, so no --model-file flag is needed in coverity.yml.
 # --concurrency is required because the model file declares concurrency primitives.
+model_file="$covIdir/config/user_models.xmldb"
 if "$workdir/coverity/bin/cov-make-library" \
     --concurrency \
-    --output-file "$covIdir/config/user_models.xmldb" \
+    --output-file "$model_file" \
     "etc/coverity_models/mongo_models.cpp"; then
-    echo "cov-make-library was successful: $covIdir/config/user_models.xmldb"
+    if [ ! -s "$model_file" ]; then
+        echo "cov-make-library did not produce a non-empty model file: $model_file" >&2
+        exit 1
+    fi
+    echo "cov-make-library was successful: $model_file"
 else
     ret=$?
-    echo "cov-make-library failed with exit code $ret — continuing without user models"
+    echo "cov-make-library failed with exit code $ret" >&2
+    exit "$ret"
 fi
