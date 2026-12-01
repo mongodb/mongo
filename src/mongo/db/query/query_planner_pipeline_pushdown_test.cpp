@@ -25,7 +25,9 @@
 #include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/db/query/compiler/metadata/path_arrayness.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
+#include "mongo/db/query/engine_selection.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
+#include "mongo/db/query/planner_analysis.h"
 #include "mongo/db/query/query_planner.h"
 #include "mongo/db/query/query_planner_params.h"
 #include "mongo/db/query/query_planner_test_fixture.h"
@@ -300,6 +302,80 @@ TEST_F(QueryPlannerPipelinePushdownTest, PushdownOfTwoLookups) {
         << solution->root()->toString();
 }
 
+TEST_F(QueryPlannerPipelinePushdownTest, DeferredBatchingOnlyRewritesMainCollectionAccess) {
+    unittest::ServerParameterGuard batching{"featureFlagBatchedIndexScanFetch", true};
+    params.mainCollectionInfo.options = QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
+    addIndex(BSON("a" << 1));
+    secondaryCollMap[kSecondaryNamespace].indexes.push_back(buildSimpleIndexEntry(BSON("y" << 1)));
+    auto pipeline = buildTestPipeline(
+        {fromjson("{$lookup: {from: 'other', localField: 'a', foreignField: 'y', as: 'out'}}"),
+         fromjson("{$group: {_id: null, total: {$sum: '$c'}}}")});
+    runQueryWithPipeline(fromjson("{a: {$gt: 0}}"), makeInnerPipelineStages(*pipeline));
+    ASSERT_EQ(solns.size(), 1U);
+    auto* trialFetch = solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first;
+    ASSERT(trialFetch);
+    ASSERT_EQ(checked_cast<const FetchNode*>(trialFetch)->batchingHint,
+              FetchNode::BatchingHint::kDisallow);
+
+    auto solution = QueryPlanner::extendWithAggPipeline(
+        *cq, std::move(solns[0]), secondaryCollMap, /*skipProjectGroupOptimization=*/true);
+    QueryPlannerAnalysis::applyBatchedFetch(*cq, params, *solution);
+    auto* lookup = solution->root()->getFirstNodeByType(STAGE_EQ_LOOKUP).first;
+    ASSERT(lookup);
+    ASSERT_EQ(lookup->children.size(), 2U);
+    ASSERT_EQ(lookup->children[0]->getType(), STAGE_FETCH) << solution->toString();
+    ASSERT_EQ(checked_cast<const FetchNode*>(lookup->children[0].get())->batchingHint,
+              FetchNode::BatchingHint::kAllowBatching);
+    ASSERT_EQ(lookup->children[1]->getType(), STAGE_FETCH) << solution->toString();
+    ASSERT_EQ(checked_cast<const FetchNode*>(lookup->children[1].get())->batchingHint,
+              FetchNode::BatchingHint::kDisallow);
+    auto* foreignScan = lookup->children[1]->getFirstNodeByType(STAGE_IXSCAN).first;
+    ASSERT(foreignScan);
+    ASSERT_FALSE(checked_cast<const IndexScanNode*>(foreignScan)->allowBatching);
+    ASSERT_TRUE(solution->eligibleForBatchedIndexScanFetch);
+}
+
+TEST_F(QueryPlannerPipelinePushdownTest, DeferredBatchingSkipsCollatedLookupIndex) {
+    unittest::ServerParameterGuard batching{"featureFlagBatchedIndexScanFetch", true};
+    params.mainCollectionInfo.options = QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
+    addIndex(BSON("a" << 1));
+
+    CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
+    auto foreignIndex = buildSimpleIndexEntry(BSON("y" << 1));
+    foreignIndex.collator = &collator;
+    secondaryCollMap[kSecondaryNamespace].indexes.push_back(std::move(foreignIndex));
+
+    auto pipeline = buildTestPipeline(
+        {fromjson("{$lookup: {from: 'other', localField: 'a', foreignField: 'y', as: 'out'}}")});
+    runQueryWithPipeline(fromjson("{a: {$gt: 0}}"), makeInnerPipelineStages(*pipeline));
+    cq->getExpCtx()->setAllowDiskUse(false);
+    ASSERT_EQ(solns.size(), 1U);
+
+    auto solution = QueryPlanner::extendWithAggPipeline(
+        *cq, std::move(solns[0]), secondaryCollMap, /*skipProjectGroupOptimization=*/true);
+    ASSERT_EQ(solution->root()->getType(), STAGE_EQ_LOOKUP);
+    const auto& lookup = checked_cast<const EqLookupNode&>(*solution->root());
+    ASSERT_EQ(lookup.lookupStrategy, EqLookupNode::LookupStrategy::kDynamicIndexedLoopJoin);
+    ASSERT_EQ(lookup.children.size(), 3U);  // Local plan, foreign index plan, and fallback scan.
+    ASSERT_EQ(lookup.children[0]->getType(), STAGE_FETCH) << solution->toString();
+    ASSERT_EQ(lookup.children[0]->children.size(), 1U);
+    ASSERT_EQ(lookup.children[0]->children[0]->getType(), STAGE_IXSCAN) << solution->toString();
+
+    // Recomputing properties after rewriting the local fetch must not visit the collated
+    // foreign IXSCAN: its bounds are supplied by the join at runtime.
+    QueryPlannerAnalysis::applyBatchedFetch(*cq, params, *solution);
+    ASSERT_EQ(lookup.children[0]->getType(), STAGE_FETCH) << solution->toString();
+    ASSERT_EQ(checked_cast<const FetchNode*>(lookup.children[0].get())->batchingHint,
+              FetchNode::BatchingHint::kAllowBatching);
+    ASSERT_TRUE(solution->eligibleForBatchedIndexScanFetch);
+    ASSERT_EQ(lookup.children[1]->getType(), STAGE_FETCH) << solution->toString();
+    auto* foreignScan = lookup.children[1]->getFirstNodeByType(STAGE_IXSCAN).first;
+    ASSERT(foreignScan);
+    const auto* foreignIxscan = checked_cast<const IndexScanNode*>(foreignScan);
+    ASSERT_EQ(foreignIxscan->index.collator, &collator);
+    ASSERT_FALSE(foreignIxscan->allowBatching);
+}
+
 TEST_F(QueryPlannerPipelinePushdownTest, PushdownOfASingleLookupUsingWildcardIndex) {
     // A single-path wildcard index covering the foreign field routes $lookup to SBE's dynamic
     // indexed loop join. The resulting index scan's key pattern must have the '$_path' component
@@ -545,13 +621,20 @@ protected:
         std::unique_ptr<CollatorInterface> collator = nullptr) {
         planCandidates(rawPipeline, std::move(pathArrayness), std::move(collator));
         ASSERT_EQUALS(getNumSolutions(), 1U);
-        return QueryPlanner::extendWithAggPipeline(
-            *cq, std::move(solns[0]), {} /* secondaryCollInfos */);
+        return extendCandidate(std::move(solns[0]));
+    }
+
+    std::unique_ptr<QuerySolution> extendCandidate(std::unique_ptr<QuerySolution> candidate) {
+        auto solution = QueryPlanner::extendWithAggPipeline(
+            *cq, std::move(candidate), {}, /*skipProjectGroupOptimization=*/true);
+        QueryPlannerAnalysis::applyBatchedFetch(*cq, params, *solution);
+        return QueryPlannerAnalysis::removeInclusionProjectionBelowGroup(std::move(solution));
     }
 
     void planCandidates(const std::vector<BSONObj>& rawPipeline,
                         std::shared_ptr<const PathArrayness> pathArrayness,
-                        std::unique_ptr<CollatorInterface> collator = nullptr) {
+                        std::unique_ptr<CollatorInterface> collator = nullptr,
+                        bool deferPipelinePushdown = false) {
         clearState();
         expCtx = ExpressionContextBuilder{}
                      .opCtx(opCtx.get())
@@ -565,12 +648,16 @@ protected:
 
         cq = uassertStatusOK(createCanonicalQuery(expCtx, nss, *pipeline));
         cq->setSbeCompatible(markQueriesSbeCompatible);
-        attachPipelineStages(
-            MultipleCollectionAccessor{},
-            pipeline.get(),
-            /*needsMerge=*/false,
-            cq.get(),
-            std::make_unique<QueryPlannerParams>(QueryPlannerParams::ArgsForTest{}));
+        if (deferPipelinePushdown) {
+            deferredPipeline = std::move(pipeline);
+        } else {
+            attachPipelineStages(
+                MultipleCollectionAccessor{},
+                pipeline.get(),
+                /*needsMerge=*/false,
+                cq.get(),
+                std::make_unique<QueryPlannerParams>(QueryPlannerParams::ArgsForTest{}));
+        }
 
         auto statusWithSolns = QueryPlanner::plan(*cq, params);
         ASSERT_OK(statusWithSolns.getStatus());
@@ -584,6 +671,8 @@ protected:
     static const OrderedPathSet& rootNonArrayIdFields(const QuerySolution& solution) {
         return checked_cast<const GroupNode&>(*solution.root()).nonArrayIdFields;
     }
+
+    std::unique_ptr<Pipeline> deferredPipeline;
 };
 
 using StreamingGroupEligibilityTest = StreamingGroupPlanningTest;
@@ -602,6 +691,248 @@ class StreamingGroupNodeTest : public StreamingGroupPlanningTest {
 protected:
     unittest::ServerParameterGuard streamingGroupEnabled{"featureFlagSbeStreamingGroup", true};
 };
+
+class StreamingGroupBatchedFetchTest : public StreamingGroupNodeTest {
+protected:
+    void setUp() override {
+        StreamingGroupNodeTest::setUp();
+        // Model the hint set by PipelineD::prepareExecutor() for an order-insensitive $group.
+        params.mainCollectionInfo.options |= QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
+    }
+
+    void assertFetchBatching(const QuerySolution& solution, bool batched) {
+        assertFetchBatching(solution, batched, batched);
+    }
+
+    void assertFetchBatching(const QuerySolution& solution, bool batched, bool eligible) {
+        auto* fetch = solution.root()->getFirstNodeByType(STAGE_FETCH).first;
+        ASSERT(fetch) << solution.toString();
+        ASSERT_EQ(checked_cast<const FetchNode*>(fetch)->batchingHint,
+                  batched ? FetchNode::BatchingHint::kAllowBatching
+                          : FetchNode::BatchingHint::kDisallow)
+            << solution.toString();
+        auto* scan = solution.root()->getFirstNodeByType(STAGE_IXSCAN).first;
+        ASSERT(scan);
+        ASSERT_EQ(checked_cast<const IndexScanNode*>(scan)->allowBatching, batched);
+        ASSERT_EQ(solution.eligibleForBatchedIndexScanFetch, eligible);
+    }
+
+    unittest::ServerParameterGuard batchedFetchEnabled{"featureFlagBatchedIndexScanFetch", true};
+};
+
+TEST_F(StreamingGroupBatchedFetchTest, DeferredPushdownPreservesStreamingGroup) {
+    addIndex(fromjson("{a: 1, b: 1}"));
+    planCandidates(
+        {fromjson("{$match: {a: 5}}"), fromjson("{$group: {_id: '$b', total: {$sum: '$c'}}}")},
+        nonArray(fromjson("{a: 1, b: 1}")),
+        nullptr,
+        /*deferPipelinePushdown=*/true);
+    ASSERT_TRUE(cq->cqPipeline().empty());
+    ASSERT_TRUE(cq->aggWithNonEmptyPipeline());
+    ASSERT_EQ(solns.size(), 1U);
+    assertFetchBatching(*solns[0], false);
+
+    auto solution = std::move(solns[0]);
+    ASSERT_EQ(extendSolutionAndSelectEngine(solution,
+                                            opCtx.get(),
+                                            cq.get(),
+                                            deferredPipeline.get(),
+                                            MultipleCollectionAccessor{},
+                                            params),
+              EngineChoice::kSbe);
+    ASSERT_EQ(solution->root()->getType(), STAGE_STREAMING_GROUP) << solution->toString();
+    assertFetchBatching(*solution, false);
+}
+
+TEST_F(StreamingGroupBatchedFetchTest, DeferredPushdownBatchesAfterChoosingHashGroup) {
+    addIndex(fromjson("{a: 1}"));
+    planCandidates({fromjson("{$match: {a: {$gt: 0}, b: 42}}"),
+                    fromjson("{$group: {_id: null, docs: {$addToSet: '$$ROOT'}}}")},
+                   nonArray(fromjson("{a: 1}")),
+                   nullptr,
+                   /*deferPipelinePushdown=*/true);
+    ASSERT_TRUE(cq->cqPipeline().empty());
+    ASSERT_EQ(solns.size(), 1U);
+    assertFetchBatching(*solns[0], false);
+
+    auto solution = std::move(solns[0]);
+    const auto* trialFetch =
+        checked_cast<const FetchNode*>(solution->root()->getFirstNodeByType(STAGE_FETCH).first);
+    ASSERT(trialFetch);
+    ASSERT(trialFetch->filter);
+    const auto* trialFilter = trialFetch->filter.get();
+    const auto trialFilterBson = trialFilter->serialize();
+    const auto* trialScan = checked_cast<const IndexScanNode*>(trialFetch->children[0].get());
+    const auto fetchId = trialFetch->nodeId();
+    const auto scanId = trialScan->nodeId();
+    ASSERT_EQ(extendSolutionAndSelectEngine(solution,
+                                            opCtx.get(),
+                                            cq.get(),
+                                            deferredPipeline.get(),
+                                            MultipleCollectionAccessor{},
+                                            params),
+              EngineChoice::kSbe);
+    assertGroupRoot(*solution, false);
+    assertFetchBatching(*solution, true);
+    // Explain mappings keep their node identities and classic trial stages keep their filter.
+    ASSERT_EQ(solution->root()->getFirstNodeByType(STAGE_FETCH).first, trialFetch);
+    ASSERT_EQ(trialFetch->nodeId(), fetchId);
+    ASSERT(trialFetch->filter);
+    ASSERT_EQ(trialFetch->filter.get(), trialFilter);
+    ASSERT(trialFetch->staleKeyFilter);
+    ASSERT(trialFetch->staleKeyFilter->equivalent(cq->getPrimaryMatchExpression()));
+    ASSERT_BSONOBJ_EQ(trialFilter->serialize(), trialFilterBson);
+    ASSERT_EQ(trialFetch->children[0].get(), trialScan);
+    ASSERT_EQ(trialScan->nodeId(), scanId);
+    ASSERT_TRUE(trialScan->allowBatching);
+    const auto boundary = solution->unextendedRootId();
+    ASSERT_NE(boundary, kEmptyPlanNodeId);
+    ASSERT_EQ(solution->removePathFromExtension(boundary), 1);
+    ASSERT_EQ(solution->root()->nodeId(), boundary);
+}
+
+TEST_F(StreamingGroupBatchedFetchTest, StreamingGroupTakesPrecedenceOverBatchedFetch) {
+    addIndex(fromjson("{a: 1, b: 1}"));
+
+    for (bool enabled : {false, true}) {
+        unittest::ServerParameterGuard flag{"featureFlagBatchedIndexScanFetch", enabled};
+        auto solution = planAggregate(
+            {fromjson("{$match: {a: 5}}"), fromjson("{$group: {_id: '$b', total: {$sum: '$c'}}}")},
+            nonArray(fromjson("{a: 1, b: 1}")));
+        ASSERT_EQ(solution->root()->getType(), STAGE_STREAMING_GROUP)
+            << "featureFlagBatchedIndexScanFetch enabled: " << enabled << '\n'
+            << solution->toString();
+        assertFetchBatching(*solution, false);
+    }
+}
+
+TEST_F(StreamingGroupBatchedFetchTest, IneligibleGroupAllowsBatchedFetch) {
+    addIndex(fromjson("{a: 1, b: 1}"));
+
+    auto solution = planAggregate({fromjson("{$match: {a: {$gt: 0}}}"),
+                                   fromjson("{$group: {_id: '$b', total: {$sum: '$c'}}}")},
+                                  nonArray(fromjson("{a: 1, b: 1}")));
+    assertGroupRoot(*solution, false);
+    assertFetchBatching(*solution, true);
+}
+
+TEST_F(StreamingGroupBatchedFetchTest, DisabledStreamingGroupAllowsBatchedFetch) {
+    unittest::ServerParameterGuard disabled{"featureFlagSbeStreamingGroup", false};
+    addIndex(fromjson("{a: 1, b: 1}"));
+
+    auto solution = planAggregate(
+        {fromjson("{$match: {a: 5}}"), fromjson("{$group: {_id: '$b', total: {$sum: '$c'}}}")},
+        nonArray(fromjson("{a: 1, b: 1}")));
+    // Eligibility was recorded before batching, independently of the streaming-group flag.
+    assertGroupRoot(*solution, true);
+    assertFetchBatching(*solution, true);
+}
+
+// TODO SERVER-140039: Revisit the batching expectation for this pipeline.
+TEST_F(StreamingGroupBatchedFetchTest, ClassicKeepsTheRankedSolution) {
+    unittest::ServerParameterGuard forceClassic{"internalQueryFrameworkControl",
+                                                "forceClassicEngine"};
+    addIndex(fromjson("{a: 1}"));
+    planCandidates({fromjson("{$match: {a: {$gt: 0}}}"),
+                    fromjson("{$group: {_id: '$a', total: {$sum: '$c'}}}")},
+                   nonArray(fromjson("{a: 1}")),
+                   nullptr,
+                   /*deferPipelinePushdown=*/true);
+    ASSERT_TRUE(cq->cqPipeline().empty());
+    ASSERT_EQ(solns.size(), 1U);
+    assertFetchBatching(*solns[0], false);
+
+    auto solution = std::move(solns[0]);
+    const auto rankedHash = solution->hash();
+    const auto* rankedRoot = solution->root();
+    ASSERT_EQ(extendSolutionAndSelectEngine(solution,
+                                            opCtx.get(),
+                                            cq.get(),
+                                            deferredPipeline.get(),
+                                            MultipleCollectionAccessor{},
+                                            params),
+              EngineChoice::kClassic);
+    ASSERT_FALSE(solution->hasNode(STAGE_GROUP));
+    ASSERT_FALSE(solution->hasNode(STAGE_STREAMING_GROUP));
+    assertFetchBatching(*solution, false);
+    ASSERT_EQ(solution->root(), rankedRoot);
+    ASSERT_EQ(solution->hash(), rankedHash);
+}
+
+// TODO SERVER-140039: Revisit the batching expectation for this pipeline.
+TEST_F(StreamingGroupBatchedFetchTest, SkipThenSortDoesNotBatchWithSbeRestricted) {
+    unittest::ServerParameterGuard restrictedSbe{"internalQueryFrameworkControl",
+                                                 "trySbeRestricted"};
+    unittest::ServerParameterGuard noFullSbe{"featureFlagSbeFull", false};
+    setMarkQueriesSbeCompatible(true);
+    // The sort cannot make the cursor order-insensitive: $skip consumes its input first.
+    params.mainCollectionInfo.options &= ~QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
+    addIndex(fromjson("{a: 1}"));
+    planCandidates(
+        {fromjson("{$match: {a: {$gt: 0}}}"), fromjson("{$skip: 1}"), fromjson("{$sort: {b: 1}}")},
+        nonArray(fromjson("{a: 1}")),
+        nullptr,
+        /*deferPipelinePushdown=*/true);
+    // Canonicalization absorbs the skip, but not the sort that follows it.
+    ASSERT_TRUE(cq->aggWithNonEmptyPipeline());
+    ASSERT_FALSE(cq->getSortPattern());
+    ASSERT_EQ(deferredPipeline->size(), 1U);
+    ASSERT_EQ(solns.size(), 1U);
+    ASSERT_TRUE(solns[0]->hasNode(STAGE_SKIP));
+    assertFetchBatching(*solns[0], false);
+
+    auto solution = std::move(solns[0]);
+    ASSERT_EQ(extendSolutionAndSelectEngine(solution,
+                                            opCtx.get(),
+                                            cq.get(),
+                                            deferredPipeline.get(),
+                                            MultipleCollectionAccessor{},
+                                            params),
+              EngineChoice::kClassic);
+    ASSERT_FALSE(solution->hasExtension());
+    assertFetchBatching(*solution, false);
+}
+
+TEST_F(StreamingGroupBatchedFetchTest, LateBatchingRemovesImpreciseExpressionFilters) {
+    addIndex(fromjson("{a: 1}"));
+    auto solution = planAggregate({fromjson("{$match: {a: 1, $expr: {$eq: ['$c', 123]}}}"),
+                                   fromjson("{$group: {_id: null, total: {$sum: '$c'}}}")},
+                                  nonArray(fromjson("{a: 1}")));
+    assertFetchBatching(*solution, true);
+    ASSERT_STRING_CONTAINS(cq->getPrimaryMatchExpression()->serialize().toString(),
+                           "$_internalExprEq");
+    auto* fetch =
+        checked_cast<const FetchNode*>(solution->root()->getFirstNodeByType(STAGE_FETCH).first);
+    ASSERT(fetch->staleKeyFilter);
+    const auto filter = fetch->staleKeyFilter->serialize().toString();
+    ASSERT_STRING_CONTAINS(filter, "$expr");
+    ASSERT_STRING_OMITS(filter, "$_internalExprEq");
+}
+
+TEST_F(StreamingGroupBatchedFetchTest, LaterPipelineSortDoesNotAuthorizeBatching) {
+    params.mainCollectionInfo.options &= ~QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;
+    addIndex(fromjson("{a: 1}"));
+    // Supply the complete prefix directly to exercise a sort after an order-sensitive group,
+    // independently of whether engine selection currently allows pushing down that sort.
+    auto pipeline = buildTestPipeline({fromjson("{$group: {_id: '$b', first: {$first: '$c'}}}"),
+                                       fromjson("{$sort: {first: 1}}")});
+    runQueryWithPipeline(fromjson("{a: {$gt: 0}}"), makeInnerPipelineStages(*pipeline));
+    ASSERT_EQ(solns.size(), 1U);
+    auto solution = extendCandidate(std::move(solns[0]));
+    ASSERT_EQ(solution->root()->getType(), STAGE_SORT_DEFAULT) << solution->toString();
+    assertFetchBatching(*solution, false);
+}
+
+TEST_F(StreamingGroupBatchedFetchTest, BlockingSortAllowsStreamingGroupAndBatchedFetch) {
+    addIndex(fromjson("{a: 1}"));
+
+    auto solution = planAggregate({fromjson("{$match: {a: {$gt: 0}}}"),
+                                   fromjson("{$sort: {b: 1}}"),
+                                   fromjson("{$group: {_id: '$b', total: {$sum: '$c'}}}")},
+                                  nonArray(fromjson("{a: 1, b: 1}")));
+    ASSERT_EQ(solution->root()->getType(), STAGE_STREAMING_GROUP) << solution->toString();
+    assertFetchBatching(*solution, true);
+}
 
 TEST_F(StreamingGroupNodeTest, BuildsStreamingGroupNodeWhenEligible) {
     addIndex(fromjson("{a: 1, b: 1}"));

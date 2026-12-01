@@ -70,10 +70,7 @@ using std::unique_ptr;
 using std::vector;
 namespace {
 
-bool analyzeBatchedFetchEligibility(QuerySolutionNode& root,
-                                    bool consumerIgnoresOrder,
-                                    const MatchExpression& fullPredicate,
-                                    bool rewriteEnabled) {
+FetchNode* findBatchedFetchCandidate(QuerySolutionNode& root, bool consumerIgnoresOrder) {
     const auto type = root.getType();
     if (isSortStageType(type)) {
         // Blocking sorts, including top-k sorts, consume all input and establish their own order.
@@ -94,48 +91,78 @@ bool analyzeBatchedFetchEligibility(QuerySolutionNode& root,
             // TODO SERVER-138141 Investigate supporting partial indexes
             if (!scan->filter && !scan->index.multikey && !scan->addKeyMetadata &&
                 !scan->index.filterExpr) {
-                if (rewriteEnabled) {
-                    auto& fetch = static_cast<FetchNode&>(root);
-                    fetch.batchingHint = FetchNode::BatchingHint::kAllowBatching;
-                    scan->allowBatching = true;
-                    // Documents may change after the index scan yields, so recheck the entire
-                    // predicate rather than just the residual filter (see SERVER-16750).
-                    fetch.filter = fullPredicate.clone();
-                }
-                return true;
+                return static_cast<FetchNode*>(&root);
             }
         }
     }
     for (auto& child : root.children) {
-        if (analyzeBatchedFetchEligibility(
-                *child, consumerIgnoresOrder, fullPredicate, rewriteEnabled)) {
-            return true;
+        if (auto* candidate = findBatchedFetchCandidate(*child, consumerIgnoresOrder)) {
+            return candidate;
         }
     }
-    return false;
+    return nullptr;
 }
 
-bool attemptConvertToBatchedFetch(const CanonicalQuery& query,
-                                  const QueryPlannerParams& params,
-                                  QuerySolutionNode& root) {
+FetchNode* findBatchedFetchCandidate(const CanonicalQuery& query,
+                                     const QueryPlannerParams& params,
+                                     QuerySolutionNode& root,
+                                     bool preserveInputOrder) {
     // Count and distinct plans retain ordinary FETCH nodes for specialized scan rewrites.
     // TODO SERVER-137225: Remove isCountLike() check.
     if (query.isCountLike() || query.getDistinct()) {
-        return false;
+        return nullptr;
     }
 
     // A sort absorbed into the find must retain index order unless the plan itself has a
     // blocking sort. Later pipeline blockers cannot relax the find's ordering requirement.
     const bool callerConsumesAllAndIgnoresOrder =
         (params.mainCollectionInfo.options & QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE) &&
-        !query.getSortPattern();
-    const bool rewriteEnabled = query.getExpCtx()->getIfrContext()->getSavedFlagValue(
-        feature_flags::gFeatureFlagBatchedIndexScanFetch);
-    return analyzeBatchedFetchEligibility(
-        root, callerConsumesAllAndIgnoresOrder, *query.getPrimaryMatchExpression(), rewriteEnabled);
+        !query.getSortPattern() && !preserveInputOrder;
+    return findBatchedFetchCandidate(root, callerConsumesAllAndIgnoresOrder);
+}
+
+bool enableBatchedFetch(const CanonicalQuery& query,
+                        const QueryPlannerParams& params,
+                        FetchNode& fetch) {
+    if (!query.getExpCtx()->getIfrContext()->getSavedFlagValue(
+            feature_flags::gFeatureFlagBatchedIndexScanFetch)) {
+        return false;
+    }
+
+    fetch.batchingHint = FetchNode::BatchingHint::kAllowBatching;
+    static_cast<IndexScanNode*>(fetch.children[0].get())->allowBatching = true;
+    // Documents can change after the index scan yields. Keep the residual filter intact: scalar
+    // fetches validate the index key, including during classic trials.
+    fetch.staleKeyFilter = query.getPrimaryMatchExpression()->clone();
+    if (!params.mainCollectionInfo.stats.isTimeseries) {
+        fetch.staleKeyFilter =
+            expression::assumeImpreciseInternalExprNodesReturnTrue(std::move(fetch.staleKeyFilter));
+    }
+    return true;
 }
 
 }  // namespace
+
+void QueryPlannerAnalysis::applyBatchedFetch(const CanonicalQuery& query,
+                                             const QueryPlannerParams& params,
+                                             QuerySolution& solution) {
+    const bool preserveInputOrder = solution.hasNode(STAGE_STREAMING_GROUP);
+    const auto boundary = solution.unextendedRootId();
+    auto* dataAccess = solution.root();
+    if (boundary != kEmptyPlanNodeId) {
+        // Only rewrite the original find plan, not foreign $lookup branches or pipeline sorts.
+        while (dataAccess->nodeId() != boundary) {
+            QuerySolutionNode::assertSupportsLeftMostBranchTraversal(dataAccess);
+            dataAccess = dataAccess->children[0].get();
+        }
+    }
+    auto* candidate = findBatchedFetchCandidate(query, params, *dataAccess, preserveInputOrder);
+    solution.eligibleForBatchedIndexScanFetch = candidate != nullptr;
+    if (candidate && enableBatchedFetch(query, params, *candidate)) {
+        // Refresh only the find subtree: foreign $lookup scans can have runtime-only bounds.
+        dataAccess->computeProperties();
+    }
+}
 
 //
 // Helpers for bounds explosion AKA quick-and-dirty SERVER-1205.
@@ -1893,8 +1920,13 @@ std::unique_ptr<QuerySolution> QueryPlannerAnalysis::analyzeDataAccess(
 
     solnRoot = tryPushdownProjectBeneathSort(std::move(solnRoot));
 
-    // Decide on batching before attaching the aggregation pipeline.
-    soln->eligibleForBatchedIndexScanFetch = attemptConvertToBatchedFetch(query, params, *solnRoot);
+    if (!shouldDeferBatchedFetch(query)) {
+        if (auto* candidate =
+                findBatchedFetchCandidate(query, params, *solnRoot, /*preserveInputOrder=*/false)) {
+            soln->eligibleForBatchedIndexScanFetch = true;
+            enableBatchedFetch(query, params, *candidate);
+        }
+    }
 
     QueryPlannerAnalysis::removeImpreciseInternalExprFilters(params, *solnRoot);
 

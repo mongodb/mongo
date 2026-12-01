@@ -6,6 +6,7 @@
 #include "mongo/db/exec/sbe/util/debug_print.h"
 #include "mongo/db/matcher/expression_always_boolean.h"
 #include "mongo/db/matcher/expression_leaf.h"
+#include "mongo/db/matcher/expression_tree.h"
 #include "mongo/db/query/bind_input_params.h"
 #include "mongo/db/query/canonical_query.h"
 #include "mongo/db/query/query_knobs/query_knob_configuration.h"
@@ -14,6 +15,7 @@
 #include "mongo/db/storage/record_store.h"
 #include "mongo/db/timeseries/timeseries_gen.h"
 #include "mongo/unittest/server_parameter_guard.h"
+#include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 
 #include <algorithm>
@@ -68,8 +70,10 @@ protected:
     }
 
     std::unique_ptr<FetchNode> makeBatchedFetch(std::unique_ptr<QuerySolutionNode> child) {
-        return std::make_unique<FetchNode>(
+        auto fetch = std::make_unique<FetchNode>(
             std::move(child), _nss, FetchNode::BatchingHint::kAllowBatching);
+        fetch->staleKeyFilter = std::make_unique<AndMatchExpression>();
+        return fetch;
     }
 
     auto buildPlan(std::unique_ptr<QuerySolutionNode> root) {
@@ -117,6 +121,13 @@ TEST_F(BatchedScanBuilderTest, BatchedFetchConsumesRecordIdBlocks) {
     ASSERT_EQ(executePlan(*stage, data, slots), std::vector<int>{0});
     auto clone = stage->clone();
     ASSERT_EQ(executePlan(*clone, data, slots), std::vector<int>{0});
+}
+
+TEST_F(BatchedScanBuilderTest, BatchedFetchRequiresStaleKeyFilter) {
+    createTestCollection();
+    auto fetch = makeBatchedFetch(makeScan());
+    fetch->staleKeyFilter.reset();
+    ASSERT_TASSERT_CODE(buildPlan(std::move(fetch)), 13927700);
 }
 
 TEST_F(BatchedScanBuilderTest, MultipleBatchesReturnEveryMatchingRecord) {
@@ -412,12 +423,16 @@ TEST_F(BatchedScanBuilderTest, ParameterizedMultiIntervalBoundsUseBatchedFetch) 
 
 TEST_F(BatchedScanBuilderTest, StringRecordIdsFallBackToScalarStages) {
     createTestCollection(true);
-    auto [slots, stage, data, expCtx] = buildPlan(makeBatchedFetch(makeScan()));
+    auto fetch = makeBatchedFetch(makeScan());
+    fetch->filter = std::make_unique<GTMatchExpression>(std::string_view{"a"}, Value(0));
+    fetch->staleKeyFilter = std::make_unique<AlwaysFalseMatchExpression>();
+    auto [slots, stage, data, expCtx] = buildPlan(std::move(fetch));
     auto explain = print(*stage);
     ASSERT_EQ(explain.find("unordered_fetch"), std::string::npos);
     ASSERT_EQ(explain.find("batched_ix"), std::string::npos);
     ASSERT_EQ(explain.find("block_to_row"), std::string::npos);
     ASSERT_STRING_CONTAINS(explain, "fetch");
+    ASSERT_EQ(executePlan(*stage, data, slots), std::vector<int>{0});
 }
 
 TEST_F(BatchedScanBuilderTest, BatchingDisabledLeavesScalarStagesUnchanged) {
@@ -478,7 +493,7 @@ TEST_F(BatchedScanBuilderTest, BatchedFetchConsumesScalarIndexFilter) {
 TEST_F(BatchedScanBuilderTest, FetchFilterRunsAfterScalarOutputOfBatchedPair) {
     createTestCollection();
     auto fetch = makeBatchedFetch(makeScan());
-    fetch->filter = std::make_unique<AlwaysFalseMatchExpression>();
+    fetch->staleKeyFilter = std::make_unique<AlwaysFalseMatchExpression>();
     auto [slots, stage, data, expCtx] = buildPlan(std::move(fetch));
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     ASSERT_STRING_CONTAINS(print(*stage), "batched_ixseek");
@@ -487,13 +502,14 @@ TEST_F(BatchedScanBuilderTest, FetchFilterRunsAfterScalarOutputOfBatchedPair) {
     ASSERT_TRUE(executePlan(*stage, data, slots).empty());
 }
 
-TEST_F(BatchedScanBuilderTest, FetchFilterReadsExtractedFieldSlots) {
+TEST_F(BatchedScanBuilderTest, StaleKeyFilterReadsExtractedFieldSlots) {
     createCollection({BSON("_id" << 0 << "a" << 1 << "b" << 4),
                       BSON("_id" << 1 << "a" << 2 << "b" << 7),
                       BSON("_id" << 2 << "a" << 3 << "b" << 9)},
                      BSON("a" << 1));
     auto fetch = makeBatchedFetch(makeScan());
-    fetch->filter = std::make_unique<GTMatchExpression>(std::string_view{"b"}, Value(5));
+    fetch->filter = std::make_unique<GTMatchExpression>(std::string_view{"a"}, Value(0));
+    fetch->staleKeyFilter = std::make_unique<GTMatchExpression>(std::string_view{"b"}, Value(5));
     auto [slots, stage, data, expCtx] = buildPlan(std::move(fetch));
     ASSERT_STRING_CONTAINS(print(*stage), "unordered_fetch");
     ASSERT_EQ(executePlan(*stage, data, slots), (std::vector<int>{1, 2}));

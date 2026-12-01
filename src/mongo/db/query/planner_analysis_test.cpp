@@ -82,9 +82,11 @@ protected:
         auto fetch = solution.root()->getFirstNodeByType(STAGE_FETCH).first;
         ASSERT(scan);
         ASSERT(fetch);
-        ASSERT_EQ(static_cast<const FetchNode*>(fetch)->batchingHint,
+        auto* fetchNode = static_cast<const FetchNode*>(fetch);
+        ASSERT_EQ(fetchNode->batchingHint,
                   allowBatching ? FetchNode::BatchingHint::kAllowBatching
                                 : FetchNode::BatchingHint::kDisallow);
+        ASSERT_EQ(static_cast<bool>(fetchNode->staleKeyFilter), allowBatching);
         ASSERT_EQ(static_cast<const IndexScanNode*>(scan)->allowBatching, allowBatching);
         ASSERT_GT(fetch->nodeId(), scan->nodeId());
         ASSERT_GT(scan->nodeId(), 0);
@@ -103,8 +105,10 @@ TEST_F(BatchedFetchConversionTest, BlockingSortEnablesBatchingAndClonePreservesE
                     ->allowBatching);
     auto* fetch = cloned->getFirstNodeByType(STAGE_FETCH).first;
     ASSERT(fetch);
-    ASSERT_EQ(static_cast<const FetchNode*>(fetch)->batchingHint,
-              FetchNode::BatchingHint::kAllowBatching);
+    auto* clonedFetch = static_cast<const FetchNode*>(fetch);
+    ASSERT_EQ(clonedFetch->batchingHint, FetchNode::BatchingHint::kAllowBatching);
+    ASSERT(clonedFetch->staleKeyFilter);
+    ASSERT(clonedFetch->staleKeyFilter->equivalent(cq->getPrimaryMatchExpression()));
 }
 
 TEST_F(BatchedFetchConversionTest, ConsumeAllWithoutSortQualifiesDuringPlanning) {
@@ -127,7 +131,7 @@ TEST_F(BatchedFetchConversionTest, ConvertsInPlaceAndRechecksFullFilterAndPreser
     runQueryHint(BSON("a" << 1 << "c" << 2), BSON("a" << 1));
     auto root = solns[0]->root()->clone();
     ASSERT_EQ(root->getType(), STAGE_FETCH);
-    const auto* fetch = root.get();
+    const auto* fetch = static_cast<const FetchNode*>(root.get());
     const auto* child = root->children[0].get();
     ASSERT(root->filter);
     root->hitScanLimit = true;
@@ -140,7 +144,9 @@ TEST_F(BatchedFetchConversionTest, ConvertsInPlaceAndRechecksFullFilterAndPreser
     ASSERT_EQ(solution->root()->getType(), STAGE_FETCH);
     ASSERT_EQ(solution->root()->children[0].get(), child);
     ASSERT(solution->root()->filter);
-    ASSERT(solution->root()->filter->equivalent(cq->getPrimaryMatchExpression()));
+    ASSERT_BSONOBJ_EQ(fetch->filter->serialize(), BSON("c" << BSON("$eq" << 2)));
+    ASSERT(fetch->staleKeyFilter);
+    ASSERT(fetch->staleKeyFilter->equivalent(cq->getPrimaryMatchExpression()));
     ASSERT_TRUE(solution->root()->hitScanLimit);
     ASSERT_EQ(static_cast<const FetchNode*>(solution->root())->nss, cq->nss());
 }
@@ -247,11 +253,14 @@ TEST_F(BatchedFetchConversionTest, RejectsPreFetchResidualFilters) {
 TEST_F(BatchedFetchConversionTest, AllowsFetchResidualFilter) {
     addIndex(BSON("a" << 1));
     runQuerySortHint(BSON("a" << 1 << "c" << 2), BSON("b" << 1), BSON("a" << 1));
-    auto* fetch = solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first;
+    auto* fetch =
+        static_cast<const FetchNode*>(solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first);
     ASSERT(fetch);
     ASSERT(fetch->filter);
-    ASSERT(fetch->filter->equivalent(cq->getPrimaryMatchExpression()));
-    ASSERT_EQ(static_cast<const FetchNode*>(fetch)->nss, cq->nss());
+    ASSERT_BSONOBJ_EQ(fetch->filter->serialize(), BSON("c" << BSON("$eq" << 2)));
+    ASSERT(fetch->staleKeyFilter);
+    ASSERT(fetch->staleKeyFilter->equivalent(cq->getPrimaryMatchExpression()));
+    ASSERT_EQ(fetch->nss, cq->nss());
     ASSERT_EQ(fetch->children.size(), 1);
     ASSERT_EQ(fetch->children[0]->getType(), STAGE_IXSCAN);
     check(*solns[0], true);
@@ -261,9 +270,10 @@ TEST_F(BatchedFetchConversionTest, RechecksIndexPredicateWithoutFetchResidualFil
     addIndex(BSON("a" << 1));
     runQuerySortHint(BSON("a" << 1), BSON("b" << 1), BSON("a" << 1));
     check(*solns[0], true);
-    auto* fetch = solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first;
-    ASSERT(fetch->filter);
-    ASSERT(fetch->filter->equivalent(cq->getPrimaryMatchExpression()));
+    auto* fetch =
+        static_cast<const FetchNode*>(solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first);
+    ASSERT_FALSE(fetch->filter);
+    ASSERT(fetch->staleKeyFilter->equivalent(cq->getPrimaryMatchExpression()));
 }
 
 TEST_F(BatchedFetchConversionTest, CollapsedOrRechecksEntirePredicate) {
@@ -276,14 +286,15 @@ TEST_F(BatchedFetchConversionTest, CollapsedOrRechecksEntirePredicate) {
     check(*solns[0], true);
     ASSERT_FALSE(solns[0]->hasNode(STAGE_OR));
     ASSERT_EQ(solns[0]->root()->getFirstNodeByType(STAGE_IXSCAN).second, 1U);
-    const auto* fetch = solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first;
+    const auto* fetch =
+        static_cast<const FetchNode*>(solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first);
     ASSERT_EQ(fetch->children.size(), 1U);
     ASSERT_EQ(fetch->children[0]->getType(), STAGE_IXSCAN);
     ASSERT_EQ(cq->getPrimaryMatchExpression()->matchType(), MatchExpression::OR);
     ASSERT(fetch->filter);
     // Recheck the indexed predicate in both branches, not just the residual {$or: [{c: 2},
     // {d: 3}]}.
-    ASSERT(fetch->filter->equivalent(cq->getPrimaryMatchExpression()));
+    ASSERT(fetch->staleKeyFilter->equivalent(cq->getPrimaryMatchExpression()));
 }
 
 TEST_F(BatchedFetchConversionTest, RemovesImpreciseExprFiltersAfterConversion) {
@@ -295,9 +306,9 @@ TEST_F(BatchedFetchConversionTest, RemovesImpreciseExprFiltersAfterConversion) {
         check(*solns[0], true);
         ASSERT_STRING_CONTAINS(cq->getPrimaryMatchExpression()->serialize().toString(),
                                "$_internalExprEq");
-        auto* fetch = solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first;
-        ASSERT(fetch->filter);
-        const auto serialized = fetch->filter->serialize().toString();
+        auto* fetch =
+            static_cast<const FetchNode*>(solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first);
+        const auto serialized = fetch->staleKeyFilter->serialize().toString();
         ASSERT_STRING_OMITS(serialized, "$_internalExprEq");
         ASSERT_STRING_CONTAINS(serialized, "$expr");
         ASSERT_STRING_CONTAINS(serialized, "$eq");
@@ -310,10 +321,10 @@ TEST_F(BatchedFetchConversionTest, PreservesImpreciseExprFiltersOnTimeseriesAfte
     runQuerySortHint(fromjson("{a: 1, $expr: {$eq: ['$c', 123]}}"), BSON("b" << 1), BSON("a" << 1));
     ASSERT_EQ(solns.size(), 1);
     check(*solns[0], true);
-    auto* fetch = solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first;
-    ASSERT(fetch->filter);
-    ASSERT_STRING_CONTAINS(fetch->filter->serialize().toString(), "$_internalExprEq");
-    ASSERT(fetch->filter->equivalent(cq->getPrimaryMatchExpression()));
+    auto* fetch =
+        static_cast<const FetchNode*>(solns[0]->root()->getFirstNodeByType(STAGE_FETCH).first);
+    ASSERT_STRING_CONTAINS(fetch->staleKeyFilter->serialize().toString(), "$_internalExprEq");
+    ASSERT(fetch->staleKeyFilter->equivalent(cq->getPrimaryMatchExpression()));
 }
 
 TEST_F(BatchedFetchConversionTest, FlagDisabledLeavesDefaults) {

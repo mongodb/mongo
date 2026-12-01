@@ -217,6 +217,10 @@ EngineChoice extendSolutionAndSelectEngine(std::unique_ptr<QuerySolution>& solut
             cq->removeSuffixFromCqPipeline(removedCount);
         }
 
+        if (QueryPlannerAnalysis::shouldDeferBatchedFetch(*cq)) {
+            QueryPlannerAnalysis::applyBatchedFetch(*cq, plannerParams, *solution);
+        }
+
         // There could be an additional optimization we may be missing.
         if (solution->hasExtension()) {
             solution =

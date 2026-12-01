@@ -72,6 +72,22 @@ public:
         std::unique_ptr<QuerySolutionNode> solnRoot);
 
     /**
+     * Whether to defer batching until after pipeline pushdown, which may add a streaming group.
+     */
+    static bool shouldDeferBatchedFetch(const CanonicalQuery& query) {
+        return query.aggWithNonEmptyPipeline() || !query.cqPipeline().empty();
+    }
+
+    /**
+     * Attempts to enable batching in the winning plan's data-access subtree. The rewrite will
+     * respect streaming group's ordering requirements. Call before removing projections below
+     * groups.
+     */
+    static void applyBatchedFetch(const CanonicalQuery& query,
+                                  const QueryPlannerParams& params,
+                                  QuerySolution& solution);
+
+    /**
      * If the query requires a sort, checks if the scan in 'solnRoot' can provide it. May modify
      * 'solnRoot' by reversing the scan direction if 'reverseScanIfNeeded' is true.
      */

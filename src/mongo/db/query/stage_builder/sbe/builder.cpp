@@ -1341,6 +1341,8 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildFetch(const Query
     // TODO SERVER-139290: Support batched fetches on generic clustered collections.
     const bool batched = fn->batchingHint == FetchNode::BatchingHint::kAllowBatching &&
         !forwardingReqs.size() && !collection->isClustered() && !mayHaveFetchOrCollScanDescendants;
+    tassert(13927700, "Batched fetch requires a stale key filter", !batched || fn->staleKeyFilter);
+    const auto* filter = batched ? fn->staleKeyFilter.get() : fn->filter.get();
     if (batched) {
         childReqs.clear(kSnapshotId).clear(kIndexIdent).clear(kIndexKey).clear(kIndexKeyPattern);
     }
@@ -1365,9 +1367,9 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildFetch(const Query
     auto fields =
         appendVectorUnique(getTopLevelFields(reqs.getFields()), getTopLevelFields(sortKeys));
 
-    if (fn->filter) {
+    if (filter) {
         DepsTracker deps;
-        dependency_analysis::addDependencies(fn->filter.get(), &deps);
+        dependency_analysis::addDependencies(filter, &deps);
         // If the filter predicate doesn't need the whole document, then we take all the top-level
         // fields referenced by the filter predicate and we add them to 'fields'.
         if (!deps.needWholeDocument) {
@@ -1431,10 +1433,10 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildFetch(const Query
         outputs.set(std::make_pair(PlanStageSlots::kField, fields[i]), fieldSlots[i]);
     }
 
-    if (fn->filter) {
+    if (filter) {
         SbExpr filterExpr =
             generateFilter(_state,
-                           fn->filter.get(),
+                           filter,
                            resultSlot,
                            outputs,
                            /*isFilterOverIxscan=*/false,
