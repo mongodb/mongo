@@ -488,7 +488,9 @@ BulkWriteCommandRequest WriteBatchExecutor::buildBulkWriteRequest(
 
     std::vector<BulkWriteOpVariant> bulkOps;
     std::vector<NamespaceInfoEntry> nsInfos;
-    std::map<NamespaceString, int> nsIndexMap;
+    // nsInfo entries are deduplicated by (namespace, collectionUUID) so that ops referencing
+    // entries with the same namespace but different collectionUUIDs keep their own entry.
+    std::map<std::pair<NamespaceString, boost::optional<UUID>>, int> nsIndexMap;
     std::vector<int> stmtIds;
     if (isRetryableWrite) {
         stmtIds.reserve(ops.size());
@@ -523,12 +525,13 @@ BulkWriteCommandRequest WriteBatchExecutor::buildBulkWriteRequest(
         }
 
         // Reassigns the namespace index for the list of ops.
-        if (nsIndexMap.find(nss) == nsIndexMap.end()) {
-            nsIndexMap[nss] = nsInfos.size();
+        auto nsInfoKey = std::make_pair(nss, op.getCollectionUUID());
+        if (nsIndexMap.find(nsInfoKey) == nsIndexMap.end()) {
+            nsIndexMap[nsInfoKey] = nsInfos.size();
             nsInfos.push_back(nsInfo);
         }
 
-        auto nsIndex = nsIndexMap[nss];
+        auto nsIndex = nsIndexMap[nsInfoKey];
         visit([&](auto& value) { return value.setNsInfoIdx(nsIndex); }, bulkOp);
 
         if (getWriteOpType(op) == WriteType::kUpdate &&

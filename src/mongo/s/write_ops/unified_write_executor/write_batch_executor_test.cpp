@@ -123,6 +123,7 @@ public:
             if (expectedNsInfos[i].getShardVersion()) {
                 ASSERT_EQ(*expectedNsInfos[i].getShardVersion(), *nsInfo.getShardVersion());
             }
+            ASSERT_EQ(expectedNsInfos[i].getCollectionUUID(), nsInfo.getCollectionUUID());
             if (expectedNsInfos[i].getIsTimeseriesNamespace()) {
                 ASSERT_TRUE(nsInfo.getIsTimeseriesNamespace());
             }
@@ -413,6 +414,82 @@ TEST_F(WriteBatchExecutorTest, ExecuteSimpleWriteBatchBulkOpOptions) {
                                       nss1DbVersion,
                                       /*collectionUUID=*/boost::none,
                                       nss1IsViewfulTimeseries),
+            },
+            lsid,
+            txnNumber,
+            operationContext()->getWriteConcern());
+        return emptyBulkWriteCommandReplyObj;
+    });
+
+    future.default_timed_get();
+}
+
+TEST_F(WriteBatchExecutorTest, ExecuteSimpleWriteBatchRepeatedNssDifferentUUIDs) {
+    const DatabaseVersion nss0DbVersion(UUID::gen(), Timestamp(1, 0));
+    const ShardEndpoint nss0Shard1(shardId1, ShardVersion::UNTRACKED(), nss0DbVersion);
+
+    // We create a bulkRequest with three insert ops against nss0, where each op references an
+    // nsInfo entry with the same namespace but a different collectionUUID (the third entry has
+    // none). All ops target shard1. The generated request must keep all three nsInfo entries
+    // rather than merging them into the first one.
+    BulkWriteCommandRequest bulkRequest(
+        {BulkWriteInsertOp(0, BSON("a" << 0)),
+         BulkWriteInsertOp(1, BSON("a" << 1)),
+         BulkWriteInsertOp(2, BSON("a" << 2))},
+        {
+            getNamespaceInfoEntry(
+                nss0, boost::none /* shardVersion */, boost::none /* databaseVersion */, uuid0),
+            getNamespaceInfoEntry(
+                nss0, boost::none /* shardVersion */, boost::none /* databaseVersion */, uuid1),
+            getNamespaceInfoEntry(nss0,
+                                  boost::none /* shardVersion */,
+                                  boost::none /* databaseVersion */,
+                                  boost::none /* collectionUUID */),
+        });
+    WriteCommandRef cmdRef(bulkRequest);
+
+    auto batch = SimpleWriteBatch{{
+        {shardId1,
+         {
+             {{nss0, nss0Shard1}},
+             {} /* nssIsViewfulTimeseries */,
+             {WriteOp(bulkRequest, 0), WriteOp(bulkRequest, 1), WriteOp(bulkRequest, 2)},
+         }},
+    }};
+    auto lsid = LogicalSessionId(UUID::gen(), SHA256Block());
+    operationContext()->setLogicalSessionId(lsid);
+    auto txnNumber = 0;
+    operationContext()->setTxnNumber(txnNumber);
+
+    auto future = launchAsync([&]() {
+        MockRoutingContext rtx;
+        WriteBatchExecutor executor(cmdRef);
+        auto resps = executor.execute(operationContext(), rtx, {batch});
+
+        ASSERT_TRUE(holds_alternative<SimpleWriteBatchResponse>(resps));
+
+        auto& response = get<SimpleWriteBatchResponse>(resps);
+
+        std::set<ShardId> expectedShardIds{shardId1};
+        ASSERT_EQ(1, response.shardResponses.size());
+        for (auto& [shardId, response] : response.shardResponses) {
+            ASSERT(expectedShardIds.contains(shardId));
+            ASSERT(response.isOK());
+        }
+    });
+
+    onCommandForPoolExecutor([&](const executor::RemoteCommandRequest& request) {
+        assertBulkWriteRequest(
+            request.cmdObj,
+            {
+                BSON("insert" << 0 << "document" << BSON("a" << 0)),
+                BSON("insert" << 1 << "document" << BSON("a" << 1)),
+                BSON("insert" << 2 << "document" << BSON("a" << 2)),
+            },
+            {
+                getNamespaceInfoEntry(nss0, boost::none, nss0DbVersion, uuid0),
+                getNamespaceInfoEntry(nss0, boost::none, nss0DbVersion, uuid1),
+                getNamespaceInfoEntry(nss0, boost::none, nss0DbVersion, boost::none),
             },
             lsid,
             txnNumber,
