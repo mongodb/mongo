@@ -69,6 +69,12 @@ feature_flags:
         cpp_varname: gFeatureFlagPaliORPFallback
         default: false
         fcv_gated: false
+    featureFlagPaliGetPageV2:
+        description: >-
+            Enable PALI's page-fetch path to use the modern API with enhanced error handling.
+        cpp_varname: gFeatureFlagPaliGetPageV2
+        default: false
+        fcv_gated: false
     featureFlagLogServerFrontierStream:
         description: >-
             On a standby, consume materialized offsets from the log service's dedicated
