@@ -2317,18 +2317,12 @@ function totalNumShardNodes(st) {
 }
 
 function clusterHasBinVersion(st, version) {
-    const binVersion = MongoRunner.getBinVersionFor(version);
-    const hasBinVersionInParams = (params) => {
-        return (params && params.binVersion &&
-                MongoRunner.areBinVersionsTheSame(binVersion,
-                                                  MongoRunner.getBinVersionFor(params.binVersion)));
-    };
+    const hasBinVersionInParams = (params) =>
+        params?.binVersion && MongoRunner.areBinVersionsTheSame(version, params.binVersion);
 
     // Must check mongosBinVersion because it does not update mongosOptions.binVersion.
-    const isMixedVersionMongos = jsTestOptions().mongosBinVersion &&
-        MongoRunner.areBinVersionsTheSame(binVersion, jsTestOptions().mongosBinVersion);
-
-    if (isMixedVersionMongos) {
+    const mongosBinVersion = jsTestOptions().mongosBinVersion;
+    if (mongosBinVersion && MongoRunner.areBinVersionsTheSame(version, mongosBinVersion)) {
         return true;
     }
 

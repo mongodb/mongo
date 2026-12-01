@@ -36,26 +36,14 @@ function getMultiversionBinVersion() {
 }
 
 /**
- * Returns true when the suite uses last-patch binaries from the current release series.
- * These suites follow the single-version FCV expectation, including the
- * disaggregated-storage policy.
+ * Returns the FCV pinned by last-lts or last-continuous, or undefined for other modes.
  */
-function isLastPatchMultiversion() {
-    return getMultiversionBinVersion() === "last-patch";
-}
-
-/**
- * Returns the FCV pinned by the multiversion mode, or undefined for single-version and
- * same-series last-patch suites.
- */
-function getMultiversionFCV() {
-    const multiversionBinVersion = getMultiversionBinVersion();
-
+function getMultiversionFCV(multiversionBinVersion, fcvs) {
     if (multiversionBinVersion === "last-lts") {
-        return lastLTSFCV;
+        return fcvs.lastLTS;
     }
     if (multiversionBinVersion === "last-continuous") {
-        return lastContinuousFCV;
+        return fcvs.lastContinuous;
     }
     return undefined;
 }
@@ -94,26 +82,80 @@ function shouldSkipSuiteFCVCheck() {
 }
 
 /**
- * Returns the FCV expected by the current suite.
+ * Returns the FCV a suite expects, derived from the suite mode and, for DSC last-patch suites,
+ * the selected old binary's FCV. It is independent of the FCV the fixture chose:
+ * - DSC last-patch, all feature flags: the highest common FCV, i.e. the selected binary's FCV.
+ * - DSC last-patch, no feature flags: last-continuous when the selected binary supports it,
+ *   otherwise last-LTS (see MultiversionService.get_supported_fcv_for_last_patch_bin).
+ * Pure: 'suite' and 'fcvs' carry every input, so tests can use synthetic versions.
  */
-function getExpectedSuiteFCV(conn) {
-    const multiversionFCV = getMultiversionFCV();
+export function computeExpectedSuiteFCV(suite, fcvs) {
+    const multiversionFCV = getMultiversionFCV(suite.multiversionBinVersion, fcvs);
     if (multiversionFCV !== undefined) {
         return multiversionFCV;
     }
     assert(
-        !TestData.mixedBinVersions || isLastPatchMultiversion(),
+        !suite.mixedBinVersions || suite.multiversionBinVersion === "last-patch",
         "Cannot determine expected FCV for a multiversion suite",
-        {
-            multiversionBinVersion: getMultiversionBinVersion(),
-            mixedBinVersions: TestData.mixedBinVersions,
-        },
+        suite,
     );
 
-    if (isDisaggregatedStorageEnabled(conn)) {
-        return TestData.runAllFeatureFlagTests ? latestFCV : getLastStableFCV();
+    if (suite.isDisaggregatedStorage) {
+        if (suite.multiversionBinVersion === "last-patch") {
+            const selected = suite.selectedLastPatchFCV;
+            assert(
+                [fcvs.lastLTS, fcvs.lastContinuous, fcvs.latest].includes(selected),
+                "Selected last-patch FCV is not supported by the build under test",
+                {suite, fcvs},
+            );
+            if (suite.runAllFeatureFlagTests) {
+                return selected;
+            }
+            return MongoRunner.compareBinVersions(selected, fcvs.lastContinuous) >= 0
+                ? fcvs.lastContinuous
+                : fcvs.lastLTS;
+        }
+        return suite.runAllFeatureFlagTests ? fcvs.latest : fcvs.lastStable;
     }
-    return latestFCV;
+    // ASC last-patch selects a release of the current series, so it shares the
+    // single-version expectation and does not depend on the published selection.
+    return fcvs.latest;
+}
+
+function getSuiteFCVs() {
+    return {
+        latest: latestFCV,
+        lastContinuous: lastContinuousFCV,
+        lastLTS: lastLTSFCV,
+        lastStable: getLastStableFCV(),
+    };
+}
+
+/**
+ * Gathers the inputs for computeExpectedSuiteFCV. The storage mode is queried only when the
+ * expectation depends on it, and the selected binary is read only for DSC last-patch suites.
+ * TestData.lastPatchBinary is published by resmoke as {version, binSuffix, fcv}, null, or
+ * {error}; anything without a supported 'fcv' fails in computeExpectedSuiteFCV, and the raw
+ * selection is kept in 'suite' for the diagnostics.
+ */
+function getSuiteFCVInputs(conn) {
+    const multiversionBinVersion = getMultiversionBinVersion();
+    const suite = {
+        multiversionBinVersion,
+        mixedBinVersions: TestData.mixedBinVersions,
+        runAllFeatureFlagTests: TestData.runAllFeatureFlagTests,
+    };
+    if (
+        getMultiversionFCV(multiversionBinVersion, getSuiteFCVs()) === undefined &&
+        (!suite.mixedBinVersions || multiversionBinVersion === "last-patch")
+    ) {
+        suite.isDisaggregatedStorage = isDisaggregatedStorageEnabled(conn);
+        if (suite.isDisaggregatedStorage && multiversionBinVersion === "last-patch") {
+            suite.lastPatchBinary = TestData.lastPatchBinary;
+            suite.selectedLastPatchFCV = TestData.lastPatchBinary?.fcv;
+        }
+    }
+    return suite;
 }
 
 /**
@@ -135,11 +177,13 @@ export function assertCurrentFCVMatchesSuite(conn) {
     }
 
     const currentFCV = getCurrentFCV(conn);
-    const expectedFCV = getExpectedSuiteFCV(conn);
+    const suite = getSuiteFCVInputs(conn);
+    const expectedFCV = computeExpectedSuiteFCV(suite, getSuiteFCVs());
     assert.eq(currentFCV, expectedFCV, "The fixture FCV does not match the suite expectation", {
         currentFCV,
         expectedFCV,
         host: conn.host,
+        ...suite,
     });
     return true;
 }

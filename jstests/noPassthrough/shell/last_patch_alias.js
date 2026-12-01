@@ -3,6 +3,7 @@
  */
 import {afterEach, beforeEach, describe, it} from "jstests/libs/mochalite.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
+import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 describe("last-patch binary selection", function () {
     let savedTestData;
@@ -269,6 +270,27 @@ describe("last-patch binary selection", function () {
         const current = MongoRunner.mongosOptions(input);
         assert.eq(MongoRunner.getMongosPath(), MongoRunner.arrOptions("mongos", current)[0]);
         assert.eq("last-patch", iterator.current());
+    });
+
+    it("distinguishes explicit last-patch and latest mongos requests in ShardingTest", function () {
+        selectBinary(lastLTS, "latest");
+        delete TestData.mongosBinVersion;
+        const st = Object.assign(Object.create(ShardingTest.prototype), {
+            _otherParams: {mongosOptions: {binVersion: "last-patch"}},
+            _numConfigs: 1,
+            _numShards: 1,
+            _numMongos: 1,
+        });
+        assert.docEq(
+            {isMixedVersion: true, oldestBinVersion: "last-lts"},
+            st.getClusterVersionInfo(),
+        );
+
+        st._otherParams.mongosOptions.binVersion = "latest";
+        assert.docEq(
+            {isMixedVersion: false, oldestBinVersion: "latest"},
+            st.getClusterVersionInfo(),
+        );
     });
 
     for (const fcv of new Set([latest, lastContinuous, lastLTS])) {
