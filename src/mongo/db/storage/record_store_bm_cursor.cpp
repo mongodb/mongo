@@ -131,6 +131,10 @@ void BM_RecordStoreAdvance(benchmark::State& state, Direction direction, size_t 
     state.SetItemsProcessed(fix.itemsProcessed);
 };
 
+void BM_RecordStoreAdvanceForwardBatchSweep(benchmark::State& state) {
+    BM_RecordStoreAdvance(state, kForward, state.range(0));
+}
+
 void BM_RecordStoreSaveRestore(benchmark::State& state) {
     Fixture fix(kForward, 100'000);
     auto& ru = *shard_role_details::getRecoveryUnit(fix.opCtx.get());
@@ -155,8 +159,13 @@ BENCHMARK_CAPTURE(BM_RecordStoreSeekExact, SeekExactForward, kForward);
 BENCHMARK_CAPTURE(BM_RecordStoreSeekExact, SeekExactBackward, kBackward);
 
 BENCHMARK_CAPTURE(BM_RecordStoreAdvance, AdvanceForward, kForward, 0);
-BENCHMARK_CAPTURE(BM_RecordStoreAdvance, AdvanceForwardBatch1k, kForward, 1024);
 BENCHMARK_CAPTURE(BM_RecordStoreAdvance, AdvanceBackward, kBackward, 0);
+BENCHMARK(BM_RecordStoreAdvanceForwardBatchSweep)
+    ->ArgName("maxBatch")
+    ->Arg(2)
+    ->Arg(125)
+    ->Arg(500)
+    ->Arg(1000);
 
 BENCHMARK(BM_RecordStoreSaveRestore);
 

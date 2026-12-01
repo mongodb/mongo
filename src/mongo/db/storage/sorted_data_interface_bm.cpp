@@ -209,6 +209,14 @@ void BM_SDIAdvanceKeyValueView(benchmark::State& state,
     state.SetItemsProcessed(fix.itemsProcessed);
 };
 
+void BM_SDIAdvanceKeyValueViewForwardBatchSweep(benchmark::State& state) {
+    BM_SDIAdvanceKeyValueView(state, kForward, kNonUnique, state.range(0));
+}
+
+void BM_SDIAdvanceKeyValueViewForwardUniqueBatchSweep(benchmark::State& state) {
+    BM_SDIAdvanceKeyValueView(state, kForward, kUnique, state.range(0));
+}
+
 void BM_SDISeek(benchmark::State& state,
                 Direction direction,
                 Cursor::KeyInclusion keyInclusion,
@@ -280,11 +288,14 @@ BENCHMARK_CAPTURE(
     BM_SDIAdvance, AdvanceBackwardStringLoc, kForward, kRecordId, kNonUnique, KeyFormat::String);
 
 BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceForwardBatch1, kForward, kNonUnique, 1);
-BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceForwardBatch1K, kForward, kNonUnique, 1'000);
 BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceForwardUniqueBatch1, kForward, kUnique, 1);
-BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceForwardUniqueBatch1K, kForward, kUnique, 1'000);
 BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceBackwardBatch1, kBackward, kNonUnique, 1);
-BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceBackwardBatch1K, kBackward, kNonUnique, 1'000);
+BENCHMARK(BM_SDIAdvanceKeyValueViewForwardBatchSweep)
+    ->ArgName("maxBatch")
+    ->Arg(2)
+    ->Arg(125)
+    ->Arg(500)
+    ->Arg(1000);
 
 BENCHMARK_CAPTURE(BM_SDISeek, SeekForwardKey, kForward, kRecordId, kNonUnique);
 BENCHMARK_CAPTURE(BM_SDISeek, SeekForwardKeyAndLoc, kForward, kRecordIdAndKey, kNonUnique);
