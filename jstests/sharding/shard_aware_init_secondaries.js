@@ -65,6 +65,9 @@ assert.soon(
 replTest.restart(replTest.getNodeId(secConn));
 replTest.waitForPrimary();
 replTest.awaitSecondaryNodes();
+// The restarted secondary can report SECONDARY before it has applied the shardIdentity document
+// (e.g. in disaggregated storage when it restarts from an older checkpoint).
+replTest.awaitReplication();
 
 secConn = replTest.getSecondary();
 secConn.setSecondaryOk();
