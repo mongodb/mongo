@@ -43,6 +43,11 @@ function assertClassicMultiPlannerMetrics(multiPlannerMetrics, expectedCount) {
     assert.eq(multiPlannerMetrics.stoppingCondition.hitEof, expectedCount * 2);
     assert.eq(multiPlannerMetrics.stoppingCondition.hitResultsLimit, 0);
     assert.eq(multiPlannerMetrics.stoppingCondition.hitWorksLimit, 0);
+    // The multiplanner chose all of these plans, so nothing is attributed to CBR.
+    assert.eq(multiPlannerMetrics.cbrChosenMicros, 0);
+    assert.eq(multiPlannerMetrics.cbrChosenWorks, 0);
+    assert.eq(sumHistogramBucketCounts(multiPlannerMetrics.histograms.cbrChosenMicros), 0);
+    assert.eq(sumHistogramBucketCounts(multiPlannerMetrics.histograms.cbrChosenWorks), 0);
     if (expectedCount > 0) {
         assert.gt(multiPlannerMetrics.classicMicros, 0);
         assert.gt(multiPlannerMetrics.classicWorks, 0);

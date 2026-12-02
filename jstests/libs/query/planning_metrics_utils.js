@@ -139,6 +139,92 @@ export function assertOneHistogramObservation(mpBefore, mpAfter) {
         numPlansBefore + 1,
         `histograms.classicNumPlans should gain one observation. Previous value: ${numPlansBefore} Current value: ${numPlansAfter}`,
     );
+    // The multiplanner chose the winner, so nothing is attributed to CBR.
+    assert.eq(
+        sumHistogramBucketCounts(mpAfter.histograms.cbrChosenWorks),
+        sumHistogramBucketCounts(mpBefore.histograms.cbrChosenWorks),
+        `histograms.cbrChosenWorks should not gain an observation when the multiplanner chose the winner`,
+    );
+    assert.eq(
+        sumHistogramBucketCounts(mpAfter.histograms.cbrChosenMicros),
+        sumHistogramBucketCounts(mpBefore.histograms.cbrChosenMicros),
+        `histograms.cbrChosenMicros should not gain an observation when the multiplanner chose the winner`,
+    );
+}
+
+/**
+ * Verifies that CBR chose the winner, so the trial-phase works/time are attributed to CBR and not
+ * to the multiplanner.
+ */
+export function assertOneCBRChosenHistogramObservation(mpBefore, mpAfter) {
+    assert.eq(
+        sumHistogramBucketCounts(mpAfter.histograms.classicWorks),
+        sumHistogramBucketCounts(mpBefore.histograms.classicWorks),
+        `histograms.classicWorks should not gain an observation when CBR chose the winner`,
+    );
+    assert.eq(
+        sumHistogramBucketCounts(mpAfter.histograms.classicMicros),
+        sumHistogramBucketCounts(mpBefore.histograms.classicMicros),
+        `histograms.classicMicros should not gain an observation when CBR chose the winner`,
+    );
+    assert.eq(
+        sumHistogramBucketCounts(mpAfter.histograms.cbrChosenWorks),
+        sumHistogramBucketCounts(mpBefore.histograms.cbrChosenWorks) + 1,
+        `histograms.cbrChosenWorks should gain one observation when CBR chose the winner`,
+    );
+    assert.eq(
+        sumHistogramBucketCounts(mpAfter.histograms.cbrChosenMicros),
+        sumHistogramBucketCounts(mpBefore.histograms.cbrChosenMicros) + 1,
+        `histograms.cbrChosenMicros should gain one observation when CBR chose the winner`,
+    );
+    assert.eq(
+        sumHistogramBucketCounts(mpAfter.histograms.classicNumPlans),
+        sumHistogramBucketCounts(mpBefore.histograms.classicNumPlans) + 1,
+        `histograms.classicNumPlans should gain one observation when CBR chose the winner`,
+    );
+}
+
+/**
+ * Verifies that the works and micros of the trial phase are attributed to CBR (because CBR chose
+ * the winner) and not to the multiplanner. 'expectedWorksDelta', when given, is the exact number of
+ * works the capped trial phase should have performed. 'expectMicros' can be disabled for trials
+ * that are too short for the microsecond counter to register a non-zero duration.
+ */
+export function assertCBRChosenTrialStats(
+    mpBefore,
+    mpAfter,
+    {expectedWorksDelta = null, expectMicros = true} = {},
+) {
+    if (expectedWorksDelta === null) {
+        assert.gt(
+            mpAfter.cbrChosenWorks,
+            mpBefore.cbrChosenWorks,
+            `cbrChosenWorks should increase by the works of the capped trial. Previous value: ${mpBefore.cbrChosenWorks} Current value: ${mpAfter.cbrChosenWorks}`,
+        );
+    } else {
+        assert.eq(
+            mpAfter.cbrChosenWorks,
+            mpBefore.cbrChosenWorks + expectedWorksDelta,
+            `cbrChosenWorks should increase by the works of the capped trial. Previous value: ${mpBefore.cbrChosenWorks} Current value: ${mpAfter.cbrChosenWorks}`,
+        );
+    }
+    if (expectMicros) {
+        assert.gt(
+            mpAfter.cbrChosenMicros,
+            mpBefore.cbrChosenMicros,
+            `cbrChosenMicros should increase when CBR chose the winner. Previous value: ${mpBefore.cbrChosenMicros} Current value: ${mpAfter.cbrChosenMicros}`,
+        );
+    }
+    assert.eq(
+        mpAfter.classicWorks,
+        mpBefore.classicWorks,
+        `classicWorks should not change when CBR chose the winner. Previous value: ${mpBefore.classicWorks} Current value: ${mpAfter.classicWorks}`,
+    );
+    assert.eq(
+        mpAfter.classicMicros,
+        mpBefore.classicMicros,
+        `classicMicros should not change when CBR chose the winner. Previous value: ${mpBefore.classicMicros} Current value: ${mpAfter.classicMicros}`,
+    );
 }
 
 export function assertOnePlanningInvocation(planningBefore, planningAfter) {

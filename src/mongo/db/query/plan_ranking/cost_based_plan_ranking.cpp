@@ -271,7 +271,7 @@ StatusWith<PlanRankingResult> CostBasedPlanRankingStrategy::rankPlans(PlannerDat
                    "minProductivityForMPAdjusted"_attr = minProductivityForMP,
                    "minProductivityForMP"_attr =
                        static_cast<double>(numResultsMP) / numWorksPerPlanMP);
-        mp.emitAccumulatedStats();
+        mp.emitAccumulatedStatsForCBRChosenPlan();
         return getBestCBRPlan(opCtx,
                               query,
                               plannerParams,
@@ -324,7 +324,7 @@ StatusWith<PlanRankingResult> CostBasedPlanRankingStrategy::rankPlans(PlannerDat
     // CBR is substantially more efficient than the remaining MP, choose the best plan using CBR
     LOGV2_INFO(
         11306800, "Mixed plan ranker chooses CBR (5)", "Reason"_attr = "it is cheaper than MP");
-    mp.emitAccumulatedStats();
+    mp.emitAccumulatedStatsForCBRChosenPlan();
     return getBestCBRPlan(opCtx,
                           query,
                           plannerParams,

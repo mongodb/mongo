@@ -136,6 +136,17 @@ function assertMultiPlannerMetricsUnchanged(before, after) {
         after.choseWinningPlan,
         `multiPlanner.choseWinningPlan should not have changed. Previous value: ${before.choseWinningPlan} Current value: ${after.choseWinningPlan}`,
     );
+    // No multi-planner trials ran, so no works/time are attributed to CBR either.
+    assert.eq(
+        before.cbrChosenWorks,
+        after.cbrChosenWorks,
+        `multiPlanner.cbrChosenWorks should not have changed. Previous value: ${before.cbrChosenWorks} Current value: ${after.cbrChosenWorks}`,
+    );
+    assert.eq(
+        before.cbrChosenMicros,
+        after.cbrChosenMicros,
+        `multiPlanner.cbrChosenMicros should not have changed. Previous value: ${before.cbrChosenMicros} Current value: ${after.cbrChosenMicros}`,
+    );
 }
 
 // ======================

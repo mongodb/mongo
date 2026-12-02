@@ -18,8 +18,10 @@
 
 import {
     assertCBRChoseWinner,
+    assertCBRChosenTrialStats,
     assertCBRDidNotRun,
     assertMPChoseWinner,
+    assertOneCBRChosenHistogramObservation,
     assertOneHistogramObservation,
     assertOnePlanningInvocation,
     getCBRMetrics,
@@ -198,9 +200,16 @@ try {
                 `multiPlanner.choseWinningPlan should not change when CBR wins. Previous value: ${mpBefore.choseWinningPlan} Current value: ${mpAfter.choseWinningPlan}`,
             );
 
-            // Each histogram should record exactly one new observation that reflects only
-            // the capped-phase stats.
-            assertOneHistogramObservation(mpBefore, mpAfter);
+            // The capped trial got 0 works per plan, so no works are attributed to CBR and nothing
+            // is attributed to the multiplanner either.
+            assertCBRChosenTrialStats(mpBefore, mpAfter, {
+                expectedWorksDelta: 0,
+                expectMicros: false,
+            });
+
+            // Each CBR-chosen histogram should record exactly one new observation that reflects
+            // only the capped-phase stats.
+            assertOneCBRChosenHistogramObservation(mpBefore, mpAfter);
 
             // Planning should have been invoked once for the explain (capped trials then CBR).
             assertOnePlanningInvocation(planningBefore, planningAfter);

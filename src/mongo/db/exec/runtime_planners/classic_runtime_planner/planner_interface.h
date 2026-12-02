@@ -196,11 +196,13 @@ public:
     void markCBRChoseWinner();
 
     /**
-     * Emits the accumulated multi-planner metrics without running a new trial. Used when a capped
-     * estimation trial is followed by a non-MP ranker (e.g., CBR) so that metrics are emitted
-     * exactly once per planning invocation even when no finishing-up trial runs.
+     * Emits the accumulated multi-planner metrics for an invocation whose winning plan was chosen
+     * by CBR, without running a new trial. Only the stats of the capped trial phase that ran before
+     * CBR decided are emitted, and they are recorded as CBR-chosen works/time. Used when a capped
+     * estimation trial is followed by CBR choosing the winner, so that metrics are emitted exactly
+     * once per planning invocation even when no finishing-up trial runs.
      */
-    void emitAccumulatedStats();
+    void emitAccumulatedStatsForCBRChosenPlan();
 
     /**
      * Abandons the trial period without picking a best plan thus rejecting all plans

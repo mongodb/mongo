@@ -17,7 +17,9 @@
 import {
     assertCBRChoseWinner,
     assertCBRDidNotRun,
+    assertCBRChosenTrialStats,
     assertMPChoseWinner,
+    assertOneCBRChosenHistogramObservation,
     assertOneHistogramObservation,
     assertOnePlanningInvocation,
     getCBRMetrics,
@@ -161,8 +163,11 @@ assert.commandWorked(coll.createIndex({b: 1}));
         `multiPlanner.choseWinningPlan should not change when CBR wins. Previous value: ${mpBefore.choseWinningPlan} Current value: ${mpAfter.choseWinningPlan}`,
     );
 
-    // Each histogram records exactly one accumulated observation.
-    assertOneHistogramObservation(mpBefore, mpAfter);
+    // The estimation trial's works/time are attributed to CBR, not to the multiplanner.
+    assertCBRChosenTrialStats(mpBefore, mpAfter);
+
+    // Each CBR-chosen histogram records exactly one accumulated observation.
+    assertOneCBRChosenHistogramObservation(mpBefore, mpAfter);
 
     // Planning should have been invoked once for the explain.
     assertOnePlanningInvocation(planningBefore, planningAfter);

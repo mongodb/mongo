@@ -59,15 +59,32 @@ void markShouldCollectTimingInfoOnSubtree(PlanStage* root) {
 }
 
 /**
- * Aggregation of the total number of microseconds spent (in the classic multiplanner).
+ * Aggregation of the total number of microseconds spent (in the classic multiplanner) on planning
+ * invocations whose winning plan was chosen by the multiplanner itself.
  */
 auto& classicMicrosTotal =
     *MetricBuilder<DurationCounter64<Microseconds>>{"query.multiPlanner.classicMicros"};
 
 /**
- * Aggregation of the total number of "works" performed (in the classic multiplanner).
+ * Aggregation of the total number of microseconds spent (in the classic multiplanner) on the capped
+ * trial phase of planning invocations whose winning plan was chosen by CBR. The finishing-up trial
+ * that runs after CBR picks a plan is not measured here.
+ */
+auto& cbrChosenMicrosTotal =
+    *MetricBuilder<DurationCounter64<Microseconds>>{"query.multiPlanner.cbrChosenMicros"};
+
+/**
+ * Aggregation of the total number of "works" performed (in the classic multiplanner) on planning
+ * invocations whose winning plan was chosen by the multiplanner itself.
  */
 auto& classicWorksTotal = *MetricBuilder<Counter64>{"query.multiPlanner.classicWorks"};
+
+/**
+ * Aggregation of the total number of "works" performed during the capped trial phase of planning
+ * invocations whose winning plan was chosen by CBR. The finishing-up trial that runs after CBR
+ * picks a plan is not measured here.
+ */
+auto& cbrChosenWorksTotal = *MetricBuilder<Counter64>{"query.multiPlanner.cbrChosenWorks"};
 
 /**
  * Aggregation of the total number of invocations (of the classic multiplanner).
@@ -81,19 +98,35 @@ auto& classicNumPlansTotal = *MetricBuilder<Counter64>{"query.multiPlanner.class
 
 /**
  * An element in this histogram is the number of microseconds spent in an invocation (of the
- * classic multiplanner).
+ * classic multiplanner) whose winning plan was chosen by the multiplanner itself.
  */
 auto& classicMicrosHistogram =
     *MetricBuilder<HistogramServerStatusMetric>{"query.multiPlanner.histograms.classicMicros"}.bind(
         HistogramServerStatusMetric::computeBounds<uint64_t>(11, 1024, 4));
 
 /**
+ * An element in this histogram is the number of microseconds spent in the capped trial phase of an
+ * invocation (of the classic multiplanner) whose winning plan was chosen by CBR.
+ */
+auto& cbrChosenMicrosHistogram =
+    *MetricBuilder<HistogramServerStatusMetric>{"query.multiPlanner.histograms.cbrChosenMicros"}
+         .bind(HistogramServerStatusMetric::computeBounds<uint64_t>(11, 1024, 4));
+
+/**
  * An element in this histogram is the number of "works" performed during an invocation (of the
- * classic multiplanner).
+ * classic multiplanner) whose winning plan was chosen by the multiplanner itself.
  */
 auto& classicWorksHistogram =
     *MetricBuilder<HistogramServerStatusMetric>{"query.multiPlanner.histograms.classicWorks"}.bind(
         HistogramServerStatusMetric::computeBounds<uint64_t>(9, 128, 2));
+
+/**
+ * An element in this histogram is the number of "works" performed during the capped trial phase of
+ * an invocation (of the classic multiplanner) whose winning plan was chosen by CBR.
+ */
+auto& cbrChosenWorksHistogram =
+    *MetricBuilder<HistogramServerStatusMetric>{"query.multiPlanner.histograms.cbrChosenWorks"}
+         .bind(HistogramServerStatusMetric::computeBounds<uint64_t>(9, 128, 2));
 
 /**
  * An element in this histogram is the number of plans in the candidate set of an invocation (of the
@@ -400,17 +433,13 @@ Status MultiPlanStage::runTrials(PlanYieldPolicy* yieldPolicy,
     //  - sole trial in normal MP flow;
     //  - a non-capped finishing-up trial in automatic flow
     //  - a capped trial that exited early, so this is the only place to emit.
-    //  In the CBR-chosen plan case
-    // _accumulatedWorks/_accumulatedMicros hold only the first trial's values.
+    // In all of these cases the winning plan ends up being chosen by the multiplanner, so the
+    // accumulated works/time are attributed to it. (When CBR chooses the winner, the stats are
+    // emitted by emitAccumulatedStatsForCBRChosenPlan() instead and _accumulatedWorks/
+    // _accumulatedMicros hold only the capped trial's values.)
     if (!_shouldNotCollectMetrics &&
         (!trialConfig.isCappedTrialPhase || _specificStats.earlyExit)) {
-        classicNumPlansHistogram.increment(_accumulatedNumPlans);
-        classicNumPlansTotal.increment(_accumulatedNumPlans);
-        classicCount.increment();
-        classicWorksHistogram.increment(_accumulatedWorks);
-        classicWorksTotal.increment(_accumulatedWorks);
-        classicMicrosHistogram.increment(durationCount<Microseconds>(_accumulatedMicros));
-        classicMicrosTotal.increment(_accumulatedMicros);
+        emitAccumulatedStats(/*cbrChoseWinner=*/false);
     }
 
     // Save state after running trials so that we are safe to yield or do other things
@@ -420,21 +449,32 @@ Status MultiPlanStage::runTrials(PlanYieldPolicy* yieldPolicy,
     return Status::OK();
 }
 
-void MultiPlanStage::emitAccumulatedStats() {
+void MultiPlanStage::emitAccumulatedStatsForCBRChosenPlan() {
     if (_shouldNotCollectMetrics) {
         return;
     }
+    emitAccumulatedStats(/*cbrChoseWinner=*/true);
+}
+
+void MultiPlanStage::emitAccumulatedStats(bool cbrChoseWinner) {
     classicNumPlansHistogram.increment(_accumulatedNumPlans);
     classicNumPlansTotal.increment(_accumulatedNumPlans);
     classicCount.increment();
-    classicWorksHistogram.increment(_accumulatedWorks);
-    classicWorksTotal.increment(_accumulatedWorks);
-    classicMicrosHistogram.increment(durationCount<Microseconds>(_accumulatedMicros));
-    classicMicrosTotal.increment(_accumulatedMicros);
+    if (cbrChoseWinner) {
+        cbrChosenWorksHistogram.increment(_accumulatedWorks);
+        cbrChosenWorksTotal.increment(_accumulatedWorks);
+        cbrChosenMicrosHistogram.increment(durationCount<Microseconds>(_accumulatedMicros));
+        cbrChosenMicrosTotal.increment(_accumulatedMicros);
+    } else {
+        classicWorksHistogram.increment(_accumulatedWorks);
+        classicWorksTotal.increment(_accumulatedWorks);
+        classicMicrosHistogram.increment(durationCount<Microseconds>(_accumulatedMicros));
+        classicMicrosTotal.increment(_accumulatedMicros);
+    }
 }
 
 void MultiPlanStage::markCBRChoseWinner() {
-    emitAccumulatedStats();
+    emitAccumulatedStatsForCBRChosenPlan();
     _shouldNotCollectMetrics = true;
 }
 

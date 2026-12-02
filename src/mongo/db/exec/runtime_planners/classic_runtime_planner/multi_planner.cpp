@@ -91,8 +91,8 @@ void MultiPlanner::markCBRChoseWinner() {
     _multiplanStage->markCBRChoseWinner();
 }
 
-void MultiPlanner::emitAccumulatedStats() {
-    _multiplanStage->emitAccumulatedStats();
+void MultiPlanner::emitAccumulatedStatsForCBRChosenPlan() {
+    _multiplanStage->emitAccumulatedStatsForCBRChosenPlan();
 }
 
 }  // namespace mongo::classic_runtime_planner

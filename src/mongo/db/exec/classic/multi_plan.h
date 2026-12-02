@@ -210,11 +210,13 @@ public:
     // the finishing-up trial's work/time are not counted.
     void markCBRChoseWinner();
 
-    // Emits the accumulated multi-planner metrics without running a new trial. Used by strategies
-    // that run a capped estimation trial followed by a non-MP ranker (e.g., CBR), ensuring
-    // metrics are emitted exactly once per planning invocation even when no finishing-up trial
-    // runs.
-    void emitAccumulatedStats();
+    // Emits the accumulated multi-planner metrics for a planning invocation whose winning plan was
+    // chosen by CBR without running a new trial. Only the stats of the capped trial phase that ran
+    // before CBR decided are emitted, and they are recorded as CBR-chosen rather than as
+    // multiplanner-chosen works/time. Used by strategies that run a capped estimation trial
+    // followed by a non-MP ranker (e.g., CBR), ensuring metrics are emitted exactly once per
+    // planning invocation even when no finishing-up trial runs.
+    void emitAccumulatedStatsForCBRChosenPlan();
 
     // Call when this MultiPlanStage is planning a subquery (e.g. a branch of an $or query).
     // Prevents increment of multiPlannerChoseWinningPlan counter.
@@ -259,6 +261,12 @@ private:
      * can be found in multi_plan_rate_limiter.h.
      */
     MultiPlanTicket rateLimit(PlanYieldPolicy* yieldPolicy, size_t candidatesSize);
+
+    /**
+     * Increments the multi-planner metrics with the accumulated trial-phase stats. The works/time
+     * are attributed to CBR when CBR chose the winning plan, and to the multiplanner otherwise.
+     */
+    void emitAccumulatedStats(bool cbrChoseWinner);
 
     /**
      * Deletes all children, except for best and backup plans.
@@ -335,7 +343,9 @@ private:
     bool _isBranchPlanner = false;
 
     // Counters accumulated across all runTrials() phases. Emitted once on the finishing-up trial
-    // (!isCappedTrialPhase) or on the capped trial if it finishes with an early exit.
+    // (!isCappedTrialPhase) or on the capped trial if it finishes with an early exit. When CBR
+    // chooses the winner, only the capped trial's values are accumulated and they are emitted by
+    // emitAccumulatedStatsForCBRChosenPlan().
     size_t _accumulatedNumPlans{0};
     size_t _accumulatedWorks{0};
     Microseconds _accumulatedMicros{0};
