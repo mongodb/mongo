@@ -158,10 +158,6 @@ function defineTopKTests(startCluster, stopCluster) {
         });
 
         it("correct results when a $match prevents the optimization", function () {
-            // The intervening $match blocks the optimization, so this exercises the plain
-            // $queryStats -> $match -> $sort -> $limit path.
-            // TODO SERVER-125570 this test will break once the $match optimization is enabled.
-            // Change this test once the optimization is enabled.
             const all = adminDB.aggregate([{$queryStats: {}}]).toArray();
 
             // Pick hashes with different execution counts so we can validate the $sort worked.
