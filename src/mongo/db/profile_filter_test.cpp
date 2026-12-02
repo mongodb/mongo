@@ -88,6 +88,8 @@ TEST_F(ProfileFilterTest, FilterOnAllOpDebugFields) {
                                                                   "cpuNanos",
                                                                   "millis",
                                                                   "durationMillis",
+                                                                  "micros",
+                                                                  "durationMicros",
                                                                   "workingMillis",
                                                                   "planSummary",
                                                                   "planningTimeMicros",

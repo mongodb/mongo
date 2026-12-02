@@ -1901,9 +1901,49 @@ TEST(CurOpTest, SlowLogFinishesWithDuration) {
     opDebug.report(opCtx.get(), &lockStats, {}, 0, &deadline, &pattrs);
 
     logv2::TypeErasedAttributeStorage attrs{pattrs};
-    ASSERT_GTE(attrs.size(), 1);
+    ASSERT_GTE(attrs.size(), 2);
     std::string lastName = (attrs.end() - 1)->name;
     ASSERT_EQ("durationMillis", lastName);
+    std::string secondToLastName = (attrs.end() - 2)->name;
+    ASSERT_EQ("durationMicros", secondToLastName);
+}
+
+TEST(CurOpTest, SlowLogDurationMicrosPreservesSubMillisecondPrecision) {
+    auto tickSourceMock = std::make_unique<TickSourceMock<Microseconds>>();
+    // CurOp treats tick value 0 as "not started", so advance past it first.
+    tickSourceMock->advance(Microseconds{1});
+
+    QueryTestServiceContext serviceContext;
+    auto opCtx = serviceContext.makeOperationContext();
+    auto* curop = CurOp::get(*opCtx);
+    curop->setTickSource_forTest(tickSourceMock.get());
+
+    curop->ensureStarted();
+    constexpr Microseconds kElapsed{1500};
+    tickSourceMock->advance(kElapsed);
+    curop->done();
+    curop->calculateCpuTime();
+
+    logv2::DynamicAttributes pattrs;
+    SingleThreadedLockStats lockStats;
+    Date_t deadline = opCtx->getDeadline();
+    curop->debug().report(opCtx.get(), &lockStats, {}, 0, &deadline, &pattrs);
+
+    boost::optional<long long> durationMicros;
+    boost::optional<long long> durationMillis;
+    logv2::TypeErasedAttributeStorage attrs{pattrs};
+    for (auto it = attrs.begin(); it != attrs.end(); ++it) {
+        if (it->name == "durationMicros"sv) {
+            durationMicros = std::get<long long>(it->value);
+        } else if (it->name == "durationMillis"sv) {
+            durationMillis = std::get<long long>(it->value);
+        }
+    }
+
+    ASSERT_TRUE(durationMicros);
+    ASSERT_EQ(*durationMicros, durationCount<Microseconds>(kElapsed));
+    ASSERT_TRUE(durationMillis);
+    ASSERT_EQ(*durationMillis, 1LL);
 }
 
 TEST(CurOpTest, OpDebugAllowsMultipleQueryStatsInfos) {

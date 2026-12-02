@@ -1,5 +1,6 @@
 /**
- * Test that verifies durationMillis and workingMillis are accepted profile filter fields.
+ * Test that verifies durationMillis, workingMillis, durationMicros and micros are accepted profile
+ * filter fields, and that the slow query log reports durationMicros.
  */
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
@@ -63,5 +64,34 @@ runCommandAndCheckLog("case4reset", /*shouldFindLog*/ false);
 
 assert.commandWorked(db.setProfilingLevel(0, {filter: {workingMillis: {$gt: -1}}}));
 runCommandAndCheckLog("case4", /*shouldFindLog*/ true);
+
+/**
+ * Test case 5: Set profile filter to any operation where durationMicros is greater than -1. All
+ * operations should produce slow query log, which reports durationMicros right before
+ * durationMillis.
+ */
+assert.commandWorked(db.setProfilingLevel(0, {filter: "unset"}));
+runCommandAndCheckLog("case5reset", /*shouldFindLog*/ false);
+
+assert.commandWorked(db.setProfilingLevel(0, {filter: {durationMicros: {$gt: -1}}}));
+runCommandAndCheckLog("case5", /*shouldFindLog*/ true);
+const durationPredicate = /Slow query.*"case5.*"durationMicros":\d+,"durationMillis":\d+/;
+assert(
+    checkLog.checkContainsOnce(primary, durationPredicate),
+    "Could not find slow query log with durationMicros",
+    {durationPredicate},
+);
+
+/**
+ * Test case 6: Set profile filter to any operation where micros is greater than -1. All operations
+ * should produce slow query log.
+ */
+assert.commandWorked(db.setProfilingLevel(0, {filter: "unset"}));
+runCommandAndCheckLog("case6reset", /*shouldFindLog*/ false);
+
+assert.commandWorked(db.setProfilingLevel(0, {filter: {micros: {$gt: -1}}}));
+runCommandAndCheckLog("case6", /*shouldFindLog*/ true);
+
+assert.commandWorked(db.setProfilingLevel(0, {filter: "unset"}));
 
 rst.stopSet();

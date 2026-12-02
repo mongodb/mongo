@@ -540,9 +540,10 @@ void OpDebug::report(OperationContext* opCtx,
         pAttrs->add("deadline", *operationDeadline);
     }
 
-    // durationMillis should always be present for any operation
-    pAttrs->add("durationMillis",
-                durationCount<Milliseconds>(CurOp::get(opCtx)->elapsedTimeTotal()));
+    // durationMicros and durationMillis should always be present for any operation
+    const auto elapsedTimeTotal = CurOp::get(opCtx)->elapsedTimeTotal();
+    pAttrs->add("durationMicros", durationCount<Microseconds>(elapsedTimeTotal));
+    pAttrs->add("durationMillis", durationCount<Milliseconds>(elapsedTimeTotal));
 
     // ~~~~~~~~~~ NOTHING BELOW HERE ~~~~~~~~~~
     // We want durationMillis to be the last field to make it easier to find visually in slow query
