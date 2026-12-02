@@ -45,6 +45,7 @@ using namespace std::literals::string_view_literals;
 
 std::shared_ptr<ParallelScanChunks> ParallelScanChunks::make(
     CompileCtx& ctx, OperationContext* opCtx, const UUID& collUuid, bool forward, size_t dop) {
+    tassert(12546103, "MultipleCollectionAccessor must be set on CompileCtx", ctx.mca);
     auto coll = ctx.mca->getCollectionAcquisitionFromUuid(collUuid);
     if (!coll) {
         // Collection not found.
