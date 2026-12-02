@@ -34,44 +34,6 @@ namespace mongo {
 // Without that, the compiler optimizes them away.
 namespace unwind_test_detail {
 
-std::string trace() {
-    std::string out;
-    unw_cursor_t cursor;
-    unw_context_t context;
-
-    // Initialize cursor to current frame for local unwinding.
-    unw_getcontext(&context);
-    unw_init_local(&cursor, &context);
-    // Unwind frames one by one, going up the frame stack.
-    while (unw_step(&cursor) > 0) {
-        unw_word_t offset, pc;
-        unw_get_reg(&cursor, UNW_REG_IP, &pc);
-        if (pc == 0) {
-            break;
-        }
-        out += fmt::format("0x{:x}:", pc);
-        char sym[32 << 10];
-        char* name = sym;
-        int err;
-        if ((err = unw_get_proc_name(&cursor, sym, sizeof(sym), &offset)) != 0) {
-            out +=
-                fmt::format(" -- error: unable to obtain symbol name for this frame: {:d}\n", err);
-            continue;
-        }
-        name = sym;
-        int status;
-        char* demangled_name;
-        if ((demangled_name = abi::__cxa_demangle(sym, nullptr, nullptr, &status))) {
-            name = demangled_name;
-        }
-        out += fmt::format(" ({:s}+0x{:x})\n", name, offset);
-        if (name != sym) {
-            free(name);  // allocated by abi::__cxa_demangle
-        }
-    }
-    return out;
-}
-
 void assertAndRemovePrefix(std::string_view& v, std::string_view prefix) {
     auto pos = v.find(prefix);
     ASSERT(pos != v.npos) << fmt::format("expected to find '{}' in '{}'", prefix, v);

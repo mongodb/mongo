@@ -1257,6 +1257,40 @@ mongo_cc_unit_test(
 )
 
 mongo_cc_unit_test(
+    name = "stacktrace_libunwind_far_segment_test",
+    srcs = [
+        "stacktrace_libunwind_far_segment_test.cpp",
+        "stacktrace_libunwind_far_segment_test_functions.cpp",
+        "stacktrace_libunwind_test_functions.cpp",
+    ],
+    additional_linker_inputs = ["stacktrace_libunwind_test_far_segment.ld"],
+    # Put the `.text_mongo_far_segment` section in a second executable segment whose addresses
+    # are offset from its file position differently than the main text segment's, as in llvm-bolt
+    # output. This relies on a SECTIONS linker script, which mold does not support, so only this
+    # test is skipped when linking with mold.
+    linkopts = select({
+        "//bazel/config:linker_lld_valid_settings": ["-Wl,-T,$(location stacktrace_libunwind_test_far_segment.ld)"],
+        "//conditions:default": [],
+    }),
+    private_hdrs = ["stacktrace_libunwind_far_segment_test_functions.h"],
+    tags = [
+        "mongo_unittest_second_group",
+        "server-programmability",
+    ],
+    target_compatible_with = select({
+        "//bazel/config:libunwind_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }) + select({
+        "//bazel/config:linker_mold_valid_settings": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "stacktrace_test_helpers",
+        "@com_google_absl//absl/debugging:symbolize",
+    ],
+)
+
+mongo_cc_unit_test(
     name = "stacktrace_test",
     srcs = [
         "stacktrace_test.cpp",
