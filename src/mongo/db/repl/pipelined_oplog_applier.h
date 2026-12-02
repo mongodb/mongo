@@ -50,6 +50,9 @@ public:
 private:
     void _run(OplogBuffer* oplogBuffer) override;
 
+    // Waits for dispatch capacity.
+    void _waitForCapacity();
+
     StatusWith<OpTime> _applyOplogBatch(OperationContext* opCtx,
                                         std::vector<OplogEntry> ops) override;
 

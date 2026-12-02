@@ -101,8 +101,7 @@ struct PipelinedApplyOtelMetricHandles {
 
     Counter<int64_t>& dispatchMicros = MetricsService::instance().createInt64Counter(
         MetricNames::kPipelinedApplyDispatchMicros,
-        "Time the dispatcher spent routing batches onto worker queues, excluding time spent "
-        "waiting on backpressure",
+        "Time the dispatcher spent routing and registering batches onto worker queues",
         MetricUnit::kMicroseconds,
         {.serverStatusOptions =
              ServerStatusOptions{.dottedPath = "repl.pipelinedApply.dispatchMicros"}});
@@ -124,8 +123,8 @@ struct PipelinedApplyOtelMetricHandles {
     Counter<int64_t>& serializedApplyMicros = MetricsService::instance().createInt64Counter(
         MetricNames::kPipelinedApplySerializedApplyMicros,
         "Time the dispatcher spent dispatching serialized batches to the workers, from the drain "
-        "before each batch to the drain after it. Includes drainMicros, dispatchMicros, "
-        "and backpressureMicros",
+        "before each batch to the drain after it. Includes drainMicros and dispatchMicros, "
+        "but excludes backpressureMicros",
         MetricUnit::kMicroseconds,
         {.serverStatusOptions =
              ServerStatusOptions{.dottedPath = "repl.pipelinedApply.serializedApplyMicros"}});

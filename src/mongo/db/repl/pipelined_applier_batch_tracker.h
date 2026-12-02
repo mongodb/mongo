@@ -11,6 +11,7 @@
 #include "mongo/stdx/condition_variable.h"
 #include "mongo/util/duration.h"
 #include "mongo/util/modules.h"
+#include "mongo/util/time_support.h"
 
 #include <atomic>
 #include <chrono>
@@ -62,19 +63,25 @@ public:
         boost::optional<replicated_fast_count::ValidatorBuffers> validatorBuffers;
     };
 
-    // Registers a batch before dispatch and returns the completion counter shared by its worker
-    // slices. Blocks if either the operation count or the total size of the queue in bytes is
-    // over the server parameter thresholds.
+    // Registers a batch before dispatch and returns the counter shared by its worker slices.
     std::shared_ptr<std::atomic<uint32_t>> addBatch(InflightBatch batch, uint32_t numWorkers);
 
     struct BackpressureReason {
         uint64_t opsOverThreshold;
         uint64_t bytesOverThreshold;
+        uint64_t opLimit;
+        uint64_t byteLimit;
     };
     static boost::optional<BackpressureReason> backpressureNecessary(uint64_t opCount,
                                                                      uint64_t byteCount,
                                                                      uint64_t opLimit,
                                                                      uint64_t byteLimit);
+
+    // Returns whether the current in-flight batches require backpressure.
+    boost::optional<BackpressureReason> backpressureNecessary() const;
+
+    // Waits until below both capacity limits or the deadline, returning any remaining backpressure.
+    boost::optional<BackpressureReason> waitForCapacity(Date_t deadline);
 
     // Signals completion of one worker slice and notifies the consumer when its batch is complete.
     // Called from the worker thread.

@@ -323,7 +323,7 @@ server_parameters:
     pipelinedApplierMaxInflightOps:
         description: >-
             Pipelined applier inflight op count threshold. The dispatcher blocks when
-            the total number of ops in the queue exceeds this threshold and resumes as
+            the total number of ops in the queue reaches this threshold and resumes as
             the advancer pops completed batches.
         set_at: [startup, runtime]
         cpp_vartype: Atomic<long long>
@@ -337,7 +337,7 @@ server_parameters:
     pipelinedApplierMaxInflightBytes:
         description: >-
             Pipelined applier inflight byte count threshold. The dispatcher blocks when
-            the cumulative byte count of each op in the queue exceeds this threshold and
+            the cumulative byte count of each op in the queue reaches this threshold and
             resumes as the advancer pops completed batches.
         set_at: [startup, runtime]
         cpp_vartype: Atomic<long long>

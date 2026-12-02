@@ -30,52 +30,8 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
     auto remainingWorkers = std::make_shared<std::atomic<uint32_t>>(numWorkers);
     batch.remainingWorkers = remainingWorkers;
     {
-        std::unique_lock lk(_mutex);
+        std::lock_guard lk(_mutex);
         invariant(!_shutdown);
-
-        // Block until admission is allowed under both caps.
-        auto maxOps = pipelinedApplierMaxInflightOps.loadRelaxed();
-        auto maxBytes = pipelinedApplierMaxInflightBytes.loadRelaxed();
-
-        if (backpressureNecessary(_inflightOpCount, _inflightBytes, maxOps, maxBytes)) {
-            auto _ = PipelinedApplyOtelMetrics::Timers::backpressureMicros();
-            if (MONGO_unlikely(hangBeforePipelinedApplierCapacityWait.shouldFail())) {
-                hangBeforePipelinedApplierCapacityWait.pauseWhileSet();
-            }
-            boost::optional<BackpressureReason> reason;
-            const auto underThreshold = [&] {
-                maxOps = pipelinedApplierMaxInflightOps.loadRelaxed();
-                maxBytes = pipelinedApplierMaxInflightBytes.loadRelaxed();
-                reason = backpressureNecessary(_inflightOpCount, _inflightBytes, maxOps, maxBytes);
-                return !reason;
-            };
-            // Emit a log message after having waited for 1sec, 30sec, 1hr, and 24hrs.
-            const std::array logFrequencies{
-                Seconds(1).toSystemDuration(),
-                Seconds(30).toSystemDuration() - Seconds(1).toSystemDuration(),
-                Hours(1).toSystemDuration() - Seconds(30).toSystemDuration(),
-                Hours(24).toSystemDuration() - Hours(1).toSystemDuration(),
-            };
-            const auto start = Date_t::now();
-            for (const auto& duration : logFrequencies) {
-                if (_capacityCv.wait_for(lk, duration, underThreshold)) {
-                    break;
-                }
-                invariant(reason);
-                LOGV2(13478000,
-                      "Pipelined oplog applier backpressure triggered, waiting for the inflight "
-                      "batch queue count/bytes to drop under threshold before enqueuing further",
-                      "opsOverThreshold"_attr = reason->opsOverThreshold,
-                      "bytesOverThreshold"_attr = reason->bytesOverThreshold,
-                      "opsThreshold"_attr = maxOps,
-                      "byteThreshold"_attr = maxBytes,
-                      "timeBlocked"_attr = Date_t::now() - start);
-                // If this is the last duration in the loop, perform an unbounded wait.
-                if (duration == logFrequencies.back()) {
-                    _capacityCv.wait(lk, underThreshold);
-                }
-            }
-        }
         const auto batchBytes = batch.batchBytes;
         const auto batchOpCount = batch.batchOpCount;
         batch.constructionTime = std::chrono::steady_clock::now();
@@ -94,12 +50,49 @@ PipelinedApplierBatchTracker::backpressureNecessary(uint64_t opCount,
                                                     uint64_t byteCount,
                                                     uint64_t opLimit,
                                                     uint64_t byteLimit) {
-    auto opsOverThreshold = opCount - std::min(opCount, opLimit);
-    auto bytesOverThreshold = byteCount - std::min(byteCount, byteLimit);
-    if (!opsOverThreshold && !bytesOverThreshold) {
+    invariant(opLimit > 0 && byteLimit > 0);
+    if (opCount < opLimit && byteCount < byteLimit) {
         return {};
     }
-    return {{.opsOverThreshold = opsOverThreshold, .bytesOverThreshold = bytesOverThreshold}};
+    auto opsOverThreshold = opCount > opLimit ? opCount - opLimit : 0;
+    auto bytesOverThreshold = byteCount > byteLimit ? byteCount - byteLimit : 0;
+    return {{.opsOverThreshold = opsOverThreshold,
+             .bytesOverThreshold = bytesOverThreshold,
+             .opLimit = opLimit,
+             .byteLimit = byteLimit}};
+}
+
+boost::optional<PipelinedApplierBatchTracker::BackpressureReason>
+PipelinedApplierBatchTracker::backpressureNecessary() const {
+    std::lock_guard lk(_mutex);
+    return backpressureNecessary(_inflightOpCount,
+                                 _inflightBytes,
+                                 pipelinedApplierMaxInflightOps.loadRelaxed(),
+                                 pipelinedApplierMaxInflightBytes.loadRelaxed());
+}
+
+boost::optional<PipelinedApplierBatchTracker::BackpressureReason>
+PipelinedApplierBatchTracker::waitForCapacity(Date_t deadline) {
+    std::unique_lock lk(_mutex);
+    boost::optional<BackpressureReason> reason;
+    const auto ready = [&] {
+        reason = backpressureNecessary(_inflightOpCount,
+                                       _inflightBytes,
+                                       pipelinedApplierMaxInflightOps.loadRelaxed(),
+                                       pipelinedApplierMaxInflightBytes.loadRelaxed());
+        if (!reason) {
+            return true;
+        }
+        // Pause with a false predicate and the mutex held, immediately before waiting.
+        hangBeforePipelinedApplierCapacityWait.pauseWhileSet();
+        return false;
+    };
+    if (deadline == Date_t::max()) {
+        _capacityCv.wait(lk, ready);
+    } else {
+        _capacityCv.wait_until(lk, deadline.toSystemTimePoint(), ready);
+    }
+    return reason;
 }
 
 void PipelinedApplierBatchTracker::onWorkerCompletion(

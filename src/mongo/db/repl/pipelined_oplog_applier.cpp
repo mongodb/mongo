@@ -30,11 +30,10 @@
 #include "mongo/util/time_support.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <utility>
 #include <vector>
-
-#include <boost/optional.hpp>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kReplication
 
@@ -197,6 +196,7 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
         try {
             // Resize before dispatch so validation buffers use the current worker count.
             _workerPool.resizeWorkers(getThreadCountForReplWorkerPool());
+            _waitForCapacity();
             _dispatchBatch(opCtx, batch.releaseBatch());
             lastDispatchedOpTime = lastOpTimeInBatch;
         } catch (const DBException& ex) {
@@ -207,6 +207,31 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
                         "numOperationsInBatch"_attr = numOpsInBatch);
         }
     }
+}
+
+void PipelinedOplogApplier::_waitForCapacity() {
+    if (!_batchTracker.backpressureNecessary()) {
+        return;
+    }
+
+    auto _ = PipelinedApplyOtelMetrics::Timers::backpressureMicros();
+    const auto start = Date_t::now();
+    const std::array<Milliseconds, 4> logIntervals{Seconds(1), Seconds(30), Hours(1), Hours(24)};
+    for (const auto interval : logIntervals) {
+        const auto reason = _batchTracker.waitForCapacity(start + interval);
+        if (!reason) {
+            return;
+        }
+        LOGV2(13478000,
+              "Pipelined oplog applier backpressure triggered, waiting for the inflight "
+              "batch queue count/bytes to drop under threshold before enqueuing further",
+              "opsOverThreshold"_attr = reason->opsOverThreshold,
+              "bytesOverThreshold"_attr = reason->bytesOverThreshold,
+              "opsThreshold"_attr = reason->opLimit,
+              "byteThreshold"_attr = reason->byteLimit,
+              "timeBlocked"_attr = Date_t::now() - start);
+    }
+    _batchTracker.waitForCapacity(Date_t::max());
 }
 
 StatusWith<OpTime> PipelinedOplogApplier::_applyOplogBatch(OperationContext* opCtx,
@@ -271,9 +296,7 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
     using WorkItem = PipelinedApplierWorkerPool::WorkItem;
     const size_t numWorkers = _workerPool.numWorkers();
     invariant(!batch.ops.empty());
-    // Routing is timed separately from the backpressure wait in addBatch, so the two never overlap.
-    boost::optional<PipelinedApplyOtelMetrics::Timer> dispatchTimer =
-        PipelinedApplyOtelMetrics::Timers::dispatchMicros();
+    auto _ = PipelinedApplyOtelMetrics::Timers::dispatchMicros();
 
     // Take the validation lock (MODE_IX) for the entire duration of this batch to prevent
     // validate from running while the batch is in-flight.
@@ -319,8 +342,7 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
     // Register the owned batch with the batch tracker. This is to
     // guarantee that the oplog entries in the batch are alive for the duration the workers apply
     // the batch. The original batch boundary is registered even when the dispatching routes no
-    // operations to any worker, so lastApplied still reaches it. addBatch may also block here if
-    // the tracker is applying backpressure due to the inflight-ops or inflight-bytes caps.
+    // operations to any worker, so lastApplied still reaches it.
     auto multikeyMetadata = std::make_shared<std::vector<WorkerMultikeyPathInfo>>(numWorkers);
     batch.multikeyMetadata = multikeyMetadata;
     if (batch.validatorBuffers) {
@@ -328,10 +350,7 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
             items[workerIdx].validatorBuffer = &(*batch.validatorBuffers)[workerIdx];
         }
     }
-    dispatchTimer.reset();
     auto remainingWorkers = _batchTracker.addBatch(std::move(batch), participatingWorkers);
-
-    dispatchTimer.emplace(PipelinedApplyOtelMetrics::Timers::dispatchMicros());
     PipelinedApplyOtelMetrics::addOpsDispatched(opsDispatched);
     for (size_t workerIdx = 0; workerIdx < numWorkers; ++workerIdx) {
         if (!items[workerIdx].ops.empty()) {
