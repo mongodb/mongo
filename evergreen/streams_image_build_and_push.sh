@@ -60,23 +60,38 @@ case "$MODE" in
 esac
 
 cd src
-
-if [ "$DISTRO" != "amazon2023" ]; then
-    echo "Skipping Docker build for distro: $DISTRO"
-    bash "$DIR/bazel_compile.sh"
-    mkdir -p ./dist-test/bin
-    cp -L ./bazel-bin/src/mongo/db/mongod ./dist-test/bin/mongod
-    cp -L ./bazel-bin/src/mongo/shell/mongo ./dist-test/bin/mongo
-    cp -L ./bazel-bin/src/mongo/s/mongos ./dist-test/bin/mongos
-    mkdir -p ./dist-test/bin/x509
-    cp -L ./bazel-bin/x509/*.pem ./dist-test/bin/x509/
-    tar -czvf streams-binaries.tgz dist-test/
-    exit 0
-fi
-
 SRC_DIR="$(pwd)"
 LOGS_DIR="${workdir}/parallel_build_logs"
 mkdir -p "$LOGS_DIR"
+
+# Variants that set streams_prebuilt_binaries=true and depend on archive_dist_test reuse the
+# mongod/mongo/mongos binaries that archive_dist_test already built: the "streams build and push"
+# function fetches them into src/dist-test. Everything else compiles below as before.
+if [ "${streams_prebuilt_binaries:-false}" == "true" ] && [ ! -f ./dist-test/bin/mongod ]; then
+    echo "ERROR: streams_prebuilt_binaries=true but ./dist-test/bin/mongod is missing (archive_dist_test fetch failed)" >&2
+    exit 1
+fi
+
+if [ -f ./dist-test/bin/mongod ]; then
+    PREBUILT=1
+else
+    PREBUILT=0
+fi
+
+if [ "$DISTRO" != "amazon2023" ]; then
+    echo "Skipping Docker build for distro: $DISTRO"
+    if [ "$PREBUILT" != "1" ]; then
+        bash "$DIR/bazel_compile.sh"
+        mkdir -p ./dist-test/bin
+        cp -L ./bazel-bin/src/mongo/db/mongod ./dist-test/bin/mongod
+        cp -L ./bazel-bin/src/mongo/shell/mongo ./dist-test/bin/mongo
+        cp -L ./bazel-bin/src/mongo/s/mongos ./dist-test/bin/mongos
+        mkdir -p ./dist-test/bin/x509
+        cp -L ./bazel-bin/x509/*.pem ./dist-test/bin/x509/
+    fi
+    tar -czvf streams-binaries.tgz dist-test/
+    exit 0
+fi
 
 wait_for_job() {
     local pid=$1
@@ -93,7 +108,7 @@ wait_for_job() {
 
 if [ "$DO_BUILD" == "1" ]; then
     # Start bazel and venv first — they don't need the system deps.
-    if [ ! -f "$SRC_DIR/bazel-bin/src/mongo/db/mongod" ]; then
+    if [ "$PREBUILT" != "1" ] && [ ! -f "$SRC_DIR/bazel-bin/src/mongo/db/mongod" ]; then
         cd "$workdir"
         bash "$DIR/bazel_compile.sh" >"$LOGS_DIR/bazel.log" 2>&1 &
         BAZEL_PID=$!
@@ -133,16 +148,22 @@ if [ "$DO_BUILD" == "1" ]; then
     wait_for_job $JSENGINE_PID "JS engine build" "$LOGS_DIR/jsengine.log"
     wait_for_job $VENV_PID "Full venv setup" "$LOGS_DIR/venv.log"
 
-    mkdir -p ./dist-test/bin
-    cp -L ./bazel-bin/src/mongo/db/mongod ./dist-test/bin/mongod
-    cp -L ./bazel-bin/src/mongo/shell/mongo ./dist-test/bin/mongo
-    cp -L ./bazel-bin/src/mongo/s/mongos ./dist-test/bin/mongos
-    mkdir -p ./dist-test/bin/x509
-    cp -L ./bazel-bin/x509/*.pem ./dist-test/bin/x509/
+    if [ "$PREBUILT" == "1" ]; then
+        mkdir -p ./bin
+        cp ./dist-test/bin/mongod ./bin/mongod
+        cp ./dist-test/bin/mongo ./bin/mongo
+    else
+        mkdir -p ./dist-test/bin
+        cp -L ./bazel-bin/src/mongo/db/mongod ./dist-test/bin/mongod
+        cp -L ./bazel-bin/src/mongo/shell/mongo ./dist-test/bin/mongo
+        cp -L ./bazel-bin/src/mongo/s/mongos ./dist-test/bin/mongos
+        mkdir -p ./dist-test/bin/x509
+        cp -L ./bazel-bin/x509/*.pem ./dist-test/bin/x509/
 
-    mkdir -p ./bin
-    cp ./dist-test/bin/mongod ./bin/mongod
-    cp ./dist-test/bin/mongo ./bin/mongo
+        mkdir -p ./bin
+        cp ./dist-test/bin/mongod ./bin/mongod
+        cp ./dist-test/bin/mongo ./bin/mongo
+    fi
 
     # Build docker build args array
     BUILD_ARGS=(--build-arg "BUILD_VERSION=$GITSHA-$TAG_SUFFIX")
