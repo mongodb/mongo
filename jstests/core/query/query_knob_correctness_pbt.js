@@ -92,6 +92,11 @@ const excludeKnobs = [
     "internalQueryMaxMemoryUsageBytesPerOperation",
     // TODO SERVER-131322: remove this exclusion once the resharding invariant (BF-44347) is fixed.
     "internalQueryPlannerUseMultiplannerForSingleSolutions",
+    // TODO SERVER-140683: remove these exclusions once parallel query is stable.
+    "internalQueryEnableParallelQuery",
+    "internalQueryMaxDegreeOfParallelism",
+    "internalQueryParallelQueryMinCollectionSizeBytes",
+    "internalQueryBypassParallelGates",
 ];
 
 const knobSchema = db
