@@ -856,6 +856,9 @@ ChangeStreamUnwindTransactionStage::TransactionOpIterator::_createEndOfTransacti
     // scope.
     if (action == EndOfTransactionAction::kEmitAccountingControlEvent) {
         _endOfTransactionAction = EndOfTransactionAction::kNone;
+        // The control event is emitted for the router to synthesize the user-visible event from; it
+        // bypasses the transform stage, so count it here rather than as a transformed event.
+        change_stream::eventEndOfTransactionControl().add(1);
         return _makeEndOfTransactionControlEvent();
     }
 

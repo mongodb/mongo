@@ -137,6 +137,7 @@ export class ServerStatusMetrics {
         return {
             transformed: eventEot.transformed || 0,
             emitted: eventEot.emitted || 0,
+            control: eventEot.control || 0,
             pbrtBumps: ((cs.endOfTransaction || {}).synthesis || {}).pbrtBumps || 0,
             tracked:
                 (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).tracked || 0,

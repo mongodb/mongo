@@ -154,6 +154,7 @@ auto& kEotLookbackDistanceExceeded = change_stream::endOfTransactionLookbackDist
 auto& kEotRequiredMissingMetadata = change_stream::endOfTransactionRequiredMissingMetadata();
 auto& kEotEventEndOfTransactionTransformed = change_stream::eventEndOfTransactionTransformed();
 auto& kEotEventEndOfTransactionEmitted = change_stream::eventEndOfTransactionEmitted();
+auto& kEotEventEndOfTransactionControl = change_stream::eventEndOfTransactionControl();
 auto& kEotAllowEndOfTransactionGauge = change_stream::endOfTransactionAllowEndOfTransactionGauge();
 
 void incrementFullDocumentMetric(FullDocumentModeEnum mode) {

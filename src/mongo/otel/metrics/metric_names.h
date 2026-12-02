@@ -612,6 +612,8 @@ public:
             "mongodb.serverStatus.metrics.changeStreams.event.endOfTransaction.transformed");
     static constexpr MetricName kChangeStreamEventEndOfTransactionEmitted = MetricNameMaker::make(
         "mongodb.serverStatus.metrics.changeStreams.event.endOfTransaction.emitted");
+    static constexpr MetricName kChangeStreamEventEndOfTransactionControl = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.changeStreams.event.endOfTransaction.control");
     static constexpr MetricName kChangeStreamEndOfTransactionAllowEndOfTransaction =
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.changeStreams.endOfTransaction.allowEndOfTransaction");

@@ -676,6 +676,27 @@ inline otel::metrics::Counter<int64_t>& eventEndOfTransactionTransformed() {
     return counter;
 }
 
+// Shard-server-only: a coordinated (multi-shard) transaction's commit entry is turned into an
+// accounting control event by the unwind stage and shipped to the router, which synthesizes the
+// user-visible event. The control event bypasses the transform stage, so it is counted here rather
+// than by 'transformed'.
+inline otel::metrics::Counter<int64_t>& eventEndOfTransactionControl() {
+    static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
+        otel::metrics::CounterOptions opts{};
+        opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
+            .dottedPath = "changeStreams.event.endOfTransaction.control",
+            .role = ::mongo::ClusterRole{::mongo::ClusterRole::ShardServer},
+        };
+        return otel::metrics::MetricsService::instance().createInt64Counter(
+            otel::metrics::MetricNames::kChangeStreamEventEndOfTransactionControl,
+            "Number of endOfTransaction accounting control events emitted by this shard for a "
+            "coordinated transaction, to be synthesized into a user-visible event on the router.",
+            otel::metrics::MetricUnit::kEvents,
+            opts);
+    }();
+    return counter;
+}
+
 // Router-only: emission is guaranteed once the event survives the user sub-pipeline.
 inline otel::metrics::Counter<int64_t>& eventEndOfTransactionEmitted() {
     static auto& counter = []() -> otel::metrics::Counter<int64_t>& {

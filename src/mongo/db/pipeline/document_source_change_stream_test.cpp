@@ -9906,10 +9906,10 @@ TEST_F(ChangeStreamMetricsTest, EndOfTransactionMetricsRenderPerRole) {
         ASSERT(!eot["requiredMissingMetadata"].eoo());
         // The requiredMissingMetadata counter is process-global and other tests in this binary
         // fail required streams on ineligible transactions, so only its presence is asserted.
-        ASSERT(!changeStreams["event"]
-                    .embeddedObject()["endOfTransaction"]
-                    .embeddedObject()["transformed"]
-                    .eoo());
+        auto eventEot =
+            changeStreams["event"].embeddedObject()["endOfTransaction"].embeddedObject();
+        ASSERT(!eventEot["transformed"].eoo());
+        ASSERT(!eventEot["control"].eoo());
     }
 }
 
@@ -9943,10 +9943,9 @@ TEST_F(ChangeStreamMetricsTest, EndOfTransactionMongodMetricAbsentFromRouterTree
     BSONObj root = bob.obj();
     auto changeStreams = root["metrics"].embeddedObject()["changeStreams"].embeddedObject();
     ASSERT(changeStreams["endOfTransaction"].embeddedObject()["requiredMissingMetadata"].eoo());
-    ASSERT(changeStreams["event"]
-               .embeddedObject()["endOfTransaction"]
-               .embeddedObject()["transformed"]
-               .eoo());
+    auto eventEot = changeStreams["event"].embeddedObject()["endOfTransaction"].embeddedObject();
+    ASSERT(eventEot["transformed"].eoo());
+    ASSERT(eventEot["control"].eoo());
 }
 
 TEST_F(ChangeStreamMetricsTest, RecordChangeEventEmittedDispatchesEndOfTransaction) {
@@ -10119,6 +10118,53 @@ TEST_F(ChangeStreamMetricsTest, RealNoopEndOfTransactionEventsAreCounted) {
     ASSERT_EQ(results[0][DSChangeStream::kOperationTypeField].getString(),
               DSChangeStream::kEndOfTransactionOpType);
     ASSERT_EQ(before + 1,
+              readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.transformed"));
+}
+
+TEST_F(ChangeStreamMetricsTest, CoordinatedCommitAccountingControlEventsAreCounted) {
+    // A coordinated (multi-shard) transaction's commit entry is turned into an accounting control
+    // event by the shard's unwind stage, for the router to synthesize the user-visible event from.
+    // The control event bypasses the transform stage, so only the control counter advances.
+    unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard v2Flag("featureFlagChangeStreamReaderV2", true);
+    unittest::ServerParameterGuard preciseShardTargeting(
+        "featureFlagChangeStreamPreciseShardTargeting", true);
+    ScopedChangeStreamReaderBuilderMock readerBuilder(
+        std::make_unique<ChangeStreamReaderBuilderMock>());
+    ScopedDataToShardsAllocationQueryServiceMock queryServiceMock;
+
+    getExpCtx()->setFromRouter(true);
+
+    const auto spec =
+        BSON(DSChangeStream::kStageName << BSON("showEndOfTransaction" << "whenAvailable"));
+
+    repl::OpTime applyOpsOpTime(Timestamp(99, 1), 1);
+    auto preparedTransaction = makePreparedApplyOpsEntry(nss, applyOpsOpTime);
+    const BSONObj scopes =
+        BSON("shardId" << "shardA"
+                       << "collectionParticipants" << BSON(nss.ns_forTest() << BSON_ARRAY(0 << 1))
+                       << "clusterParticipants" << BSON_ARRAY("shardA" << "shardB"));
+    auto commitEntry = makeCoordinatedCommitEntry(scopes, applyOpsOpTime);
+
+    const long long controlBefore =
+        readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.control");
+    const long long transformedBefore =
+        readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.transformed");
+
+    std::vector<GetNextResult> results =
+        runShardPipeline(this, commitEntry, {preparedTransaction}, spec);
+
+    // The transaction's insert passes through as a regular event, followed by the accounting
+    // control event.
+    ASSERT_EQ(results.size(), 2u);
+    ASSERT_TRUE(results[1].isAdvancedControlDocument());
+    ASSERT_EQ(results[1].getDocument()[DSChangeStream::kOperationTypeField].getString(),
+              DSChangeStream::kEndOfTransactionOpType);
+
+    ASSERT_EQ(controlBefore + 1,
+              readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.control"));
+    // The control event bypasses the transform stage, so the transformed counter does not move.
+    ASSERT_EQ(transformedBefore,
               readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.transformed"));
 }
 

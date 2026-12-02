@@ -281,21 +281,36 @@ describe("endOfTransaction for a sharded transaction", function () {
                 runShardedTransaction(1);
                 insertSentinel("sentinel-1");
 
-                // Metrics are populated at read time: the delta covers the getMores that
+                // Metrics are populated at read time: the deltas cover the getMores that
                 // synthesize and emit the event.
-                const delta = ServerStatusMetrics.withServerStatusMetrics(mongos.getDB(dbA), () => {
-                    const changes = cst.assertNextChangesEqual({
-                        cursor,
-                        expectedChanges: [
-                            expectedInsert(dbA, 1),
-                            {operationType: "endOfTransaction"},
-                            expectedInsert(dbA, "sentinel-1"),
-                        ],
-                    });
-                    assertEndOfTransactionEvent(changes[1], changes[0]);
-                });
+                const routerDelta = ServerStatusMetrics.withServerStatusMetrics(
+                    mongos.getDB(dbA),
+                    () => {
+                        const shardDelta = ServerStatusMetrics.withServerStatusMetricsAcrossCluster(
+                            st.shard0.getDB(dbA),
+                            () => {
+                                const changes = cst.assertNextChangesEqual({
+                                    cursor,
+                                    expectedChanges: [
+                                        expectedInsert(dbA, 1),
+                                        {operationType: "endOfTransaction"},
+                                        expectedInsert(dbA, "sentinel-1"),
+                                    ],
+                                });
+                                assertEndOfTransactionEvent(changes[1], changes[0]);
+                            },
+                        );
+                        // The participant shard emits an accounting control event for the router to
+                        // synthesize the user-visible event from. The control event bypasses the
+                        // shard's transform stage, so 'transformed' stays at zero.
+                        const shardEot =
+                            ServerStatusMetrics.extractEndOfTransactionDelta(shardDelta);
+                        assert.gte(shardEot.control, 1, {shardEot});
+                        assert.eq(shardEot.transformed, 0, {shardEot});
+                    },
+                );
 
-                const eot = ServerStatusMetrics.extractEndOfTransactionDelta(delta);
+                const eot = ServerStatusMetrics.extractEndOfTransactionDelta(routerDelta);
                 assert.gte(eot.emitted, 1, {eot});
                 assert.gte(eot.pbrtBumps, 1, {eot});
                 assert.eq(eot.tracked, 0, {eot});

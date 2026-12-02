@@ -219,11 +219,12 @@ describe("endOfTransaction for a shard-local stream", function () {
                                             assertEndOfTransactionEvent(changes[1]);
                                         },
                                     );
-                                assert.gte(
-                                    ServerStatusMetrics.extractEndOfTransactionDelta(shardDelta)
-                                        .transformed,
-                                    1,
-                                );
+                                const shardEot =
+                                    ServerStatusMetrics.extractEndOfTransactionDelta(shardDelta);
+                                assert.gte(shardEot.transformed, 1, {shardEot});
+                                // A shard-local stream synthesizes the user-visible event directly
+                                // and emits no accounting control event.
+                                assert.eq(shardEot.control, 0, {shardEot});
                             },
                         );
                         const routerEot =
@@ -272,11 +273,12 @@ describe("endOfTransaction for a shard-local stream", function () {
                                             assertEndOfTransactionEvent(changes[1]);
                                         },
                                     );
-                                assert.eq(
-                                    ServerStatusMetrics.extractEndOfTransactionDelta(shardDelta)
-                                        .transformed,
-                                    1,
-                                );
+                                const shardEot =
+                                    ServerStatusMetrics.extractEndOfTransactionDelta(shardDelta);
+                                assert.eq(shardEot.transformed, 1, {shardEot});
+                                // A shard-local stream synthesizes the user-visible event directly
+                                // and emits no accounting control event.
+                                assert.eq(shardEot.control, 0, {shardEot});
                             },
                         );
                         const routerEot =
