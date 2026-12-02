@@ -151,3 +151,6 @@ filters:
   - "multiversion_sanity_check*":
     approvers:
       - 10gen/server-jstest-infra
+  - "*_with_dynamic_parallel_query.yml":
+    approvers:
+      - 10gen/query-execution

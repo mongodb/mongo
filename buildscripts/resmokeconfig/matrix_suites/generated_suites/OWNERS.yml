@@ -25,6 +25,12 @@ filters:
   - "/aggregation_multiversion_fuzzer_last_lts.yml":
     approvers:
       - 10gen/query-optimization
+  - "/concurrency_replication_with_dynamic_parallel_query.yml":
+    approvers:
+      - 10gen/query-execution
+  - "/concurrency_sharded_replication_with_dynamic_parallel_query.yml":
+    approvers:
+      - 10gen/query-execution
   - "/core_ese_gcm.yml":
     approvers:
       - 10gen/server-security
@@ -109,6 +115,9 @@ filters:
   - "/replica_sets_jscore_passthrough_last_lts_old_new_new.yml":
     approvers:
       - 10gen/server-jstest-infra
+  - "/replica_sets_jscore_passthrough_with_dynamic_parallel_query.yml":
+    approvers:
+      - 10gen/query-execution
   - "/replica_sets_kill_primary_jscore_passthrough.yml":
     approvers:
       - 10gen/server-replication-reviewers
@@ -160,6 +169,9 @@ filters:
   - "/sharding_ese_gcm.yml":
     approvers:
       - 10gen/server-catalog-and-routing
+  - "/sharding_jscore_passthrough_with_dynamic_parallel_query.yml":
+    approvers:
+      - 10gen/query-execution
   - "/sharding_last_continuous.yml":
     approvers:
       - 10gen/server-catalog-and-routing

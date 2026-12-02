@@ -1,0 +1,56 @@
+##########################################################
+# THIS IS A GENERATED FILE -- DO NOT MODIFY.
+# IF YOU WISH TO MODIFY THIS SUITE, MODIFY THE CORRESPONDING MATRIX SUITE MAPPING FILE
+# AND REGENERATE THE MATRIX SUITES.
+#
+# matrix suite mapping file: buildscripts/resmokeconfig/matrix_suites/mappings/concurrency_replication_with_dynamic_parallel_query.yml
+# regenerate matrix suites: buildscripts/resmoke.py generate-matrix-suites
+##########################################################
+description:
+  Runs with parallel query forced on, while the RotateParallelQueryParams
+  hook sets new random values for enableParallelQuery, maxDegreeOfParallelism and
+  the exchange worker pool cap on each mongod every few seconds.
+executor:
+  archive:
+    hooks:
+      - RunDBCheckInBackground
+      - CheckReplDBHashInBackground
+      - ValidateCollectionsInBackground
+      - CheckReplDBHash
+      - ValidateCollections
+      - RotateParallelQueryParams
+    tests: true
+  config: {}
+  fixture:
+    class: ReplicaSetFixture
+    mongod_options:
+      oplogSize: 1024
+      set_parameters:
+        enableTestCommands: 1
+        internalQueryBypassParallelGates: true
+        internalQueryEnableParallelQuery: true
+        internalQueryFrameworkControl: trySbeEngine
+        internalQueryMaxDegreeOfParallelism: 2
+        queryAnalysisSamplerConfigurationRefreshSecs: 1
+        queryAnalysisWriterIntervalSecs: 1
+        roleGraphInvalidationIsFatal: 1
+    num_nodes: 3
+  hooks:
+    - class: RunDBCheckInBackground
+    - class: CheckReplDBHashInBackground
+    - class: ValidateCollectionsInBackground
+    - class: CheckReplDBHash
+    - class: ValidateCollections
+    - class: CleanupConcurrencyWorkloads
+    - class: RotateParallelQueryParams
+matrix_suite: true
+selector:
+  exclude_files: null
+  exclude_with_any_tags:
+    - requires_standalone
+    - requires_sharding
+    - does_not_support_dynamic_parallel_query
+  roots:
+    - jstests/concurrency/fsm_workloads/**/*.js
+    - src/mongo/db/modules/*/jstests/concurrency/fsm_workloads/*.js
+test_kind: fsm_workload_test

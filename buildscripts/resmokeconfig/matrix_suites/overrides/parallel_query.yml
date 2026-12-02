@@ -1,0 +1,33 @@
+### Overrides for suites that run with the RotateParallelQueryParams hook ###
+
+# Enable parallel query and skip the parallelism planner's collection size and cost gates
+- name: force_parallel_query
+  value:
+    executor:
+      fixture:
+        mongod_options:
+          set_parameters:
+            internalQueryEnableParallelQuery: true
+            internalQueryBypassParallelGates: true
+            internalQueryMaxDegreeOfParallelism: 2
+            internalQueryFrameworkControl: trySbeEngine
+
+# Used with 'extends', so that the hook is appended to the base suite's hooks.
+- name: rotate_parallel_query_params_hook
+  value:
+    executor:
+      hooks:
+        - class: RotateParallelQueryParams
+
+- name: rotate_parallel_query_params_archive_hook
+  value:
+    executor:
+      archive:
+        hooks:
+          - RotateParallelQueryParams
+
+# Tests that set the parallel query parameters themselves, which the hook would overwrite.
+- name: exclude_dynamic_parallel_query_incompatible
+  value:
+    exclude_with_any_tags:
+      - does_not_support_dynamic_parallel_query

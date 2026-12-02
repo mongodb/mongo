@@ -1,0 +1,10 @@
+base_suite: concurrency_replication
+description: >-
+  Runs with parallel query forced on, while the RotateParallelQueryParams hook sets new random values for enableParallelQuery, maxDegreeOfParallelism and the exchange worker pool cap on each mongod every few seconds.
+overrides:
+  - "parallel_query.force_parallel_query"
+excludes:
+  - "parallel_query.exclude_dynamic_parallel_query_incompatible"
+extends:
+  - "parallel_query.rotate_parallel_query_params_hook"
+  - "parallel_query.rotate_parallel_query_params_archive_hook"

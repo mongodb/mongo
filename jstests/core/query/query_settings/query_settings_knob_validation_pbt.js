@@ -22,6 +22,9 @@
  *   # The config fuzzer re-sets internalQueryStatsSampleRate at runtime, which races the exact
  *   # knob-value assertions in explain output.
  *   does_not_support_config_fuzzer,
+ *   # The RotateParallelQueryParams hook re-sets maxDegreeOfParallelism at runtime, which races the
+ *   # exact knob-value assertions in explain output.
+ *   does_not_support_dynamic_parallel_query,
  *   requires_fcv_90,
  * ]
  */
