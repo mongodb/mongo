@@ -48,6 +48,8 @@ public:
         uint64_t batchBytes = 0;
         // Total number of ops across `ops` and `derivedOps`.
         uint64_t batchOpCount = 0;
+        // Cumulative byte size of the original oplog entries as received, before routing.
+        uint64_t receivedBytes = 0;
         // Worker results are visible after remainingWorkers reaches zero.
         std::shared_ptr<std::vector<WorkerMultikeyPathInfo>> multikeyMetadata;
         std::chrono::steady_clock::time_point constructionTime;

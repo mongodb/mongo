@@ -896,6 +896,10 @@ public:
         "mongodb.serverStatus.metrics.repl.pipelinedApply.advancerMultikeyMicros");
     static constexpr MetricName kPipelinedApplyBatchPublishMicros = MetricNameMaker::make(
         "mongodb.serverStatus.metrics.repl.pipelinedApply.batchPublishMicros");
+    static constexpr MetricName kPipelinedApplyOpsReceived =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.repl.pipelinedApply.opsReceived");
+    static constexpr MetricName kPipelinedApplyReceivedBytesApplied = MetricNameMaker::make(
+        "mongodb.serverStatus.metrics.repl.pipelinedApply.receivedBytesApplied");
 
 
     // DB Integration & Observability Team Metrics

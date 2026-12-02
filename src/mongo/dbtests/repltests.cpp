@@ -274,13 +274,15 @@ protected:
                     ClientLock clientLock(_opCtx.getClient());
                     shard_role_details::releaseAndReplaceRecoveryUnit(&_opCtx, clientLock);
                 }
-                uassertStatusOK(
-                    OplogApplierUtils::applyOplogBatchCommon(&_opCtx,
-                                                             ops,
-                                                             getOplogApplicationMode(),
-                                                             true,
-                                                             true,
-                                                             &applyOplogEntryOrGroupedInserts));
+                auto apply = [](OperationContext* applyOpCtx,
+                                const OplogEntryOrGroupedInserts& entryOrGroupedInserts,
+                                OplogApplication::Mode applyMode,
+                                bool applyIsDataConsistent) {
+                    return applyOplogEntryOrGroupedInserts(
+                        applyOpCtx, entryOrGroupedInserts, applyMode, applyIsDataConsistent);
+                };
+                uassertStatusOK(OplogApplierUtils::applyOplogBatchCommon(
+                    &_opCtx, ops, getOplogApplicationMode(), true, true, apply));
             } else {
                 auto coll = acquireCollection(&_opCtx,
                                               {nss(),

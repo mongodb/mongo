@@ -22,6 +22,7 @@
 #include "mongo/db/replication_state_transition_lock_guard.h"
 #include "mongo/executor/task_executor.h"
 #include "mongo/util/concurrency/thread_pool.h"
+#include "mongo/util/functional.h"
 #include "mongo/util/modules.h"
 
 #include <vector>
@@ -143,12 +144,25 @@ protected:
 };
 
 /**
- * Applies either a single oplog entry or a set of grouped insert operations.
+ * Increments the repl.apply.ops counter by 'n'.
  */
-Status applyOplogEntryOrGroupedInserts(OperationContext* opCtx,
-                                       const OplogEntryOrGroupedInserts& entryOrGroupedInserts,
-                                       OplogApplication::Mode oplogApplicationMode,
-                                       bool isDataConsistent);
+void incrementReplApplyOps(int64_t n);
+
+/**
+ * Returns the current value of the repl.apply.ops counter.
+ */
+int64_t getReplApplyOpsCount();
+
+/**
+ * Applies either a single oplog entry or a set of grouped insert operations.
+ * Count each log op application as a separate operation, for reporting purposes
+ */
+Status applyOplogEntryOrGroupedInserts(
+    OperationContext* opCtx,
+    const OplogEntryOrGroupedInserts& entryOrGroupedInserts,
+    OplogApplication::Mode oplogApplicationMode,
+    bool isDataConsistent,
+    boost::optional<IncrementOpsAppliedStatsFn> incrementOpsAppliedStatsFn = boost::none);
 
 /**
  * Blocks while the 'pauseBatchApplicationBeforeCompletion' fail point is enabled, after a batch's

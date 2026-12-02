@@ -80,10 +80,27 @@ struct PipelinedApplyOtelMetricHandles {
 
     Counter<int64_t>& lastAppliedAdvancements = MetricsService::instance().createInt64Counter(
         MetricNames::kPipelinedApplyLastAppliedAdvancements,
-        "Times the advancer published a new lastApplied",
+        "Times the advancer published a new lastApplied. Analogous to repl.apply.batches.num, but "
+        "only counts successfully published batches.",
         MetricUnit::kCount,
         {.serverStatusOptions =
              ServerStatusOptions{.dottedPath = "repl.pipelinedApply.lastAppliedAdvancements"}});
+
+    Counter<int64_t>& opsReceived = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyOpsReceived,
+        "Number of ops received from the oplog batcher using POA, before routing. Analogous to "
+        "repl.apply.batchSize.",
+        MetricUnit::kOperations,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.opsReceived"}});
+
+    Counter<int64_t>& receivedBytesApplied = MetricsService::instance().createInt64Counter(
+        MetricNames::kPipelinedApplyReceivedBytesApplied,
+        "Cumulative bytes of received oplog entries applied using POA, excluding derived ops, "
+        "before routing. Analogous to repl.apply.bytes.",
+        MetricUnit::kBytes,
+        {.serverStatusOptions =
+             ServerStatusOptions{.dottedPath = "repl.pipelinedApply.receivedBytesApplied"}});
 
     Histogram<int64_t>& batchPublishMicros = MetricsService::instance().createInt64Histogram(
         MetricNames::kPipelinedApplyBatchPublishMicros,
@@ -221,6 +238,18 @@ void PipelinedApplyOtelMetrics::addLastAppliedAdvancements(int64_t n) {
     if (!MetricHandles())
         return;
     MetricHandles()->lastAppliedAdvancements.add(n);
+}
+
+void PipelinedApplyOtelMetrics::addOpsReceived(int64_t n) {
+    if (!MetricHandles())
+        return;
+    MetricHandles()->opsReceived.add(n);
+}
+
+void PipelinedApplyOtelMetrics::addReceivedBytesApplied(int64_t n) {
+    if (!MetricHandles())
+        return;
+    MetricHandles()->receivedBytesApplied.add(n);
 }
 
 void PipelinedApplyOtelMetrics::recordBatchPublishDelta(std::chrono::steady_clock::duration d) {

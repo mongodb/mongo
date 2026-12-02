@@ -193,6 +193,7 @@ void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
         }
 
         const auto numOpsInBatch = batch.count();
+        PipelinedApplyOtelMetrics::addOpsReceived(static_cast<int64_t>(numOpsInBatch));
         try {
             // Resize before dispatch so validation buffers use the current worker count.
             _workerPool.resizeWorkers(getThreadCountForReplWorkerPool());
@@ -302,6 +303,10 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
     // validate from running while the batch is in-flight.
     batch.validateLock = std::make_unique<collection_validation::BatchValidationLock>(
         cc().getServiceContext(), opCtx);
+
+    for (const auto& op : batch.ops) {
+        batch.receivedBytes += op.getRawObjSizeBytes();
+    }
 
     // Writer vectors hold pointers to entries owned by batch.ops and batch.derivedOps.
     std::vector<std::vector<ApplierOperation>> writerVectors(numWorkers);
@@ -431,6 +436,7 @@ void PipelinedOplogApplier::_publishBatch(
     auto _ = PipelinedApplyOtelMetrics::Timers::advancerPublishMicros();
     _replCoord->setMyLastAppliedOpTimeAndWallTimeForward(batch.lastOpTime);
     PipelinedApplyOtelMetrics::addLastAppliedAdvancements(1);
+    PipelinedApplyOtelMetrics::addReceivedBytesApplied(static_cast<int64_t>(batch.receivedBytes));
     signalOplogWaiters();
 }
 
@@ -462,6 +468,21 @@ Status applyWorkItem(OperationContext* opCtx,
     // stable checkpoint and replays from there, so there is never a window where its data is
     // inconsistent with the ops being applied. As a result, we hardcode isDataConsistent to true.
     const bool isDataConsistent = true;
+    const IncrementOpsAppliedStatsFn incrementOpsAppliedStats = [](int64_t count) {
+        incrementReplApplyOps(count);
+        PipelinedApplyOtelMetrics::addOpsAppliedByWorkers(count);
+    };
+    const auto applyOplogEntryOrGroupedInsertsWithMetrics =
+        [&incrementOpsAppliedStats](OperationContext* applyOpCtx,
+                                    const OplogEntryOrGroupedInserts& entryOrGroupedInserts,
+                                    OplogApplication::Mode applyMode,
+                                    bool applyIsDataConsistent) {
+            return applyOplogEntryOrGroupedInserts(applyOpCtx,
+                                                   entryOrGroupedInserts,
+                                                   applyMode,
+                                                   applyIsDataConsistent,
+                                                   incrementOpsAppliedStats);
+        };
     const auto status = [&] {
         auto _ = PipelinedApplyOtelMetrics::Timers::workerApplyMicros();
         return OplogApplierUtils::applyOplogBatchCommon(
@@ -470,11 +491,11 @@ Status applyWorkItem(OperationContext* opCtx,
             options.mode,
             options.allowNamespaceNotFoundErrorsOnCrudOps,
             isDataConsistent,
-            &applyOplogEntryOrGroupedInserts);
+            applyOplogEntryOrGroupedInsertsWithMetrics,
+            incrementOpsAppliedStats);
     }();
     if (status.isOK()) {
         *multikeyPathInfo = tracker.getMultikeyPathInfo();
-        PipelinedApplyOtelMetrics::addOpsAppliedByWorkers(item.ops.size());
     }
     return status;
 }

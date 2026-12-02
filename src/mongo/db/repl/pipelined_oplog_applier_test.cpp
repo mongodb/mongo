@@ -4918,8 +4918,9 @@ TEST_F(PipelinedWorkItemTest, OpsAppliedByWorkersCounterIncrementsPerAppliedOp) 
         return;
     }
     otel::metrics::OtelMetricsCapturer capturer;
-    const int64_t before =
+    const int64_t poaBefore =
         capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyOpsAppliedByWorkers);
+    const int64_t classicBefore = getReplApplyOpsCount();
 
     createCollectionWithUuid(_opCtx.get(), kNss);
     const auto options = secondaryOptions();
@@ -4940,9 +4941,11 @@ TEST_F(PipelinedWorkItemTest, OpsAppliedByWorkersCounterIncrementsPerAppliedOp) 
         makeItem({insertOp(kNss, BSON("_id" << 2)), deleteOp(kNss, BSON("_id" << 1))}).item,
         &secondMultikey));
 
-    const int64_t after =
+    const int64_t poaAfter =
         capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyOpsAppliedByWorkers);
-    ASSERT_EQ(after - before, 5);
+    const int64_t classicAfter = getReplApplyOpsCount();
+    ASSERT_EQ(poaAfter - poaBefore, 5);
+    ASSERT_EQ(classicAfter - classicBefore, 5);
 }
 
 TEST_F(PipelinedOplogApplierRunTest, OpsDispatchedCounterCountsEveryOpInEveryBatch) {
@@ -5365,6 +5368,111 @@ TEST_F(PipelinedOplogApplierRunTest, OversizedBatchBlocksSerializedDispatchUntil
     ASSERT_EQ(ReplicationCoordinator::get(serviceContext)->getMyLastAppliedOpTime(),
               serialized.getOpTime());
     assertCollectionContainsExactly(kNss, {BSON("_id" << 0)});
+}
+
+TEST_F(PipelinedOplogApplierRunTest, OpsReceivedCounterCountsEveryOpInEveryBatch) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    otel::metrics::OtelMetricsCapturer capturer;
+    const int64_t before =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyOpsReceived);
+
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    setServerParameter("replBatchLimitOperations", 8);
+
+    std::vector<OplogEntry> ops;
+    for (int i = 0; i < 25; ++i) {
+        ops.push_back(insertOp(kNss, BSON("_id" << i)));
+    }
+    applyThroughBuffer(ops);
+
+    const int64_t after =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyOpsReceived);
+    ASSERT_EQ(after - before, 25);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, OpsReceivedCounterCountsApplyOpsEntryAsOneOp) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    otel::metrics::OtelMetricsCapturer capturer;
+    const int64_t before =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyOpsReceived);
+
+    auto uuid = createCollectionWithUuid(_opCtx.get(), kNss);
+    applyThroughBuffer({applyOpsInsertingOp(kNss, uuid, {BSON("_id" << 0), BSON("_id" << 1)})});
+
+    const int64_t after =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyOpsReceived);
+    ASSERT_EQ(after - before, 1);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, ReceivedBytesAppliedOnlyAdvancesOnPublish) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    otel::metrics::OtelMetricsCapturer capturer;
+    const auto readReceivedBytes = [&] {
+        return capturer.readInt64Counter(
+            otel::metrics::MetricNames::kPipelinedApplyReceivedBytesApplied);
+    };
+    const int64_t before = readReceivedBytes();
+
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    auto op = insertOp(kNss, BSON("_id" << 0));
+    {
+        FailPointEnableBlock publishing("hangBeforePipelinedApplierPublish");
+        pushToBuffer({op});
+        startApplier();
+        publishing.wait();
+        ASSERT_EQ(readReceivedBytes(), before);
+    }
+    finishApplier();
+    assertPublished(op);
+    ASSERT_EQ(readReceivedBytes() - before, static_cast<int64_t>(op.getRawObjSizeBytes()));
+}
+
+TEST_F(PipelinedOplogApplierRunTest, ReceivedBytesAppliedCountsEveryOpInEveryBatch) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    otel::metrics::OtelMetricsCapturer capturer;
+    const int64_t before =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyReceivedBytesApplied);
+
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    setServerParameter("replBatchLimitOperations", 8);
+
+    std::vector<OplogEntry> ops;
+    int64_t expectedBytes = 0;
+    for (int i = 0; i < 25; ++i) {
+        auto op = insertOp(kNss, BSON("_id" << i));
+        expectedBytes += op.getRawObjSizeBytes();
+        ops.push_back(std::move(op));
+    }
+    applyThroughBuffer(ops);
+
+    const int64_t after =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyReceivedBytesApplied);
+    ASSERT_EQ(after - before, expectedBytes);
+}
+
+TEST_F(PipelinedOplogApplierRunTest, ReceivedBytesAppliedCountsApplyOpsEntryNotItsInnerOps) {
+    if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        return;
+    }
+    otel::metrics::OtelMetricsCapturer capturer;
+    const int64_t before =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyReceivedBytesApplied);
+
+    auto uuid = createCollectionWithUuid(_opCtx.get(), kNss);
+    auto applyOps = applyOpsInsertingOp(kNss, uuid, {BSON("_id" << 0), BSON("_id" << 1)});
+    applyThroughBuffer({applyOps});
+
+    const int64_t after =
+        capturer.readInt64Counter(otel::metrics::MetricNames::kPipelinedApplyReceivedBytesApplied);
+    ASSERT_EQ(after - before, applyOps.getRawObjSizeBytes());
 }
 
 }  // namespace

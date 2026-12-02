@@ -74,6 +74,12 @@ public:
     /** Records that the advancer published a new lastApplied `n` more times. */
     static void addLastAppliedAdvancements(int64_t n);
 
+    /** Records that `n` ops were received from the oplog batcher. */
+    static void addOpsReceived(int64_t n);
+
+    /** Records that `n` serialized bytes of received oplog entries were applied successfully. */
+    static void addReceivedBytesApplied(int64_t n);
+
     /** Records the amount of time between a batch's creation and it's publication. */
     static void recordBatchPublishDelta(std::chrono::steady_clock::duration d);
 

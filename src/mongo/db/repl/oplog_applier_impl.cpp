@@ -20,6 +20,7 @@
 #include "mongo/db/repl/initial_sync/initial_syncer.h"
 #include "mongo/db/repl/internode_validation_hash_utils.h"
 #include "mongo/db/repl/member_state.h"
+#include "mongo/db/repl/oplog.h"
 #include "mongo/db/repl/oplog_applier_batcher.h"
 #include "mongo/db/repl/oplog_applier_dispatch.h"
 #include "mongo/db/repl/oplog_applier_utils.h"
@@ -747,10 +748,20 @@ void OplogApplierImpl::fillWriterVectors_forTest(
     _fillWriterVectors(opCtx, ops, writerVectors, derivedOps);
 }
 
-Status applyOplogEntryOrGroupedInserts(OperationContext* opCtx,
-                                       const OplogEntryOrGroupedInserts& entryOrGroupedInserts,
-                                       OplogApplication::Mode oplogApplicationMode,
-                                       const bool isDataConsistent) {
+void incrementReplApplyOps(int64_t n) {
+    opsAppliedStats.increment(n);
+}
+
+int64_t getReplApplyOpsCount() {
+    return opsAppliedStats.get();
+}
+
+Status applyOplogEntryOrGroupedInserts(
+    OperationContext* opCtx,
+    const OplogEntryOrGroupedInserts& entryOrGroupedInserts,
+    OplogApplication::Mode oplogApplicationMode,
+    const bool isDataConsistent,
+    boost::optional<IncrementOpsAppliedStatsFn> incrementOpsAppliedStatsFn) {
     // Applying an Oplog batch is crucial to the stability of the Replica Set. We
     // mark it as having Immediate priority so that it skips waiting for ticket
     // acquisition and flow control.
@@ -761,12 +772,6 @@ Status applyOplogEntryOrGroupedInserts(OperationContext* opCtx,
     // due to doing things like stashTransactionResources. So we restore the necessary states
     // here every time before applying a new entry or grouped inserts.
     _setOplogApplicationWorkerOpCtxStates(opCtx);
-
-    // Count each log op application as a separate operation, for reporting purposes
-
-    auto incrementOpsAppliedStats = [](int64_t n) {
-        opsAppliedStats.increment(n);
-    };
 
     auto& clockSource = opCtx->fastClockSource();
     auto applyStartTime = clockSource.now();
@@ -779,12 +784,14 @@ Status applyOplogEntryOrGroupedInserts(OperationContext* opCtx,
         hangAfterRecordingOpApplicationStartTime.pauseWhileSet();
     }
 
-    auto status = OplogApplierUtils::applyOplogEntryOrGroupedInsertsCommon(opCtx,
-                                                                           entryOrGroupedInserts,
-                                                                           oplogApplicationMode,
-                                                                           isDataConsistent,
-                                                                           incrementOpsAppliedStats,
-                                                                           &replOpCounters());
+    auto status = OplogApplierUtils::applyOplogEntryOrGroupedInsertsCommon(
+        opCtx,
+        entryOrGroupedInserts,
+        oplogApplicationMode,
+        isDataConsistent,
+        incrementOpsAppliedStatsFn.value_or(
+            [](int64_t value) { opsAppliedStats.increment(value); }),
+        &replOpCounters());
 
     auto op = entryOrGroupedInserts.getOp();
     if (op->getOpType() == OpTypeEnum::kKeyMaterial) {
@@ -845,7 +852,13 @@ Status OplogApplierImpl::applyOplogBatchPerWorker(OperationContext* opCtx,
             getOptions().mode,
             getOptions().allowNamespaceNotFoundErrorsOnCrudOps,
             isDataConsistent,
-            &applyOplogEntryOrGroupedInserts,
+            [](OperationContext* applyOpCtx,
+               const OplogEntryOrGroupedInserts& entryOrGroupedInserts,
+               OplogApplication::Mode applyMode,
+               bool applyIsDataConsistent) {
+                return applyOplogEntryOrGroupedInserts(
+                    applyOpCtx, entryOrGroupedInserts, applyMode, applyIsDataConsistent);
+            },
             [](int64_t n) { opsAppliedStats.increment(n); });
         if (!status.isOK())
             return status;
