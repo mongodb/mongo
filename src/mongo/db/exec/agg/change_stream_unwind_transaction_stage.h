@@ -56,9 +56,9 @@ enum class EndOfTransactionMode {
  * every TransactionOpIterator.
  */
 struct EndOfTransactionOptions {
-    // How the stream synthesizes endOfTransaction events, resolved from the feature flags and the
-    // 'allowEndOfTransaction' server parameter.
-    change_stream::EndOfTransactionBehavior behavior;
+    // Whether the stream synthesizes endOfTransaction events, resolved from the feature flag, the
+    // 'allowEndOfTransaction' server parameter and the stream's opt-in.
+    bool synthesisEnabled;
     // The stream's resolved 'showEndOfTransaction' mode.
     EndOfTransactionMode mode;
     // Whether the stream is router-bound (as opposed to a shard-local stream, which runs entirely
@@ -306,10 +306,9 @@ private:
         // token.
         const int _changeStreamTokenVersion;
 
-        // How this iterator synthesizes endOfTransaction events, resolved once when the stage was
-        // created. A 'kNew' event uses the reserved 'kEndOfTransactionTxnOpIndex' rather than the
-        // index after the last operation, so that the legacy path's tokens stay unchanged.
-        const change_stream::EndOfTransactionBehavior _endOfTransactionBehavior;
+        // Whether this iterator synthesizes endOfTransaction events, resolved once when the stage
+        // was created. A synthesized event uses the reserved 'kEndOfTransactionTxnOpIndex'.
+        const bool _eotSynthesisEnabled;
 
         // Set of affected namespaces. Only needed if we need endOfTransaction.
         absl::flat_hash_set<NamespaceString> _affectedNamespaces;

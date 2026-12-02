@@ -370,8 +370,6 @@ std::unique_ptr<MatchExpression> buildTransactionFilter(
     }
 
     auto applyOpsFilter = applyOpsBuilder.obj();
-    auto endOfTransactionFilter = BSON("op" << "n"
-                                            << "o2.endOfTransaction" << nsMatch.firstElement());
     auto commitTransactionFilter = BSON("op" << "c"
                                              << "o.commitTransaction" << 1);
     // A coordinated transaction's commit entries carry the 'endOfTransactionScopes' accounting
@@ -381,16 +379,10 @@ std::unique_ptr<MatchExpression> buildTransactionFilter(
         BSON("op" << "c" << "o.commitTransaction" << 1 << "o.endOfTransactionScopes"
                   << BSON("$exists" << true));
 
-    // The legacy endOfTransaction path writes a real 'o2.endOfTransaction' oplog entry for sharded
-    // transactions, which must be matched here so that its namespace is filtered. Only the
-    // 'featureFlagEndOfTransactionChangeEventSynthesis' path (kNew) synthesizes the event from
-    // applyOps instead, so the predicate is omitted only for that behavior.
-    // TODO SERVER-138462 Remove feature flag for legacy endOfTransaction behavior.
-    const bool legacyEndOfTransaction = change_stream::determineEndOfTransactionBehavior(expCtx) !=
-        change_stream::EndOfTransactionBehavior::kNew;
-    auto transactionFilterBson = legacyEndOfTransaction
-        ? BSON(OR(applyOpsFilter, endOfTransactionFilter, commitTransactionFilter))
-        : BSON(OR(applyOpsFilter, commitTransactionFilter));
+    // The endOfTransaction event is synthesized from 'applyOps' / commit accounting metadata rather
+    // than written as a real 'o2.endOfTransaction' oplog entry, so the transaction filter matches
+    // only 'applyOps' and 'commitTransaction' entries.
+    auto transactionFilterBson = BSON(OR(applyOpsFilter, commitTransactionFilter));
 
     auto transactionFilter = MatchExpressionParser::parseAndNormalize(
         backingBsonObjs.emplace_back(std::move(transactionFilterBson)), expCtx);

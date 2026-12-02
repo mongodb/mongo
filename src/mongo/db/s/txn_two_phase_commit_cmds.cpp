@@ -211,11 +211,9 @@ public:
             Response response;
             response.setPrepareTimestamp(std::move(prepareTimestamp));
             // The affected namespaces are consumed by the coordinator to build the end-of-
-            // transaction accounting metadata. Include them when either the legacy end-of-
-            // transaction feature or the new synthesis write path is enabled.
-            if (feature_flags::gFeatureFlagEndOfTransactionChangeEvent.isEnabled(
-                    serverGlobalParams.featureCompatibility.acquireFCVSnapshot()) ||
-                isEndOfTransactionWritePathEnabled()) {
+            // transaction accounting metadata, so include them when the synthesis write path is
+            // enabled.
+            if (isEndOfTransactionWritePathEnabled()) {
                 std::vector<NamespaceString> namespaces;
                 namespaces.reserve(affectedNamespaces.size());
                 std::move(affectedNamespaces.begin(),

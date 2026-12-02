@@ -398,11 +398,14 @@ provenance values: "reshardCollection", "moveCollection", "unshardCollection", "
 
 #### `endOfTransaction`
 
-- Triggered by: A noop oplog entry written at the commit of each multi-document transaction when the
-  featureFlagEndOfTransactionChangeEvent feature flag is enabled. The event signals the end of a
-  transaction's changes within the stream.
-- Requirements: showExpandedEvents=true and the featureFlagEndOfTransactionChangeEvent feature flag
-  must be enabled.
+- Triggered by: A synthesized event emitted at the end of each multi-document transaction. For an
+  unprepared transaction on a replica set or single shard, the event is synthesized from the
+  transaction's applyOps entries; for a coordinated (multi-shard) transaction it is synthesized from
+  the commit accounting metadata. The event signals the end of a transaction's changes within the
+  stream.
+- Requirements: the featureFlagEndOfTransactionChangeEventSynthesis feature flag and the
+  allowEndOfTransaction server parameter must be enabled, and the stream must opt in via
+  showEndOfTransaction.
 - Topologies: Replica set and sharded cluster.
 
 Fields:

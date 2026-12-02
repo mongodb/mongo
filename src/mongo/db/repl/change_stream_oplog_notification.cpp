@@ -242,19 +242,6 @@ void notifyChangeStreamsOnPlacementHistoryMetadataChanged(
         "PlacementHistoryMetadataChangedWritesOplog");
 }
 
-void notifyChangeStreamOnEndOfTransaction(OperationContext* opCtx,
-                                          const LogicalSessionId& lsid,
-                                          const TxnNumber& txnNumber,
-                                          const std::vector<NamespaceString>& affectedNamespaces) {
-    repl::MutableOplogEntry oplogEntry =
-        change_stream::createEndOfTransactionOplogEntry(lsid,
-                                                        txnNumber,
-                                                        affectedNamespaces,
-                                                        repl::OpTime().getTimestamp(),
-                                                        opCtx->fastClockSource().now());
-    insertNotificationOplogEntries(opCtx, {std::move(oplogEntry)}, "EndOfTransactionWritesOplog");
-}
-
 std::vector<repl::MutableOplogEntry> buildMoveChunkOplogEntries(
     OperationContext* opCtx,
     const NamespaceString& collName,

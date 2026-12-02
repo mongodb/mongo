@@ -1143,36 +1143,6 @@ TEST_F(TransactionCoordinatorDriverTest, MetadataRejectionLogIsSuppressedWithinT
     }
 }
 
-TEST_F(TransactionCoordinatorDriverTest, SendPrepareToShardsCollectsAffectedNamespaces) {
-    const auto timestamp = Timestamp(1, 1);
-
-    txn::AsyncWorkScheduler aws(getServiceContext());
-    auto future = txn::sendPrepare(getServiceContext(),
-                                   aws,
-                                   _lsid,
-                                   _txnNumberAndRetryCounter,
-                                   APIParameters(),
-                                   kTwoShardIdList);
-
-    assertCommandSentAndRespondWith(
-        PrepareTransaction::kCommandName,
-        makePrepareOkResponse(timestamp,
-                              {NamespaceString::createNamespaceString_forTest("db1.coll1"),
-                               NamespaceString::createNamespaceString_forTest("db2.coll2")}),
-        defaultMajorityWriteConcernDoNotUse());
-    assertCommandSentAndRespondWith(
-        PrepareTransaction::kCommandName,
-        makePrepareOkResponse(timestamp,
-                              {NamespaceString::createNamespaceString_forTest("db1.coll2"),
-                               NamespaceString::createNamespaceString_forTest("db2.coll1")}),
-        defaultMajorityWriteConcernDoNotUse());
-
-    auto response = future.get();
-    ASSERT_EQUALS(txn::CommitDecision::kCommit, response.decision().getDecision());
-    StringSet expectedAffectedNamespaces{"db1.coll1", "db1.coll2", "db2.coll1", "db2.coll2"};
-    ASSERT_EQUALS(expectedAffectedNamespaces, toStringSet(response.releaseAffectedNamespaces()));
-}
-
 TEST_F(TransactionCoordinatorDriverTest, SendPrepareCollectsEndOfTransactionMetadata) {
     // The accounting metadata is only collected on the new synthesis write path, which is gated by
     // the synthesis feature flag and the kill switch; the legacy feature flag stays disabled.
@@ -1538,8 +1508,7 @@ protected:
         TxnNumberAndRetryCounter expectedTxnNumberAndRetryCounter,
         std::vector<ShardId> expectedParticipants,
         boost::optional<txn::CommitDecision> expectedDecision = boost::none,
-        boost::optional<Timestamp> expectedCommitTimestamp = boost::none,
-        boost::optional<std::vector<NamespaceString>> expectedAffectedNamespaces = boost::none) {
+        boost::optional<Timestamp> expectedCommitTimestamp = boost::none) {
         ASSERT(doc.getId().getSessionId());
         ASSERT_EQUALS(*doc.getId().getSessionId(), expectedLsid);
         ASSERT(doc.getId().getTxnNumber());
@@ -1555,13 +1524,6 @@ protected:
             ASSERT(*expectedDecision == decision->getDecision());
         } else {
             ASSERT(!decision);
-        }
-
-        ASSERT_EQUALS(expectedAffectedNamespaces.has_value(),
-                      doc.getAffectedNamespaces().has_value());
-        if (expectedAffectedNamespaces) {
-            ASSERT_EQUALS(toStringSet(*expectedAffectedNamespaces),
-                          toStringSet(*doc.getAffectedNamespaces()));
         }
 
         if (expectedCommitTimestamp) {
@@ -1626,7 +1588,6 @@ TEST_F(TransactionCoordinatorDriverPersistenceTest,
             decision.setCommitTimestamp(_commitTimestamp);
             return decision;
         }(),
-        kDummyAffectedNamespaces,
         metadata)
         .get();
 
@@ -1675,7 +1636,6 @@ TEST_F(TransactionCoordinatorDriverPersistenceTest,
             decision.setCommitTimestamp(_commitTimestamp);
             return decision;
         }(),
-        kDummyAffectedNamespaces,
         metadata)
         .get();
 
@@ -1703,7 +1663,6 @@ TEST_F(TransactionCoordinatorDriverPersistenceTest,
             decision.setCommitTimestamp(_commitTimestamp);
             return decision;
         }(),
-        kDummyAffectedNamespaces,
         noMetadata)
         .get();
 
@@ -1789,17 +1748,11 @@ TEST_F(TransactionCoordinatorDriverPersistenceTest,
 
     {
         FailPointEnableBlock failpoint("hangBeforeWritingDecision");
-        future = txn::persistDecision(
-            *_aws,
-            _lsid,
-            _txnNumberAndRetryCounter,
-            _participants,
-            [&] {
-                txn::CoordinatorCommitDecision decision(txn::CommitDecision::kCommit);
-                decision.setCommitTimestamp(_commitTimestamp);
-                return decision;
-            }(),
-            kDummyAffectedNamespaces);
+        future = txn::persistDecision(*_aws, _lsid, _txnNumberAndRetryCounter, _participants, [&] {
+            txn::CoordinatorCommitDecision decision(txn::CommitDecision::kCommit);
+            decision.setCommitTimestamp(_commitTimestamp);
+            return decision;
+        }());
         failpoint.wait();
         _aws->shutdown({ErrorCodes::TransactionCoordinatorSteppingDown, "Shutdown for test"});
     }
@@ -1867,17 +1820,16 @@ TEST_F(TransactionCoordinatorDriverPersistenceTest,
 
     // Delete the document for the first transaction and check that only the second transaction's
     // document still exists.
-    txn::persistDecision(
-        *_aws,
-        _lsid,
-        txnNumberAndRetryCounter1,
-        _participants,
-        [&] {
-            txn::CoordinatorCommitDecision decision(txn::CommitDecision::kAbort);
-            decision.setAbortStatus(Status(ErrorCodes::NoSuchTransaction, "Test abort error"));
-            return decision;
-        }(),
-        kDummyAffectedNamespaces)
+    txn::persistDecision(*_aws,
+                         _lsid,
+                         txnNumberAndRetryCounter1,
+                         _participants,
+                         [&] {
+                             txn::CoordinatorCommitDecision decision(txn::CommitDecision::kAbort);
+                             decision.setAbortStatus(
+                                 Status(ErrorCodes::NoSuchTransaction, "Test abort error"));
+                             return decision;
+                         }())
         .get();
     txn::deleteCoordinatorDoc(*_aws, _lsid, txnNumberAndRetryCounter1).get();
 
@@ -1904,17 +1856,16 @@ TEST_F(
 
     // Delete the document for the first transaction and check that only the second transaction's
     // document still exists.
-    txn::persistDecision(
-        *_aws,
-        _lsid,
-        txnNumberAndRetryCounter1,
-        _participants,
-        [&] {
-            txn::CoordinatorCommitDecision decision(txn::CommitDecision::kAbort);
-            decision.setAbortStatus(Status(ErrorCodes::NoSuchTransaction, "Test abort error"));
-            return decision;
-        }(),
-        kDummyAffectedNamespaces)
+    txn::persistDecision(*_aws,
+                         _lsid,
+                         txnNumberAndRetryCounter1,
+                         _participants,
+                         [&] {
+                             txn::CoordinatorCommitDecision decision(txn::CommitDecision::kAbort);
+                             decision.setAbortStatus(
+                                 Status(ErrorCodes::NoSuchTransaction, "Test abort error"));
+                             return decision;
+                         }())
         .get();
     txn::deleteCoordinatorDoc(*_aws, _lsid, txnNumberAndRetryCounter1).get();
 
@@ -1926,45 +1877,38 @@ TEST_F(
 class TransactionCoordinatorDecisionPersistenceTest
     : public TransactionCoordinatorDriverPersistenceTest {
 protected:
-    void persistDecisionExpectSuccess(
-        OperationContext* opCtx,
-        LogicalSessionId lsid,
-        TxnNumberAndRetryCounter txnNumberAndRetryCounter,
-        const std::vector<ShardId>& participants,
-        const boost::optional<Timestamp>& commitTimestamp,
-        const boost::optional<std::vector<NamespaceString>>& affectedNamespaces) {
-        txn::persistDecision(
-            *_aws,
-            lsid,
-            txnNumberAndRetryCounter,
-            participants,
-            [&] {
-                txn::CoordinatorCommitDecision decision;
-                if (commitTimestamp) {
-                    decision.setDecision(txn::CommitDecision::kCommit);
-                    decision.setCommitTimestamp(commitTimestamp);
-                } else {
-                    decision.setDecision(txn::CommitDecision::kAbort);
-                    decision.setAbortStatus(
-                        Status(ErrorCodes::NoSuchTransaction, "Test abort status"));
-                }
-                return decision;
-            }(),
-            kDummyAffectedNamespaces)
+    void persistDecisionExpectSuccess(OperationContext* opCtx,
+                                      LogicalSessionId lsid,
+                                      TxnNumberAndRetryCounter txnNumberAndRetryCounter,
+                                      const std::vector<ShardId>& participants,
+                                      const boost::optional<Timestamp>& commitTimestamp) {
+        txn::persistDecision(*_aws,
+                             lsid,
+                             txnNumberAndRetryCounter,
+                             participants,
+                             [&] {
+                                 txn::CoordinatorCommitDecision decision;
+                                 if (commitTimestamp) {
+                                     decision.setDecision(txn::CommitDecision::kCommit);
+                                     decision.setCommitTimestamp(commitTimestamp);
+                                 } else {
+                                     decision.setDecision(txn::CommitDecision::kAbort);
+                                     decision.setAbortStatus(Status(ErrorCodes::NoSuchTransaction,
+                                                                    "Test abort status"));
+                                 }
+                                 return decision;
+                             }())
             .get();
 
         auto allCoordinatorDocs = txn::readAllCoordinatorDocs(opCtx);
         ASSERT_EQUALS(allCoordinatorDocs.size(), size_t(1));
         if (commitTimestamp) {
-            bool useAffectedNamespaces = feature_flags::gFeatureFlagEndOfTransactionChangeEvent
-                                             .isEnabledAndIgnoreFCVUnsafe();
             assertDocumentMatches(allCoordinatorDocs[0],
                                   lsid,
                                   txnNumberAndRetryCounter,
                                   participants,
                                   txn::CommitDecision::kCommit,
-                                  *commitTimestamp,
-                                  useAffectedNamespaces ? affectedNamespaces : boost::none);
+                                  *commitTimestamp);
         } else {
             assertDocumentMatches(allCoordinatorDocs[0],
                                   lsid,
@@ -1977,80 +1921,48 @@ protected:
     void persistAbortDecisionWhenDocumentExistsWithoutDecisionSucceeds() {
         persistParticipantListExpectSuccess(
             operationContext(), _lsid, _txnNumberAndRetryCounter, _participants);
-        persistDecisionExpectSuccess(operationContext(),
-                                     _lsid,
-                                     _txnNumberAndRetryCounter,
-                                     _participants,
-                                     boost::none,
-                                     boost::none /* abort */);
+        persistDecisionExpectSuccess(
+            operationContext(), _lsid, _txnNumberAndRetryCounter, _participants, boost::none);
     }
 
     void persistAbortDecisionWhenDocumentExistsWithSameDecisionSucceeds() {
         persistParticipantListExpectSuccess(
             operationContext(), _lsid, _txnNumberAndRetryCounter, _participants);
-        persistDecisionExpectSuccess(operationContext(),
-                                     _lsid,
-                                     _txnNumberAndRetryCounter,
-                                     _participants,
-                                     boost::none,
-                                     boost::none /* abort */);
-        persistDecisionExpectSuccess(operationContext(),
-                                     _lsid,
-                                     _txnNumberAndRetryCounter,
-                                     _participants,
-                                     boost::none,
-                                     boost::none /* abort */);
+        persistDecisionExpectSuccess(
+            operationContext(), _lsid, _txnNumberAndRetryCounter, _participants, boost::none);
+        persistDecisionExpectSuccess(
+            operationContext(), _lsid, _txnNumberAndRetryCounter, _participants, boost::none);
     }
 
     void persistCommitDecisionWhenDocumentExistsWithoutDecisionSucceeds() {
         persistParticipantListExpectSuccess(
             operationContext(), _lsid, _txnNumberAndRetryCounter, _participants);
-        persistDecisionExpectSuccess(operationContext(),
-                                     _lsid,
-                                     _txnNumberAndRetryCounter,
-                                     _participants,
-                                     _commitTimestamp,
-                                     kDummyAffectedNamespaces /* commit */);
+        persistDecisionExpectSuccess(
+            operationContext(), _lsid, _txnNumberAndRetryCounter, _participants, _commitTimestamp);
     }
 
     void persistCommitDecisionWhenDocumentExistsWithSameDecisionSucceeds() {
         persistParticipantListExpectSuccess(
             operationContext(), _lsid, _txnNumberAndRetryCounter, _participants);
-        persistDecisionExpectSuccess(operationContext(),
-                                     _lsid,
-                                     _txnNumberAndRetryCounter,
-                                     _participants,
-                                     _commitTimestamp,
-                                     kDummyAffectedNamespaces /* commit */);
-        persistDecisionExpectSuccess(operationContext(),
-                                     _lsid,
-                                     _txnNumberAndRetryCounter,
-                                     _participants,
-                                     _commitTimestamp,
-                                     kDummyAffectedNamespaces /* commit */);
+        persistDecisionExpectSuccess(
+            operationContext(), _lsid, _txnNumberAndRetryCounter, _participants, _commitTimestamp);
+        persistDecisionExpectSuccess(
+            operationContext(), _lsid, _txnNumberAndRetryCounter, _participants, _commitTimestamp);
     }
 
     void deleteCoordinatorDocWhenDocumentExistsWithAbortDecisionSucceeds() {
         persistParticipantListExpectSuccess(
             operationContext(), _lsid, _txnNumberAndRetryCounter, _participants);
-        persistDecisionExpectSuccess(operationContext(),
-                                     _lsid,
-                                     _txnNumberAndRetryCounter,
-                                     _participants,
-                                     boost::none,
-                                     boost::none /* abort */);
+        persistDecisionExpectSuccess(
+            operationContext(), _lsid, _txnNumberAndRetryCounter, _participants, boost::none);
         deleteCoordinatorDocExpectSuccess(operationContext(), _lsid, _txnNumberAndRetryCounter);
     }
 
     void deleteCoordinatorDocWhenDocumentExistsWithCommitDecisionSucceeds() {
         persistParticipantListExpectSuccess(
             operationContext(), _lsid, _txnNumberAndRetryCounter, _participants);
-        persistDecisionExpectSuccess(operationContext(),
-                                     _lsid,
-                                     _txnNumberAndRetryCounter,
-                                     _participants,
-                                     _commitTimestamp,
-                                     kDummyAffectedNamespaces /* commit */);
+        persistDecisionExpectSuccess(
+            operationContext(), _lsid, _txnNumberAndRetryCounter, _participants, _commitTimestamp);
         deleteCoordinatorDocExpectSuccess(operationContext(), _lsid, _txnNumberAndRetryCounter);
     }
 };
@@ -2075,42 +1987,7 @@ protected:
         deleteCoordinatorDocWhenDocumentExistsWithCommitDecisionSucceeds();             \
     }
 
-class TransactionCoordinatorDecisionPersistenceTestWithEOTChangeEventTrue
-    : public TransactionCoordinatorDecisionPersistenceTest {
-public:
-    void setUp() override {
-        _controller.emplace("featureFlagEndOfTransactionChangeEvent", true);
-        TransactionCoordinatorDecisionPersistenceTest::setUp();
-    }
-    void tearDown() override {
-        TransactionCoordinatorDecisionPersistenceTest::tearDown();
-        _controller.reset();
-    }
-
-private:
-    boost::optional<unittest::ServerParameterGuard> _controller;
-};
-
-class TransactionCoordinatorDecisionPersistenceTestWithEOTChangeEventFalse
-    : public TransactionCoordinatorDecisionPersistenceTest {
-public:
-    void setUp() override {
-        _controller.emplace("featureFlagEndOfTransactionChangeEvent", false);
-        TransactionCoordinatorDecisionPersistenceTest::setUp();
-    }
-    void tearDown() override {
-        TransactionCoordinatorDecisionPersistenceTest::tearDown();
-        _controller.reset();
-    }
-
-private:
-    boost::optional<unittest::ServerParameterGuard> _controller;
-};
-
-TEST_TRANSACTION_COORDINATOR_DECISION_PERSISTENCE(
-    TransactionCoordinatorDecisionPersistenceTestWithEOTChangeEventTrue);
-TEST_TRANSACTION_COORDINATOR_DECISION_PERSISTENCE(
-    TransactionCoordinatorDecisionPersistenceTestWithEOTChangeEventFalse);
+TEST_TRANSACTION_COORDINATOR_DECISION_PERSISTENCE(TransactionCoordinatorDecisionPersistenceTest);
 
 using TransactionCoordinatorTest = TransactionCoordinatorTestBase;
 
@@ -2376,41 +2253,6 @@ TEST_F(TransactionCoordinatorTest,
                        AssertionException,
                        ErrorCodes::ReadConcernMajorityNotEnabled);
     coordinator->shutdown();
-}
-
-TEST_F(TransactionCoordinatorTest, RunCommitProducesEndOfTransactionOplogEntry) {
-    unittest::ServerParameterGuard controller("featureFlagEndOfTransactionChangeEvent", true);
-    auto coordinator = std::make_shared<TransactionCoordinator>(
-        operationContext(),
-        _lsid,
-        _txnNumberAndRetryCounter,
-        std::make_unique<txn::AsyncWorkScheduler>(getServiceContext()),
-        Date_t::max());
-    coordinator->start(operationContext());
-    coordinator->runCommit(operationContext(), kOneShardIdList);
-    assertPrepareSentAndRespondWithSuccess();
-    assertCommitSentAndRespondWithSuccess();
-
-    executor::NetworkInterfaceMock::InNetworkGuard(network())->runReadyNetworkOperations();
-    coordinator->onCompletion().get();
-    coordinator->shutdown();
-
-    BSONArrayBuilder namespaces;
-    for (const auto& nss : kDummyAffectedNamespaces) {
-        namespaces.append(nss.ns_forTest());
-    }
-    BSONObj expectedO2 =
-        BSON("endOfTransaction" << namespaces.arr() << repl::OplogEntry::kSessionIdFieldName
-                                << _lsid.toBSON() << repl::OplogEntry::kTxnNumberFieldName
-                                << _txnNumberAndRetryCounter.getTxnNumber());
-
-    DBDirectClient dbClient(operationContext());
-    auto oplogEntry = dbClient.findOne(NamespaceString::kRsOplogNamespace,
-                                       BSON("op" << "n"
-                                                 << "o.msg.endOfTransaction" << 1));
-    auto o2 = oplogEntry.getField("o2");
-    ASSERT_EQ(o2.type(), BSONType::object);
-    ASSERT_BSONOBJ_EQ(o2.Obj(), expectedO2);
 }
 
 TEST_F(TransactionCoordinatorTest, ContinueCommitAttachesPersistedEndOfTransactionScopes) {

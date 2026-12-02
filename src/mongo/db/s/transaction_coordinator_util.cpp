@@ -83,7 +83,6 @@ MONGO_FAIL_POINT_DEFINE(hangBeforeSendingPrepare);
 MONGO_FAIL_POINT_DEFINE(hangBeforeWritingDecision);
 MONGO_FAIL_POINT_DEFINE(hangBeforeSendingCommit);
 MONGO_FAIL_POINT_DEFINE(hangBeforeSendingAbort);
-MONGO_FAIL_POINT_DEFINE(hangBeforeWritingEndOfTransaction);
 MONGO_FAIL_POINT_DEFINE(hangBeforeDeletingCoordinatorDoc);
 MONGO_FAIL_POINT_DEFINE(hangAfterDeletingCoordinatorDoc);
 
@@ -249,7 +248,6 @@ void PrepareVoteConsensus::registerVote(const PrepareResponse& vote) {
     if (vote.vote == PrepareVote::kCommit) {
         ++_numCommitVotes;
         _maxPrepareTimestamp = std::max(_maxPrepareTimestamp, *vote.prepareTimestamp);
-        _affectedNamespaces.insert(vote.affectedNamespaces.begin(), vote.affectedNamespaces.end());
         // Only record the per-shard namespaces when the end-of-transaction write path is enabled,
         // since they are only used to build the accounting metadata. Read-only participants (no
         // affected namespaces) are excluded from the participant sets.
@@ -552,7 +550,6 @@ repl::OpTime persistDecisionBlocking(OperationContext* opCtx,
                                      const TxnNumberAndRetryCounter& txnNumberAndRetryCounter,
                                      std::vector<ShardId> participantList,
                                      const txn::CoordinatorCommitDecision& decision,
-                                     std::vector<NamespaceString> affectedNamespaces,
                                      const EndOfTransactionScopesInfoBase& endOfTransactionScopes) {
     const bool isCommit = decision.getDecision() == txn::CommitDecision::kCommit;
     LOGV2_DEBUG(22467,
@@ -603,11 +600,6 @@ repl::OpTime persistDecisionBlocking(OperationContext* opCtx,
                 doc.setId(sessionInfo);
                 doc.setParticipants(std::move(participantList));
                 doc.setDecision(decision);
-                if (decision.getDecision() == CommitDecision::kCommit &&
-                    feature_flags::gFeatureFlagEndOfTransactionChangeEvent.isEnabled(
-                        serverGlobalParams.featureCompatibility.acquireFCVSnapshot())) {
-                    doc.setAffectedNamespaces(std::move(affectedNamespaces));
-                }
                 // The caller decides whether the accounting metadata is part of the decision by
                 // passing a non-empty scopes object. Do not re-read the kill switch here, so the
                 // persisted document always matches what the coordinator sends to the participants.
@@ -661,7 +653,6 @@ Future<repl::OpTime> persistDecision(txn::AsyncWorkScheduler& scheduler,
                                      const TxnNumberAndRetryCounter& txnNumberAndRetryCounter,
                                      const txn::ParticipantsList& participants,
                                      const txn::CoordinatorCommitDecision& decision,
-                                     const std::vector<NamespaceString>& affectedNamespaces,
                                      const EndOfTransactionScopesInfoBase& endOfTransactionScopes) {
     return txn::doWhile(
         scheduler,
@@ -672,14 +663,12 @@ Future<repl::OpTime> persistDecision(txn::AsyncWorkScheduler& scheduler,
          txnNumberAndRetryCounter,
          participants,
          decision,
-         affectedNamespaces,
          endOfTransactionScopes] {
             return scheduler.scheduleWork(
                 [lsid,
                  txnNumberAndRetryCounter,
                  participants = participants,
                  decision,
-                 affectedNamespaces,
                  endOfTransactionScopes](OperationContext* opCtx) mutable {
                     // Do not acquire a storage ticket in order to avoid unnecessary serialization
                     // with other prepared transactions that are holding a storage ticket
@@ -693,7 +682,6 @@ Future<repl::OpTime> persistDecision(txn::AsyncWorkScheduler& scheduler,
                                                    txnNumberAndRetryCounter,
                                                    std::move(participants),
                                                    decision,
-                                                   std::move(affectedNamespaces),
                                                    endOfTransactionScopes);
                 });
         });
@@ -1236,28 +1224,6 @@ Future<void> sendDecisionToShard(ServiceContext* service,
                     // this node may have refreshed its ShardRegistry from a stale config secondary.
                     fassert(51068, false);
                 });
-        });
-}
-
-Future<void> writeEndOfTransaction(txn::AsyncWorkScheduler& scheduler,
-                                   const LogicalSessionId& lsid,
-                                   const TxnNumberAndRetryCounter& txnNumberAndRetryCounter,
-                                   const std::vector<NamespaceString>& affectedNamespaces) {
-    if (MONGO_unlikely(hangBeforeWritingEndOfTransaction.shouldFail())) {
-        LOGV2(8288302, "Hit hangBeforeWritingEndOfTransaction failpoint");
-        hangBeforeWritingEndOfTransaction.pauseWhileSet();
-    }
-
-    if (!feature_flags::gFeatureFlagEndOfTransactionChangeEvent.isEnabled(
-            serverGlobalParams.featureCompatibility.acquireFCVSnapshot())) {
-        return Future<void>::makeReady();
-    }
-    return scheduler.scheduleWork(
-        [lsid, txnNumberAndRetryCounter, affectedNamespaces](OperationContext* opCtx) {
-            getTransactionCoordinatorWorkerCurOpRepository()->set(
-                opCtx, lsid, txnNumberAndRetryCounter, CoordinatorAction::kWritingEndOfTransaction);
-            notifyChangeStreamOnEndOfTransaction(
-                opCtx, lsid, txnNumberAndRetryCounter.getTxnNumber(), affectedNamespaces);
         });
 }
 

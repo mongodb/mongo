@@ -94,8 +94,6 @@ void ServerTransactionCoordinatorsMetrics::updateStats(TransactionCoordinatorsSt
         getCurrentInStep(TransactionCoordinator::Step::kWritingDecision));
     currentInSteps.setWaitingForDecisionAcks(
         getCurrentInStep(TransactionCoordinator::Step::kWaitingForDecisionAcks));
-    currentInSteps.setWritingEndOfTransaction(
-        getCurrentInStep(TransactionCoordinator::Step::kWritingEndOfTransaction));
     currentInSteps.setDeletingCoordinatorDoc(
         getCurrentInStep(TransactionCoordinator::Step::kDeletingCoordinatorDoc));
     stats->setCurrentInSteps(currentInSteps);

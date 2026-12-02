@@ -72,10 +72,7 @@ describe("change streams only see committed operations for prepared transactions
     before(function () {
         const replSetTestDescription = {nodes: 1};
 
-        // TODO SERVER-140361: The v1 change stream reader emits legacy endOfTransaction events
-        // only when the flag 'featureFlagEndOfTransactionChangeEvent' is on. The test expects the
-        // current format, so the flag is off here.
-        const setParameter = {featureFlagEndOfTransactionChangeEvent: false};
+        const setParameter = {};
         if (
             !jsTest
                 .options()

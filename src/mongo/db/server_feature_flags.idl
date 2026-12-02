@@ -82,12 +82,6 @@ feature_flags:
         cpp_varname: gFeatureFlagLogServerFrontierStream
         default: true
         fcv_gated: false
-    featureFlagEndOfTransactionChangeEvent:
-        description: "Feature flag to enable endOfTransaction oplog entry and change stream event"
-        cpp_varname: feature_flags::gFeatureFlagEndOfTransactionChangeEvent
-        default: false
-        fcv_gated: true
-        check_against_fcv: legacy_fcv_snapshot_only
     # TODO(SERVER-131656): Enable this feature flag once the end-of-transaction change stream work
     # is fully completed. This flag gates the whole feature: the new multi-shard path (commit
     # accounting metadata and router-side synthesis) and the existing replica-set / single-shard

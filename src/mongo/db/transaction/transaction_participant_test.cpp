@@ -78,7 +78,6 @@
 #include "mongo/unittest/barrier.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_test.h"
-#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/clock_source_mock.h"
 #include "mongo/util/decorable.h"
@@ -1974,8 +1973,6 @@ TEST_F(TxnParticipantTest, CorrectlyStashAPIParameters) {
 }
 
 TEST_F(TxnParticipantTest, PrepareReturnsAListOfAffectedNamespaces) {
-    unittest::ServerParameterGuard controller("featureFlagEndOfTransactionChangeEvent", true);
-
     const std::vector<NamespaceString> kNamespaces = {
         NamespaceString::createNamespaceString_forTest("TestDB1", "TestColl1"),
         NamespaceString::createNamespaceString_forTest("TestDB1", "TestColl2"),

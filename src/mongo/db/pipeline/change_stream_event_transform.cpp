@@ -639,8 +639,7 @@ Document ChangeStreamDefaultEventTransformation::applyTransformation(const Docum
                     checkValueType(
                         wallClockTime, repl::OplogEntry::kWallClockTimeFieldName, BSONType::date);
 
-                    // Both the unwind stage's synthesized pseudo-entry and a real
-                    // 'o2.endOfTransaction' noop entry reach this branch exactly once.
+                    // The unwind stage's synthesized pseudo-entry reaches this branch exactly once.
                     change_stream::recordChangeEventTransformed(operationType);
                     return change_stream::makeEndOfTransactionChangeEvent(
                         Value(ResumeToken(resumeTokenData).toDocument()),

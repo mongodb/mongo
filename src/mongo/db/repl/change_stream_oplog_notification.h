@@ -98,14 +98,6 @@ void notifyChangeStreamsOnPlacementHistoryMetadataChanged(
     OperationContext* opCtx, const PlacementHistoryMetadataChanged& notification);
 
 /**
- * Writes a no-op oplog entry on the end of multi shard transaction.
- **/
-void notifyChangeStreamOnEndOfTransaction(OperationContext* opCtx,
-                                          const LogicalSessionId& lsid,
-                                          const TxnNumber& txnNumber,
-                                          const std::vector<NamespaceString>& affectedNamespaces);
-
-/**
  * Writes a no-op oplog entry when refinement of collection shard key is complete.
  */
 void notifyChangeStreamsOnRefineCollectionShardKeyComplete(OperationContext* opCtx,

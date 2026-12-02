@@ -1447,135 +1447,13 @@ TEST_F(ChangeStreamStageTest, BuildTransactionFilterForV1ChangeStream) {
 }
     )";
 
-    const std::string expectedWithEndOfTransaction = R"(
-{
-    "$or": [
-        {
-            "$and": [
-                {
-                    "$or": [
-                        {
-                            "o.applyOps": {
-                                "$elemMatch": {
-                                    "$and": [
-                                        {
-                                            "$or": [
-                                                {
-                                                    "o.create": {
-                                                        "$eq": "change_stream"
-                                                    }
-                                                },
-                                                {
-                                                    "o.createIndexes": {
-                                                        "$eq": "change_stream"
-                                                    }
-                                                }
-                                            ]
-                                        },
-                                        {
-                                            "ns": {
-                                                "$eq": "unittests.$cmd"
-                                            }
-                                        }
-                                    ]
-                                }
-                            }
-                        },
-                        {
-                            "o.applyOps.ns": {
-                                "$eq": "unittests.change_stream"
-                            }
-                        },
-                        {
-                            "prevOpTime": {
-                                "$not": {
-                                    "$eq": {
-                                        "ts": {"$timestamp":{"t":0,"i":0}},
-                                        "t": -1
-                                    }
-                                }
-                            }
-                        }
-                    ]
-                },
-                {
-                    "op": {
-                        "$eq": "c"
-                    }
-                },
-                {
-                    "o.partialTxn": {
-                        "$not": {
-                            "$eq": true
-                        }
-                    }
-                },
-                {
-                    "o.prepare": {
-                        "$not": {
-                            "$eq": true
-                        }
-                    }
-                },
-                {
-                    "o.applyOps": {
-                        "$type": [
-                            4
-                        ]
-                    }
-                }
-            ]
-        },
-        {
-            "$and": [
-                {
-                    "o.commitTransaction": {
-                        "$eq": 1
-                    }
-                },
-                {
-                    "op": {
-                        "$eq": "c"
-                    }
-                }
-            ]
-        },
-        {
-            "$and": [
-                {
-                    "o2.endOfTransaction": {
-                        "$eq": "unittests.change_stream"
-                    }
-                },
-                {
-                    "op": {
-                        "$eq": "n"
-                    }
-                }
-            ]
-        }
-    ]
-}
-    )";
-
-    // 'kNone': no endOfTransaction opt-in, but the 'o2.endOfTransaction' predicate is still kept so
-    // that a legacy endOfTransaction oplog entry is matched whenever one is written.
-    checkFilter(expectedWithEndOfTransaction);
-
-    // 'kLegacy': expanded events plus the old feature flag add the 'o2.endOfTransaction' predicate.
-    {
-        unittest::ServerParameterGuard legacyEotFlag("featureFlagEndOfTransactionChangeEvent",
-                                                     true);
-        spec->setShowExpandedEvents(true);
-        getExpCtx()->setChangeStreamSpec(spec);
-        checkFilter(expectedWithEndOfTransaction);
-    }
+    // 'kNone': no endOfTransaction opt-in, so the 'o2.endOfTransaction' predicate is not present.
+    checkFilter(expectedWithoutEndOfTransaction);
 
     // 'kNew': the 'featureFlagEndOfTransactionChangeEventSynthesis' feature flag, the server
     // parameter and the 'showEndOfTransaction' opt-in do not add the 'o2.endOfTransaction'
     // predicate.
     {
-        spec->setShowExpandedEvents(false);
         spec->setShowEndOfTransaction(ShowEndOfTransactionModeEnum::kWhenAvailable);
         getExpCtx()->setChangeStreamSpec(spec);
         unittest::ServerParameterGuard newEotFlag("featureFlagEndOfTransactionChangeEventSynthesis",
@@ -1774,196 +1652,13 @@ TEST_F(ChangeStreamStageTest, BuildTransactionFilterForV2ChangeStream) {
 }
     )";
 
-    const std::string expectedWithEndOfTransaction = R"(
-{
-    "$or": [
-        {
-            "$or": [
-                {
-                    "$and": [
-                        {
-                            "$or": [
-                                {
-                                    "o.applyOps": {
-                                        "$elemMatch": {
-                                            "$and": [
-                                                {
-                                                    "$or": [
-                                                        {
-                                                            "o.create": {
-                                                                "$eq": "change_stream"
-                                                            }
-                                                        },
-                                                        {
-                                                            "o.createIndexes": {
-                                                                "$eq": "change_stream"
-                                                            }
-                                                        }
-                                                    ]
-                                                },
-                                                {
-                                                    "ns": {
-                                                        "$eq": "unittests.$cmd"
-                                                    }
-                                                }
-                                            ]
-                                        }
-                                    }
-                                },
-                                {
-                                    "o.applyOps.ns": {
-                                        "$eq": "unittests.change_stream"
-                                    }
-                                },
-                                {
-                                    "prevOpTime": {
-                                        "$not": {
-                                            "$eq": {
-                                                "ts": {"$timestamp":{"t":0,"i":0}},
-                                                "t": -1
-                                            }
-                                        }
-                                    }
-                                }
-                            ]
-                        },
-                        {
-                            "op": {
-                                "$eq": "c"
-                            }
-                        },
-                        {
-                            "o.partialTxn": {
-                                "$not": {
-                                    "$eq": true
-                                }
-                            }
-                        },
-                        {
-                            "o.prepare": {
-                                "$not": {
-                                    "$eq": true
-                                }
-                            }
-                        },
-                        {
-                            "o.applyOps": {
-                                "$type": [
-                                    4
-                                ]
-                            }
-                        }
-                    ]
-                },
-                {
-                    "$and": [
-                        {
-                            "o.commitTransaction": {
-                                "$eq": 1
-                            }
-                        },
-                        {
-                            "op": {
-                                "$eq": "c"
-                            }
-                        }
-                    ]
-                },
-                {
-                    "$and": [
-                        {
-                            "o2.endOfTransaction": {
-                                "$eq": "unittests.change_stream"
-                            }
-                        },
-                        {
-                            "op": {
-                                "$eq": "n"
-                            }
-                        }
-                    ]
-                }
-            ]
-        },
-        {
-            "$and": [
-                {
-                    "o.applyOps": {
-                        "$elemMatch": {
-                            "$or": [
-                                {
-                                    "$and": [
-                                        {
-                                            "a": {
-                                                "$eq": 1
-                                            }
-                                        },
-                                        {
-                                            "b": {
-                                                "$eq": 2
-                                            }
-                                        }
-                                    ]
-                                },
-                                {
-                                    "foo": {
-                                        "$eq": "bar"
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                },
-                {
-                    "op": {
-                        "$eq": "c"
-                    }
-                },
-                {
-                    "o.partialTxn": {
-                        "$not": {
-                            "$eq": true
-                        }
-                    }
-                },
-                {
-                    "o.prepare": {
-                        "$not": {
-                            "$eq": true
-                        }
-                    }
-                },
-                {
-                    "o.applyOps": {
-                        "$type": [
-                            4
-                        ]
-                    }
-                }
-            ]
-        }
-    ]
-}
-    )";
-
-    // 'kNone': no endOfTransaction opt-in, but the 'o2.endOfTransaction' predicate is still kept so
-    // that a legacy endOfTransaction oplog entry is matched whenever one is written.
-    checkFilter(expectedWithEndOfTransaction);
-
-    // 'kLegacy': expanded events plus the old feature flag add the 'o2.endOfTransaction' predicate.
-    {
-        unittest::ServerParameterGuard legacyEotFlag("featureFlagEndOfTransactionChangeEvent",
-                                                     true);
-        spec->setShowExpandedEvents(true);
-        getExpCtx()->setChangeStreamSpec(spec);
-        checkFilter(expectedWithEndOfTransaction);
-    }
+    // 'kNone': no endOfTransaction opt-in, so the 'o2.endOfTransaction' predicate is not present.
+    checkFilter(expectedWithoutEndOfTransaction);
 
     // 'kNew': the 'featureFlagEndOfTransactionChangeEventSynthesis' feature flag, the server
     // parameter and the 'showEndOfTransaction' opt-in do not add the 'o2.endOfTransaction'
     // predicate.
     {
-        spec->setShowExpandedEvents(false);
         spec->setShowEndOfTransaction(ShowEndOfTransactionModeEnum::kWhenAvailable);
         getExpCtx()->setChangeStreamSpec(spec);
         unittest::ServerParameterGuard newEotFlag("featureFlagEndOfTransactionChangeEventSynthesis",
@@ -3469,10 +3164,15 @@ TEST_F(ChangeStreamStageTest, TransformApplyOpsAppliedAtomicallyOmitsSessionInfo
 
 TEST_F(ChangeStreamStageTest, TransformApplyOpsAppliedAtomicallyDoesNotEmitEndOfTransaction) {
     // endOfTransaction events are emitted only for multi-document transactions. A
-    // kApplyOpsAppliedAtomically applyOps is a retryable write, so even with the feature flag and
-    // expanded events enabled (the conditions under which a transaction would emit one) it must not
-    // produce an endOfTransaction event.
-    unittest::ServerParameterGuard controller("featureFlagEndOfTransactionChangeEvent", true);
+    // kApplyOpsAppliedAtomically applyOps is a retryable write, so even with the synthesis feature
+    // flag, the server parameter, the opt-in and the marker all set (the conditions under which a
+    // transaction would emit one) it must not produce an endOfTransaction event.
+    unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
+
+    const auto spec =
+        BSON(DSChangeStream::kStageName << BSON("showEndOfTransaction" << "whenAvailable"));
+
     Document applyOpsDoc{
         {"applyOps",
          Value{std::vector<Document>{
@@ -3485,12 +3185,13 @@ TEST_F(ChangeStreamStageTest, TransformApplyOpsAppliedAtomicallyDoesNotEmitEndOf
                       {"ui", testUuid()},
                       {"o", Value{Document{{"_id", 2}}}}},
          }}},
+        {"allowEndOfTransaction", true},
     };
     LogicalSessionFromClient lsid = testLsid();
     std::vector<Document> results =
         getApplyOpsResults(applyOpsDoc,
                            lsid,
-                           kShowExpandedEventsSpec,
+                           spec,
                            /*hasTxnNumber=*/true,
                            repl::MultiOplogEntryType::kApplyOpsAppliedAtomically);
 
@@ -5248,10 +4949,14 @@ TEST_F(ChangeStreamStageTest, TransformApplyOps) {
 }
 
 TEST_F(ChangeStreamStageTest, TransformApplyOpsWithCreateOperation) {
-    // Enable the endOfTransaction feature flag so this test produces an EOT change event.
-    unittest::ServerParameterGuard controller("featureFlagEndOfTransactionChangeEvent", true);
+    // Enable the endOfTransaction synthesis path so this test produces an EOT change event.
+    unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
     // Doesn't use the checkTransformation() pattern that other tests use since we expect multiple
     // documents to be returned from one applyOps.
+    const auto spec =
+        BSON(DSChangeStream::kStageName
+             << BSON("showExpandedEvents" << true << "showEndOfTransaction" << "whenAvailable"));
     Document idIndexDef = Document{{"v", 2}, {"key", D{{"_id", 1}}}};
     Document applyOpsDoc{
         {"applyOps",
@@ -5272,9 +4977,10 @@ TEST_F(ChangeStreamStageTest, TransformApplyOpsWithCreateOperation) {
                  // Operation on another collection which should be skipped.
                  {"o", Value{Document{{"create", "otherCollection"sv}, {"idIndex", idIndexDef}}}}},
          }}},
+        {"allowEndOfTransaction", true},
     };
     LogicalSessionFromClient lsid = testLsid();
-    std::vector<Document> results = getApplyOpsResults(applyOpsDoc, lsid, kShowExpandedEventsSpec);
+    std::vector<Document> results = getApplyOpsResults(applyOpsDoc, lsid, spec);
 
     size_t expectedSize = 3;
 
@@ -5312,8 +5018,9 @@ TEST_F(ChangeStreamStageTest, TransformApplyOpsWithCreateOperation) {
     auto operationDescription = nextDoc[DSChangeStream::kOperationDescriptionField];
     ASSERT_EQ(operationDescription["txnNumber"].getLong(), 0LL);
     ASSERT_EQ(operationDescription["lsid"].getDocument().toBson().woCompare(lsid.toBSON()), 0);
-    // Third document (with txnOpIndex == 2) is skipped, so EOT should have txnOpIndex == 3.
-    ASSERT_EQ(ResumeToken::parse(nextDoc["_id"].getDocument()).getData().txnOpIndex, 3);
+    // The synthesized endOfTransaction event uses the reserved index.
+    ASSERT_EQ(ResumeToken::parse(nextDoc["_id"].getDocument()).getData().txnOpIndex,
+              kEndOfTransactionTxnOpIndex);
 }
 
 // Helper class for testing that an unexpected command type is unwound inside a transactional
@@ -5321,14 +5028,19 @@ TEST_F(ChangeStreamStageTest, TransformApplyOpsWithCreateOperation) {
 class ChangeStreamUnwindTransactionApplyOpsDeathTest : public ChangeStreamStageTestDeathTest {
 public:
     void assertThrowsUnexpectedOpInApplyOpsAssertion(const Document& commandDoc) {
-        unittest::ServerParameterGuard controller("featureFlagEndOfTransactionChangeEvent", true);
+        unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis",
+                                               true);
+        unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
 
-        Document applyOpsDoc{{"applyOps", Value{std::vector<Document>{commandDoc}}}};
+        const auto spec =
+            BSON(DSChangeStream::kStageName << BSON("showEndOfTransaction" << "whenAvailable"));
+
+        Document applyOpsDoc{{"applyOps", Value{std::vector<Document>{commandDoc}}},
+                             {"allowEndOfTransaction", true}};
 
         LogicalSessionFromClient lsid = testLsid();
-        ASSERT_THROWS_CODE(getApplyOpsResults(applyOpsDoc, lsid, kShowExpandedEventsSpec),
-                           AssertionException,
-                           7694300);
+        ASSERT_THROWS_CODE(
+            getApplyOpsResults(applyOpsDoc, lsid, spec), AssertionException, 7694300);
     }
 };
 
@@ -9963,10 +9675,14 @@ TEST_F(ChangeStreamMetricsTest, RecordChangeEventEmittedDispatchesEndOfTransacti
 }
 
 TEST_F(ChangeStreamMetricsTest, SynthesizedEndOfTransactionEventsAreCounted) {
-    // This guard mirrors the mongod emission gate as it exists today (the unwind stage checks
-    // 'featureFlagEndOfTransactionChangeEvent'). No gates are modified by this change; if the gate
-    // ever migrates to 'featureFlagEndOfTransactionChangeEventSynthesis', this guard follows.
-    unittest::ServerParameterGuard controller("featureFlagEndOfTransactionChangeEvent", true);
+    // The synthesized endOfTransaction event is produced by the
+    // 'featureFlagEndOfTransactionChangeEventSynthesis' path, which requires the server parameter,
+    // the 'showEndOfTransaction' opt-in and the marker on the committing applyOps.
+    unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
+
+    const auto spec =
+        BSON(DSChangeStream::kStageName << BSON("showEndOfTransaction" << "whenAvailable"));
 
     Document applyOpsDoc{
         {"applyOps",
@@ -9976,12 +9692,12 @@ TEST_F(ChangeStreamMetricsTest, SynthesizedEndOfTransactionEventsAreCounted) {
                       {"ui", testUuid()},
                       {"o", Value{Document{{"_id", 1}, {"x", "a"sv}}}}},
          }}},
+        {"allowEndOfTransaction", true},
     };
 
     const long long before =
         readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.transformed");
-    std::vector<Document> results =
-        getApplyOpsResults(applyOpsDoc, testLsid(), kShowExpandedEventsSpec);
+    std::vector<Document> results = getApplyOpsResults(applyOpsDoc, testLsid(), spec);
 
     // The transaction has one event plus the synthesized endOfTransaction event.
     ASSERT_EQ(results.size(), 2UL);
@@ -9992,10 +9708,14 @@ TEST_F(ChangeStreamMetricsTest, SynthesizedEndOfTransactionEventsAreCounted) {
 }
 
 TEST_F(ChangeStreamMetricsTest, UnwatchedNamespaceSynthesizedEndOfTransactionEventsAreNotCounted) {
-    // This guard mirrors the mongod emission gate as it exists today (the unwind stage checks
-    // 'featureFlagEndOfTransactionChangeEvent'). No gates are modified by this change; if the gate
-    // ever migrates to 'featureFlagEndOfTransactionChangeEventSynthesis', this guard follows.
-    unittest::ServerParameterGuard controller("featureFlagEndOfTransactionChangeEvent", true);
+    // The synthesized endOfTransaction event is produced by the
+    // 'featureFlagEndOfTransactionChangeEventSynthesis' path, which requires the server parameter,
+    // the 'showEndOfTransaction' opt-in and the marker on the committing applyOps.
+    unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
+
+    const auto spec =
+        BSON(DSChangeStream::kStageName << BSON("showEndOfTransaction" << "whenAvailable"));
 
     OperationSessionInfo sessionInfo;
     sessionInfo.setTxnNumber(1);
@@ -10038,6 +9758,7 @@ TEST_F(ChangeStreamMetricsTest, UnwatchedNamespaceSynthesizedEndOfTransactionEve
          }}},
         /* The absence of the "partialTxn" and "prepare" fields indicates that this command commits
            the transaction. */
+        {"allowEndOfTransaction", true},
     };
 
     // The committing entry links to the first applyOps entry via
@@ -10056,7 +9777,7 @@ TEST_F(ChangeStreamMetricsTest, UnwatchedNamespaceSynthesizedEndOfTransactionEve
     const long long before =
         readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.transformed");
 
-    auto execPipeline = makeExecPipeline(transactionEntry2, kShowExpandedEventsSpec);
+    auto execPipeline = makeExecPipeline(transactionEntry2, spec);
     auto transform = execPipeline->getStages()[3].get();
     invariant(dynamic_cast<exec::agg::ChangeStreamTransformStage*>(transform) != nullptr);
 
@@ -10075,50 +9796,6 @@ TEST_F(ChangeStreamMetricsTest, UnwatchedNamespaceSynthesizedEndOfTransactionEve
     // synthesized downstream and the event counter must not move.
     ASSERT_EQ(results.size(), 0u);
     ASSERT_EQ(before, readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.transformed"));
-}
-
-TEST_F(ChangeStreamMetricsTest, RealNoopEndOfTransactionEventsAreCounted) {
-    // This guard mirrors the mongod emission gate: with the legacy feature flag enabled, the
-    // oplog match carries the 'o2.endOfTransaction' predicate and lets a real endOfTransaction
-    // noop entry reach the transform.
-    unittest::ServerParameterGuard controller("featureFlagEndOfTransactionChangeEvent", true);
-
-    // A real 'o2.endOfTransaction' noop oplog entry, as written when a transaction commits with
-    // the legacy feature flag enabled, listing the namespaces the transaction touched.
-    OperationSessionInfo sessionInfo;
-    sessionInfo.setTxnNumber(1);
-    sessionInfo.setSessionId(makeLogicalSessionIdForTest());
-
-    auto entry = makeOplogEntry(OpTypeEnum::kNoop,
-                                NamespaceString::kAdminCommandNamespace,
-                                BSONObj(),
-                                boost::none,  // uuid: endOfTransaction entries carry none
-                                false,        // fromMigrate
-                                BSON("endOfTransaction" << BSON_ARRAY(nss.ns_forTest())),
-                                boost::none,  // opTime
-                                sessionInfo);
-
-    const long long before =
-        readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.transformed");
-
-    auto execPipeline = makeExecPipeline(entry, kShowExpandedEventsSpec);
-    auto transform = execPipeline->getStages()[3].get();
-    invariant(dynamic_cast<exec::agg::ChangeStreamTransformStage*>(transform) != nullptr);
-
-    std::vector<Document> results;
-    auto next = transform->getNext();
-    while (next.isAdvanced()) {
-        results.push_back(next.releaseDocument());
-        next = transform->getNext();
-    }
-
-    // The noop entry flows through the transform's endOfTransaction branch exactly once and is
-    // counted there.
-    ASSERT_EQ(results.size(), 1UL);
-    ASSERT_EQ(results[0][DSChangeStream::kOperationTypeField].getString(),
-              DSChangeStream::kEndOfTransactionOpType);
-    ASSERT_EQ(before + 1,
-              readCsMetric(ClusterRole::ShardServer, "event.endOfTransaction.transformed"));
 }
 
 TEST_F(ChangeStreamMetricsTest, CoordinatedCommitAccountingControlEventsAreCounted) {

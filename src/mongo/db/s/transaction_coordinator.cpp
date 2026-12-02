@@ -274,11 +274,6 @@ void TransactionCoordinator::start(OperationContext* operationContext) {
                             _mutex);
                         _decision = consensus.decision();
                         if (_decision->getDecision() == CommitDecision::kCommit) {
-                            auto affectedNamespacesSet = consensus.releaseAffectedNamespaces();
-                            _affectedNamespaces.reserve(affectedNamespacesSet.size());
-                            std::move(affectedNamespacesSet.begin(),
-                                      affectedNamespacesSet.end(),
-                                      std::back_inserter(_affectedNamespaces));
                             commitTimestamp = _decision->getCommitTimestamp();
                         }
                     }
@@ -331,7 +326,6 @@ void TransactionCoordinator::start(OperationContext* operationContext) {
             //  Output: _decisionDurable = true
             txn::ParticipantsList participants;
             txn::CoordinatorCommitDecision decision;
-            std::vector<NamespaceString> affectedNamespaces;
             EndOfTransactionScopesInfoBase endOfTransactionMetadata;
             {
                 clang_checked::lock_guard<clang_checked::CheckedMutex<std::mutex>> lg(_mutex);
@@ -351,7 +345,6 @@ void TransactionCoordinator::start(OperationContext* operationContext) {
                     return Future<repl::OpTime>::makeReady(repl::OpTime());
                 participants = *_participants;
                 decision = *_decision;
-                affectedNamespaces = _affectedNamespaces;
                 // Whether the accounting metadata is part of the durable decision was already
                 // decided once, when the metadata was built (fresh commit) or recovered from the
                 // durable document (failover). Record that decision rather than re-reading the
@@ -368,7 +361,6 @@ void TransactionCoordinator::start(OperationContext* operationContext) {
                                         _txnNumberAndRetryCounter,
                                         participants,
                                         decision,
-                                        affectedNamespaces,
                                         endOfTransactionMetadata);
         })
         .then([this, self = shared_from_this()](repl::OpTime opTime) {
@@ -446,36 +438,13 @@ void TransactionCoordinator::start(OperationContext* operationContext) {
                     MONGO_UNREACHABLE;
             };
         })
-        .then([this, self = shared_from_this(), apiParams] {
+        .then([this, self = shared_from_this()] {
             txn::CoordinatorCommitDecision decision;
-            std::vector<NamespaceString> affectedNamespaces;
             {
                 clang_checked::lock_guard<clang_checked::CheckedMutex<std::mutex>> lg(_mutex);
                 decision = *_decision;
-                affectedNamespaces = _affectedNamespaces;
             }
             setDecisionPromise(decision, _decisionAcknowledgedPromise);
-
-            {
-                clang_checked::lock_guard<clang_checked::CheckedMutex<std::mutex>> lg(_mutex);
-
-                auto previousStep = _step;
-                _step = Step::kWritingEndOfTransaction;
-
-                _transactionCoordinatorMetricsObserver->onStartStep(
-                    TransactionCoordinator::Step::kWritingEndOfTransaction,
-                    previousStep,
-                    ServerTransactionCoordinatorsMetrics::get(_serviceContext),
-                    _serviceContext->getTickSource(),
-                    _serviceContext->getPreciseClockSource()->now());
-            }
-
-            // If transaction was committed, write endOfTransaction oplog entries
-            if (decision.getDecision() != CommitDecision::kCommit) {
-                return Future<void>::makeReady();
-            }
-            return txn::writeEndOfTransaction(
-                *_scheduler, _lsid, _txnNumberAndRetryCounter, affectedNamespaces);
         })
         .then([this, self = shared_from_this()] {
             // Do a best-effort attempt (i.e., writeConcern w:1) to delete the coordinator's durable
@@ -568,7 +537,6 @@ void TransactionCoordinator::continueCommit(const TransactionCoordinatorDocument
         _participantsDurable = true;
         _decision = doc.getDecision();
     }
-    _affectedNamespaces = doc.getAffectedNamespaces().get_value_or({});
     if (doc.getEndOfTransactionScopes()) {
         if (txn::isEndOfTransactionMetadataConsistentWithParticipants(
                 *doc.getEndOfTransactionScopes(), doc.getParticipants())) {
@@ -776,10 +744,6 @@ void TransactionCoordinator::_logSlowTwoPhaseCommit(const txn::CoordinatorCommit
         durationCount<Microseconds>(singleTransactionCoordinatorStats.getStepDuration(
             Step::kWaitingForDecisionAcks, tickSource, curTick)));
     stepDurations.append(
-        "writingEndOfTransactionMicros",
-        durationCount<Microseconds>(singleTransactionCoordinatorStats.getStepDuration(
-            Step::kWritingEndOfTransaction, tickSource, curTick)));
-    stepDurations.append(
         "deletingCoordinatorDocMicros",
         durationCount<Microseconds>(singleTransactionCoordinatorStats.getStepDuration(
             Step::kDeletingCoordinatorDoc, tickSource, curTick)));
@@ -847,8 +811,6 @@ std::string TransactionCoordinator::toString(Step step) {
             return "writingDecision";
         case Step::kWaitingForDecisionAcks:
             return "waitingForDecisionAcks";
-        case Step::kWritingEndOfTransaction:
-            return "writingEndOfTransaction";
         case Step::kDeletingCoordinatorDoc:
             return "deletingCoordinatorDoc";
     }

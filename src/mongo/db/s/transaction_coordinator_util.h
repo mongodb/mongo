@@ -84,10 +84,6 @@ public:
      */
     CoordinatorCommitDecision decision() const;
 
-    absl::flat_hash_set<NamespaceString> releaseAffectedNamespaces() {
-        return std::move(_affectedNamespaces);
-    }
-
     /**
      * Computes the end-of-transaction accounting metadata (participant sets) from the recorded
      * votes. Read-only participants are excluded. `shardId` is left defaulted and must be set by
@@ -103,7 +99,6 @@ private:
     int _numNoVotes{0};
 
     Timestamp _maxPrepareTimestamp;
-    absl::flat_hash_set<NamespaceString> _affectedNamespaces;
 
     // Records that 'shardId' wrote 'namespaces', replacing anything recorded for it before.
     void _recordWriteShardNamespaces(const ShardId& shardId,
@@ -175,7 +170,6 @@ Future<repl::OpTime> persistDecision(
     const TxnNumberAndRetryCounter& txnNumberAndRetryCounter,
     const txn::ParticipantsList& participants,
     const txn::CoordinatorCommitDecision& decision,
-    const std::vector<NamespaceString>& affectedNamespaces,
     const EndOfTransactionScopesInfoBase& endOfTransactionScopes = {});
 
 /**
@@ -311,11 +305,6 @@ Future<void> sendDecisionToShard(
     const BSONObj& commandObj,
     OperationContextFn operationContextFn = [](OperationContext*) {},
     boost::optional<BSONObj> commandObjWithoutEndOfTransactionScopes = boost::none);
-
-Future<void> writeEndOfTransaction(txn::AsyncWorkScheduler& scheduler,
-                                   const LogicalSessionId& lsid,
-                                   const TxnNumberAndRetryCounter& txnNumberAndRetryCounter,
-                                   const std::vector<NamespaceString>& affectedNamespaces);
 
 /**
  * Returns a string representation of the transaction id represented by the given session id and

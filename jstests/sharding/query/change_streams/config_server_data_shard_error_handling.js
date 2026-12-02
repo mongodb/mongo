@@ -146,9 +146,6 @@ describe("change stream event sequence and error handling", function () {
             rs: {
                 nodes: 3,
                 setParameter: {
-                    // TODO SERVER-140361: remove once the legacy feature flag and its
-                    // implementation are deleted.
-                    featureFlagEndOfTransactionChangeEvent: false,
                     writePeriodicNoops: true,
                     periodicNoopIntervalSecs: 1,
                 },

@@ -75,9 +75,9 @@ const hangBeforeTxnCoordinatorOnStepUpWorkFp = configureFailPoint(
 st.rs1.stepUp(secondary, {awaitWritablePrimary: false, awaitReplicationBeforeStepUp: false});
 hangBeforeTxnCoordinatorOnStepUpWorkFp.wait();
 
-const hangBeforeWritingEndOfTransactionFp = configureFailPoint(
+const hangBeforeDeletingCoordinatorDocFp = configureFailPoint(
     secondary,
-    "hangBeforeWritingEndOfTransaction",
+    "hangBeforeDeletingCoordinatorDoc",
 );
 
 // Set the read and write tickets to 0 before executing the code to recover the
@@ -95,9 +95,9 @@ assert.commandWorked(
 hangBeforeTxnCoordinatorOnStepUpWorkFp.off();
 
 // The TransactionCoordinator has successfully been recovered and the prepared transaction has been
-// committed once this failpoint has been reached.
-hangBeforeWritingEndOfTransactionFp.wait();
-hangBeforeWritingEndOfTransactionFp.off();
+// committed once the coordinator reaches its final step, without ever acquiring a storage ticket.
+hangBeforeDeletingCoordinatorDocFp.wait();
+hangBeforeDeletingCoordinatorDocFp.off();
 
 // Reset the read and write tickets to a non-zero value to allow the test to finish.
 assert.commandWorked(

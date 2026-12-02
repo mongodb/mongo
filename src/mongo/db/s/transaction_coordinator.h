@@ -56,7 +56,6 @@ public:
         kWaitingForVotes,
         kWritingDecision,
         kWaitingForDecisionAcks,
-        kWritingEndOfTransaction,
         kDeletingCoordinatorDoc,
 
         kLastStep = kDeletingCoordinatorDoc
@@ -213,10 +212,6 @@ private:
     // Set when the coordinator has heard back from all the participants and reached a decision, but
     // hasn't yet persisted it
     boost::optional<txn::CoordinatorCommitDecision> _decision MONGO_LOCKING_GUARDED_BY(_mutex);
-
-    // Set when the coordinator has heard back from all the participants and reached a commit
-    // decision.
-    std::vector<NamespaceString> _affectedNamespaces MONGO_LOCKING_GUARDED_BY(_mutex);
 
     // Set when the coordinator has heard back from all the participants and reached a commit
     // decision, or recovered it from the coordinator document on failover. Holds the

@@ -217,10 +217,6 @@ describe("change streams only see committed operations for sharded transactions"
             ? {allowEndOfTransaction: true}
             : {};
 
-        // TODO SERVER-140361: Remove 'featureFlagEndOfTransactionChangeEvent: false' (and the
-        // corresponding mongos option below) once the legacy 'featureFlagEndOfTransactionChangeEvent'
-        // flag and its implementation are removed. Disabling it here prevents the v1 change stream
-        // reader from emitting legacy 'endOfTransaction' events, which this test does not expect.
         st = new ShardingTest({
             shards: 2,
             rs: {
@@ -229,7 +225,6 @@ describe("change streams only see committed operations for sharded transactions"
                     ...eotParams,
                     writePeriodicNoops: true,
                     periodicNoopIntervalSecs: 1,
-                    featureFlagEndOfTransactionChangeEvent: false,
                 },
             },
             other: {
@@ -239,7 +234,6 @@ describe("change streams only see committed operations for sharded transactions"
                 mongosOptions: {
                     setParameter: {
                         ...eotParams,
-                        featureFlagEndOfTransactionChangeEvent: false,
                     },
                 },
             },

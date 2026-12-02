@@ -216,7 +216,6 @@ BSONObj makeCoordinatorDocument(const LogicalSessionId& lsid,
                                 const eot_bm::Shape& shape,
                                 const EndOfTransactionScopesInfoBase* scopes) {
     // Mirrors the document built in persistDecisionBlocking (transaction_coordinator_util.cpp).
-    // 'affectedNamespaces' is gated on the legacy feature flag, which is off in both arms.
     OperationSessionInfo sessionInfo;
     sessionInfo.setSessionId(lsid);
     sessionInfo.setTxnNumber(kTxnNumber);

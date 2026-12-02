@@ -45,35 +45,15 @@ Document makeChangeStreamErrorEvent(const DBException& ex,
 namespace mongo::change_stream {
 
 /**
- * Determines how the change stream synthesizes 'endOfTransaction' events for unprepared
- * (single-shard or replica-set) transactions. It is resolved once, when the change stream stage
- * that needs it is created, so that all of its transaction iterators observe the same behavior
- * even if the feature flags or the 'allowEndOfTransaction' server parameter change while the stream
- * is open. The 'featureFlagEndOfTransactionChangeEventSynthesis' behavior takes precedence over the
- * legacy behavior.
+ * Returns whether the change stream synthesizes 'endOfTransaction' events for unprepared
+ * (single-shard or replica-set) transactions, i.e. whether the
+ * 'featureFlagEndOfTransactionChangeEventSynthesis' feature flag and the 'allowEndOfTransaction'
+ * server parameter are both enabled and the stream opted in via 'showEndOfTransaction'. It is
+ * resolved once, when the change stream stage that needs it is created, so that all of its
+ * transaction iterators observe the same value even if the feature flag or the server parameter
+ * change while the stream is open.
  */
-enum class EndOfTransactionBehavior {
-    // No endOfTransaction events are synthesized: neither the legacy path nor the
-    // 'featureFlagEndOfTransactionChangeEventSynthesis' path is enabled.
-    kNone,
-    // The legacy path is used when 'featureFlagEndOfTransactionChangeEvent' is enabled and the
-    // stream requests expanded events, and the 'featureFlagEndOfTransactionChangeEventSynthesis'
-    // path is not enabled. The event is synthesized with the index after the last operation.
-    // TODO SERVER-138462 Remove feature flag for legacy endOfTransaction behavior.
-    kLegacy,
-    // Used when 'featureFlagEndOfTransactionChangeEventSynthesis' is enabled, the
-    // 'allowEndOfTransaction' server parameter is enabled, and the stream opts in via
-    // 'showEndOfTransaction'. It takes precedence over the legacy path. The event is synthesized
-    // with the reserved 'kEndOfTransactionTxnOpIndex'.
-    kNew,
-};
-
-/**
- * Resolves the endOfTransaction synthesis behavior from the feature flags, the
- * 'allowEndOfTransaction' server parameter and the change stream opt-in.
- */
-EndOfTransactionBehavior determineEndOfTransactionBehavior(
-    const boost::intrusive_ptr<ExpressionContext>& expCtx);
+bool isEndOfTransactionSynthesisEnabled(const boost::intrusive_ptr<ExpressionContext>& expCtx);
 
 /**
  * Returns whether the user requested endOfTransaction events, i.e. whether the

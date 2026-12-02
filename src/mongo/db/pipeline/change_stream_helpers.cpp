@@ -116,24 +116,10 @@ bool isEndOfTransactionRequired(const DocumentSourceChangeStreamSpec& spec) {
         ShowEndOfTransactionModeEnum::kRequired;
 }
 
-EndOfTransactionBehavior determineEndOfTransactionBehavior(
-    const boost::intrusive_ptr<ExpressionContext>& expCtx) {
+bool isEndOfTransactionSynthesisEnabled(const boost::intrusive_ptr<ExpressionContext>& expCtx) {
     const auto& spec = expCtx->getChangeStreamSpec();
-    const bool newEndOfTransactionEnabled =
-        feature_flags::gFeatureFlagEndOfTransactionChangeEventSynthesis.isEnabled() &&
+    return feature_flags::gFeatureFlagEndOfTransactionChangeEventSynthesis.isEnabled() &&
         isAllowEndOfTransactionEnabled() && spec && showEndOfTransactionRequested(*spec);
-    if (newEndOfTransactionEnabled) {
-        return EndOfTransactionBehavior::kNew;
-    }
-
-    const bool legacyEndOfTransactionEnabled = spec && spec->getShowExpandedEvents() &&
-        feature_flags::gFeatureFlagEndOfTransactionChangeEvent.isEnabled(
-            serverGlobalParams.featureCompatibility.acquireFCVSnapshot());
-    if (legacyEndOfTransactionEnabled) {
-        return EndOfTransactionBehavior::kLegacy;
-    }
-
-    return EndOfTransactionBehavior::kNone;
 }
 
 bool isRouterOrNonShardedReplicaSet(const boost::intrusive_ptr<ExpressionContext>& expCtx) {

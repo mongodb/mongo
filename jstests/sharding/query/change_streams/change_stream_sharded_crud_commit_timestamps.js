@@ -113,7 +113,6 @@ describe("commitTimestamp on change stream events for CRUD events in distributed
     let endOfTransactionUsable;
 
     before(function () {
-        // TODO SERVER-140361: The v1 change stream reader emits legacy endOfTransaction events only when the flag 'featureFlagEndOfTransactionChangeEvent' is on. The test expects the current format, so the flag is off here.
         st = new ShardingTest({
             shards: 2,
             rs: {
@@ -121,7 +120,6 @@ describe("commitTimestamp on change stream events for CRUD events in distributed
                 setParameter: {
                     writePeriodicNoops: true,
                     periodicNoopIntervalSecs: 1,
-                    featureFlagEndOfTransactionChangeEvent: false,
                 },
             },
             other: {

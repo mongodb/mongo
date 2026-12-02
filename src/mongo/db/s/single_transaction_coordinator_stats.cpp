@@ -126,13 +126,6 @@ void SingleTransactionCoordinatorStats::reportMetrics(BSONObjBuilder& parent,
                                     durationCount<Microseconds>(statValue));
     }
 
-    if (hasTime(TransactionCoordinator::Step::kWritingEndOfTransaction)) {
-        const auto statValue = getStepDuration(
-            TransactionCoordinator::Step::kWritingEndOfTransaction, tickSource, curTick);
-        stepDurationsBuilder.append("writingEndOfTransactionMicros",
-                                    durationCount<Microseconds>(statValue));
-    }
-
     if (hasTime(TransactionCoordinator::Step::kDeletingCoordinatorDoc)) {
         const auto statValue = getStepDuration(
             TransactionCoordinator::Step::kDeletingCoordinatorDoc, tickSource, curTick);

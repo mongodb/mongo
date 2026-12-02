@@ -64,9 +64,6 @@ describe("change streams on resharding system events with showSystemEvents", fun
             rs: {
                 nodes: 1,
                 setParameter: {
-                    // TODO SERVER-140361: remove once the legacy feature flag and its
-                    // implementation are deleted.
-                    featureFlagEndOfTransactionChangeEvent: false,
                     writePeriodicNoops: true,
                     periodicNoopIntervalSecs: 1,
                 },
