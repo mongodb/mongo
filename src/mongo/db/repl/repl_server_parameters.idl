@@ -320,15 +320,16 @@ server_parameters:
                 expr: 100 * 1024 * 1024
         redact: false
 
-    pipelinedApplierMaxInflightBatches:
+    pipelinedApplierMaxInflightOps:
         description: >-
-            Pipelined applier inflight batch count threshold. The dispatcher blocks when
-            the queue length exceeds this threshold and resumes as the advancer pops
-            completed batches.
+            Pipelined applier inflight op count threshold. The dispatcher blocks when
+            the total number of ops in the queue exceeds this threshold and resumes as
+            the advancer pops completed batches.
         set_at: [startup, runtime]
         cpp_vartype: Atomic<long long>
-        cpp_varname: pipelinedApplierMaxInflightBatches
-        default: 256
+        cpp_varname: pipelinedApplierMaxInflightOps
+        default:
+            expr: 256 * 5000
         validator:
             gte: 1
         redact: false

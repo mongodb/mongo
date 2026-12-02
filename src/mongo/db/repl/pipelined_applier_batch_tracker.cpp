@@ -34,20 +34,19 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
         invariant(!_shutdown);
 
         // Block until admission is allowed under both caps.
-        auto maxBatches = pipelinedApplierMaxInflightBatches.loadRelaxed();
+        auto maxOps = pipelinedApplierMaxInflightOps.loadRelaxed();
         auto maxBytes = pipelinedApplierMaxInflightBytes.loadRelaxed();
 
-        if (backpressureNecessary(_inflightBatches.size(), _inflightBytes, maxBatches, maxBytes)) {
+        if (backpressureNecessary(_inflightOpCount, _inflightBytes, maxOps, maxBytes)) {
             auto _ = PipelinedApplyOtelMetrics::Timers::backpressureMicros();
             if (MONGO_unlikely(hangBeforePipelinedApplierCapacityWait.shouldFail())) {
                 hangBeforePipelinedApplierCapacityWait.pauseWhileSet();
             }
             boost::optional<BackpressureReason> reason;
             const auto underThreshold = [&] {
-                maxBatches = pipelinedApplierMaxInflightBatches.loadRelaxed();
+                maxOps = pipelinedApplierMaxInflightOps.loadRelaxed();
                 maxBytes = pipelinedApplierMaxInflightBytes.loadRelaxed();
-                reason = backpressureNecessary(
-                    _inflightBatches.size(), _inflightBytes, maxBatches, maxBytes);
+                reason = backpressureNecessary(_inflightOpCount, _inflightBytes, maxOps, maxBytes);
                 return !reason;
             };
             // Emit a log message after having waited for 1sec, 30sec, 1hr, and 24hrs.
@@ -66,9 +65,9 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
                 LOGV2(13478000,
                       "Pipelined oplog applier backpressure triggered, waiting for the inflight "
                       "batch queue count/bytes to drop under threshold before enqueuing further",
-                      "batchesOverThreshold"_attr = reason->batchesOverThreshold,
+                      "opsOverThreshold"_attr = reason->opsOverThreshold,
                       "bytesOverThreshold"_attr = reason->bytesOverThreshold,
-                      "batchThreshold"_attr = maxBatches,
+                      "opsThreshold"_attr = maxOps,
                       "byteThreshold"_attr = maxBytes,
                       "timeBlocked"_attr = Date_t::now() - start);
                 // If this is the last duration in the loop, perform an unbounded wait.
@@ -78,9 +77,11 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
             }
         }
         const auto batchBytes = batch.batchBytes;
+        const auto batchOpCount = batch.batchOpCount;
         batch.constructionTime = std::chrono::steady_clock::now();
         _inflightBatches.push_back(std::move(batch));
         _inflightBytes += batchBytes;
+        _inflightOpCount += batchOpCount;
     }
     // It's possible to enqueue a batch with zero remaining workers, with the intention of advancing
     // lastApplied immediately.
@@ -89,17 +90,16 @@ std::shared_ptr<std::atomic<uint32_t>> PipelinedApplierBatchTracker::addBatch(In
 }
 
 boost::optional<PipelinedApplierBatchTracker::BackpressureReason>
-PipelinedApplierBatchTracker::backpressureNecessary(uint64_t batchCount,
+PipelinedApplierBatchTracker::backpressureNecessary(uint64_t opCount,
                                                     uint64_t byteCount,
-                                                    uint64_t batchLimit,
+                                                    uint64_t opLimit,
                                                     uint64_t byteLimit) {
-    auto batchesOverThreshold = batchCount - std::min(batchCount, batchLimit);
+    auto opsOverThreshold = opCount - std::min(opCount, opLimit);
     auto bytesOverThreshold = byteCount - std::min(byteCount, byteLimit);
-    if (!batchesOverThreshold && !bytesOverThreshold) {
+    if (!opsOverThreshold && !bytesOverThreshold) {
         return {};
     }
-    return {
-        {.batchesOverThreshold = batchesOverThreshold, .bytesOverThreshold = bytesOverThreshold}};
+    return {{.opsOverThreshold = opsOverThreshold, .bytesOverThreshold = bytesOverThreshold}};
 }
 
 void PipelinedApplierBatchTracker::onWorkerCompletion(
@@ -141,6 +141,8 @@ PipelinedApplierBatchTracker::popCompletedBatch(Milliseconds maxWaitTime) {
     _inflightBatches.pop_front();
     invariant(_inflightBytes >= batch.batchBytes);
     _inflightBytes -= batch.batchBytes;
+    invariant(_inflightOpCount >= batch.batchOpCount);
+    _inflightOpCount -= batch.batchOpCount;
     // Popping and setting the busy flag are atomic with respect to a concurrent idle wait, as
     // waitUntilIdle takes the mutex.
     _advancerBusy = true;

@@ -2339,6 +2339,7 @@ mongo_cc_unit_test(
     ],
     tags = ["mongo_unittest_second_group"],
     deps = [
+        ":oplog_applier_batcher_test_fixture",
         ":pipelined_applier_batch_tracker",
         ":repl_server_parameters",
         "//src/mongo:base",

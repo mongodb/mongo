@@ -290,6 +290,17 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
                       &batch.derivedOps,
                       batch.validatorBuffers ? &_checkpointValidator : nullptr);
 
+    batch.batchOpCount = batch.ops.size();
+    for (const auto& op : batch.ops) {
+        batch.batchBytes += op.getRawObjSizeBytes();
+    }
+    for (const auto& derivedBatch : batch.derivedOps) {
+        batch.batchOpCount += derivedBatch.size();
+        for (const auto& op : derivedBatch) {
+            batch.batchBytes += op.getRawObjSizeBytes();
+        }
+    }
+
     // TODO(SERVER-139729): Fold this adoption decision into _dispatchBatch().
     const bool needsAdoptionBarrier = batch.validatorBuffers &&
         !_checkpointBaselineAdopted.load() &&
@@ -297,16 +308,11 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
     std::vector<WorkItem> items(numWorkers);
     uint32_t participatingWorkers = 0;
     int64_t opsDispatched = 0;
-    // Tracks the total serialized byte size of the ops dispatched in this batch, used by the batch
-    // tracker to apply byte-based backpressure.
     for (size_t workerIdx = 0; workerIdx < numWorkers; ++workerIdx) {
         if (writerVectors[workerIdx].empty())
             continue;
         ++participatingWorkers;
         opsDispatched += writerVectors[workerIdx].size();
-        for (const auto& applierOp : writerVectors[workerIdx]) {
-            batch.batchBytes += applierOp->getRawObjSizeBytes();
-        }
         items[workerIdx].ops = std::move(writerVectors[workerIdx]);
     }
 
@@ -314,7 +320,7 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
     // guarantee that the oplog entries in the batch are alive for the duration the workers apply
     // the batch. The original batch boundary is registered even when the dispatching routes no
     // operations to any worker, so lastApplied still reaches it. addBatch may also block here if
-    // the tracker is applying backpressure due to the inflight-batches or inflight-bytes caps.
+    // the tracker is applying backpressure due to the inflight-ops or inflight-bytes caps.
     auto multikeyMetadata = std::make_shared<std::vector<WorkerMultikeyPathInfo>>(numWorkers);
     batch.multikeyMetadata = multikeyMetadata;
     if (batch.validatorBuffers) {

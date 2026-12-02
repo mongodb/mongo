@@ -5058,6 +5058,106 @@ TEST_F(PipelinedOplogApplierRunTest, OpsDispatchedCounterIgnoresEmptyPackedConta
     ASSERT_EQ(after - before, 0);
 }
 
+// Checks that an applyOps batch counts its own op and its derived ops once each against the cap.
+TEST_F(PipelinedOplogApplierRunTest, InflightOpCapCountsExpandedApplyOpsOnce) {
+    auto uuid = createCollectionWithUuid(_opCtx.get(), kNss);
+    setServerParameter("replBatchLimitOperations", 1);
+    // The applyOps entry and its five inner inserts make six ops, filling the cap exactly.
+    setServerParameter("pipelinedApplierMaxInflightOps", 6LL);
+
+    // Route the five inner inserts to worker 1. Holding the first one keeps the applyOps batch
+    // in flight, so its ops stay counted against the cap.
+    std::vector<BSONObj> innerDocs;
+    int nextId = 0;
+    while (innerDocs.size() < 5) {
+        nextId = idRoutedTo(1, nextId);
+        innerDocs.push_back(BSON("_id" << nextId));
+        ++nextId;
+    }
+    const int heldId = innerDocs.front()["_id"].Int();
+    // Route the admitted insert to worker 2 and the blocked insert to worker 3.
+    const int admittedId = idRoutedTo(2, nextId);
+    const int blockedId = idRoutedTo(3, admittedId + 1);
+
+    auto expandedOp = applyOpsInsertingOp(kNss, uuid, innerDocs);
+    auto admittedOp = insertOp(kNss, BSON("_id" << admittedId));
+    auto blockedOp = insertOp(kNss, BSON("_id" << blockedId));
+    auto& heldGate = watchWriteOf(heldId, /*hold=*/true);
+    auto& admittedGate = watchWriteOf(admittedId, /*hold=*/false);
+    auto& blockedGate = watchWriteOf(blockedId, /*hold=*/false);
+    pushToBuffer({expandedOp, admittedOp, blockedOp});
+    startApplier();
+    waitForGate(heldGate);
+
+    // The applyOps batch fills the cap at six, so the admitted insert is still dispatched and
+    // brings the count to seven.
+    ASSERT_TRUE(admittedGate.reached.waitFor(_opCtx.get(), Seconds(10)));
+    // The count is now over the cap of six, so the blocked insert doesn't dispatch yet.
+    ASSERT_FALSE(blockedGate.reached.waitFor(_opCtx.get(), Milliseconds(500)));
+
+    // Raising the cap to seven lets the blocked insert through.
+    pipelinedApplierMaxInflightOps.store(7);
+    ASSERT_TRUE(blockedGate.reached.waitFor(_opCtx.get(), Seconds(10)));
+    // Release the held worker so the front batch completes and the applier can finish.
+    heldGate.release.set();
+    finishApplier();
+    assertPublished(blockedOp);
+}
+
+// A zero-work batch still holds memory until it is popped, so behind a held front batch it must
+// count toward both the op cap and the byte cap.
+TEST_F(PipelinedOplogApplierRunTest, InflightCapCountsZeroWorkBatchBehindHeldFrontBatch) {
+    createCollectionWithUuid(_opCtx.get(), kNss);
+    // One op per batch, so each op is its own batch.
+    setServerParameter("replBatchLimitOperations", 1);
+    // Set once here so the guards restore the defaults at teardown. The loop below changes the
+    // values directly.
+    setServerParameter("pipelinedApplierMaxInflightOps", 256LL);
+    setServerParameter("pipelinedApplierMaxInflightBytes", 1LL << 30);
+
+    // Each pass is {maxOps, bytesAboveHeldOp}. The byte cap is the held op's size plus the second
+    // value, so "0" will cap bytes at exactly the held op's size. The first pass tests the op cap,
+    // so its byte cap is left effectively unlimited.
+    int startFrom = 0;
+    for (const auto& [maxOps, bytesAboveHeldOp] :
+         {std::pair<long long, long long>{1, 1LL << 30}, std::pair<long long, long long>{256, 0}}) {
+        // Gates are keyed by _id and can't be reused across passes, so route fresh ids each time.
+        // The held op goes to worker 0. The free op goes to worker 2 so it doesn't share a worker
+        // with the held op.
+        const int heldId = idRoutedTo(0, startFrom);
+        const int freeId = idRoutedTo(2, heldId + 1);
+        startFrom = freeId + 1;
+
+        auto heldOp = insertOp(kNss, BSON("_id" << heldId));
+        pipelinedApplierMaxInflightOps.store(maxOps);
+        pipelinedApplierMaxInflightBytes.store(static_cast<long long>(heldOp.getRawObjSizeBytes()) +
+                                               bytesAboveHeldOp);
+
+        // A packed container insert with no keys dispatches no work to any worker.
+        auto zeroWorkOp = containerOp(createBytesContainer(),
+                                      OpTypeEnum::kContainerInsert,
+                                      packedInsertOf({}, BSONBinData("V", 1, BinDataGeneral)));
+        auto freeOp = insertOp(kNss, BSON("_id" << freeId));
+        // Hold the worker running the held op, so the front batch stays in flight. Mark the free
+        // op's gate without holding it, so the test can see when it is dispatched.
+        auto& heldGate = watchWriteOf(heldId, /*hold=*/true);
+        auto& freeGate = watchWriteOf(freeId, /*hold=*/false);
+        pushToBuffer({heldOp, zeroWorkOp, freeOp});
+        startApplier();
+        waitForGate(heldGate);
+
+        // The held op fills the cap. The zero-work batch takes the total over it, so the dispatcher
+        // must not send the free op yet.
+        ASSERT_FALSE(freeGate.reached.waitFor(_opCtx.get(), Milliseconds(500)));
+        // Releasing the held worker completes the front batch. That pops it and frees capacity,
+        // so the free op can dispatch.
+        heldGate.release.set();
+        waitForGate(freeGate);
+        finishApplier();
+        assertPublished(freeOp);
+    }
+}
+
 TEST_F(PipelinedOplogApplierRunTest, LastAppliedAdvancementsCounterCountsPublishedBatches) {
     if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
         return;
@@ -5187,7 +5287,7 @@ TEST_F(PipelinedOplogApplierRunTest, BackpressureUpdatesBackpressureMicrosTimer)
     if (!otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
         return;
     }
-    setServerParameter("pipelinedApplierMaxInflightBatches", 1);
+    setServerParameter("pipelinedApplierMaxInflightOps", 1LL);
     setServerParameter("replBatchLimitOperations", 1);
     otel::metrics::OtelMetricsCapturer capturer;
     const int64_t before =
