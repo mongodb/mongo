@@ -287,7 +287,7 @@ std::shared_ptr<const SchemaTypeInfo> CollectionQueryInfo::getSchemaTypeInfo() c
     return _schemaTypeInfoState.snapshot();
 }
 
-void CollectionQueryInfo::init(OperationContext* opCtx, Collection* coll) {
+void CollectionQueryInfo::init(OperationContext* opCtx, Collection* coll, bool isPointInTimeRead) {
     // Skip registering the index in a --repair, as the server will terminate after
     // the repair operation completes.
     if (storageGlobalParams.repair) {
@@ -297,6 +297,9 @@ void CollectionQueryInfo::init(OperationContext* opCtx, Collection* coll) {
 
     auto ii = coll->getIndexCatalog()->getIndexIterator(IndexCatalog::InclusionPolicy::kReady);
     auto& collectionIndexUsageTracker = CollectionIndexUsageTrackerDecoration::write(coll);
+    if (isPointInTimeRead) {
+        collectionIndexUsageTracker.disableServerWideIndexCounting();
+    }
     while (ii->more()) {
         const IndexDescriptor* desc = ii->next()->descriptor();
         collectionIndexUsageTracker.registerIndex(

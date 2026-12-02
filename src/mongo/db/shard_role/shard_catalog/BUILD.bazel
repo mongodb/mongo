@@ -525,6 +525,7 @@ mongo_cc_unit_test(
         ":collection_mock",
         ":collection_options",
         ":database_holder",
+        "//src/mongo/db:collection_index_usage_tracker",
         "//src/mongo/db:dbhelpers",
         "//src/mongo/db:index_key_validate",
         "//src/mongo/db:multitenancy",

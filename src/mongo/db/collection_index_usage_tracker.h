@@ -98,6 +98,12 @@ public:
                                          ClockSource* clockSource);
 
     /**
+     * Exclude this tracker's indexes from server-wide counts while still tracking accesses.
+     * Requires an empty tracker.
+     */
+    [[MONGO_MOD_PUBLIC]] void disableServerWideIndexCounting();
+
+    /**
      * Record that an operation used index 'indexName'. Safe to be called by multiple threads
      * concurrently.
      */
@@ -166,6 +172,8 @@ private:
     // Statistics shared among all versions of the Collection. Needs to be synchronized separately
     // using atomics or mutexes.
     boost::intrusive_ptr<CollectionScanStatsStorage> _sharedStats;
+
+    bool _countIndexesInServerStats = true;
 };
 
 }  // namespace mongo

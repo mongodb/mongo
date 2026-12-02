@@ -368,7 +368,7 @@ void IndexCatalogImpl::init(OperationContext* opCtx,
     if (isPointInTimeRead) {
         info.clearQueryCache(opCtx, CollectionPtr(collection));
     }
-    info.init(opCtx, collection);
+    info.init(opCtx, collection, isPointInTimeRead);
 }
 
 void IndexCatalogImpl::onDeregisterFromCatalog(ServiceContext* svcCtx, Collection* collection) {

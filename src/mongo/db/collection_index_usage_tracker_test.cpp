@@ -4,7 +4,10 @@
 #include "mongo/db/collection_index_usage_tracker.h"
 
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/aggregated_index_usage_tracker.h"
+#include "mongo/db/index_names.h"
 #include "mongo/db/shard_role/shard_catalog/index_descriptor.h"
+#include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/clock_source_mock.h"
 #include "mongo/util/duration.h"
@@ -99,6 +102,51 @@ TEST_F(CollectionIndexUsageTrackerTest, Deregister) {
     ASSERT_EQUALS(1U, getTracker()->getUsageStats().size());
     getTracker()->unregisterIndex("bar");
     ASSERT_EQUALS(0U, getTracker()->getUsageStats().size());
+}
+
+TEST_F(CollectionIndexUsageTrackerTest, TrackAccessesWithoutCountingIndex) {
+    const auto* aggregated = getAggregatedIndexUsage();
+    const IndexFeatures features{.type = INDEX_BTREE};
+    getTracker()->registerIndex("foo", BSON("foo" << 1), features);
+
+    const auto assertAggregateStats = [&](long long expectedAccesses) {
+        ASSERT_EQ(1, aggregated->getCount());
+        aggregated->forEachFeature([&](const auto& feature, const auto& stats) {
+            if (feature == "normal" || feature == "single") {
+                ASSERT_EQ(1, stats.count.load()) << feature;
+                ASSERT_EQ(expectedAccesses, stats.accesses.load()) << feature;
+            }
+        });
+    };
+    assertAggregateStats(0);
+
+    CollectionIndexUsageTracker historicalTracker(getAggregatedIndexUsage(), getClockSource());
+    historicalTracker.disableServerWideIndexCounting();
+    historicalTracker.registerIndex("bar", BSON("bar" << 1), features);
+    const auto& usageStats = historicalTracker.getUsageStats();
+    ASSERT(usageStats.contains("bar"));
+    ASSERT_EQ(0, usageStats.at("bar")->accesses.loadRelaxed());
+    assertAggregateStats(0);
+
+    historicalTracker.recordIndexAccess("bar");
+    ASSERT_EQ(1, usageStats.at("bar")->accesses.loadRelaxed());
+    assertAggregateStats(1);
+
+    auto writableTracker = historicalTracker;
+    writableTracker.unregisterIndex("bar");
+    ASSERT_FALSE(writableTracker.getUsageStats().contains("bar"));
+    assertAggregateStats(1);
+}
+
+TEST_F(CollectionIndexUsageTrackerTest, DisableServerWideIndexCountingRequiresEmptyTracker) {
+    auto* tracker = getTracker();
+    tracker->registerIndex("foo", BSON("foo" << 1), {.type = INDEX_BTREE});
+
+    ASSERT_TASSERT_CODE(tracker->disableServerWideIndexCounting(), 14032900);
+    ASSERT_EQ(1, getAggregatedIndexUsage()->getCount());
+
+    tracker->unregisterIndex("foo");
+    ASSERT_EQ(0, getAggregatedIndexUsage()->getCount());
 }
 
 // Test that index deregistration results in reset of the usage counter.

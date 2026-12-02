@@ -26,6 +26,13 @@ CollectionIndexUsageTracker::CollectionIndexUsageTracker(
     invariant(_clockSource);
 }
 
+void CollectionIndexUsageTracker::disableServerWideIndexCounting() {
+    tassert(14032900,
+            "Cannot disable server-wide index counting with registered indexes",
+            _indexUsageStatsMap.empty());
+    _countIndexesInServerStats = false;
+}
+
 void CollectionIndexUsageTracker::recordIndexAccess(std::string_view indexName) const {
     tassert(11122205,
             "CollectionIndexUsageTracker::recordIndexAccess invoked with an empty indexname",
@@ -77,7 +84,9 @@ void CollectionIndexUsageTracker::registerIndex(std::string_view indexName,
                 << indexName << "'",
             inserted.second);
 
-    _aggregatedIndexUsageTracker->onRegister(inserted.first->second->features);
+    if (_countIndexesInServerStats) {
+        _aggregatedIndexUsageTracker->onRegister(inserted.first->second->features);
+    }
 }
 
 void CollectionIndexUsageTracker::unregisterIndex(std::string_view indexName) {
@@ -92,7 +101,9 @@ void CollectionIndexUsageTracker::unregisterIndex(std::string_view indexName) {
         return;
     }
 
-    _aggregatedIndexUsageTracker->onUnregister(it->second->features);
+    if (_countIndexesInServerStats) {
+        _aggregatedIndexUsageTracker->onUnregister(it->second->features);
+    }
 
     // Remove the map entry.
     _indexUsageStatsMap.erase(it);

@@ -7,6 +7,7 @@
 #include "mongo/base/status_with.h"
 #include "mongo/bson/oid.h"
 #include "mongo/client/index_spec.h"
+#include "mongo/db/aggregated_index_usage_tracker.h"
 #include "mongo/db/client.h"
 #include "mongo/db/dbhelpers.h"
 #include "mongo/db/index/index_access_method.h"
@@ -2219,34 +2220,43 @@ TEST_F(CollectionCatalogTimestampTest, OpenEarlierCollectionWithIndex) {
                          << "key" << BSON("y" << 1)),
                 createYIndexTs);
 
-    // Open an instance of the collection when only one of the two indexes were present.
-    const Timestamp readTimestamp(25, 25);
-    OneOffRead oor(opCtx.get(), readTimestamp);
-    Lock::GlobalLock globalLock(opCtx.get(), MODE_IS);
-    auto coll = CollectionCatalog::get(opCtx.get())
-                    ->establishConsistentCollection(opCtx.get(), nss, readTimestamp);
-    ASSERT(coll);
-    ASSERT_EQ(1, coll->getIndexCatalog()->numIndexesTotal());
+    const auto* indexUsageTracker = AggregatedIndexUsageTracker::get(getServiceContext());
+    const auto indexCount = indexUsageTracker->getCount();
 
-    // Verify that the CollectionCatalog returns the latest collection. This has to be done in an
-    // alternative client as we already have an open snapshot from an earlier point-in-time above.
-    auto newClient = opCtx->getServiceContext()->getService()->makeClient("AlternativeClient");
-    AlternativeClientRegion acr(newClient);
-    auto newOpCtx = cc().makeOperationContext();
-    auto latestColl =
-        CollectionCatalog::get(newOpCtx.get())->lookupCollectionByNamespace(newOpCtx.get(), nss);
-    ASSERT(latestColl);
-    ASSERT_EQ(2, latestColl->getIndexCatalog()->numIndexesTotal());
+    {
+        // Open an instance of the collection when only one of the two indexes was present.
+        const Timestamp readTimestamp(25, 25);
+        OneOffRead oor(opCtx.get(), readTimestamp);
+        Lock::GlobalLock globalLock(opCtx.get(), MODE_IS);
+        auto coll = CollectionCatalog::get(opCtx.get())
+                        ->establishConsistentCollection(opCtx.get(), nss, readTimestamp);
+        ASSERT(coll);
+        ASSERT_EQ(1, coll->getIndexCatalog()->numIndexesTotal());
 
-    // Ensure the idents are shared between the collection and index instances.
-    ASSERT_NE(coll.get(), latestColl);
-    ASSERT_EQ(coll->getSharedIdent(), latestColl->getSharedIdent());
+        // Verify that the CollectionCatalog returns the latest collection. This has to be done in
+        // an alternative client because an earlier point-in-time snapshot is already open.
+        auto newClient = opCtx->getServiceContext()->getService()->makeClient("AlternativeClient");
+        AlternativeClientRegion acr(newClient);
+        auto newOpCtx = cc().makeOperationContext();
+        auto latestColl = CollectionCatalog::get(newOpCtx.get())
+                              ->lookupCollectionByNamespace(newOpCtx.get(), nss);
+        ASSERT(latestColl);
+        ASSERT_EQ(2, latestColl->getIndexCatalog()->numIndexesTotal());
 
-    auto indexEntryPast = coll->getIndexCatalog()->findIndexByName(opCtx.get(), "x_1");
-    auto indexEntryLatest = latestColl->getIndexCatalog()->findIndexByName(newOpCtx.get(), "x_1");
-    ASSERT_BSONOBJ_EQ(indexEntryPast->descriptor()->infoObj(),
-                      indexEntryLatest->descriptor()->infoObj());
-    ASSERT_EQ(indexEntryPast->getSharedIdent(), indexEntryLatest->getSharedIdent());
+        // Ensure the idents are shared between the collection and index instances.
+        ASSERT_NE(coll.get(), latestColl);
+        ASSERT_EQ(coll->getSharedIdent(), latestColl->getSharedIdent());
+
+        auto indexEntryPast = coll->getIndexCatalog()->findIndexByName(opCtx.get(), "x_1");
+        auto indexEntryLatest =
+            latestColl->getIndexCatalog()->findIndexByName(newOpCtx.get(), "x_1");
+        ASSERT_BSONOBJ_EQ(indexEntryPast->descriptor()->infoObj(),
+                          indexEntryLatest->descriptor()->infoObj());
+        ASSERT_EQ(indexEntryPast->getSharedIdent(), indexEntryLatest->getSharedIdent());
+
+        ASSERT_EQ(indexCount, indexUsageTracker->getCount());
+    }
+    ASSERT_EQ(indexCount, indexUsageTracker->getCount());
 }
 
 TEST_F(CollectionCatalogTimestampTest, OpenLatestCollectionWithIndex) {

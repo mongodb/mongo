@@ -60,9 +60,10 @@ public:
     const PlanCacheIndexabilityState& getPlanCacheIndexabilityState() const;
 
     /**
-     * Builds internal cache state based on the current state of the Collection's IndexCatalog.
+     * Builds internal cache state based on the current state of the Collection's IndexCatalog
+     * and registers ready indexes for usage tracking.
      */
-    void init(OperationContext* opCtx, Collection* coll);
+    void init(OperationContext* opCtx, Collection* coll, bool isPointInTimeRead);
 
     /**
      * Rebuilds cached index information. Must be called when an index is modified or an index is
