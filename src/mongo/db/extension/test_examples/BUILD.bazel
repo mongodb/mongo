@@ -313,31 +313,24 @@ signed_mongo_cc_extension_shared_library(
     srcs = ["foo_v2.cpp"],
 )
 
-# "vector_search" is used to test that we can override the existing $vectorSearch implementation.
-# It must not have the _mongo_extension suffix so that it doesn't get loaded in the
-# Extensions-enabled variant since that would break real $vectorSearch tests.
-signed_mongo_cc_extension_shared_library(
-    name = "vector_search_extension",
-    srcs = ["vector_search.cpp"],
-)
-
-# "search" is used to test that we can override the existing $search and $searchMeta
-# implementations. It must not have the _mongo_extension suffix so that it doesn't get loaded in
-# the Extensions-enabled variant since that would break real $search/$searchMeta tests.
-signed_mongo_cc_extension_shared_library(
-    name = "search_extension",
-    srcs = ["search.cpp"],
-)
-
-# "search_index_management" is used to test that we can override the built-in search index
-# management commands and stage ($listSearchIndexes) implementations. It must not have the
-# _mongo_extension suffix so that it doesn't get loaded in the Extensions-enabled variant, since
-# that would override real search index management commands and stages once
-# featureFlagExtensionSearchIndexManagement is enabled.
-signed_mongo_cc_extension_shared_library(
-    name = "search_index_management_extension",
-    srcs = ["search_index_management.cpp"],
-)
+# Extensions under test_examples/search/
+# Each of these overrides a built-in search implementation, so none of them may have the
+# _mongo_extension suffix: that would load it in the Extensions-enabled variant and override the
+# real implementation.
+[
+    signed_mongo_cc_extension_shared_library(
+        name = extension_name + "_extension",
+        srcs = [pkg_name + "search:" + extension_name + ".cpp"],
+    )
+    for extension_name in [
+        # Overrides the existing $vectorSearch implementation.
+        "vector_search",
+        # Overrides the existing $search and $searchMeta implementations.
+        "search",
+        # Overrides the built-in search index management commands and the $listSearchIndexes stage.
+        "search_index_management",
+    ]
+]
 
 # "assert_deadline_increased_after_batch" is used to test that the operation deadline
 # is correctly refreshed when issuing a getMore command.

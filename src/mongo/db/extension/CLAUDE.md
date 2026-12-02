@@ -141,20 +141,20 @@ supplies its library-wide negotiated version implicitly through the `sdk::` over
 
 ### Where to Start Reading
 
-| Task                                      | Start here                                                                                               |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| Understand the C API contract             | `public/api.h` (read the comments, they are comprehensive)                                               |
-| Understand how extensions load            | `host/load_extension.h`, `host/load_extension.cpp`                                                       |
-| Understand DocumentSource integration     | `host/extension_stage.h`, `host/extension_stage.cpp`                                                     |
-| Understand extension commands             | `host/extension_command.h`, `sdk/command.h`                                                              |
-| Understand how stages are parsed/expanded | `host/aggregation_stage/` directory                                                                      |
-| Add or modify an adapter/handle           | `host_connector/adapter/` and `host_connector/handle/`, plus `shared/handle/handle.h` for the template   |
-| Write a new test extension                | `test_examples/foo.cpp` (simplest), `test_examples/desugar/add_fields_match.cpp` (desugar pattern)       |
-| Understand test extension macros          | `sdk/test_extension_factory.h` (DEFAULT_PARSE_NODE, DEFAULT_EXTENSION macros)                            |
-| Understand the SDK base classes           | `sdk/extension.h`, `sdk/extension_factory.h`, `sdk/aggregation_stage.h`                                  |
-| Understand how the version propagates     | `shared/per_version_adapter.h`, `sdk/negotiated_capability.h`                                            |
-| Debug extension test config issues        | `buildscripts/resmokelib/extensions/README.md`, `test_examples/configurations.yml`                       |
-| Understand vector search extension        | `test_examples/vector_search.cpp` (test), `test_examples/desugar/native_vector_search.cpp` (native impl) |
+| Task                                      | Start here                                                                                                      |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Understand the C API contract             | `public/api.h` (read the comments, they are comprehensive)                                                      |
+| Understand how extensions load            | `host/load_extension.h`, `host/load_extension.cpp`                                                              |
+| Understand DocumentSource integration     | `host/extension_stage.h`, `host/extension_stage.cpp`                                                            |
+| Understand extension commands             | `host/extension_command.h`, `sdk/command.h`                                                                     |
+| Understand how stages are parsed/expanded | `host/aggregation_stage/` directory                                                                             |
+| Add or modify an adapter/handle           | `host_connector/adapter/` and `host_connector/handle/`, plus `shared/handle/handle.h` for the template          |
+| Write a new test extension                | `test_examples/foo.cpp` (simplest), `test_examples/desugar/add_fields_match.cpp` (desugar pattern)              |
+| Understand test extension macros          | `sdk/test_extension_factory.h` (DEFAULT_PARSE_NODE, DEFAULT_EXTENSION macros)                                   |
+| Understand the SDK base classes           | `sdk/extension.h`, `sdk/extension_factory.h`, `sdk/aggregation_stage.h`                                         |
+| Understand how the version propagates     | `shared/per_version_adapter.h`, `sdk/negotiated_capability.h`                                                   |
+| Debug extension test config issues        | `buildscripts/resmokelib/extensions/README.md`, `test_examples/configurations.yml`                              |
+| Understand vector search extension        | `test_examples/search/vector_search.cpp` (test), `test_examples/desugar/native_vector_search.cpp` (native impl) |
 
 ### Modifying the Public API (`public/api.h`)
 
