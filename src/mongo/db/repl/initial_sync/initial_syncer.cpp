@@ -727,6 +727,8 @@ void InitialSyncer::_startInitialSyncAttemptCallback(
                 "latest feature compatibility version, we will find out when we clone the "
                 "server configuration collection (admin.system.version)");
     serverGlobalParams.mutableFCV.reset();
+    serverGlobalParams.featureCompatibility.acquireFCVSnapshot().logFCVWithContext(
+        "initialSyncReset"sv);
 
     if (MONGO_unlikely(initialSyncHangAfterResettingFCV.shouldFail())) {
         LOGV2(8206400, "initialSyncHangAfterResettingFCV fail point enabled");
@@ -1546,6 +1548,8 @@ void InitialSyncer::_fcvFetcherCallback(const StatusWith<Fetcher::QueryResponse>
         // the version on the sync source. We won't persist the FCV on disk nor will we update our
         // minWireVersion until we clone the actual document.
         serverGlobalParams.mutableFCV.setVersion(version);
+        serverGlobalParams.featureCompatibility.acquireFCVSnapshot().logFCVWithContext(
+            "initialSyncSourceFCV"sv);
     }
 
     if (MONGO_unlikely(initialSyncHangBeforeSplittingControlFlow.shouldFail())) {
