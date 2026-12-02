@@ -443,9 +443,7 @@ public:
     ScopedEnablePSAME& operator=(const ScopedEnablePSAME&) = delete;
 
 private:
-    // TODO SERVER-135439: Remove once featureFlagPSAME is enabled by default.
     unittest::ServerParameterGuard _psameFlag{"featureFlagPSAME", true};
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard _persistentStatsFlag{"featureFlagPersistentStats", true};
     const PSAMEConfiguration _previousConfiguration;
 };

@@ -2308,7 +2308,6 @@ DEATH_TEST_F(SamplingEstimatorTestDeathTest, EstimateNDVMultiKeyEmptySampleTasse
 }
 
 TEST_F(SamplingEstimatorTest, SamplingEstimatorLoadsMultiPageSample) {
-    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     // Source collection has docs that must NOT appear in the returned sample — hitting the
     // persistent sample means we never read from them.
@@ -2371,7 +2370,6 @@ TEST_F(SamplingEstimatorTest, SamplingEstimatorLoadsMultiPageSample) {
 }
 
 TEST_F(SamplingEstimatorTest, TryLoadReportsPagesReadAndBsonBytes) {
-    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(kTestNss, {BSON("_id" << 1 << "tag" << "not_persisted")});
 
@@ -2433,7 +2431,6 @@ TEST_F(SamplingEstimatorTest, TryLoadReportsPagesReadAndBsonBytes) {
 }
 
 TEST_F(SamplingEstimatorTest, SamplingEstimatorLoadsPersistentSample) {
-    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     // Source collection has docs that must NOT appear in the returned sample — hitting the
     // persistent sample means we never read from them.
@@ -2477,7 +2474,6 @@ TEST_F(SamplingEstimatorTest, SamplingEstimatorLoadsPersistentSample) {
 }
 
 TEST_F(SamplingEstimatorTest, SamplingEstimatorFallsBackOnPersistedMiss) {
-    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(kTestNss,
                     {BSON("_id" << 1 << "tag" << "not_persisted"),
@@ -2538,7 +2534,6 @@ TEST_F(SamplingEstimatorTest, SamplingEstimatorRequestsPersistenceOnPersistedMis
 }
 
 TEST_F(SamplingEstimatorTest, OnTheFlySourceSkipsPersistedLookup) {
-    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     // A matching persistent sample exists, but the estimator is constructed with kOnTheFlySample so
     // it must ignore it and sample fresh from the source collection.
@@ -2590,7 +2585,6 @@ TEST_F(SamplingEstimatorTest, OnTheFlySourceSkipsPersistedLookup) {
 }
 
 TEST_F(SamplingEstimatorTest, PersistedSampleIsLoadedRegardlessOfGenerationMethod) {
-    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(kTestNss,
                     {BSON("_id" << 1 << "tag" << "not_persisted"),
@@ -2641,7 +2635,6 @@ TEST_F(SamplingEstimatorTest, PersistedSampleIsLoadedRegardlessOfGenerationMetho
 }
 
 TEST_F(SamplingEstimatorTest, PersistedMissFallsBackToOnTheFlySamplingMethod) {
-    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     // No sample is persisted for this collection, so the lookup misses.
     std::vector<BSONObj> sourceDocs;
@@ -2746,7 +2739,6 @@ TEST_F(SamplingEstimatorTest, MalformedPersistentSampleFallsBackToOnTheFly) {
     // (requestedSampleSize field is less than the docs array length). tryLoadPersistentSample
     // must log the error and fall back to on-the-fly sampling rather than crashing or returning a
     // corrupt sample.
-    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(kTestNss,
                     {BSON("_id" << 1 << "tag" << "not_persisted"),

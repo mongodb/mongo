@@ -89,7 +89,6 @@ StatusWith<PersistedSampleSummary> refreshRandomSample(OperationContext* opCtx,
 }  // namespace
 
 TEST_F(SamplingEstimatorTest, SampleManagerGeneratesOnTheFlyWhenNoPersistedSample) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss,
                     {BSON("_id" << 1 << "tag" << "live"),
@@ -115,7 +114,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerGeneratesOnTheFlyWhenNoPersistedSampl
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerGeneratesChunkSample) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss,
                     {BSON("_id" << 1),
@@ -193,7 +191,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerLimitsSamplesWhenChunkSizeRoundsUp) {
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerLoadsPersistedSample) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss,
                     {BSON("_id" << 1 << "tag" << "live"),
@@ -217,7 +214,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerLoadsPersistedSample) {
 }
 
 TEST_F(SamplingEstimatorTest, PersistedFullCollScanSampleReportsFullCollScan) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss, {BSON("_id" << 1 << "tag" << "live")});
     persistSampleForTest(operationContext(),
@@ -246,7 +242,6 @@ TEST_F(SamplingEstimatorTest, PersistedFullCollScanSampleReportsFullCollScan) {
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerSkipsPersistedSampleForOnTheFlySource) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss, {BSON("_id" << 1 << "tag" << "live")});
     persistSampleForTest(operationContext(),
@@ -270,7 +265,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerSkipsPersistedSampleForOnTheFlySource
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerLoadIsReusable) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss,
                     {BSON("_id" << 1 << "tag" << "live"), BSON("_id" << 2 << "tag" << "live")});
@@ -312,7 +306,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerLoadIsReusable) {
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerUsesFullCollScanWhenSampleSizeCoversCollection) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss,
                     {BSON("_id" << 1 << "tag" << "live"), BSON("_id" << 2 << "tag" << "live")});
@@ -334,7 +327,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerUsesFullCollScanWhenSampleSizeCoversC
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshGeneratesAndPersistsSample) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss,
                     {BSON("_id" << 1 << "tag" << "live"),
@@ -451,7 +443,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsOnTimeseriesCollection) {
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsOnUnreplicatedCollection) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     const auto localNss = NamespaceString::createNamespaceString_forTest("local", "LocalColl");
     ASSERT_FALSE(localNss.isReplicated());
@@ -475,7 +466,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshFailsOnUnreplicatedCollection)
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesMatchingSample) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss,
                     {BSON("_id" << 1 << "tag" << "first"),
@@ -524,7 +514,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesMatchingSample) {
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerFirstRefreshWritesGenerationOne) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
     const UUID uuid =
@@ -539,7 +528,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerFirstRefreshWritesGenerationOne) {
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshWritesTheNextGenerationAndDeletesThePreviousOne) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
     const UUID uuid =
@@ -556,7 +544,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshWritesTheNextGenerationAndDele
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshComparesGenIdsAsNumbers) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
     const UUID uuid =
@@ -576,7 +563,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshComparesGenIdsAsNumbers) {
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesEveryExistingGeneration) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
     const UUID uuid =
@@ -599,7 +585,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesEveryExistingGeneratio
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshLeavesOtherCollectionsSamplesUntouched) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
     const UUID uuid =
@@ -651,7 +636,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerFallsBackToOnTheFlyWhenNoGenerationIs
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesSampleOfDifferentSize) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     std::vector<BSONObj> sourceDocs;
     for (int i = 0; i < 20; ++i) {
@@ -684,7 +668,6 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshReplacesSampleOfDifferentSize)
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerRefreshAlwaysRequestsRandomSample) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     std::vector<BSONObj> sourceDocs;
     for (int i = 0; i < 20; ++i) {

@@ -1820,7 +1820,6 @@ TEST_F(PlanExplainerTest, CBRSamplingMetadataSerializedInExplain) {
 TEST_F(PlanExplainerTest, CBRSamplingMetadataReportsPagesForPersistedSample) {
     // Verifies that the page count shows up in 'ceSamplingMetadata' when read back
     // from persisted samples collection.
-    // TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag("featureFlagPersistentStats", true);
     unittest::ServerParameterGuard planRankerController("internalQueryPlanRanker", "costBased");
     unittest::ServerParameterGuard samplingController("internalQueryCBRCEMode", "samplingCE");

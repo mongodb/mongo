@@ -1047,7 +1047,6 @@ TEST_F(SamplingEstimatorTest, PersistentLoaderUsesSampleWithFewerDocsThanItsRequ
 }
 
 TEST_F(SamplingEstimatorTest, PersistentLoaderRejectsNonClusteredSamplesCollection) {
-    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
     unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
     insertDocuments(_kTestNss, {BSON("_id" << 1 << "tag" << "live")});
     const UUID uuid = [&] {

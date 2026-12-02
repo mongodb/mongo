@@ -41,7 +41,6 @@ const secondary = rst.getSecondary();
 const primaryDB = primary.getDB(kDbName);
 const secondaryDB = secondary.getDB(kDbName);
 
-// TODO SERVER-135439: Remove once featureFlagPersistentStats is enabled by default.
 if (!FeatureFlagUtil.isEnabled(primaryDB, "PersistentStats")) {
     jsTest.log.info(`Skipping ${jsTestName()}: featureFlagPersistentStats is not enabled`);
     rst.stopSet();
