@@ -180,6 +180,42 @@ mongo_cc_unit_test(
     ],
 )
 
+mongo_cc_library(
+    name = "session_table_manager",
+    srcs = [
+        "session_table_manager.cpp",
+    ],
+    hdrs = [
+        "session_table_manager.h",
+    ],
+    deps = [
+        ":session_table",
+        "//src/mongo/db:server_base",
+        "//src/mongo/db:service_context",
+        "//src/mongo/db/repl:replica_set_aware_service",
+        "//src/mongo/db/session:session_txn_record",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "session_table_manager_test",
+    srcs = [
+        "session_table_manager_test.cpp",
+    ],
+    tags = [
+        "mongo_unittest_fourth_group",
+        "server-storage-engine-integration",
+    ],
+    deps = [
+        ":session_table_manager",
+        "//src/mongo/db:service_context_d_test_fixture",
+        "//src/mongo/db/session:logical_session_id_helpers",
+        "//src/mongo/db/shard_role",
+        "//src/mongo/db/storage:storage_control",
+        "//src/mongo/db/storage:storage_engine_common",
+    ],
+)
+
 mongo_cc_unit_test(
     name = "db_transaction_test",
     srcs = [
