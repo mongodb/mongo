@@ -296,6 +296,8 @@ testing = [
     "opentelemetry-exporter-otlp-proto-common",
     "opentelemetry-exporter-otlp-proto-grpc ; platform_machine != 's390x' and platform_machine != 'ppc64le'",
     "opentelemetry-exporter-otlp-proto-http ; platform_machine != 's390x' and platform_machine != 'ppc64le'",
+    # The PALI ORP relay imports grpc directly; pycross exposes aliases for direct dependencies.
+    "grpcio>=1.82.1,<2 ; platform_machine != 's390x' and platform_machine != 'ppc64le'",
     "timeout-decorator==0.5.0",
 ]
 
