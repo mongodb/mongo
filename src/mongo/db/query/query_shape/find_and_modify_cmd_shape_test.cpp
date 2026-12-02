@@ -481,6 +481,132 @@ TEST_F(FindAndModifyCmdShapeTest, ShapeHashStabilityAndDifferentiation) {
         otherUpsert.sha256Hash(_operationContext.get(), SerializationContext::stateDefault()));
 }
 
+// The hash is a hand-built encoding of the stored components rather than the hash of toBson()
+// output, so serialization tests cannot catch a dropped component or presence bit. Every
+// component fed into the encoding needs a differentiation check here.
+TEST_F(FindAndModifyCmdShapeTest, ShapeHashDifferentiatesAllComponents) {
+    const auto ctx = SerializationContext::stateDefault();
+    auto hashOf = [&](std::string_view cmd) {
+        return makeOneShape(cmd).sha256Hash(_operationContext.get(), ctx);
+    };
+
+    auto noSort = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: {$set: {item: "ABC"}},
+        $db: "testDB"
+    })"sv;
+
+    // Sort: present vs absent, and two different sorts.
+    auto sortAsc = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        sort: {b: 1},
+        update: {$set: {item: "ABC"}},
+        $db: "testDB"
+    })"sv;
+    auto sortDesc = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        sort: {b: -1},
+        update: {$set: {item: "ABC"}},
+        $db: "testDB"
+    })"sv;
+    ASSERT_NE(hashOf(sortAsc), hashOf(noSort));
+    ASSERT_NE(hashOf(sortAsc), hashOf(sortDesc));
+
+    // Projection ('fields'): present vs absent.
+    auto withFields = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        fields: {e: 1},
+        update: {$set: {item: "ABC"}},
+        $db: "testDB"
+    })"sv;
+    ASSERT_NE(hashOf(withFields), hashOf(noSort));
+
+    // Update: an operator update vs a replacement update.
+    auto replacementUpdate = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: {item: "ABC"},
+        $db: "testDB"
+    })"sv;
+    ASSERT_NE(hashOf(replacementUpdate), hashOf(noSort));
+
+    // 'let': present vs absent, and present-but-empty vs absent. Unlike the delete command, whose
+    // empty and absent 'let' hash the same, findAndModify keeps an empty 'let' as present, so its
+    // presence bit makes it hash differently.
+    auto withLet = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: {$set: {item: "ABC"}},
+        let: {threshold: 10},
+        $db: "testDB"
+    })"sv;
+    ASSERT_NE(hashOf(withLet), hashOf(noSort));
+    auto emptyLet = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: {$set: {item: "ABC"}},
+        let: {},
+        $db: "testDB"
+    })"sv;
+    ASSERT_NE(hashOf(emptyLet), hashOf(noSort));
+
+    // Array filters: present vs absent, and one vs two differently shaped filters.
+    auto oneFilter = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: {$set: {"grades.$[g].score": 5}},
+        arrayFilters: [{'g.kind': "ok"}],
+        $db: "testDB"
+    })"sv;
+    auto twoFilters = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: {$set: {"grades.$[g].score": 5, "items.$[e].n": 1}},
+        arrayFilters: [{'g.kind': "ok"}, {'e.n': {$ne: 0}}],
+        $db: "testDB"
+    })"sv;
+    ASSERT_NE(hashOf(oneFilter), hashOf(noSort));
+    ASSERT_NE(hashOf(oneFilter), hashOf(twoFilters));
+
+    // 'remove': the remove branch vs the update branch.
+    auto remove = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        remove: true,
+        $db: "testDB"
+    })"sv;
+    ASSERT_NE(hashOf(remove), hashOf(noSort));
+}
+
+// A present-but-empty arrayFilters is stored the same as an absent one (serializeArrayFilters
+// returns none for an empty list), so both hash the same. The presence bit is set only when
+// there is at least one filter.
+TEST_F(FindAndModifyCmdShapeTest, EmptyAndAbsentArrayFiltersHaveSameHash) {
+    const auto ctx = SerializationContext::stateDefault();
+    auto hashOf = [&](std::string_view cmd) {
+        return makeOneShape(cmd).sha256Hash(_operationContext.get(), ctx);
+    };
+
+    auto noFilters = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: {$set: {item: "ABC"}},
+        $db: "testDB"
+    })"sv;
+    auto emptyFilters = R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: {$set: {item: "ABC"}},
+        arrayFilters: [],
+        $db: "testDB"
+    })"sv;
+    ASSERT_EQ(hashOf(emptyFilters), hashOf(noFilters));
+}
+
 void validateShapeSize(const FindAndModifyCmdShape& shape) {
     auto components =
         static_cast<const FindAndModifyCmdShapeComponents&>(shape.specificComponents());
@@ -691,6 +817,32 @@ TEST_F(FindAndModifyCmdShapeTest, ShapeNamespaceComesFromParsedRequestForRemove)
 
     FindAndModifyCmdShape wrapperShape(parsed, expCtx);
     ASSERT_EQ(bucketsNss, wrapperShape.nssOrUUID.nss());
+}
+
+// Computing the hash must not evaluate the representative 'let'. Replacing a valid let's literals
+// with representative values can make the expression unfoldable: here {$subtract: [3, 2]} becomes
+// {$subtract: [1, 1]}, so the enclosing $divide would divide by zero. The hash is computed from the
+// stored representative components instead, so the command's own (valid) let is never re-folded.
+TEST_F(FindAndModifyCmdShapeTest, Sha256HashDoesNotEvaluateRepresentativeLet) {
+    auto updateShape = makeOneShape(R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        update: {$set: {item: "ABC"}},
+        let: {x: {$divide: [4, {$subtract: [3, 2]}]}},
+        $db: "testDB"
+    })"sv);
+    ASSERT_DOES_NOT_THROW(
+        updateShape.sha256Hash(_operationContext.get(), SerializationContext::stateDefault()));
+
+    auto removeShape = makeOneShape(R"({
+        findAndModify: "testColl",
+        query: {a: 5},
+        remove: true,
+        let: {x: {$divide: [4, {$subtract: [3, 2]}]}},
+        $db: "testDB"
+    })"sv);
+    ASSERT_DOES_NOT_THROW(
+        removeShape.sha256Hash(_operationContext.get(), SerializationContext::stateDefault()));
 }
 
 }  // namespace

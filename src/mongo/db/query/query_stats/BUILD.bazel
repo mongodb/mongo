@@ -258,6 +258,26 @@ mongo_cc_benchmark(
 )
 
 mongo_cc_benchmark(
+    name = "shapifying_find_and_modify_bm",
+    srcs = [
+        "shapifying_find_and_modify_bm.cpp",
+    ],
+    tags = ["query_bm"],
+    deps = [
+        ":find_and_modify_key",
+        "//src/mongo/db:expression_context_builder",
+        "//src/mongo/db/query:query_bm_constants",
+        "//src/mongo/db/query:query_fcv_environment_for_test",
+        "//src/mongo/db/query/collation:collator_factory_mock",
+        "//src/mongo/db/query/query_shape:find_and_modify_cmd_shape",
+        "//src/mongo/db/query/write_ops:delete_request_idl",
+        "//src/mongo/db/query/write_ops:delete_util",
+        "//src/mongo/db/query/write_ops:parsed_find_and_modify",
+        "//src/mongo/db/update:update_util",
+    ],
+)
+
+mongo_cc_benchmark(
     name = "shapifying_insert_bm",
     srcs = [
         "shapifying_insert_bm.cpp",

@@ -7,6 +7,8 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/simple_bsonobj_comparator.h"
+#include "mongo/bson/util/builder.h"
+#include "mongo/crypto/sha256_block.h"
 #include "mongo/db/matcher/extensions_callback_noop.h"
 #include "mongo/db/pipeline/expression_context_builder.h"
 #include "mongo/db/query/query_shape/serialization_options.h"
@@ -206,6 +208,45 @@ size_t FindAndModifyCmdShape::extraSize() const {
     // To account for possible padding, we calculate the extra space with the difference instead of
     // using sizeof(bool);
     return sizeof(FindAndModifyCmdShape) - sizeof(Shape) - sizeof(FindAndModifyCmdShapeComponents);
+}
+
+QueryShapeHash FindAndModifyCmdShape::sha256Hash(OperationContext*,
+                                                 const SerializationContext&) const {
+    // Hash the stored representative components directly. Re-serializing would re-parse and fold
+    // the representative 'let', which can turn a valid expression into an unfoldable one (for
+    // example a divide by a constant that cancels to zero).
+    tassert(14028900,
+            "nssOrUUID for a findAndModify must be a namespace string",
+            nssOrUUID.isNamespaceString());
+
+    constexpr std::size_t bufferSizeOnStack = 256;
+    StackBufBuilderBase<bufferSizeOnStack> buffer;
+    buffer.appendStrBytes(write_ops::FindAndModifyCommandRequest::kCommandName);
+    // Packed bits for the semantic values that cannot be recovered from the representative BSON.
+    buffer.appendNum(static_cast<int>(_components.isRemove) << 3 |
+                     static_cast<int>(_components.upsert) << 2 |
+                     static_cast<int>(_components.representativeArrayFilters.has_value()) << 1 |
+                     static_cast<int>(_components.let.hasLet));
+
+    auto nssDataRange = nssOrUUID.asDataRange();
+    buffer.appendBuf(nssDataRange.data(), nssDataRange.length());
+    buffer.appendBuf(collation.objdata(), collation.objsize());
+
+    if (_components.representativeArrayFilters) {
+        const auto& filters = *_components.representativeArrayFilters;
+        buffer.appendNum(static_cast<uint32_t>(filters.size()));
+        for (const auto& filter : filters) {
+            buffer.appendBuf(filter.objdata(), filter.objsize());
+        }
+    }
+
+    return SHA256Block::computeHash(
+        {ConstDataRange{buffer.buf(), static_cast<std::size_t>(buffer.len())},
+         _components.representativeQuery.asDataRange(),
+         _components.representativeSort.asDataRange(),
+         _components.representativeFields.asDataRange(),
+         _components._representativeUpdateObj.asDataRange(),
+         _components.let.shapifiedLet.asDataRange()});
 }
 
 void FindAndModifyCmdShape::appendCmdSpecificShapeComponents(
