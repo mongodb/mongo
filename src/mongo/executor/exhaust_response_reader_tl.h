@@ -7,6 +7,7 @@
 #include "mongo/db/baton.h"
 #include "mongo/executor/async_client_factory.h"
 #include "mongo/executor/network_interface.h"
+#include "mongo/executor/rpc_local_timing.h"
 #include "mongo/transport/transport_layer.h"
 #include "mongo/util/cancellation.h"
 #include "mongo/util/future.h"
@@ -97,7 +98,13 @@ public:
 private:
     void _recordConnectionOutcome(Status outcome);
 
-    Future<RemoteCommandResponse> _read(const CancellationToken& token);
+    /** Whether a call to next() would initiate a new transport read. */
+    bool _willInitiateRead() const {
+        return !_initialResponse && !_finished.load();
+    }
+
+    Future<RemoteCommandResponse> _read(const CancellationToken& token,
+                                        std::shared_ptr<RpcLocalTiming> timing);
 
     RemoteCommandRequest _originatingRequest;
     boost::optional<RemoteCommandResponse> _initialResponse;

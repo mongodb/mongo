@@ -13,6 +13,7 @@
 #include "mongo/bson/util/builder_fwd.h"
 #include "mongo/client/authenticate.h"
 #include "mongo/client/internal_auth.h"
+#include "mongo/client/rpc_local_timing.h"
 #include "mongo/client/sasl_client_authenticate.h"
 #include "mongo/config.h"  // IWYU pragma: keep
 #include "mongo/db/auth/sasl_command_constants.h"
@@ -42,6 +43,7 @@
 #include "mongo/util/net/ssl_manager.h"
 #include "mongo/util/net/ssl_peer_info.h"
 #include "mongo/util/net/ssl_types.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 #include "mongo/util/version.h"
 
@@ -346,36 +348,61 @@ Future<void> AsyncDBClient::_call(Message request,
 
 Future<Message> AsyncDBClient::_waitForResponse(boost::optional<int32_t> msgId,
                                                 const BatonHandle& baton,
-                                                const CancellationToken& token) {
-    return _withCancellation<Message>(
-               baton, token, [&] { return _session->asyncSourceMessage(baton); })
-        .then([this, msgId](Message response) -> StatusWith<Message> {
-            uassert(50787,
-                    "ResponseId did not match sent message ID.",
-                    msgId ? response.header().getResponseToMsgId() == msgId : true);
-            LOGV2_DEBUG(9484011,
-                        4,
-                        "Got response",
-                        "peer"_attr = _peer,
-                        "sessionId"_attr = _session->id(),
-                        "msgId"_attr = response.header().getId(),
-                        "responseTo"_attr = response.header().getResponseToMsgId());
-            StatusWith<Message> swMessage = (response.operation() == dbCompressed)
-                ? _compressorManager.decompressMessage(response)
-                : response;
-            if (swMessage.isOK()) {
-                globalNetworkCounter().hitLogicalIn(NetworkCounter::ConnectionType::kEgress,
-                                                    swMessage.getValue().size());
-            }
-            return swMessage;
-        });
+                                                const CancellationToken& token,
+                                                std::shared_ptr<RpcLocalTiming> rpcLocalTiming) {
+    if (rpcLocalTiming) {
+        rpcLocalTiming->beginResponseWait();
+    }
+
+    ScopeGuard resumeOnThrow([&rpcLocalTiming] {
+        if (rpcLocalTiming) {
+            rpcLocalTiming->endResponseWait();
+        }
+    });
+
+    auto responseFuture =
+        _withCancellation<Message>(
+            baton, token, [&] { return _session->asyncSourceMessage(baton); })
+            .onCompletion(
+                [this, msgId, rpcLocalTiming](StatusWith<Message> response) -> StatusWith<Message> {
+                    if (rpcLocalTiming) {
+                        rpcLocalTiming->endResponseWait();
+                    }
+                    if (!response.isOK()) {
+                        return response.getStatus();
+                    }
+                    Message message = std::move(response.getValue());
+                    uassert(50787,
+                            "ResponseId did not match sent message ID.",
+                            msgId ? message.header().getResponseToMsgId() == msgId : true);
+                    LOGV2_DEBUG(9484011,
+                                4,
+                                "Got response",
+                                "peer"_attr = _peer,
+                                "sessionId"_attr = _session->id(),
+                                "msgId"_attr = message.header().getId(),
+                                "responseTo"_attr = message.header().getResponseToMsgId());
+                    StatusWith<Message> swMessage = (message.operation() == dbCompressed)
+                        ? _compressorManager.decompressMessage(message)
+                        : std::move(message);
+                    if (swMessage.isOK()) {
+                        globalNetworkCounter().hitLogicalIn(NetworkCounter::ConnectionType::kEgress,
+                                                            swMessage.getValue().size());
+                    }
+                    return swMessage;
+                });
+
+    resumeOnThrow.dismiss();
+    return responseFuture;
 }
 
-Future<rpc::UniqueReply> AsyncDBClient::_runCommand(OpMsgRequest request,
-                                                    const BatonHandle& baton,
-                                                    bool fireAndForget,
-                                                    std::shared_ptr<Timer> fromConnAcquiredTimer,
-                                                    const CancellationToken& token) {
+Future<rpc::UniqueReply> AsyncDBClient::_runCommand(
+    OpMsgRequest request,
+    const BatonHandle& baton,
+    bool fireAndForget,
+    std::shared_ptr<Timer> fromConnAcquiredTimer,
+    const CancellationToken& token,
+    std::shared_ptr<RpcLocalTiming> rpcLocalTiming) {
     auto msgId = nextMessageId();
     auto requestMsg = request.serialize();
     if (fireAndForget) {
@@ -419,10 +446,15 @@ Future<rpc::UniqueReply> AsyncDBClient::_runCommand(OpMsgRequest request,
             return responseMsg;
         });
     } else {
-        responseFuture = std::move(future).then([msgId, logMetrics, baton, token, this]() {
+        responseFuture = std::move(future).then([msgId,
+                                                 logMetrics,
+                                                 baton,
+                                                 token,
+                                                 rpcLocalTiming = std::move(rpcLocalTiming),
+                                                 this]() mutable {
             hangBeforeReadResponse.pauseWhileSet();
             logMetrics();
-            return _waitForResponse(msgId, baton, token);
+            return _waitForResponse(msgId, baton, token, std::move(rpcLocalTiming));
         });
     }
 
@@ -435,7 +467,8 @@ Future<executor::RemoteCommandResponse> AsyncDBClient::runCommandRequest(
     executor::RemoteCommandRequest request,
     const BatonHandle& baton,
     std::shared_ptr<Timer> fromConnAcquiredTimer,
-    const CancellationToken& token) {
+    const CancellationToken& token,
+    std::shared_ptr<RpcLocalTiming> rpcLocalTiming) {
     auto startTimer = Timer();
     auto opMsgRequest = static_cast<OpMsgRequest>(request);
     auto span = startEgressSpan(
@@ -446,7 +479,8 @@ Future<executor::RemoteCommandResponse> AsyncDBClient::runCommandRequest(
                        baton,
                        request.fireAndForget,
                        std::move(fromConnAcquiredTimer),
-                       token)
+                       token,
+                       std::move(rpcLocalTiming))
         .onCompletion([this, startTimer = std::move(startTimer), span = std::move(span)](
                           StatusWith<rpc::UniqueReply> swResponse) mutable
                           -> StatusWith<executor::RemoteCommandResponse> {
@@ -471,8 +505,9 @@ Future<executor::RemoteCommandResponse> AsyncDBClient::_continueReceiveExhaustRe
     ClockSource::StopWatch stopwatch,
     boost::optional<int32_t> msgId,
     const BatonHandle& baton,
-    const CancellationToken& token) {
-    return _waitForResponse(msgId, baton, token)
+    const CancellationToken& token,
+    std::shared_ptr<RpcLocalTiming> rpcLocalTiming) {
+    return _waitForResponse(msgId, baton, token, std::move(rpcLocalTiming))
         .onCompletion([stopwatch, this](StatusWith<Message> swResponseMsg) mutable
                           -> StatusWith<executor::RemoteCommandResponse> {
             if (!swResponseMsg.isOK()) {
@@ -496,19 +531,26 @@ Future<executor::RemoteCommandResponse> AsyncDBClient::_continueReceiveExhaustRe
 }
 
 Future<executor::RemoteCommandResponse> AsyncDBClient::awaitExhaustCommand(
-    const BatonHandle& baton, const CancellationToken& token) {
-    return _continueReceiveExhaustResponse(ClockSource::StopWatch(), boost::none, baton, token);
+    const BatonHandle& baton,
+    const CancellationToken& token,
+    std::shared_ptr<RpcLocalTiming> rpcLocalTiming) {
+    return _continueReceiveExhaustResponse(
+        ClockSource::StopWatch(), boost::none, baton, token, std::move(rpcLocalTiming));
 }
 
 Future<executor::RemoteCommandResponse> AsyncDBClient::_runExhaustCommand(
-    OpMsgRequest request, const BatonHandle& baton, const CancellationToken& token) {
+    OpMsgRequest request,
+    const BatonHandle& baton,
+    const CancellationToken& token,
+    std::shared_ptr<RpcLocalTiming> rpcLocalTiming) {
     auto msgId = nextMessageId();
     auto requestMsg = request.serialize();
     OpMsg::setFlag(&requestMsg, OpMsg::kExhaustSupported);
 
     return _call(std::move(requestMsg), msgId, baton, token)
-        .then([msgId, baton, this, token]() mutable {
-            return _continueReceiveExhaustResponse(ClockSource::StopWatch(), msgId, baton, token);
+        .then([msgId, baton, this, token, rpcLocalTiming = std::move(rpcLocalTiming)]() mutable {
+            return _continueReceiveExhaustResponse(
+                ClockSource::StopWatch(), msgId, baton, token, std::move(rpcLocalTiming));
         })
         .onError([this](Status s) -> StatusWith<executor::RemoteCommandResponse> {
             // Covers the case where `_call` itself fails, before
@@ -521,12 +563,13 @@ Future<executor::RemoteCommandResponse> AsyncDBClient::_runExhaustCommand(
 Future<executor::RemoteCommandResponse> AsyncDBClient::beginExhaustCommandRequest(
     executor::RemoteCommandRequest request,
     const BatonHandle& baton,
-    const CancellationToken& token) {
+    const CancellationToken& token,
+    std::shared_ptr<RpcLocalTiming> rpcLocalTiming) {
     auto opMsgRequest = static_cast<OpMsgRequest>(request);
     _exhaustSpan = startEgressSpan(
         request.telemetryContext, opMsgRequest.getCommandName(), /*fireAndForget=*/false);
     opMsgRequest.telemetryContext = makeEgressTelemetrySection(request, _negotiatedMaxWireVersion);
-    return _runExhaustCommand(std::move(opMsgRequest), baton, token);
+    return _runExhaustCommand(std::move(opMsgRequest), baton, token, std::move(rpcLocalTiming));
 }
 
 void AsyncDBClient::cancel(const BatonHandle& baton) {

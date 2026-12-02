@@ -7,6 +7,7 @@
 #include "mongo/base/status.h"
 #include "mongo/bson/bsonobj.h"
 #include "mongo/client/authenticate.h"
+#include "mongo/client/rpc_local_timing.h"
 #include "mongo/client/sasl_client_session.h"
 #include "mongo/db/baton.h"
 #include "mongo/db/service_context.h"
@@ -91,7 +92,8 @@ public:
         executor::RemoteCommandRequest request,
         const BatonHandle& baton = nullptr,
         std::shared_ptr<Timer> fromConnAcquiredTimer = nullptr,
-        const CancellationToken& token = CancellationToken::uncancelable());
+        const CancellationToken& token = CancellationToken::uncancelable(),
+        std::shared_ptr<RpcLocalTiming> rpcLocalTiming = nullptr);
 
     /**
      * Begins an exhaust command. The response will set `moreToCome` to indicate whether this client
@@ -102,7 +104,8 @@ public:
     Future<executor::RemoteCommandResponse> beginExhaustCommandRequest(
         executor::RemoteCommandRequest request,
         const BatonHandle& baton = nullptr,
-        const CancellationToken& token = CancellationToken::uncancelable());
+        const CancellationToken& token = CancellationToken::uncancelable(),
+        std::shared_ptr<RpcLocalTiming> rpcLocalTiming = nullptr);
 
     /**
      * Awaits the next response for an exhaust command previously started with
@@ -111,7 +114,8 @@ public:
      */
     Future<executor::RemoteCommandResponse> awaitExhaustCommand(
         const BatonHandle& baton = nullptr,
-        const CancellationToken& token = CancellationToken::uncancelable());
+        const CancellationToken& token = CancellationToken::uncancelable(),
+        std::shared_ptr<RpcLocalTiming> rpcLocalTiming = nullptr);
 
     /** Authenticates from user credentials. */
     Future<void> authenticate(const auth::Credential& credential);
@@ -216,7 +220,8 @@ private:
         const BatonHandle& baton = nullptr,
         bool fireAndForget = false,
         std::shared_ptr<Timer> fromConnAcquiredTimer = nullptr,
-        const CancellationToken& token = CancellationToken::uncancelable());
+        const CancellationToken& token = CancellationToken::uncancelable(),
+        std::shared_ptr<RpcLocalTiming> rpcLocalTiming = nullptr);
 
     /**
      * Runs an exhaust command from the given `request`. Assumes the `_exhaustSpan` has already been
@@ -226,7 +231,8 @@ private:
     Future<executor::RemoteCommandResponse> _runExhaustCommand(
         OpMsgRequest request,
         const BatonHandle& baton = nullptr,
-        const CancellationToken& token = CancellationToken::uncancelable());
+        const CancellationToken& token = CancellationToken::uncancelable(),
+        std::shared_ptr<RpcLocalTiming> rpcLocalTiming = nullptr);
 
     static const inline Status kCanceledStatus{ErrorCodes::CallbackCanceled,
                                                "Async network operation was canceled"};
@@ -303,11 +309,13 @@ private:
         ClockSource::StopWatch stopwatch,
         boost::optional<int32_t> msgId,
         const BatonHandle& baton = nullptr,
-        const CancellationToken& token = CancellationToken::uncancelable());
+        const CancellationToken& token = CancellationToken::uncancelable(),
+        std::shared_ptr<RpcLocalTiming> rpcLocalTiming = nullptr);
     Future<Message> _waitForResponse(
         boost::optional<int32_t> msgId,
         const BatonHandle& baton = nullptr,
-        const CancellationToken& token = CancellationToken::uncancelable());
+        const CancellationToken& token = CancellationToken::uncancelable(),
+        std::shared_ptr<RpcLocalTiming> rpcLocalTiming = nullptr);
     Future<void> _call(Message request,
                        int32_t msgId,
                        const BatonHandle& baton = nullptr,

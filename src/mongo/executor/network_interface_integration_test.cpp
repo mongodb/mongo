@@ -37,6 +37,7 @@
 #include "mongo/otel/metrics/metric_names.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/rpc/get_status_from_command_result.h"
+#include "mongo/rpc/metadata/metadata_hook.h"
 #include "mongo/rpc/topology_version_gen.h"
 #include "mongo/stdx/condition_variable.h"
 #include "mongo/stdx/thread.h"
@@ -87,6 +88,11 @@ namespace executor {
 
 namespace {
 using namespace std::literals::string_view_literals;
+using otel::metrics::MetricNames;
+using otel::metrics::OtelMetricsCapturer;
+using testing::ElementsAre;
+using testing::SizeIs;
+using unittest::match::StatusIsOK;
 
 BSONObj makeEchoCmdObj() {
     return BSON("echo" << 1 << "foo"
@@ -134,6 +140,16 @@ long long getServerStatusHistogramCount(const std::string& name) {
     BSONObjBuilder bob;
     globalMetricTreeSet()[ClusterRole::None].appendTo(bob);
     return bob.obj()["metrics"]["operation"][name]["totalCount"].numberLong();
+}
+
+uint64_t rpcLocalLatencyCount(OtelMetricsCapturer& capturer, std::string_view kind) {
+    try {
+        return capturer
+            .readInt64Histogram(MetricNames::kNetworkRpcLocalLatency, std::tuple{kind, "async"sv})
+            .count;
+    } catch (const ExceptionFor<ErrorCodes::KeyNotFound>&) {
+        return 0;
+    }
 }
 
 class NetworkInterfaceTest : public NetworkInterfaceIntegrationFixture {
@@ -274,11 +290,52 @@ public:
     void testRunCommandOnLeasedStream();
     void testShutdownBeforeSendRequest();
     void testShutdownAfterSendRequest();
+    void testShutdownDuringKillOperationRecordsRpcLocalLatency();
+    void testRecordsRpcLocalLatencyMetric();
 };
 
 using NetworkInterfaceTestWithBaton = WithBatonFixture<NetworkInterfaceTest>;
 
 using NetworkInterfaceTestWithoutBaton = NetworkInterfaceTest;
+
+class NetworkInterfaceTestWithFailingMetadataHook : public NetworkInterfaceTest {
+    class FailingMetadataHook final : public rpc::EgressMetadataHook {
+    public:
+        Status writeRequestMetadata(OperationContext*, BSONObjBuilder*) override {
+            return {ErrorCodes::InternalError, "intentional metadata hook failure"};
+        }
+
+        Status readReplyMetadata(OperationContext*, const BSONObj&) override {
+            return Status::OK();
+        }
+    };
+
+protected:
+    std::unique_ptr<NetworkInterface> _makeNet(std::string instanceName,
+                                               transport::TransportProtocol protocol) override {
+        if (protocol == transport::TransportProtocol::MongoRPC) {
+            return makeNetworkInterface(
+                instanceName,
+                {.metadataHook = std::make_unique<FailingMetadataHook>(),
+                 .connectionPoolOptions = makeDefaultConnectionPoolOptions(),
+                 .protocol = protocol});
+        }
+#ifdef MONGO_CONFIG_GRPC
+        return makeNetworkInterfaceGRPC(instanceName,
+                                        {.metadataHook = std::make_unique<FailingMetadataHook>()});
+#else
+        MONGO_UNREACHABLE;
+#endif
+    }
+
+    void testRecordsRpcLocalLatencyOnSetupFailure();
+};
+
+using NetworkInterfaceTestWithFailingMetadataHookWithBaton =
+    WithBatonFixture<NetworkInterfaceTestWithFailingMetadataHook>;
+
+using NetworkInterfaceTestWithFailingMetadataHookWithoutBaton =
+    NetworkInterfaceTestWithFailingMetadataHook;
 
 #define SKIP_ON_GRPC(reason)                                                             \
     if (unittest::shouldUseGRPCEgress()) {                                               \
@@ -354,6 +411,9 @@ TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, CancelRemotely) {
                         kNoTimeout);
     });
 
+    OtelMetricsCapturer capturer;
+    const bool canReadMetrics = capturer.canReadMetrics();
+
     int numCurrentOpRan = 0;
 
     auto cbh = makeCallbackHandle();
@@ -390,6 +450,18 @@ TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, CancelRemotely) {
     // We have one canceled operation (echo), and two other succeeded operations
     // on top of the currentOp operations (configureFailPoint and _killOperations).
     assertNumOps({.canceled = 1u, .timedOut = 0u, .failed = 0u, .succeeded = 2u + numCurrentOpRan});
+    // The initial samples include the canceled echo, its _killOperations command, and the
+    // currentOp commands used to observe the echo starting and stopping.
+    if (canReadMetrics) {
+        // The _killOperations command runs asynchronously, so its sample may be recorded after the
+        // echo returns. Poll until all the expected samples show up.
+        const uint64_t expected = numCurrentOpRan + 2;
+        const auto deadline = net().now() + kMaxWait;
+        while (rpcLocalLatencyCount(capturer, "initial"sv) < expected && net().now() < deadline) {
+            sleepFor(Milliseconds(10));
+        }
+        EXPECT_EQ(rpcLocalLatencyCount(capturer, "initial"sv), expected);
+    }
 }
 
 TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, CancelRemotelyRecordsEgressLatencyMetric) {
@@ -854,6 +926,42 @@ TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, StartCommand) {
     assertNumOps({.canceled = 0u, .timedOut = 0u, .failed = 0u, .succeeded = 1u});
 }
 
+TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, RecordsRpcLocalLatencyMetric) {
+    OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        GTEST_SKIP() << "Requires OTel metrics";
+    }
+
+    auto response = runCommand(makeCallbackHandle(), makeTestCommand(kNoTimeout, makeEchoCmdObj()))
+                        .getNoThrow(interruptible());
+    ASSERT_OK(response);
+    EXPECT_THAT(response.getValue().status, StatusIsOK());
+    const auto metric = capturer.readInt64Histogram(MetricNames::kNetworkRpcLocalLatency,
+                                                    std::tuple{"initial"sv, "async"sv});
+
+    EXPECT_EQ(metric.count, 1u);
+    EXPECT_GT(metric.sum, 0);
+}
+
+TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTestWithFailingMetadataHook,
+                              RecordsRpcLocalLatencyOnSetupFailure) {
+    OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        GTEST_SKIP() << "Requires OTel metrics";
+    }
+    auto request = makeTestCommand(kNoTimeout, makeEchoCmdObj());
+    ASSERT_THROWS_CODE(
+        runCommand(makeCallbackHandle(), request), DBException, ErrorCodes::InternalError);
+    EXPECT_EQ(rpcLocalLatencyCount(capturer, "initial"sv), 1u);
+
+    ASSERT_THROWS_CODE(
+        net().startExhaustCommand(
+            makeCallbackHandle(), request, baton(), CancellationToken::uncancelable()),
+        DBException,
+        ErrorCodes::InternalError);
+    EXPECT_EQ(rpcLocalLatencyCount(capturer, "initial"sv), 2u);
+}
+
 TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, FireAndForget) {
     assertCommandOK(DatabaseName::kAdmin,
                     BSON("configureFailPoint"
@@ -873,6 +981,8 @@ TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, FireAndForget) {
 
     // Run fireAndForget commands and verify that we get status OK responses.
     const int numFireAndForgetRequests = 3;
+    OtelMetricsCapturer capturer;
+    const bool canReadMetrics = capturer.canReadMetrics();
     std::vector<Future<RemoteCommandResponse>> futures;
 
     for (int i = 0; i < numFireAndForgetRequests; i++) {
@@ -888,6 +998,10 @@ TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, FireAndForget) {
         uassertStatusOK(result.status);
         ASSERT_EQ(1, result.data.getIntField("ok"));
     }
+    if (canReadMetrics) {
+        EXPECT_EQ(rpcLocalLatencyCount(capturer, "fire_and_forget"sv), numFireAndForgetRequests);
+        EXPECT_EQ(rpcLocalLatencyCount(capturer, "initial"sv), 0u);
+    }
 
     // Run a non-fireAndForget command and verify that we get a CommandFailed response.
     auto nonFireAndForgetRequest = makeTestCommand(kNoTimeout, makeEchoCmdObj());
@@ -896,6 +1010,10 @@ TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, FireAndForget) {
     uassertStatusOK(result.status);
     ASSERT_EQ(0, result.data.getIntField("ok"));
     ASSERT_EQ(ErrorCodes::CommandFailed, result.data.getIntField("code"));
+    if (canReadMetrics) {
+        EXPECT_EQ(rpcLocalLatencyCount(capturer, "initial"sv), 1u);
+        EXPECT_EQ(rpcLocalLatencyCount(capturer, "fire_and_forget"sv), numFireAndForgetRequests);
+    }
     assertNumOps({.canceled = 0u, .timedOut = 0u, .failed = 0u, .succeeded = 5u});
 }
 
@@ -1171,6 +1289,50 @@ TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest, ShutdownAfterSendRequest) {
         },
         "ShutdownAfterSendRequest failed assertion on inUse and available connection/channel "
         "count.");
+}
+
+TEST_WITH_AND_WITHOUT_BATON_F(NetworkInterfaceTest,
+                              ShutdownDuringKillOperationRecordsRpcLocalLatency) {
+    SKIP_ON_GRPC("Relies on the MongoRPC egress path");
+    OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        GTEST_SKIP() << "Requires OTel metrics";
+    }
+
+    auto operationKey = UUID::gen();
+    auto fpGuard = configureFailCommand("echo", boost::none, Milliseconds(60000));
+
+    auto pf = makePromiseFuture<RemoteCommandResponse>();
+    auto commandThread = stdx::thread([&]() {
+        auto request =
+            makeTestCommand(kNoTimeout, makeEchoCmdObj(), nullptr, false, {}, operationKey);
+        pf.promise.setFrom(runCommand(makeCallbackHandle(), request).getNoThrow(interruptible()));
+    });
+    ON_BLOCK_EXIT([&] {
+        // The shut down interface can't send the kill, so clean up the blocked echo directly.
+        runSetupCommandSync(
+            DatabaseName::kAdmin,
+            BSON("_killOperations" << 1 << "operationKeys" << BSON_ARRAY(operationKey)));
+        commandThread.join();
+    });
+
+    fpGuard.waitForAdditionalTimesEntered(1);
+
+    // Setup commands also record samples, so measure relative to this point.
+    const auto before = rpcLocalLatencyCount(capturer, "initial"sv);
+
+    // Shutting down fails the in-flight echo, which attempts to send a remote _killOperations.
+    // Registering that command throws ShutdownInProgress, which _killOperation must swallow while
+    // still recording the kill operation's local latency.
+    net().shutdown();
+
+    auto client = getGlobalServiceContext()->getService()->makeClient(__FILE__);
+    auto opCtx = client->makeOperationContext();
+    ASSERT_EQ(getWithTimeout(pf.future, *opCtx, Seconds(30)).status,
+              ErrorCodes::ShutdownInProgress);
+
+    // One sample for the echo itself and one for the _killOperations that failed to register.
+    EXPECT_EQ(rpcLocalLatencyCount(capturer, "initial"sv), before + 2);
 }
 
 class NetworkInterfaceTestWithConnectHook : public NetworkInterfaceTest {

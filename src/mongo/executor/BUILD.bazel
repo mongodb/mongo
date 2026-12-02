@@ -178,6 +178,7 @@ mongo_cc_library(
         ":async_client_factory",
         ":egress_networking_parameters",
         ":network_interface",
+        ":rpc_local_timing",
         "//src/mongo/client:async_client",
         "//src/mongo/db:server_feature_flags",
         "//src/mongo/db/auth",
@@ -580,6 +581,7 @@ mongo_cc_integration_test(
     deps = [
         "network_interface_fixture",
         "network_interface_tl",
+        "rpc_local_timing",
         "task_executor_cursor",
         "//src/mongo/client:async_client",
         "//src/mongo/client:clientdriver_network",

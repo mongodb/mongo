@@ -22,6 +22,8 @@
 #include "mongo/idl/generic_argument_gen.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/logv2/log.h"
+#include "mongo/otel/metrics/metric_names.h"
+#include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/rpc/get_status_from_command_result.h"
 #include "mongo/rpc/topology_version_gen.h"
 #include "mongo/transport/grpc_connection_stats_gen.h"
@@ -42,6 +44,8 @@
 
 namespace mongo::executor {
 namespace {
+
+using namespace std::literals::string_view_literals;
 
 class ExhaustResponseReaderIntegrationFixture : public unittest::Test {
 public:
@@ -173,6 +177,10 @@ TEST_F(ExhaustResponseReaderIntegrationFixture, CompletedReadsDoNotAccumulateCan
 }
 
 TEST_F(ExhaustResponseReaderIntegrationFixture, ReceiveMultipleResponses) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        GTEST_SKIP() << "Requires OTel metrics";
+    }
     CancellationSource cancelSource;
 
     auto conn = getConnection();
@@ -187,10 +195,21 @@ TEST_F(ExhaustResponseReaderIntegrationFixture, ReceiveMultipleResponses) {
         getReactor(),
         cancelSource.token());
 
-    for (int i = 0; i < 3; i++) {
-        auto next = assertReadOK(*rdr);
-        ASSERT(next.moreToCome);
-    }
+    // The first next() returns the already-received initial reply and records no
+    // exhaust_continuation observation, so take the baseline after the first continuation read.
+    ASSERT_TRUE(assertReadOK(*rdr).moreToCome);
+    ASSERT_TRUE(assertReadOK(*rdr).moreToCome);
+    const auto before =
+        capturer.readInt64Histogram(otel::metrics::MetricNames::kNetworkRpcLocalLatency,
+                                    std::tuple{"exhaust_continuation"sv, "async"sv});
+
+    ASSERT_TRUE(assertReadOK(*rdr).moreToCome);
+    ASSERT_TRUE(assertReadOK(*rdr).moreToCome);
+
+    const auto after =
+        capturer.readInt64Histogram(otel::metrics::MetricNames::kNetworkRpcLocalLatency,
+                                    std::tuple{"exhaust_continuation"sv, "async"sv});
+    ASSERT_EQ(after.count, before.count + 2);
 
     cancelSource.cancel();
 

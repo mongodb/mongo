@@ -130,5 +130,41 @@ TEST_F(RpcLocalTimingMetricTest, NegativeLengthSegmentClampedToZero) {
     EXPECT_EQ(sumFor(RpcLocalTimingKind::kInitial, RpcLocalTimingMode::kAsync), 0);
 }
 
+TEST(RpcLocalTimingTest, ExcludesOnlyResponseWaitAndFinishesOnce) {
+    TickSourceMock<Microseconds> clock;
+    RpcLocalTiming timing(&clock);
+    clock.advance(Microseconds{3000});
+    timing.beginResponseWait();
+    clock.advance(Microseconds{10'000'000});
+    timing.endResponseWait();
+    clock.advance(Microseconds{2000});
+    auto first = timing.finish();
+    ASSERT(first);
+    EXPECT_EQ(*first, Microseconds{5000});
+    EXPECT_EQ(timing.finish(), boost::none);
+}
+
+TEST(RpcLocalTimingTest, ExhaustAccumulatesWaits) {
+    TickSourceMock<Microseconds> clock;
+    RpcLocalTiming timing(&clock);
+    for (int reply = 0; reply < 3; ++reply) {
+        clock.advance(Microseconds{10});
+        timing.beginResponseWait();
+        clock.advance(Microseconds{1000});
+        timing.endResponseWait();
+    }
+    auto elapsed = timing.finish();
+    ASSERT(elapsed);
+    EXPECT_EQ(*elapsed, Microseconds{30});
+}
+
+TEST(RpcLocalTimingTest, FinishedAfterZeroElapsed) {
+    TickSourceMock<Microseconds> clock;
+    RpcLocalTiming zero(&clock);
+    auto zeroElapsed = zero.finish();
+    ASSERT(zeroElapsed);
+    EXPECT_EQ(*zeroElapsed, Microseconds{0});
+}
+
 }  // namespace
 }  // namespace mongo::executor

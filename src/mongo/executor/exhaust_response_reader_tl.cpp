@@ -4,10 +4,12 @@
 #include "mongo/executor/exhaust_response_reader_tl.h"
 
 #include "mongo/base/error_codes.h"
+#include "mongo/client/rpc_local_timing.h"
 #include "mongo/config.h"  // IWYU pragma: keep
 #include "mongo/executor/async_client_factory.h"
 #include "mongo/executor/remote_command_request.h"
 #include "mongo/executor/remote_command_response.h"
+#include "mongo/executor/rpc_local_timing.h"
 #include "mongo/logv2/log.h"
 #include "mongo/rpc/get_status_from_command_result.h"
 #include "mongo/util/assert_util.h"
@@ -151,58 +153,64 @@ void ExhaustResponseReaderTL::_recordConnectionOutcome(Status outcome) {
     }
 }
 
-Future<RemoteCommandResponse> ExhaustResponseReaderTL::_read(const CancellationToken& token) {
+Future<RemoteCommandResponse> ExhaustResponseReaderTL::_read(
+    const CancellationToken& token, std::shared_ptr<RpcLocalTiming> timing) {
+    dassert(static_cast<bool>(timing) == _willInitiateRead());
+
     if (_initialResponse) {
         return std::exchange(_initialResponse, {}).value();
     } else if (_finished.load()) {
         return Status(ErrorCodes::ExhaustCommandFinished,
                       "No further exhaust responses available to read");
     }
-    return _client->getClient().awaitExhaustCommand(_baton, token);
+    return _client->getClient().awaitExhaustCommand(_baton, token, std::move(timing));
 }
 
 SemiFuture<RemoteCommandResponse> ExhaustResponseReaderTL::next() {
-    // Each read gets its own short-lived token from `_inFlightReadCanceller` (SERVER-135020)
-    // rather than a child of `_cancelSource`, which would register with the stream token and
-    // accumulate there. The local timeout below cancels only this read, so a timer firing after
-    // the response was read cannot cancel the stream.
-    auto read = _inFlightReadCanceller->startRead();
+    auto timing = _willInitiateRead() ? std::make_shared<RpcLocalTiming>() : nullptr;
+    try {
+        // Each read gets its own short-lived token from `_inFlightReadCanceller` (SERVER-135020)
+        // rather than a child of `_cancelSource`, which would register with the stream token and
+        // accumulate there. The local timeout below cancels only this read, so a timer firing after
+        // the response was read cannot cancel the stream.
+        auto read = _inFlightReadCanceller->startRead();
 
-    if (_originatingRequest.timeout != RemoteCommandRequest::kNoTimeout &&
-        _originatingRequest.enforceLocalTimeout) {
-        auto deadline = _reactor->now() + _originatingRequest.timeout;
+        if (_originatingRequest.timeout != RemoteCommandRequest::kNoTimeout &&
+            _originatingRequest.enforceLocalTimeout) {
+            auto deadline = _reactor->now() + _originatingRequest.timeout;
 
-        _timer->waitUntil(deadline, _baton)
-            .getAsync([deadline,
-                       requestId = _originatingRequest.id,
-                       canceller = _inFlightReadCanceller,
-                       readId = read.id](Status s) {
-                if (!s.isOK()) {
-                    return;
+            _timer->waitUntil(deadline, _baton)
+                .getAsync([deadline,
+                           requestId = _originatingRequest.id,
+                           canceller = _inFlightReadCanceller,
+                           readId = read.id](Status s) {
+                    if (!s.isOK()) {
+                        return;
+                    }
+
+                    LOGV2_DEBUG(9311302,
+                                2,
+                                "Reading exhaust response timed out, cancelling",
+                                "requestId"_attr = requestId,
+                                "deadline"_attr = deadline);
+                    canceller->cancelRead(readId);
+                });
+        }
+
+        return _read(read.token, timing)
+            .onCompletion([this, readId = read.id](StatusWith<RemoteCommandResponse> swResp)
+                              -> StatusWith<RemoteCommandResponse> {
+                _timer->cancel(_baton);
+                _inFlightReadCanceller->finishRead(readId);
+
+                if (swResp.isOK()) {
+                    return swResp;
                 }
-
-                LOGV2_DEBUG(9311302,
-                            2,
-                            "Reading exhaust response timed out, cancelling",
-                            "requestId"_attr = requestId,
-                            "deadline"_attr = deadline);
-                canceller->cancelRead(readId);
-            });
-    }
-
-    return _read(read.token)
-        .onCompletion([this, readId = read.id](StatusWith<RemoteCommandResponse> swResp)
-                          -> StatusWith<RemoteCommandResponse> {
-            _timer->cancel(_baton);
-            _inFlightReadCanceller->finishRead(readId);
-
-            if (swResp.isOK()) {
-                return swResp;
-            }
-            return RemoteCommandResponse(_originatingRequest.target, std::move(swResp.getStatus()));
-        })
-        .tapAll(
-            [this, anchor = shared_from_this()](const StatusWith<RemoteCommandResponse>& swResp) {
+                return RemoteCommandResponse(_originatingRequest.target,
+                                             std::move(swResp.getStatus()));
+            })
+            .tapAll([this, anchor = shared_from_this(), timing = std::move(timing)](
+                        const StatusWith<RemoteCommandResponse>& swResp) {
                 invariant(swResp);
 
                 auto& resp = swResp.getValue();
@@ -211,8 +219,16 @@ SemiFuture<RemoteCommandResponse> ExhaustResponseReaderTL::next() {
                     // record the outcome.
                     _recordConnectionOutcome(resp.status);
                 }
+                executor::recordRpcLocalLatency(timing.get(),
+                                                RpcLocalTimingKind::kExhaustContinuation,
+                                                RpcLocalTimingMode::kAsync);
             })
-        .semi();
+            .semi();
+    } catch (...) {
+        executor::recordRpcLocalLatency(
+            timing.get(), RpcLocalTimingKind::kExhaustContinuation, RpcLocalTimingMode::kAsync);
+        throw;
+    }
 }
 }  // namespace executor
 }  // namespace mongo

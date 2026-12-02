@@ -13,6 +13,7 @@
 #include "mongo/executor/network_interface.h"
 #include "mongo/executor/remote_command_request.h"
 #include "mongo/executor/remote_command_response.h"
+#include "mongo/executor/rpc_local_timing.h"
 #include "mongo/executor/task_executor.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/rpc/metadata/metadata_hook.h"
@@ -145,7 +146,8 @@ private:
                          RemoteCommandRequest request_,
                          const TaskExecutor::CallbackHandle& cbHandle_,
                          const BatonHandle& baton_,
-                         const CancellationToken& token);
+                         const CancellationToken& token,
+                         std::shared_ptr<RpcLocalTiming> rpcLocalTiming = nullptr);
         virtual ~CommandStateBase();
 
         SemiFuture<std::shared_ptr<AsyncClientFactory::AsyncClientHandle>> getClient(
@@ -182,6 +184,8 @@ private:
          */
         void doMetadataHook(const RemoteCommandResponse& response);
 
+        void recordRpcLocalLatency();
+
         /**
          * Returns a GuaranteedExecutor that schedules work on the Baton associated with this
          * CommandStateBase if available or on the reactor otherwise.
@@ -192,6 +196,7 @@ private:
 
         // Original request as received from the caller.
         const RemoteCommandRequest request;
+        std::shared_ptr<RpcLocalTiming> rpcLocalTiming;
         std::unique_ptr<OperationContext::OverrideDeadlineGuard> opCtxDeadlineOverride;
 
         TaskExecutor::CallbackHandle cbHandle;

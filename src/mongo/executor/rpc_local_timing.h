@@ -35,6 +35,14 @@ void recordRpcLocalLatency(RpcLocalTiming& timing,
                            RpcLocalTimingKind kind,
                            RpcLocalTimingMode mode);
 
+/**
+ * Same as above, but tolerates a null timing object by recording nothing. Use this on paths where
+ * the timing object may not have been created (e.g. exception handlers).
+ */
+void recordRpcLocalLatency(RpcLocalTiming* timing,
+                           RpcLocalTimingKind kind,
+                           RpcLocalTimingMode mode);
+
 inline constexpr std::string_view toString(RpcLocalTimingKind kind) {
     switch (kind) {
         case RpcLocalTimingKind::kInitial:

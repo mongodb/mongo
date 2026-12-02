@@ -5,6 +5,7 @@
 
 #include "mongo/base/error_codes.h"
 #include "mongo/base/status.h"
+#include "mongo/client/rpc_local_timing.h"
 #include "mongo/db/database_name.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/wire_version.h"
@@ -22,6 +23,7 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/future.h"
 #include "mongo/util/net/hostandport.h"
+#include "mongo/util/tick_source_mock.h"
 
 #include <deque>
 #include <functional>
@@ -44,6 +46,7 @@ using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::IsEmpty;
 using ::testing::Not;
+using ::testing::Optional;
 using ::testing::SizeIs;
 using unittest::match::StatusIsOK;
 namespace span_names = otel::traces::span_names;
@@ -339,6 +342,19 @@ public:
         return std::move(pf.promise);
     }
 
+    /**
+     * Queues an entry that throws `status` synchronously from the next call to
+     * `asyncSourceMessage`, instead of returning a failed future.
+     */
+    void queueThrow(Status status) {
+        _replies.push_back([status = std::move(status)](const Message&) -> Future<Message> {
+            // We expect the status to be non-OK in order to make asyncSourceMessage throw. We don't
+            // want to invariant here since that doesn't throw a catchable exception.
+            uassertStatusOK(status);
+            MONGO_UNREACHABLE;
+        });
+    }
+
 private:
     boost::optional<Message> _lastSent;
     std::deque<std::function<Future<Message>(const Message&)>> _replies;
@@ -426,6 +442,90 @@ TEST_F(RunCommandRequestSpanTest, IsOpenUntilResponseAndThenEndsOk) {
     EXPECT_THAT(swResponse, StatusIsOK());
 
     EXPECT_THAT(_capturer.getSpans(registeredSpan), ElementsAre(Not(HasError())));
+}
+
+TEST_F(RunCommandRequestSpanTest, ExcludesDeferredResponseWaitFromRequestTiming) {
+    TickSourceMock<Microseconds> clock;
+    auto timing = std::make_shared<RpcLocalTiming>(&clock);
+    clock.advance(Microseconds{3000});
+
+    auto continueReply = _session->queueDeferredReply(
+        [](const Message& request) { return makeReplyTo(request, BSON("ok" << 1)); });
+    auto future = _client->runCommandRequest(makeRequest("test_only.local_timing"),
+                                             /*baton=*/nullptr,
+                                             /*fromConnAcquiredTimer=*/nullptr,
+                                             CancellationToken::uncancelable(),
+                                             timing);
+
+    ASSERT_FALSE(future.isReady());
+    clock.advance(Microseconds{10'000'000});
+    continueReply.emplaceValue();
+    ASSERT_OK(std::move(future).getNoThrow());
+    clock.advance(Microseconds{2000});
+
+    EXPECT_THAT(timing->finish(), Optional(Eq(Microseconds{5000})));
+}
+
+// If the session throws synchronously while the response wait is open, the timing must resume so
+// that time spent unwinding and handling the failure is still counted.
+TEST_F(RunCommandRequestSpanTest, ResumesRequestTimingWhenSourceMessageThrows) {
+    TickSourceMock<Microseconds> clock;
+    auto timing = std::make_shared<RpcLocalTiming>(&clock);
+    clock.advance(Microseconds{3000});
+
+    _session->queueThrow({ErrorCodes::InternalError, "intentional asyncSourceMessage throw"});
+    auto future = _client->runCommandRequest(makeRequest("test_only.local_timing_throw"),
+                                             /*baton=*/nullptr,
+                                             /*fromConnAcquiredTimer=*/nullptr,
+                                             CancellationToken::uncancelable(),
+                                             timing);
+
+    ASSERT_TRUE(future.isReady());
+    EXPECT_EQ(std::move(future).getNoThrow().getStatus(), ErrorCodes::InternalError);
+    clock.advance(Microseconds{2000});
+
+    EXPECT_THAT(timing->finish(), Optional(Eq(Microseconds{5000})));
+}
+
+// A failed (rather than thrown) response read ends the response wait too.
+TEST_F(RunCommandRequestSpanTest, ResumesRequestTimingWhenSourceMessageFails) {
+    TickSourceMock<Microseconds> clock;
+    auto timing = std::make_shared<RpcLocalTiming>(&clock);
+    clock.advance(Microseconds{3000});
+
+    // Nothing is queued, so the fake session fails the read with HostUnreachable.
+    auto future = _client->runCommandRequest(makeRequest("test_only.local_timing_failure"),
+                                             /*baton=*/nullptr,
+                                             /*fromConnAcquiredTimer=*/nullptr,
+                                             CancellationToken::uncancelable(),
+                                             timing);
+
+    ASSERT_TRUE(future.isReady());
+    EXPECT_EQ(std::move(future).getNoThrow().getStatus(), ErrorCodes::HostUnreachable);
+    clock.advance(Microseconds{2000});
+
+    EXPECT_THAT(timing->finish(), Optional(Eq(Microseconds{5000})));
+}
+
+// A cancelled token short-circuits the read with CallbackCanceled; the timing still resumes.
+TEST_F(RunCommandRequestSpanTest, ResumesRequestTimingWhenCancelled) {
+    TickSourceMock<Microseconds> clock;
+    auto timing = std::make_shared<RpcLocalTiming>(&clock);
+    clock.advance(Microseconds{3000});
+
+    CancellationSource cancellationSource;
+    cancellationSource.cancel();
+    auto future = _client->runCommandRequest(makeRequest("test_only.local_timing_cancel"),
+                                             /*baton=*/nullptr,
+                                             /*fromConnAcquiredTimer=*/nullptr,
+                                             cancellationSource.token(),
+                                             timing);
+
+    ASSERT_TRUE(future.isReady());
+    EXPECT_EQ(std::move(future).getNoThrow().getStatus(), ErrorCodes::CallbackCanceled);
+    clock.advance(Microseconds{2000});
+
+    EXPECT_THAT(timing->finish(), Optional(Eq(Microseconds{5000})));
 }
 
 TEST_F(RunCommandRequestSpanTest, EndsWithErrorOnCommandLevelErrorInSuccessfulResponse) {

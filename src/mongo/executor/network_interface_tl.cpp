@@ -21,6 +21,7 @@
 #include "mongo/executor/network_interface.h"
 #include "mongo/executor/remote_command_request.h"
 #include "mongo/executor/remote_command_response.h"
+#include "mongo/executor/rpc_local_timing.h"
 #include "mongo/executor/task_executor.h"
 #include "mongo/logv2/log.h"
 #include "mongo/otel/metrics/metric_names.h"
@@ -105,6 +106,11 @@ auto& killOperationsEgressLatencyHistogram =
                                                 .role = ClusterRole::None},
          .explicitBucketBoundaries = HistogramServerStatusMetric::computeBounds<double>(8, 64, 4),
          .serializationFormat = otel::metrics::HistogramSerializationFormat::kBucketCounts});
+
+RpcLocalTimingKind initialKindFor(const RemoteCommandRequest& request) {
+    return request.fireAndForget ? RpcLocalTimingKind::kFireAndForget
+                                 : RpcLocalTimingKind::kInitial;
+}
 }  // namespace
 
 /**
@@ -402,9 +408,12 @@ NetworkInterfaceTL::CommandStateBase::CommandStateBase(
     RemoteCommandRequest request_,
     const TaskExecutor::CallbackHandle& cbHandle_,
     const BatonHandle& baton_,
-    const CancellationToken& token)
+    const CancellationToken& token,
+    std::shared_ptr<RpcLocalTiming> rpcLocalTiming)
     : interface(interface_),
       request(std::move(request_)),
+      rpcLocalTiming(rpcLocalTiming ? std::move(rpcLocalTiming)
+                                    : std::make_shared<RpcLocalTiming>()),
       cbHandle(cbHandle_),
       deadline(request.deadline),
       baton(baton_),
@@ -541,12 +550,18 @@ SemiFuture<RemoteCommandResponse> NetworkInterfaceTL::startCommand(
     LOGV2_DEBUG(
         22596, kDiagnosticLogLevel, "startCommand", "request"_attr = redact(request.toString()));
 
-    appendMetadata(&request, _metadataHook);
-
-    auto cmdState = std::make_shared<CommandState>(this, request, cbHandle, baton, token);
-    _registerCommand(cmdState->cbHandle, cmdState);
-
-    return _runCommand(cmdState).semi();
+    auto rpcLocalTiming = std::make_shared<RpcLocalTiming>();
+    try {
+        appendMetadata(&request, _metadataHook);
+        auto cmdState =
+            std::make_shared<CommandState>(this, request, cbHandle, baton, token, rpcLocalTiming);
+        _registerCommand(cmdState->cbHandle, cmdState);
+        return _runCommand(cmdState).semi();
+    } catch (...) {
+        executor::recordRpcLocalLatency(
+            *rpcLocalTiming, initialKindFor(request), RpcLocalTimingMode::kAsync);
+        throw;
+    }
 }
 
 void NetworkInterfaceTL::testEgress(const HostAndPort& hostAndPort,
@@ -569,8 +584,11 @@ ExecutorFuture<RemoteCommandResponse> NetworkInterfaceTL::CommandState::sendRequ
                const auto connAcquiredTimer = clientHandle->getAcquiredTimer();
                // This is a bit early, but lets err on the side of caution here.
                isSentToRemote = true;
-               return clientHandle->getClient().runCommandRequest(
-                   std::move(req), baton, std::move(connAcquiredTimer), cancelSource.token());
+               return clientHandle->getClient().runCommandRequest(std::move(req),
+                                                                  baton,
+                                                                  std::move(connAcquiredTimer),
+                                                                  cancelSource.token(),
+                                                                  rpcLocalTiming);
            })
         .thenRunOn(makeGuaranteedExecutor())
         .then([this](RemoteCommandResponse response) {
@@ -589,11 +607,16 @@ void NetworkInterfaceTL::CommandStateBase::doMetadataHook(const RemoteCommandRes
     }
 }
 
+void NetworkInterfaceTL::CommandStateBase::recordRpcLocalLatency() {
+    executor::recordRpcLocalLatency(
+        *rpcLocalTiming, initialKindFor(request), RpcLocalTimingMode::kAsync);
+}
+
 ExecutorFuture<RemoteCommandResponse> NetworkInterfaceTL::ExhaustCommandState::sendRequestImpl(
     RemoteCommandRequest req) try {
     auto& client = clientHandle->getClient();
     isSentToRemote = true;
-    return client.beginExhaustCommandRequest(req, baton, cancelSource.token())
+    return client.beginExhaustCommandRequest(req, baton, cancelSource.token(), rpcLocalTiming)
         .thenRunOn(makeGuaranteedExecutor());
 } catch (const DBException& ex) {
     return ExecutorFuture<RemoteCommandResponse>(makeGuaranteedExecutor(), ex.toStatus());
@@ -611,34 +634,40 @@ NetworkInterfaceTL::startExhaustCommand(const TaskExecutor::CallbackHandle& cbHa
                 "startExhaustCommand",
                 "request"_attr = redact(request.toString()));
 
-    appendMetadata(&request, _metadataHook);
+    auto rpcLocalTiming = std::make_shared<RpcLocalTiming>();
+    try {
+        appendMetadata(&request, _metadataHook);
+        auto cmdState = std::make_shared<ExhaustCommandState>(
+            this, request, cbHandle, baton, cancelToken, rpcLocalTiming);
+        _registerCommand(cbHandle, cmdState);
+        return _runCommand(cmdState)
+            .onCompletion([this, cmdState, cancelToken](StatusWith<RemoteCommandResponse> swr)
+                              -> StatusWith<std::shared_ptr<ExhaustResponseReader>> {
+                invariant(swr);
+                auto& resp = swr.getValue();
 
-    auto cmdState =
-        std::make_shared<ExhaustCommandState>(this, request, cbHandle, baton, cancelToken);
-    _registerCommand(cbHandle, cmdState);
-    return _runCommand(cmdState)
-        .onCompletion([this, cmdState, cancelToken](StatusWith<RemoteCommandResponse> swr)
-                          -> StatusWith<std::shared_ptr<ExhaustResponseReader>> {
-            invariant(swr);
-            auto& resp = swr.getValue();
-
-            if (!resp.isOK()) {
-                if (cmdState->clientHandle) {
-                    cmdState->releaseClientHandle(resp.status);
+                if (!resp.isOK()) {
+                    if (cmdState->clientHandle) {
+                        cmdState->releaseClientHandle(resp.status);
+                    }
+                    return resp.status;
                 }
-                return resp.status;
-            }
 
-            invariant(cmdState->clientHandle);
-            return std::make_shared<ExhaustResponseReaderTL>(
-                cmdState->request,
-                resp,
-                std::exchange(cmdState->clientHandle, {}),
-                cmdState->baton,
-                _reactor,
-                cancelToken);
-        })
-        .semi();
+                invariant(cmdState->clientHandle);
+                return std::make_shared<ExhaustResponseReaderTL>(
+                    cmdState->request,
+                    resp,
+                    std::exchange(cmdState->clientHandle, {}),
+                    cmdState->baton,
+                    _reactor,
+                    cancelToken);
+            })
+            .semi();
+    } catch (...) {
+        executor::recordRpcLocalLatency(
+            *rpcLocalTiming, initialKindFor(request), RpcLocalTimingMode::kAsync);
+        throw;
+    }
 }
 
 void NetworkInterfaceTL::cancelCommand(const TaskExecutor::CallbackHandle& cbHandle,
@@ -661,53 +690,71 @@ void NetworkInterfaceTL::cancelCommand(const TaskExecutor::CallbackHandle& cbHan
                                             << redact(cmdStateToCancel->request.cmdObj)});
 }
 
-void NetworkInterfaceTL::_killOperation(CommandStateBase* cmdStateToKill) try {
-    auto operationKey = cmdStateToKill->request.operationKey;
-    invariant(operationKey);
+void NetworkInterfaceTL::_killOperation(CommandStateBase* cmdStateToKill) {
+    std::shared_ptr<RpcLocalTiming> rpcLocalTiming;
+    auto rpcLocalTimingKind = RpcLocalTimingKind::kInitial;
+    try {
+        auto operationKey = cmdStateToKill->request.operationKey;
+        invariant(operationKey);
 
-    if (!cmdStateToKill->isSentToRemote) {
-        return;
+        if (!cmdStateToKill->isSentToRemote) {
+            return;
+        }
+
+        rpcLocalTiming = std::make_shared<RpcLocalTiming>();
+
+        LOGV2_DEBUG(4664801,
+                    2,
+                    "Sending remote _killOperations request to cancel command",
+                    "target"_attr = cmdStateToKill->request.target,
+                    "cancelledRequestId"_attr = cmdStateToKill->request.id,
+                    "operationKey"_attr = operationKey);
+
+        executor::RemoteCommandRequest killOpRequest(
+            cmdStateToKill->request.target,
+            DatabaseName::kAdmin,
+            BSON("_killOperations" << 1 << "operationKeys" << BSON_ARRAY(*operationKey)),
+            nullptr,
+            {.timeout = increaseTimeoutOnKillOp.shouldFail() ? kCancelCommandTimeout_forTest
+                                                             : kCancelCommandTimeout,
+             .isKillOp = true});
+        rpcLocalTimingKind = initialKindFor(killOpRequest);
+        auto cbHandle = executor::TaskExecutor::CallbackHandle();
+        auto killOpCmdState = std::make_shared<CommandState>(this,
+                                                             killOpRequest,
+                                                             cbHandle,
+                                                             nullptr,
+                                                             CancellationToken::uncancelable(),
+                                                             rpcLocalTiming);
+        _registerCommand(cbHandle, killOpCmdState);
+        _runCommand(killOpCmdState)
+            .getAsync([this, operationKey, killOpCmdState](StatusWith<RemoteCommandResponse> swr) {
+                invariant(swr);
+                auto rs = std::move(swr.getValue());
+
+                const auto latencyMicros =
+                    durationCount<Microseconds>(killOpCmdState->stopwatch.elapsed());
+                killOperationsEgressLatencyHistogram.record(latencyMicros);
+
+                LOGV2_DEBUG(
+                    51813,
+                    2,
+                    "Remote _killOperations request to cancel command finished with response",
+                    "operationKey"_attr = operationKey,
+                    "target"_attr = killOpCmdState->request.target,
+                    "response"_attr =
+                        redact(rs.isOK() ? rs.data.toString() : rs.status.toString()));
+            });
+    } catch (const DBException& ex) {
+        executor::recordRpcLocalLatency(
+            rpcLocalTiming.get(), rpcLocalTimingKind, RpcLocalTimingMode::kAsync);
+        LOGV2_DEBUG(
+            4664810, 2, "Failed to send remote _killOperations", "error"_attr = ex.toStatus());
+    } catch (...) {
+        executor::recordRpcLocalLatency(
+            rpcLocalTiming.get(), rpcLocalTimingKind, RpcLocalTimingMode::kAsync);
+        throw;
     }
-
-    LOGV2_DEBUG(4664801,
-                2,
-                "Sending remote _killOperations request to cancel command",
-                "target"_attr = cmdStateToKill->request.target,
-                "cancelledRequestId"_attr = cmdStateToKill->request.id,
-                "operationKey"_attr = operationKey);
-
-    executor::RemoteCommandRequest killOpRequest(
-        cmdStateToKill->request.target,
-        DatabaseName::kAdmin,
-        BSON("_killOperations" << 1 << "operationKeys" << BSON_ARRAY(*operationKey)),
-        nullptr,
-        {.timeout = increaseTimeoutOnKillOp.shouldFail() ? kCancelCommandTimeout_forTest
-                                                         : kCancelCommandTimeout,
-         .isKillOp = true});
-    auto cbHandle = executor::TaskExecutor::CallbackHandle();
-    auto killOpCmdState = std::make_shared<CommandState>(
-        this, killOpRequest, cbHandle, nullptr, CancellationToken::uncancelable());
-    _registerCommand(cbHandle, killOpCmdState);
-    _runCommand(killOpCmdState)
-        .getAsync([this, operationKey, killOpCmdState](StatusWith<RemoteCommandResponse> swr) {
-            invariant(swr);
-            auto rs = std::move(swr.getValue());
-
-            const auto latencyMicros =
-                durationCount<Microseconds>(killOpCmdState->stopwatch.elapsed());
-            killOperationsEgressLatencyHistogram.record(latencyMicros);
-
-            LOGV2_DEBUG(51813,
-                        2,
-                        "Remote _killOperations request to cancel command finished with response",
-                        "operationKey"_attr = operationKey,
-                        "target"_attr = killOpCmdState->request.target,
-                        "response"_attr =
-                            redact(rs.isOK() ? rs.data.toString() : rs.status.toString()));
-        });
-} catch (const DBException& ex) {
-    LOGV2_DEBUG(4664810, 2, "Failed to send remote _killOperations", "error"_attr = ex.toStatus());
-    return;
 }
 
 Status NetworkInterfaceTL::schedule(unique_function<void(Status)> action) {
@@ -1066,6 +1113,8 @@ ExecutorFuture<RemoteCommandResponse> NetworkInterfaceTL::_runCommand(
                                                  cmdState->stopwatch.elapsed());
                 }
             }();
+
+            cmdState->recordRpcLocalLatency();
 
             // The command has resolved one way or another.
             cmdState->timer->cancel(cmdState->baton);

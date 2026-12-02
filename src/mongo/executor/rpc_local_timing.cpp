@@ -14,7 +14,6 @@ namespace mongo {
 namespace executor {
 
 namespace {
-// TODO SERVER-135608: Record asynchronous latencies in this histogram.
 auto& rpcLocalLatencyHistogram =
     otel::metrics::MetricsService::instance()
         .createInt64Histogram<std::string_view, std::string_view>(
@@ -49,6 +48,14 @@ void recordRpcLocalLatency(RpcLocalTiming& timing,
     // std::chrono::steady_clock, which is monotonic. Still, clamp to 0 to avoid surprises.
     rpcLocalLatencyHistogram.record(std::max(elapsed->count(), int64_t{0}),
                                     {toString(kind), toString(mode)});
+}
+
+void recordRpcLocalLatency(RpcLocalTiming* timing,
+                           RpcLocalTimingKind kind,
+                           RpcLocalTimingMode mode) {
+    if (timing) {
+        recordRpcLocalLatency(*timing, kind, mode);
+    }
 }
 
 }  // namespace executor
