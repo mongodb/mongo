@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/db/exec/sbe/values/value.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
 #include "mongo/db/query/compiler/stats/space_saving.h"
 
@@ -19,7 +20,8 @@ namespace mongo::ce {
  */
 class McvSketchBuilder {
 public:
-    explicit McvSketchBuilder(size_t numFields);
+    // A non-null collator must outlive the builder. nullptr selects binary comparison.
+    McvSketchBuilder(size_t numFields, const CollatorInterface* collator);
 
     /**
      * Values must follow the same field order on every call to match the corresponding sketches.

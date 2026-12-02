@@ -24,9 +24,10 @@ constexpr int kMaxMcvValueSizeBytes = 1024;
 
 }  // namespace
 
-McvSketchBuilder::McvSketchBuilder(size_t numFields) : _numAccumulated(numFields, 0) {
+McvSketchBuilder::McvSketchBuilder(size_t numFields, const CollatorInterface* collator)
+    : _numAccumulated(numFields, 0) {
     for (size_t i = 0; i < numFields; ++i) {
-        _sketches.emplace_back(kMaxMcvCountersPerField, /*collator=*/nullptr);
+        _sketches.emplace_back(kMaxMcvCountersPerField, collator);
     }
 }
 

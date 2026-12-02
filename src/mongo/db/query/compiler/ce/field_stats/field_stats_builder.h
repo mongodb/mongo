@@ -49,7 +49,7 @@ private:
         std::int64_t nonScalarCount = 0;
         std::map<sbe::value::TypeTags, std::int64_t> typeCounts;
         NdvSketchBuilder ndv{1, nullptr};
-        McvSketchBuilder mcv{1};
+        McvSketchBuilder mcv{1, nullptr};
     };
 
     const std::vector<FieldPath> _parsedPaths;

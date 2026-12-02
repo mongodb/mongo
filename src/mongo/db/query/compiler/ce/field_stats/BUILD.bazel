@@ -148,6 +148,7 @@ mongo_cc_library(
     hdrs = ["mcv_sketch_builder.h"],
     deps = [
         ":field_stats",
+        "//src/mongo/db/query/collation:collator_interface",
         "//src/mongo/db/query/compiler/stats:stats_gen",
     ],
 )
@@ -156,7 +157,10 @@ mongo_cc_unit_test(
     name = "mcv_sketch_builder_test",
     srcs = ["mcv_sketch_builder_test.cpp"],
     tags = ["mongo_unittest_first_group"],
-    deps = [":mcv_sketch_builder"],
+    deps = [
+        ":mcv_sketch_builder",
+        "//src/mongo/db/query/collation:collator_interface_mock",
+    ],
 )
 
 mongo_cc_unit_test(

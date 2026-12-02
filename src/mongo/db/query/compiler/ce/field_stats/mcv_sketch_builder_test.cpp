@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/sbe/values/bson.h"
+#include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 
@@ -64,7 +65,7 @@ TEST(McvSketchBuilderTest, SkipsNullishValuesWithoutShiftingOtherFields) {
                                    TagValueView{sbe::value::TypeTags::bsonUndefined, 0}};
     for (const auto value : nullishValues) {
         SCOPED_TRACE(value);
-        McvSketchBuilder builder(3);
+        McvSketchBuilder builder(3, nullptr);
         builder.accumulate(
             std::array{TagValueView::numberInt32(1), value, TagValueView::numberInt32(2)});
         assertSketches(builder.getStats(),
@@ -73,7 +74,7 @@ TEST(McvSketchBuilderTest, SkipsNullishValuesWithoutShiftingOtherFields) {
 }
 
 TEST(McvSketchBuilderTest, CountersAreIndependentPerField) {
-    McvSketchBuilder builder(2);
+    McvSketchBuilder builder(2, nullptr);
     accumulateTuple(builder, BSON("a" << 1 << "b" << 1));
     accumulateTuple(builder, BSON("a" << 1 << "b" << 2));
     accumulateTuple(builder, BSON("a" << 1 << "b" << 2));
@@ -85,7 +86,7 @@ TEST(McvSketchBuilderTest, CountersAreIndependentPerField) {
 TEST(McvSketchBuilderTest, SkipsOversizedValuesWithoutShiftingOtherFields) {
     const std::string oversized(1024, 'x');
     const auto retained = BSON("value" << std::string(1000, 'x'));
-    McvSketchBuilder builder(3);
+    McvSketchBuilder builder(3, nullptr);
     accumulateTuple(builder, BSON("a" << 1 << "b" << oversized << "c" << 2));
     accumulateTuple(builder, BSON("a" << 1 << "b" << retained.firstElement() << "c" << 2));
     assertSketches(builder.getStats(),
@@ -95,14 +96,22 @@ TEST(McvSketchBuilderTest, SkipsOversizedValuesWithoutShiftingOtherFields) {
 }
 
 TEST(McvSketchBuilderTest, CombinesNumericallyEqualValuesAcrossTypes) {
-    McvSketchBuilder builder(1);
+    McvSketchBuilder builder(1, nullptr);
     accumulateTuple(builder, BSON("a" << 7));
     accumulateTuple(builder, BSON("a" << 7LL));
     assertSketches(builder.getStats(), {{makeEntry(BSON("value" << 7), 2)}});
 }
 
+TEST(McvSketchBuilderTest, CombinesCollationEquivalentStrings) {
+    const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
+    McvSketchBuilder builder(1, &collator);
+    accumulateTuple(builder, BSON("a" << "ABC"));
+    accumulateTuple(builder, BSON("a" << "abc"));
+    assertSketches(builder.getStats(), {{makeEntry(BSON("value" << "ABC"), 2)}});
+}
+
 TEST(McvSketchBuilderTest, CapsCountersPerField) {
-    McvSketchBuilder builder(1);
+    McvSketchBuilder builder(1, nullptr);
     for (int i = 0; i < 101; ++i) {
         accumulateTuple(builder, BSON("a" << i));
     }
@@ -111,7 +120,7 @@ TEST(McvSketchBuilderTest, CapsCountersPerField) {
 
 TEST(McvSketchBuilderTest, MinimumSupportUsesAccumulatedValues) {
     // With 2000 accumulated values the minimum support is 2, so a value seen once is dropped.
-    McvSketchBuilder builder(1);
+    McvSketchBuilder builder(1, nullptr);
     accumulateTuple(builder, BSON("a" << 1));
     assertSketches(builder.getStats(), {{makeEntry(BSON("value" << 1))}});
     for (int i = 0; i < 2000; ++i) {
@@ -124,7 +133,7 @@ TEST(McvSketchBuilderTest, MismatchedTupleSizesLeaveExistingSketchesUnchanged) {
     for (const auto& tuple : {BSON("a" << 3), BSON("a" << 3 << "b" << 4 << "c" << 5)}) {
         SCOPED_TRACE(tuple);
 
-        McvSketchBuilder builder(2);
+        McvSketchBuilder builder(2, nullptr);
         accumulateTuple(builder, BSON("a" << 1 << "b" << 2));
 
         const auto before = toBSONs(builder.getStats());
