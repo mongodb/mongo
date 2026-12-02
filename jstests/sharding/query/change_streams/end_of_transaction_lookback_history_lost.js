@@ -35,6 +35,7 @@ import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {after, before, describe} from "jstests/libs/mochalite.js";
 import {skipTestIfSizeBasedOplogTruncationDisabled} from "jstests/libs/oplog_truncation_util.js";
 import {Thread} from "jstests/libs/parallelTester.js";
+import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {
     isShowEndOfTransactionChangeStreamOptionAvailable,
@@ -440,18 +441,68 @@ describe("endOfTransaction change stream lookback with a rolled-off commit floor
                 mongos.getDB("admin"),
                 {allowEndOfTransaction: true},
                 () => {
-                    // The lookback floor is refused because it lies further behind the resume point
-                    // than the configured maximum distance, so the transaction is abandoned and the
-                    // stream keeps going.
-                    const {error} = runScenario(
-                        "whenAvailable",
+                    const metricsDb = mongos.getDB(dbName);
+                    const delta = ServerStatusMetrics.withServerStatusMetrics(metricsDb, () => {
+                        // The lookback floor is refused because it lies further behind the resume
+                        // point than the configured maximum distance, so the transaction is
+                        // abandoned and the stream keeps going.
+                        const {error} = runScenario(
+                            "whenAvailable",
+                            1,
+                            consumeUntilSentinelWithoutEndOfTransaction,
+                        );
+                        assert(
+                            !error,
+                            "the whenAvailable stream must not fail when its lookback is refused",
+                            {error},
+                        );
+                    });
+
+                    // A refused lookback must be counted on the router.
+                    assert.gte(
+                        ServerStatusMetrics.extractEndOfTransactionDelta(delta)
+                            .lookbackDistanceExceeded,
                         1,
-                        consumeUntilSentinelWithoutEndOfTransaction,
+                        "a refused end-of-transaction lookback must increment lookbackDistanceExceeded",
+                        {delta},
                     );
-                    assert(
-                        !error,
-                        "the whenAvailable stream must not fail when its lookback is refused",
+                },
+            );
+        },
+    );
+
+    itWhenEndOfTransactionIsUsable(
+        () => mongos.getDB(dbName),
+        "fails in 'required' mode and counts the refusal when the lookback distance is exceeded",
+        function () {
+            runWithParamsAllNonConfigNodes(
+                mongos.getDB("admin"),
+                {allowEndOfTransaction: true},
+                () => {
+                    const metricsDb = mongos.getDB(dbName);
+                    let error = null;
+                    const delta = ServerStatusMetrics.withServerStatusMetrics(metricsDb, () => {
+                        // The lookback floor is further behind the resume point than the configured
+                        // maximum distance, so a 'required' stream fails instead of abandoning the
+                        // transaction.
+                        ({error} = runScenario("required", 1, consumeUntilError));
+                    });
+
+                    assert(error, "expected the required stream to fail");
+                    assert.eq(
+                        ErrorCodes.ChangeStreamFatalError,
+                        error.code,
+                        "a required stream must fail with ChangeStreamFatalError when its lookback is refused",
                         {error},
+                    );
+
+                    // The refusal is counted on the router before the stream fails.
+                    assert.gte(
+                        ServerStatusMetrics.extractEndOfTransactionDelta(delta)
+                            .lookbackDistanceExceeded,
+                        1,
+                        "a refused end-of-transaction lookback must increment lookbackDistanceExceeded in required mode",
+                        {delta},
                     );
                 },
             );

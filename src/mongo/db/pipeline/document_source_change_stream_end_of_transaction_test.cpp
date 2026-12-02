@@ -1021,7 +1021,21 @@ TEST_F(ChangeStreamStageTest, EndOfTransactionFailsOnOversizedLookbackForRequire
     auto mock = setSource(std::move(inputs), expCtx, stage);
     disablePbrtAdvancer(stage);
 
+    otel::metrics::OtelMetricsCapturer capturer;
+    const auto refusedBefore = capturer.canReadMetrics()
+        ? capturer.readInt64Counter(
+              otel::metrics::MetricNames::kChangeStreamEndOfTransactionLookbackDistanceExceeded)
+        : 0;
+
     ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamFatalError);
+    // The refusal is counted before the stream fails, so a 'required' stream is observable through
+    // the metric as well as through the error.
+    if (capturer.canReadMetrics()) {
+        ASSERT_EQ(
+            capturer.readInt64Counter(
+                otel::metrics::MetricNames::kChangeStreamEndOfTransactionLookbackDistanceExceeded),
+            refusedBefore + 1);
+    }
 }
 
 TEST_F(ChangeStreamStageTest, EndOfTransactionRaisesBackfillRequiredWithinMaxLookbackDistance) {

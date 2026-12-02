@@ -141,6 +141,7 @@ export class ServerStatusMetrics {
             tracked:
                 (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).tracked || 0,
             requiredMissingMetadata: (cs.endOfTransaction || {}).requiredMissingMetadata || 0,
+            lookbackDistanceExceeded: (cs.endOfTransaction || {}).lookbackDistanceExceeded || 0,
         };
     }
 
