@@ -222,10 +222,10 @@ std::vector<StringSet> relevantFieldsPerNode(const JoinGraph& graph,
 }
 
 std::vector<IndexFingerprint> computeRelevantIndexHashes(
-    const std::vector<std::shared_ptr<const IndexCatalogEntry>>& inljEligibleIndexes,
+    const std::vector<std::shared_ptr<const IndexCatalogEntry>>& candidateIndexes,
     const StringSet& relevantFields) {
     std::vector<IndexFingerprint> indexHashes;
-    for (const auto& ice : inljEligibleIndexes) {
+    for (const auto& ice : candidateIndexes) {
         const auto* desc = ice->descriptor();
         if (!indexTouchesAnyField(desc->keyPattern(), relevantFields)) {
             continue;
@@ -237,10 +237,10 @@ std::vector<IndexFingerprint> computeRelevantIndexHashes(
 }
 
 IndexFingerprint computeUsedIndexFingerprint(
-    const std::vector<std::shared_ptr<const IndexCatalogEntry>>& inljEligibleIndexes,
+    const std::vector<std::shared_ptr<const IndexCatalogEntry>>& candidateIndexes,
     const StringSet& usedIndexNames) {
     std::vector<size_t> indexHashes;
-    for (const auto& ice : inljEligibleIndexes) {
+    for (const auto& ice : candidateIndexes) {
         const auto* desc = ice->descriptor();
         if (!usedIndexNames.contains(desc->indexName())) {
             continue;
@@ -293,7 +293,7 @@ std::vector<NodeFingerprint> makeNodeFingerprints(const JoinGraph& graph,
         const auto& nss = graph.getNode(static_cast<NodeId>(i)).collectionName;
         auto it = perCollIdxs.find(nss);
         tassert(13259302,
-                str::stream() << "no INLJ-eligible index list for collection "
+                str::stream() << "no candidate index list for collection "
                               << nss.toStringForErrorMsg(),
                 it != perCollIdxs.end());
         fingerprints.push_back(NodeFingerprint{

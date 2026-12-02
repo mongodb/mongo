@@ -17,7 +17,7 @@
 namespace mongo::join_ordering {
 
 /**
- * Computes one fingerprint per node of 'graph', in ascending NodeId order, from the INLJ-eligible
+ * Computes one fingerprint per node of 'graph', in ascending NodeId order, from the candidate
  * indexes in 'perCollIdxs' and the indexes 'plan' uses. Used both when populating a join plan cache
  * entry and when validating one whose collection version tags no longer match
  *
@@ -74,7 +74,7 @@ std::vector<StringSet> relevantFieldsPerNode(const JoinGraph& graph,
                                              const std::vector<ResolvedPath>& resolvedPaths);
 
 /**
- * Hashes those of 'inljEligibleIndexes' that are relevant to 'relevantFields', i.e. those with a
+ * Hashes those of 'candidateIndexes' that are relevant to 'relevantFields', i.e. those with a
  * key pattern field -- in any position, not just the leading one -- that is one of those fields.
  *
  * Returns one hash per relevant index. The result set is sorted since the index catalog enumerates
@@ -83,17 +83,17 @@ std::vector<StringSet> relevantFieldsPerNode(const JoinGraph& graph,
  * Exposed for testing only.
  */
 std::vector<IndexFingerprint> computeRelevantIndexHashes(
-    const std::vector<std::shared_ptr<const IndexCatalogEntry>>& inljEligibleIndexes,
+    const std::vector<std::shared_ptr<const IndexCatalogEntry>>& candidateIndexes,
     const StringSet& relevantFields);
 
 /**
- * Hashes those of 'inljEligibleIndexes' whose name is in 'usedIndexNames', which are the indexes a
+ * Hashes those of 'candidateIndexes' whose name is in 'usedIndexNames', which are the indexes a
  * cached plan uses on one node.
  *
  * Exposed for testing only.
  */
 IndexFingerprint computeUsedIndexFingerprint(
-    const std::vector<std::shared_ptr<const IndexCatalogEntry>>& inljEligibleIndexes,
+    const std::vector<std::shared_ptr<const IndexCatalogEntry>>& candidateIndexes,
     const StringSet& usedIndexNames);
 
 }  // namespace mongo::join_ordering

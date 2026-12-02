@@ -21,6 +21,7 @@ import {
 } from "jstests/libs/query/analyze_plan.js";
 import {
     assertAllJoinsUseMethod,
+    assertJoinPlanCacheStats,
     joinPlanCacheStatsDelta,
     setNonArrayValidator,
 } from "jstests/libs/query/join_utils.js";
@@ -322,8 +323,8 @@ describe("join plan cache DDL invalidation", function () {
     });
 
     it("re-caches (misses) after collMod unhides a relevant index", function () {
-        // Hidden indexes are excluded from the INLJ-eligible set, so while hidden this index is
-        // invisible to the fingerprints. Unhiding makes it usable, which the cache must react to
+        // Hidden indexes are excluded from the candidate set the fingerprints cover, so while hidden
+        // this index is invisible to them. Unhiding makes it usable, which the cache must react to
         // the same way it reacts to a newly created index.
         assert.commandWorked(foreignColl.createIndex({a: 1}, {hidden: true}));
 
@@ -341,6 +342,38 @@ describe("join plan cache DDL invalidation", function () {
             "run after unhiding a relevant index should miss the cache",
         );
         assert.eq(runOnce(runSpec).hit, true, "run after re-caching should hit the cache");
+    });
+
+    // A sparse index on the join field is relevant to the fingerprints but not INLJ-eligible.
+    it("invalidates after createIndex of a relevant index that INLJ cannot probe", function () {
+        primeCache(runSpec);
+
+        assert.commandWorked(foreignColl.createIndex({a: 1}, {sparse: true}));
+
+        // An invalidation, rather than a plain miss, shows the fingerprints rejected the entry.
+        assertJoinPlanCacheStats({
+            db,
+            fn: () => assert.eq(baseColl.aggregate(pipeline).toArray().length, 8),
+            expectedHits: 0,
+            expectedMisses: 1,
+            expectedInvalidations: 1,
+        });
+        assert.eq(runOnce(runSpec).hit, true, "run after re-caching should hit the cache");
+    });
+
+    it("revalidates an entry cached while a relevant index that INLJ cannot probe existed", function () {
+        assert.commandWorked(foreignColl.createIndex({a: 1}, {sparse: true}));
+
+        primeCache(runSpec);
+
+        // Forces fingerprint revalidation, which only matches if insert and lookup used one set.
+        assert.commandWorked(foreignColl.createIndex({e: 1}));
+
+        assert.eq(
+            runOnce(runSpec).hit,
+            true,
+            "run after an irrelevant DDL should revalidate against the unchanged sparse index",
+        );
     });
 
     it("re-caches (misses) after dropIndex on an index used by the cached plan", function () {

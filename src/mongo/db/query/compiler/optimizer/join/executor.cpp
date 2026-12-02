@@ -43,6 +43,7 @@
 #include "mongo/util/timer.h"
 
 #include <algorithm>
+#include <iterator>
 #include <variant>
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQueryJoin
 
@@ -265,11 +266,10 @@ AvailableIndexes filterIndexesByQuerySettings(const AvailableIndexes& idxs,
 }
 
 /**
- * Pre-process indexes to filter out those ineligible for conversion to INLJ, and output a map of
- * collection namespaces to indexes available.
+ * Returns the ready, non-hidden indexes of every collection referenced by 'graph'.
  */
-AvailableIndexes extractINLJEligibleIndexes(const JoinGraph& graph,
-                                            const MultipleCollectionAccessor& mca) {
+AvailableIndexes extractCandidateIndexes(const JoinGraph& graph,
+                                         const MultipleCollectionAccessor& mca) {
     AvailableIndexes perCollIdxs;
     for (size_t n = 0; n < graph.numNodes(); ++n) {
         const NamespaceString& ns = graph.getNode(n).collectionName;
@@ -279,10 +279,24 @@ AvailableIndexes extractINLJEligibleIndexes(const JoinGraph& graph,
         const auto& indexCatalog = *mca.lookupCollection(ns)->getIndexCatalog();
         std::vector<std::shared_ptr<const IndexCatalogEntry>> entries;
         for (auto&& ice : indexCatalog.getEntriesShared(IndexCatalog::InclusionPolicy::kReady)) {
-            if (indexIsValidForINLJ(ice)) {
-                entries.emplace_back(ice);
+            // Hidden indexes are invisible to the query planner.
+            if (!ice->descriptor()->hidden()) {
+                entries.emplace_back(std::move(ice));
             }
         }
+        perCollIdxs.emplace(ns, std::move(entries));
+    }
+    return perCollIdxs;
+}
+
+/**
+ * Returns the subset of 'candidateIdxs' that INLJ can probe.
+ */
+AvailableIndexes filterINLJEligibleIndexes(const AvailableIndexes& candidateIdxs) {
+    AvailableIndexes perCollIdxs;
+    for (const auto& [ns, indexes] : candidateIdxs) {
+        std::vector<std::shared_ptr<const IndexCatalogEntry>> entries;
+        std::ranges::copy_if(indexes, std::back_inserter(entries), indexIsValidForINLJ);
         perCollIdxs.emplace(ns, std::move(entries));
     }
     return perCollIdxs;
@@ -890,7 +904,9 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
 
     const auto qkc = expCtx->getQueryKnobConfiguration();
     const auto& querySettings = expCtx->getQuerySettings();
-    const auto eligibleIdxs = extractINLJEligibleIndexes(model.getGraph(), graphOnlyMca);
+
+    // The plan cache sees every candidate index; INLJ enumeration only the INLJ-eligible subset.
+    const auto candidateIdxs = extractCandidateIndexes(model.getGraph(), graphOnlyMca);
 
     // Consult the join plan cache before running single-table access planning. Set iff the cache
     // is in use and the lookup missed.
@@ -901,17 +917,17 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
         if (expCtx->getExplain()) {
             // Explain bypasses the cache and only peeks at it.
             cachedPlanHash = peekJoinPlanCacheSolutionHash(
-                opCtx, graphOnlyMca, model, eligibleIdxs, querySettings);
+                opCtx, graphOnlyMca, model, candidateIdxs, querySettings);
         } else {
             auto lookup =
-                lookupInJoinPlanCache(opCtx, graphOnlyMca, model, eligibleIdxs, querySettings);
+                lookupInJoinPlanCache(opCtx, graphOnlyMca, model, candidateIdxs, querySettings);
             if (auto* hit = std::get_if<JoinPlanCacheHit>(&lookup)) {
                 if (auto exec = buildExecutorFromCachedPlan(opCtx,
                                                             *hit,
                                                             mca,
                                                             graphOnlyMca,
                                                             model,
-                                                            eligibleIdxs,
+                                                            candidateIdxs,
                                                             yieldPolicy,
                                                             metrics)) {
                     recordJoinPlanCacheHit();
@@ -928,6 +944,8 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
         }
     }
 
+    const auto inljEligibleIdxs = filterINLJEligibleIndexes(candidateIdxs);
+
     // Initialize enumeration metrics if we're here- we don't want to do this on cache hits/
     // whenever we don't plan.
     metrics.planEnumerationMetrics.emplace();
@@ -939,7 +957,7 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
 
     PerCollUniqueFieldInfo uniqueFieldInfo;
     if (qkc.getEnableJoinOptimizationUseIndexUniqueness()) {
-        uniqueFieldInfo = buildUniqueFieldInfo(eligibleIdxs);
+        uniqueFieldInfo = buildUniqueFieldInfo(inljEligibleIdxs);
     }
 
     // The indexes 'ctx.perCollIdxs' refers to, set during each planning attempt.
@@ -980,7 +998,7 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
                                          graphOnlyMca,
                                          ctx,
                                          enumerationIdxs,
-                                         eligibleIdxs,
+                                         inljEligibleIdxs,
                                          hintedStrat,
                                          cacheMiss,
                                          metrics);
@@ -1141,7 +1159,7 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
         std::move(*cacheMiss),
         graphOnlyMca,
         model,
-        eligibleIdxs,
+        candidateIdxs,
         pipeline,
         std::move(reordered.cachedJoinPlan),
         reordered.baseNode,
