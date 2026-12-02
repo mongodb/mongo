@@ -2028,14 +2028,10 @@ protected:
             size += op.getObject().objsize();
             hash ^= computeDocValidationHash(op.getObject());
         }
-        const auto entry = replicated_fast_count::test_helpers::makeCheckpointEntry(
-            validAsOf,
+        return replicated_fast_count::test_helpers::makeCheckpointEntry(
+            {.validAsOf = validAsOf, .ts = nextOpTime().getTimestamp()},
             {{_uuid,
               CollectionReplicatedMetadata{{size, static_cast<int64_t>(inserts.size())}, hash}}});
-        BSONObjBuilder builder;
-        builder.append("ts", nextOpTime().getTimestamp());
-        builder.appendElementsUnique(entry.getEntry().toBSON());
-        return OplogEntry(builder.obj());
     }
 
     void awaitPublished(const OplogEntry& op) {

@@ -115,12 +115,9 @@ protected:
                                CollectionSizeCount sizeCount,
                                boost::optional<int64_t> hash,
                                boost::optional<UUID> uuid = boost::none) {
-        const auto checkpoint = makeCheckpointEntry(
-            watermark, {{uuid.value_or(_uuid), CollectionReplicatedMetadata{sizeCount, hash}}});
-        BSONObjBuilder builder;
-        builder.append("ts", nextOpTime().getTimestamp());
-        builder.appendElementsUnique(checkpoint.getEntry().toBSON());
-        return OplogEntry(builder.obj());
+        return makeCheckpointEntry(
+            {.validAsOf = watermark, .ts = nextOpTime().getTimestamp()},
+            {{uuid.value_or(_uuid), CollectionReplicatedMetadata{sizeCount, hash}}});
     }
 
     // Registers the original batch before handing its slices to persistent workers.

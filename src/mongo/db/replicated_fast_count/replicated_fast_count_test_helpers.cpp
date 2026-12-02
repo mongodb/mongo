@@ -893,7 +893,7 @@ repl::OplogEntry makeRepairNoopEntry(Timestamp ts, UUID uuid, BSONObj metadata) 
                                  << metadata)));
 }
 
-repl::OplogEntry makeCheckpointEntry(Timestamp validAsOf,
+repl::OplogEntry makeCheckpointEntry(CheckpointTimestamps timestamps,
                                      const std::vector<CheckpointWriteSpec>& writes) {
     invariant(!writes.empty(),
               "A checkpoint must carry at least one metadata store write to be classified as a "
@@ -913,7 +913,8 @@ repl::OplogEntry makeCheckpointEntry(Timestamp validAsOf,
             if (spec.metadata->hash) {
                 metaBuilder.append(kHashKey, *spec.metadata->hash);
             }
-            const BSONObj value = BSON("valid-as-of" << validAsOf << "meta" << metaBuilder.obj());
+            const BSONObj value =
+                BSON("valid-as-of" << timestamps.validAsOf << "meta" << metaBuilder.obj());
             const repl::ContainerVal valueView(
                 std::span<const char>(value.objdata(), value.objsize()));
             valueView.serialize("v", &oBuilder);
@@ -933,7 +934,7 @@ repl::OplogEntry makeCheckpointEntry(Timestamp validAsOf,
         }
     }
 
-    const BSONObj tsValue = BSON("valid-as-of" << validAsOf);
+    const BSONObj tsValue = BSON("valid-as-of" << timestamps.validAsOf);
     const repl::ContainerVal tsValueView(
         std::span<const char>(tsValue.objdata(), tsValue.objsize()));
     BSONObjBuilder tsOBuilder;
@@ -948,11 +949,16 @@ repl::OplogEntry makeCheckpointEntry(Timestamp validAsOf,
     cuBuilder.append("o", tsOBuilder.obj());
     innerOps.push_back(cuBuilder.obj());
 
-    return repl::OplogEntry(BSON("ts" << validAsOf << "t" << -1 << "v" << 2 << "wall" << Date_t()
-                                      << "op" << "c"
+    return repl::OplogEntry(BSON("ts" << timestamps.ts << "t" << -1 << "v" << 2 << "wall"
+                                      << Date_t() << "op" << "c"
                                       << "ns" << "admin.$cmd"
                                       << "o" << BSON("applyOps" << innerOps))
                                 .getOwned());
+}
+
+repl::OplogEntry makeCheckpointEntry(Timestamp validAsOf,
+                                     const std::vector<CheckpointWriteSpec>& writes) {
+    return makeCheckpointEntry(CheckpointTimestamps{validAsOf, validAsOf}, writes);
 }
 
 void expectValidatorMetrics(otel::metrics::OtelMetricsCapturer& capturer,

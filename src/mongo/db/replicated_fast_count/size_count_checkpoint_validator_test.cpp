@@ -960,12 +960,8 @@ protected:
 TEST_F(SizeCountCheckpointValidatorRecoveryTest,
        PendingCheckpointQueryRespectsBatchBoundaryAndReset) {
     ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
-    const auto entry =
-        makeCheckpointEntry(kT1, {{UUID::gen(), CollectionReplicatedMetadata{{10, 1}, 7}}});
-    BSONObjBuilder builder;
-    builder.append("ts", kT3);
-    builder.appendElementsUnique(entry.getEntry().toBSON());
-    const repl::OplogEntry checkpoint(builder.obj());
+    const auto checkpoint = makeCheckpointEntry(
+        {.validAsOf = kT1, .ts = kT3}, {{UUID::gen(), CollectionReplicatedMetadata{{10, 1}, 7}}});
     validator.preprocessOplogEntry(makeWatermarkEntry(kT1));
     ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
     validator.preprocessOplogEntry(checkpoint);
@@ -1326,12 +1322,9 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, AdoptionWaitsForCheckpointEntry
         *sizeCountStore,
         uuid,
         SizeCountStore::Entry{.timestamp = kT1, .size = 10, .count = 1});
-    const auto checkpoint = makeCheckpointEntry(kT1, {{uuid, makeSizeCount({10, 1})}});
-    BSONObjBuilder builder;
-    builder.append("ts", kT3);
-    builder.appendElementsUnique(checkpoint.getEntry().toBSON());
     validator.preprocessOplogEntry(makeWatermarkEntry(kT1));
-    validator.preprocessOplogEntry(repl::OplogEntry(builder.obj()));
+    validator.preprocessOplogEntry(
+        makeCheckpointEntry({.validAsOf = kT1, .ts = kT3}, {{uuid, makeSizeCount({10, 1})}}));
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT1);
     expectValidatorMetrics(
         metrics, {.recorded = 1, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
