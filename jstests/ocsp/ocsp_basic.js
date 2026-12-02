@@ -13,6 +13,12 @@ import {
 } from "jstests/ocsp/lib/ocsp_helpers.js";
 import {determineSSLProvider} from "jstests/ssl/libs/ssl_helpers.js";
 
+// macOS 15 failures (DEVPROD-47515) exposed issues requiring an OCSP test overhaul.
+// Temporarily disable these tests on macOS until the new approach is implemented (SERVER-140626).
+if (determineSSLProvider() === "apple") {
+    quit();
+}
+
 let ocsp_options = {
     tlsMode: "requireTLS",
     tlsCertificateKeyFile: OCSP_SERVER_CERT,
