@@ -39,6 +39,30 @@ TEST_F(SizeCountTimestampStoreTest, ReadMassertsWithoutGlobalReadLock) {
     ASSERT_THROWS_CODE(_store->read(operationContext()), DBException, 12915200);
 }
 
+TEST_F(SizeCountTimestampStoreTest, GetCursorMassertsWithoutGlobalReadLock) {
+    ASSERT_THROWS_CODE(_store->getCursor(operationContext()), DBException, 13957800);
+}
+
+TEST_F(SizeCountTimestampStoreTest, GetCursorIsEmptyWhenNoTimestamp) {
+    Lock::GlobalLock readLock(operationContext(), MODE_IS);
+    auto cursor = _store->getCursor(operationContext());
+    ASSERT_TRUE(cursor);
+    EXPECT_FALSE(cursor->next().has_value());
+}
+
+TEST_F(SizeCountTimestampStoreTest, GetCursorReturnsTheInsertedTimestamp) {
+    insertTs(Timestamp(10, 1));
+
+    Lock::GlobalLock readLock(operationContext(), MODE_IS);
+    auto cursor = _store->getCursor(operationContext());
+    auto row = cursor->next();
+    ASSERT_TRUE(row.has_value());
+    EXPECT_EQ(0, row->first);
+    EXPECT_EQ(Timestamp(10, 1),
+              BSONObj(row->second).getField(replicated_fast_count::kValidAsOfKey).timestamp());
+    EXPECT_FALSE(cursor->next().has_value());
+}
+
 TEST_F(SizeCountTimestampStoreTest, InsertMassertsWithoutWriteUnitOfWork) {
     ASSERT_THROWS_CODE(_store->insert(operationContext(), Timestamp(10, 1)), DBException, 12280400);
 }

@@ -6,11 +6,13 @@
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_size_count.h"
+#include "mongo/db/storage/container.h"
 #include "mongo/db/storage/record_store.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/uuid.h"
 
 #include <cstdint>
+#include <memory>
 #include <ostream>
 #include <span>
 #include <string_view>
@@ -118,6 +120,13 @@ public:
      * for the lifetime of the UUID argument.
      */
     static std::span<const char> uuidToContainerKey(const UUID& uuid);
+
+    /**
+     * Returns a read-only cursor over every entry in the container. Returns a non-owning view of
+     * the container key and value that are only valid until the next cursor call. The caller must
+     * hold the global lock in at least MODE_IS for the lifetime of the cursor.
+     */
+    std::unique_ptr<StringKeyedContainer::Cursor> getCursor(OperationContext* opCtx) const;
 
     RecordStore::RecordStoreContainer getContainer() const;
 

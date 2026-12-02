@@ -32,6 +32,17 @@ void assertInWriteUnitOfWorkAndLocked(OperationContext* opCtx) {
 }
 }  // namespace
 
+std::unique_ptr<IntegerKeyedContainer::Cursor> SizeCountTimestampStore::getCursor(
+    OperationContext* opCtx) const {
+    massert(
+        13957800,
+        "Must hold the GlobalLock in a read mode when calling SizeCountTimestampStore::getCursor()",
+        shard_role_details::getLocker(opCtx)->isReadLocked());
+
+    return getIntegerKeyedContainer(*_recordStore)
+        .getCursor(*shard_role_details::getRecoveryUnit(opCtx));
+}
+
 boost::optional<Timestamp> SizeCountTimestampStore::read(OperationContext* opCtx) const {
     massert(12915200,
             "Must hold the GlobalLock in a read mode when calling SizeCountTimestampStore::read()",

@@ -1028,6 +1028,43 @@ TEST_F(ReplicatedFastCountManagerFindPersistedTimestampStoreTsTest, ReturnsPersi
     EXPECT_EQ(*result, Timestamp(3, 3));
 }
 
+using ReplicatedFastCountManagerCursorTest = ReplicatedFastCountManagerTest;
+
+TEST_F(ReplicatedFastCountManagerCursorTest, SizeCountStoreCursorReturnsPersistedEntries) {
+    const SizeCountStore::Entry entry{.timestamp = Timestamp(3, 3), .size = 10, .count = 2};
+    test_helpers::insertSizeCountEntry(operationContext(), sizeCountStore(), collA.uuid, entry);
+
+    Lock::GlobalLock readLock(operationContext(), MODE_IS);
+    auto cursor = manager->getSizeCountStoreCursor(operationContext());
+    ASSERT_TRUE(cursor);
+    auto row = cursor->next();
+    ASSERT_TRUE(row.has_value());
+    EXPECT_EQ(collA.uuid, UUID::fromCDR(ConstDataRange(row->first.data(), row->first.size())));
+    EXPECT_EQ(entry, SizeCountStore::parseContainerValue(row->second));
+    EXPECT_FALSE(cursor->next().has_value());
+}
+
+TEST_F(ReplicatedFastCountManagerCursorTest, TimestampStoreCursorReturnsPersistedTimestamp) {
+    test_helpers::insertSizeCountTimestamp(
+        operationContext(), sizeCountTimestampStore(), Timestamp(3, 3));
+
+    Lock::GlobalLock readLock(operationContext(), MODE_IS);
+    auto cursor = manager->getTimestampStoreCursor(operationContext());
+    ASSERT_TRUE(cursor);
+    auto row = cursor->next();
+    ASSERT_TRUE(row.has_value());
+    EXPECT_EQ(0, row->first);
+    EXPECT_EQ(Timestamp(3, 3), BSONObj(row->second).getField(kValidAsOfKey).timestamp());
+    EXPECT_FALSE(cursor->next().has_value());
+}
+
+TEST_F(ReplicatedFastCountManagerCursorTest, CursorsAreNullWhenStoresUninitialized) {
+    ReplicatedFastCountManager uninitializedManager;
+    Lock::GlobalLock readLock(operationContext(), MODE_IS);
+    EXPECT_FALSE(uninitializedManager.getSizeCountStoreCursor(operationContext()));
+    EXPECT_FALSE(uninitializedManager.getTimestampStoreCursor(operationContext()));
+}
+
 /**
  * Cold-boot fixture that bypasses `setUpReplicatedFastCount()` so tests can exercise
  * `initializeMetadata` against on-disk state that the manager has not yet been told about.

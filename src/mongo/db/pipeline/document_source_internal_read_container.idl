@@ -10,7 +10,9 @@ imports:
 
 structs:
     DocumentSourceInternalReadContainerSpec:
-        description: "Specification for the $_internalReadContainer stage."
+        description:
+            "Specification for the $_internalReadContainer stage, which outputs one {k: <key>, v:
+            <BinData>} document per container entry."
         strict: false
         fields:
             ident:

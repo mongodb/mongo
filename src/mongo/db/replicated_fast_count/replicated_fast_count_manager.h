@@ -15,10 +15,12 @@
 #include "mongo/db/replicated_fast_count/size_count_store.h"
 #include "mongo/db/replicated_fast_count/size_count_timestamp_store.h"
 #include "mongo/db/shard_role/shard_role.h"
+#include "mongo/db/storage/container.h"
 #include "mongo/db/storage/flush_all_files_observer.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/uuid.h"
 
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <vector>
@@ -160,6 +162,23 @@ public:
      */
     boost::optional<std::pair<CollectionReplicatedMetadata, Timestamp>> findPersisted(
         OperationContext* opCtx, UUID uuid) const;
+
+    /**
+     * Returns a read-only cursor over every entry in the size/count store, keyed by collection
+     * UUID, or nullptr if the store is uninitialized.
+     *
+     * The spans the cursor returns are unowned views and only valid until the next cursor call. The
+     * caller must hold a MODE_IS GlobalLock for the lifetime of the cursor.
+     */
+    std::unique_ptr<StringKeyedContainer::Cursor> getSizeCountStoreCursor(
+        OperationContext* opCtx) const;
+
+    /**
+     * Same as getSizeCountStoreCursor(), but over the timestamp store with an integer based key, or
+     * nullptr if the store is uninitialized.
+     */
+    std::unique_ptr<IntegerKeyedContainer::Cursor> getTimestampStoreCursor(
+        OperationContext* opCtx) const;
 
     /**
      * Public representation of a collection's persisted replicated fast count metadata.

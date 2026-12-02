@@ -12,6 +12,8 @@
 
 #include <limits>
 
+#include <absl/container/flat_hash_map.h>
+
 namespace mongo::replicated_fast_count {
 namespace {
 
@@ -273,6 +275,37 @@ TEST_F(SizeCountStoreTest, RemoveNonExistentEntryIsNoOp) {
 
 TEST_F(SizeCountStoreTest, ReadMassertsWithoutGlobalReadLock) {
     ASSERT_THROWS_CODE(store->read(operationContext(), UUID::gen()), DBException, 12915203);
+}
+
+TEST_F(SizeCountStoreTest, GetCursorMassertsWithoutGlobalReadLock) {
+    ASSERT_THROWS_CODE(store->getCursor(operationContext()), DBException, 13957801);
+}
+
+TEST_F(SizeCountStoreTest, GetCursorIsEmptyWhenNoEntries) {
+    Lock::GlobalLock readLock(operationContext(), MODE_IS);
+    auto cursor = store->getCursor(operationContext());
+    ASSERT_TRUE(cursor);
+    EXPECT_FALSE(cursor->next().has_value());
+}
+
+TEST_F(SizeCountStoreTest, GetCursorReturnsEveryEntry) {
+    Lock::GlobalLock writeLock(operationContext(), MODE_IX);
+    const SizeCountStore::Entry entryA{.timestamp = Timestamp(10, 1), .size = 42, .count = 7};
+    const SizeCountStore::Entry entryB{.timestamp = Timestamp(11, 1), .size = 5, .count = 1};
+    const UUID uuidA = UUID::gen();
+    const UUID uuidB = UUID::gen();
+    insertSizeCountEntry(operationContext(), *store, uuidA, entryA);
+    insertSizeCountEntry(operationContext(), *store, uuidB, entryB);
+
+    auto cursor = store->getCursor(operationContext());
+    absl::flat_hash_map<UUID, SizeCountStore::Entry> found;
+    while (auto row = cursor->next()) {
+        const auto uuid = UUID::fromCDR(ConstDataRange(row->first.data(), row->first.size()));
+        found.emplace(uuid, SizeCountStore::parseContainerValue(row->second));
+    }
+    ASSERT_EQ(2u, found.size());
+    EXPECT_EQ(entryA, found.at(uuidA));
+    EXPECT_EQ(entryB, found.at(uuidB));
 }
 
 TEST_F(SizeCountStoreTest, ReadAndIncrementSizeCountsMassertsWithoutGlobalReadLock) {

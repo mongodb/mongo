@@ -502,6 +502,22 @@ boost::optional<Timestamp> ReplicatedFastCountManager::findPersistedTimestampSto
     return _timestampStore->read(opCtx);
 }
 
+std::unique_ptr<StringKeyedContainer::Cursor> ReplicatedFastCountManager::getSizeCountStoreCursor(
+    OperationContext* opCtx) const {
+    if (!_sizeCountStore) {
+        return nullptr;
+    }
+    return _sizeCountStore->getCursor(opCtx);
+}
+
+std::unique_ptr<IntegerKeyedContainer::Cursor> ReplicatedFastCountManager::getTimestampStoreCursor(
+    OperationContext* opCtx) const {
+    if (!_timestampStore) {
+        return nullptr;
+    }
+    return _timestampStore->getCursor(opCtx);
+}
+
 void ReplicatedFastCountManager::populateFromInitialSync(
     OperationContext* opCtx,
     const std::vector<std::pair<UUID, FastCountEntry>>& entries,

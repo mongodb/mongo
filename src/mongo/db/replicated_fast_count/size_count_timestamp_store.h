@@ -5,8 +5,11 @@
 
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/storage/container.h"
 #include "mongo/db/storage/record_store.h"
 #include "mongo/util/assert_util.h"
+
+#include <memory>
 
 #include <boost/optional/optional.hpp>
 
@@ -59,6 +62,14 @@ public:
      * `canAcceptWritesFor` primary check, so the write is not replicated.
      */
     void writeToTable(OperationContext* opCtx, Timestamp timestamp);
+
+    /**
+     * Returns a read-only cursor over the container. The spans the cursor returns are views into
+     * storage engine memory and are only valid until the next cursor call.
+     *
+     * The caller must hold the global lock in at least MODE_IS for the lifetime of the cursor.
+     */
+    std::unique_ptr<IntegerKeyedContainer::Cursor> getCursor(OperationContext* opCtx) const;
 
     RecordStore* rs_ForTest() const;
 

@@ -86,6 +86,15 @@ StringKeyedContainer& SizeCountStore::_getStringKeyedContainer() const {
     return std::get<std::reference_wrapper<StringKeyedContainer>>(container);
 }
 
+std::unique_ptr<StringKeyedContainer::Cursor> SizeCountStore::getCursor(
+    OperationContext* opCtx) const {
+    massert(13957801,
+            "Must hold the GlobalLock in a read mode when calling SizeCountStore::getCursor()",
+            shard_role_details::getLocker(opCtx)->isReadLocked());
+
+    return _getStringKeyedContainer().getCursor(*shard_role_details::getRecoveryUnit(opCtx));
+}
+
 boost::optional<SizeCountStore::Entry> SizeCountStore::read(OperationContext* opCtx,
                                                             UUID uuid) const {
     massert(12915203,
