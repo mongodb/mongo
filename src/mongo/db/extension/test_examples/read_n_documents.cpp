@@ -57,7 +57,7 @@ public:
             docBuilder.append("value", currentId * 2);
         if (_labelNeeded)
             docBuilder.append("label", "doc_" + std::to_string(currentId));
-        auto document = extension::ExtensionBSONObj::makeAsByteBuf(docBuilder.obj());
+        auto document = extension::sdk::makeExtensionBSONObjAsByteBuf(docBuilder.obj());
 
         if (!_sortById && !_produceScore) {
             // We haven't been asked for sorted results or a $score, no need to generate metadata.
@@ -71,7 +71,7 @@ public:
         if (_produceScore) {
             metaBuilder.append("$score", static_cast<double>(currentId) * 5);
         }
-        auto metadata = extension::ExtensionBSONObj::makeAsByteBuf(metaBuilder.obj());
+        auto metadata = extension::sdk::makeExtensionBSONObjAsByteBuf(metaBuilder.obj());
         return extension::ExtensionGetNextResult::advanced(std::move(document),
                                                            std::move(metadata));
     }

@@ -12,11 +12,11 @@
 #include "mongo/db/extension/sdk/aggregation_stage.h"
 #include "mongo/db/extension/sdk/distributed_plan_logic.h"
 #include "mongo/db/extension/sdk/dpl_array_container.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
 #include "mongo/db/extension/sdk/host_portal.h"
 #include "mongo/db/extension/sdk/tests/fruits_test_stage.h"
 #include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/db/extension/sdk/tests/shared_test_stages.h"
-#include "mongo/db/extension/shared/get_next_result.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/ast_node.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/distributed_plan_logic.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/dpl_array_container.h"
@@ -77,7 +77,7 @@ public:
                                               MongoExtensionExecAggStage* execAggStage) override {
         return {.code = extension::GetNextCode::kPauseExecution,
                 .resultDocument =
-                    ExtensionBSONObj::makeAsByteBuf(BSON("$dog" << "I should not exist"))};
+                    makeExtensionBSONObjAsByteBuf(BSON("$dog" << "I should not exist"))};
     }
 
     void open() override {}
@@ -97,7 +97,7 @@ public:
                                               MongoExtensionExecAggStage* execAggStage) override {
         return {.code = extension::GetNextCode::kEOF,
                 .resultDocument =
-                    ExtensionBSONObj::makeAsByteBuf(BSON("$dog" << "I should not exist"))};
+                    makeExtensionBSONObjAsByteBuf(BSON("$dog" << "I should not exist"))};
     }
 
     void open() override {}

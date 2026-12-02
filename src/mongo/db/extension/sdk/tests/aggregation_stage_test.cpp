@@ -16,6 +16,7 @@
 #include "mongo/db/extension/public/api.h"
 #include "mongo/db/extension/sdk/distributed_plan_logic.h"
 #include "mongo/db/extension/sdk/dpl_array_container.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
 #include "mongo/db/extension/sdk/query_shape_opts_handle.h"
 #include "mongo/db/extension/sdk/raii_vector_to_abi_array.h"
 #include "mongo/db/extension/sdk/tests/fruits_test_stage.h"
@@ -23,7 +24,6 @@
 #include "mongo/db/extension/sdk/tests/shared_test_stages.h"
 #include "mongo/db/extension/shared/array/abi_array_to_raii_vector.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
-#include "mongo/db/extension/shared/get_next_result.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/ast_node.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/distributed_plan_logic.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/dpl_array_container.h"
@@ -983,7 +983,7 @@ public:
         auto counterVal = metricsBson["counter"].Int();
         if (counterVal == 1) {
             return extension::ExtensionGetNextResult::advanced(
-                ExtensionBSONObj::makeAsByteBuf(BSON("hi" << "finley")));
+                makeExtensionBSONObjAsByteBuf(BSON("hi" << "finley")));
         } else if (counterVal == 2) {
             return extension::ExtensionGetNextResult::eof();
         }

@@ -144,8 +144,7 @@ public:
     // ExtensionGetNextResult. In this case, we allocate a new ByteBuf from which we can issue a
     // BSONObj as a view. It is primarily used from our tests.
     static ExtensionBSONObj makeAsByteBuf(const BSONObj& bsonObj,
-                                          const mongo::extension::CapabilityVersion& capability =
-                                              CapabilityVersion::legacyCapability()) {
+                                          const mongo::extension::CapabilityVersion& capability) {
         return ExtensionBSONObj(ExtensionByteBufHandle(new ByteBuf(bsonObj), capability));
     }
 

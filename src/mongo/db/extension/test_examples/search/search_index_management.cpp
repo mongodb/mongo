@@ -11,10 +11,10 @@
 #include "mongo/db/extension/sdk/assert_util.h"
 #include "mongo/db/extension/sdk/command.h"
 #include "mongo/db/extension/sdk/extension_factory.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
 #include "mongo/db/extension/sdk/test_extension_factory.h"
 #include "mongo/db/extension/sdk/test_extension_util.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
-#include "mongo/db/extension/shared/get_next_result.h"
 #include "mongo/idl/command_generic_argument.h"
 
 #include <algorithm>
@@ -539,7 +539,7 @@ public:
             return mongo::extension::ExtensionGetNextResult::eof();
         }
         return mongo::extension::ExtensionGetNextResult::advanced(
-            mongo::extension::ExtensionBSONObj::makeAsByteBuf(_indexes[_next++]));
+            mongo::extension::sdk::makeExtensionBSONObjAsByteBuf(_indexes[_next++]));
     }
 
     void open() override {}

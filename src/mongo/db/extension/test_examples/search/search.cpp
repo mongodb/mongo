@@ -143,7 +143,7 @@ public:
         }
         _emitted = true;
         return mongo::extension::ExtensionGetNextResult::advanced(
-            mongo::extension::ExtensionBSONObj::makeAsByteBuf(
+            mongo::extension::sdk::makeExtensionBSONObjAsByteBuf(
                 BSON("count" << BSON("lowerBound" << 0))));
     }
 

@@ -8,12 +8,12 @@
 #include "mongo/db/extension/sdk/aggregation_stage.h"
 #include "mongo/db/extension/sdk/distributed_plan_logic.h"
 #include "mongo/db/extension/sdk/dpl_array_container.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
 #include "mongo/db/extension/sdk/host_services.h"
 #include "mongo/db/extension/sdk/query_shape_opts_handle.h"
 #include "mongo/db/extension/sdk/tests/fruits_test_stage.h"
 #include "mongo/db/extension/sdk/tests/transform_test_stages.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
-#include "mongo/db/extension/shared/get_next_result.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/executable_agg_stage.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
@@ -62,8 +62,8 @@ public:
             // We need to return the result as a ByteBuf, since we are popping results off our
             // results deque.
             auto result = extension::ExtensionGetNextResult::advanced(
-                ExtensionBSONObj::makeAsByteBuf(_documentsWithMetadata.front().first),
-                ExtensionBSONObj::makeAsByteBuf(_documentsWithMetadata.front().second));
+                makeExtensionBSONObjAsByteBuf(_documentsWithMetadata.front().first),
+                makeExtensionBSONObjAsByteBuf(_documentsWithMetadata.front().second));
             _documentsWithMetadata.pop_front();
             return result;
         }

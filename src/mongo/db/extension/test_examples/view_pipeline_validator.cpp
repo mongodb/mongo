@@ -53,7 +53,7 @@ public:
         }
         bob.append("viewPipelineStages", stagesArrBuilder.arr());
         return extension::ExtensionGetNextResult::advanced(
-            extension::ExtensionBSONObj::makeAsByteBuf(bob.done()));
+            sdk::makeExtensionBSONObjAsByteBuf(bob.done()));
     }
 
     void open() override {}

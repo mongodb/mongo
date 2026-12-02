@@ -72,7 +72,7 @@ public:
         }
 
         return mongo::extension::ExtensionGetNextResult::advanced(
-            mongo::extension::ExtensionBSONObj::makeAsByteBuf(doc));
+            extension::sdk::makeExtensionBSONObjAsByteBuf(doc));
     }
 
     /**

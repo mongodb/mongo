@@ -67,7 +67,7 @@ public:
         metrics->update(MongoExtensionByteView{reinterpret_cast<const uint8_t*>(&documentDelta),
                                                sizeof(int64_t)});
         return mongo::extension::ExtensionGetNextResult::advanced(
-            mongo::extension::ExtensionBSONObj::makeAsByteBuf(doc));
+            extension::sdk::makeExtensionBSONObjAsByteBuf(doc));
     }
 
     /**

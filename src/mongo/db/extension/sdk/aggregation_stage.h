@@ -8,6 +8,7 @@
 #include "mongo/db/extension/sdk/distributed_plan_logic.h"
 #include "mongo/db/extension/sdk/expanded_array_container.h"
 #include "mongo/db/extension/sdk/extension_status.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
 #include "mongo/db/extension/sdk/negotiated_capability.h"
 #include "mongo/db/extension/sdk/operation_metrics_adapter.h"
 #include "mongo/db/extension/sdk/query_execution_context_handle.h"
@@ -15,7 +16,6 @@
 #include "mongo/db/extension/sdk/resolved_namespace.h"
 #include "mongo/db/extension/shared/byte_buf.h"
 #include "mongo/db/extension/shared/extension_status.h"
-#include "mongo/db/extension/shared/get_next_result.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/executable_agg_stage.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/parse_node.h"
 #include "mongo/db/extension/shared/handle/pipeline_dependencies_handle.h"
@@ -910,7 +910,7 @@ public:
         BSONObjBuilder envelopeBob;
         envelopeBob.append("_streamType", static_cast<int>(streamType));
         envelopeBob.append("payload", payload);
-        return ExtensionGetNextResult::advanced(ExtensionBSONObj::makeAsByteBuf(envelopeBob.obj()));
+        return ExtensionGetNextResult::advanced(makeExtensionBSONObjAsByteBuf(envelopeBob.obj()));
     }
 
     // Emits an EOS sentinel detected by $_internalStreamTerminator to dispose the Exchange
@@ -919,7 +919,7 @@ public:
         BSONObjBuilder envelopeBob;
         envelopeBob.append("_streamType", static_cast<int>(StreamType::kMetaResult));
         envelopeBob.appendBool("_eos", true);
-        return ExtensionGetNextResult::advanced(ExtensionBSONObj::makeAsByteBuf(envelopeBob.obj()));
+        return ExtensionGetNextResult::advanced(makeExtensionBSONObjAsByteBuf(envelopeBob.obj()));
     }
 
     /**
@@ -931,8 +931,8 @@ public:
         BSONObjBuilder envelopeBob;
         envelopeBob.append("_streamType", static_cast<int>(streamType));
         envelopeBob.append("payload", payload);
-        return ExtensionGetNextResult::advanced(ExtensionBSONObj::makeAsByteBuf(envelopeBob.obj()),
-                                                ExtensionBSONObj::makeAsByteBuf(meta));
+        return ExtensionGetNextResult::advanced(makeExtensionBSONObjAsByteBuf(envelopeBob.obj()),
+                                                makeExtensionBSONObjAsByteBuf(meta));
     }
 
 protected:

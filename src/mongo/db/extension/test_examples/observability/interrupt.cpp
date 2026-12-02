@@ -66,7 +66,7 @@ public:
         // If we get here, the operation was not interrupted. Pass the source document through
         // unchanged.
         return mongo::extension::ExtensionGetNextResult::advanced(
-            mongo::extension::ExtensionBSONObj::makeAsByteBuf(doc));
+            extension::sdk::makeExtensionBSONObjAsByteBuf(doc));
     }
 
 private:

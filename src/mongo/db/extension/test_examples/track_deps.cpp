@@ -59,7 +59,7 @@ public:
             builder.appendNull("neededFields");
         }
         return extension::ExtensionGetNextResult::advanced(
-            extension::ExtensionBSONObj::makeAsByteBuf(builder.obj()));
+            extension::sdk::makeExtensionBSONObjAsByteBuf(builder.obj()));
     }
 
     void open() override {}

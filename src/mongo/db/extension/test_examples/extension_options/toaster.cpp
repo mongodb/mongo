@@ -45,7 +45,7 @@ public:
         } else {
             builder.append("isBurnt", _temp > 400.0);
         }
-        auto result = mongo::extension::ExtensionBSONObj::makeAsByteBuf(builder.obj());
+        auto result = sdk::makeExtensionBSONObjAsByteBuf(builder.obj());
         return mongo::extension::ExtensionGetNextResult::advanced(std::move(result));
     }
 
@@ -133,7 +133,8 @@ private:
             _returnedLoaf = true;
             auto returnedDoc = loafBuilder.done();
             return mongo::extension::ExtensionGetNextResult::advanced(
-                mongo::extension::ExtensionBSONObj::makeAsByteBuf(BSON(loafType << returnedDoc)));
+                mongo::extension::sdk::makeExtensionBSONObjAsByteBuf(
+                    BSON(loafType << returnedDoc)));
         }
         return mongo::extension::ExtensionGetNextResult::eof();
     }

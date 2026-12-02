@@ -7,9 +7,9 @@
 #include "mongo/db/extension/sdk/aggregation_stage.h"
 #include "mongo/db/extension/sdk/distributed_plan_logic.h"
 #include "mongo/db/extension/sdk/dpl_array_container.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
 #include "mongo/db/extension/sdk/host_services.h"
 #include "mongo/db/extension/sdk/tests/transform_test_stages.h"
-#include "mongo/db/extension/shared/get_next_result.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/executable_agg_stage.h"
 #include "mongo/util/modules.h"
 
@@ -176,8 +176,8 @@ public:
             }
         }
         metaBob.append("$vectorSearchScore", 50.0);
-        return ExtensionGetNextResult::advanced(ExtensionBSONObj::makeAsByteBuf(bob.done()),
-                                                ExtensionBSONObj::makeAsByteBuf(metaBob.done()));
+        return ExtensionGetNextResult::advanced(makeExtensionBSONObjAsByteBuf(bob.done()),
+                                                makeExtensionBSONObjAsByteBuf(metaBob.done()));
     }
 
 private:
@@ -279,9 +279,9 @@ public:
         // ByteBuf, since we are returning a temporary.
         return input.resultMetadata.has_value()
             ? ExtensionGetNextResult::advanced(
-                  ExtensionBSONObj::makeAsByteBuf(bob.done()),
-                  ExtensionBSONObj::makeAsByteBuf(input.resultMetadata->getUnownedBSONObj()))
-            : ExtensionGetNextResult::advanced(ExtensionBSONObj::makeAsByteBuf(bob.done()));
+                  makeExtensionBSONObjAsByteBuf(bob.done()),
+                  makeExtensionBSONObjAsByteBuf(input.resultMetadata->getUnownedBSONObj()))
+            : ExtensionGetNextResult::advanced(makeExtensionBSONObjAsByteBuf(bob.done()));
     }
 
     void open() override {}

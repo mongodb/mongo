@@ -5,9 +5,9 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/extension/sdk/aggregation_stage.h"
 #include "mongo/db/extension/sdk/extension_factory.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
 #include "mongo/db/extension/sdk/log_util.h"
 #include "mongo/db/extension/sdk/test_extension_factory.h"
-#include "mongo/db/extension/shared/get_next_result.h"
 
 #include <string_view>
 namespace sdk = mongo::extension::sdk;
@@ -44,11 +44,11 @@ public:
         bob.appendElements(inputDoc);
         bob.append("viewName", _viewName);
 
-        auto resultDoc = mongo::extension::ExtensionBSONObj::makeAsByteBuf(bob.done());
+        auto resultDoc = extension::sdk::makeExtensionBSONObjAsByteBuf(bob.done());
         if (input.resultMetadata.has_value()) {
             return mongo::extension::ExtensionGetNextResult::advanced(
                 std::move(resultDoc),
-                mongo::extension::ExtensionBSONObj::makeAsByteBuf(
+                extension::sdk::makeExtensionBSONObjAsByteBuf(
                     input.resultMetadata->getUnownedBSONObj()));
         } else {
             return mongo::extension::ExtensionGetNextResult::advanced(std::move(resultDoc));

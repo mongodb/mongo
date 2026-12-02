@@ -6,9 +6,9 @@
 #include "mongo/db/extension/sdk/aggregation_stage.h"
 #include "mongo/db/extension/sdk/assert_util.h"
 #include "mongo/db/extension/sdk/extension_factory.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
 #include "mongo/db/extension/sdk/test_extension_factory.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
-#include "mongo/db/extension/shared/get_next_result.h"
 
 #include <string_view>
 
@@ -45,7 +45,7 @@ public:
         BSONObjBuilder bob(input.resultDocument->getUnownedBSONObj());
         bob.append("shardId", _shardId);
         return extension::ExtensionGetNextResult::advanced(
-            extension::ExtensionBSONObj::makeAsByteBuf(bob.done()));
+            extension::sdk::makeExtensionBSONObjAsByteBuf(bob.done()));
     }
 
     void open() override {}

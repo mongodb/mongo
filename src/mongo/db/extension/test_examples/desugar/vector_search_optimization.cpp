@@ -30,9 +30,9 @@ public:
             return input;
         }
         return mongo::extension::ExtensionGetNextResult::advanced(
-            mongo::extension::ExtensionBSONObj::makeAsByteBuf(
+            extension::sdk::makeExtensionBSONObjAsByteBuf(
                 input.resultDocument->getUnownedBSONObj()),
-            mongo::extension::ExtensionBSONObj::makeAsByteBuf(
+            extension::sdk::makeExtensionBSONObjAsByteBuf(
                 BSON("$vectorSearchScore" << 50.0 << "$sortKey" << BSON_ARRAY(50.0))));
     }
 };

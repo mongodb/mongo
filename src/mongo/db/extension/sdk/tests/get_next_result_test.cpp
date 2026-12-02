@@ -8,6 +8,8 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/extension/public/api.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
+#include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -148,24 +150,28 @@ const ::MongoExtensionByteBufVTable NoGetViewByteBuf::kVTable = {
                          makeViewContainer(metadata));
 }
 
-TEST(ExtensionBSONObjTest, makeAsByteBufSucceeds) {
+// Inheriting from sdk::SdkTest ensures we havea valid negotiatedCapabilityVersion(), so these tests
+// are self-sufficient.
+using ExtensionBSONObjTest = sdk::SdkTest;
+
+TEST_F(ExtensionBSONObjTest, makeAsByteBufSucceeds) {
     auto originalBSONObj = BSON("meow" << "santiago");
-    auto extensionBSONObj = ExtensionBSONObj::makeAsByteBuf(originalBSONObj);
+    auto extensionBSONObj = makeExtensionBSONObjAsByteBuf(originalBSONObj);
     // clear out the original BSONObj, ensure our ExtensionBSONObj's contents remain valid.
     originalBSONObj = BSONObj();
     auto expectedResultBSON = BSON("meow" << "santiago");
     ASSERT_BSONOBJ_EQ(expectedResultBSON, extensionBSONObj.getUnownedBSONObj());
 }
 
-TEST(ExtensionBSONObjTest, makeAsByteViewSucceeds) {
+TEST_F(ExtensionBSONObjTest, makeAsByteViewSucceeds) {
     auto expectedResultBSON = BSON("meow" << "santiago");
     auto extensionBSONObj = ExtensionBSONObj::makeAsByteView(expectedResultBSON);
     ASSERT_BSONOBJ_EQ(expectedResultBSON, extensionBSONObj.getUnownedBSONObj());
 }
 
-TEST(ExtensionBSONObjTest, makeFromByteContainerByteBufRoundtrip) {
+TEST_F(ExtensionBSONObjTest, makeFromByteContainerByteBufRoundtrip) {
     auto originalBSONObj = BSON("meow" << "santiago");
-    auto extensionBSONObj = ExtensionBSONObj::makeAsByteBuf(originalBSONObj);
+    auto extensionBSONObj = makeExtensionBSONObjAsByteBuf(originalBSONObj);
     // Clear out the original BSONObj, ensure our ExtensionBSONObj's contents remain valid.
     originalBSONObj = BSONObj();
     ::MongoExtensionByteContainer byteContainer = createEmptyByteContainer();
@@ -188,7 +194,7 @@ TEST(ExtensionBSONObjTest, makeFromByteContainerByteBufRoundtrip) {
     ASSERT_BSONOBJ_EQ(BSON("meow" << "santiago"), extensionBSONObj.getUnownedBSONObj());
 }
 
-TEST(ExtensionBSONObjTest, makeFromByteContainerByteViewRoundtrip) {
+TEST_F(ExtensionBSONObjTest, makeFromByteContainerByteViewRoundtrip) {
     auto originalBSONObj = BSON("meow" << "santiago");
     auto extensionBSONObj = ExtensionBSONObj::makeAsByteView(originalBSONObj);
 

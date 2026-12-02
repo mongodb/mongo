@@ -4,7 +4,8 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/extension/public/api.h"
 #include "mongo/db/extension/sdk/aggregation_stage.h"
-#include "mongo/db/extension/shared/get_next_result.h"
+#include "mongo/db/extension/sdk/get_next_result.h"
+#include "mongo/db/extension/sdk/tests/sdk_test.h"
 #include "mongo/unittest/unittest.h"
 
 #include <optional>
@@ -37,6 +38,7 @@ public:
 };
 
 using StreamType = ExecAggStageResultsAndMetadataSource::StreamType;
+using ExecAggStageResultsAndMetadataSourceTest = SdkTest;
 
 void assertEnvelopedAdvanced(const ExtensionGetNextResult& result,
                              int streamTypeInt,
@@ -54,19 +56,20 @@ void assertEnvelopedAdvanced(const ExtensionGetNextResult& result,
     }
 }
 
-TEST(ExecAggStageResultsAndMetadataSourceTest, Advanced_SingleOverload_DocResult_WrapsEnvelope) {
+TEST_F(ExecAggStageResultsAndMetadataSourceTest, Advanced_SingleOverload_DocResult_WrapsEnvelope) {
     TestMultiStreamSource stage;
     assertEnvelopedAdvanced(
         stage.advanced(BSON("x" << 42), StreamType::kDocResult), 0, BSON("x" << 42));
 }
 
-TEST(ExecAggStageResultsAndMetadataSourceTest, Advanced_SingleOverload_MetaResult_WrapsEnvelope) {
+TEST_F(ExecAggStageResultsAndMetadataSourceTest, Advanced_SingleOverload_MetaResult_WrapsEnvelope) {
     TestMultiStreamSource stage;
     assertEnvelopedAdvanced(
         stage.advanced(BSON("x" << 42), StreamType::kMetaResult), 1, BSON("x" << 42));
 }
 
-TEST(ExecAggStageResultsAndMetadataSourceTest, Advanced_DualOverload_WrapsEnvelopeAndSetsMetadata) {
+TEST_F(ExecAggStageResultsAndMetadataSourceTest,
+       Advanced_DualOverload_WrapsEnvelopeAndSetsMetadata) {
     TestMultiStreamSource stage;
     assertEnvelopedAdvanced(
         stage.advanced(BSON("x" << 42), StreamType::kDocResult, BSON("$searchScore" << 0.9)),
@@ -75,8 +78,8 @@ TEST(ExecAggStageResultsAndMetadataSourceTest, Advanced_DualOverload_WrapsEnvelo
         BSON("$searchScore" << 0.9));
 }
 
-TEST(ExecAggStageResultsAndMetadataSourceTest,
-     Advanced_DualOverloadWithMetadata_WrapsEnvelopeAndSetsMetadata) {
+TEST_F(ExecAggStageResultsAndMetadataSourceTest,
+       Advanced_DualOverloadWithMetadata_WrapsEnvelopeAndSetsMetadata) {
     TestMultiStreamSource stage;
     assertEnvelopedAdvanced(
         stage.advanced(BSON("x" << 42), StreamType::kMetaResult, BSON("$searchScore" << 0.9)),
