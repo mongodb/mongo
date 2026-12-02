@@ -4,6 +4,7 @@
  *
  * @tags: [
  *   multiversion_incompatible,
+ *   requires_dbcheck,
  *   requires_replication,
  * ]
  */

@@ -2,6 +2,8 @@
  * Tests the behavior of dbCheck when operating on an older snapshot of the catalog. It simulates a
  * situation where a collection previously existed but was deleted and replaced by a view with the
  * same name. Additionally, the change was replicated before the dbCheck oplog operation.
+ *
+ * @tags: [requires_dbcheck]
  */
 
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";

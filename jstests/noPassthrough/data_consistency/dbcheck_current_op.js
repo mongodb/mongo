@@ -1,7 +1,8 @@
 /**
  * Tests that dbcheck currentOp has the correct information.
  * @tags: [
- *   requires_fcv_80
+ *   requires_dbcheck,
+ *   requires_fcv_80,
  * ]
  */
 

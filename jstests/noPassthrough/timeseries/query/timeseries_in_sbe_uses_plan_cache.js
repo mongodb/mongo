@@ -1,5 +1,7 @@
 /**
  * Ensures that SBE-eligible time series queries use the classic plan cache.
+ *
+ * @tags: [requires_profiling]
  */
 import {getTimeseriesCollForDDLOps} from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
 import {assertCacheUsage} from "jstests/libs/query/plan_cache_utils.js";

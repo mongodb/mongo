@@ -1,7 +1,7 @@
 /**
  * Tests the maxAwaitTimeMS and topologyVersion parameters of the hello command, and its aliases,
  * isMaster and ismaster.
- * @tags: [requires_replication]
+ * @tags: [requires_profiling, requires_replication]
  */
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";

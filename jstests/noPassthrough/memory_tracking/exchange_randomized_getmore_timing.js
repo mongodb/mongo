@@ -1,6 +1,8 @@
 /**
  * Stresses the timing of $_internalExchange by driving each consumer cursor from its own parallel
  * shell that sleeps a random number of milliseconds between getMores.
+ *
+ * @tags: [requires_profiling]
  */
 
 import {after, before, describe, it} from "jstests/libs/mochalite.js";

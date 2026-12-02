@@ -1,7 +1,7 @@
 /*
  * Test the usage and behavior of the 'setProfilingFilterGlobally' command.
  *
- * @tags: [requires_sharding, requires_replication]
+ * @tags: [requires_profiling, requires_sharding, requires_replication]
  */
 import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
 import {findMatchingLogLine} from "jstests/libs/log.js";

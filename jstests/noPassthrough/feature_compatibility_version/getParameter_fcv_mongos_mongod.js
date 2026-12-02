@@ -1,5 +1,7 @@
 /**
  * Tests the behavior of `getParameter` for `featureCompatibilityVersion` on mongod vs mongos.
+ *
+ * @tags: [runs_set_fcv]
  */
 
 import {ShardingTest} from "jstests/libs/shardingtest.js";

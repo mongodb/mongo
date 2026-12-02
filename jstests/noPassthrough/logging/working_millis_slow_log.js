@@ -1,5 +1,7 @@
 /**
  * Test that verifies that workingMillis is logged as part of slow query logging.
+ *
+ * @tags: [requires_profiling]
  */
 
 import {ReplSetTest} from "jstests/libs/replsettest.js";

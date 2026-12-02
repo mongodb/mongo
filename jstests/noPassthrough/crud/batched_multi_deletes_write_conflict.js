@@ -3,6 +3,7 @@
  *
  * @tags: [
  *   requires_fcv_61,
+ *   requires_profiling,
  * ]
  */
 

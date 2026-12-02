@@ -2,6 +2,8 @@
  * Verifies that the validate hook is able to upgrade the feature compatibility version of the
  * server regardless of what state any previous upgrades or downgrades have left it in, including
  * the isCleaningServerMetadata state (which the hook must complete before upgrading).
+ *
+ * @tags: [runs_set_fcv]
  */
 
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";

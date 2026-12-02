@@ -5,6 +5,7 @@
 //  requires_non_retryable_commands,
 //  requires_persistence,
 //  requires_replication,
+//  runs_set_fcv,
 // ]
 
 import {UserWriteBlockHelpers} from "jstests/noPassthrough/libs/user_write_blocking.js";

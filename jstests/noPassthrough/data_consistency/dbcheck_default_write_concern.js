@@ -1,7 +1,8 @@
 /**
  * Tests that dbcheck correctly applies default write concern if no write concern is set.
  * @tags: [
- *   requires_fcv_80
+ *   requires_dbcheck,
+ *   requires_fcv_80,
  * ]
  */
 

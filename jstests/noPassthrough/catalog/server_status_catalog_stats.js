@@ -2,6 +2,7 @@
  * Tests that serverStatus contains a catalogStats section.
  * @tags: [
  *   requires_persistence,
+ *   requires_profiling,
  *   requires_replication,
  * ]
  */

@@ -1,5 +1,7 @@
 /**
  * Tests that dbCheck ignores prepared updates on secondaries.
+ *
+ * @tags: [requires_dbcheck]
  */
 
 import {PrepareHelpers} from "jstests/core/txns/libs/prepare_helpers.js";

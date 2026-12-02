@@ -34,7 +34,7 @@
  * The gates are opened and closed process-wide and the failpoint applies to every operation, so
  * this test runs its own mongod rather than sharing one.
  *
- * @tags: [requires_fcv_90]
+ * @tags: [requires_fcv_90, requires_profiling]
  */
 
 import {AdmissionQueue, waitForOperationToEnterQueue} from "jstests/libs/admission/queues.js";

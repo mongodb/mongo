@@ -3,6 +3,7 @@
  * the following batch resumes from where the previous one left off.
  *
  * @tags: [
+ *   requires_dbcheck,
  *   requires_replication,
  * ]
  */

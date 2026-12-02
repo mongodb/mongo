@@ -3,6 +3,8 @@
  * attempting to read at that timestamp.
  *
  * @tags: [
+ *   # TODO(SERVER-140340): Adapt the pauseOplogApplication wait for the pipelined oplog applier.
+ *   incompatible_with_pipelined_oplog_applier,
  *   requires_replication,
  * ]
  */

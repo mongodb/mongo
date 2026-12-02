@@ -5,6 +5,7 @@
 //   # Uses mapReduce and $where with server-side JS, which requires server-side scripting.
 //   requires_scripting,
 //   requires_replication,
+//   runs_set_fcv,
 // ]
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 

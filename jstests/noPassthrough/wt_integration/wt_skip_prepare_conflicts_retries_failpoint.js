@@ -4,6 +4,7 @@
  * transaction with the "WTSkipPrepareConflictRetries" failpoint is enabled.
  *
  * @tags: [
+ *   requires_profiling,
  *   uses_prepare_transaction,
  *   uses_transactions,
  * ]

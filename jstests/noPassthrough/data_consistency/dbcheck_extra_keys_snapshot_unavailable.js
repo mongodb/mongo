@@ -2,7 +2,7 @@
  * Tests that the dbCheck extra index keys check tolerates SnapshotUnavailable when the collection
  * under check is dropped and its data is no longer available at the batch's read timestamp.
  *
- * @tags: [requires_replication]
+ * @tags: [requires_dbcheck, requires_replication]
  */
 
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";

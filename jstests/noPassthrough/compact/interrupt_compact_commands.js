@@ -5,6 +5,7 @@
  * command to discover the interrupt in the storage engine layer.
  *
  * @tags: [
+ *     requires_compact,
  *     requires_persistence,
  * ]
  */

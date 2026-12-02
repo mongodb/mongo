@@ -1,7 +1,7 @@
 /**
  * Checks that the compact command exits cleanly on EBUSY.
  *
- * @tags: [requires_wiredtiger, requires_persistence]
+ * @tags: [requires_compact, requires_wiredtiger, requires_persistence]
  */
 const conn = MongoRunner.runMongod({});
 const db = conn.getDB("test");

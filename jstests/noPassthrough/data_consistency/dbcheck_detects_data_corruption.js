@@ -1,6 +1,8 @@
 /**
  * This tests that errors are logged when dbCheck finds evidence of corruption, but does not cause
  * the operation to fail.
+ *
+ * @tags: [requires_dbcheck]
  */
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 

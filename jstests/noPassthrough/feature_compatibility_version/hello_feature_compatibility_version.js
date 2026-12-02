@@ -2,6 +2,7 @@
 // hello/isMaster with internalClient returns a response with minWireVersion == maxWireVersion. This
 // ensures that an older version mongod/mongos will fail to connect to the node when it is upgraded,
 // upgrading, or downgrading.
+// @tags: [runs_set_fcv]
 //
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {Thread} from "jstests/libs/parallelTester.js";

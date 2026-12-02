@@ -2,6 +2,8 @@
  * This test is to make sure that the 'featureCompatibilityVersionMajor,
  * featureCompatibilityVersionMinor, featureCompatibilityVersionTransitioning' metrics are in the
  * serverStatus metrics in FTDC data.
+ *
+ * @tags: [runs_set_fcv]
  */
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {verifyGetDiagnosticData} from "jstests/libs/ftdc.js";
