@@ -70,6 +70,11 @@ ParallelPlanReason shouldParallelize(const CanonicalQuery& cq,
     if (!mainCollection) {
         return ParallelPlanReason::kCollectionSize;
     }
+    // A capped collection returns documents in insertion order without a sort, which a parallel
+    // plan would not preserve.
+    if (mainCollection->isCapped()) {
+        return ParallelPlanReason::kRequestedNaturalOrder;
+    }
     if (!knobs.isBypassParallelGatesEnabled() &&
         mainCollection->dataSize(cq.getExpCtx()->getOperationContext()) <
             knobs.getParallelQueryMinCollectionSizeBytes()) {

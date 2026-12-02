@@ -25,6 +25,7 @@ namespace {
 
 const NamespaceString kNss = NamespaceString::createNamespaceString_forTest("test.parallel");
 const NamespaceString kMissingNss = NamespaceString::createNamespaceString_forTest("test.missing");
+const NamespaceString kCappedNss = NamespaceString::createNamespaceString_forTest("test.capped");
 
 class ParallelPlannerTest : public CatalogTestFixture {
 protected:
@@ -32,6 +33,11 @@ protected:
         CatalogTestFixture::setUp();
         ASSERT_OK(
             storageInterface()->createCollection(operationContext(), kNss, CollectionOptions()));
+        CollectionOptions cappedOptions;
+        cappedOptions.capped = true;
+        cappedOptions.cappedSize = 1024 * 1024;
+        ASSERT_OK(
+            storageInterface()->createCollection(operationContext(), kCappedNss, cappedOptions));
     }
 
     struct DefaultPQConfig {
@@ -436,6 +442,14 @@ TEST_F(ParallelPlannerTest, RecordsWhenNaturalOrderIsRequested) {
                      Reason::kRequestedNaturalOrder);
     assertSerialPlan(*addParallelPlan(collScanSolution(),
                                       [](auto& find) { find.setSort(BSON("$natural" << 1)); }),
+                     Reason::kRequestedNaturalOrder);
+}
+
+TEST_F(ParallelPlannerTest, RecordsWhenTheCollectionIsCapped) {
+    // A capped collection returns documents in insertion order without a sort, which a parallel
+    // plan would not preserve.
+    auto enabled = defaultPQConfig();
+    assertSerialPlan(*addParallelPlan(collScanSolution(), nullptr, kCappedNss),
                      Reason::kRequestedNaturalOrder);
 }
 

@@ -94,6 +94,18 @@ describe("explain of the parallel planner", function () {
             );
         });
 
+        it("reports a capped collection", function () {
+            // A capped collection returns documents in insertion order without a sort.
+            const capped = db.capped;
+            assert.commandWorked(db.createCollection(capped.getName(), {capped: true, size: 4096}));
+            assert.commandWorked(capped.insert([{a: 1}, {a: 2}]));
+            assert.docEq(
+                {decision: "serial", reason: "requestedNaturalOrder"},
+                parallelPlanner(capped.find(filter)),
+            );
+            assert(capped.drop());
+        });
+
         it("reports a $natural sort", function () {
             assert.docEq(
                 {decision: "serial", reason: "requestedNaturalOrder"},

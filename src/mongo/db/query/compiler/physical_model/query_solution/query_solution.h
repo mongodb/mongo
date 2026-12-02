@@ -430,7 +430,8 @@ struct QuerySolutionNodeWithSortSet : public QuerySolutionNode {
  *   - kUnsupportedNode: the plan contains a node or access path that is not parallel eligible.
  *   - kRequestedNaturalOrder: the query asks for the natural scan order, with a '$natural' hint or
  *     sort, which a parallel plan would not preserve. Query settings index hints may do so too, so
- *     any applied query settings report this reason as well.
+ *     any applied query settings report this reason as well, as do capped collections, which
+ *     return documents in insertion order without a sort.
  *   - kPassedHeuristicGates: every gate passed, so the parallel plan was built.
  */
 #define PARALLEL_PLAN_REASON_TABLE(X)                  \
