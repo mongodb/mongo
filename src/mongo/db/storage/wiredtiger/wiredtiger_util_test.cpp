@@ -1452,14 +1452,15 @@ protected:
     WiredTigerMetrics _registry;
 };
 
-TEST_F(StatVisitorTest, CounterVisitorAccumulatesIncrements) {
+TEST_F(StatVisitorTest, CounterVisitorReportsDeltaBetweenTotals) {
     const std::string stat = "test-visitor: counter";
     auto visit = WiredTigerUtil::visitorFor(WiredTigerUtil::OTelStatType::kCounter, &_registry);
 
     visit(stat, 10);
-    visit(stat, 0);
-    visit(stat, 15);
+    ASSERT_EQ(readCounter(stat), 10);
 
+    visit(stat, 10);
+    visit(stat, 25);
     ASSERT_EQ(readCounter(stat), 25);
 }
 
@@ -1508,7 +1509,7 @@ TEST_F(StatVisitorTest, ExportIncludeStatsOnlyUpdatesOTelForIncludedStats) {
     insertOneRow(session);
 
     _registry.updateGauge(gauge, kUnexportedGaugeValue);
-    // Metrics are process-wide, so register the counter with a zero increment and record its value
+    // Metrics are process-wide, so register the counter with a zero total and record its value
     // before the export, to tell what the export added from what was already there.
     _registry.updateCounter(counter, 0);
     const auto counterBefore = readCounter(counter);
@@ -1527,14 +1528,13 @@ TEST_F(StatVisitorTest, ExportIncludeStatsOnlyUpdatesOTelForIncludedStats) {
     ASSERT_EQ(readGauge(gauge), kUnexportedGaugeValue);
 }
 
-TEST_F(StatVisitorTest, ExportReportsCounterIncrementsNotTotals) {
+TEST_F(StatVisitorTest, ExportStatChangesReflectInOtel) {
     const std::string counter = "cache: pages requested from the cache";
 
     WiredTigerUtilHarnessHelper harnessHelper("statistics=(all)");
     WiredTigerSession session(harnessHelper.getConnection());
-    insertOneRow(session);
 
-    auto exportCounters = [&] {
+    auto exportCounter = [&] {
         BSONObjBuilder bob;
         ASSERT_OK(
             WiredTigerUtil::exportStatsBSONAndOTel(session,
@@ -1544,16 +1544,22 @@ TEST_F(StatVisitorTest, ExportReportsCounterIncrementsNotTotals) {
                                                    &_registry,
                                                    {counter},
                                                    WiredTigerUtil::FilterBehavior::kIncludeStats));
+        return bob.obj()["cache"]["pages requested from the cache"].safeNumberLong();
     };
 
-    exportCounters();
-    const auto afterFirst = readCounter(counter);
-    ASSERT_GT(afterFirst, 0);
+    insertOneRow(session);
+    const auto firstTotal = exportCounter();
+    // Ensure something is in the stat
+    ASSERT_GT(firstTotal, 0);
+    const auto counterAfterFirst = readCounter(counter);
 
-    // The first export cleared the stat, so nothing has happened since and the counter must not
-    // grow. Without clear it would be incremented by the lifetime total again.
-    exportCounters();
-    ASSERT_EQ(readCounter(counter), afterFirst);
+    const auto secondTotal = exportCounter();
+    // Ensure there's no scenario where export can decrease / clear the counter
+    ASSERT_GTE(secondTotal, firstTotal);
+
+    // The OTel counter grows by exactly the increase in the total, and this increase matches what's
+    // reported internally by the mongo stat cursor export
+    ASSERT_EQ(readCounter(counter) - counterAfterFirst, secondTotal - firstTotal);
 }
 
 TEST_F(StatVisitorTest, NullRegistryIsNoOp) {

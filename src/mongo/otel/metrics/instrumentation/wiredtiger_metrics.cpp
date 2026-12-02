@@ -136,7 +136,7 @@ void WiredTigerMetrics::_logUpdateError(std::string_view statName, const DBExcep
                   "error"_attr = ex.toStatus());
 }
 
-void WiredTigerMetrics::updateCounter(std::string_view statName, int64_t increment) {
+void WiredTigerMetrics::updateCounter(std::string_view statName, int64_t currentValue) {
     std::lock_guard lk(_mutex);
     auto it = _counters.find(statName);
     try {
@@ -152,9 +152,18 @@ void WiredTigerMetrics::updateCounter(std::string_view statName, int64_t increme
                     13500903, 2, "Skipping update for WiredTiger counter", "stat"_attr = statName);
                 return;
             }
-            it = _counters.emplace(statName, counter).first;
+            counter->add(currentValue);
+            _counters.emplace(statName, CounterEntry{counter, currentValue});
+            return;
         }
-        it->second->add(increment);
+
+        auto& entry = it->second;
+        if (currentValue <= entry.previousValue) {
+            return;
+        }
+        auto delta = currentValue - entry.previousValue;
+        entry.previousValue = currentValue;
+        entry.counter->add(delta);
     } catch (const DBException& ex) {
         // Creating the instrument would fail the same way on every later attempt, so stop trying.
         if (it == _counters.end()) {

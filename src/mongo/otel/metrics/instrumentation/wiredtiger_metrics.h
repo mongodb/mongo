@@ -42,11 +42,12 @@ public:
     WiredTigerMetrics();
 
     /**
-     * Records an increase in an OTel counter metric. WiredTiger reports counters as the increment
-     * since the last reading, which is what the OTel counter API expects, so the value is passed
-     * through unchanged. A negative increment is rejected and logged.
+     * Updates an OTel counter metric to reflect the new currentValue. WiredTiger reports counters
+     * as a cumulative total, but the OTel counter API expects an increment, so this remembers the
+     * previous total and adds the difference. A reading lower than the previous total (e.g. from a
+     * concurrent reader that read WiredTiger earlier but reported later) is ignored.
      */
-    void updateCounter(std::string_view statName, int64_t increment);
+    void updateCounter(std::string_view statName, int64_t currentValue);
 
     /**
      * Updates an OTel gauge metric to reflect the new currentValue. Gauges represent point-in-time
@@ -70,6 +71,12 @@ private:
         return {};
     }
 
+    struct CounterEntry {
+        otel::metrics::Counter<int64_t>* counter;
+        // The highest cumulative total WiredTiger has reported for this stat.
+        int64_t previousValue;
+    };
+
     otel::metrics::Counter<int64_t>* _createCounter(std::string_view statName);
     otel::metrics::Gauge<int64_t>* _createGauge(std::string_view statName);
 
@@ -81,7 +88,7 @@ private:
 
     // Guards the members below.
     std::mutex _mutex;
-    StringMap<otel::metrics::Counter<int64_t>*> _counters;
+    StringMap<CounterEntry> _counters;
     StringMap<otel::metrics::Gauge<int64_t>*> _gauges;
     StringSet _skipped;
 };

@@ -57,17 +57,37 @@ TEST(WtStatNameTranslationTest, TranslatesSectionsAndSeparators) {
     ASSERT_EQ(wtStatNameToOtelName("bytes read into cache"),
               "mongodb.serverStatus.wiredTiger.bytes_read_into_cache");
 }
+TEST_F(WiredTigerMetricsTest, CounterReportsDeltaBetweenReadings) {
+    const std::string stat = "test-metric: counter reports deltas";
 
-TEST_F(WiredTigerMetricsTest, CounterAccumulatesIncrements) {
-    const std::string stat = "test-metric: counter accumulates increments";
-
-    // WiredTiger reports the increase since the last reading, so the counter is the running sum.
-    _registry.updateCounter(stat, 500);
+    // updateCounter needs to calculate it's own delta for otel. We need to ensure that the deltas
+    // are being added as expected.
+    _registry.updateCounter(stat, 1000);
+    ASSERT_EQ(readCounter(stat), 1000);
+    // delta: 500
+    _registry.updateCounter(stat, 1500);
+    ASSERT_EQ(readCounter(stat), 1500);
     // A stat that did not move reports no increase.
-    _registry.updateCounter(stat, 0);
-    _registry.updateCounter(stat, 300);
+    _registry.updateCounter(stat, 1500);
+    ASSERT_EQ(readCounter(stat), 1500);
+    // delta: 300
+    _registry.updateCounter(stat, 1800);
+    ASSERT_EQ(readCounter(stat), 1800);
+}
 
-    ASSERT_EQ(readCounter(stat), 800);
+TEST_F(WiredTigerMetricsTest, StaleCounterReadingIsIgnored) {
+    const std::string stat = "test-metric: stale reading ignored";
+
+    _registry.updateCounter(stat, 1000);
+    ASSERT_EQ(readCounter(stat), 1000);
+    _registry.updateCounter(stat, 1500);
+    ASSERT_EQ(readCounter(stat), 1500);
+    // A concurrent reader that read WiredTiger earlier reports an older total. It neither
+    // decreases the counter nor causes the next delta to be counted twice.
+    ASSERT_DOES_NOT_THROW(_registry.updateCounter(stat, 1200));
+    ASSERT_EQ(readCounter(stat), 1500);
+    _registry.updateCounter(stat, 1600);
+    ASSERT_EQ(readCounter(stat), 1600);
 }
 
 TEST_F(WiredTigerMetricsTest, GaugeReportsLatestReading) {
@@ -99,8 +119,8 @@ TEST_F(WiredTigerMetricsTest, NameCollisionIsSkipped) {
     ASSERT_DOES_NOT_THROW(_registry.updateCounter(collidingStat, 7));
 
     // The colliding stat is not retried, and the original metric keeps being updated.
-    _registry.updateCounter(collidingStat, 7);
-    _registry.updateCounter(stat, 1);
+    _registry.updateCounter(collidingStat, 9);
+    _registry.updateCounter(stat, 6);
     ASSERT_EQ(readCounter(stat), 6);
 }
 
@@ -112,20 +132,23 @@ TEST_F(WiredTigerMetricsTest, TypeMismatchIsSkipped) {
 
     // The gauge is not retried, and the counter that was created keeps being updated.
     _registry.updateGauge(stat, 7);
-    _registry.updateCounter(stat, 1);
+    _registry.updateCounter(stat, 6);
     ASSERT_EQ(readCounter(stat), 6);
 }
 
-TEST_F(WiredTigerMetricsTest, ConcurrentUpdatesAreAllRecorded) {
+TEST_F(WiredTigerMetricsTest, ConcurrentUpdatesReportTheHighestTotal) {
     const std::string stat = "test-metric: concurrent updates";
     constexpr int kThreads = 8;
     constexpr int kUpdatesPerThread = 1000;
 
+    _registry.updateCounter(stat, 0);
+    // Each thread reports a rising total, interleaved with the others. The counter must end up at
+    // the highest total seen, regardless of the order the readings arrive in.
     std::vector<stdx::thread> threads;
     for (int i = 0; i < kThreads; ++i) {
-        threads.emplace_back([&] {
-            for (int j = 0; j < kUpdatesPerThread; ++j) {
-                _registry.updateCounter(stat, 1);
+        threads.emplace_back([&, i] {
+            for (int j = 1; j <= kUpdatesPerThread; ++j) {
+                _registry.updateCounter(stat, j * kThreads - i);
             }
         });
     }

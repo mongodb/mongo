@@ -1241,10 +1241,8 @@ constexpr const char* toCursorConfig(WiredTigerUtil::OTelStatType t) {
     switch (t) {
         case WiredTigerUtil::OTelStatType::kNone:
             return "otel_none";
-        // The registry expects counters as the increase since the last reading, so have WT reset
-        // them each time they are read.
         case WiredTigerUtil::OTelStatType::kCounter:
-            return "otel_counters,clear";
+            return "otel_counters";
         case WiredTigerUtil::OTelStatType::kGauge:
             return "otel_gauges";
     }
