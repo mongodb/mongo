@@ -109,6 +109,7 @@ mongo_cc_library(
         "pinned_connection_task_executor.cpp",
     ],
     deps = [
+        "rpc_local_timing",
         "scoped_task_executor",
         "task_executor_interface",
         "//src/mongo/client:async_client",

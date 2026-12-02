@@ -9,6 +9,7 @@
 #include "mongo/executor/network_interface.h"
 #include "mongo/executor/remote_command_request.h"
 #include "mongo/executor/remote_command_response.h"
+#include "mongo/executor/rpc_local_timing.h"
 #include "mongo/executor/scoped_task_executor.h"
 #include "mongo/executor/task_executor.h"
 #include "mongo/stdx/condition_variable.h"
@@ -151,7 +152,8 @@ private:
 
     // Invoke the RPC and return a future of its response.
     Future<RemoteCommandResponse> _runSingleCommand(RemoteCommandRequest command,
-                                                    std::shared_ptr<CallbackState> cbState);
+                                                    std::shared_ptr<CallbackState> cbState,
+                                                    std::shared_ptr<RpcLocalTiming> rpcLocalTiming);
 
     void _shutdown(WithLock);
 

@@ -15,7 +15,10 @@
 #include "mongo/executor/pinned_connection_task_executor_registry.h"
 #include "mongo/executor/pinned_connection_task_executor_test_fixture.h"
 #include "mongo/executor/remote_command_request.h"
+#include "mongo/executor/rpc_local_timing.h"
 #include "mongo/executor/task_executor.h"
+#include "mongo/otel/metrics/metric_names.h"
+#include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/rpc/get_status_from_command_result.h"
 #include "mongo/rpc/message.h"
@@ -34,6 +37,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -43,9 +48,9 @@
 namespace mongo::executor {
 namespace {
 
-RemoteCommandRequest makeRCR(HostAndPort remote, BSONObj extraFields) {
+RemoteCommandRequest makeRCR(HostAndPort remote, BSONObj extraFields, bool fireAndForget = false) {
     return RemoteCommandRequest(
-        remote, DatabaseName::kAdmin, BSON("hello" << 1), extraFields, nullptr);
+        remote, DatabaseName::kAdmin, BSON("hello" << 1), extraFields, nullptr, fireAndForget);
 };
 
 void assertMessageBodyCameFromRequest(Message m, RemoteCommandRequest rcr) {
@@ -78,6 +83,67 @@ Message makeErrorReplyMessage(Status error) {
     replyBuilder.setCommandReply(error);
     return replyBuilder.done();
 }
+
+int64_t asyncRpcLocalLatencyCount(otel::metrics::OtelMetricsCapturer& capturer,
+                                  std::string_view kind) {
+    using namespace std::literals;
+    return capturer
+        .readInt64Histogram(otel::metrics::MetricNames::kNetworkRpcLocalLatency,
+                            std::tuple{kind, "async"sv})
+        .count;
+}
+
+class RecordsRpcLocalLatencyTest : public PinnedConnectionTaskExecutorTest,
+                                   public ::testing::WithParamInterface<RpcLocalTimingKind> {};
+
+TEST_P(RecordsRpcLocalLatencyTest, RecordsRpcLocalLatency) {
+    const auto kind = GetParam();
+    const bool fireAndForget = kind == RpcLocalTimingKind::kFireAndForget;
+
+    otel::metrics::OtelMetricsCapturer capturer;
+    if (!capturer.canReadMetrics()) {
+        GTEST_SKIP() << "Requires OTel metrics";
+    }
+    // Create the metric so the baseline read below does not fail on a missing instrument.
+    RpcLocalTiming warmup;
+    recordRpcLocalLatency(warmup, kind, RpcLocalTimingMode::kAsync);
+    const auto before = asyncRpcLocalLatencyCount(capturer, toString(kind));
+
+    auto pinnedTE = makePinnedConnTaskExecutor();
+    auto rcr = makeRCR(HostAndPort("mock"), BSONObj(), fireAndForget);
+    auto pf = makePromiseFuture<void>();
+    int64_t countInCallback = 0;
+    ASSERT_OK(pinnedTE->scheduleRemoteCommand(
+        rcr, [&](const TaskExecutor::RemoteCommandCallbackArgs& args) {
+            countInCallback = asyncRpcLocalLatencyCount(capturer, toString(kind));
+            pf.promise.setWith([&] { return args.response.status; });
+        }));
+    int32_t responseToId;
+    expectSinkMessage([&](Message m) {
+        responseToId = m.header().getId();
+        return Status::OK();
+    });
+    // A fire-and-forget request is written with moreToCome, so no response is ever read.
+    if (!fireAndForget) {
+        expectSourceMessage([&]() {
+            auto message = makeOkReplyMessage();
+            message.header().setResponseToMsgId(responseToId);
+            return message;
+        });
+    }
+
+    ASSERT_OK(pf.future.getNoThrow());
+    // The sample is recorded before the completion callback runs, and only once.
+    ASSERT_EQ(countInCallback, before + 1);
+    ASSERT_EQ(asyncRpcLocalLatencyCount(capturer, toString(kind)), before + 1);
+    pinnedTE->shutdown();
+    pinnedTE->join();
+}
+
+INSTANTIATE_TEST_SUITE_P(RpcLocalTimingKinds,
+                         RecordsRpcLocalLatencyTest,
+                         ::testing::Values(RpcLocalTimingKind::kInitial,
+                                           RpcLocalTimingKind::kFireAndForget));
 
 TEST_F(PinnedConnectionTaskExecutorTest, RunSingleCommandOverSession) {
     auto pinnedTE = makePinnedConnTaskExecutor();

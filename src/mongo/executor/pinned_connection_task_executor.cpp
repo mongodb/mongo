@@ -240,7 +240,9 @@ ExecutorFuture<void> PinnedConnectionTaskExecutor::_ensureStream(
 }
 
 Future<executor::RemoteCommandResponse> PinnedConnectionTaskExecutor::_runSingleCommand(
-    RemoteCommandRequest command, std::shared_ptr<CallbackState> cbState) {
+    RemoteCommandRequest command,
+    std::shared_ptr<CallbackState> cbState,
+    std::shared_ptr<RpcLocalTiming> rpcLocalTiming) {
     std::lock_guard lk{_mutex};
     if (auto& state = cbState->state; MONGO_unlikely(state == CallbackState::State::kCanceled)) {
         // It's possible this callback was canceled after it was moved
@@ -250,7 +252,11 @@ Future<executor::RemoteCommandResponse> PinnedConnectionTaskExecutor::_runSingle
     }
     auto client = _stream->getClient();
     cbState->startedNetworking = true;
-    return client->runCommandRequest(command, cbState->baton);
+    return client->runCommandRequest(command,
+                                     cbState->baton,
+                                     nullptr,
+                                     CancellationToken::uncancelable(),
+                                     std::move(rpcLocalTiming));
 }
 
 boost::optional<PinnedConnectionTaskExecutor::RequestAndCallback>
@@ -282,15 +288,22 @@ void PinnedConnectionTaskExecutor::_doNetworking(std::unique_lock<std::mutex>&& 
     // Set req state to running
     invariant(req.second->state == CallbackState::State::kWaiting);
     req.second->state = CallbackState::State::kRunning;
+    auto rpcLocalTiming = std::make_shared<RpcLocalTiming>();
     auto streamFut = _ensureStream(lk, req.first.target, req.first.timeout, req.first.sslMode);
     // Stash the in-progress operation before releasing the lock so we can
     // access it if we're shutdown while it's in-progress.
     _inProgressRequest = req.second;
     lk.unlock();
     std::move(streamFut)
-        .then([req, this]() { return _runSingleCommand(req.first, req.second); })
+        .then([req, this, rpcLocalTiming]() {
+            return _runSingleCommand(req.first, req.second, rpcLocalTiming);
+        })
         .thenRunOn(makeGuaranteedExecutor(req.second->baton, _cancellationExecutor))
-        .getAsync([req, this](StatusWith<RemoteCommandResponse> result) {
+        .getAsync([req, this, rpcLocalTiming](StatusWith<RemoteCommandResponse> result) {
+            recordRpcLocalLatency(*rpcLocalTiming,
+                                  req.first.fireAndForget ? RpcLocalTimingKind::kFireAndForget
+                                                          : RpcLocalTimingKind::kInitial,
+                                  RpcLocalTimingMode::kAsync);
             std::unique_lock<std::mutex> lk{_mutex};
             _inProgressRequest.reset();
             // If we used the _stream, update it accordingly.
