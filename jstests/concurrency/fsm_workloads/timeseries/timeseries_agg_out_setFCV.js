@@ -21,6 +21,7 @@
  *   requires_non_retryable_writes,
  *   # $out supports sharded source collections but not sharded output collections.
  *   assumes_unsharded_collection,
+ *   creates_background_indexes,
  * ]
  */
 import {uniformDistTransitions} from "jstests/concurrency/fsm_workload_helpers/state_transition_utils.js";
