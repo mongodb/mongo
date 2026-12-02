@@ -19,13 +19,15 @@ public:
         OperationContext* opCtx,
         const DatabaseName& dbName,
         const UUID& collectionUuid,
-        std::string fieldPath) override;
+        const std::string& fieldPath,
+        const CollatorInterface* collator) override;
 
     StatusWith<std::shared_ptr<const ce::CompoundFieldStats>> getCompoundFieldStats(
         OperationContext* opCtx,
         const DatabaseName& dbName,
         const UUID& collectionUuid,
-        std::vector<std::string> fieldPaths) override;
+        const std::vector<std::string>& fieldPaths,
+        const CollatorInterface* collator) override;
 };
 
 }  // namespace mongo::stats

@@ -3,6 +3,7 @@
 
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_builder.h"
 
+#include "mongo/db/query/collation/collation_spec.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
 #include "mongo/db/query/compiler/stats/field_values.h"
 #include "mongo/db/query/compiler/stats/value_utils.h"
@@ -92,9 +93,14 @@ bool isEmptyArrayAtPath(const BSONObj& document, const FieldPath& path) {
 }  // namespace
 
 SingleFieldStatsBuilder::SingleFieldStatsBuilder(const std::vector<std::string>& fieldPaths,
-                                                 const UUID& collectionUuid)
-    : _parsedPaths(parseSingleFieldStatsKeyPaths(fieldPaths)), _collectionUuid(collectionUuid) {
-    _fields.resize(_parsedPaths.size());
+                                                 const UUID& collectionUuid,
+                                                 const CollatorInterface* collator)
+    : _parsedPaths(parseSingleFieldStatsKeyPaths(fieldPaths)),
+      _collectionUuid(collectionUuid),
+      _collator(collator) {
+    for (size_t i = 0; i < _parsedPaths.size(); ++i) {
+        _fields.emplace_back(_collator);
+    }
 }
 
 void SingleFieldStatsBuilder::accumulate(const BSONObj& document) {
@@ -177,9 +183,10 @@ std::vector<SingleFieldStatsDoc> SingleFieldStatsBuilder::getStats() const {
         basic.setTypeCount(std::move(typeCounts));
 
         SingleFieldStatsDoc doc;
-        doc.set_id(makeFieldStatsId(_collectionUuid, {_parsedPaths[i].fullPath()}));
+        doc.set_id(makeFieldStatsId(_collectionUuid, {_parsedPaths[i].fullPath()}, _collator));
         doc.setSchemaVersion(kFieldStatsSchemaVersion);
         doc.setCollectedAt(_collectedAt);
+        doc.setCollation(_collator ? _collator->getSpec() : CollationSpec::kSimpleCollation);
         doc.setBasicStatistics(std::move(basic));
         // A single field persists exactly one NDV sketch and one MCV sketch.
         doc.setNdvSketch(field.ndv.getStats().front());
@@ -190,10 +197,12 @@ std::vector<SingleFieldStatsDoc> SingleFieldStatsBuilder::getStats() const {
 }
 
 CompoundFieldStatsBuilder::CompoundFieldStatsBuilder(const std::vector<std::string>& fieldPaths,
-                                                     const UUID& collectionUuid)
+                                                     const UUID& collectionUuid,
+                                                     const CollatorInterface* collator)
     : _parsedPaths(normalizeFieldStatsKeyPaths(fieldPaths)),
       _collectionUuid(collectionUuid),
-      _ndv(_parsedPaths.size(), nullptr) {
+      _collator(collator),
+      _ndv(_parsedPaths.size(), _collator) {
     uassert(14001802,
             "Compound field statistics require at least 2 key paths",
             _parsedPaths.size() >= 2);
@@ -230,9 +239,10 @@ CompoundFieldStatsDoc CompoundFieldStatsBuilder::getStats() const {
     }
 
     CompoundFieldStatsDoc doc;
-    doc.set_id(makeFieldStatsId(_collectionUuid, std::move(fieldPaths)));
+    doc.set_id(makeFieldStatsId(_collectionUuid, std::move(fieldPaths), _collator));
     doc.setSchemaVersion(kFieldStatsSchemaVersion);
     doc.setCollectedAt(_collectedAt);
+    doc.setCollation(_collator ? _collator->getSpec() : CollationSpec::kSimpleCollation);
     doc.setDocumentCount(_documentCount);
     doc.setNdvSketches(_ndv.getStats());
     return doc;

@@ -356,6 +356,8 @@ assert.commandWorked(coll.insertMany([{a: 1}, {a: 2}, {a: 3}]));
 
     const stats = findHistogramDocs(db, coll.getName()).filter((d) => d._id === "a");
     assert.eq(1, stats.length, "expected a statistics document for key 'a'", {stats});
+    const {collation} = db["system.stats.fieldStats"].findOne();
+    assert.eq(collation.locale, "simple");
 })();
 
 cleanup();

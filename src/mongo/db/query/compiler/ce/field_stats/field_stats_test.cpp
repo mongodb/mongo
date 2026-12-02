@@ -5,6 +5,8 @@
 
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/basic_types.h"
+#include "mongo/db/query/collation/collation_spec.h"
+#include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_test_util.h"
 #include "mongo/db/query/compiler/stats/value_utils.h"
@@ -26,40 +28,58 @@
 namespace mongo::ce {
 namespace {
 
+constexpr std::string_view kSimpleCollationHash = "94ccf3da4ab28693fd5244ec9eb8f66d";
+
 TEST(FieldStatsIdTest, PinsIdFormat) {
     // $merge and _id lookups compare the id byte for byte, so the format must never change.
     const UUID uuid = UUID::gen();
-    ASSERT_EQ(
-        makeFieldStatsId(uuid, {"a.b"}),
-        std::string(str::stream() << kFieldStatsSchemaVersion << "|" << uuid.toString() << "|a.b"));
+    ASSERT_EQ(makeFieldStatsId(uuid, {"a.b"}, nullptr),
+              std::string(str::stream() << kFieldStatsSchemaVersion << "|" << uuid.toString()
+                                        << "|a.b|" << kSimpleCollationHash));
 }
 
 TEST(FieldStatsIdTest, CanonicalizesFieldPathOrder) {
     const UUID uuid = UUID::gen();
-    ASSERT_EQ(makeFieldStatsId(uuid, {"b", "a"}), makeFieldStatsId(uuid, {"a", "b"}));
+    ASSERT_EQ(makeFieldStatsId(uuid, {"b", "a"}, nullptr),
+              makeFieldStatsId(uuid, {"a", "b"}, nullptr));
 }
 
 TEST(FieldStatsIdTest, EscapesSeparatorsInFieldPaths) {
     // '|' and '\' are legal in field names; escaping keeps the id injective.
     const UUID uuid = UUID::gen();
-    ASSERT_NE(makeFieldStatsId(uuid, {"a|b"}), makeFieldStatsId(uuid, {"a", "b"}));
-    ASSERT_NE(makeFieldStatsId(uuid, {"a\\|b"}), makeFieldStatsId(uuid, {"a|b"}));
+    ASSERT_NE(makeFieldStatsId(uuid, {"a|b"}, nullptr),
+              makeFieldStatsId(uuid, {"a", "b"}, nullptr));
+    ASSERT_NE(makeFieldStatsId(uuid, {"a\\|b"}, nullptr), makeFieldStatsId(uuid, {"a|b"}, nullptr));
 }
 
 TEST(FieldStatsIdTest, PinsCompositeIdFormat) {
     // Composite ids join the sorted paths with the same separator.
     const UUID uuid = UUID::gen();
-    ASSERT_EQ(makeFieldStatsId(uuid, {"c", "a.b"}),
-              std::string(str::stream()
-                          << kFieldStatsSchemaVersion << "|" << uuid.toString() << "|a.b|c"));
+    ASSERT_EQ(makeFieldStatsId(uuid, {"c", "a.b"}, nullptr),
+              std::string(str::stream() << kFieldStatsSchemaVersion << "|" << uuid.toString()
+                                        << "|a.b|c|" << kSimpleCollationHash));
 }
 
 TEST(FieldStatsIdTest, CompositeIdsStayInjectiveUnderEscaping) {
     // A '|' inside one path of a composite tuple must not collide with a differently split
     // tuple of the same characters.
     const UUID uuid = UUID::gen();
-    ASSERT_NE(makeFieldStatsId(uuid, {"a", "b|c"}), makeFieldStatsId(uuid, {"a", "b", "c"}));
-    ASSERT_NE(makeFieldStatsId(uuid, {"a|b", "c"}), makeFieldStatsId(uuid, {"a", "b|c"}));
+    ASSERT_NE(makeFieldStatsId(uuid, {"a", "b|c"}, nullptr),
+              makeFieldStatsId(uuid, {"a", "b", "c"}, nullptr));
+    ASSERT_NE(makeFieldStatsId(uuid, {"a|b", "c"}, nullptr),
+              makeFieldStatsId(uuid, {"a", "b|c"}, nullptr));
+}
+
+TEST(FieldStatsIdTest, DistinguishesCollations) {
+    const UUID uuid = UUID::gen();
+    const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
+    const CollatorInterfaceMock other(CollatorInterfaceMock::MockType::kAlwaysEqual);
+    const auto clone = collator.clone();
+
+    const auto id = makeFieldStatsId(uuid, {"a"}, &collator);
+    ASSERT_EQ(id, makeFieldStatsId(uuid, {"a"}, clone.get()));
+    ASSERT_NE(id, makeFieldStatsId(uuid, {"a"}, nullptr));
+    ASSERT_NE(id, makeFieldStatsId(uuid, {"a"}, &other));
 }
 
 SingleFieldStatsDoc makeStatsDoc() {
@@ -91,9 +111,10 @@ SingleFieldStatsDoc makeStatsDoc() {
     mcvSketch.setEntries({std::move(entry)});
 
     SingleFieldStatsDoc doc;
-    doc.set_id(makeFieldStatsId(uuid, {"a.b"}));
+    doc.set_id(makeFieldStatsId(uuid, {"a.b"}, nullptr));
     doc.setSchemaVersion(kFieldStatsSchemaVersion);
     doc.setCollectedAt(Date_t::fromMillisSinceEpoch(1000));
+    doc.setCollation(CollationSpec::kSimpleCollation);
     doc.setBasicStatistics(std::move(basic));
     doc.setNdvSketch(std::move(sketch));
     doc.setMcvSketch(std::move(mcvSketch));
@@ -113,9 +134,10 @@ CompoundFieldStatsDoc makeCompoundStatsDoc() {
     }
 
     CompoundFieldStatsDoc doc;
-    doc.set_id(makeFieldStatsId(uuid, {"a", "b"}));
+    doc.set_id(makeFieldStatsId(uuid, {"a", "b"}, nullptr));
     doc.setSchemaVersion(kFieldStatsSchemaVersion);
     doc.setCollectedAt(Date_t::fromMillisSinceEpoch(1000));
+    doc.setCollation(CollationSpec::kSimpleCollation);
     doc.setDocumentCount(10);
     doc.setNdvSketches(std::move(sketches));
     return doc;
@@ -126,9 +148,19 @@ TEST(SingleFieldStatsDocTest, SerializationGolden) {
 
     ASSERT_BSONOBJ_EQ_AUTO(  // NOLINT
         R"({
-            "_id": "1|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|a.b",
+            "_id": "1|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|a.b|94ccf3da4ab28693fd5244ec9eb8f66d",
             "schemaVersion": 1,
             "collectedAt": {"$date":"1970-01-01T00:00:01.000Z"},
+            "collation": {
+                "locale": "simple",
+                "caseLevel": false,
+                "caseFirst": "off",
+                "strength": 3,
+                "numericOrdering": false,
+                "alternate": "non-ignorable",
+                "maxVariable": "punct",
+                "normalization": false
+            },
             "basicStatistics": {
                 "documentCount": 10,
                 "trueCount": 1,
@@ -167,9 +199,19 @@ TEST(CompoundFieldStatsDocTest, SerializationGolden) {
 
     ASSERT_BSONOBJ_EQ_AUTO(  // NOLINT
         R"({
-            "_id": "1|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|a|b",
+            "_id": "1|aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|a|b|94ccf3da4ab28693fd5244ec9eb8f66d",
             "schemaVersion": 1,
             "collectedAt": {"$date":"1970-01-01T00:00:01.000Z"},
+            "collation": {
+                "locale": "simple",
+                "caseLevel": false,
+                "caseFirst": "off",
+                "strength": 3,
+                "numericOrdering": false,
+                "alternate": "non-ignorable",
+                "maxVariable": "punct",
+                "normalization": false
+            },
             "documentCount": 10,
             "ndvSketches": [
                 {"ndv": 3, "registers": {"$binary":{"base64":"AAEC","subType":"0"}}, "precision": 14},
@@ -384,9 +426,10 @@ SingleFieldStatsDoc makeSingleFieldDoc(std::vector<McvEntry> entries,
                                        std::int64_t ndv,
                                        const DocCounters& counters = {}) {
     SingleFieldStatsDoc doc;
-    doc.set_id(makeFieldStatsId(UUID::gen(), {"a"}));
+    doc.set_id(makeFieldStatsId(UUID::gen(), {"a"}, nullptr));
     doc.setSchemaVersion(kFieldStatsSchemaVersion);
     doc.setCollectedAt(Date_t::now());
+    doc.setCollation(CollationSpec::kSimpleCollation);
     doc.setBasicStatistics(makeBasicStatistics(counters));
     doc.setNdvSketch(makeNdvSketch(ndv));
     doc.setMcvSketch(McvSketch(std::move(entries)));
@@ -455,9 +498,10 @@ CompoundFieldStatsDoc makeCompositeDoc(std::vector<std::string> fieldPaths,
         sketches.push_back(makeNdvSketch(ndv));
     }
     CompoundFieldStatsDoc doc;
-    doc.set_id(makeFieldStatsId(UUID::gen(), std::move(fieldPaths)));
+    doc.set_id(makeFieldStatsId(UUID::gen(), std::move(fieldPaths), nullptr));
     doc.setSchemaVersion(kFieldStatsSchemaVersion);
     doc.setCollectedAt(Date_t::now());
+    doc.setCollation(CollationSpec::kSimpleCollation);
     doc.setDocumentCount(counters.totalDocs);
     doc.setNdvSketches(std::move(sketches));
     return doc;
@@ -612,7 +656,7 @@ TEST_P(SingleFieldRequiredFieldTest, RejectsMissingField) {
 INSTANTIATE_TEST_SUITE_P(
     RequiredFields,
     SingleFieldRequiredFieldTest,
-    ::testing::Values("_id", "schemaVersion", "collectedAt", "basicStatistics"));
+    ::testing::Values("_id", "schemaVersion", "collectedAt", "collation", "basicStatistics"));
 
 class CompoundRequiredFieldTest : public ::testing::TestWithParam<const char*> {};
 
@@ -624,10 +668,14 @@ TEST_P(CompoundRequiredFieldTest, RejectsMissingField) {
         ErrorCodes::IDLFailedToParse);
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    RequiredFields,
-    CompoundRequiredFieldTest,
-    ::testing::Values("_id", "schemaVersion", "collectedAt", "documentCount", "ndvSketches"));
+INSTANTIATE_TEST_SUITE_P(RequiredFields,
+                         CompoundRequiredFieldTest,
+                         ::testing::Values("_id",
+                                           "schemaVersion",
+                                           "collectedAt",
+                                           "collation",
+                                           "documentCount",
+                                           "ndvSketches"));
 
 TEST(CompoundFieldStatsDocTest, RejectsNegativeDocumentCount) {
     const auto bson = makeCompoundStatsDoc()

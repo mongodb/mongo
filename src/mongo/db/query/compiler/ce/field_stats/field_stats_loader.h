@@ -6,6 +6,7 @@
 #include "mongo/base/status_with.h"
 #include "mongo/db/database_name.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
 #include "mongo/util/uuid.h"
 
@@ -16,7 +17,7 @@
 namespace mongo::ce {
 
 /**
- * Loads the persisted statistics for one combination of field paths from
+ * Loads the persisted statistics for one combination of field paths and a collation from
  * <dbName>.system.stats.fieldStats.
  *
  * The lookup is a point _id query (see makeFieldStatsId()) with no projection, which keeps it
@@ -25,14 +26,11 @@ namespace mongo::ce {
  * status rather than an exception: malformed statistics must degrade to "no statistics", never
  * fail the caller's operation.
  */
-
-/**
- * Load persistent single field statistics.
- */
 StatusWith<SingleFieldStatsDoc> loadSingleFieldStats(OperationContext* opCtx,
                                                      const DatabaseName& dbName,
                                                      const UUID& collectionUuid,
-                                                     std::string fieldPath);
+                                                     std::string fieldPath,
+                                                     const CollatorInterface* collator);
 
 /**
  * Load persistent compound field statistics.
@@ -40,6 +38,7 @@ StatusWith<SingleFieldStatsDoc> loadSingleFieldStats(OperationContext* opCtx,
 StatusWith<CompoundFieldStatsDoc> loadCompoundFieldStats(OperationContext* opCtx,
                                                          const DatabaseName& dbName,
                                                          const UUID& collectionUuid,
-                                                         std::vector<std::string> fieldPaths);
+                                                         std::vector<std::string> fieldPaths,
+                                                         const CollatorInterface* collator);
 
 }  // namespace mongo::ce

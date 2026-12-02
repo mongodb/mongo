@@ -4,10 +4,13 @@
 #include "mongo/db/query/collation/collator_interface.h"
 
 #include "mongo/base/string_data_comparator.h"
+#include "mongo/db/query/collation/collation_spec.h"
 
 #include <string_view>
 
 namespace mongo {
+
+const Collation CollationSpec::kSimpleCollation{CollationSpec::kSimpleBinaryComparison};
 
 void CollatorInterface::hash_combine(size_t& seed, std::string_view stringToHash) const {
     auto comparisonKey = getComparisonKey(stringToHash);

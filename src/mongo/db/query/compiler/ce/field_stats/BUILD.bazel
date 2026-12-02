@@ -72,6 +72,7 @@ mongo_cc_library(
         "//src/mongo/db:sbe_values",
         "//src/mongo/db:server_base",
         "//src/mongo/db/pipeline:field_path",
+        "//src/mongo/db/query/collation:collator_interface",
         "//src/mongo/db/query/compiler/stats:stats_gen",
         "//src/mongo/db/query/compiler/stats:stats_histograms",
     ],
@@ -85,6 +86,7 @@ mongo_cc_unit_test(
     tags = ["mongo_unittest_fourth_group"],
     deps = [
         ":field_stats",
+        "//src/mongo/db/query/collation:collator_interface_mock",
     ],
 )
 
@@ -234,6 +236,7 @@ mongo_cc_library(
         ":mcv_sketch_builder",
         ":ndv_sketch_builder",
         "//src/mongo/db/pipeline:field_path",
+        "//src/mongo/db/query/collation:collator_interface",
         "//src/mongo/db/query/compiler/stats:field_values",
     ],
 )

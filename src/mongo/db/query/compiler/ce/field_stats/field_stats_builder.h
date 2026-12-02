@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/pipeline/field_path.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
 #include "mongo/db/query/compiler/ce/field_stats/mcv_sketch_builder.h"
 #include "mongo/db/query/compiler/ce/field_stats/ndv_sketch_builder.h"
@@ -28,8 +29,10 @@ namespace mongo::ce {
  */
 class SingleFieldStatsBuilder {
 public:
-    explicit SingleFieldStatsBuilder(const std::vector<std::string>& fieldPaths,
-                                     const UUID& collectionUuid);
+    // A non-null collator must outlive the builder. nullptr selects binary comparison.
+    SingleFieldStatsBuilder(const std::vector<std::string>& fieldPaths,
+                            const UUID& collectionUuid,
+                            const CollatorInterface* collator);
 
     void accumulate(const BSONObj& document);
 
@@ -38,6 +41,9 @@ public:
 
 private:
     struct FieldState {
+        explicit FieldState(const CollatorInterface* collator)
+            : ndv(1, collator), mcv(1, collator) {}
+
         std::int64_t documentCount = 0;
         std::int64_t trueCount = 0;
         std::int64_t falseCount = 0;
@@ -48,12 +54,13 @@ private:
         // Arrays/objects: excluded from the type counts and sketches.
         std::int64_t nonScalarCount = 0;
         std::map<sbe::value::TypeTags, std::int64_t> typeCounts;
-        NdvSketchBuilder ndv{1, nullptr};
-        McvSketchBuilder mcv{1, nullptr};
+        NdvSketchBuilder ndv;
+        McvSketchBuilder mcv;
     };
 
     const std::vector<FieldPath> _parsedPaths;
     const UUID _collectionUuid;
+    const CollatorInterface* const _collator;
     const Date_t _collectedAt = Date_t::now();
     // Same order as '_parsedPaths'. A deque constructs elements in place without relocating.
     std::deque<FieldState> _fields;
@@ -70,8 +77,10 @@ private:
  */
 class CompoundFieldStatsBuilder {
 public:
+    // A non-null collator must outlive the builder. nullptr selects binary comparison.
     CompoundFieldStatsBuilder(const std::vector<std::string>& fieldPaths,
-                              const UUID& collectionUuid);
+                              const UUID& collectionUuid,
+                              const CollatorInterface* collator);
 
     void accumulate(const BSONObj& document);
 
@@ -80,6 +89,7 @@ public:
 private:
     const std::vector<FieldPath> _parsedPaths;
     const UUID _collectionUuid;
+    const CollatorInterface* const _collator;
     const Date_t _collectedAt = Date_t::now();
     std::int64_t _documentCount = 0;
     // The oversized-product warning is logged once per builder, not once per document.

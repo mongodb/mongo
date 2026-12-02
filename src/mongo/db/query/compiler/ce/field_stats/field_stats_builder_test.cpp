@@ -36,23 +36,24 @@ std::int64_t ndvOf(const SingleFieldStatsDoc& doc) {
 }
 
 TEST(SingleFieldStatsBuilderTest, RejectsEmptyFieldPathList) {
-    ASSERT_THROWS_CODE(
-        SingleFieldStatsBuilder(std::vector<std::string>{}, UUID::gen()), DBException, 13176201);
+    ASSERT_THROWS_CODE(SingleFieldStatsBuilder(std::vector<std::string>{}, UUID::gen(), nullptr),
+                       DBException,
+                       13176201);
 }
 
 TEST(SingleFieldStatsBuilderTest, RejectsTooManyFieldPaths) {
     const std::vector<std::string> paths{"a", "b", "c", "d"};
-    ASSERT_THROWS_CODE(SingleFieldStatsBuilder(paths, UUID::gen()), DBException, 13176201);
+    ASSERT_THROWS_CODE(SingleFieldStatsBuilder(paths, UUID::gen(), nullptr), DBException, 13176201);
 }
 
 TEST(SingleFieldStatsBuilderTest, RejectsDuplicateFieldPaths) {
     const std::vector<std::string> paths{"a", "a"};
-    ASSERT_THROWS_CODE(SingleFieldStatsBuilder(paths, UUID::gen()), DBException, 14001804);
+    ASSERT_THROWS_CODE(SingleFieldStatsBuilder(paths, UUID::gen(), nullptr), DBException, 14001804);
 }
 
 TEST(SingleFieldStatsBuilderTest, AcceptsOverlappingFieldPaths) {
     const std::vector<std::string> paths{"a.b", "a"};
-    SingleFieldStatsBuilder builder(paths, UUID::gen());
+    SingleFieldStatsBuilder builder(paths, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << BSON("b" << 1)));
     ASSERT_EQ(2, builder.getStats().size());
 }
@@ -60,24 +61,24 @@ TEST(SingleFieldStatsBuilderTest, AcceptsOverlappingFieldPaths) {
 TEST(SingleFieldStatsBuilderTest, OwnsFieldPaths) {
     std::vector<std::string> paths{"a.b"};
     const auto uuid = UUID::gen();
-    SingleFieldStatsBuilder builder(paths, uuid);
+    SingleFieldStatsBuilder builder(paths, uuid, nullptr);
     paths[0] = "other";
 
     const auto docs = builder.getStats();
     ASSERT_EQ(docs.size(), 1u);
-    ASSERT_EQ(docs[0].get_id(), makeFieldStatsId(uuid, {"a.b"}));
+    ASSERT_EQ(docs[0].get_id(), makeFieldStatsId(uuid, {"a.b"}, nullptr));
 }
 
 TEST(SingleFieldStatsBuilderTest, ProducesOneDocumentPerCanonicallyOrderedPath) {
     const auto uuid = UUID::gen();
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"b", "a"}, uuid);
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"b", "a"}, uuid, nullptr);
     builder.accumulate(BSON("a" << 1 << "b" << 2));
     builder.accumulate(BSON("a" << 1 << "b" << 3));
 
     const auto docs = builder.getStats();
     ASSERT_EQ(docs.size(), 2u);
-    ASSERT_EQ(docs[0].get_id(), makeFieldStatsId(uuid, {"a"}));
-    ASSERT_EQ(docs[1].get_id(), makeFieldStatsId(uuid, {"b"}));
+    ASSERT_EQ(docs[0].get_id(), makeFieldStatsId(uuid, {"a"}, nullptr));
+    ASSERT_EQ(docs[1].get_id(), makeFieldStatsId(uuid, {"b"}, nullptr));
     for (const auto& doc : docs) {
         ASSERT_EQ(doc.getSchemaVersion(), kFieldStatsSchemaVersion);
         ASSERT_EQ(doc.getBasicStatistics().getDocumentCount(), 2);
@@ -103,7 +104,7 @@ TEST(SingleFieldStatsBuilderTest, ProducesOneDocumentPerCanonicallyOrderedPath) 
 }
 
 TEST(SingleFieldStatsBuilderTest, StartsWithNoDocumentObservations) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
     const auto docs = builder.getStats();
     ASSERT_EQ(docs.size(), 1u);
     const auto& basic = docs[0].getBasicStatistics();
@@ -119,7 +120,7 @@ TEST(SingleFieldStatsBuilderTest, StartsWithNoDocumentObservations) {
 }
 
 TEST(SingleFieldStatsBuilderTest, CountsDuplicateDocumentObservations) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << 1));
     builder.accumulate(BSON("a" << 1));
 
@@ -130,7 +131,7 @@ TEST(SingleFieldStatsBuilderTest, CountsDuplicateDocumentObservations) {
 }
 
 TEST(SingleFieldStatsBuilderTest, CountsTypesBooleansAndNaNs) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << 1));
     builder.accumulate(BSON("a" << 2));
     builder.accumulate(BSON("a" << true));
@@ -157,7 +158,7 @@ TEST(SingleFieldStatsBuilderTest, CountsTypesBooleansAndNaNs) {
 }
 
 TEST(SingleFieldStatsBuilderTest, CountsMissingValuesSeparatelyFromTypes) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a.b"}, UUID::gen());
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a.b"}, UUID::gen(), nullptr);
     builder.accumulate(BSONObj{});
     builder.accumulate(BSON("a" << 1));  // 'a.b' does not resolve through a scalar
     builder.accumulate(fromjson("{a: {b: null}}"));
@@ -178,7 +179,7 @@ TEST(SingleFieldStatsBuilderTest, CountsMissingValuesSeparatelyFromTypes) {
 }
 
 TEST(SingleFieldStatsBuilderTest, ExcludesNonScalarObservationsFromTypesAndSketches) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << 7));
     const auto before = builder.getStats();
 
@@ -197,7 +198,7 @@ TEST(SingleFieldStatsBuilderTest, ExcludesNonScalarObservationsFromTypesAndSketc
 }
 
 TEST(SingleFieldStatsBuilderTest, CountsEmptyArraysAtThePath) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a", "x.y"}, UUID::gen());
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a", "x.y"}, UUID::gen(), nullptr);
     builder.accumulate(fromjson("{a: [], x: {y: []}}"));
     builder.accumulate(fromjson("{a: [1], x: {y: [1]}}"));
     builder.accumulate(fromjson("{a: {}, x: {y: {}}}"));
@@ -214,7 +215,7 @@ TEST(SingleFieldStatsBuilderTest, CountsEmptyArraysAtThePath) {
 }
 
 TEST(SingleFieldStatsBuilderTest, FieldsAreObservedIndependently) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a", "b"}, UUID::gen());
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a", "b"}, UUID::gen(), nullptr);
     // 'a' is an array in this document, which must not affect the statistics of 'b'.
     builder.accumulate(fromjson("{a: [1, 2], b: 5}"));
     builder.accumulate(fromjson("{a: 3, b: 5}"));
@@ -231,7 +232,7 @@ TEST(SingleFieldStatsBuilderTest, FieldsAreObservedIndependently) {
 }
 
 TEST(SingleFieldStatsBuilderTest, IncludesOversizedScalarValuesInNdvButNotMcv) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen());
+    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << std::string(1024, 'x')));
 
     const auto docs = builder.getStats();
@@ -243,23 +244,25 @@ TEST(SingleFieldStatsBuilderTest, IncludesOversizedScalarValuesInNdvButNotMcv) {
 
 TEST(CompoundFieldStatsBuilderTest, RejectsInvalidFieldPathLists) {
     const auto uuid = UUID::gen();
-    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({}, uuid), DBException, 13176201);
+    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({}, uuid, nullptr), DBException, 13176201);
     ASSERT_THROWS_CODE(
-        CompoundFieldStatsBuilder({"a", "b", "c", "d"}, uuid), DBException, 13176201);
-    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({"a", "a"}, uuid), DBException, 13176202);
-    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({"a", "a.b"}, uuid), DBException, 13176203);
+        CompoundFieldStatsBuilder({"a", "b", "c", "d"}, uuid, nullptr), DBException, 13176201);
+    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({"a", "a"}, uuid, nullptr), DBException, 13176202);
+    ASSERT_THROWS_CODE(
+        CompoundFieldStatsBuilder({"a", "a.b"}, uuid, nullptr), DBException, 13176203);
 }
 
 TEST(CompoundFieldStatsBuilderTest, RejectsASinglePath) {
-    ASSERT_THROWS_CODE(CompoundFieldStatsBuilder({"a"}, UUID::gen()), DBException, 14001802);
+    ASSERT_THROWS_CODE(
+        CompoundFieldStatsBuilder({"a"}, UUID::gen(), nullptr), DBException, 14001802);
 }
 
 TEST(CompoundFieldStatsBuilderTest, ProducesCanonicallyIdentifiedDocument) {
     const auto uuid = UUID::gen();
     // Deliberately unsorted: the document is identified by the sorted paths.
-    CompoundFieldStatsBuilder builder({"other", "a"}, uuid);
+    CompoundFieldStatsBuilder builder({"other", "a"}, uuid, nullptr);
     const auto doc = builder.getStats();
-    ASSERT_EQ(doc.get_id(), makeFieldStatsId(uuid, {"a", "other"}));
+    ASSERT_EQ(doc.get_id(), makeFieldStatsId(uuid, {"a", "other"}, nullptr));
     ASSERT_EQ(doc.getSchemaVersion(), kFieldStatsSchemaVersion);
     ASSERT_EQ(doc.getDocumentCount(), 0);
     // n + 2 sketches for n = 2 fields, even without observations.
@@ -271,7 +274,7 @@ TEST(CompoundFieldStatsBuilderTest, ProducesCanonicallyIdentifiedDocument) {
 }
 
 TEST(CompoundFieldStatsBuilderTest, CountsTupleNdvsPerFoldingVariant) {
-    CompoundFieldStatsBuilder builder({"other", "a"}, UUID::gen());
+    CompoundFieldStatsBuilder builder({"other", "a"}, UUID::gen(), nullptr);
     // Tuples of (a, other): (7, missing) x2, (8, missing), (missing, true), (null, missing),
     // (missing, missing), (7, null) and (null, true); the object is a non-scalar.
     for (const auto& json : {"{a: 7}",
@@ -297,7 +300,7 @@ TEST(CompoundFieldStatsBuilderTest, CountsTupleNdvsPerFoldingVariant) {
 }
 
 TEST(CompoundFieldStatsBuilderTest, ExcludesNonScalarObservationsFromSketches) {
-    CompoundFieldStatsBuilder builder({"a", "b"}, UUID::gen());
+    CompoundFieldStatsBuilder builder({"a", "b"}, UUID::gen(), nullptr);
     builder.accumulate(fromjson("{a: 1, b: 2}"));
     builder.accumulate(fromjson("{a: [1, 2], b: 3}"));
     builder.accumulate(fromjson("{a: {x: 1}, b: 4}"));
@@ -309,7 +312,7 @@ TEST(CompoundFieldStatsBuilderTest, ExcludesNonScalarObservationsFromSketches) {
 }
 
 TEST(CompoundFieldStatsBuilderTest, SupportsThreePaths) {
-    CompoundFieldStatsBuilder builder({"a", "b", "c"}, UUID::gen());
+    CompoundFieldStatsBuilder builder({"a", "b", "c"}, UUID::gen(), nullptr);
     builder.accumulate(fromjson("{a: 1, b: 1, c: 1}"));
     builder.accumulate(fromjson("{a: 1, b: 1, c: 2}"));
     const auto doc = builder.getStats();
@@ -318,7 +321,7 @@ TEST(CompoundFieldStatsBuilderTest, SupportsThreePaths) {
 }
 
 TEST(CompoundFieldStatsBuilderTest, DocumentRoundTripsThroughTheConverter) {
-    CompoundFieldStatsBuilder builder({"a", "b"}, UUID::gen());
+    CompoundFieldStatsBuilder builder({"a", "b"}, UUID::gen(), nullptr);
     builder.accumulate(fromjson("{a: 1, b: 1}"));
     builder.accumulate(fromjson("{a: 1, b: 2}"));
     builder.accumulate(fromjson("{a: 2, b: 2}"));

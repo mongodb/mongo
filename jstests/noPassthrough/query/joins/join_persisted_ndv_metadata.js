@@ -86,7 +86,7 @@ describe("persistedNdv in join explain", function () {
             return this.db["system.stats.fieldStats"]
                 .find({_id: {$regex: `\\|${uuid}\\|`}})
                 .toArray()
-                .map((doc) => doc._id.split("|").slice(2).join("|"));
+                .map((doc) => doc._id.split("|").slice(2, -1).join("|"));
         };
         assert.sameMembers(persistedPaths(this.orders), ["productId", "qty"]);
         assert.sameMembers(persistedPaths(this.products), ["_id", "sku"]);

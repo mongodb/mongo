@@ -75,7 +75,7 @@ SemiFuture<StatsCacheVal> StatsCacheLoaderImpl::getStats(OperationContext* opCtx
     const auto& [nss, path] = statsPath;
 
     // Histograms are persisted in the single-field statistics document of the path, which is keyed
-    // by collection UUID.
+    // by collection UUID and default collation.
     const auto coll = acquireCollectionMaybeLockFree(
         opCtx,
         CollectionAcquisitionRequest::fromOpCtx(opCtx, nss, AcquisitionPrerequisites::kRead));
@@ -84,7 +84,8 @@ SemiFuture<StatsCacheVal> StatsCacheLoaderImpl::getStats(OperationContext* opCtx
             coll.exists());
     const UUID collUuid = coll.uuid();
 
-    auto doc = ce::loadSingleFieldStats(opCtx, nss.dbName(), collUuid, path);
+    auto doc = ce::loadSingleFieldStats(
+        opCtx, nss.dbName(), collUuid, path, coll.getCollectionPtr()->getDefaultCollator());
     if (doc.getStatus().code() == ErrorCodes::NoSuchKey ||
         (doc.isOK() && !doc.getValue().getHistogram())) {
         uasserted(ErrorCodes::NamespaceNotFound,
@@ -147,11 +148,11 @@ StatusWith<std::shared_ptr<const ce::SingleFieldStats>> StatsCacheLoaderImpl::ge
     OperationContext* opCtx,
     const DatabaseName& dbName,
     const UUID& collectionUuid,
-    std::string fieldPath) {
-    std::vector<std::string> paths{fieldPath};
+    const std::string& fieldPath,
+    const CollatorInterface* collator) {
     return convertFieldStatsDoc<ce::SingleFieldStats>(
-        ce::loadSingleFieldStats(opCtx, dbName, collectionUuid, std::move(fieldPath)),
-        paths,
+        ce::loadSingleFieldStats(opCtx, dbName, collectionUuid, fieldPath, collator),
+        {fieldPath},
         [](const ce::SingleFieldStatsDoc& doc) { return ce::makeSingleFieldStatsFromDoc(doc); });
 }
 
@@ -159,13 +160,12 @@ StatusWith<std::shared_ptr<const ce::CompoundFieldStats>>
 StatsCacheLoaderImpl::getCompoundFieldStats(OperationContext* opCtx,
                                             const DatabaseName& dbName,
                                             const UUID& collectionUuid,
-                                            std::vector<std::string> fieldPaths) {
-    const size_t numFields = fieldPaths.size();
-    std::vector<std::string> paths = fieldPaths;
+                                            const std::vector<std::string>& fieldPaths,
+                                            const CollatorInterface* collator) {
     return convertFieldStatsDoc<ce::CompoundFieldStats>(
-        ce::loadCompoundFieldStats(opCtx, dbName, collectionUuid, std::move(fieldPaths)),
-        paths,
-        [numFields](const ce::CompoundFieldStatsDoc& doc) {
+        ce::loadCompoundFieldStats(opCtx, dbName, collectionUuid, fieldPaths, collator),
+        fieldPaths,
+        [numFields = fieldPaths.size()](const ce::CompoundFieldStatsDoc& doc) {
             return ce::makeCompoundFieldStatsFromDoc(doc, numFields);
         });
 }

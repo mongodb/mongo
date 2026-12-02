@@ -16,6 +16,7 @@ function fieldStatsColl(db) {
 export function findHistogramDocs(db, collName) {
     const uuid = extractUUIDFromObject(getUUIDFromListCollections(db, collName));
     const prefix = `1|${uuid}|`;
+    const kCollationHashSuffixLength = 1 + 32; // Delimiter and the hex-encoded 128-bit hash.
     return fieldStatsColl(db)
         .find({_id: {$gte: prefix, $lt: prefix + "￿"}, histogram: {$exists: true}})
         .toArray()
@@ -34,7 +35,7 @@ export function findHistogramDocs(db, collName) {
             if (arrayStatistics !== undefined) {
                 statistics.arrayStatistics = arrayStatistics;
             }
-            return {_id: doc._id.substring(prefix.length), statistics};
+            return {_id: doc._id.slice(prefix.length, -kCollationHashSuffixLength), statistics};
         })
         .sort((a, b) => (a._id < b._id ? -1 : a._id > b._id ? 1 : 0));
 }

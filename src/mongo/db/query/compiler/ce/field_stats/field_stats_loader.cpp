@@ -16,13 +16,13 @@ namespace mongo::ce {
 StatusWith<SingleFieldStatsDoc> loadSingleFieldStats(OperationContext* opCtx,
                                                      const DatabaseName& dbName,
                                                      const UUID& collectionUuid,
-                                                     std::string fieldPath) {
+                                                     std::string fieldPath,
+                                                     const CollatorInterface* collator) {
     const NamespaceString nss =
         NamespaceStringUtil::deserialize(dbName, NamespaceString::kStatsFieldStatsCollectionName);
-    const std::string docId = makeFieldStatsId(collectionUuid, {fieldPath});
+    const std::string docId = makeFieldStatsId(collectionUuid, {fieldPath}, collator);
 
-    // The _id string embeds the schema version, collection UUID and field paths, so an exact
-    // _id match is an exact identity match.
+    // The _id identifies the schema version, collection UUID, field paths, and collation.
     try {
         DBDirectClient client(opCtx);
         BSONObj doc = client.findOne(nss, BSON("_id" << docId));
@@ -45,13 +45,13 @@ StatusWith<SingleFieldStatsDoc> loadSingleFieldStats(OperationContext* opCtx,
 StatusWith<CompoundFieldStatsDoc> loadCompoundFieldStats(OperationContext* opCtx,
                                                          const DatabaseName& dbName,
                                                          const UUID& collectionUuid,
-                                                         std::vector<std::string> fieldPaths) {
+                                                         std::vector<std::string> fieldPaths,
+                                                         const CollatorInterface* collator) {
     const NamespaceString nss =
         NamespaceStringUtil::deserialize(dbName, NamespaceString::kStatsFieldStatsCollectionName);
-    const std::string docId = makeFieldStatsId(collectionUuid, std::move(fieldPaths));
+    const std::string docId = makeFieldStatsId(collectionUuid, std::move(fieldPaths), collator);
 
-    // The _id string embeds the schema version, collection UUID and field paths, so an exact
-    // _id match is an exact identity match.
+    // The _id identifies the schema version, collection UUID, field paths, and collation.
     try {
         DBDirectClient client(opCtx);
         BSONObj doc = client.findOne(nss, BSON("_id" << docId));

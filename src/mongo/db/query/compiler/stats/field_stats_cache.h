@@ -6,6 +6,7 @@
 #include "mongo/base/status_with.h"
 #include "mongo/db/database_name.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/service_context.h"
 #include "mongo/util/concurrency/thread_pool_interface.h"
 #include "mongo/util/modules.h"
@@ -24,20 +25,25 @@
 namespace mongo::stats {
 
 /**
- * Identifies one persisted field-stats document: the database, the collection UUID and the field
- * paths, in the canonical (sorted) order. Keying on the UUID rather than the namespace means a
- * dropped or recreated collection never serves the statistics of its predecessor.
+ * Identifies a persisted field-stats document by database, collection UUID, canonical field paths,
+ * and collation. The key owns the collator for the asynchronous storage lookup.
  */
 struct FieldStatsCacheKey {
     DatabaseName dbName;
     UUID collectionUuid;
     std::vector<std::string> fieldPaths;
+    std::shared_ptr<const CollatorInterface> collator;
+    std::string collationHash;
 
-    bool operator==(const FieldStatsCacheKey&) const = default;
+    bool operator==(const FieldStatsCacheKey& other) const {
+        return dbName == other.dbName && collectionUuid == other.collectionUuid &&
+            fieldPaths == other.fieldPaths && collationHash == other.collationHash;
+    }
 
     template <typename H>
     friend H AbslHashValue(H h, const FieldStatsCacheKey& key) {
-        return H::combine(std::move(h), key.dbName, key.collectionUuid, key.fieldPaths);
+        return H::combine(
+            std::move(h), key.dbName, key.collectionUuid, key.fieldPaths, key.collationHash);
     }
 };
 

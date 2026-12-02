@@ -11,7 +11,8 @@
 [[MONGO_MOD_PUBLIC]];
 namespace mongo::CollationSpec {
 
-constexpr const char* kSimpleBinaryComparison = "simple";
+inline constexpr const char* kSimpleBinaryComparison = "simple";
+extern const Collation kSimpleCollation;
 
 // Collation spec which the user can supply to represent the "simple" locale.
 const static BSONObj kSimpleSpec =

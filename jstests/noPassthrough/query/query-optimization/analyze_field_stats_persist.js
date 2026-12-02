@@ -15,6 +15,10 @@ const kFieldStatsCollName = "system.stats.fieldStats";
 const kExpectedSchemaVersion = 1;
 const kExpectedPrecision = 14;
 
+function fieldStatsPaths(doc) {
+    return doc._id.split("|").slice(2, -1);
+}
+
 describe("analyze mode: fieldStats", function () {
     before(function () {
         this.conn = MongoRunner.runMongod({
@@ -128,16 +132,13 @@ describe("analyze mode: fieldStats", function () {
         assert.eq(docs.length, 1, "expected exactly one field-stats doc", {docs});
         const doc = docs[0];
 
-        const collUuid = this.coll.getUUID();
-        assert.eq(
-            doc._id,
-            `${kExpectedSchemaVersion}|${extractUUIDFromObject(collUuid)}|a`,
-            "unexpected _id",
-            {doc},
-        );
+        const uuid = extractUUIDFromObject(this.coll.getUUID());
+        assert.eq(doc._id.split("|")[1], uuid, "unexpected UUID", {doc});
+        assert.eq(fieldStatsPaths(doc), ["a"], "unexpected paths", {doc});
 
         assert.eq(doc.schemaVersion, kExpectedSchemaVersion, "unexpected doc", {doc});
         assert(doc.collectedAt instanceof Date, "collectedAt must be a date", {doc});
+        assert.eq(doc.collation.locale, "simple", "unexpected default collation", {doc});
         const basic = doc.basicStatistics;
         assert.eq(basic.documentCount, NumberLong(5), "unexpected documentCount", {doc});
         assert.eq(basic.nonScalarCount, NumberLong(1), "unexpected nonScalarCount", {doc});
@@ -183,8 +184,7 @@ describe("analyze mode: fieldStats", function () {
         assert.commandWorked(this.analyze({mode: "fieldStats", key: "a.b"}));
         const docs = this.statsDocs();
         assert.eq(docs.length, 2, "expected one doc per field", {docs});
-        const dottedId = `${kExpectedSchemaVersion}|${extractUUIDFromObject(this.coll.getUUID())}|a.b`;
-        const dottedDoc = docs.find((doc) => doc._id === dottedId);
+        const dottedDoc = docs.find((doc) => fieldStatsPaths(doc)[0] === "a.b");
         assert.eq(dottedDoc.ndvSketch.ndv, NumberLong(2), "unexpected ndv", {dottedDoc});
     });
 
@@ -204,13 +204,8 @@ describe("analyze mode: fieldStats", function () {
         assert.eq(docs.length, 1, "expected exactly one field-stats doc", {docs});
         const doc = docs[0];
 
-        const collUuid = this.coll.getUUID();
-        assert.eq(
-            doc._id,
-            `${kExpectedSchemaVersion}|${extractUUIDFromObject(collUuid)}|a|other`,
-            "unexpected _id",
-            {doc},
-        );
+        assert.eq(fieldStatsPaths(doc), ["a", "other"], "unexpected paths", {doc});
+        assert.eq(doc.collation.locale, "simple", "unexpected default collation", {doc});
 
         assert.eq(doc.documentCount, NumberLong(9), "unexpected documentCount", {doc});
 
@@ -239,14 +234,7 @@ describe("analyze mode: fieldStats", function () {
     it("persists one single-field document per path for an array key", function () {
         assert.commandWorked(this.analyze({mode: "fieldStats", key: ["other", "a"]}));
         const docs = this.statsDocs();
-        const collUuid = extractUUIDFromObject(this.coll.getUUID());
-        assert.sameMembers(
-            docs.map((doc) => doc._id),
-            [
-                `${kExpectedSchemaVersion}|${collUuid}|a`,
-                `${kExpectedSchemaVersion}|${collUuid}|other`,
-            ],
-        );
+        assert.sameMembers(docs.map(fieldStatsPaths), [["a"], ["other"]]);
         for (const doc of docs) {
             assert(doc.ndvSketch, "expected a single-field NDV sketch", {doc});
             assert.eq(doc.ndvSketches, undefined, "unexpected compound sketches", {doc});
@@ -297,8 +285,8 @@ describe("analyze mode: fieldStats", function () {
         // as an orphan (cleanup after collection drop is an accepted non-goal for now).
         const docs = this.statsDocs();
         assert.eq(docs.length, 2, "expected one doc per collection incarnation", {docs});
-        const newId = `${kExpectedSchemaVersion}|${extractUUIDFromObject(this.coll.getUUID())}|a`;
-        const newDoc = docs.find((doc) => doc._id === newId);
+        const uuid = extractUUIDFromObject(this.coll.getUUID());
+        const newDoc = docs.find((doc) => doc._id.split("|")[1] === uuid);
         assert.eq(newDoc.ndvSketch.ndv, NumberLong(1), "unexpected ndv", {docs});
     });
 
@@ -347,6 +335,44 @@ describe("analyze mode: fieldStats", function () {
         assert.commandWorked(this.coll.insert({a: [{b: 2}, {b: 3}]}));
         assert.commandWorked(this.analyze({mode: "fieldStats", key: "a.b"}));
         assert.eq(this.fieldStats.findOne().ndvSketch.ndv, NumberLong(2));
+    });
+
+    it("uses the collection default collation for field stats and histogram keys", function () {
+        this.coll.drop();
+        assert.commandWorked(
+            this.db.createCollection(this.coll.getName(), {collation: {locale: "en", strength: 2}}),
+        );
+        assert.commandWorked(
+            this.coll.insert([
+                {a: "ABC", b: "XYZ"},
+                {a: "abc", b: "xyz"},
+            ]),
+        );
+
+        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        const single = this.fieldStats.findOne();
+        assert.eq(single.collation.locale, "en", "unexpected collation locale", {single});
+        assert.eq(single.collation.strength, 2, "unexpected collation strength", {single});
+        assert.eq(single.ndvSketch.ndv, NumberLong(1), "expected case-insensitive NDV", {single});
+        assert.eq(
+            single.mcvSketch.entries.map((entry) => entry.estFreq),
+            [NumberLong(2)],
+        );
+
+        assert.commandWorked(this.analyze({mode: "histograms", key: "a"}));
+        const updated = this.statsDocs();
+        assert.eq(updated.length, 1, "expected the histogram to share the stats doc", {updated});
+        assert.eq(updated[0]._id, single._id);
+        assert(updated[0].histogram, "expected the histogram to be persisted", {updated});
+        assert.eq(updated[0].ndvSketch, single.ndvSketch);
+        assert.eq(updated[0].mcvSketch, single.mcvSketch);
+
+        assert.commandWorked(this.analyze({mode: "compoundNdv", key: ["a", "b"]}));
+        const compound = this.fieldStats.findOne({ndvSketches: {$exists: true}});
+        assert.eq(compound.collation, single.collation);
+        assert.eq(compound.ndvSketches[0].ndv, NumberLong(1), "expected case-insensitive NDV", {
+            compound,
+        });
     });
 
     it("rejects user $merge into the stats collection", function () {

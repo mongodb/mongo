@@ -6,6 +6,7 @@
 #include "mongo/db/dbhelpers.h"
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/query/collation/collation_spec.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_builder.h"
 #include "mongo/db/query/compiler/stats/ce_histogram.h"
@@ -18,8 +19,9 @@
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_catalog/collection.h"
-#include "mongo/db/shard_role/shard_catalog/collection_catalog.h"
+#include "mongo/db/shard_role/shard_catalog/collection_options.h"
 #include "mongo/db/shard_role/shard_catalog/database.h"
+#include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/future.h"
@@ -41,7 +43,8 @@ protected:
                           const std::string& path,
                           double numDocs,
                           double sampleRate,
-                          const CEHistogram& histogram);
+                          const CEHistogram& histogram,
+                          const CollectionOptions& options = {});
     StatsCacheLoaderImpl _statsCacheLoader;
 };
 
@@ -49,14 +52,21 @@ void StatsCacheLoaderTest::persistHistogram(const NamespaceString& nss,
                                             const std::string& path,
                                             double numDocs,
                                             double sampleRate,
-                                            const CEHistogram& histogram) {
+                                            const CEHistogram& histogram,
+                                            const CollectionOptions& options) {
     auto opCtx = operationContext();
-    createStatsCollection(nss);
-    const auto uuid = CollectionCatalog::get(opCtx)->lookupUUIDByNSS(opCtx, nss);
-    ASSERT(uuid);
+    ASSERT_OK(storageInterface()->createCollection(opCtx, nss, options));
 
     ce::SingleFieldStatsDoc doc;
-    doc.set_id(ce::makeFieldStatsId(*uuid, {path}));
+    {
+        const auto collection = acquireCollectionMaybeLockFree(
+            opCtx,
+            CollectionAcquisitionRequest::fromOpCtx(opCtx, nss, AcquisitionPrerequisites::kRead));
+        ASSERT_TRUE(collection.exists());
+        const auto* collator = collection.getCollectionPtr()->getDefaultCollator();
+        doc.set_id(ce::makeFieldStatsId(collection.uuid(), {path}, collator));
+        doc.setCollation(collator ? collator->getSpec() : CollationSpec::kSimpleCollation);
+    }
     doc.setSchemaVersion(ce::kFieldStatsSchemaVersion);
     doc.setCollectedAt(Date_t::now());
     auto histogramStats = ce::makeHistogramStatistics(numDocs, sampleRate, histogram);
@@ -133,6 +143,16 @@ TEST_F(StatsCacheLoaderTest, VerifyStatsLoadsScalar) {
     auto actualSerialized = actualAH->serialize();
 
     ASSERT_BSONOBJ_EQ(expectedSerialized, actualSerialized);
+}
+
+TEST_F(StatsCacheLoaderTest, LoadsHistogramWithCollectionCollation) {
+    const auto nss = NamespaceString::createNamespaceString_forTest("test", "stats");
+    CollectionOptions options;
+    options.collation = BSON("locale" << "en");
+    const auto histogram = createCEHistogram({SBEValue{sbe::value::TypeTags::NumberInt32, 1}}, 2);
+    persistHistogram(nss, "a", 1.0, 1.0, *histogram, options);
+
+    ASSERT_TRUE(_statsCacheLoader.getStats(operationContext(), {nss, "a"}).get());
 }
 
 TEST_F(StatsCacheLoaderTest, VerifyStatsLoadsArray) {

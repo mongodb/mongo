@@ -22,6 +22,19 @@ const auto statsCatalogDecoration =
     ServiceContext::declareDecoration<std::unique_ptr<StatsCatalog>>();
 
 constexpr int kFieldStatsCacheSize = 1000;
+
+FieldStatsCacheKey makeFieldStatsCacheKey(const DatabaseName& dbName,
+                                          const UUID& collectionUuid,
+                                          std::vector<std::string> paths,
+                                          const CollatorInterface* collator) {
+    std::sort(paths.begin(), paths.end());
+    static const auto kSimpleCollationHash = ce::hashFieldStatsCollation(nullptr);
+    return {dbName,
+            collectionUuid,
+            std::move(paths),
+            collator ? collator->cloneShared() : nullptr,
+            collator ? ce::hashFieldStatsCollation(collator) : kSimpleCollationHash};
+}
 }  // namespace
 
 StatsCatalog::StatsCatalog(Service* service, std::unique_ptr<StatsCacheLoader> statsCacheLoader)
@@ -37,8 +50,11 @@ StatsCatalog::StatsCatalog(Service* service, std::unique_ptr<StatsCacheLoader> s
           service,
           *_executor,
           [this](OperationContext* opCtx, const FieldStatsCacheKey& key) {
-              return _statsCache.getStatsCacheLoader()->getSingleFieldStats(
-                  opCtx, key.dbName, key.collectionUuid, key.fieldPaths.front());
+              return _statsCache.getStatsCacheLoader()->getSingleFieldStats(opCtx,
+                                                                            key.dbName,
+                                                                            key.collectionUuid,
+                                                                            key.fieldPaths.front(),
+                                                                            key.collator.get());
           },
           kFieldStatsCacheSize),
       _compoundFieldStatsCache(
@@ -46,7 +62,7 @@ StatsCatalog::StatsCatalog(Service* service, std::unique_ptr<StatsCacheLoader> s
           *_executor,
           [this](OperationContext* opCtx, const FieldStatsCacheKey& key) {
               return _statsCache.getStatsCacheLoader()->getCompoundFieldStats(
-                  opCtx, key.dbName, key.collectionUuid, key.fieldPaths);
+                  opCtx, key.dbName, key.collectionUuid, key.fieldPaths, key.collator.get());
           },
           kFieldStatsCacheSize) {
     _executor->startup();
@@ -96,9 +112,10 @@ std::shared_ptr<const ce::SingleFieldStats> StatsCatalog::getSingleFieldStats(
     OperationContext* opCtx,
     const DatabaseName& dbName,
     const UUID& collectionUuid,
-    std::string_view fieldPath) {
+    std::string_view fieldPath,
+    const CollatorInterface* collator) {
     auto handle = _singleFieldStatsCache.acquire(
-        opCtx, FieldStatsCacheKey{dbName, collectionUuid, {std::string{fieldPath}}});
+        opCtx, makeFieldStatsCacheKey(dbName, collectionUuid, {std::string{fieldPath}}, collator));
     return handle ? *handle.get() : nullptr;
 }
 
@@ -106,12 +123,14 @@ std::shared_ptr<const ce::CompoundFieldStats> StatsCatalog::getCompoundFieldStat
     OperationContext* opCtx,
     const DatabaseName& dbName,
     const UUID& collectionUuid,
-    std::span<const std::string_view> fieldPaths) {
-    // Canonical order, so that every permutation of the paths shares one cache entry.
-    std::vector<std::string> paths(fieldPaths.begin(), fieldPaths.end());
-    std::sort(paths.begin(), paths.end());
+    std::span<const std::string_view> fieldPaths,
+    const CollatorInterface* collator) {
     auto handle = _compoundFieldStatsCache.acquire(
-        opCtx, FieldStatsCacheKey{dbName, collectionUuid, std::move(paths)});
+        opCtx,
+        makeFieldStatsCacheKey(dbName,
+                               collectionUuid,
+                               std::vector<std::string>(fieldPaths.begin(), fieldPaths.end()),
+                               collator));
     return handle ? *handle.get() : nullptr;
 }
 

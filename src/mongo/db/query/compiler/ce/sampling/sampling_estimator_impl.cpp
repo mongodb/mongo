@@ -793,13 +793,15 @@ boost::optional<PersistedNDVEntry> SamplingEstimatorImpl::loadPersistedNDVStats(
     if (!collection) {
         return boost::none;
     }
+    const auto* collator = collection->getDefaultCollator();
 
     PersistedNDVEntry summary;
     summary.sortedFieldPaths = sortedPaths;
 
     if (numFields == 1) {
         auto doc = checkPersistedNDVDoc(
-            loadSingleFieldStats(_opCtx, _nss.dbName(), collection->uuid(), sortedPaths.front()),
+            loadSingleFieldStats(
+                _opCtx, _nss.dbName(), collection->uuid(), sortedPaths.front(), collator),
             _nss,
             sortedPaths);
         if (!doc) {
@@ -823,7 +825,8 @@ boost::optional<PersistedNDVEntry> SamplingEstimatorImpl::loadPersistedNDVStats(
         summary.ndvPerSketch.push_back(ndvSketch->getNdv());
     } else {
         auto doc = checkPersistedNDVDoc(
-            loadCompoundFieldStats(_opCtx, _nss.dbName(), collection->uuid(), sortedPaths),
+            loadCompoundFieldStats(
+                _opCtx, _nss.dbName(), collection->uuid(), sortedPaths, collator),
             _nss,
             sortedPaths);
         if (!doc) {

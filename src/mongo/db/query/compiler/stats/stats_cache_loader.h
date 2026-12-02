@@ -7,6 +7,7 @@
 #include "mongo/db/database_name.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
 #include "mongo/db/query/compiler/stats/ce_histogram.h"
 #include "mongo/util/future.h"
@@ -17,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 
 namespace mongo::stats {
@@ -37,7 +39,7 @@ public:
 
     /**
      * Blocking calls, which load the persisted field statistics of one field path, or of a
-     * combination of field paths, of the collection identified by 'collectionUuid'. They return a
+     * combination of field paths, for the given collection UUID and collation. They return a
      * non-OK status when there are no usable statistics. The default implementations never find
      * any statistics.
      */
@@ -45,7 +47,8 @@ public:
         OperationContext* opCtx,
         const DatabaseName& dbName,
         const UUID& collectionUuid,
-        std::string fieldPath) {
+        const std::string& fieldPath,
+        const CollatorInterface* collator) {
         return Status(ErrorCodes::NoSuchKey, "field statistics are not supported by this loader");
     }
 
@@ -53,7 +56,8 @@ public:
         OperationContext* opCtx,
         const DatabaseName& dbName,
         const UUID& collectionUuid,
-        std::vector<std::string> fieldPaths) {
+        const std::vector<std::string>& fieldPaths,
+        const CollatorInterface* collator) {
         return Status(ErrorCodes::NoSuchKey, "field statistics are not supported by this loader");
     }
 

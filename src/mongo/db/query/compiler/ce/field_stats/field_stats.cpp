@@ -6,11 +6,15 @@
 #include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/field_ref.h"
 #include "mongo/db/pipeline/field_path.h"
+#include "mongo/db/query/collation/collation_spec.h"
 #include "mongo/db/query/compiler/stats/value_utils.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/hex.h"
+#include "mongo/util/murmur3.h"
 #include "mongo/util/str.h"
 
 #include <algorithm>
+#include <array>
 
 namespace mongo::ce {
 namespace {
@@ -31,7 +35,16 @@ std::string escapeFieldPath(const std::string& path) {
 
 }  // namespace
 
-std::string makeFieldStatsId(const UUID& collectionUuid, std::vector<std::string> fieldPaths) {
+std::string hashFieldStatsCollation(const CollatorInterface* collator) {
+    const auto bson = collator ? collator->getSpec().toBSON() : CollationSpec::kSimpleSpec;
+    std::array<char, 16> hash;
+    murmur3(bson.asDataRange(), /*seed=*/0, hash);
+    return hexblob::encodeLower(hash.data(), hash.size());
+}
+
+std::string makeFieldStatsId(const UUID& collectionUuid,
+                             std::vector<std::string> fieldPaths,
+                             const CollatorInterface* collator) {
     tassert(13175805, "A field-stats id requires at least one field path", !fieldPaths.empty());
     std::sort(fieldPaths.begin(), fieldPaths.end());
 
@@ -40,6 +53,7 @@ std::string makeFieldStatsId(const UUID& collectionUuid, std::vector<std::string
     for (const auto& path : fieldPaths) {
         id << "|" << escapeFieldPath(path);
     }
+    id << "|" << hashFieldStatsCollation(collator);
     return id;
 }
 

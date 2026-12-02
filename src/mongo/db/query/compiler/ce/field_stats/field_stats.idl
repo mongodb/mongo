@@ -85,6 +85,8 @@ structs:
                 validator: {gte: 1}
             collectedAt:
                 type: date
+            collation:
+                type: Collation
             basicStatistics:
                 type: BasicStatistics
             ndvSketch:
@@ -108,6 +110,8 @@ structs:
                 validator: {gte: 1}
             collectedAt:
                 type: date
+            collation:
+                type: Collation
             documentCount:
                 description: "Documents observed by the scan."
                 type: long

@@ -10,11 +10,14 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/index_builds/index_build_test_helpers.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/query/collation/collation_spec.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
+#include "mongo/db/query/compiler/ce/field_stats/field_stats_builder.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
 #include "mongo/db/query/compiler/ce/sampling/sampling_estimator_impl.h"
 #include "mongo/db/query/compiler/ce/sampling/sampling_test_utils.h"
 #include "mongo/db/query/compiler/physical_model/index_bounds/index_bounds.h"
+#include "mongo/db/shard_role/shard_catalog/collection_options.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/uuid.h"
@@ -107,9 +110,10 @@ protected:
                                            const std::string& path,
                                            const UUID& collUuid) {
         SingleFieldStatsDoc doc;
-        doc.set_id(makeFieldStatsId(collUuid, {path}));
+        doc.set_id(makeFieldStatsId(collUuid, {path}, nullptr));
         doc.setSchemaVersion(kFieldStatsSchemaVersion);
         doc.setCollectedAt(kCollectedAt);
+        doc.setCollation(CollationSpec::kSimpleCollation);
         doc.setBasicStatistics(makeBasicStatistics());
         if (ndv) {
             doc.setNdvSketch(makeSketch(*ndv));
@@ -163,9 +167,10 @@ protected:
         }
 
         CompoundFieldStatsDoc doc;
-        doc.set_id(makeFieldStatsId(collUuid, paths));
+        doc.set_id(makeFieldStatsId(collUuid, paths, nullptr));
         doc.setSchemaVersion(kFieldStatsSchemaVersion);
         doc.setCollectedAt(kCollectedAt);
+        doc.setCollation(CollationSpec::kSimpleCollation);
         doc.setDocumentCount(kCollCard);
         doc.setNdvSketches(std::move(sketches));
         insertStatsDoc(doc.toBSON());
@@ -395,7 +400,8 @@ TEST_F(PersistentNDVTest, NegativeNdvFallsBack) {
 TEST_F(PersistentNDVTest, MalformedStatsDocFallsBack) {
     // A document with the right _id but the wrong schema must degrade to the sample-based
     // estimate, not fail the query.
-    insertStatsDoc(BSON("_id" << makeFieldStatsId(collectionUuid(), {"a"}) << "garbage" << 1));
+    insertStatsDoc(
+        BSON("_id" << makeFieldStatsId(collectionUuid(), {"a"}, nullptr) << "garbage" << 1));
     ASSERT_NE(estimateForA(), kPersistedNDV);
 }
 
@@ -438,6 +444,28 @@ TEST_F(PersistentNDVTest, ServesCompositeStrictVariant) {
                 .estimateNDV({{.path = "a", .isExprEq = true}, {.path = "b", .isExprEq = true}})
                 .toDouble(),
             kCompositeBase);
+    });
+}
+
+TEST_F(PersistentNDVTest, ServesCompositeStatsWithCollectionDefaultCollation) {
+    _kTestNss = NamespaceString::createNamespaceString_forTest(_kTestNss.dbName(), "CollatedColl");
+    ASSERT_OK(storageInterface()->createCollection(
+        operationContext(), _kTestNss, {.collation = BSON("locale" << "en")}));
+    insertTestDocuments();
+
+    const auto doc = [&] {
+        const auto collection = acquireTestCollection();
+        const auto& collectionPtr = collection.getCollectionPtr();
+        const auto* collator = collectionPtr->getDefaultCollator();
+        ASSERT_TRUE(collator);
+        CompoundFieldStatsBuilder builder({"a", "b"}, collectionPtr->uuid(), collator);
+        builder.accumulate(BSON("a" << 1 << "b" << 1));
+        return builder.getStats().toBSON();
+    }();
+    insertStatsDoc(doc);
+
+    withEstimator([](SamplingEstimatorForTesting& estimator) {
+        ASSERT_TRUE(estimator.tryEstimateNDVFromPersistentStats({{.path = "a"}, {.path = "b"}}));
     });
 }
 

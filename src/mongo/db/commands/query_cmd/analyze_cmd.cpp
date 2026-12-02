@@ -29,6 +29,8 @@
 #include "mongo/db/profile_settings.h"
 #include "mongo/db/query/allowed_contexts.h"
 #include "mongo/db/query/analyze_command_gen.h"
+#include "mongo/db/query/collation/collation_spec.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_builder.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
@@ -72,6 +74,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -166,13 +169,13 @@ CollectionAcquisition acquireAndValidateCollection(OperationContext* opCtx,
 
 /**
  * Validates the collection and scans it, feeding every document to a 'Builder' constructed with
- * 'paths' and the collection UUID. Releases the source acquisition and executor before returning
- * so the caller can persist statistics.
+ * 'paths', the collection UUID, and the collection's default collator. Releases the source
+ * acquisition and executor before returning so the caller can persist statistics.
  */
 template <class Builder>
-std::pair<UUID, Builder> scanCollectionForFieldStats(OperationContext* opCtx,
-                                                     const NamespaceString& nss,
-                                                     const std::vector<std::string>& paths) {
+auto scanCollectionForFieldStats(OperationContext* opCtx,
+                                 const NamespaceString& nss,
+                                 const std::vector<std::string>& paths) {
     auto coll = acquireAndValidateCollection(opCtx, nss, 13175802);
     const auto& collectionPtr = coll.getCollectionPtr();
     uassert(13175804,
@@ -187,7 +190,9 @@ std::pair<UUID, Builder> scanCollectionForFieldStats(OperationContext* opCtx,
             !coll.getShardingDescription().isSharded());
 
     const auto collUuid = coll.uuid();
-    Builder builder(paths, collUuid);
+    // Clone so the collator stays valid across scan yields and outlives 'builder'.
+    const auto collator = CollatorInterface::cloneCollator(collectionPtr->getDefaultCollator());
+    Builder builder(paths, collUuid, collator.get());
 
     // TODO SERVER-132681: Consider using a covered IXSCAN instead of the collection scan.
     // Full scans can exceed five minutes, so periodically release the source snapshot.
@@ -199,16 +204,16 @@ std::pair<UUID, Builder> scanCollectionForFieldStats(OperationContext* opCtx,
          opCtx->checkForInterrupt()) {
         builder.accumulate(doc);
     }
-    return std::pair<UUID, Builder>{collUuid, std::move(builder)};
+    return std::pair{collUuid, builder.getStats()};
 }
 
 /** Collects one single-field statistics document per path. */
 std::pair<UUID, std::vector<BSONObj>> collectSingleFieldStatsDocuments(
     OperationContext* opCtx, const NamespaceString& nss, const std::vector<std::string>& paths) {
-    const auto [collUuid, builder] =
+    const auto [collUuid, stats] =
         scanCollectionForFieldStats<ce::SingleFieldStatsBuilder>(opCtx, nss, paths);
     std::vector<BSONObj> documents;
-    for (const auto& document : builder.getStats()) {
+    for (const auto& document : stats) {
         documents.push_back(document.toBSON());
     }
     return {collUuid, std::move(documents)};
@@ -217,9 +222,9 @@ std::pair<UUID, std::vector<BSONObj>> collectSingleFieldStatsDocuments(
 /** Collects one compound statistics document over the tuple of paths. */
 std::pair<UUID, std::vector<BSONObj>> collectCompoundFieldStatsDocuments(
     OperationContext* opCtx, const NamespaceString& nss, const std::vector<std::string>& paths) {
-    const auto [collUuid, builder] =
+    const auto [collUuid, stats] =
         scanCollectionForFieldStats<ce::CompoundFieldStatsBuilder>(opCtx, nss, paths);
-    return {collUuid, std::vector<BSONObj>{builder.getStats().toBSON()}};
+    return {collUuid, std::vector<BSONObj>{stats.toBSON()}};
 }
 
 /** Rejects the command unless persistent statistics are enabled. */
@@ -366,15 +371,16 @@ void runSampleMode(OperationContext* opCtx, const NamespaceString& nss) {
 }
 
 /**
- * Validates the collection and scans it under one acquisition, returning the value of 'key' for
- * every sampled document. Sets 'sampleRate' to the proportion actually requested.
+ * Validates the collection and scans it under one acquisition, returning the UUID, a clone of the
+ * default collator, and the sampled values of 'key'. Sets 'sampleRate' to the proportion
+ * actually requested.
  */
-std::pair<UUID, std::vector<stats::SBEValue>> collectHistogramValues(
-    OperationContext* opCtx,
-    const NamespaceString& nss,
-    std::string_view key,
-    boost::optional<double>& sampleRate,
-    boost::optional<int> sampleSize) {
+std::tuple<UUID, std::unique_ptr<CollatorInterface>, std::vector<stats::SBEValue>>
+collectHistogramValues(OperationContext* opCtx,
+                       const NamespaceString& nss,
+                       std::string_view key,
+                       boost::optional<double>& sampleRate,
+                       boost::optional<int> sampleSize) {
     std::vector<stats::SBEValue> values;
     auto coll = acquireAndValidateCollection(opCtx, nss, 6799700);
     const UUID collUuid = coll.uuid();
@@ -409,8 +415,9 @@ std::pair<UUID, std::vector<stats::SBEValue>> collectHistogramValues(
     auto expCtx = ExpressionContextBuilder{}.opCtx(opCtx).ns(nss).build();
     auto path = ExpressionFieldPath::createPathFromString(
         expCtx.get(), std::string{key}, expCtx->variablesParseState);
+    auto collator = CollatorInterface::cloneCollator(collectionPtr->getDefaultCollator());
     if (draws == 0) {
-        return {collUuid, std::move(values)};
+        return {collUuid, std::move(collator), std::move(values)};
     }
     ce::SampleSpec spec{
         .nss = nss,
@@ -444,7 +451,7 @@ std::pair<UUID, std::vector<stats::SBEValue>> collectHistogramValues(
         auto value = path->evaluate(Document(doc), &expCtx->variables, {});
         values.emplace_back(sbe::value::makeValue(value));
     }
-    return {collUuid, std::move(values)};
+    return {collUuid, std::move(collator), std::move(values)};
 }
 
 void runHistogramsMode(OperationContext* opCtx,
@@ -462,7 +469,8 @@ void runHistogramsMode(OperationContext* opCtx,
             "Only one of sampleRate and sampleSize may be present",
             !sampleRate || !sampleSize);
 
-    auto [collUuid, values] = collectHistogramValues(opCtx, nss, *key, sampleRate, sampleSize);
+    auto [collUuid, collator, values] =
+        collectHistogramValues(opCtx, nss, *key, sampleRate, sampleSize);
 
     // We need to perform this operation with internal permissions.
     const bool wasInternalClient = isInternalClient(opCtx->getClient());
@@ -486,13 +494,15 @@ void runHistogramsMode(OperationContext* opCtx,
         // histogram of an existing document, so that the sketches of a fieldStats run survive.
         const auto statsNss = NamespaceStringUtil::deserialize(
             nss.dbName(), NamespaceString::kStatsFieldStatsCollectionName);
-        const auto docId = ce::makeFieldStatsId(collUuid, {std::string{*key}});
+        const auto docId = ce::makeFieldStatsId(collUuid, {std::string{*key}}, collator.get());
+        const auto& collation = collator ? collator->getSpec() : CollationSpec::kSimpleCollation;
         const auto histogramObj = histogramStats.toBSON();
-        const auto update = BSON(
-            "$set" << BSON("histogram" << histogramObj) << "$setOnInsert"
-                   << BSON("schemaVersion" << ce::kFieldStatsSchemaVersion << "collectedAt"
-                                           << opCtx->fastClockSource().now() << "basicStatistics"
-                                           << histogramObj["basicStatistics"]));
+        const auto update =
+            BSON("$set" << BSON("histogram" << histogramObj) << "$setOnInsert"
+                        << BSON("schemaVersion" << ce::kFieldStatsSchemaVersion << "collectedAt"
+                                                << opCtx->fastClockSource().now() << "collation"
+                                                << collation.toBSON() << "basicStatistics"
+                                                << histogramObj["basicStatistics"]));
         DBDirectClient client(opCtx);
         uassertStatusOK(getStatusFromWriteCommandReply(
             client.updateAcknowledged(statsNss, BSON("_id" << docId), update, /*upsert=*/true)));

@@ -8,6 +8,7 @@
 #include "mongo/db/database_name.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
 #include "mongo/db/query/compiler/stats/ce_histogram.h"
 #include "mongo/db/query/compiler/stats/field_stats_cache.h"
@@ -55,24 +56,28 @@ public:
      * Returns the persisted statistics for 'fieldPath' of the collection identified by
      * 'collectionUuid', or nullptr if none are persisted, or the persisted document is malformed or
      * has another schema version. Results are served from an in-memory cache; see
-     * invalidateFieldStats().
+     * invalidateFieldStats(). A null collator selects simple collation.
      */
-    std::shared_ptr<const ce::SingleFieldStats> getSingleFieldStats(OperationContext* opCtx,
-                                                                    const DatabaseName& dbName,
-                                                                    const UUID& collectionUuid,
-                                                                    std::string_view fieldPath);
+    std::shared_ptr<const ce::SingleFieldStats> getSingleFieldStats(
+        OperationContext* opCtx,
+        const DatabaseName& dbName,
+        const UUID& collectionUuid,
+        std::string_view fieldPath,
+        const CollatorInterface* collator = nullptr);
 
     /**
      * Returns the persisted statistics for the combination of 'fieldPaths' (at least two) of the
      * collection identified by 'collectionUuid', or nullptr if none are persisted, or the persisted
      * document is malformed or has another schema version. The order of 'fieldPaths' does not
      * matter. Results are served from an in-memory cache; see invalidateFieldStats().
+     * A null collator selects simple collation.
      */
     std::shared_ptr<const ce::CompoundFieldStats> getCompoundFieldStats(
         OperationContext* opCtx,
         const DatabaseName& dbName,
         const UUID& collectionUuid,
-        std::span<const std::string_view> fieldPaths);
+        std::span<const std::string_view> fieldPaths,
+        const CollatorInterface* collator);
 
     Status invalidatePath(const NamespaceString& nss, const std::string& path);
 

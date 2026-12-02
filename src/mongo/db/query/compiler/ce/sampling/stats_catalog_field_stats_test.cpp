@@ -7,7 +7,11 @@
  */
 
 #include "mongo/bson/bsonobj.h"
+#include "mongo/db/query/collation/collation_spec.h"
+#include "mongo/db/query/collation/collator_interface.h"
+#include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
+#include "mongo/db/query/compiler/ce/field_stats/field_stats_builder.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
 #include "mongo/db/query/compiler/ce/sampling/sampling_test_utils.h"
 #include "mongo/db/query/compiler/stats/stats_cache_loader_impl.h"
@@ -89,9 +93,10 @@ protected:
                        long long ndv,
                        std::int32_t schemaVersion = kFieldStatsSchemaVersion) {
         SingleFieldStatsDoc doc;
-        doc.set_id(makeFieldStatsId(_uuid, {path}));
+        doc.set_id(makeFieldStatsId(_uuid, {path}, nullptr));
         doc.setSchemaVersion(schemaVersion);
         doc.setCollectedAt(Date_t::fromMillisSinceEpoch(42000));
+        doc.setCollation(CollationSpec::kSimpleCollation);
         doc.setBasicStatistics(makeBasicStatistics());
         doc.setNdvSketch(makeSketch(ndv));
         McvSketch mcvSketch;
@@ -110,21 +115,25 @@ protected:
             sketches.push_back(makeSketch(baseNdv + static_cast<long long>(i)));
         }
         CompoundFieldStatsDoc doc;
-        doc.set_id(makeFieldStatsId(_uuid, paths));
+        doc.set_id(makeFieldStatsId(_uuid, paths, nullptr));
         doc.setSchemaVersion(kFieldStatsSchemaVersion);
         doc.setCollectedAt(Date_t::fromMillisSinceEpoch(42000));
+        doc.setCollation(CollationSpec::kSimpleCollation);
         doc.setDocumentCount(kCollCard);
         doc.setNdvSketches(std::move(sketches));
         insertStatsDoc(doc.toBSON());
     }
 
-    std::shared_ptr<const SingleFieldStats> getSingle(std::string_view path) {
-        return _catalog->getSingleFieldStats(operationContext(), _kTestNss.dbName(), _uuid, path);
+    std::shared_ptr<const SingleFieldStats> getSingle(std::string_view path,
+                                                      const CollatorInterface* collator = nullptr) {
+        return _catalog->getSingleFieldStats(
+            operationContext(), _kTestNss.dbName(), _uuid, path, collator);
     }
 
-    std::shared_ptr<const CompoundFieldStats> getCompound(std::vector<std::string_view> paths) {
+    std::shared_ptr<const CompoundFieldStats> getCompound(
+        std::vector<std::string_view> paths, const CollatorInterface* collator = nullptr) {
         return _catalog->getCompoundFieldStats(
-            operationContext(), _kTestNss.dbName(), _uuid, paths);
+            operationContext(), _kTestNss.dbName(), _uuid, paths, collator);
     }
 
     std::unique_ptr<stats::StatsCatalog> _catalog;
@@ -138,6 +147,19 @@ TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsReturnsPersistedStats) {
     ASSERT_EQ(stats->ndv, 123.0);
     ASSERT_EQ(stats->totalDocsNum, kCollCard);
     ASSERT_TRUE(stats->mcv.empty());
+}
+
+TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsCacheSeparatesCollations) {
+    persistSingle("a", 2);
+    const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
+    SingleFieldStatsBuilder builder({"a"}, _uuid, &collator);
+    builder.accumulate(BSON("a" << "value"));
+    insertStatsDoc(builder.getStats().front().toBSON());
+
+    ASSERT_TRUE(getSingle("a"));
+    const auto collated = getSingle("a", &collator);
+    ASSERT_TRUE(collated);
+    ASSERT_EQ(collated->ndv, 1.0);
 }
 
 TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsDistinguishesPaths) {
@@ -162,7 +184,7 @@ TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsOtherCollectionReturnsNull) {
 }
 
 TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsMalformedDocReturnsNull) {
-    insertStatsDoc(BSON("_id" << makeFieldStatsId(_uuid, {"a"}) << "garbage" << 1));
+    insertStatsDoc(BSON("_id" << makeFieldStatsId(_uuid, {"a"}, nullptr) << "garbage" << 1));
     ASSERT_FALSE(getSingle("a"));
 }
 
@@ -180,6 +202,19 @@ TEST_F(StatsCatalogFieldStatsTest, CompoundFieldStatsReturnsPersistedStats) {
     ASSERT_EQ(stats->ndvs.size(), 4u);
     ASSERT_EQ(stats->ndvs[0], 100.0);
     ASSERT_EQ(stats->ndvs[3], 103.0);
+}
+
+TEST_F(StatsCatalogFieldStatsTest, CompoundFieldStatsCacheSeparatesCollations) {
+    persistCompound({"a", "b"}, 2);
+    const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
+    CompoundFieldStatsBuilder builder({"a", "b"}, _uuid, &collator);
+    builder.accumulate(BSON("a" << "value" << "b" << 1));
+    insertStatsDoc(builder.getStats().toBSON());
+
+    ASSERT_TRUE(getCompound({"a", "b"}));
+    const auto collated = getCompound({"a", "b"}, &collator);
+    ASSERT_TRUE(collated);
+    ASSERT_EQ(collated->ndvs.front(), 1.0);
 }
 
 TEST_F(StatsCatalogFieldStatsTest, CompoundFieldStatsIsOrderInsensitive) {
@@ -206,7 +241,7 @@ TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsAreServedFromCache) {
     ASSERT_TRUE(first);
 
     // Replace the persisted document; the cached entry is still served.
-    removeStatsDoc(makeFieldStatsId(_uuid, {"a"}));
+    removeStatsDoc(makeFieldStatsId(_uuid, {"a"}, nullptr));
     persistSingle("a", 99);
     auto second = getSingle("a");
     ASSERT_EQ(second.get(), first.get());
@@ -218,7 +253,7 @@ TEST_F(StatsCatalogFieldStatsTest, InvalidateFieldStatsReloadsSingleFieldStats) 
     auto stale = getSingle("a");
     ASSERT_EQ(stale->ndv, 10.0);
 
-    removeStatsDoc(makeFieldStatsId(_uuid, {"a"}));
+    removeStatsDoc(makeFieldStatsId(_uuid, {"a"}, nullptr));
     persistSingle("a", 99);
     _catalog->invalidateFieldStats(_uuid);
 
@@ -232,7 +267,7 @@ TEST_F(StatsCatalogFieldStatsTest, InvalidateFieldStatsReloadsCompoundFieldStats
     auto first = getCompound({"a", "b"});
     ASSERT_EQ(first->ndvs[0], 100.0);
 
-    removeStatsDoc(makeFieldStatsId(_uuid, {"a", "b"}));
+    removeStatsDoc(makeFieldStatsId(_uuid, {"a", "b"}, nullptr));
     persistCompound({"a", "b"}, 200);
     ASSERT_EQ(getCompound({"a", "b"}).get(), first.get());
 

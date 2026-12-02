@@ -5,6 +5,7 @@
 
 #include "mongo/base/status.h"
 #include "mongo/base/status_with.h"
+#include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
 #include "mongo/db/query/compiler/stats/value_utils.h"
 #include "mongo/util/uuid.h"
@@ -28,17 +29,23 @@ inline constexpr std::int32_t kFieldStatsSchemaVersion = 1;
 // field statistics builder.
 inline constexpr size_t kMaxFieldStatsFields = 3;
 
+/** Returns the hex-encoded Murmur3 hash used in the persisted field-stats '_id'. */
+std::string hashFieldStatsCollation(const CollatorInterface* collator);
+
 /**
- * Builds the '_id' string for a field-stats document, e.g. "1|<collection uuid>|<field path>".
- * 'fieldPaths' must not be empty.
+ * Builds the '_id' string for a field-stats document,
+ * "1|<collection uuid>|<field path>...|<collation hash>". 'fieldPaths' must not be empty.
  *
  * A string key deliberately avoids BSON object equality, which is field-order sensitive and
  * therefore fragile as a lookup key. Shared by the write path (analyze command) and the read
  * path so both produce identical keys. The paths are sorted canonically, so the key is
  * independent of the order the caller lists them in, and '|' and '\' inside path names are
- * escaped so a path cannot fake a separator.
+ * escaped so a path cannot fake a separator. The trailing segment is the hash of the collator's
+ * spec. A null collator selects simple collation.
  */
-std::string makeFieldStatsId(const UUID& collectionUuid, std::vector<std::string> fieldPaths);
+std::string makeFieldStatsId(const UUID& collectionUuid,
+                             std::vector<std::string> fieldPaths,
+                             const CollatorInterface* collator);
 
 void validateFieldStatsPath(std::string_view path);
 
