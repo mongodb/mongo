@@ -8317,7 +8317,102 @@ protected:
                                            TransactionParticipant::TransactionActions::kStart);
         });
     }
+
+    // Runs a transaction as a participant that also acts as a sub-router within the same session
+    // checkout, as a shard does when it routes a request as part of a transaction it participates
+    // in.
+    void runParticipantAndSubRouterTransactionLeaveOpen(LogicalSessionId lsid,
+                                                        TxnNumber txnNumber) {
+        runFunctionFromDifferentOpCtx([&](OperationContext* opCtx) {
+            opCtx->setLogicalSessionId(lsid);
+            opCtx->setTxnNumber(txnNumber);
+            opCtx->setInMultiDocumentTransaction();
+            auto opCtxSession = MongoDSessionCatalog::get(opCtx)->checkOutSession(opCtx);
+
+            auto txnParticipant = TransactionParticipant::get(opCtx);
+            txnParticipant.beginOrContinue(opCtx,
+                                           {*opCtx->getTxnNumber()},
+                                           /*autocommit=*/false,
+                                           TransactionParticipant::TransactionActions::kStart);
+
+            repl::ReadConcernArgs::get(opCtx) = repl::ReadConcernArgs(
+                LogicalTime(Timestamp(1, 1)), repl::ReadConcernLevel::kLocalReadConcern);
+            auto txnRouter = TransactionRouter::get(opCtx);
+            txnRouter.beginOrContinueTxn(opCtx,
+                                         *opCtx->getTxnNumber(),
+                                         TransactionRouter::TransactionActions::kStartOrContinue);
+        });
+    }
 };
+
+TEST_F(TxnParticipantAndTxnRouterTest,
+       ParticipantActingAsSubRouterEagerlyReapsSupersededRetryableChildren) {
+    auto sessionCatalog = SessionCatalog::get(getServiceContext());
+    auto parentLsid = makeLogicalSessionIdForTest();
+
+    std::vector<LogicalSessionId> retryableChildLsids;
+    for (TxnNumber parentTxnNumber = 0; parentTxnNumber < 5; ++parentTxnNumber) {
+        retryableChildLsids.push_back(
+            makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parentLsid, parentTxnNumber));
+        runParticipantAndSubRouterTransactionLeaveOpen(retryableChildLsids.back(), 0);
+    }
+
+    // Each retryable child is superseded by the next one, so only the latest should remain.
+    ASSERT_EQ(sessionCatalog->size(), 1);
+    ASSERT(doesExistInCatalog(parentLsid, sessionCatalog));
+    for (size_t i = 0; i + 1 < retryableChildLsids.size(); ++i) {
+        ASSERT_FALSE(doesExistInCatalog(retryableChildLsids[i], sessionCatalog)) << i;
+    }
+    ASSERT(doesExistInCatalog(retryableChildLsids.back(), sessionCatalog));
+}
+
+TEST_F(TxnParticipantAndTxnRouterTest,
+       ParticipantActingAsSubRouterRetainsRetryableChildrenForActiveTxnNumber) {
+    auto sessionCatalog = SessionCatalog::get(getServiceContext());
+    auto parentLsid = makeLogicalSessionIdForTest();
+    TxnNumber parentTxnNumber = 0;
+
+    // Two retryable children for the same client txnNumber, e.g. an internal transaction retried
+    // with a new txnUUID, must both be retained since either may still be retried.
+    auto retryableChildLsid1 =
+        makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parentLsid, parentTxnNumber);
+    auto retryableChildLsid2 =
+        makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parentLsid, parentTxnNumber);
+    runParticipantAndSubRouterTransactionLeaveOpen(retryableChildLsid1, 0);
+    runParticipantAndSubRouterTransactionLeaveOpen(retryableChildLsid2, 0);
+
+    ASSERT(doesExistInCatalog(retryableChildLsid1, sessionCatalog));
+    ASSERT(doesExistInCatalog(retryableChildLsid2, sessionCatalog));
+
+    // Both are superseded once a higher client txnNumber starts.
+    parentTxnNumber++;
+    auto higherRetryableChildLsid =
+        makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parentLsid, parentTxnNumber);
+    runParticipantAndSubRouterTransactionLeaveOpen(higherRetryableChildLsid, 0);
+
+    ASSERT_FALSE(doesExistInCatalog(retryableChildLsid1, sessionCatalog));
+    ASSERT_FALSE(doesExistInCatalog(retryableChildLsid2, sessionCatalog));
+    ASSERT(doesExistInCatalog(higherRetryableChildLsid, sessionCatalog));
+}
+
+TEST_F(TxnParticipantAndTxnRouterTest,
+       RetryOfEagerlyReapedRetryableChildFailsWithTransactionTooOld) {
+    auto sessionCatalog = SessionCatalog::get(getServiceContext());
+    auto parentLsid = makeLogicalSessionIdForTest();
+
+    auto supersededRetryableChildLsid =
+        makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parentLsid, 0);
+    runParticipantAndSubRouterTransactionLeaveOpen(supersededRetryableChildLsid, 0);
+
+    auto activeRetryableChildLsid = makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parentLsid, 1);
+    runParticipantAndSubRouterTransactionLeaveOpen(activeRetryableChildLsid, 0);
+    ASSERT_FALSE(doesExistInCatalog(supersededRetryableChildLsid, sessionCatalog));
+
+    // Reaping the superseded child must not allow its statements to execute again.
+    ASSERT_THROWS_CODE(runParticipantTransactionLeaveOpen(supersededRetryableChildLsid, 0),
+                       AssertionException,
+                       ErrorCodes::TransactionTooOld);
+}
 
 TEST_F(TxnParticipantAndTxnRouterTest, SkipEagerReapingSessionUsedByParticipantFromRouter) {
     auto sessionCatalog = SessionCatalog::get(getServiceContext());

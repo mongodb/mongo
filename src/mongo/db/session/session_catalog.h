@@ -566,6 +566,17 @@ public:
 
     void observeNewClientTxnNumberStarted(
         SessionCatalog::TxnNumberAndProvenance txnNumberAndProvenance) {
+        // A shard may act as both a participant and a sub-router for the same transaction within
+        // one checkout. Eager reaping requested by the participant covers everything the router may
+        // reap, so a router observation must not downgrade a participant observation of the same
+        // or a newer client txnNumber. Otherwise superseded retryable child sessions are never
+        // eagerly reaped.
+        if (_clientTxnNumberStartedAndProvenance &&
+            _clientTxnNumberStartedAndProvenance->second ==
+                SessionCatalog::Provenance::kParticipant &&
+            _clientTxnNumberStartedAndProvenance->first >= txnNumberAndProvenance.first) {
+            return;
+        }
         _clientTxnNumberStartedAndProvenance = txnNumberAndProvenance;
     }
 
