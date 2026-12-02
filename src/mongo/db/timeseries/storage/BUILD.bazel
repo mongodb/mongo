@@ -15,9 +15,23 @@ mongo_cc_library(
     deps = ["//src/mongo:base"],
 )
 
+mongo_cc_library(
+    name = "time_partition",
+    srcs = ["time_partition.cpp"],
+    hdrs = ["time_partition.h"],
+    deps = ["//src/mongo:base"],
+)
+
 mongo_cc_unit_test(
     name = "partitioned_bucket_id_test",
     srcs = ["partitioned_bucket_id_test.cpp"],
     tags = ["mongo_unittest_eighth_group"],
     deps = [":partitioned_bucket_id"],
+)
+
+mongo_cc_unit_test(
+    name = "time_partition_test",
+    srcs = ["time_partition_test.cpp"],
+    tags = ["mongo_unittest_second_group"],
+    deps = [":time_partition"],
 )
