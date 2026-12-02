@@ -310,13 +310,6 @@ feature_flags:
         fcv_gated: false
         incremental_rollout_phase: in_development
 
-    featureFlagExtractFieldPathsSbeStage:
-        description: "Feature flag to enable extract_field_paths SBE stage."
-        cpp_varname: gFeatureFlagExtractFieldPathsSbeStage
-        fcv_gated: false
-        default: true
-        incremental_rollout_phase: release
-
     featureFlagSbeBlueprintRewrites:
         description: >-
             Feature flag to enable rewrite passes over the SBE stage builder blueprint before it

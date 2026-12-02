@@ -228,7 +228,7 @@ SbStage projectFieldPathsToPathExprSlots(
     const VariableTypes varTypes = buildVariableTypes(outputs);
 
     boost::optional<PlanStageReqs> extractFieldPathsReqs =
-        makeExtractFieldPathsPlanStageReqs(state, exprs, outputs);
+        makeExtractFieldPathsPlanStageReqs(exprs, outputs);
     if (extractFieldPathsReqs.has_value()) {
         for (auto& [expr, optSlot] : projects) {
             expr.optimize(state, &varTypes);

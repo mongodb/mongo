@@ -179,57 +179,38 @@ function getFieldPathModel() {
     return fc.constantFrom(...sampleFieldPaths);
 }
 
-function runTestWithParameter(pipeline, useExtract, numExpectedExtractStages) {
-    assert.commandWorked(
-        db.adminCommand({
-            setParameter: 1,
-            featureFlagExtractFieldPathsSbeStage: useExtract,
-        }),
-    );
-
-    const explain = db.c.explain("executionStats").aggregate(pipeline);
-    assert.eq(getEngine(explain), "sbe", "Should use SBE engine");
-
-    // Verify extract_field_paths stage exists
-    const extractStages = getSbePlanStages(explain, "extract_field_paths");
-    if (useExtract) {
-        assert.eq(
-            extractStages.length,
-            numExpectedExtractStages,
-            "Should have extract_field_paths stage(s)",
-        );
-        for (let extractStage of extractStages) {
-            assert.eq(extractStage["stage"], "extract_field_paths", "Stage name should match");
-        }
-    } else {
-        assert.eq(extractStages.length, 0, "Should not have extract_field_paths stage");
-    }
-
-    const results = db.c.aggregate(pipeline).toArray();
-    return results;
-}
-
 function run(pipeline, numExpectedExtractStages) {
     jsTest.log({"Pipeline": pipeline});
-    const resultsWithExtract = runTestWithParameter(pipeline, true, numExpectedExtractStages);
-    const resultsWithoutExtract = runTestWithParameter(pipeline, false, numExpectedExtractStages);
-    assert(resultsEq(resultsWithExtract, resultsWithoutExtract));
-}
+    assert.commandWorked(
+        db.adminCommand({setParameter: 1, internalQueryFrameworkControl: "forceClassicEngine"}),
+    );
+    const classicResults = db.c.aggregate(pipeline).toArray();
 
-const originalFrameworkControl = db.adminCommand({
-    getParameter: 1,
-    internalQueryFrameworkControl: 1,
-});
-const originalFeatureFlagExtract = db.adminCommand({
-    getParameter: 1,
-    featureFlagExtractFieldPathsSbeStage: 1,
-});
-
-try {
     assert.commandWorked(
         db.adminCommand({setParameter: 1, internalQueryFrameworkControl: "trySbeEngine"}),
     );
+    const explain = db.c.explain("executionStats").aggregate(pipeline);
+    assert.eq(getEngine(explain), "sbe", "Should use SBE engine");
 
+    const extractStages = getSbePlanStages(explain, "extract_field_paths");
+    assert.eq(
+        extractStages.length,
+        numExpectedExtractStages,
+        "Unexpected extract_field_paths count",
+    );
+    const sbeResults = db.c.aggregate(pipeline).toArray();
+    assert(resultsEq(sbeResults, classicResults), "SBE and classic results differ", {
+        pipeline,
+        sbeResults,
+        classicResults,
+    });
+}
+
+const {internalQueryFrameworkControl} = assert.commandWorked(
+    db.adminCommand({getParameter: 1, internalQueryFrameworkControl: 1}),
+);
+
+try {
     const n = 10;
     const documents = [
         ...(() => {
@@ -326,17 +307,5 @@ try {
 
     jsTest.log("All ExtractFieldPathsStage tests completed successfully!");
 } finally {
-    assert.commandWorked(
-        db.adminCommand({
-            setParameter: 1,
-            internalQueryFrameworkControl: originalFrameworkControl.internalQueryFrameworkControl,
-        }),
-    );
-    assert.commandWorked(
-        db.adminCommand({
-            setParameter: 1,
-            featureFlagExtractFieldPathsSbeStage:
-                originalFeatureFlagExtract.featureFlagExtractFieldPathsSbeStage,
-        }),
-    );
+    assert.commandWorked(db.adminCommand({setParameter: 1, internalQueryFrameworkControl}));
 }

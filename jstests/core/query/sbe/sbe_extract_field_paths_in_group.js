@@ -18,21 +18,13 @@
 import {getEngine} from "jstests/libs/query/analyze_plan.js";
 import {getSbePlanStages} from "jstests/libs/query/sbe_explain_helpers.js";
 
-const originalFrameworkControl = db.adminCommand({
-    getParameter: 1,
-    internalQueryFrameworkControl: 1,
-});
-const originalFeatureFlagExtract = db.adminCommand({
-    getParameter: 1,
-    featureFlagExtractFieldPathsSbeStage: 1,
-});
+const {internalQueryFrameworkControl} = assert.commandWorked(
+    db.adminCommand({getParameter: 1, internalQueryFrameworkControl: 1}),
+);
 
 try {
     assert.commandWorked(
         db.adminCommand({setParameter: 1, internalQueryFrameworkControl: "trySbeEngine"}),
-    );
-    assert.commandWorked(
-        db.adminCommand({setParameter: 1, featureFlagExtractFieldPathsSbeStage: true}),
     );
     db.c.deleteMany({});
     db.c.insert({_id: 0, a: {b: 1, c: 1}});
@@ -40,22 +32,11 @@ try {
     for (let pipeline of pipelines) {
         jsTest.log({"pipeline": pipeline});
         const explain = db.c.explain("executionStats").aggregate(pipeline);
+        assert.eq(getEngine(explain), "sbe", "Should use SBE engine");
         const extractStages = getSbePlanStages(explain, "extract_field_paths");
         assert.eq(extractStages.length, 1, "Should have one extract_field_paths stage");
         assert.eq(extractStages[0]["stage"], "extract_field_paths", "Stage name should match");
     }
 } finally {
-    assert.commandWorked(
-        db.adminCommand({
-            setParameter: 1,
-            internalQueryFrameworkControl: originalFrameworkControl.internalQueryFrameworkControl,
-        }),
-    );
-    assert.commandWorked(
-        db.adminCommand({
-            setParameter: 1,
-            featureFlagExtractFieldPathsSbeStage:
-                originalFeatureFlagExtract.featureFlagExtractFieldPathsSbeStage,
-        }),
-    );
+    assert.commandWorked(db.adminCommand({setParameter: 1, internalQueryFrameworkControl}));
 }

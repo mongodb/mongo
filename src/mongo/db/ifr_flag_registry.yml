@@ -47,7 +47,6 @@ release:
   featureFlagClusteredCollScanMultiRange: {}
   featureFlagCostBasedRanker: {}
   featureFlagExtensionsInsideHybridSearch: {}
-  featureFlagExtractFieldPathsSbeStage: {}
   featureFlagImprovedDepsAnalysis: {}
   featureFlagMultiPlanLimiter: {}
   featureFlagSamplingCEKeystringEstimation: {}

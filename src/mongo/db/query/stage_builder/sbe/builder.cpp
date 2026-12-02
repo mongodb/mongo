@@ -3017,7 +3017,7 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildProjectionImpl(
         expressions.push_back(plan->pathExprMap[exprPath]);
     }
     boost::optional<PlanStageReqs> extractFieldPathsReqs =
-        makeExtractFieldPathsPlanStageReqs(_state, expressions, outputs);
+        makeExtractFieldPathsPlanStageReqs(expressions, outputs);
     // Build extract field paths stage.
     if (extractFieldPathsReqs.has_value()) {
         auto [outStage, extractionOutputs] = buildExtractFieldPaths(

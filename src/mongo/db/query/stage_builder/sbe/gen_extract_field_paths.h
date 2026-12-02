@@ -8,9 +8,7 @@
 namespace mongo::stage_builder {
 
 boost::optional<PlanStageReqs> makeExtractFieldPathsPlanStageReqs(
-    StageBuilderState& state,
-    const std::vector<const Expression*>& expressions,
-    const PlanStageSlots& childStageOutputs);
+    const std::vector<const Expression*>& expressions, const PlanStageSlots& childStageOutputs);
 
 std::pair<SbStage, PlanStageSlots> buildExtractFieldPaths(
     SbStage stage,

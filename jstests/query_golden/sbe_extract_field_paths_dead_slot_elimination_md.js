@@ -64,7 +64,6 @@ describe("Extract field paths dead slot elimination", function () {
                     featureFlagSbeEfficientBoundaryMaterialization: true,
                     featureFlagSbeCompactHashAgg: false,
                     featureFlagSbeStreamingGroup: false,
-                    featureFlagExtractFieldPathsSbeStage: true,
                     featureFlagSbeBlueprintRewrites: rewrites,
                 },
                 () => {

@@ -37,16 +37,7 @@ sbe::value::Path toPath(const T& fullPath) {
 }
 
 boost::optional<PlanStageReqs> makeExtractFieldPathsPlanStageReqs(
-    StageBuilderState& state,
-    const std::vector<const Expression*>& expressions,
-    const PlanStageSlots& childStageOutputs) {
-    if (!state.ifrContext.getSavedFlagValue(feature_flags::gFeatureFlagExtractFieldPathsSbeStage)) {
-        LOGV2_DEBUG(11087205,
-                    3,
-                    "ExpressionFieldPath rejected for ExtractFieldPathsStage",
-                    "reason"_attr = "feature flag is disabled");
-        return boost::none;
-    }
+    const std::vector<const Expression*>& expressions, const PlanStageSlots& childStageOutputs) {
     if (childStageOutputs.hasBlockOutput()) {
         LOGV2_DEBUG(11087206,
                     3,
