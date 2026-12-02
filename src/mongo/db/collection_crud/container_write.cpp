@@ -10,6 +10,7 @@
 #include "mongo/db/version_context.h"
 
 #include <algorithm>
+#include <limits>
 #include <tuple>
 
 namespace mongo::container_write {
@@ -112,8 +113,10 @@ Status insert(OperationContext* opCtx,
     size_t runStart = 0;
     for (size_t i = 1; i <= keys.size(); ++i) {
         const bool finalRun = i == keys.size();
-        // Emit batched oplog entry on the final iteration, or when a non-contiguous key is found
-        if (finalRun || keys[i] != keys[i - 1] + 1) {
+        const bool contiguous = !finalRun && keys[i - 1] != std::numeric_limits<int64_t>::max() &&
+            keys[i] == keys[i - 1] + 1;
+        // Emit batched oplog entry on the final iteration, or when a non-contiguous key is found.
+        if (!contiguous) {
             opObserver->onContainerInsert(
                 opCtx, ident, keys[runStart], values.subspan(runStart, i - runStart));
             runStart = i;
