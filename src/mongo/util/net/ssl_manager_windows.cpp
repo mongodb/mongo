@@ -24,12 +24,16 @@
 #include "mongo/util/net/ssl_peer_info.h"
 #include "mongo/util/net/ssl_types.h"
 #include "mongo/util/net/ssl_util.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 #include "mongo/util/text.h"
 
+#include <algorithm>
 #include <atomic>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -298,6 +302,140 @@ public:
 };
 
 
+using SHA1Thumbprint = std::array<BYTE, 20>;
+
+/**
+ * Reference counts the intermediate CAs this process installed into the Windows per-user "CA"
+ * store, which is shared with other processes and persists across runs. Only certificates this
+ * process added are counted or deleted.
+ */
+std::mutex intermediateCAMutex;
+std::map<SHA1Thumbprint, int>& intermediateCARefCounts() {
+    static std::map<SHA1Thumbprint, int> refCounts;
+    return refCounts;
+}
+
+bool getThumbprint(PCCERT_CONTEXT pCert, SHA1Thumbprint* out) {
+    DWORD cbHash = static_cast<DWORD>(out->size());
+    return CertGetCertificateContextProperty(pCert, CERT_SHA1_HASH_PROP_ID, out->data(), &cbHash) &&
+        cbHash == out->size();
+}
+
+/**
+ * Installs one intermediate CA and records a reference in `refs`. False if it could not be
+ * installed, or is present but owned by something outside this process.
+ */
+bool installIntermediateCA(PCCERT_CONTEXT pCert, std::vector<SHA1Thumbprint>* refs) {
+    SHA1Thumbprint thumbprint{};
+    if (!getThumbprint(pCert, &thumbprint)) {
+        LOGV2_WARNING(14051000, "Could not read the thumbprint of an intermediate CA certificate");
+        return false;
+    }
+
+    if (std::find(refs->begin(), refs->end(), thumbprint) != refs->end()) {
+        return true;
+    }
+
+    std::lock_guard<std::mutex> lk(intermediateCAMutex);
+    auto& refCounts = intermediateCARefCounts();
+
+    // Opened under the lock: a handle is a snapshot, so one opened earlier could still show a
+    // certificate that releaseIntermediateCAs() has since deleted.
+    HCERTSTORE hSystemCAStore = CertOpenSystemStoreW(NULL, L"CA");
+    if (!hSystemCAStore) {
+        auto ec = lastSystemError();
+        LOGV2_WARNING(14051001,
+                      "Could not open the user CA store to install an intermediate CA certificate",
+                      "error"_attr = errorMessage(ec));
+        return false;
+    }
+    ScopeGuard closeStore([&] { CertCloseStore(hSystemCAStore, 0); });
+
+    if (auto it = refCounts.find(thumbprint); it != refCounts.end()) {
+        // Put back a certificate we own if something outside this process removed it.
+        CertAddCertificateContextToStore(hSystemCAStore, pCert, CERT_STORE_ADD_USE_EXISTING, NULL);
+        ++it->second;
+        refs->push_back(thumbprint);
+        return true;
+    }
+
+    if (!CertAddCertificateContextToStore(hSystemCAStore, pCert, CERT_STORE_ADD_NEW, NULL)) {
+        // Failed, or present but not ours. Either way take no reference: we must not delete it.
+        auto ec = lastSystemError();
+        LOGV2(14051002,
+              "Intermediate CA not added to the user CA store; this manager will not remove it",
+              "reason"_attr = errorMessage(ec));
+        return false;
+    }
+
+    refCounts.emplace(thumbprint, 1);
+    refs->push_back(thumbprint);
+    return true;
+}
+
+/**
+ * Drops `refs`, removing each certificate whose last reference has gone. Failures are logged, not
+ * discarded: a certificate left behind can change an unrelated connection's chain building.
+ */
+void releaseIntermediateCAs(std::vector<SHA1Thumbprint>* refs) {
+    if (refs->empty()) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lk(intermediateCAMutex);
+    auto& refCounts = intermediateCARefCounts();
+
+    std::vector<SHA1Thumbprint> toRemove;
+    for (const auto& thumbprint : *refs) {
+        auto it = refCounts.find(thumbprint);
+        if (it == refCounts.end()) {
+            continue;
+        }
+        if (--it->second <= 0) {
+            refCounts.erase(it);
+            toRemove.push_back(thumbprint);
+        }
+    }
+    refs->clear();
+
+    if (toRemove.empty()) {
+        return;
+    }
+
+    HCERTSTORE hSystemCAStore = CertOpenSystemStoreW(NULL, L"CA");
+    if (!hSystemCAStore) {
+        auto ec = lastSystemError();
+        LOGV2_WARNING(14051003,
+                      "Could not open the user CA store to remove intermediate CA certificates; "
+                      "they are left installed",
+                      "count"_attr = toRemove.size(),
+                      "error"_attr = errorMessage(ec));
+        return;
+    }
+
+    for (const auto& thumbprint : toRemove) {
+        CRYPT_HASH_BLOB hashBlob = {static_cast<DWORD>(thumbprint.size()),
+                                    const_cast<BYTE*>(thumbprint.data())};
+        PCCERT_CONTEXT pCert = CertFindCertificateInStore(
+            hSystemCAStore, X509_ASN_ENCODING, 0, CERT_FIND_SHA1_HASH, &hashBlob, NULL);
+        if (!pCert) {
+            LOGV2_WARNING(14051004,
+                          "An intermediate CA certificate we installed is no longer in the user CA "
+                          "store");
+            continue;
+        }
+        if (!CertDeleteCertificateFromStore(pCert)) {  // always consumes pCert
+            auto ec = lastSystemError();
+            LOGV2_WARNING(14051005,
+                          "Could not remove an intermediate CA certificate from the user CA store; "
+                          "it is left installed",
+                          "error"_attr = errorMessage(ec));
+        }
+    }
+
+    CertCloseStore(hSystemCAStore, 0);
+}
+
 class SSLManagerWindows : public SSLManagerInterface {
 public:
     explicit SSLManagerWindows(const SSLParams& params,
@@ -408,14 +546,9 @@ private:
     // Will be used if stapling is implemented.
     synchronized_value<std::weak_ptr<const SSLConnectionContext>> _ownedByContext;
 
-    // Thumbprints of intermediate CA certs we added to the Windows system "CA" store.
-    // Each entry is the CERT_SHA1_HASH_PROP_ID value: a SHA1 hash of the raw DER-encoded cert
-    // bytes, computed by Windows CryptoAPI as a content fingerprint.  This is independent of
-    // the certificate's own signature algorithm (which may be SHA256, etc.).
-    // Schannel TLS 1.3 (SCH_CREDENTIALS) only searches system stores when building the
-    // Certificate message chain, so we install intermediate CAs there and remove them on
-    // destruction.
-    std::vector<std::array<BYTE, 20>> _addedIntermediateCAThumbprints;
+    // CERT_SHA1_HASH_PROP_ID values of the intermediate CAs this manager holds a reference to in
+    // the Windows per-user "CA" store. See installIntermediateCA().
+    std::vector<SHA1Thumbprint> _intermediateCARefs;
 };
 
 GlobalInitializerRegisterer sslManagerInitializer(
@@ -507,6 +640,10 @@ SSLManagerWindows::SSLManagerWindows(const SSLParams& params,
         }
     }
 
+    // If _loadCertificates fails partway, or anything below throws, ~SSLManagerWindows never runs
+    // and its system-store installs would be left in the registry permanently.
+    ScopeGuard intermediateCAGuard([&] { releaseIntermediateCAs(&_intermediateCARefs); });
+
     uassertStatusOK(_loadCertificates(params));
 
     uassertStatusOK(initSSLContext(&_clientCred, params, ConnectionDirection::kOutgoing));
@@ -547,25 +684,12 @@ SSLManagerWindows::SSLManagerWindows(const SSLParams& params,
 
     uassertStatusOK(_initChainEngines(&_serverEngine));
     uassertStatusOK(_initChainEngines(&_clientEngine));
+
+    intermediateCAGuard.dismiss();
 }
 
 SSLManagerWindows::~SSLManagerWindows() {
-    if (_addedIntermediateCAThumbprints.empty()) {
-        return;
-    }
-    HCERTSTORE hSystemCAStore = CertOpenSystemStoreW(NULL, L"CA");
-    if (!hSystemCAStore) {
-        return;
-    }
-    for (auto& thumbprint : _addedIntermediateCAThumbprints) {
-        CRYPT_HASH_BLOB hashBlob = {20, const_cast<BYTE*>(thumbprint.data())};
-        PCCERT_CONTEXT pCert = CertFindCertificateInStore(
-            hSystemCAStore, X509_ASN_ENCODING, 0, CERT_FIND_SHA1_HASH, &hashBlob, NULL);
-        if (pCert) {
-            CertDeleteCertificateFromStore(pCert);  // consumes pCert
-        }
-    }
-    CertCloseStore(hSystemCAStore, 0);
+    releaseIntermediateCAs(&_intermediateCARefs);
 }
 
 StatusWith<UniqueCertChainEngine> initChainEngine(CERT_CHAIN_ENGINE_CONFIG* chainEngineConfig,
@@ -1548,16 +1672,9 @@ Status SSLManagerWindows::_loadCertificates(const SSLParams& params) {
     // Schannel TLS 1.3 (SCH_CREDENTIALS) only searches Windows system stores when building the
     // Certificate message chain — it ignores the cert's hCertStore even with
     // SCH_CRED_MEMORY_STORE_CERT set.  Install any intermediate CA certs (non-self-signed) into the
-    // user-level system "CA" store so Schannel can find them.  We track the SHA1 thumbprints so we
-    // can remove the certs in the destructor.
+    // user-level system "CA" store so Schannel can find them. See installIntermediateCA().
     auto addIntermediateCAsToSystemStore = [&](HCERTSTORE sourceCertStore) {
         if (!sourceCertStore) {
-            return;
-        }
-        HCERTSTORE hSystemCAStore = CertOpenSystemStoreW(NULL, L"CA");
-        if (!hSystemCAStore) {
-            LOGV2_DEBUG(
-                7998018, 2, "addIntermediateCAsToSystemStore: failed to open user CA system store");
             return;
         }
         DWORD addedCount = 0;
@@ -1578,43 +1695,22 @@ Status SSLManagerWindows::_loadCertificates(const SSLParams& params) {
                            CERT_X500_NAME_STR,
                            subjectBuf,
                            sizeof(subjectBuf));
-            PCCERT_CONTEXT pNewCert = NULL;
-            BOOL added = CertAddCertificateContextToStore(
-                hSystemCAStore, pCert, CERT_STORE_ADD_NEW, &pNewCert);
+            const bool referenced = installIntermediateCA(pCert, &_intermediateCARefs);
             LOGV2_DEBUG(7998011,
                         2,
                         "addIntermediateCAsToSystemStore: intermediate CA cert",
                         "subject"_attr = subjectBuf,
-                        "addedToSystemStore"_attr = (bool)added);
-            if (added && pNewCert) {
+                        "installedOrShared"_attr = referenced);
+            if (referenced) {
                 ++addedCount;
-                std::array<BYTE, 20> sha1{};
-                DWORD cbHash = 20;
-                if (CertGetCertificateContextProperty(
-                        pNewCert, CERT_SHA1_HASH_PROP_ID, sha1.data(), &cbHash)) {
-                    _addedIntermediateCAThumbprints.push_back(sha1);
-                }
-                CertFreeCertificateContext(pNewCert);
             }
         }
         LOGV2_DEBUG(7998019,
                     2,
                     "addIntermediateCAsToSystemStore: complete",
                     "addedCount"_attr = addedCount);
-        CertCloseStore(hSystemCAStore, 0);
     };
-    if (_pemCertificate) {
-        addIntermediateCAsToSystemStore(_pemCertificate.get()->hCertStore);
-    }
-    if (_clusterPEMCertificate) {
-        addIntermediateCAsToSystemStore(_clusterPEMCertificate.get()->hCertStore);
-    }
-
-    // The hCertStore path above only picks up certs explicitly added via addCertificatesToStore.
-    // Read ALL certs from each PEM key file directly so that any intermediate CA embedded in the
-    // key file (after the leaf cert) is also installed into the system "CA" store.  Schannel TLS
-    // 1.3 needs the intermediate CA in the system store to include it in the Certificate message.
-    auto addIntermediateCAFromPEMFile = [&](std::string_view pemFile) {
+    auto addPEMFileCertsToStore = [&](HCERTSTORE store, std::string_view pemFile) {
         if (pemFile.empty()) {
             return;
         }
@@ -1642,22 +1738,96 @@ Status SSLManagerWindows::_loadCertificates(const SSLParams& params) {
                     "addIntermediateCAFromPEMFile: parsed certs from key file",
                     "file"_attr = pemFile,
                     "count"_attr = certs.size());
-        if (certs.empty()) {
+        for (auto& cert : certs) {
+            CertAddCertificateContextToStore(
+                store, cert.get(), CERT_STORE_ADD_REPLACE_EXISTING, NULL);
+        }
+    };
+
+    // From the CA file, install only the CA certs on the chain to our own certificate, which is
+    // what Schannel sends, not the whole file: the system store is shared, so anything else would
+    // change the chain other managers send. The certificate's own hCertStore cannot be used: a
+    // context from CertCreateCertificateContext enumerates nothing from it.
+    auto addIssuingIntermediateCAsToSystemStore = [&](PCCERT_CONTEXT leaf,
+                                                      std::string_view keyFile) {
+        if (!leaf) {
+            return;
+        }
+        HCERTSTORE hPool = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, NULL, 0, NULL);
+        HCERTSTORE hChainStore = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, NULL, 0, NULL);
+        ScopeGuard closeStores([&] {
+            if (hPool) {
+                CertCloseStore(hPool, 0);
+            }
+            if (hChainStore) {
+                CertCloseStore(hChainStore, 0);
+            }
+        });
+        if (!hPool || !hChainStore) {
+            return;
+        }
+        addPEMFileCertsToStore(hPool, keyFile);
+        addPEMFileCertsToStore(hPool, sslConfig.cafile);
+
+        // Follow every issuer whose signature verifies, not just the first: a renewed or
+        // cross-signed variant can share the subject and key, and Windows picks among those found.
+        // CERT_STORE_ADD_NEW skips certificates already found, so cycles end.
+        constexpr int kMaxChainDepth = 8;
+        std::vector<PCCERT_CONTEXT> subjects{CertDuplicateCertificateContext(leaf)};
+        for (int depth = 0; depth < kMaxChainDepth && !subjects.empty(); ++depth) {
+            std::vector<PCCERT_CONTEXT> issuers;
+            for (PCCERT_CONTEXT subject : subjects) {
+                const bool selfSigned = CertCompareCertificateName(
+                    X509_ASN_ENCODING, &subject->pCertInfo->Issuer, &subject->pCertInfo->Subject);
+                PCCERT_CONTEXT issuer = nullptr;
+                while (!selfSigned &&
+                       (issuer = CertFindCertificateInStore(hPool,
+                                                            X509_ASN_ENCODING,
+                                                            0,
+                                                            CERT_FIND_SUBJECT_NAME,
+                                                            &subject->pCertInfo->Issuer,
+                                                            issuer))) {
+                    PCCERT_CONTEXT added = nullptr;
+                    if (CryptVerifyCertificateSignatureEx(NULL,
+                                                          X509_ASN_ENCODING,
+                                                          CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
+                                                          const_cast<PCERT_CONTEXT>(subject),
+                                                          CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT,
+                                                          const_cast<PCERT_CONTEXT>(issuer),
+                                                          0,
+                                                          NULL) &&
+                        CertAddCertificateContextToStore(
+                            hChainStore, issuer, CERT_STORE_ADD_NEW, &added)) {
+                        issuers.push_back(added);
+                    }
+                }
+                CertFreeCertificateContext(subject);
+            }
+            subjects = std::move(issuers);
+        }
+        for (PCCERT_CONTEXT subject : subjects) {
+            CertFreeCertificateContext(subject);
+        }
+        addIntermediateCAsToSystemStore(hChainStore);
+    };
+
+    // Read ALL certs from each PEM key file directly so that any intermediate CA embedded in the
+    // key file (after the leaf cert) is also installed into the system "CA" store.  Schannel TLS
+    // 1.3 needs the intermediate CA in the system store to include it in the Certificate message.
+    auto addIntermediateCAFromPEMFile = [&](std::string_view pemFile) {
+        if (pemFile.empty()) {
             return;
         }
         HCERTSTORE hTempStore = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, NULL, 0, NULL);
         if (!hTempStore) {
             return;
         }
-        for (auto& cert : certs) {
-            CertAddCertificateContextToStore(
-                hTempStore, cert.get(), CERT_STORE_ADD_REPLACE_EXISTING, NULL);
-        }
+        addPEMFileCertsToStore(hTempStore, pemFile);
         addIntermediateCAsToSystemStore(hTempStore);
         CertCloseStore(hTempStore, 0);
     };
+    // Not sslConfig.cafile; see above.
     addIntermediateCAFromPEMFile(sslConfig.clientPEM);
-    addIntermediateCAFromPEMFile(sslConfig.cafile);
     if (managerMode != SSLManagerMode::TransientWithOverride) {
         addIntermediateCAFromPEMFile(params.sslClusterFile);
     }
@@ -1677,6 +1847,20 @@ Status SSLManagerWindows::_loadCertificates(const SSLParams& params) {
             return swCert.getStatus();
         }
         _sslClusterCertificate = std::move(swCert.getValue());
+    }
+
+    // After the selectors are loaded: a certificate from a selector is also our own.
+    if (_pemCertificate) {
+        addIssuingIntermediateCAsToSystemStore(_pemCertificate.get(), sslConfig.clientPEM);
+    }
+    if (_clusterPEMCertificate) {
+        addIssuingIntermediateCAsToSystemStore(_clusterPEMCertificate.get(), params.sslClusterFile);
+    }
+    if (_sslCertificate) {
+        addIssuingIntermediateCAsToSystemStore(_sslCertificate.get(), {});
+    }
+    if (_sslClusterCertificate) {
+        addIssuingIntermediateCAsToSystemStore(_sslClusterCertificate.get(), {});
     }
 
     if (_sslCertificate || _sslClusterCertificate) {
@@ -2076,6 +2260,7 @@ StatusWith<std::vector<std::string>> getSubjectAlternativeNames(PCCERT_CONTEXT c
 Status validatePeerCertificate(const std::string& remoteHost,
                                PCCERT_CONTEXT cert,
                                HCERTCHAINENGINE certChainEngine,
+                               HCERTSTORE caStore,
                                bool allowInvalidCertificates,
                                bool allowInvalidHostnames,
                                bool hasCRL,
@@ -2111,17 +2296,16 @@ Status validatePeerCertificate(const std::string& remoteHost,
 
     certChainPara.dwUrlRetrievalTimeout = gTLSOCSPVerifyTimeoutSecs * 1000;
 
-    // Build a flat memory store combining all candidate intermediate CA certs from:
-    //   (a) the certs from the peer's TLS Certificate message (cert->hCertStore),
-    //   (b) the current-user "CA" store (populated with intermediate CAs at startup), and
-    //   (c) the local-machine "CA" store.
-    // This is required because CertGetCertificateChain with hExclusiveRoot set does NOT
-    // search system CA stores for intermediate certificates — it only looks in the
-    // hAdditionalStore argument and hExclusiveRoot itself.
+    // Candidate intermediates come from the peer's Certificate message, the configured CA file and
+    // the local-machine "CA" store. CertGetCertificateChain with hExclusiveRoot set searches
+    // neither hExclusiveRoot nor the system stores for intermediates, so they are passed in here.
     //
-    // We use a flat MEMORY store (not a collection store) because CertGetCertificateChain
-    // does not enumerate sibling stores when the hAdditionalStore argument is a collection
-    // store — it only searches the collection store's own in-memory contents.
+    // Not the current-user "CA" store: SSLManagerWindows installs its own intermediates there for
+    // Schannel, so reading it back would let one manager's configuration decide whether another
+    // manager's peer validates.
+    //
+    // A flat MEMORY store, not a collection store: CertGetCertificateChain does not enumerate
+    // sibling stores of a collection passed as hAdditionalStore.
     auto copyStoreToFlat = [](HCERTSTORE dst, HCERTSTORE src) -> DWORD {
         DWORD count = 0;
         for (PCCERT_CONTEXT pCert = nullptr;
@@ -2136,11 +2320,7 @@ Status validatePeerCertificate(const std::string& remoteHost,
     if (HCERTSTORE hFlatStore = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, NULL, 0, NULL)) {
         additionalStoreHolder = hFlatStore;
         DWORD fromPeer = copyStoreToFlat(hFlatStore, cert->hCertStore);
-        DWORD fromUserCA = 0;
-        if (HCERTSTORE hUserCA = CertOpenSystemStoreW(NULL, L"CA")) {
-            fromUserCA = copyStoreToFlat(hFlatStore, hUserCA);
-            CertCloseStore(hUserCA, 0);
-        }
+        DWORD fromCAFile = caStore ? copyStoreToFlat(hFlatStore, caStore) : 0;
         DWORD fromMachineCA = 0;
         if (HCERTSTORE hMachineCA =
                 CertOpenStore(CERT_STORE_PROV_SYSTEM,
@@ -2156,9 +2336,9 @@ Status validatePeerCertificate(const std::string& remoteHost,
                     2,
                     "validatePeerCertificate: flat intermediate-CA store populated",
                     "fromPeerTLSMessage"_attr = fromPeer,
-                    "fromUserCAStore"_attr = fromUserCA,
+                    "fromCAFile"_attr = fromCAFile,
                     "fromMachineCAStore"_attr = fromMachineCA,
-                    "total"_attr = fromPeer + fromUserCA + fromMachineCA);
+                    "total"_attr = fromPeer + fromCAFile + fromMachineCA);
     }
 
     auto before = Date_t::now();
@@ -2455,6 +2635,7 @@ Future<SSLPeerInfo> SSLManagerWindows::parseAndValidatePeerCertificate(
     Status validateCertMachine = validatePeerCertificate(remoteHost,
                                                          certHolder.get(),
                                                          engine->machine,
+                                                         engine->CAstore,
                                                          _allowInvalidCertificates,
                                                          _allowInvalidHostnames,
                                                          engine->hasCRL,
@@ -2465,6 +2646,7 @@ Future<SSLPeerInfo> SSLManagerWindows::parseAndValidatePeerCertificate(
         Status validateCertUser = validatePeerCertificate(remoteHost,
                                                           certHolder.get(),
                                                           engine->user,
+                                                          engine->CAstore,
                                                           _allowInvalidCertificates,
                                                           _allowInvalidHostnames,
                                                           engine->hasCRL,

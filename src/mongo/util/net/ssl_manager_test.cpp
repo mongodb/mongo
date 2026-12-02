@@ -11,6 +11,7 @@
 #include "mongo/transport/session_manager.h"
 #include "mongo/transport/transport_layer_manager.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/errno_util.h"
 #include "mongo/util/net/sock_test_utils.h"
 #include "mongo/util/net/ssl/context.hpp"
 #include "mongo/util/net/ssl/stream.hpp"
@@ -1800,6 +1801,157 @@ TEST(SSLManager, transientSSLParamsOverrideGlobalParamsTests) {
     }
 }
 
+// SSLManagerWindows installs intermediate CAs into the per-user "CA" system store, which persists
+// across processes and which Schannel searches both when sending and when validating a chain. Tests
+// whose results depend on an intermediate being absent use this to manage that store.
+//
+// Every operation opens its own handle: a handle on a registry-backed system store is a snapshot
+// taken at open time and does not see writes made through other handles.
+class UserCAStoreFixture {
+public:
+    explicit UserCAStoreFixture(const std::string& pemFile) : _pemFile(pemFile) {
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+        std::ifstream input(pemFile);
+        invariant(input.is_open());
+        const std::string pemBlock = readOnePEMBlock(input, /*includePrivateKeys=*/false);
+        invariant(!pemBlock.empty());
+
+        auto toBinary = [&](BYTE* out, DWORD* len) {
+            return CryptStringToBinaryA(pemBlock.data(),
+                                        static_cast<DWORD>(pemBlock.size()),
+                                        CRYPT_STRING_BASE64HEADER,
+                                        out,
+                                        len,
+                                        nullptr,
+                                        nullptr);
+        };
+        DWORD cbDER = 0;
+        invariant(toBinary(nullptr, &cbDER));
+        std::vector<BYTE> der(cbDER);
+        invariant(toBinary(der.data(), &cbDER));
+
+        _cert = CertCreateCertificateContext(X509_ASN_ENCODING, der.data(), cbDER);
+        invariant(_cert);
+#endif
+    }
+
+    ~UserCAStoreFixture() {
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+        CertFreeCertificateContext(_cert);
+#endif
+    }
+
+    UserCAStoreFixture(const UserCAStoreFixture&) = delete;
+    UserCAStoreFixture& operator=(const UserCAStoreFixture&) = delete;
+
+    // Removes copies another process left in the per-user store, for example a mongod, which exits
+    // without destroying its SSLManager. Fails if a copy is in the local-machine store, which a
+    // test cannot remove.
+    void removeStale() const {
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+        ASSERT_FALSE(_isIn(Store::machine().h))
+            << _pemFile << " is in the local-machine CA store; remove it to run this test";
+        if (const size_t removed = removeAll()) {
+            LOGV2_WARNING(14051006,
+                          "Removed an intermediate CA left in the per-user CA store by another "
+                          "process",
+                          "file"_attr = _pemFile,
+                          "copies"_attr = removed);
+        }
+        ASSERT_FALSE(contains()) << "could not remove a stale " << _pemFile
+                                 << " from the per-user CA store";
+#endif
+    }
+
+    void assertAbsent(std::string_view when) const {
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+        ASSERT_FALSE(contains()) << _pemFile << " is in the per-user CA store " << when
+                                 << ", so this process leaked it or another process installed it";
+#endif
+    }
+
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+    bool contains() const {
+        return _isIn(Store::user().h);
+    }
+
+    // False if the cert was already there.
+    bool add() const {
+        return CertAddCertificateContextToStore(
+                   Store::user().h, _cert, CERT_STORE_ADD_NEW, nullptr) != FALSE;
+    }
+
+    size_t removeAll() const {
+        auto store = Store::user();
+        size_t removed = 0;
+        while (PCCERT_CONTEXT found = _findIn(store.h)) {
+            if (!CertDeleteCertificateFromStore(found)) {  // always consumes `found`
+                auto ec = lastSystemError();
+                LOGV2_WARNING(14051007,
+                              "failed to delete cert from per-user CA store",
+                              "alreadyRemoved"_attr = removed,
+                              "error"_attr = errorMessage(ec));
+                break;
+            }
+            ++removed;
+        }
+        return removed;
+    }
+
+    static size_t totalCerts() {
+        auto store = Store::user();
+        size_t n = 0;
+        for (PCCERT_CONTEXT c = nullptr;
+             (c = CertEnumCertificatesInStore(store.h, c)) != nullptr;) {
+            ++n;
+        }
+        return n;
+    }
+#endif
+
+private:
+    [[maybe_unused]] std::string _pemFile;
+
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+    struct Store {
+        static Store user() {
+            return Store(CertOpenSystemStoreW(NULL, L"CA"));
+        }
+        static Store machine() {
+            return Store(CertOpenStore(CERT_STORE_PROV_SYSTEM,
+                                       0,
+                                       NULL,
+                                       CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_READONLY_FLAG,
+                                       L"CA"));
+        }
+        explicit Store(HCERTSTORE h) : h(h) {
+            invariant(h);
+        }
+        ~Store() {
+            CertCloseStore(h, 0);
+        }
+        Store(const Store&) = delete;
+        Store& operator=(const Store&) = delete;
+        HCERTSTORE h;
+    };
+
+    PCCERT_CONTEXT _findIn(HCERTSTORE store) const {
+        return CertFindCertificateInStore(
+            store, X509_ASN_ENCODING, 0, CERT_FIND_EXISTING, _cert, nullptr);
+    }
+
+    bool _isIn(HCERTSTORE store) const {
+        PCCERT_CONTEXT found = _findIn(store);
+        if (found) {
+            CertFreeCertificateContext(found);
+        }
+        return found != nullptr;
+    }
+
+    PCCERT_CONTEXT _cert = nullptr;
+#endif
+};
+
 // Tests that SSL validation can build its chain of trust given different CAFile & peer certificate
 // configurations that include intermediate CA certificates.
 // Caveats:
@@ -1887,18 +2039,187 @@ TEST(SSLManager, intermediateCATests) {
     serverParams.sslAllowInvalidHostnames = true;
     serverParams.sslCAFile = trustedCaFile;
 
+    UserCAStoreFixture intermediateA(intermediateACaFile);
+    UserCAStoreFixture intermediateB(intermediateBCaFile);
+    intermediateA.removeStale();
+    intermediateB.removeStale();
+
     for (auto& test : testCases) {
         clientParams.sslCAFile = test.clientCAFile;
         serverParams.sslPEMKeyFile = test.serverKeyFile;
 
         LOGV2(9476601, "Running test case", "test"_attr = test);
+        intermediateA.assertAbsent("before this case");
+        intermediateB.assertAbsent("before this case");
 
         SSLTestFixture tf(serverParams, clientParams);
         tf.doHandshake();
         auto result = tf.runIngressEgressValidation();
         checkValidationResults(result, /*expectIngressPass=*/true, test.clientPass);
     }
+    intermediateA.assertAbsent("after the last case");
+    intermediateB.assertAbsent("after the last case");
 }
+
+#if MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
+
+// An intermediate in the per-user "CA" system store must not change anyone's validation result.
+// That store is persistent and shared across managers, processes and runs, and SSLManagerWindows
+// installs into it because Schannel builds the Certificate message chain only from system stores.
+//
+// These tests use a client that trusts only ca.pem and a server whose key file holds only
+// server-intermediate-leaf.pem, so the client's result depends on whether intermediate-ca.pem
+// reaches it from somewhere other than the server's key file.
+
+void enableOnlyTLS13(SSLParams& params);
+
+std::unique_ptr<SSLTestFixture> makeLeafOnlyServerFixture(const std::string& serverCAFile,
+                                                          bool onlyTLS13) {
+    SSLParams clientParams;
+    clientParams.sslMode.store(::mongo::sslGlobalParams.SSLMode_requireSSL);
+    clientParams.sslAllowInvalidHostnames = true;
+    clientParams.sslPEMKeyFile = trustedClientKeyFile;
+    clientParams.sslCAFile = caFile;
+
+    SSLParams serverParams;
+    serverParams.sslMode.store(::mongo::sslGlobalParams.SSLMode_requireSSL);
+    serverParams.sslAllowInvalidHostnames = true;
+    serverParams.sslCAFile = serverCAFile;
+    serverParams.sslPEMKeyFile = intermediateALeafKeyFile;
+
+    if (onlyTLS13) {
+        enableOnlyTLS13(clientParams);
+        enableOnlyTLS13(serverParams);
+    }
+
+    return std::make_unique<SSLTestFixture>(serverParams, clientParams);
+}
+
+SSLTestFixture::IngressEgressValidationResult runLeafOnlyServerHandshake(
+    const std::string& serverCAFile = trustedCaFile, bool onlyTLS13 = false) {
+    auto tf = makeLeafOnlyServerFixture(serverCAFile, onlyTLS13);
+    tf->doHandshake();
+    return tf->runIngressEgressValidation();
+}
+
+// A dirty store, from any source, must not let the client complete a chain the server never
+// presented.
+TEST(SSLManager, intermediateCAInSystemStoreTests) {
+    UserCAStoreFixture intermediate(intermediateACaFile);
+    intermediate.removeStale();
+
+    // Handshake with the store clean, so the server's Certificate message cannot carry the
+    // intermediate: Schannel would otherwise find it there and send it.
+    auto tf = makeLeafOnlyServerFixture(trustedCaFile, /*onlyTLS13=*/false);
+    tf->doHandshake();
+
+    ASSERT_TRUE(intermediate.add()) << "could not install intermediate-ca.pem for the test";
+    ON_BLOCK_EXIT([&] { intermediate.removeAll(); });
+    ASSERT_TRUE(intermediate.contains());
+
+    auto result = tf->runIngressEgressValidation();
+
+    ASSERT_TRUE(intermediate.contains())
+        << "precondition lost: the intermediate left the per-user CA store mid-test";
+
+    checkValidationResults(result, /*expectIngressPass=*/true, /*expectEgressPass=*/false);
+}
+
+// One manager's tlsCAFile must not reach the system store, and must not change another manager's
+// validation result.
+TEST(SSLManager, intermediateCAIsolationBetweenManagersTests) {
+    UserCAStoreFixture intermediate(intermediateACaFile);
+    intermediate.removeStale();
+    ON_BLOCK_EXIT([&] { intermediate.removeAll(); });
+
+    SSLParams otherParams;
+    otherParams.sslMode.store(::mongo::sslGlobalParams.SSLMode_requireSSL);
+    otherParams.sslAllowInvalidHostnames = true;
+    otherParams.sslPEMKeyFile = trustedClientKeyFile;
+    otherParams.sslCAFile = combinePEMFiles({{intermediateACaFile}, {caFile}});
+
+    const size_t certsBefore = UserCAStoreFixture::totalCerts();
+    auto otherManager = SSLManagerInterface::create(otherParams, /*isServer=*/false);
+    // From a guard so it is still reported when an assertion below throws.
+    ON_BLOCK_EXIT([&] {
+        otherManager.reset();
+        LOGV2(14051008,
+              "per-user CA store state after dropping the manager",
+              "intermediateStillPresent"_attr = intermediate.contains());
+    });
+    ASSERT(otherManager);
+    const size_t certsAfter = UserCAStoreFixture::totalCerts();
+
+    LOGV2(14051009,
+          "per-user CA store around construction of a manager whose tlsCAFile bundles an "
+          "intermediate",
+          "certsBefore"_attr = certsBefore,
+          "certsAfter"_attr = certsAfter,
+          "intermediatePresent"_attr = intermediate.contains());
+
+    ASSERT_FALSE(intermediate.contains())
+        << "constructing a manager installed its tlsCAFile intermediate into the per-user CA store";
+    ASSERT_EQ(certsAfter, certsBefore)
+        << "constructing a manager changed the contents of the per-user CA store";
+
+    auto result = runLeafOnlyServerHandshake();
+
+    checkValidationResults(result, /*expectIngressPass=*/true, /*expectEgressPass=*/false);
+}
+
+// From its tlsCAFile a server installs, and so sends under TLS 1.3, only the intermediates that
+// issued its own certificate.
+TEST(SSLManager, intermediateCAFromServerCAFileTLS13OnlyTests) {
+    UserCAStoreFixture intermediateA(intermediateACaFile);
+    UserCAStoreFixture intermediateB(intermediateBCaFile);
+    intermediateA.removeStale();
+    intermediateB.removeStale();
+    ON_BLOCK_EXIT([&] {
+        intermediateA.removeAll();
+        intermediateB.removeAll();
+    });
+
+    {
+        auto tf = makeLeafOnlyServerFixture(
+            combinePEMFiles({{intermediateBCaFile}, {trustedCaFile}}), /*onlyTLS13=*/true);
+        ASSERT_FALSE(intermediateB.contains())
+            << "a server installed a tlsCAFile intermediate that did not issue its certificate";
+        tf->doHandshake();
+        auto result = tf->runIngressEgressValidation();
+        checkValidationResults(result, /*expectIngressPass=*/true, /*expectEgressPass=*/false);
+    }
+
+    auto result = runLeafOnlyServerHandshake(
+        combinePEMFiles({{intermediateACaFile}, {trustedCaFile}}), /*onlyTLS13=*/true);
+    checkValidationResults(result, /*expectIngressPass=*/true, /*expectEgressPass=*/true);
+}
+
+// A manager that shares an intermediate this process installed puts it back if something outside
+// the process removed it, so that it can still send it.
+TEST(SSLManager, intermediateCAReinstalledAfterExternalRemovalTests) {
+    UserCAStoreFixture intermediate(intermediateACaFile);
+    intermediate.removeStale();
+    ON_BLOCK_EXIT([&] { intermediate.removeAll(); });
+
+    SSLParams params;
+    params.sslMode.store(::mongo::sslGlobalParams.SSLMode_requireSSL);
+    params.sslAllowInvalidHostnames = true;
+    params.sslCAFile = caFile;
+    params.sslPEMKeyFile = combinePEMFiles(
+        {{intermediateALeafKeyFile, true /*includePrivKey*/}, {intermediateACaFile}});
+
+    auto first = SSLManagerInterface::create(params, /*isServer=*/true);
+    ASSERT(first);
+    ASSERT_TRUE(intermediate.contains());
+
+    ASSERT_EQ(intermediate.removeAll(), 1U);
+    auto second = SSLManagerInterface::create(params, /*isServer=*/true);
+    ASSERT(second);
+    ASSERT_TRUE(intermediate.contains())
+        << "a manager sharing an installed intermediate did not put it back after it was removed";
+}
+
+#endif  // MONGO_CONFIG_SSL_PROVIDER == MONGO_CONFIG_SSL_PROVIDER_WINDOWS
 
 // Tests that validation fails if configured CRL for the issuer of the peer certificate being
 // validated has expired.
@@ -2394,17 +2715,26 @@ TEST(SSLManager, intermediateCATestsTLS13Only) {
     serverParams.sslCAFile = trustedCaFile;
     enableOnlyTLS13(serverParams);
 
+    UserCAStoreFixture intermediateA(intermediateACaFile);
+    UserCAStoreFixture intermediateB(intermediateBCaFile);
+    intermediateA.removeStale();
+    intermediateB.removeStale();
+
     for (auto& test : testCases) {
         clientParams.sslCAFile = test.clientCAFile;
         serverParams.sslPEMKeyFile = test.serverKeyFile;
 
         LOGV2(9476805, "Running TLS1.3-only test case", "test"_attr = test);
+        intermediateA.assertAbsent("before this case");
+        intermediateB.assertAbsent("before this case");
 
         SSLTestFixture tf(serverParams, clientParams);
         tf.doHandshake();
         auto result = tf.runIngressEgressValidation();
         checkValidationResults(result, /*expectIngressPass=*/true, test.clientPass);
     }
+    intermediateA.assertAbsent("after the last case");
+    intermediateB.assertAbsent("after the last case");
 }
 
 TEST(SSLManager, expiredCRLTestTLS13Only) {
