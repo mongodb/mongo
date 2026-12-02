@@ -854,6 +854,7 @@ mongo_cc_library(
     name = "primary_only_service",
     srcs = [
         "primary_only_service.cpp",
+        "primary_only_service_execution_resource.cpp",
         "primary_only_service_op_observer.cpp",
         "primary_only_service_util.cpp",
     ],

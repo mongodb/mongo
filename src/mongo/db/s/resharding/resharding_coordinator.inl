@@ -808,7 +808,11 @@ SemiFuture<void> ReshardingCoordinator::run(std::shared_ptr<executor::ScopedTask
             _cancelableOpCtxFactory =
                 std::make_shared<HierarchicalCancelableOperationContextFactory>(
                     _ctHolder->getStepdownToken(), _markKilledExecutor);
-            return _quiesce(executor, std::move(status));
+            // All that is left is waiting out the quiesce period, so give back this operation's
+            // private executor and wait on the service's shared one. Otherwise every quiesced
+            // operation would keep its own thread pool and network interface for the whole period.
+            auto quiesceExecutor = _coordinatorService->releaseInstanceExecutor(executor);
+            return _quiesce(quiesceExecutor, std::move(status));
         })
         .semi();
 }

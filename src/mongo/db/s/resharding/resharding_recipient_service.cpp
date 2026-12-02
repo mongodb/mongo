@@ -266,6 +266,12 @@ auto ReshardingRecipientService::getThreadPoolLimits() const -> ThreadPoolLimits
                 static_cast<size_t>(resharding::gReshardingRecipientServiceMaxThreadCount)};
 }
 
+std::unique_ptr<repl::PrimaryOnlyServiceExecutionResource>
+ReshardingRecipientService::makeExecutionResource() const {
+    return std::make_unique<repl::PerInstanceExecutionResource>(
+        static_cast<size_t>(resharding::gReshardingRecipientServiceMaxThreadCount));
+}
+
 std::shared_ptr<repl::PrimaryOnlyService::Instance> ReshardingRecipientService::constructInstance(
     BSONObj initialState) {
     return std::make_shared<RecipientStateMachine>(
@@ -632,14 +638,21 @@ ExecutorFuture<void> ReshardingRecipientService::RecipientStateMachine::_finishR
 ExecutorFuture<void> ReshardingRecipientService::RecipientStateMachine::_runMandatoryCleanup(
     Status status) {
     if (_dataReplication) {
-        // We explicitly shut down and join the ReshardingDataReplication::_oplogFetcherExecutor
-        // because waiting on the _dataReplicationQuiesced future may not do this automatically if
-        // the scoped task executor was already been shut down.
+        // We explicitly shut down the ReshardingDataReplication executors because waiting on the
+        // _dataReplicationQuiesced future may not do this automatically if the scoped task
+        // executor was already shut down.
         _dataReplication->shutdown();
-        _dataReplication->join();
     }
 
     return _dataReplicationQuiesced.thenRunOn(_recipientService->getInstanceCleanupExecutor())
+        .onCompletion([this, self = shared_from_this()](Status dataReplicationStatus) {
+            if (_dataReplication) {
+                // Only call join after _dataReplicationQuiesced is ready
+                // to avoid blocking the cleanup executor.
+                _dataReplication->join();
+            }
+            return dataReplicationStatus;
+        })
         .then([this, self = shared_from_this()] {
             if (_changeStreamsMonitor) {
                 LOGV2(9858304, "Waiting for the change streams monitor to clean up");

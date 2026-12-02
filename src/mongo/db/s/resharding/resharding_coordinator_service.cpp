@@ -36,6 +36,12 @@ auto ReshardingCoordinatorService::getThreadPoolLimits() const -> ThreadPoolLimi
                 static_cast<size_t>(resharding::gReshardingCoordinatorServiceMaxThreadCount)};
 }
 
+std::unique_ptr<repl::PrimaryOnlyServiceExecutionResource>
+ReshardingCoordinatorService::makeExecutionResource() const {
+    return std::make_unique<repl::PerInstanceExecutionResource>(
+        static_cast<size_t>(resharding::gReshardingCoordinatorServiceMaxThreadCount));
+}
+
 namespace {
 
 bool hasAlreadyCompleted(const ReshardingCoordinator& instance) {

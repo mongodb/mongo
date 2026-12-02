@@ -10,6 +10,7 @@
 #include "mongo/db/client.h"
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/query/find_command.h"
+#include "mongo/db/repl/primary_only_service_execution_resource.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
 #include "mongo/db/repl/replica_set_aware_service.h"
 #include "mongo/db/repl/replication_coordinator.h"
@@ -24,6 +25,7 @@
 #include "mongo/platform/compiler.h"
 #include "mongo/rpc/metadata/egress_metadata_hook_list.h"
 #include "mongo/rpc/metadata/metadata_hook.h"
+#include "mongo/stdx/thread.h"
 #include "mongo/util/concurrency/thread_pool.h"
 #include "mongo/util/decorable.h"
 #include "mongo/util/future_impl.h"
@@ -34,6 +36,7 @@
 #include "mongo/util/timer.h"
 
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <tuple>
@@ -323,41 +326,46 @@ void PrimaryOnlyService::unregisterOpCtx(OperationContext* opCtx) {
 
 std::shared_ptr<executor::TaskExecutor> PrimaryOnlyService::getInstanceCleanupExecutor() const {
     invariant(_getHasExecutor());
-    return _executor;
+    return _resource->getBaseExecutor();
+}
+
+std::shared_ptr<executor::ScopedTaskExecutor> PrimaryOnlyService::releaseInstanceExecutor(
+    std::shared_ptr<executor::ScopedTaskExecutor> instanceExecutor) const {
+    invariant(_getHasExecutor());
+    return _resource->releaseInstanceExecutor(std::move(instanceExecutor));
+}
+
+std::unique_ptr<PrimaryOnlyServiceExecutionResource> PrimaryOnlyService::makeExecutionResource()
+    const {
+    return std::make_unique<SinglePoolExecutionResource>();
 }
 
 void PrimaryOnlyService::startup(OperationContext* opCtx) {
     auto serviceName = getServiceName();
     auto limits = getThreadPoolLimits();
-    auto hookList = std::make_unique<rpc::EgressMetadataHookList>();
-    hookList->addHook(std::make_unique<rpc::VectorClockMetadataHook>(opCtx->getServiceContext()));
 
     std::lock_guard lk(_mutex);
     if (_state == State::kShutdown) {
         return;
     }
 
-    _executor = executor::ThreadPoolTaskExecutor::create(
-        ThreadPool::make({
-            .poolName = fmt::format("{}ThreadPool", serviceName),
-            .threadNamePrefix = fmt::format("{}-", serviceName),
-            .minThreads = limits.minThreads,
-            .maxThreads = limits.maxThreads,
-            .maxIdleThreadAge = limits.maxIdleThreadAge,
-            .onCreateThread =
-                [this](const std::string& threadName) {
-                    Client::initThread(threadName, getGlobalServiceContext()->getService());
-                    auto client = Client::getCurrent();
-                    AuthorizationSession::get(*client)->grantInternalAuthorization();
-                    // Associate this Client with this PrimaryOnlyService
-                    primaryOnlyServiceStateForClient(client).primaryOnlyService = this;
-                },
-        }),
-        executor::makeNetworkInterface(fmt::format("{}Network", serviceName),
-                                       {.metadataHook = std::move(hookList)}));
+    _resource = makeExecutionResource();
+    _resource->startup({
+        .serviceContext = opCtx->getServiceContext(),
+        .serviceName = std::string(serviceName),
+        .minThreads = limits.minThreads,
+        .maxThreads = limits.maxThreads,
+        .maxIdleThreadAge = limits.maxIdleThreadAge,
+        .onCreateThread =
+            [this](const std::string& threadName) {
+                Client::initThread(threadName, getGlobalServiceContext()->getService());
+                auto client = Client::getCurrent();
+                AuthorizationSession::get(*client)->grantInternalAuthorization();
+                // Associate this Client with this PrimaryOnlyService.
+                primaryOnlyServiceStateForClient(client).primaryOnlyService = this;
+            },
+    });
     _setHasExecutor(lk);
-
-    _executor->startup();
 }
 
 void PrimaryOnlyService::onStepUp(const OpTime& stepUpOpTime) {
@@ -415,8 +423,8 @@ void PrimaryOnlyService::_doStepUp(long long newTerm,
                                    bool clearTestModeOnCompletion) {
     SimpleBSONObjUnorderedMap<ActiveInstance> savedInstances;
     invariant(_getHasExecutor());
-    auto newThenOldScopedExecutor =
-        std::make_shared<executor::ScopedTaskExecutor>(_executor, kExecutorShutdownStatus);
+    auto newThenOldScopedExecutor = std::make_shared<executor::ScopedTaskExecutor>(
+        _resource->getBaseExecutor(), kExecutorShutdownStatus);
 
     std::unique_lock lk(_mutex);
 
@@ -428,6 +436,7 @@ void PrimaryOnlyService::_doStepUp(long long newTerm,
     _setState(State::kRebuilding, lk);
     _source = CancellationSource();
 
+    _resource->onStepUp();
     // Install a new executor, while moving the old one into 'newThenOldScopedExecutor' so it
     // can be accessed outside of _mutex.
     using std::swap;
@@ -451,6 +460,8 @@ void PrimaryOnlyService::_doStepUp(long long newTerm,
     for (auto& instance : savedInstances) {
         instance.second.waitForCompletion();
     }
+
+    _resource->joinInstances();
 
     savedInstances.clear();
     newThenOldScopedExecutor.reset();
@@ -541,6 +552,10 @@ void PrimaryOnlyService::_interruptInstances(WithLock, Status status) {
         (*_scopedExecutor)->shutdown();
     }
 
+    if (_getHasExecutor()) {
+        _resource->onStepDown();
+    }
+
     for (auto& [instanceId, instance] : _activeInstances) {
         instance.interrupt(status);
     }
@@ -619,8 +634,7 @@ void PrimaryOnlyService::shutdown() {
     }
 
     if (hasExecutor) {
-        _executor->shutdown();
-        _executor->join();
+        _resource->shutdown();
     }
     savedInstances.clear();
 }
@@ -869,13 +883,16 @@ void PrimaryOnlyService::_rebuildInstances(long long term) {
 std::shared_ptr<PrimaryOnlyService::Instance> PrimaryOnlyService::_insertNewInstance(
     WithLock wl, std::shared_ptr<Instance> instance, InstanceID instanceID) {
     CancellationSource instanceSource(_source.token());
+    const auto runId = _nextInstanceRunId++;
     auto runCompleteFuture =
         ExecutorFuture<void>(**_scopedExecutor)
-            .then([serviceName = getServiceName(),
+            .then([this,
+                   serviceName = getServiceName(),
                    instance,
                    scopedExecutor = _scopedExecutor,
                    token = instanceSource.token(),
-                   instanceID]() mutable {
+                   instanceID,
+                   runId]() mutable {
                 LOGV2_DEBUG(5123002,
                             3,
                             "Starting instance of PrimaryOnlyService",
@@ -883,7 +900,10 @@ std::shared_ptr<PrimaryOnlyService::Instance> PrimaryOnlyService::_insertNewInst
                             "instanceID"_attr = instanceID);
 
                 PrimaryOnlyServiceHangBeforeRunningInstance.pauseWhileSet();
-                return instance->run(std::move(scopedExecutor), token);
+                auto instanceExecutor =
+                    _resource->getInstanceExecutor(runId, std::move(scopedExecutor));
+                return _resource->wrapInstanceRun(
+                    runId, instance->run(std::move(instanceExecutor), token));
             })
             // TODO SERVER-61717 remove this error handler once instance are automatically released
             // at the end of run()

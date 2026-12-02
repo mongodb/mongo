@@ -51,6 +51,8 @@ export var ReshardingTest = class {
         configShard: configShard = false,
         wiredTigerConcurrentWriteTransactions: wiredTigerConcurrentWriteTransactions = undefined,
         reshardingOplogBatchTaskCount: reshardingOplogBatchTaskCount = undefined,
+        reshardingRecipientServiceMaxThreadCount:
+            reshardingRecipientServiceMaxThreadCount = undefined,
         ttlMonitorSleepSecs: ttlMonitorSleepSecs = undefined,
         initiateWithDefaultElectionTimeout: initiateWithDefaultElectionTimeout = false,
     } = {}) {
@@ -88,6 +90,7 @@ export var ReshardingTest = class {
         this._configShard = configShard || jsTestOptions().configShard;
         this._wiredTigerConcurrentWriteTransactions = wiredTigerConcurrentWriteTransactions;
         this._reshardingOplogBatchTaskCount = reshardingOplogBatchTaskCount;
+        this._reshardingRecipientServiceMaxThreadCount = reshardingRecipientServiceMaxThreadCount;
         this._ttlMonitorSleepSecs = ttlMonitorSleepSecs;
         this._initiateWithDefaultElectionTimeout = initiateWithDefaultElectionTimeout;
         /** @private */
@@ -236,6 +239,11 @@ export var ReshardingTest = class {
 
         if (this._ttlMonitorSleepSecs !== undefined) {
             rsOptions.setParameter.ttlMonitorSleepSecs = this._ttlMonitorSleepSecs;
+        }
+
+        if (this._reshardingRecipientServiceMaxThreadCount !== undefined) {
+            rsOptions.setParameter.reshardingRecipientServiceMaxThreadCount =
+                this._reshardingRecipientServiceMaxThreadCount;
         }
 
         this._st = new ShardingTest({

@@ -144,4 +144,70 @@ describe("concurrent resharding operations on different namespaces in the same d
         assert.docEq({newKey: 1}, configColl.findOne({_id: reshardNs}).key);
         this.assertMoved(moveNs);
     });
+
+    it("allows the maximum number of concurrent reshardCollection operations to complete", () => {
+        const configPrimary = this.st.configRS.getPrimary();
+        const maxThreadCount = assert.commandWorked(
+            configPrimary.adminCommand({
+                getParameter: 1,
+                reshardingCoordinatorServiceMaxThreadCount: 1,
+            }),
+        ).reshardingCoordinatorServiceMaxThreadCount;
+        // TODO SERVER-138298: This will just be a call to get the cluster parameter.
+        const maxConcurrentReshardings = Math.max(1, Math.floor((maxThreadCount - 1) / 3));
+        jsTest.log.info("Running the maximum number of concurrent reshardings", {
+            maxThreadCount,
+            maxConcurrentReshardings,
+        });
+
+        const nsList = [];
+        const threads = [];
+        for (let i = 0; i < maxConcurrentReshardings; i++) {
+            const newKeyField = `maxNewKey${i}`;
+            const ns = this.makeShardedColl(`maxReshardColl${i}`, newKeyField);
+            nsList.push(ns);
+            threads.push(new Thread(runReshardCollection, this.st.s.host, ns, newKeyField));
+        }
+
+        const pauseBeforeCloningFp = configureFailPoint(
+            configPrimary,
+            "reshardingPauseCoordinatorBeforeCloning",
+        );
+        try {
+            threads.forEach((thread) => thread.start());
+
+            pauseBeforeCloningFp.wait({timesEntered: maxConcurrentReshardings});
+
+            const activeOps = this.st.s
+                .getDB("config")
+                .reshardingOperations.find({ns: {$in: nsList}})
+                .toArray();
+            assert.eq(
+                maxConcurrentReshardings,
+                activeOps.length,
+                "Expected all coordinators to be active",
+                {
+                    activeOps,
+                },
+            );
+        } finally {
+            pauseBeforeCloningFp.off();
+        }
+
+        threads.forEach((thread) => thread.join());
+        threads.forEach((thread) => assert.commandWorked(thread.returnData()));
+
+        const configColl = this.st.s.getDB("config").collections;
+        nsList.forEach((ns, i) => {
+            assert.docEq({[`maxNewKey${i}`]: 1}, configColl.findOne({_id: ns}).key, {ns});
+            assert.eq(100, this.st.s.getCollection(ns).countDocuments({}), {ns});
+        });
+        assert.eq(
+            0,
+            this.st.s
+                .getDB("config")
+                .reshardingOperations.find({ns: {$in: nsList}})
+                .itcount(),
+        );
+    });
 });

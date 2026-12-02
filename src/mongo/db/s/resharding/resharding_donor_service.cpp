@@ -266,6 +266,12 @@ auto ReshardingDonorService::getThreadPoolLimits() const -> ThreadPoolLimits {
     return {.maxThreads = static_cast<size_t>(resharding::gReshardingDonorServiceMaxThreadCount)};
 }
 
+std::unique_ptr<repl::PrimaryOnlyServiceExecutionResource>
+ReshardingDonorService::makeExecutionResource() const {
+    return std::make_unique<repl::PerInstanceExecutionResource>(
+        static_cast<size_t>(resharding::gReshardingDonorServiceMaxThreadCount));
+}
+
 std::shared_ptr<repl::PrimaryOnlyService::Instance> ReshardingDonorService::constructInstance(
     BSONObj initialState) {
     return std::make_shared<DonorStateMachine>(

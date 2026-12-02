@@ -19,6 +19,7 @@
 #include "mongo/executor/network_connection_hook.h"
 #include "mongo/executor/network_interface_factory.h"
 #include "mongo/executor/thread_pool_task_executor.h"
+#include "mongo/platform/atomic.h"
 #include "mongo/platform/compiler.h"
 #include "mongo/rpc/get_status_from_command_result.h"
 #include "mongo/rpc/metadata/egress_metadata_hook_list.h"
@@ -32,6 +33,7 @@
 #include "mongo/util/future.h"
 #include "mongo/util/future_impl.h"
 #include "mongo/util/future_util.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/time_support.h"
 
 #include <functional>
@@ -62,6 +64,7 @@ MONGO_FAIL_POINT_DEFINE(TestServiceHangDuringCompletion);
 MONGO_FAIL_POINT_DEFINE(TestServiceHangBeforeMakingOpCtx);
 MONGO_FAIL_POINT_DEFINE(TestServiceHangAfterMakingOpCtx);
 MONGO_FAIL_POINT_DEFINE(TestServiceFailRebuildService);
+MONGO_FAIL_POINT_DEFINE(TestServiceHangInDetachedInstanceTask);
 }  // namespace
 
 class TestService final : public PrimaryOnlyService {
@@ -73,8 +76,16 @@ public:
         kDone = 3,
     };
 
-    explicit TestService(ServiceContext* serviceContext) : PrimaryOnlyService(serviceContext) {}
+    explicit TestService(ServiceContext* serviceContext, bool perInstanceExecutor = false)
+        : PrimaryOnlyService(serviceContext), _perInstanceExecutor(perInstanceExecutor) {}
     ~TestService() override = default;
+
+    std::unique_ptr<PrimaryOnlyServiceExecutionResource> makeExecutionResource() const override {
+        if (_perInstanceExecutor) {
+            return std::make_unique<PerInstanceExecutionResource>(2);
+        }
+        return PrimaryOnlyService::makeExecutionResource();
+    }
 
     std::string_view getServiceName() const override {
         return kTestServiceName;
@@ -111,6 +122,18 @@ public:
                              const CancellationToken& token) noexcept override {
             if (MONGO_unlikely(TestServiceHangDuringInitialization.shouldFail())) {
                 TestServiceHangDuringInitialization.pauseWhileSet();
+            }
+
+            bool runDetachedTask;
+            {
+                std::lock_guard lk(_mutex);
+                _runExecutor = executor;
+                runDetachedTask = _stateDoc.getBoolField("detachedTask");
+            }
+            if (runDetachedTask) {
+                ExecutorFuture<void>(**executor)
+                    .then([] { TestServiceHangInDetachedInstanceTask.pauseWhileSet(); })
+                    .getAsync([](Status) {});
             }
 
             auto cancelLogicFinishedRunning =
@@ -219,6 +242,11 @@ public:
             return _completionPromise.getFuture();
         }
 
+        std::shared_ptr<executor::ScopedTaskExecutor> getRunExecutor() {
+            std::lock_guard lk(_mutex);
+            return _runExecutor.lock();
+        }
+
     private:
         void _runOnce(State sourceState, State targetState) {
             std::unique_lock lk(_mutex);
@@ -279,10 +307,13 @@ public:
         // set only if doing a write to the state document throws an exception.
         SharedPromise<void> _documentWriteException;
         std::mutex _mutex;
+        std::weak_ptr<executor::ScopedTaskExecutor> _runExecutor;
         const TestService* const _service;
     };
 
 private:
+    const bool _perInstanceExecutor;
+
     ExecutorFuture<void> _rebuildService(std::shared_ptr<executor::ScopedTaskExecutor> executor,
                                          const CancellationToken& token) override {
         if (TestServiceFailRebuildService.shouldFail()) {
@@ -1112,6 +1143,196 @@ TEST_F(PrimaryOnlyServiceTest, OpCtxInterruptedByShutdown) {
     ASSERT_EQ(ErrorCodes::Interrupted, instance->getCompletionFuture().getNoThrow());
     ASSERT_EQ(ErrorCodes::InterruptedAtShutdown,
               instance->getDocumentWriteException().getNoThrow());
+}
+
+class PerInstanceExecutorPrimaryOnlyServiceTest : public PrimaryOnlyServiceTest {
+public:
+    std::unique_ptr<repl::PrimaryOnlyService> makeService(ServiceContext* serviceContext) override {
+        return std::make_unique<TestService>(serviceContext, true);
+    }
+
+    size_t countInstanceExecutorThreads() {
+        size_t count = 0;
+        for (ServiceContext::LockedClientsCursor cursor(getServiceContext());
+             Client* client = cursor.next();) {
+            if (std::string_view(client->desc()).starts_with("TestServiceInstance-")) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    void waitUntilNoInstanceExecutorThreads() {
+        const auto deadline = Date_t::now() + Seconds(10);
+        while (countInstanceExecutorThreads() != 0) {
+            ASSERT_LT(Date_t::now(), deadline);
+            sleepmillis(50);
+        }
+    }
+};
+
+TEST_F(PerInstanceExecutorPrimaryOnlyServiceTest,
+       InstanceRunsOnItsOwnPoolAndReleasesItOnCompletion) {
+    auto timesEntered = TestServiceHangAfterMakingOpCtx.setMode(FailPoint::alwaysOn);
+
+    auto opCtx = makeOperationContext();
+    auto instance =
+        TestService::Instance::getOrCreate(opCtx.get(), _service, BSON("_id" << 0 << "state" << 0));
+    TestServiceHangAfterMakingOpCtx.waitForTimesEntered(timesEntered + 1);
+    ASSERT_GT(countInstanceExecutorThreads(), 0u);
+
+    TestServiceHangAfterMakingOpCtx.setMode(FailPoint::off);
+    instance->getCompletionFuture().get();
+    waitUntilNoInstanceExecutorThreads();
+}
+
+TEST_F(PerInstanceExecutorPrimaryOnlyServiceTest, InstancePoolReleasedAfterStepdown) {
+    auto timesEntered = TestServiceHangAfterMakingOpCtx.setMode(FailPoint::alwaysOn);
+
+    auto opCtx = makeOperationContext();
+    auto instance =
+        TestService::Instance::getOrCreate(opCtx.get(), _service, BSON("_id" << 0 << "state" << 0));
+    TestServiceHangAfterMakingOpCtx.waitForTimesEntered(timesEntered + 1);
+    ASSERT_GT(countInstanceExecutorThreads(), 0u);
+
+    stepDown();
+    ASSERT_EQ(ErrorCodes::Interrupted, instance->getCompletionFuture().getNoThrow());
+    TestServiceHangAfterMakingOpCtx.setMode(FailPoint::off);
+    waitUntilNoInstanceExecutorThreads();
+}
+
+TEST_F(PerInstanceExecutorPrimaryOnlyServiceTest,
+       ReleasedInstanceAndReplacementWithSameIdGetSeparateExecutors) {
+    auto timesEntered = TestServiceHangDuringStateOne.setMode(FailPoint::alwaysOn);
+
+    auto opCtx = makeOperationContext();
+    auto original =
+        TestService::Instance::getOrCreate(opCtx.get(), _service, BSON("_id" << 0 << "state" << 0));
+    TestServiceHangDuringStateOne.waitForTimesEntered(timesEntered + 1);
+
+    _service->releaseInstance(BSON("_id" << 0), Status::OK());
+    auto replacement =
+        TestService::Instance::getOrCreate(opCtx.get(), _service, BSON("_id" << 0 << "state" << 0));
+    ASSERT_TRUE(original != replacement);
+
+    auto originalExecutor = original->getRunExecutor();
+    ASSERT(originalExecutor);
+    auto replacementExecutor = replacement->getRunExecutor();
+    const auto deadline = Date_t::now() + Seconds(10);
+    while (!replacementExecutor) {
+        ASSERT_LT(Date_t::now(), deadline);
+        sleepmillis(10);
+        replacementExecutor = replacement->getRunExecutor();
+    }
+    ASSERT_TRUE(originalExecutor != replacementExecutor);
+
+    TestServiceHangDuringStateOne.setMode(FailPoint::off);
+    original->getCompletionFuture().get();
+    replacement->getCompletionFuture().get();
+    waitUntilNoInstanceExecutorThreads();
+}
+
+TEST_F(PerInstanceExecutorPrimaryOnlyServiceTest,
+       InstanceExecutorRequestedAfterStepUpByShutDownServiceExecutorIsShutDown) {
+    PerInstanceExecutionResource resource(1);
+    resource.startup(
+        {getServiceContext(), "TestResource", 0, 1, Milliseconds(30000), [](const std::string&) {
+         }});
+    ScopeGuard shutdownResource([&] { resource.shutdown(); });
+
+    resource.onStepUp();
+    auto serviceExecutor = std::make_shared<executor::ScopedTaskExecutor>(
+        resource.getBaseExecutor(),
+        Status(ErrorCodes::CallbackCanceled, "service executor shut down"));
+    (*serviceExecutor)->shutdown();
+
+    auto instanceExecutor = resource.getInstanceExecutor(0, serviceExecutor);
+    ASSERT_TRUE((*instanceExecutor)->isShuttingDown());
+
+    resource.wrapInstanceRun(0, SemiFuture<void>::makeReady()).get();
+}
+
+TEST_F(PerInstanceExecutorPrimaryOnlyServiceTest, StepUpWaitsForReleasedInstanceExecutorTeardown) {
+    auto timesEntered = TestServiceHangInDetachedInstanceTask.setMode(FailPoint::alwaysOn);
+
+    auto opCtx = makeOperationContext();
+    auto instance = TestService::Instance::getOrCreate(
+        opCtx.get(), _service, BSON("_id" << 0 << "state" << 0 << "detachedTask" << true));
+    TestServiceHangInDetachedInstanceTask.waitForTimesEntered(timesEntered + 1);
+    instance->getCompletionFuture().get();
+    _service->releaseInstance(BSON("_id" << 0), Status::OK());
+
+    auto runExecutor = instance->getRunExecutor();
+    ASSERT(runExecutor);
+    const auto deadline = Date_t::now() + Seconds(10);
+    while (!(*runExecutor)->isShuttingDown()) {
+        ASSERT_LT(Date_t::now(), deadline);
+        sleepmillis(10);
+    }
+    runExecutor.reset();
+
+    stepDown();
+
+    Atomic<bool> stepUpFinished{false};
+    stdx::thread stepUpThread([&] {
+        ThreadClient tc("StepUpThread", getServiceContext()->getService());
+        stepUp();
+        stepUpFinished.store(true);
+    });
+    ScopeGuard joinStepUpThread([&] {
+        TestServiceHangInDetachedInstanceTask.setMode(FailPoint::off);
+        if (stepUpThread.joinable()) {
+            stepUpThread.join();
+        }
+    });
+
+    sleepmillis(200);
+    ASSERT_FALSE(stepUpFinished.load());
+
+    TestServiceHangInDetachedInstanceTask.setMode(FailPoint::off);
+    stepUpThread.join();
+    ASSERT_TRUE(stepUpFinished.load());
+    waitUntilNoInstanceExecutorThreads();
+}
+
+TEST_F(PerInstanceExecutorPrimaryOnlyServiceTest, ShutdownWaitsForInFlightInstanceTeardown) {
+    auto timesEntered = TestServiceHangInDetachedInstanceTask.setMode(FailPoint::alwaysOn);
+
+    auto opCtx = makeOperationContext();
+    auto instance = TestService::Instance::getOrCreate(
+        opCtx.get(), _service, BSON("_id" << 0 << "state" << 0 << "detachedTask" << true));
+    TestServiceHangInDetachedInstanceTask.waitForTimesEntered(timesEntered + 1);
+    instance->getCompletionFuture().get();
+
+    auto runExecutor = instance->getRunExecutor();
+    ASSERT(runExecutor);
+    const auto deadline = Date_t::now() + Seconds(10);
+    while (!(*runExecutor)->isShuttingDown()) {
+        ASSERT_LT(Date_t::now(), deadline);
+        sleepmillis(10);
+    }
+    runExecutor.reset();
+
+    Atomic<bool> shutdownFinished{false};
+    stdx::thread shutdownThread([&] {
+        ThreadClient tc("ShutdownThread", getServiceContext()->getService());
+        shutdown();
+        shutdownFinished.store(true);
+    });
+    ScopeGuard joinShutdownThread([&] {
+        TestServiceHangInDetachedInstanceTask.setMode(FailPoint::off);
+        if (shutdownThread.joinable()) {
+            shutdownThread.join();
+        }
+    });
+
+    sleepmillis(200);
+    ASSERT_FALSE(shutdownFinished.load());
+
+    TestServiceHangInDetachedInstanceTask.setMode(FailPoint::off);
+    shutdownThread.join();
+    ASSERT_TRUE(shutdownFinished.load());
+    waitUntilNoInstanceExecutorThreads();
 }
 
 TEST_F(PrimaryOnlyServiceTest, ReportCurOpInfo) {

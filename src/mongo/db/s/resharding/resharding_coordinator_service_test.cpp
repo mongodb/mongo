@@ -30,6 +30,7 @@
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/concurrency/thread_pool.h"
 #include "mongo/util/duration.h"
 #include "mongo/util/fail_point.h"
 
@@ -356,6 +357,27 @@ public:
                 CoordinatorStateEnum::kApplying,
                 CoordinatorStateEnum::kBlockingWrites,
                 CoordinatorStateEnum::kCommitting};
+    }
+
+    size_t countInstanceExecutorThreads() {
+        size_t count = 0;
+        for (ServiceContext::LockedClientsCursor cursor(getServiceContext());
+             Client* client = cursor.next();) {
+            if (std::string_view(client->desc())
+                    .starts_with("ReshardingCoordinatorServiceInstance-")) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    void waitUntilNoInstanceExecutorThreads() {
+        // Pick a deadline for teardown well under the idle expiration timeout.
+        const auto deadline = Date_t::now() + ThreadPool::Options{}.maxIdleThreadAge / 2;
+        while (countInstanceExecutorThreads() != 0) {
+            ASSERT_LT(Date_t::now(), deadline);
+            sleepmillis(50);
+        }
     }
 
     void runReshardingToCompletion() {
@@ -1454,6 +1476,33 @@ TEST_F(ReshardingCoordinatorServiceConcurrentReshardingTest,
 
     startParkedReshardingOn(collectionNss(maxConcurrentReshardings));
     abortAllParkedAndWait();
+}
+
+TEST_F(ReshardingCoordinatorServiceTest, InstanceExecutorThreadsAreReleasedWhileQuiescing) {
+    unittest::ServerParameterGuard quiescePeriodMillis{"reshardingCoordinatorQuiescePeriodMillis",
+                                                       kOneDayMillis.count()};
+
+    auto opCtx = operationContext();
+    auto reshardingOptions = makeDefaultReshardingOptions();
+    reshardingOptions.userReshardingUUID = UUID::gen();
+    auto coordinator = initializeAndGetCoordinator(_reshardingUUID,
+                                                   _originalNss,
+                                                   _tempNss,
+                                                   _newShardKey,
+                                                   _originalUUID,
+                                                   _oldShardKey,
+                                                   reshardingOptions);
+
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kPreparingToDonate);
+    makeDonorsReadyToDonateWithAssert(opCtx);
+    waitUntilCommittedCoordinatorDocReach(opCtx, CoordinatorStateEnum::kCloning);
+
+    coordinator->abort({resharding::kUserAbortReason, resharding::AbortType::kAbortWithQuiesce});
+    ASSERT_EQ(coordinator->getCompletionFuture().getNoThrow(),
+              ErrorCodes::ReshardCollectionAborted);
+
+    waitUntilNoInstanceExecutorThreads();
+    ASSERT_FALSE(coordinator->getQuiescePeriodFinishedFuture().isReady());
 }
 
 TEST_F(ReshardingCoordinatorServiceTest, QuiescedInstanceRebuiltOnStepUpDoesNotConflict) {

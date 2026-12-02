@@ -12,7 +12,9 @@ imports:
 
 server_parameters:
     reshardingCoordinatorServiceMaxThreadCount:
-        description: The max number of threads in the resharding coordinator's thread pool.
+        description: >-
+            The max number of threads in each resharding coordinator operation's thread pool, and
+            also in the resharding coordinator service's shared PrimaryOnlyService thread pool.
         set_at: startup
         cpp_vartype: int
         cpp_varname: gReshardingCoordinatorServiceMaxThreadCount
@@ -24,7 +26,9 @@ server_parameters:
         redact: false
 
     reshardingDonorServiceMaxThreadCount:
-        description: The max number of threads in the resharding donor's thread pool.
+        description: >-
+            The max number of threads in the resharding donor operation's thread pool, and also in
+            the resharding donor service's shared PrimaryOnlyService thread pool.
         set_at: startup
         cpp_vartype: int
         cpp_varname: gReshardingDonorServiceMaxThreadCount
@@ -36,7 +40,9 @@ server_parameters:
         redact: false
 
     reshardingRecipientServiceMaxThreadCount:
-        description: The max number of threads in the resharding recipient's thread pool.
+        description: >-
+            The max number of threads in the resharding recipient operation's thread pool, and also
+            in the resharding recipient service's shared PrimaryOnlyService thread pool.
         set_at: startup
         cpp_vartype: int
         cpp_varname: gReshardingRecipientServiceMaxThreadCount

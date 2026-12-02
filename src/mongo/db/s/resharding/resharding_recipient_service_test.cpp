@@ -56,6 +56,7 @@
 #include "mongo/executor/task_executor.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/logv2/log.h"
+#include "mongo/platform/atomic.h"
 #include "mongo/platform/random.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
@@ -64,6 +65,7 @@
 #include "mongo/util/clock_source.h"
 #include "mongo/util/fail_point.h"
 #include "mongo/util/functional.h"
+#include "mongo/util/future.h"
 #include "mongo/util/uuid.h"
 
 #include <initializer_list>
@@ -175,6 +177,48 @@ public:
     void shutdown() override {}
 
     void join() override {}
+};
+
+struct CleanupExecutorDependentState {
+    std::shared_ptr<executor::TaskExecutor> cleanupExecutor;
+    Atomic<int> pendingCleanupWork{0};
+    Atomic<bool> quiescedFulfilled{false};
+    SharedPromise<void> quiesced;
+    SharedPromise<bool> joinedWithCleanupWorkPending;
+};
+
+class CleanupExecutorDependentDataReplication : public DataReplicationForTest {
+public:
+    explicit CleanupExecutorDependentDataReplication(
+        std::shared_ptr<CleanupExecutorDependentState> state)
+        : _state(std::move(state)) {}
+
+    SemiFuture<void> runUntilStrictlyConsistent(
+        std::shared_ptr<executor::TaskExecutor> executor,
+        std::shared_ptr<executor::TaskExecutor> cleanupExecutor,
+        CancellationToken cancelToken,
+        std::shared_ptr<HierarchicalCancelableOperationContextFactory> opCtxFactory,
+        const mongo::Date_t& startConfigTxnCloneTime) override {
+        _state->cleanupExecutor = std::move(cleanupExecutor);
+        return _state->quiesced.getFuture().semi();
+    }
+
+    void shutdown() override {
+        _state->pendingCleanupWork.fetchAndAdd(1);
+        ExecutorFuture<void>(_state->cleanupExecutor).getAsync([state = _state](Status) {
+            state->pendingCleanupWork.fetchAndSubtract(1);
+            if (!state->quiescedFulfilled.swap(true)) {
+                state->quiesced.emplaceValue();
+            }
+        });
+    }
+
+    void join() override {
+        _state->joinedWithCleanupWorkPending.emplaceValue(_state->pendingCleanupWork.load() > 0);
+    }
+
+private:
+    std::shared_ptr<CleanupExecutorDependentState> _state;
 };
 
 class ExternalStateForTestImpl {
@@ -337,7 +381,16 @@ public:
 
         _maybeThrowErrorForFunction(opCtx, ExternalFunction::kMakeDataReplication);
         setDataReplicationStarted();
+        if (_cleanupExecutorDependentState) {
+            return std::make_unique<CleanupExecutorDependentDataReplication>(
+                _cleanupExecutorDependentState);
+        }
         return std::make_unique<DataReplicationForTest>();
+    }
+
+    void makeDataReplicationDependOnCleanupExecutor(
+        std::shared_ptr<CleanupExecutorDependentState> state) {
+        _cleanupExecutorDependentState = std::move(state);
     }
 
     void throwUnrecoverableErrorIn(RecipientStateEnum phase, ExternalFunction func) {
@@ -378,6 +431,7 @@ private:
 
     boost::optional<std::tuple<RecipientStateEnum, ExternalFunction>> _errorFunction = boost::none;
     boost::optional<bool> _shouldSkipCloning = boost::none;
+    std::shared_ptr<CleanupExecutorDependentState> _cleanupExecutorDependentState;
 
     std::mutex _instanceStateMutex;
     std::unique_ptr<InstanceSpecificState> _instanceSpecificState =
@@ -3598,6 +3652,31 @@ TEST_F(ReshardingRecipientServiceTest, OnReshardingFieldsChangesTassertsInAuthor
                                  EXPECT_EQ(ex.code(), 12862901);
                                  assertionCount.tripwire.subtractAndFetch(1);
                              });
+}
+
+class ReshardingRecipientServiceSingleThreadTest : public ReshardingRecipientServiceTest {
+private:
+    unittest::ServerParameterGuard _maxThreadCount{"reshardingRecipientServiceMaxThreadCount", 1};
+};
+
+TEST_F(ReshardingRecipientServiceSingleThreadTest,
+       StepDownDuringCloningJoinsDataReplicationOnlyAfterItsCleanupExecutorWorkRuns) {
+    auto state = std::make_shared<CleanupExecutorDependentState>();
+    externalState()->makeDataReplicationDependOnCleanupExecutor(state);
+    PauseDuringStateTransitions stateTransitionsGuard{controller(),
+                                                      RecipientStateEnum::kBuildingIndex};
+
+    auto doc = makeRecipientDocument(makeBasicTestOptions().front());
+    auto opCtx = makeOperationContext();
+    RecipientStateMachine::insertStateDocument(opCtx.get(), doc);
+    auto recipient = RecipientStateMachine::getOrCreate(opCtx.get(), _service, doc.toBSON());
+    notifyToStartCloning(opCtx.get(), *recipient, doc);
+    stateTransitionsGuard.wait(RecipientStateEnum::kBuildingIndex);
+
+    stepDown();
+    ASSERT_EQ(recipient->getCompletionFuture().getNoThrow(),
+              ErrorCodes::InterruptedDueToReplStateChange);
+    ASSERT_FALSE(state->joinedWithCleanupWorkPending.getFuture().get());
 }
 
 }  // namespace

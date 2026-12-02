@@ -11,6 +11,7 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/pipeline/process_interface/mongo_process_interface.h"
 #include "mongo/db/repl/optime.h"
+#include "mongo/db/repl/primary_only_service_execution_resource.h"
 #include "mongo/db/repl/replica_set_aware_service.h"
 #include "mongo/db/service_context.h"
 #include "mongo/executor/scoped_task_executor.h"
@@ -226,12 +227,18 @@ public:
     }
 
     /**
-     * Constructs and starts up _executor.
+     * Creates the ExecutionResource that owns the executors Instances of this service run on.
+     * The default is a single thread pool shared by all Instances.
+     */
+    virtual std::unique_ptr<PrimaryOnlyServiceExecutionResource> makeExecutionResource() const;
+
+    /**
+     * Constructs and starts up _resource.
      */
     void startup(OperationContext* opCtx);
 
     /**
-     * Releases all running Instances, then shuts down and joins _executor, ensuring that
+     * Releases all running Instances, then shuts down and joins _resource, ensuring that
      * there are no remaining tasks running.
      */
     void shutdown();
@@ -248,7 +255,8 @@ public:
      * Called on stepDown. Releases all running Instances of this service from management by this
      * PrimaryOnlyService object. The Instances will have their OperationContexts interrupted
      * independently. Instance objects may continue to exist in memory in a detached state until the
-     * next stepUp. Also shuts down _executor, forcing all outstanding jobs to complete.
+     * next stepUp. Also shuts down the executors handed out by _resource, forcing all outstanding
+     * jobs to complete.
      */
     void onStepDown();
 
@@ -377,7 +385,8 @@ protected:
                                                                    bool checkOptions = true);
 
     /**
-     * Return the executor where Instances of this PrimaryOnlyService are executed
+     * Return the service's shared scoped executor. Instances run on it unless this service's
+     * ExecutionResource gives each Instance its own executor.
      *
      * Tasks running on this executor will not survive a step down - step up cycle.
      * This executor is shut down when this node steps down and joined on step up before rebuilding
@@ -390,6 +399,9 @@ protected:
      * like cleanup, even while the node is not primary. So, use the parent executor in that case.
      */
     std::shared_ptr<executor::TaskExecutor> getInstanceCleanupExecutor() const;
+
+    std::shared_ptr<executor::ScopedTaskExecutor> releaseInstanceExecutor(
+        std::shared_ptr<executor::ScopedTaskExecutor> instanceExecutor) const;
 
     /**
      * Returns shared pointers to all Instance objects that belong to this service.
@@ -457,12 +469,12 @@ private:
     };
 
     /*
-     * This method is called once the _executor is initialized. This can be called only once
+     * This method is called once _resource is initialized. This can be called only once
      * in the lifetime of the POS object instance.
      */
     void _setHasExecutor(WithLock);
     /*
-     * Returns true if the _executor is initialized.
+     * Returns true if _resource is initialized.
      */
     bool _getHasExecutor() const;
 
@@ -551,24 +563,25 @@ private:
     stdx::condition_variable _stateChangeCV;  // (S)
 
     // A ScopedTaskExecutor that is used to perform all work run on behalf of an Instance.
-    // This ScopedTaskExecutor wraps _executor and is created at stepUp and destroyed at
-    // stepDown so that all outstanding tasks get interrupted.
+    // This ScopedTaskExecutor wraps the executor from _resource and is created at stepUp and
+    // destroyed at stepDown so that all outstanding tasks get interrupted.
     std::shared_ptr<executor::ScopedTaskExecutor> _scopedExecutor;  // (M)
 
     // TODO SERVER-52901: Remove _hasExecutor.
     // Note: This method has to be accessed only via _setHasExecutor() and _getHasExecutor()
-    // methods. This is present to make PrimaryOnlyService::_executor to have (W) synchronization
+    // methods. This is present to make PrimaryOnlyService::_resource to have (W) synchronization
     // rule instead of (M).
     Atomic<bool> _hasExecutor{false};  //(S)
 
     // TODO SERVER-52901: Make the synchronization rule as (R).
-    // The concrete TaskExecutor backing _scopedExecutor. While _scopedExecutor is created and
-    // destroyed with each stepUp/stepDown, _executor persists for the lifetime of the process. We
-    // want _executor to survive failover to prevent us from having to reallocate lots of
-    // thread and connection resources on every stepUp. Service instances should never have access
-    // to _executor directly, they should only ever use _scopedExecutor so that they get the
-    // guarantee that all outstanding tasks are interrupted at stepDown.
-    std::shared_ptr<executor::TaskExecutor> _executor;  // (W)
+    // The concrete TaskExecutor backing _scopedExecutor is owned by _resource. While
+    // _scopedExecutor is created and destroyed with each stepUp/stepDown, _resource persists for
+    // the lifetime of the process. We want its executor to survive failover to prevent us from
+    // having to reallocate lots of thread and connection resources on every stepUp. Service
+    // instances should never have access to that executor directly, they should only ever use
+    // _scopedExecutor (or a per-Instance ScopedTaskExecutor handed out by _resource) so that they
+    // get the guarantee that all outstanding tasks are interrupted at stepDown.
+    std::unique_ptr<PrimaryOnlyServiceExecutionResource> _resource;  // (W)
 
     State _state = State::kPaused;  // (M)
 
@@ -589,6 +602,8 @@ private:
 
     // Map of running instances, keyed by InstanceID.
     SimpleBSONObjUnorderedMap<ActiveInstance> _activeInstances;  // (M)
+
+    uint64_t _nextInstanceRunId = 0;  // (M)
 
     // A set of OpCtxs running on Client threads associated with this PrimaryOnlyService.
     stdx::unordered_set<OperationContext*> _opCtxs;  // (M)
