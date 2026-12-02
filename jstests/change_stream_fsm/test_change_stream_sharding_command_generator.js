@@ -34,11 +34,8 @@ import {
     InsertDocCommand,
     DropCollectionCommand,
 } from "jstests/libs/util/change_stream/change_stream_commands.js";
-import {
-    TEST_DB,
-    TEST_SEED,
-    createShardingTest,
-} from "jstests/libs/util/change_stream/change_stream_sharding_utils.js";
+import {TEST_DB, TEST_SEED} from "jstests/libs/util/change_stream/change_stream_sharding_utils.js";
+import {FSMTestDriver} from "jstests/libs/util/change_stream/change_stream_fsm_test_driver.js";
 import {after, afterEach, before, describe, it} from "jstests/libs/mochalite.js";
 
 jsTest.log.info(
@@ -60,12 +57,13 @@ function generateCommands(seed, params) {
 
 describe("ShardingCommandGenerator", function () {
     before(() => {
-        this.st = createShardingTest();
-        this.shards = assert.commandWorked(this.st.s.adminCommand({listShards: 1})).shards;
+        this.driver = new FSMTestDriver({testName: jsTestName()});
+        this.driver.setupShardedCluster({});
+        this.shards = this.driver.getShards();
     });
 
     after(() => {
-        this.st.stop();
+        this.driver.teardown();
     });
 
     afterEach(() => {
@@ -126,14 +124,14 @@ describe("ShardingCommandGenerator", function () {
         jsTest.log.info(`Testing command execution with Writer (seed: ${TEST_SEED})`);
 
         // Clean database.
-        assert.commandWorked(this.st.s.getDB(dbName).dropDatabase());
+        assert.commandWorked(this.driver.conn().getDB(dbName).dropDatabase());
 
         const params = new ShardingCommandGeneratorParams(dbName, collName, this.shards);
         const commands = generateCommands(TEST_SEED, params);
 
         jsTest.log.debug(`Executing ${commands.length} commands using Writer...`);
-        Writer.run(this.st.s, instanceName, commands, TEST_SEED);
-        Connector.waitForDone(this.st.s, instanceName);
+        Writer.run(this.driver.conn(), instanceName, commands, TEST_SEED);
+        Connector.waitForDone(this.driver.conn(), instanceName);
         jsTest.log.info(`✓ Writer completed successfully`);
     });
 
@@ -146,8 +144,8 @@ describe("ShardingCommandGenerator", function () {
 
         jsTest.log.info(`Testing two Writers running in parallel (seed: ${TEST_SEED})`);
 
-        assert.commandWorked(this.st.s.getDB(dbNameA).dropDatabase());
-        assert.commandWorked(this.st.s.getDB(dbNameB).dropDatabase());
+        assert.commandWorked(this.driver.conn().getDB(dbNameA).dropDatabase());
+        assert.commandWorked(this.driver.conn().getDB(dbNameB).dropDatabase());
 
         // Separate databases so DropDatabaseCommand in one writer doesn't affect the other.
         const writerAParams = new ShardingCommandGeneratorParams(dbNameA, collName, this.shards);
@@ -156,18 +154,18 @@ describe("ShardingCommandGenerator", function () {
         const commandsA = generateCommands(TEST_SEED, writerAParams);
         const commandsB = generateCommands(TEST_SEED, writerBParams);
 
-        Writer.run(this.st.s, writerA, commandsA, TEST_SEED);
-        Writer.run(this.st.s, writerB, commandsB, TEST_SEED);
+        Writer.run(this.driver.conn(), writerA, commandsA, TEST_SEED);
+        Writer.run(this.driver.conn(), writerB, commandsB, TEST_SEED);
 
-        Connector.waitForDone(this.st.s, writerA);
-        const countA = this.st.s.getDB(dbNameA).getCollection(collName).countDocuments({});
-        Connector.waitForDone(this.st.s, writerB);
-        const countB = this.st.s.getDB(dbNameB).getCollection(collName).countDocuments({});
+        Connector.waitForDone(this.driver.conn(), writerA);
+        const countA = this.driver.conn().getDB(dbNameA).getCollection(collName).countDocuments({});
+        Connector.waitForDone(this.driver.conn(), writerB);
+        const countB = this.driver.conn().getDB(dbNameB).getCollection(collName).countDocuments({});
 
         assert.eq(countA, countB, "Both writers should produce same document count");
 
-        assert.commandWorked(this.st.s.getDB(dbNameA).dropDatabase());
-        assert.commandWorked(this.st.s.getDB(dbNameB).dropDatabase());
+        assert.commandWorked(this.driver.conn().getDB(dbNameA).dropDatabase());
+        assert.commandWorked(this.driver.conn().getDB(dbNameB).dropDatabase());
 
         jsTest.log.info("✓ Parallel multi-Writer test passed");
     });
@@ -177,7 +175,7 @@ describe("ShardingCommandGenerator", function () {
         const collName = "test_coll_fsm_transitions";
 
         // Clean database.
-        assert.commandWorked(this.st.s.getDB(dbName).dropDatabase());
+        assert.commandWorked(this.driver.conn().getDB(dbName).dropDatabase());
 
         const model = new CollectionTestModel(State.DATABASE_ABSENT);
         const params = new ShardingCommandGeneratorParams(dbName, collName, this.shards);
@@ -233,7 +231,7 @@ describe("ShardingCommandGenerator", function () {
 
         commands.forEach((cmd, cmdIdx) => {
             jsTest.log.debug(`Executing [${cmdIdx}]: ${cmd.toString()}`);
-            cmd.execute(this.st.s);
+            cmd.execute(this.driver.conn());
         });
 
         jsTest.log.info(`✓ All ${commands.length} commands executed successfully`);
@@ -329,8 +327,9 @@ describe("ChangeEventMatcher helpers", function () {
 
 describe("ChangeStreamReader integration", function () {
     before(() => {
-        this.st = createShardingTest();
-        this.shards = assert.commandWorked(this.st.s.adminCommand({listShards: 1})).shards;
+        this.driver = new FSMTestDriver({testName: jsTestName()});
+        this.driver.setupShardedCluster({});
+        this.shards = this.driver.getShards();
         // Track instance names for cleanup in afterEach.
         this.instanceNamesToCleanup = [];
         // Track databases to drop in afterEach.
@@ -338,7 +337,7 @@ describe("ChangeStreamReader integration", function () {
     });
 
     after(() => {
-        this.st.stop();
+        this.driver.teardown();
     });
 
     afterEach(() => {
@@ -347,13 +346,13 @@ describe("ChangeStreamReader integration", function () {
 
         // Clean up any change events captured during the test.
         for (const instanceName of this.instanceNamesToCleanup) {
-            Connector.cleanup(this.st.s, instanceName);
+            Connector.cleanup(this.driver.conn(), instanceName);
         }
         this.instanceNamesToCleanup = [];
 
         // Drop databases used during the test.
         for (const dbName of this.databasesToCleanup) {
-            assert.commandWorked(this.st.s.getDB(dbName).dropDatabase());
+            assert.commandWorked(this.driver.conn().getDB(dbName).dropDatabase());
         }
         this.databasesToCleanup.clear();
     });
@@ -377,12 +376,12 @@ describe("ChangeStreamReader integration", function () {
         ctx.databasesToCleanup.add(dbName);
 
         // Create collection (drop first to ensure clean state).
-        const db = ctx.st.s.getDB(dbName);
+        const db = ctx.driver.conn().getDB(dbName);
         assert.commandWorked(db.dropDatabase());
         assert.commandWorked(db.createCollection(collName));
 
         // Get cluster time strictly AFTER the create event.
-        const clusterTime = getClusterTime(ctx.st.s.getDB("admin"));
+        const clusterTime = getClusterTime(ctx.driver.conn().getDB("admin"));
 
         // Execute inserts using Writer. Each InsertDocCommand inserts numDocs documents.
         const numCommands = 3;
@@ -397,7 +396,7 @@ describe("ChangeStreamReader integration", function () {
                 }),
             );
         }
-        Writer.run(ctx.st.s, writerInstanceName, insertCommands, TEST_SEED);
+        Writer.run(ctx.driver.conn(), writerInstanceName, insertCommands, TEST_SEED);
 
         // showExpandedEvents: false because this test verifies DML (insert) behavior only.
         const readerConfig = {
@@ -411,11 +410,14 @@ describe("ChangeStreamReader integration", function () {
             showExpandedEvents: false,
         };
 
-        ChangeStreamReader.run(ctx.st.s, readerConfig);
-        Connector.waitForDone(ctx.st.s, readerInstanceName);
+        ChangeStreamReader.run(ctx.driver.conn(), readerConfig);
+        Connector.waitForDone(ctx.driver.conn(), readerInstanceName);
 
         // Read captured events.
-        const capturedRecords = Connector.readAllChangeEvents(ctx.st.s, readerInstanceName);
+        const capturedRecords = Connector.readAllChangeEvents(
+            ctx.driver.conn(),
+            readerInstanceName,
+        );
 
         assert.eq(
             capturedRecords.length,
@@ -449,11 +451,11 @@ describe("ChangeStreamReader integration", function () {
         ctx.instanceNamesToCleanup.push(readerInstanceName);
         ctx.databasesToCleanup.add(dbName);
 
-        const db = ctx.st.s.getDB(dbName);
+        const db = ctx.driver.conn().getDB(dbName);
         assert.commandWorked(db.dropDatabase());
         assert.commandWorked(db.createCollection(collName));
         // Cluster time strictly after the create event, so only the inserts are observed.
-        const clusterTime = getClusterTime(ctx.st.s.getDB("admin"));
+        const clusterTime = getClusterTime(ctx.driver.conn().getDB("admin"));
 
         const numCommands = 3;
         const numTotalInserts = numCommands * InsertDocCommand.numDocs;
@@ -463,7 +465,7 @@ describe("ChangeStreamReader integration", function () {
                 new InsertDocCommand({dbName, collName, collectionCtx: {exists: true}}),
             );
         }
-        Writer.run(ctx.st.s, `${readerInstanceName}_writer`, insertCommands, TEST_SEED);
+        Writer.run(ctx.driver.conn(), `${readerInstanceName}_writer`, insertCommands, TEST_SEED);
 
         return {
             numTotalInserts,
@@ -521,14 +523,14 @@ describe("ChangeStreamReader integration", function () {
             "unknownReadingModeForBatchTest",
         );
 
-        ChangeStreamReader.runBatch(this.st.s, [failedConfig, okConfig]);
+        ChangeStreamReader.runBatch(this.driver.conn(), [failedConfig, okConfig]);
 
         // The failed config must still signal completion, otherwise this call hangs.
-        Connector.waitForDone(this.st.s, failedInstanceName);
+        Connector.waitForDone(this.driver.conn(), failedInstanceName);
         // The config that follows the failure must still run to completion.
-        Connector.waitForDone(this.st.s, okInstanceName);
+        Connector.waitForDone(this.driver.conn(), okInstanceName);
 
-        const capturedRecords = Connector.readAllChangeEvents(this.st.s, okInstanceName);
+        const capturedRecords = Connector.readAllChangeEvents(this.driver.conn(), okInstanceName);
         assert.eq(
             capturedRecords.length,
             numTotalInserts,
@@ -557,16 +559,16 @@ describe("ChangeStreamReader integration", function () {
         const {config: okConfig} = buildInsertReaderConfig(this, okInstanceName, dbName, collName);
         this.instanceNamesToCleanup.push(firstFailedName, secondFailedName);
 
-        ChangeStreamReader.runBatch(this.st.s, [
+        ChangeStreamReader.runBatch(this.driver.conn(), [
             buildFailingConfig(firstFailedName, dbName, collName, "unknownReadingModeFirst"),
             buildFailingConfig(secondFailedName, dbName, collName, "unknownReadingModeSecond"),
             okConfig,
         ]);
 
         // Every config, failed or not, must signal completion.
-        Connector.waitForDone(this.st.s, firstFailedName);
-        Connector.waitForDone(this.st.s, secondFailedName);
-        Connector.waitForDone(this.st.s, okInstanceName);
+        Connector.waitForDone(this.driver.conn(), firstFailedName);
+        Connector.waitForDone(this.driver.conn(), secondFailedName);
+        Connector.waitForDone(this.driver.conn(), okInstanceName);
 
         const err = assert.throws(() => ChangeStreamReader.joinAll());
         assert(
@@ -621,14 +623,14 @@ describe("ChangeStreamReader integration", function () {
          * Setup: Drop and recreate collection (drop to ensure clean state before test).
          */
         const setupCollection = () => {
-            const db = this.st.s.getDB(dbName);
+            const db = this.driver.conn().getDB(dbName);
             assert.commandWorked(db.dropDatabase());
             assert.commandWorked(db.createCollection(collName));
             return db.getCollection(collName);
         };
 
         const executeCommands = () => {
-            Writer.run(this.st.s, writerInstanceName, commands, TEST_SEED);
+            Writer.run(this.driver.conn(), writerInstanceName, commands, TEST_SEED);
         };
 
         const verifyEvents = (events) => {
@@ -653,10 +655,10 @@ describe("ChangeStreamReader integration", function () {
         };
 
         setupCollection();
-        const db = this.st.s.getDB(dbName);
+        const db = this.driver.conn().getDB(dbName);
 
         // Get cluster time strictly AFTER setup.
-        const startTime = getClusterTime(this.st.s.getDB("admin"));
+        const startTime = getClusterTime(this.driver.conn().getDB("admin"));
         jsTest.log.debug(`Start time: ${tojson(startTime)}`);
 
         executeCommands();
@@ -676,11 +678,14 @@ describe("ChangeStreamReader integration", function () {
         };
 
         jsTest.log.debug(`Running ChangeStreamReader.run()...`);
-        ChangeStreamReader.run(this.st.s, readerConfig);
-        Connector.waitForDone(this.st.s, readerInstanceName);
+        ChangeStreamReader.run(this.driver.conn(), readerConfig);
+        Connector.waitForDone(this.driver.conn(), readerInstanceName);
 
         // Read captured events from Connector.
-        const capturedRecords = Connector.readAllChangeEvents(this.st.s, readerInstanceName);
+        const capturedRecords = Connector.readAllChangeEvents(
+            this.driver.conn(),
+            readerInstanceName,
+        );
         const events = capturedRecords.map((r) => r.changeEvent);
 
         verifyEvents(events);
@@ -718,13 +723,13 @@ describe("ChangeStreamReader integration", function () {
         ];
 
         const setupCollection = () => {
-            const db = this.st.s.getDB(dbName);
+            const db = this.driver.conn().getDB(dbName);
             assert.commandWorked(db.dropDatabase());
             assert.commandWorked(db.createCollection(collName));
         };
 
         const executeCommands = () => {
-            Writer.run(this.st.s, writerInstanceName, commands, TEST_SEED);
+            Writer.run(this.driver.conn(), writerInstanceName, commands, TEST_SEED);
         };
 
         const verifyEvents = (events, testName) => {
@@ -752,10 +757,10 @@ describe("ChangeStreamReader integration", function () {
 
         // Test with ChangeStreamReader in FetchOneAndResume mode.
         setupCollection();
-        const db = this.st.s.getDB(dbName);
+        const db = this.driver.conn().getDB(dbName);
 
         // Get cluster time strictly AFTER setup.
-        const startTime = getClusterTime(this.st.s.getDB("admin"));
+        const startTime = getClusterTime(this.driver.conn().getDB("admin"));
 
         executeCommands();
 
@@ -773,10 +778,13 @@ describe("ChangeStreamReader integration", function () {
         };
 
         jsTest.log.debug(`Running ChangeStreamReader in FetchOneAndResume mode...`);
-        ChangeStreamReader.run(this.st.s, readerConfig);
-        Connector.waitForDone(this.st.s, readerInstanceName);
+        ChangeStreamReader.run(this.driver.conn(), readerConfig);
+        Connector.waitForDone(this.driver.conn(), readerInstanceName);
 
-        const capturedRecords = Connector.readAllChangeEvents(this.st.s, readerInstanceName);
+        const capturedRecords = Connector.readAllChangeEvents(
+            this.driver.conn(),
+            readerInstanceName,
+        );
         const events = capturedRecords.map((r) => r.changeEvent);
 
         verifyEvents(events, "FetchOneAndResume");
@@ -813,15 +821,15 @@ describe("ChangeStreamReader integration", function () {
         ];
 
         // Setup: drop and recreate collections (drop to ensure clean state before test).
-        const db = this.st.s.getDB(dbName);
+        const db = this.driver.conn().getDB(dbName);
         assert.commandWorked(db.dropDatabase());
         assert.commandWorked(db.createCollection(collName1));
         assert.commandWorked(db.createCollection(collName2));
 
         // Get cluster time strictly AFTER setup.
-        const startTime = getClusterTime(this.st.s.getDB("admin"));
+        const startTime = getClusterTime(this.driver.conn().getDB("admin"));
 
-        Writer.run(this.st.s, writerInstanceName, commands, TEST_SEED);
+        Writer.run(this.driver.conn(), writerInstanceName, commands, TEST_SEED);
 
         // showExpandedEvents: false because this test verifies DML (insert) behavior only.
         const readerConfig = {
@@ -836,10 +844,13 @@ describe("ChangeStreamReader integration", function () {
         };
 
         jsTest.log.debug(`Running ChangeStreamReader with database-level watch...`);
-        ChangeStreamReader.run(this.st.s, readerConfig);
-        Connector.waitForDone(this.st.s, readerInstanceName);
+        ChangeStreamReader.run(this.driver.conn(), readerConfig);
+        Connector.waitForDone(this.driver.conn(), readerInstanceName);
 
-        const capturedRecords = Connector.readAllChangeEvents(this.st.s, readerInstanceName);
+        const capturedRecords = Connector.readAllChangeEvents(
+            this.driver.conn(),
+            readerInstanceName,
+        );
 
         jsTest.log.debug(`Captured ${capturedRecords.length} events from database watch:`);
         capturedRecords.forEach((record, idx) => {

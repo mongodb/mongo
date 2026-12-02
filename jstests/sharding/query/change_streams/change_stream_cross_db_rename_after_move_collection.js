@@ -19,8 +19,8 @@
  *   uses_change_streams,
  * ]
  */
-import {after, afterEach, before, describe, it} from "jstests/libs/mochalite.js";
-import {ChangeStreamWatchMode, getClusterTime} from "jstests/libs/query/change_stream_util.js";
+import {after, before, describe, it} from "jstests/libs/mochalite.js";
+import {ChangeStreamWatchMode} from "jstests/libs/query/change_stream_util.js";
 import {
     CreateDatabaseCommand,
     CreateUntrackedCollectionCommand,
@@ -28,43 +28,22 @@ import {
     MoveCollectionCommand,
     RenameToNonExistentDifferentDbCommand,
 } from "jstests/libs/util/change_stream/change_stream_commands.js";
-import {
-    ChangeStreamReader,
-    ChangeStreamReadingMode,
-} from "jstests/libs/util/change_stream/change_stream_reader.js";
-import {
-    buildExpectedEvents,
-    createMatcher,
-    createShardingTest,
-    runTeardownSteps,
-} from "jstests/libs/util/change_stream/change_stream_sharding_utils.js";
-import {Connector} from "jstests/libs/util/change_stream/change_stream_connector.js";
-import {
-    Verifier,
-    SingleReaderVerificationTestCase,
-} from "jstests/libs/util/change_stream/change_stream_verifier.js";
+import {ChangeStreamReadingMode} from "jstests/libs/util/change_stream/change_stream_reader.js";
 import {Writer} from "jstests/libs/util/change_stream/change_stream_writer.js";
+import {FSMTestDriver} from "jstests/libs/util/change_stream/change_stream_fsm_test_driver.js";
+import {SingleReaderVerificationTestCase} from "jstests/libs/util/change_stream/change_stream_verifier.js";
 
 describe("change stream cross-db rename after moveCollection", function () {
-    let st, shards, mongos;
+    let driver, shards;
 
     before(function () {
-        st = createShardingTest(/*mongos*/ 1, /*shards*/ 2);
-        shards = assert.commandWorked(st.s.adminCommand({listShards: 1})).shards;
-        mongos = st.s;
-    });
-
-    afterEach(function () {
-        runTeardownSteps(
-            () => Writer.joinAll(),
-            () => ChangeStreamReader.joinAll(),
-            () => Connector.cleanupAll(mongos),
-            () => mongos.getDB(jsTestName()).dropDatabase(),
-        );
+        driver = new FSMTestDriver({testName: "cross_db_rename_after_move_collection"});
+        driver.setupShardedCluster({shards: 2});
+        shards = driver.getShards();
     });
 
     after(function () {
-        st.stop();
+        driver?.teardown();
     });
 
     it("emits exactly one drop event", function () {
@@ -72,9 +51,11 @@ describe("change stream cross-db rename after moveCollection", function () {
         const collName = "coll";
         const watchMode = ChangeStreamWatchMode.kDb;
 
-        new CreateDatabaseCommand({dbName, shardSet: shards, primaryShard: shards[0]._id}).execute(
-            mongos,
-        );
+        new CreateDatabaseCommand({
+            dbName,
+            shardSet: shards,
+            primaryShard: shards[0]._id,
+        }).execute(driver.conn());
 
         // Fixed command sequence: create → insert → moveCollection → cross-DB rename.
         // getChangeEvents(kDb) for each yields: create, insert, reshardCollection, drop.
@@ -97,35 +78,21 @@ describe("change stream cross-db rename after moveCollection", function () {
             }),
         ];
 
-        const expectedEvents = buildExpectedEvents(commands, watchMode);
-
-        const startTime = getClusterTime(mongos.getDB("admin"));
-
-        const readerName = `reader_cross_db_rename_${dbName}`;
+        const writerSpec = {instanceName: `writer_cross_db_rename_${dbName}`, commands, seed: 0};
         const readerConfig = {
-            instanceName: readerName,
+            instanceName: `reader_cross_db_rename_${dbName}`,
             watchMode,
             dbName,
             collName,
-            numberOfEventsToRead: expectedEvents.length,
             readingMode: ChangeStreamReadingMode.kContinuous,
-            startAtClusterTime: startTime,
             excludeOperationTypes: ["createIndexes", "dropIndexes", "modify"],
         };
 
-        Writer.run(mongos, `writer_cross_db_rename_${dbName}`, commands, 0);
-        ChangeStreamReader.run(mongos, readerConfig);
-
-        new Verifier().run(
-            mongos,
-            {
-                changeStreamReaderConfigs: {[readerName]: readerConfig},
-                matcherSpecsByInstance: {
-                    [readerName]: createMatcher(expectedEvents),
-                },
-                instanceName: `verifier_cross_db_rename_${dbName}`,
-            },
-            [new SingleReaderVerificationTestCase(readerName)],
-        );
+        driver.startWriter(writerSpec);
+        Writer.joinAll();
+        driver.startReader(readerConfig, [writerSpec]);
+        driver.verify([new SingleReaderVerificationTestCase(readerConfig.instanceName)], {
+            writerSpecs: [writerSpec],
+        });
     });
 });

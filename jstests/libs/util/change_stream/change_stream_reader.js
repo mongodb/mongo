@@ -13,6 +13,7 @@ import {Connector} from "jstests/libs/util/change_stream/change_stream_connector
 import {
     ChangeStreamTest,
     ChangeStreamWatchMode,
+    isEndOfTransactionUsable,
     isInvalidated,
 } from "jstests/libs/query/change_stream_util.js";
 import {Thread} from "jstests/libs/parallelTester.js";
@@ -37,6 +38,14 @@ function tryCleanUp(cst, instanceName) {
 }
 
 /**
+ * Consecutive empty polls after which a drain reader concludes the stream is
+ * idle and stops. A single empty poll is not proof of quiescence on a sharded
+ * stream: the router merges shard cursors and can return an empty batch while
+ * committed events are still being merged.
+ */
+const kMaxConsecutiveEmptyPolls = 3;
+
+/**
  * Reading mode constants.
  */
 const ChangeStreamReadingMode = {
@@ -52,7 +61,6 @@ const ChangeStreamReadingMode = {
  */
 class ChangeStreamReader {
     /** Default batch size for cursor getMore operations. */
-    static kDefaultGetMoreBatchSize = 1;
 
     /** All threads spawned by run(), must be joined before shell exit. */
     static _threads = [];
@@ -293,6 +301,13 @@ class ChangeStreamReader {
         } else if (config.startAtClusterTime) {
             changeStreamSpec.startAtOperationTime = config.startAtClusterTime;
         }
+        if (config.showEndOfTransaction) {
+            assert(
+                isEndOfTransactionUsable(db),
+                "showEndOfTransaction requires end-of-transaction support on this topology/binary",
+            );
+            changeStreamSpec.showEndOfTransaction = config.showEndOfTransaction;
+        }
 
         const pipeline = [{$changeStream: changeStreamSpec}];
 
@@ -337,36 +352,108 @@ class ChangeStreamReader {
     ];
 
     /**
-     * Open (or reopen) a change stream and read one event. On FCV-related
-     * transient errors (only when bgMutator is enabled), cleans up and retries.
-     * Non-retryable errors are thrown immediately. This is the single place
-     * where transient error retry lives.
+     * Validate and record a change event. Shared by all reading modes.
      *
-     * @param {Mongo} conn - MongoDB connection.
-     * @param {Object} cfg - Reader configuration.
-     * @param {Object|null} cst - Existing ChangeStreamTest (null to force open).
-     * @param {Object|null} cursor - Existing cursor (null to force open).
-     * @param {Object|null} resumeToken - Token to resume from when reopening.
-     * @param {boolean} wasInvalidate - Use startAfter instead of resumeAfter.
-     * @returns {{ changeEvent, cst, cursor }}
+     * A duplicate (collapsed) event is NOT recorded, but it is still classified, so a
+     * duplicate invalidate flows through the caller's cursor-cleanup/reopen handling
+     * exactly like a recorded one: the server closes the cursor after delivering it,
+     * whether or not the reader records it.
+     *
+     * @returns {boolean} Whether the event was recorded.
      */
-    static _readOneEvent(conn, cfg, cst, cursor, resumeToken, wasInvalidate) {
-        let result;
-        assert.soon(() => {
+    static _processEvent(st, changeEvent, count, extraFields = {}) {
+        assert(changeEvent, `Expected change event at index ${count}, but got none`);
+        assert(changeEvent._id, `Change event at index ${count} missing _id (resume token)`);
+
+        jsTest.log.debug("ChangeStreamReader Read event", {
+            instanceName: st.cfg.instanceName,
+            eventIndex: count + 1,
+            total: st.cfg.numberOfEventsToRead,
+            operationType: changeEvent.operationType,
+        });
+
+        // Only record the events that should not be skipped.
+        if (st.dedup.shouldSkip(changeEvent)) {
+            return false;
+        }
+
+        // cursorClosed is true for invalidate events (server closes cursor after invalidate).
+        Connector.writeChangeEvent(st.conn, st.cfg.instanceName, {
+            changeEvent,
+            cursorClosed: isInvalidated(changeEvent),
+            ...extraFields,
+        });
+        return true;
+    }
+
+    /**
+     * Clean up the current cursor server-side (best effort) and reset the reader's
+     * cursor state, so the next poll reopens from the resume token.
+     *
+     * @param {Object} st - Reader state (see _execute).
+     * @private
+     */
+    static _closeCursor(st) {
+        tryCleanUp(st.cst, st.cfg.instanceName);
+        st.cst = null;
+        st.cursor = null;
+    }
+
+    /**
+     * The single entry point through which raw change events enter the reader.
+     *
+     * Fetches one raw event: blocking reads wait until an event arrives or the server
+     * closes the cursor, non-blocking reads issue at most one poll. Dedup lives in
+     * _processEvent, at the recording point, so a duplicate is invisible ONLY there:
+     * it still advances the resume token (below) and still runs the caller's cursor
+     * lifecycle (a duplicate invalidate closes the cursor exactly like a recorded
+     * one).
+     *
+     * Owns the cursor lifecycle for blocking reads: a closed cursor (an invalidate,
+     * recorded or collapsed upstream) is self-healed by dropping it and reopening
+     * from the resume token, which is already past the invalidation. Also retries
+     * FCV-related transient errors (only when bgMutator is enabled); non-retryable
+     * errors are thrown immediately. This is the single place where transient error
+     * retry lives.
+     *
+     * @param {Object} st - Reader state (see _execute).
+     * @param {boolean} [options.blocking] - Block until an event arrives (continuous
+     *     and fetch-one-and-resume modes) instead of returning null on an empty batch.
+     * @returns {Object|null} The raw change event, or null when no event was available
+     *     (non-blocking reads only; a blocking read must never return null).
+     * @private
+     */
+    static _nextEvent(st, {blocking = false} = {}) {
+        while (true) {
             try {
-                if (!cst || !cursor) {
-                    ({cst, cursor} = ChangeStreamReader._openChangeStream(
-                        conn,
-                        cfg,
-                        resumeToken,
-                        wasInvalidate,
+                // A live cursor must exist by the time we read, regardless of mode.
+                if (!st.cst || !st.cursor) {
+                    ({cst: st.cst, cursor: st.cursor} = ChangeStreamReader._openChangeStream(
+                        st.conn,
+                        st.cfg,
+                        st.resumeToken,
+                        st.useStartAfter,
                     ));
                 }
-                // Always use skipFirst=false to check the current batch before issuing getMore.
-                // This ensures we don't miss events in firstBatch (after open) or nextBatch.
-                const changeEvent = cst.getNextChanges(cursor, 1, false)[0];
-                result = {changeEvent, cst, cursor};
-                return true;
+
+                // Pass the configured batch size through to the getMores: the
+                // batch_size_1 variants read one event per getMore, the default
+                // variants omit it and use the server default. Either way the
+                // cursor helper consumes multi-event batches one event per step.
+                const event = st.cst.getNextChange(st.cursor, {
+                    blocking,
+                    batchSize: st.cfg.batchSize ?? null,
+                });
+                if (event !== null) {
+                    jsTest.log.debug("Next change event", {event});
+                    st.resumeToken = event._id;
+                    return event;
+                }
+                if (!blocking) {
+                    return null;
+                }
+
+                ChangeStreamReader._closeCursor(st);
             } catch (e) {
                 if (
                     !TestData.enableBgMutator ||
@@ -374,109 +461,15 @@ class ChangeStreamReader {
                 ) {
                     throw e;
                 }
+
                 jsTest.log.debug("ChangeStreamReader FCV error, will retry", {
-                    instanceName: cfg.instanceName,
+                    instanceName: st.cfg.instanceName,
                     code: e.code,
                     error: e.message,
                 });
-                tryCleanUp(cst, cfg.instanceName);
-                cst = null;
-                cursor = null;
-                return false;
+
+                ChangeStreamReader._closeCursor(st);
             }
-        }, `ChangeStreamReader [${cfg.instanceName}]: timed out reading event`);
-        return result;
-    }
-
-    /**
-     * Validate and record a change event. Shared by both reading modes.
-     */
-    static _processEvent(conn, cfg, changeEvent, count, readEventTypes, extraFields = {}) {
-        assert(changeEvent, `Expected change event at index ${count}, but got none`);
-        assert(changeEvent._id, `Change event at index ${count} missing _id (resume token)`);
-
-        const isInvalidate = isInvalidated(changeEvent);
-        readEventTypes.push(changeEvent.operationType);
-
-        jsTest.log.debug("ChangeStreamReader Read event", {
-            instanceName: cfg.instanceName,
-            eventIndex: count + 1,
-            total: cfg.numberOfEventsToRead,
-            operationType: changeEvent.operationType,
-        });
-
-        // cursorClosed is true for invalidate events (server closes cursor after invalidate).
-        Connector.writeChangeEvent(conn, cfg.instanceName, {
-            changeEvent,
-            cursorClosed: isInvalidate,
-            ...extraFields,
-        });
-
-        return isInvalidate;
-    }
-
-    /**
-     * The single entry point through which raw change events enter the reader.
-     *
-     * Fetches at most one event (blocking when requested) and runs deduplication. The
-     * reader's resume token is ALWAYS advanced here — including for duplicate command (DDL)
-     * events suppressed by dedup — so a reopened cursor never re-reads a suppressed event.
-     * This invariant lives nowhere else.
-     *
-     * Duplicates are collapsed internally (the fetch loops until a non-duplicate event or
-     * exhaustion) unless `allowDuplicates` is set: only the fetch-one-and-resume mode opts
-     * in, because its fresh-cursor-per-event policy must close the cursor that carried a
-     * duplicate before fetching the next one.
-     *
-     * @param {Object} st - Reader state (see _execute).
-     * @param {boolean} [options.blocking] - Block until an event arrives (continuous
-     *     and fetch-one-and-resume modes) instead of returning null on an empty batch.
-     * @param {boolean} [options.allowDuplicates] - Return collapsed duplicates to the
-     *     caller (marked `duplicate: true`) instead of skipping them internally.
-     * @returns {{event: Object|null, duplicate: boolean}} `event` is null only when no
-     *     event was available (non-blocking reads); `duplicate` marks a suppressed
-     *     duplicate whose resume token was still advanced.
-     * @private
-     */
-    static _nextEvent(st, {blocking = false, allowDuplicates = false} = {}) {
-        while (true) {
-            let event;
-            if (blocking) {
-                ({
-                    changeEvent: event,
-                    cst: st.cst,
-                    cursor: st.cursor,
-                } = ChangeStreamReader._readOneEvent(
-                    st.conn,
-                    st.cfg,
-                    st.cst,
-                    st.cursor,
-                    st.resumeToken,
-                    st.useStartAfter,
-                ));
-            } else {
-                event = ChangeStreamReader._tryGetNextEvent(st.cst, st.cursor);
-            }
-            if (event === null) {
-                return {event: null, duplicate: false};
-            }
-
-            // Always advance the resume token, even for a suppressed duplicate, so the
-            // reopened cursor does not re-read it.
-            st.resumeToken = event._id;
-
-            if (st.dedup.shouldSkip(event)) {
-                jsTest.log.debug("ChangeStreamReader collapsed duplicate event", {
-                    instanceName: st.cfg.instanceName,
-                    operationType: event.operationType,
-                    ns: event.ns,
-                });
-                if (allowDuplicates) {
-                    return {event, duplicate: true};
-                }
-                continue;
-            }
-            return {event, duplicate: false};
         }
     }
 
@@ -489,41 +482,41 @@ class ChangeStreamReader {
     static _readContinuous(st) {
         const cfg = st.cfg;
         jsTest.log.debug("ChangeStreamReader Starting continuous read", cfg);
-        const readEventTypes = [];
+        const events = [];
 
         // Read until numberOfEventsToRead events have been RECORDED. Duplicate command
         // (DDL) events keep advancing the resume token but are neither recorded nor counted.
         let count = 0;
         while (count < cfg.numberOfEventsToRead) {
-            const {event} = ChangeStreamReader._nextEvent(st, {blocking: true});
+            const event = ChangeStreamReader._nextEvent(st, {blocking: true});
+            const didRecord = ChangeStreamReader._processEvent(st, event, count);
+            if (didRecord) {
+                count++;
+            }
+            events.push(event);
 
-            const isInvalidate = ChangeStreamReader._processEvent(
-                st.conn,
-                cfg,
-                event,
-                count,
-                readEventTypes,
-            );
-            st.useStartAfter = isInvalidate;
-            count++;
-
-            if (isInvalidate) {
-                tryCleanUp(st.cst, cfg.instanceName);
-                st.cst = null;
-                st.cursor = null;
+            if (isInvalidated(event)) {
+                st.useStartAfter = true;
+                ChangeStreamReader._closeCursor(st);
             }
         }
 
         jsTest.log.debug("ChangeStreamReader Read events", {
             instanceName: cfg.instanceName,
-            readEventTypes,
+            readEvents: events,
         });
-        tryCleanUp(st.cst, cfg.instanceName);
+        ChangeStreamReader._closeCursor(st);
     }
 
     /**
-     * Read all available events until a getMore returns no events (awaitData
-     * timeout). Writers must be finished before calling this method.
+     * Read all available events until the stream goes idle. Writers must be
+     * finished before calling this method.
+     *
+     * A single empty poll does not end the drain: on a sharded stream the router
+     * merges shard cursors and can return an empty batch while committed events
+     * are still being merged. The drain ends only after kMaxConsecutiveEmptyPolls
+     * empty polls in a row, or immediately when the cursor closes (an invalidated
+     * stream delivers its final events with cursor id 0).
      *
      * @param {Object} st - Reader state (see _execute).
      * @param {boolean} reopenPerEvent - If true, reopen the cursor after every
@@ -538,45 +531,53 @@ class ChangeStreamReader {
             cfg,
         );
 
-        const readEventTypes = [];
+        const events = [];
         let count = 0;
+        let emptyPolls = 0;
 
-        ({cst: st.cst, cursor: st.cursor} = ChangeStreamReader._openChangeStream(
-            st.conn,
-            cfg,
-            null,
-            false,
-        ));
+        // _nextEvent opens (and reopens) the cursor from st.resumeToken/st.useStartAfter.
+        ChangeStreamReader._closeCursor(st);
 
         while (true) {
-            const {event} = ChangeStreamReader._nextEvent(st);
-            if (event === null) {
-                break;
-            }
+            const event = ChangeStreamReader._nextEvent(st);
 
-            const isInvalidate = ChangeStreamReader._processEvent(
-                st.conn,
-                cfg,
-                event,
-                count++,
-                readEventTypes,
-            );
+            if (event) {
+                emptyPolls = 0;
 
-            if (reopenPerEvent || isInvalidate) {
-                tryCleanUp(st.cst, cfg.instanceName);
-                ({cst: st.cst, cursor: st.cursor} = ChangeStreamReader._openChangeStream(
-                    st.conn,
-                    cfg,
-                    st.resumeToken,
-                    isInvalidate,
-                ));
+                const didRecord = ChangeStreamReader._processEvent(st, event, count);
+                if (didRecord) {
+                    count++;
+                }
+                events.push(event);
+
+                const isInvalidate = isInvalidated(event);
+                if (reopenPerEvent || isInvalidate) {
+                    // Close the abandoned cursor server-side, then drop it: the next poll
+                    // reopens from the resume token.
+                    st.useStartAfter = isInvalidate;
+                    ChangeStreamReader._closeCursor(st);
+                }
+            } else {
+                if (st.cursor && st.cursor.id == 0) {
+                    // A closed cursor is terminal regardless of idleness.
+                    break;
+                }
+                if (++emptyPolls >= kMaxConsecutiveEmptyPolls) {
+                    jsTest.log.info("ChangeStreamReader drain: stream idle, stopping", {
+                        instanceName: cfg.instanceName,
+                        recorded: count,
+                        consecutiveEmptyPolls: emptyPolls,
+                    });
+                    break;
+                }
+                continue;
             }
         }
 
-        tryCleanUp(st.cst, cfg.instanceName);
+        ChangeStreamReader._closeCursor(st);
         jsTest.log.debug("ChangeStreamReader Read events", {
             instanceName: cfg.instanceName,
-            readEventTypes,
+            readEvents: events,
         });
     }
 
@@ -585,15 +586,15 @@ class ChangeStreamReader {
      * Uses resumeAfter with the previous event's token.
      * After an invalidate, uses startAfter to reopen the cursor.
      *
-     * '_readOneEvent' (via _nextEvent with blocking=true) blocks until an event arrives, so it
-     * never sees an empty batch and can only resume from an event token. With 'resumeFromPbrt'
-     * the cursor is kept open for up to kMaxPbrtGetMores more getMores; the first empty batch
-     * yields a postBatchResumeToken, which is then used to resume, as drivers do on an idle
-     * stream.
+     * Plain FOAR reads with {blocking: true}: it needs an event to resume from, so
+     * every iteration consumes one. With 'resumeFromPbrt' the read is non-blocking:
+     * an iteration may come up empty, and the empty batch's postBatchResumeToken —
+     * a token never attached to an event — becomes the next resume point, as drivers
+     * do on idle streams.
      *
      * @param {Object} st - Reader state (see _execute).
-     * @param {boolean} resumeFromPbrt - Also poll the open cursor after each event and
-     *   resume from its post-batch resume token when the batch is empty.
+     * @param {boolean} resumeFromPbrt - Resume from the batch-level postBatchResumeToken
+     *   captured on an empty poll, instead of always resuming from an event token.
      * @private
      */
     static _readFetchOneAndResume(st, resumeFromPbrt = false) {
@@ -604,86 +605,66 @@ class ChangeStreamReader {
         );
         // null, "eventToken" or "pbrt": how the current cursor was opened.
         let resumedFrom = null;
-        const readEventTypes = [];
+        const events = [];
         const resumeStats = {pbrt: 0, eventToken: 0};
 
         let count = 0;
-        while (count < cfg.numberOfEventsToRead) {
-            // Fetch-one-and-resume opens a fresh cursor for every event. It opts into
-            // seeing duplicates: a collapsed duplicate must close this fresh cursor so
-            // the next event is fetched from a cursor resumed past the duplicate.
-            st.cst = null;
-            st.cursor = null;
-            const {event, duplicate} = ChangeStreamReader._nextEvent(st, {
-                blocking: true,
-                allowDuplicates: true,
-            });
-            if (duplicate) {
-                tryCleanUp(st.cst, cfg.instanceName);
-                continue;
-            }
-
-            let isInvalidate = ChangeStreamReader._processEvent(
-                st.conn,
-                cfg,
-                event,
-                count++,
-                readEventTypes,
-                {resumedFrom},
-            );
-            resumedFrom = "eventToken";
-
-            // An invalidate closes the cursor, so there is nothing left to poll.
-            if (resumeFromPbrt && !isInvalidate) {
-                for (
-                    let i = 0;
-                    i < ChangeStreamReader.kMaxPbrtGetMores && count < cfg.numberOfEventsToRead;
-                    i++
-                ) {
-                    const {event: extraEvent} = ChangeStreamReader._nextEvent(st);
-                    if (extraEvent === null) {
-                        st.resumeToken = st.cst.getResumeToken(st.cursor);
-                        resumedFrom = "pbrt";
-                        break;
+        // Consecutive PBRT iterations that recorded no event. Only a drain reader
+        // (no expected count) can conclude from an empty poll that no more events
+        // are coming: a walk that legitimately delivered fewer recordable events
+        // than predicted (duplicates collapsed, or a removed shard held some) must
+        // stop here instead of spinning until the verifier timeout and hanging
+        // joinAll(). A count-based reader runs concurrently with the writers, where
+        // an empty poll is expected between events, so it keeps polling.
+        const isDrain = cfg.numberOfEventsToRead == null;
+        let emptyPolls = 0;
+        assert.soon(
+            () => {
+                const event = ChangeStreamReader._nextEvent(st, {blocking: !resumeFromPbrt});
+                if (event) {
+                    const didRecord = ChangeStreamReader._processEvent(st, event, count, {
+                        resumedFrom,
+                    });
+                    if (didRecord) {
+                        count++;
                     }
-                    isInvalidate = ChangeStreamReader._processEvent(
-                        st.conn,
-                        cfg,
-                        extraEvent,
-                        count++,
-                        readEventTypes,
-                    );
-                    if (isInvalidate) {
-                        break;
+                    emptyPolls = 0;
+                    events.push(event);
+                    st.useStartAfter = isInvalidated(event);
+                    resumedFrom = "eventToken";
+                } else {
+                    // Empty batch (PBRT mode only): no event, but the stream advanced —
+                    // adopt the batch's postBatchResumeToken as the next resume point.
+                    st.resumeToken = st.cst.getResumeToken(st.cursor);
+                    resumedFrom = "pbrt";
+                    if (isDrain && ++emptyPolls >= kMaxConsecutiveEmptyPolls) {
+                        jsTest.log.info(
+                            "ChangeStreamReader PBRT drain: stream idle, stopping early",
+                            {
+                                instanceName: cfg.instanceName,
+                                recorded: count,
+                                expected: cfg.numberOfEventsToRead,
+                            },
+                        );
+                        ChangeStreamReader._closeCursor(st);
+                        return true;
                     }
                 }
-            }
-            resumeStats[resumedFrom]++;
-            st.useStartAfter = isInvalidate;
 
-            tryCleanUp(st.cst, cfg.instanceName);
-        }
+                ChangeStreamReader._closeCursor(st);
+                resumeStats[resumedFrom]++;
+                return count >= cfg.numberOfEventsToRead;
+            },
+            () =>
+                `${cfg.instanceName}: recorded ${count} of ${cfg.numberOfEventsToRead} events; stream idle`,
+            15 * 60 * 1000, // 15 minutes.
+        );
 
         jsTest.log.info("ChangeStreamReader Read events", {
             instanceName: cfg.instanceName,
             resumeStats,
-            readEventTypes,
+            readEvents: events,
         });
-    }
-
-    /** Max getMores per cursor when looking for an empty batch (see resumeFromPbrt). */
-    static kMaxPbrtGetMores = 3;
-
-    /**
-     * Issues one getMore (batchSize 1) and returns the event, or null on an empty batch.
-     * Does not block or retry. The cursor is updated in place.
-     * @private
-     */
-    static _tryGetNextEvent(cst, cursor) {
-        cst.getNextBatch(cursor);
-        const batch = cursor.nextBatch || [];
-        assert.lte(batch.length, 1, "expected at most one event per batch", {batch});
-        return batch.length === 0 ? null : batch[0];
     }
 }
 

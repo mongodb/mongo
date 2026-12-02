@@ -8,8 +8,8 @@
  * CHANGE STREAM WATCH MODE AND INVALIDATE EVENTS
  * ================================================================================
  *
- * The `getChangeEvents(watchMode)` method requires a `watchMode` parameter
- * (ChangeStreamWatchMode) to determine which events to return.
+ * Every `getChangeEvents()` implementation takes the reader's watched scope
+ * (a ChangeStreamScope value) and predicts only the events visible at that scope.
  *
  * Invalidate behavior varies by operation and watch level:
  *
@@ -34,7 +34,7 @@
  * ================================================================================
  */
 
-import {CommittedTxn} from "jstests/libs/util/change_stream/change_stream_event.js";
+import {CommittedTxn, eventInScope} from "jstests/libs/util/change_stream/change_stream_event.js";
 import {ChangeStreamWatchMode} from "jstests/libs/query/change_stream_util.js";
 import {Connector} from "jstests/libs/util/change_stream/change_stream_connector.js";
 
@@ -77,6 +77,10 @@ function getDbPrimary(connection, dbName) {
     return cursor.next().primary;
 }
 
+function eventInScopeFn(scope) {
+    return (event) => eventInScope(event, scope);
+}
+
 /**
  * Base command class.
  *
@@ -84,6 +88,51 @@ function getDbPrimary(connection, dbName) {
  * named fields. This avoids positional-arg bugs (e.g. silently dropping
  * primaryShard by passing it where collectionCtx is expected).
  */
+/**
+ * A change stream's watched scope — the JS counterpart of the server's ChangeStream
+ * type (collection | database | cluster). A plain, BSON-serializable value object so
+ * commands, the driver and the matcher factory all speak one scope type instead of
+ * loose (watchMode, dbName, collName) argument triples.
+ */
+class ChangeStreamScope {
+    static collection(dbName, collName) {
+        return {watchMode: ChangeStreamWatchMode.kCollection, dbName, collName};
+    }
+
+    static database(dbName) {
+        return {watchMode: ChangeStreamWatchMode.kDb, dbName, collName: null};
+    }
+
+    static cluster() {
+        return {watchMode: ChangeStreamWatchMode.kCluster, dbName: null, collName: null};
+    }
+
+    /** From a reader config, which carries the loose watchMode/dbName/collName fields. */
+    static fromReaderConfig(config) {
+        return {
+            watchMode: config.watchMode,
+            dbName: config.dbName ?? null,
+            collName: config.collName ?? null,
+        };
+    }
+
+    static toString(scope) {
+        if (!scope) {
+            return "none";
+        }
+        switch (scope.watchMode) {
+            case ChangeStreamWatchMode.kCollection:
+                return `collection(${scope.dbName}.${scope.collName})`;
+            case ChangeStreamWatchMode.kDb:
+                return `database(${scope.dbName})`;
+            case ChangeStreamWatchMode.kCluster:
+                return "cluster";
+            default:
+                assert(false, "unknown watch mode", {scope});
+        }
+    }
+}
+
 class Command {
     constructor({dbName = null, collName = null, shardSet = null, collectionCtx = null} = {}) {
         this.dbName = dbName;
@@ -135,12 +184,36 @@ class Command {
      * Get expected change events for this command.
      * Returns an array of partial event documents to match against actual events.
      *
-     * @param {number} watchMode - ChangeStreamWatchMode (kCollection, kDb, or kCluster).
-     *   Required. Filters events based on watch level (e.g., omits 'invalidate' for db/cluster streams).
+     * @param {Object} scope - A ChangeStreamScope value (see above): the reader's
+     *   watchMode and watched db/coll. Implementations predict only the events that
+     *   reader observes (e.g. omit 'invalidate' for db/cluster streams, and omit
+     *   another writer's namespaces).
      * @returns {Array} Array of expected change event documents.
      */
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
         throw new Error("getChangeEvents() must be implemented by subclasses");
+    }
+
+    /**
+     * Whether this command's own namespace is inside the watched scope. Per-event
+     * filtering decides which predicted events a reader observes; this answers the
+     * narrower question the invalidate branches ask: does the command operate on the
+     * watched namespace itself (and therefore end its stream)?
+     */
+    _nsInScope(scope) {
+        if (!scope || scope.dbName === null || scope.dbName === undefined) {
+            return true;
+        }
+        switch (scope.watchMode) {
+            case ChangeStreamWatchMode.kCluster:
+                return true;
+            case ChangeStreamWatchMode.kDb:
+                return this.dbName === scope.dbName;
+            case ChangeStreamWatchMode.kCollection:
+                return this.dbName === scope.dbName && this.collName === scope.collName;
+            default:
+                assert(false, "unknown watch mode", {scope});
+        }
     }
 
     /**
@@ -228,7 +301,7 @@ class InsertDocCommand extends Command {
         return "InsertDocCommand";
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
         const events = [];
 
         // Inserting into non-existent collection implicitly creates it.
@@ -251,7 +324,7 @@ class InsertDocCommand extends Command {
                 documentKey,
             });
         }
-        return events;
+        return events.filter(eventInScopeFn(scope));
     }
 }
 
@@ -284,7 +357,7 @@ class CreateDatabaseCommand extends Command {
         return "CreateDatabaseCommand";
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents() {
         // enableSharding does not emit change stream events.
         return [];
     }
@@ -316,8 +389,10 @@ class CreateUnsplittableCollectionCommand extends Command {
         return "CreateUnsplittableCollectionCommand";
     }
 
-    getChangeEvents(watchMode) {
-        return [_createCollectionEventSpec(this.dbName, this.collName)];
+    getChangeEvents(scope) {
+        return [_createCollectionEventSpec(this.dbName, this.collName)].filter(
+            eventInScopeFn(scope),
+        );
     }
 }
 
@@ -341,8 +416,10 @@ class CreateUntrackedCollectionCommand extends Command {
         return "CreateUntrackedCollectionCommand";
     }
 
-    getChangeEvents(watchMode) {
-        return [_createCollectionEventSpec(this.dbName, this.collName)];
+    getChangeEvents(scope) {
+        return [_createCollectionEventSpec(this.dbName, this.collName)].filter(
+            eventInScopeFn(scope),
+        );
     }
 }
 
@@ -375,7 +452,8 @@ class DropCollectionCommand extends Command {
         return "DropCollectionCommand";
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
+        const {watchMode} = scope;
         assert(watchMode !== undefined, "watchMode must be specified for getChangeEvents()");
         // If collection doesn't exist, no events are emitted.
         if (!this.collectionCtx.exists) {
@@ -389,10 +467,10 @@ class DropCollectionCommand extends Command {
                 ns: {db: this.dbName, coll: this.collName},
             },
         ];
-        if (watchMode === ChangeStreamWatchMode.kCollection) {
+        if (watchMode === ChangeStreamWatchMode.kCollection && this._nsInScope(scope)) {
             events.push({operationType: "invalidate"});
         }
-        return events;
+        return events.filter(eventInScopeFn(scope));
     }
 }
 
@@ -418,7 +496,8 @@ class DropDatabaseCommand extends Command {
         return "DropDatabaseCommand";
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
+        const {watchMode} = scope;
         assert(watchMode !== undefined, "watchMode must be specified for getChangeEvents()");
         const events = [];
 
@@ -435,11 +514,11 @@ class DropDatabaseCommand extends Command {
         // (either from DropCollectionCommand before this, or from the implicit drop above).
         // We won't see the 'dropDatabase' event because cursor is closed.
         if (watchMode === ChangeStreamWatchMode.kCollection) {
-            if (this.collectionCtx.exists) {
+            if (this.collectionCtx.exists && this._nsInScope(scope)) {
                 events.push({operationType: "invalidate"});
             }
             // If collection doesn't exist, we can't watch it anyway - no events.
-            return events;
+            return events.filter(eventInScopeFn(scope));
         }
 
         // For database/cluster level streams: emit 'dropDatabase' event (no coll field).
@@ -449,10 +528,10 @@ class DropDatabaseCommand extends Command {
         });
 
         // 'invalidate' for database level only (database is gone). Cluster never invalidates.
-        if (watchMode === ChangeStreamWatchMode.kDb) {
+        if (watchMode === ChangeStreamWatchMode.kDb && this._nsInScope(scope)) {
             events.push({operationType: "invalidate"});
         }
-        return events;
+        return events.filter(eventInScopeFn(scope));
     }
 }
 
@@ -590,7 +669,7 @@ class CreateIndexCommand extends Command {
         return `CreateIndexCommand(${JSON.stringify(this.indexSpec)})`;
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents() {
         // Do not emit events: per-shard createIndexes event count is not easily predictable.
         return [];
     }
@@ -628,7 +707,7 @@ class DropIndexCommand extends Command {
         return `DropIndexCommand(${JSON.stringify(this.indexSpec)})`;
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents() {
         // Do not emit events: per-shard dropIndexes event count is not easily predictable.
         return [];
     }
@@ -684,7 +763,7 @@ class ShardCollectionCommand extends Command {
         return `ShardCollectionCommand(${type})`;
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
         const events = [];
 
         // When sharding a non-existent collection, MongoDB implicitly creates the collection
@@ -701,7 +780,7 @@ class ShardCollectionCommand extends Command {
             ns: {db: this.dbName, coll: this.collName},
         });
 
-        return events;
+        return events.filter(eventInScopeFn(scope));
     }
 }
 
@@ -742,7 +821,7 @@ class UnshardCollectionCommand extends Command {
         return "UnshardCollectionCommand";
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
         // unshardCollection internally uses reshard machinery to move data to a single shard,
         // so MongoDB emits a reshardCollection event (not an unshardCollection event).
         // Note: DropIndexCommand (old shard key cleanup) is run by the generator after this.
@@ -751,7 +830,7 @@ class UnshardCollectionCommand extends Command {
                 operationType: "reshardCollection",
                 ns: {db: this.dbName, coll: this.collName},
             },
-        ];
+        ].filter(eventInScopeFn(scope));
     }
 }
 
@@ -826,7 +905,7 @@ class ReshardCollectionCommand extends Command {
         return `ReshardCollectionCommand(${type})`;
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
         // Reshard emits only reshardCollection event.
         // Index events (createIndexes/dropIndexes) are handled by separate commands; we do not emit them.
         return [
@@ -834,7 +913,7 @@ class ReshardCollectionCommand extends Command {
                 operationType: "reshardCollection",
                 ns: {db: this.dbName, coll: this.collName},
             },
-        ];
+        ].filter(eventInScopeFn(scope));
     }
 }
 
@@ -917,7 +996,8 @@ class RenameCommand extends Command {
         return `RenameTo${targetType}${dbType}Command`;
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
+        const {watchMode} = scope;
         assert(watchMode !== undefined, "watchMode must be specified for getChangeEvents()");
         // If collection doesn't exist, no events are emitted.
         if (!this.collectionCtx.exists) {
@@ -946,7 +1026,9 @@ class RenameCommand extends Command {
             events.push({operationType: "drop", ns: {db: this.dbName, coll: this.collName}});
             switch (watchMode) {
                 case ChangeStreamWatchMode.kCollection:
-                    events.push({operationType: "invalidate"});
+                    if (this._nsInScope(scope)) {
+                        events.push({operationType: "invalidate"});
+                    }
                     break;
                 case ChangeStreamWatchMode.kDb:
                     break;
@@ -959,18 +1041,29 @@ class RenameCommand extends Command {
                     }
                     break;
             }
-            return events;
+            return events.filter(eventInScopeFn(scope));
         }
 
-        // Same-DB rename: produces a 'rename' event.
+        // Same-DB rename: produces a 'rename' event. The event carries the target in
+        // 'to': a collection-scoped stream on the rename TARGET receives it too, and
+        // is then invalidated (rename-to-watched-namespace), just like the source
+        // stream (rename-from-watched-namespace).
+        const target = {db: targetDb, coll: targetColl};
         events.push({
             operationType: "rename",
             ns: {db: this.dbName, coll: this.collName},
+            to: target,
         });
 
+        const targetInScope =
+            scope.watchMode === ChangeStreamWatchMode.kCollection &&
+            targetDb === scope.dbName &&
+            targetColl === scope.collName;
         switch (watchMode) {
             case ChangeStreamWatchMode.kCollection:
-                events.push({operationType: "invalidate"});
+                if (this._nsInScope(scope) || targetInScope) {
+                    events.push({operationType: "invalidate"});
+                }
                 break;
             case ChangeStreamWatchMode.kDb:
                 events.push({operationType: "drop", ns: {db: targetDb, coll: targetColl}});
@@ -979,7 +1072,7 @@ class RenameCommand extends Command {
                 events.push({operationType: "drop", ns: {db: targetDb, coll: targetColl}});
                 break;
         }
-        return events;
+        return events.filter(eventInScopeFn(scope));
     }
 }
 
@@ -1136,7 +1229,7 @@ class MovePrimaryCommand extends MoveCommandBase {
         return "MovePrimaryCommand";
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents() {
         return [];
     }
 }
@@ -1178,14 +1271,14 @@ class MoveCollectionCommand extends MoveCommandBase {
         return "MoveCollectionCommand";
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
         // moveCollection always emits reshardCollection.
         return [
             {
                 operationType: "reshardCollection",
                 ns: {db: this.dbName, coll: this.collName},
             },
-        ];
+        ].filter(eventInScopeFn(scope));
     }
 }
 
@@ -1293,12 +1386,20 @@ class MoveChunkCommand extends MoveCommandBase {
             if (configDb.chunks.countDocuments({uuid: collDoc.uuid}) >= this.shardSet.length) {
                 break;
             }
-            assert.commandWorked(
-                connection.adminCommand({
-                    split: ns,
-                    find: {[shardKeyField]: doc[shardKeyField]},
-                }),
-            );
+            const res = connection.adminCommand({
+                split: ns,
+                find: {[shardKeyField]: doc[shardKeyField]},
+            });
+            // split-with-find requires the EXECUTING shard to hold documents of
+            // this collection (split_vector checks that shard's local
+            // numRecords): while the balancer drains the removed shard, that
+            // shard can transiently see the collection as empty because its
+            // chunk just moved away. Skip this split — the donor drain below
+            // works with the chunks that exist.
+            if (!res.ok && res.code === ErrorCodes.InvalidOptions) {
+                continue;
+            }
+            assert.commandWorked(res);
         }
     }
 
@@ -1412,12 +1513,14 @@ class MoveChunkCommand extends MoveCommandBase {
         return "MoveChunkCommand";
     }
 
-    getChangeEvents(watchMode) {
-        return [...this.documentsToInsert, ...this.interleavedDocuments].map((doc) => ({
-            operationType: "insert",
-            ns: {db: this.dbName, coll: this.collName},
-            fullDocument: doc,
-        }));
+    getChangeEvents(scope) {
+        return [...this.documentsToInsert, ...this.interleavedDocuments]
+            .map((doc) => ({
+                operationType: "insert",
+                ns: {db: this.dbName, coll: this.collName},
+                fullDocument: doc,
+            }))
+            .filter(eventInScopeFn(scope));
     }
 }
 
@@ -1498,7 +1601,7 @@ class BeginTxnCommand extends Command {
         return "BeginTxnCommand";
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents() {
         return [];
     }
 }
@@ -1531,14 +1634,14 @@ class TxnOpCommand extends Command {
         return `TxnOpCommand(${this.inner})`;
     }
 
-    getChangeEvents(watchMode, txnContext = TxnContext.kInProgress) {
+    getChangeEvents(scope, txnContext = TxnContext.kInProgress) {
         // Outcome-gated, and default-in-progress: in the flat walk list the op predicts
         // NOTHING on its own — a txn's events flow exclusively through its commit's
         // CommittedTxn envelope, which aggregates by passing kCommitted explicitly.
         if (txnContext !== TxnContext.kCommitted) {
             return [];
         }
-        return this.inner.getChangeEvents(watchMode);
+        return this.inner.getChangeEvents(scope);
     }
 
     toSpec() {
@@ -1591,9 +1694,9 @@ class CommitTxnCommand extends Command {
         return `CommitTxnCommand(${this.commandsInTxn.length} ops)`;
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents(scope) {
         const stmtEvents = this.commandsInTxn.flatMap((cmd) =>
-            cmd.getChangeEvents(watchMode, TxnContext.kCommitted),
+            cmd.getChangeEvents(scope, TxnContext.kCommitted),
         );
 
         // Scope-visibility rule: EOT iff the txn wrote something visible at this
@@ -1641,7 +1744,7 @@ class AbortTxnCommand extends Command {
         return "AbortTxnCommand";
     }
 
-    getChangeEvents(watchMode) {
+    getChangeEvents() {
         return [];
     }
 }
@@ -1674,6 +1777,7 @@ _registerAll(
 );
 
 export {
+    ChangeStreamScope,
     Command,
     InsertDocCommand,
     TxnContext,

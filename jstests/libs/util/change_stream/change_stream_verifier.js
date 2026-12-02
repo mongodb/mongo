@@ -103,6 +103,7 @@ class VerifierContext {
                 count: eventsRead.length,
                 events: eventsRead.map((rec, i) => formatEventSummary(rec, i)),
             });
+
             throw e;
         }
         return Connector.readAllChangeEvents(conn, instanceName);
@@ -489,6 +490,14 @@ class SingleReaderVerificationTestCase {
                         `(ns: ${tojson(rec.changeEvent.ns)}) not in remaining expected events`,
                 );
             });
+            // Skips forgive missing expected events, but must not hide a reader that
+            // observed nothing at all: that means every event was lost (e.g. the
+            // removed shard held all of them), not that some were skipped.
+            assert.gt(
+                matcher.getMatchedCount(),
+                0,
+                `${this._readerInstanceName}: the reader recorded no matching events`,
+            );
         } else {
             // every() short-circuits on the first mismatch (matches() returns false), so
             // the matcher stops advancing and records the failure point.
@@ -609,15 +618,7 @@ class PrefixReadTestCase {
 
     run(conn, ctx) {
         const events = ctx.getChangeEvents(conn, this._readerInstanceName);
-        if (events.length === 0) {
-            // IRS (ignoreRemovedShards) drain readers can legitimately see zero
-            // events when the removed shard held all data for this collection.
-            assert(
-                this._allowSkips,
-                "No events captured but allowSkips is false — this indicates a real bug",
-            );
-            return;
-        }
+        assert.gt(events.length, 0, "The reader recorded no events");
 
         const startTime = events[0].changeEvent.clusterTime;
         const endTime = events[events.length - 1].changeEvent.clusterTime;

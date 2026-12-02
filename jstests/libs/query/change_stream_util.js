@@ -10,7 +10,6 @@ import {it} from "jstests/libs/mochalite.js";
 import {getCollectionNameFromFullNamespace} from "jstests/libs/namespace_utils.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {getFirstOplogEntry} from "jstests/replsets/rslib.js";
-import {removeShard} from "jstests/sharding/libs/remove_shard_util.js";
 import {isTimestamp} from "jstests/libs/timestamp_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
@@ -43,6 +42,22 @@ export function watchModeToString(watchMode) {
         case ChangeStreamWatchMode.kCluster:
             return "cluster";
     }
+}
+
+/**
+ * Parses the TestData.watchMode string (as set by the matrix suite overrides)
+ * into a ChangeStreamWatchMode value.
+ */
+export function fromStringToWatchMode(mode) {
+    switch (mode) {
+        case "collection":
+            return ChangeStreamWatchMode.kCollection;
+        case "database":
+            return ChangeStreamWatchMode.kDb;
+        case "cluster":
+            return ChangeStreamWatchMode.kCluster;
+    }
+    throw new Error(`Unknown change stream watch mode: ${mode}`);
 }
 
 /**
@@ -936,7 +951,10 @@ export function ChangeStreamTest(_db, options) {
                     sleep(Math.pow(10, attemptNumber));
                 }
             }
-            assert.neq(res.cursor.id, 0);
+            // A stream that is already invalidated at open (e.g. the watched
+            // collection was dropped after startAtOperationTime) legitimately
+            // returns its final events with cursor id 0; consumers handle closed
+            // cursors, so this is not an error.
 
             const cursorInfo = {
                 pipeline,
@@ -950,10 +968,16 @@ export function ChangeStreamTest(_db, options) {
             _cursorData.set(String(res.cursor.id), cursorInfo);
 
             // Register the cursor for cleanup before running any validation or feature probe, so
-            // that a failure cannot leak it. DBCommandCursor reverses 'firstBatch' in place, so
-            // validate a copy that preserves the wire order.
+            // that a failure cannot leak it. DBCommandCursor reverses its input's 'firstBatch' in
+            // place, so hand it a copy — the cursor document returned below must keep wire order
+            // for consumers (getNextDocFromCursor reads the batch front-to-back).
             const firstBatch = [...res.cursor.firstBatch];
-            _allCursors.push(new DBCommandCursor(_db, res));
+            _allCursors.push(
+                new DBCommandCursor(_db, {
+                    ...res,
+                    cursor: {...res.cursor, firstBatch: [...firstBatch]},
+                }),
+            );
 
             // Decide once, when the cursor is opened, whether the end-of-transaction ordering
             // checks apply to it, and cache the result for the lifetime of the cursor. The feature
@@ -1062,8 +1086,20 @@ export function ChangeStreamTest(_db, options) {
      * Issues a 'getMore' on the provided cursor and returns the cursor returned. The getMore can be
      * interrupted with a ResumableChangeStreamError. We restart the changeStream pipeline and retry
      * getMore 3 times.
+     *
+     * @param {Object} cursor - The change stream cursor.
+     * @param {number|null} [batchSize=1] - The getMore batch size. Pass null to omit it
+     *     and use the server default; any other caller keeps the historical one-event
+     *     getMore.
      */
-    self.getNextBatch = function (cursor) {
+    self.getNextBatch = function (cursor, batchSize = 1) {
+        // A closed cursor has nothing more to fetch: an invalidated stream can
+        // deliver its final events in the initial batch with cursor id 0, and
+        // issuing a getMore on it would error.
+        if (cursor.id == 0) {
+            return cursor;
+        }
+
         const maxRetries = 3;
 
         for (let attemptNumber = 1; attemptNumber <= maxRetries; attemptNumber++) {
@@ -1084,9 +1120,11 @@ export function ChangeStreamTest(_db, options) {
 
             logProgress("ChangeStreamTest.getNextBatch: sending getMore", {});
             try {
-                const res = assert.commandWorked(
-                    _db.runCommand({getMore: cursor.id, collection: collName, batchSize: 1}),
-                );
+                const getMoreCmd = {getMore: cursor.id, collection: collName};
+                if (batchSize !== null) {
+                    getMoreCmd.batchSize = batchSize;
+                }
+                const res = assert.commandWorked(_db.runCommand(getMoreCmd));
                 // Update in-place to preserve the reference chain so that
                 // the caller's cursor object always holds the latest cursor ID.
                 delete cursor.firstBatch;
@@ -1138,53 +1176,77 @@ export function ChangeStreamTest(_db, options) {
         if (nextBatch.length === 0) {
             return null;
         }
-        assert.eq(
-            nextBatch.length,
-            1,
-            "Batch length wasn't 0 or 1: " + tojsonMaybeTruncate(cursor),
-        );
 
-        // Reset the nextBatch, as the document is consumed.
+        // Consume one event and keep the remainder of the batch: a batch may hold
+        // several events (server-default aggregate/getMore batch sizes).
+        const event = nextBatch[0];
         delete cursor.firstBatch;
-        cursor.nextBatch = [];
+        cursor.nextBatch = nextBatch.slice(1);
 
-        return nextBatch[0];
+        return event;
     }
+
+    /**
+     * One NON-blocking step over the change stream cursor: consume the cursor's pending
+     * batch if it holds an event, otherwise issue one getMore (batchSize 1) and consume
+     * from it. Returns the event, or null when neither yielded one. This is the single
+     * building block shared by getNextChanges() (which wraps it in assert.soon for the
+     * blocking read paths) and by the FSM reader's drain modes (empty batch ⇒ nothing
+     * left to read).
+     *
+     * @param {Object} cursor - The change stream cursor.
+     * @param {Object} [options]
+     * @param {boolean} [options.blocking=true] - Poll until an event arrives or the
+     *     cursor is closed server-side. When false, issues at most one getMore and
+     *     returns null when neither the pending batch nor that getMore yielded an
+     *     event.
+     * @returns {Object|null} The change event, or null when the cursor is idle
+     *     (non-blocking) or was closed (either mode; check `cursor.id`).
+     */
+    self.getNextChange = function (cursor, {blocking = true, batchSize = 1} = {}) {
+        let event = getNextDocFromCursor(cursor);
+        if (event !== null) {
+            return event;
+        }
+
+        if (!blocking) {
+            self.getNextBatch(cursor, batchSize);
+            return getNextDocFromCursor(cursor);
+        }
+
+        // Live but idle: keep polling. A closed cursor (id 0) ends the wait.
+        assert.soon(
+            () => {
+                self.getNextBatch(cursor, batchSize);
+                event = getNextDocFromCursor(cursor);
+                return event !== null || cursor.id == 0;
+            },
+            () => "timed out waiting for another result from the change stream",
+        );
+        return event;
+    };
 
     self.getNextChanges = function (cursor, numChanges, skipFirst) {
         let changes = [];
 
-        for (let i = 0; i < numChanges; i++) {
-            // Since the first change may be on the original cursor, we need to check for that
-            // change on the cursor before we move the cursor forward.
-            if (i === 0 && !skipFirst) {
-                changes[0] = getNextDocFromCursor(cursor);
-                if (changes[0]) {
-                    continue;
-                }
-            }
+        // Since the first change may be on the original cursor, we need to check for that
+        // change on the cursor before we move the cursor forward. With skipFirst, the
+        // caller wants the event from the next getMore: replace any pending batch so it
+        // is ignored (ChangeStreamTest.getOneChange()'s contract).
+        if (skipFirst) {
+            self.getNextBatch(cursor);
+        }
 
-            assert.soon(
-                () => {
-                    assert.neq(
-                        cursor.id,
-                        NumberLong(0),
-                        () =>
-                            "Cursor has been closed unexpectedly. Observed change stream events: " +
-                            tojsonMaybeTruncate(changes),
-                    );
-                    cursor = self.getNextBatch(cursor);
-                    changes[i] = getNextDocFromCursor(cursor);
-                    return changes[i] !== null;
-                },
-                () => {
-                    return (
-                        "timed out waiting for another result from the change stream, observed changes: " +
-                        tojsonMaybeTruncate(changes) +
-                        ", expected changes: " +
-                        numChanges
-                    );
-                },
+        for (let i = 0; i < numChanges; i++) {
+            changes[i] = self.getNextChange(cursor);
+            // A cursor closed by an invalidation may still deliver its final events
+            // (e.g. an invalidate in the initial batch with id 0). Only a closed cursor
+            // that yields no event is the error: exhaustion before the requested count.
+            assert(
+                changes[i] !== null,
+                () =>
+                    "Cursor has been closed unexpectedly. Observed change stream events: " +
+                    tojsonMaybeTruncate(changes),
             );
         }
         return changes;
@@ -2078,7 +2140,36 @@ export function removeShardFromCluster(st, shardName, before) {
         if (before) {
             before();
         }
-        removeShard(st, shardName);
+        // The server does NOT relocate databases or unsharded collections off a
+        // draining shard on its own — the removeshard response says so explicitly:
+        // "you need to call moveCollection for collectionsToMove and afterwards
+        // movePrimary for the dbsToMove". The FSM keeps creating databases and
+        // unsplittable collections while the drain runs, so service those lists in
+        // the loop; res.state == "completed" then guarantees the shard hosts
+        // nothing.
+        assert.soon(() => {
+            const res = assert.commandWorked(st.s.adminCommand({removeshard: shardName}));
+            if (res.state === "completed") {
+                return true;
+            }
+
+            const otherShards = st.s
+                .getDB("config")
+                .shards.find({_id: {$ne: shardName}})
+                .toArray();
+            assert.gt(otherShards.length, 0, "no shard left to receive the drained data");
+            // Deterministic target: any surviving shard is an equally valid drain destination.
+            // (Random.randInt here would throw in tests that never seed the shell RNG.)
+            const target = otherShards[0]._id;
+
+            for (const dbName of res.dbsToMove ?? []) {
+                assert.commandWorked(st.s.adminCommand({movePrimary: dbName, to: target}));
+            }
+            for (const nss of res.collectionsToMove ?? []) {
+                assert.commandWorked(st.s.adminCommand({moveCollection: nss, toShard: target}));
+            }
+            return false;
+        });
     });
 }
 

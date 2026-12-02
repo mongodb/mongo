@@ -37,7 +37,6 @@ import {
     RenameToNonExistentSameDbCommand,
 } from "jstests/libs/util/change_stream/change_stream_commands.js";
 import {
-    buildExpectedEvents,
     createMatcher,
     createShardingTest,
     runTeardownSteps,
@@ -109,7 +108,15 @@ describe("$changeStream", function () {
                 collectionCtx: {exists: false, isSharded: false},
             }),
         ];
-        const expectedEvents = buildExpectedEvents(commands, ChangeStreamWatchMode.kCollection);
+        // The walk's prediction under the watched scope, as {event, cursorClosed} records.
+        const watchScope = {
+            watchMode: ChangeStreamWatchMode.kCollection,
+            dbName: testDb,
+            collName: testColl,
+        };
+        const expectedEvents = commands
+            .flatMap((cmd) => cmd.getChangeEvents(watchScope))
+            .map((e) => ({event: e, cursorClosed: e.operationType === "invalidate"}));
         // Wait for cluster time on the config server to advance to a point so that a change
         // stream opened with startAtOperationTime = startTime is not considered a future
         // cluster time.

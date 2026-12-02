@@ -1,4 +1,7 @@
-import {canonicalizeEventForTesting} from "jstests/libs/query/change_stream_util.js";
+import {
+    canonicalizeEventForTesting,
+    ChangeStreamWatchMode,
+} from "jstests/libs/query/change_stream_util.js";
 import {kEndOfTransactionOperationType} from "jstests/libs/util/change_stream/change_stream_commands.js";
 
 function computeTxnId(event) {
@@ -114,7 +117,7 @@ class ChangeEventMatcher {
     }
 
     toString() {
-        return this._event;
+        return tojson(this._event);
     }
 }
 
@@ -241,8 +244,49 @@ class TxnChangeEventMatcher {
     }
 }
 
+/**
+ * The default matcher factory for the FSM tests: every predicted event matches exactly,
+ * and an invalidate closes the reader's cursor (the walk's DDL events — shardCollection,
+ * reshardCollection, ... — are plain events).
+ */
+const kDefaultFromEventToMatcher = (element) =>
+    new ChangeEventMatcher(element, element.operationType === "invalidate");
+
+/**
+ * Builds the predicate that tests predicted change events against a reader's watched scope
+ * (a ChangeStreamScope value), for use with Array.prototype.filter: events.filter(eventInScope(scope)).
+ *
+ * An event can reference more than one namespace — a rename carries the source in 'ns' and
+ * the target in 'to' — and is in scope if ANY of them is watched (a stream on the rename
+ * target receives the rename too). Namespace-less events (invalidate) always pass: they
+ * carry no location to test, and a command only predicts one for the namespace it belongs
+ * to. A scope with no watched database (cluster scope, or an unfiltered prediction)
+ * includes everything.
+ */
+function eventInScope(event, scope) {
+    if (!scope || scope.dbName === null || scope.dbName === undefined) {
+        return true;
+    }
+    const nss = [event.ns, event.to].filter((ns) => ns && ns.db !== undefined);
+    if (nss.length === 0) {
+        return true;
+    }
+    switch (scope.watchMode) {
+        case ChangeStreamWatchMode.kCluster:
+            return true;
+        case ChangeStreamWatchMode.kDb:
+            return nss.some((ns) => ns.db === scope.dbName);
+        case ChangeStreamWatchMode.kCollection:
+            return nss.some((ns) => ns.db === scope.dbName && ns.coll === scope.collName);
+        default:
+            assert(false, "unknown watch mode", {scope});
+    }
+}
+
 export {
     ChangeEventMatcher,
+    eventInScope,
+    kDefaultFromEventToMatcher,
     TxnChangeEventMatcher,
     CommittedTxn,
     EotMode,

@@ -26,7 +26,7 @@ import {
     getShardKeySpec,
     ShardingType,
 } from "jstests/libs/util/change_stream/change_stream_commands.js";
-import {createShardingTest} from "jstests/libs/util/change_stream/change_stream_sharding_utils.js";
+import {FSMTestDriver} from "jstests/libs/util/change_stream/change_stream_fsm_test_driver.js";
 import {ChangeStreamTest, ChangeStreamWatchMode} from "jstests/libs/query/change_stream_util.js";
 import {describe, it, before, after} from "jstests/libs/mochalite.js";
 
@@ -128,14 +128,15 @@ describe("MoveChunk System Events (v2)", function () {
 
     before(function () {
         Random.setRandomSeed();
-        this.st = createShardingTest(/* mongos */ 1, /* shards */ 3);
-        this.st.stopBalancer();
-        this.shards = assert.commandWorked(this.st.s.adminCommand({listShards: 1})).shards;
+        // setupShardedCluster() leaves the balancer stopped.
+        this.driver = new FSMTestDriver({testName: "move_chunk_events"});
+        this.driver.setupShardedCluster({});
+        this.shards = this.driver.getShards();
     });
 
     after(function () {
-        this.st.s.getDB(dbName).dropDatabase();
-        this.st.stop();
+        this.driver.conn().getDB(dbName).dropDatabase();
+        this.driver.teardown();
     });
 
     // MoveChunkCommand inserts 4 initial docs (max(shards+1, numDocs)), moves chunks
@@ -180,7 +181,7 @@ describe("MoveChunk System Events (v2)", function () {
 
     it("range, empty collection", function () {
         runMoveChunkTest({
-            mongos: this.st.s,
+            mongos: this.driver.conn(),
             shards: this.shards,
             dbName,
             collName,
@@ -192,7 +193,7 @@ describe("MoveChunk System Events (v2)", function () {
 
     it("range, non-empty collection", function () {
         runMoveChunkTest({
-            mongos: this.st.s,
+            mongos: this.driver.conn(),
             shards: this.shards,
             dbName,
             collName,
@@ -204,7 +205,7 @@ describe("MoveChunk System Events (v2)", function () {
 
     it("hashed, empty collection", function () {
         runMoveChunkTest({
-            mongos: this.st.s,
+            mongos: this.driver.conn(),
             shards: this.shards,
             dbName,
             collName,
@@ -216,7 +217,7 @@ describe("MoveChunk System Events (v2)", function () {
 
     it("hashed, non-empty collection", function () {
         runMoveChunkTest({
-            mongos: this.st.s,
+            mongos: this.driver.conn(),
             shards: this.shards,
             dbName,
             collName,

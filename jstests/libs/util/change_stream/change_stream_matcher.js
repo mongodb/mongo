@@ -176,6 +176,10 @@ class MultipleChangeStreamMatcher {
     getPerStreamBreakdown() {
         return this.matchers.flatMap((m) => m.getPerStreamBreakdown());
     }
+
+    getTotalCount() {
+        return this.matchers.reduce((sum, m) => sum + m.getTotalCount(), 0);
+    }
 }
 
 export {SingleChangeStreamMatcher, MultipleChangeStreamMatcher, formatEventTypeAndNs};

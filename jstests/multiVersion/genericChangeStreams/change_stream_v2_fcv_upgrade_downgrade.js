@@ -49,7 +49,7 @@ function executeAndAssertEvents({cst, cursor, conn, cmds, watchMode}) {
         cmd.execute(conn);
     }
 
-    const expectedChanges = cmds.flatMap((cmd) => cmd.getChangeEvents(watchMode));
+    const expectedChanges = cmds.flatMap((cmd) => cmd.getChangeEvents({watchMode}));
 
     if (expectedChanges.length > 0) {
         cst.assertNextChangesEqual({cursor, expectedChanges});
@@ -613,7 +613,7 @@ describe("change stream v2", function () {
                     // latestFCV for this to work — the stream needs placement history to process the bounded segments.
                     cst.assertNextChangesEqual({
                         cursor,
-                        expectedChanges: preDowngradeInsert.getChangeEvents(watchMode),
+                        expectedChanges: preDowngradeInsert.getChangeEvents({watchMode}),
                     });
 
                     // After processing the shard removal, the stream targets only the remaining data shards.
@@ -644,7 +644,7 @@ describe("change stream v2", function () {
                     postDowngradeInsert.execute(conn);
                     cst.assertNextChangesEqual({
                         cursor,
-                        expectedChanges: postDowngradeInsert.getChangeEvents(watchMode),
+                        expectedChanges: postDowngradeInsert.getChangeEvents({watchMode}),
                     });
 
                     // The stream was reopened as v1 after RetryChangeStream, so the cursor ID must differ.
@@ -797,7 +797,7 @@ describe("change stream v2", function () {
                 // Insert a document.
                 const preUpgradeInsert = makeInsertCmd(dbName, collName);
                 preUpgradeInsert.execute(conn);
-                const preUpgradeChanges = preUpgradeInsert.getChangeEvents(watchMode);
+                const preUpgradeChanges = preUpgradeInsert.getChangeEvents({watchMode});
 
                 // FCV upgrade.
                 new FCVUpgradeCommand().execute(conn);
@@ -830,7 +830,7 @@ describe("change stream v2", function () {
                 // entry written by FCV upgrade, causing the v2 targeter to call handlePlacementRefresh and readjust.
                 const postUpgradeInsert = makeInsertCmd(dbName, collName);
                 postUpgradeInsert.execute(conn);
-                const postUpgradeChanges = postUpgradeInsert.getChangeEvents(watchMode);
+                const postUpgradeChanges = postUpgradeInsert.getChangeEvents({watchMode});
 
                 const placementRefreshCode = isCluster
                     ? V2TargeterLogCodes.kClusterPlacementRefresh

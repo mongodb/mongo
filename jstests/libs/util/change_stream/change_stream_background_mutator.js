@@ -51,7 +51,7 @@ class BackgroundMutator {
      *   - shardingTest: (Optional) ShardingTest instance, required for FlipBinary.
      *   - oldBinaryVersion: (Optional) Old binary version to downgrade to for FlipBinary (e.g., "last-lts").
      */
-    static start(conn, config) {
+    static run(conn, config) {
         assert(!BackgroundMutator._thread, "BackgroundMutator is already running");
         BackgroundMutator._host = conn.host;
         BackgroundMutator._instanceName = config.instanceName;

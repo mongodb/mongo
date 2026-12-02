@@ -161,8 +161,8 @@ describe("Txn command generator (pure generation, both topologies)", function ()
             // event-less txn predicts no envelope) — assert the WHOLE thing: the
             // restored command's prediction must equal the original's, shape included.
             assert.eq(
-                restored.getChangeEvents("collection"),
-                commit.getChangeEvents("collection"),
+                restored.getChangeEvents({watchMode: ChangeStreamWatchMode.kCollection}),
+                commit.getChangeEvents({watchMode: ChangeStreamWatchMode.kCollection}),
                 "Prediction changed in spec round-trip",
             );
         });
@@ -177,19 +177,26 @@ describe("Txn commands: outcome gating and envelope shape", function () {
         const op = flattenTxnOps(commands).find((c) => c instanceof TxnOpCommand);
         assert(op, "No TxnOpCommand generated");
         assert.eq(
-            op.getChangeEvents("collection", TxnContext.kInProgress).length,
+            op.getChangeEvents(
+                {watchMode: ChangeStreamWatchMode.kCollection},
+                TxnContext.kInProgress,
+            ).length,
             0,
             "inProgress must predict nothing",
             {op: op.toString()},
         );
         assert.eq(
-            op.getChangeEvents("collection", TxnContext.kAborted).length,
+            op.getChangeEvents({watchMode: ChangeStreamWatchMode.kCollection}, TxnContext.kAborted)
+                .length,
             0,
             "aborted must predict nothing",
             {op: op.toString()},
         );
         assert.gt(
-            op.getChangeEvents("collection", TxnContext.kCommitted).length,
+            op.getChangeEvents(
+                {watchMode: ChangeStreamWatchMode.kCollection},
+                TxnContext.kCommitted,
+            ).length,
             0,
             "committed must predict its insert",
             {op: op.toString()},
@@ -212,9 +219,9 @@ describe("Txn execution on a replica set (Phase A)", function () {
             const model = makeModel("rs");
             const commands = new TxnCommandGenerator(TEST_SEED).generateCommands(model, params);
             // The REAL writer machinery: the walk crosses the Thread boundary, the
-            // thread holds one session ({holdSession: true}), and thread failures
+            // thread holds one session ({useSession: true}), and thread failures
             // propagate through joinAll() — asserted before fixture teardown.
-            Writer.run(primary, "txn_writer_thread", commands, TEST_SEED, {holdSession: true});
+            Writer.run(primary, "txn_writer_thread", commands, TEST_SEED, {useSession: true});
             Writer.joinAll();
             // The walk's committed writes landed somewhere in the fixture (which
             // collections depends on the walk's random picks; ABORT_TXN edges roll
@@ -247,7 +254,7 @@ describe("Pool matcher + stream-level dedup (pure logic, no cluster)", function 
                     documents: [{a: 2}],
                 }),
             ],
-        }).getChangeEvents(ChangeStreamWatchMode.kCollection)[0];
+        }).getChangeEvents({watchMode: ChangeStreamWatchMode.kCollection})[0];
         const matcher = new TxnChangeEventMatcher(committedTxn, {
             eotMode: EotMode.kRequired,
         });

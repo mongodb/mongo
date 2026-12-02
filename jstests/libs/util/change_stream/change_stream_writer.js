@@ -18,17 +18,17 @@ class Writer {
      * @param {Array} commands - Command objects (converted to specs before crossing thread boundary).
      * @param {number} seed - Random seed for reproducibility.
      * @param {Object} [options] - Optional settings.
-     * @param {boolean} [options.holdSession] - When true, the thread holds ONE shell
+     * @param {boolean} [options.useSession] - When true, the thread uses ONE shell
      *     Session for the whole run: transaction commands ride it
      *     (cmd.execute(conn, session)), everything else stays sessionless (autocommit).
      */
 
-    static run(conn, instanceName, commands, seed, {holdSession} = {}) {
+    static run(conn, instanceName, commands, seed, {useSession} = {}) {
         const config = {
             instanceName,
             commandSpecs: commands.map((cmd) => cmd.toSpec()),
             seed,
-            holdSession,
+            useSession,
         };
         const host = conn.host;
         const thread = new Thread(
@@ -110,7 +110,7 @@ class Writer {
 
         // Sessionless runs keep the Writer's original autocommit behavior — only txn
         // walks need a session.
-        if (!config.holdSession) {
+        if (!config.useSession) {
             return runCommands(null);
         }
         return withSession(conn, runCommands);

@@ -64,6 +64,15 @@ class FsmCommandGenerator {
         return this.seed;
     }
 
+    /**
+     * Re-aim the walk's randomness — used by WriterSpecBuilder to re-seed the injected
+     * generator instance per writer. generateCommands() re-seeds Random from this.seed
+     * internally, so the new seed takes effect on the next walk.
+     */
+    setSeed(seed) {
+        this.seed = seed;
+    }
+
     // Hooks. The base owns the flat output list; hooks RETURN commands (never append
     // into a shared array) and mutate ONLY their context.
     _initialContextForState(startState) {
