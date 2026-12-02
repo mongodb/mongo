@@ -10,7 +10,9 @@
 #include "mongo/db/sharding_environment/sharding_task_executor.h"
 #include "mongo/db/topology/add_shard_coordinator_document_gen.h"
 #include "mongo/db/topology/topology_change_helpers.h"
+#include "mongo/executor/task_executor.h"
 #include "mongo/util/modules.h"
+
 
 namespace mongo {
 class [[MONGO_MOD_PARENT_PRIVATE]] AddShardCoordinator final
@@ -39,8 +41,7 @@ private:
     ExecutorFuture<void> _runImpl(std::shared_ptr<executor::ScopedTaskExecutor> executor,
                                   const CancellationToken& token) noexcept override;
 
-    void _dropBlockFCVChangesCollection(OperationContext* opCtx,
-                                        std::shared_ptr<executor::TaskExecutor> executor);
+    void _dropBlockFCVChangesCollection(OperationContext* opCtx);
 
     ExecutorFuture<void> _cleanupOnAbort(std::shared_ptr<executor::ScopedTaskExecutor> executor,
                                          const CancellationToken& token,
@@ -81,12 +82,9 @@ private:
 
     void _restoreUserWrites(OperationContext* opCtx);
 
-    void _blockFCVChangesOnReplicaSet(OperationContext* opCtx,
-                                      std::shared_ptr<executor::TaskExecutor> executor);
+    void _blockFCVChangesOnReplicaSet(OperationContext* opCtx);
 
-    void _unblockFCVChangesOnNewShard(OperationContext* opCtx,
-                                      std::shared_ptr<executor::TaskExecutor> executor,
-                                      bool isAuthoritative);
+    void _unblockFCVChangesOnNewShard(OperationContext* opCtx, bool isAuthoritative);
 
     topology_change_helpers::UserWriteBlockingLevel _getUserWritesBlockFromReplicaSet(
         OperationContext* opCtx);
@@ -102,8 +100,19 @@ private:
 
     void _drainOngoingDDLOperations(OperationContext* opCtx);
 
-    void _installShardIdentity(OperationContext* opCtx,
-                               std::shared_ptr<executor::TaskExecutor> executor);
+    void _installShardIdentity(OperationContext* opCtx);
+
+    /*
+     * To be used when issuing a remote command on an executor as part of the add shard operation.
+     * This helper will either return the below _executorWithoutGossip or the executor from the
+     * coordinator (with gossip) depending on the coordinator phase.
+     * Throws an error if the required executor is not available.
+     */
+    std::shared_ptr<executor::TaskExecutor> _getExecutorForRemoteCommand() const;
+
+    void _setGossipingExecutor(std::shared_ptr<executor::TaskExecutor> executor) {
+        _executorWithGossip = executor;
+    }
 
     // Set on successful completion of the coordinator.
     boost::optional<std::string> _result;
@@ -112,11 +121,9 @@ private:
 
     // We create a new executor without the gossiping protocol because we don't want to
     // expose any cluster-related vector clock internals (e.g., cluster time, config time)
-    // before the replica set has officially joined the cluster.
-    // If the replica set were to receive vector clock values and then fail to join,
-    // it could potentially corrupt another cluster's vector clock during a subsequent attempt to
-    // join.
+    // before we have validated the authentication of the shard being added.
     std::shared_ptr<executor::ShardingTaskExecutor> _executorWithoutGossip;
+    std::shared_ptr<executor::TaskExecutor> _executorWithGossip;
 
     const BSONObj _critSecReason;
 

@@ -201,7 +201,7 @@ protected:
         fcvCmd.setWriteConcern(writeConcern);
         const auto setFcvObj = fcvCmd.toBSON();
 
-        onCommandForAddShard([&, target, response](const RemoteCommandRequest& request) {
+        onCommand([&, target, response](const RemoteCommandRequest& request) {
             ASSERT_EQ(request.target, target);
             ASSERT_EQ(request.dbname, DatabaseName::kAdmin);
             ASSERT_BSONOBJ_EQ(request.cmdObj, setFcvObj);
@@ -211,7 +211,7 @@ protected:
     }
 
     void expectRemoveUserWritesCriticalSectionsDocs(const HostAndPort& target) {
-        onCommandForAddShard([&](const RemoteCommandRequest& request) {
+        onCommand([&](const RemoteCommandRequest& request) {
             ASSERT_EQ(request.target, target);
             ASSERT_EQ(request.dbname,
                       NamespaceString::kUserWritesCriticalSectionsNamespace.dbName());
@@ -232,7 +232,7 @@ protected:
             return cursorRes.toBSON(CursorResponse::ResponseType::InitialResponse);
         });
 
-        onCommandForAddShard([&](const RemoteCommandRequest& request) {
+        onCommand([&](const RemoteCommandRequest& request) {
             ASSERT_EQ(request.target, target);
             ASSERT_EQ(request.dbname,
                       NamespaceString::kUserWritesCriticalSectionsNamespace.dbName());
@@ -265,7 +265,7 @@ protected:
         auto serializationCtx = SerializationContext::stateCommandReply();
         serializationCtx.setPrefixState(false);
         while (n-- > 0) {
-            onCommandForAddShard([&](const RemoteCommandRequest& request) {
+            onCommand([&](const RemoteCommandRequest& request) {
                 ASSERT_EQ(request.target, target);
                 auto it = std::find(dbnamesOnTarget.begin(), dbnamesOnTarget.end(), request.dbname);
                 ASSERT(it != dbnamesOnTarget.end());

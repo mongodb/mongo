@@ -840,7 +840,8 @@ private:
         OperationContext* opCtx,
         RemoteCommandTargeter* targeter,
         const DatabaseName& dbName,
-        const BSONObj& cmdObj);
+        const BSONObj& cmdObj,
+        bool shouldGossip);
 
     /**
      * Appends a read committed read concern to the request object.

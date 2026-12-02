@@ -59,6 +59,7 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
     std::shared_ptr<executor::ScopedTaskExecutor> executor,
     const CancellationToken& token) noexcept {
     return ExecutorFuture<void>(**executor)
+        .then([this, executor] { _setGossipingExecutor(**executor); })
         .then(_buildPhaseHandler(
             Phase::kCheckLocalPreconditions,
             [this, _ = shared_from_this()](auto* opCtx) {
@@ -85,11 +86,12 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                 auto& targeter = _getTargeter(opCtx);
                 uassertStatusOK(_runWithRetries(
                     [&]() {
-                        topology_change_helpers::validateHostAsShard(opCtx,
-                                                                     targeter,
-                                                                     _doc.getConnectionString(),
-                                                                     _doc.getIsConfigShard(),
-                                                                     _executorWithoutGossip);
+                        topology_change_helpers::validateHostAsShard(
+                            opCtx,
+                            targeter,
+                            _doc.getConnectionString(),
+                            _doc.getIsConfigShard(),
+                            _getExecutorForRemoteCommand());
                     },
                     executor,
                     token));
@@ -99,7 +101,7 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                                                              _getTargeter(opCtx),
                                                              _doc.getIsConfigShard(),
                                                              _doc.getProposedName(),
-                                                             _executorWithoutGossip);
+                                                             _getExecutorForRemoteCommand());
 
                 _doc.setChosenName(shardName);
 
@@ -134,7 +136,7 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                             !_hasShardingDataOnReplicaSet(opCtx));
                 }
 
-                _blockFCVChangesOnReplicaSet(opCtx, _executorWithoutGossip);
+                _blockFCVChangesOnReplicaSet(opCtx);
 
                 auto isWriteBlockedNewReplicaSet = _tryBlockNewReplicaSet(opCtx, targeter);
 
@@ -160,13 +162,13 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                     [&]() {
                         ShardsvrCheckCanConnectToConfigServer cmd(host);
                         cmd.setDbName(DatabaseName::kAdmin);
-                        uassertStatusOK(
-                            topology_change_helpers::runCommandForAddShard(opCtx,
-                                                                           _getTargeter(opCtx),
-                                                                           DatabaseName::kAdmin,
-                                                                           cmd.toBSON(),
-                                                                           _executorWithoutGossip)
-                                .commandStatus);
+                        uassertStatusOK(topology_change_helpers::runCommandForAddShard(
+                                            opCtx,
+                                            _getTargeter(opCtx),
+                                            DatabaseName::kAdmin,
+                                            cmd.toBSON(),
+                                            _getExecutorForRemoteCommand())
+                                            .commandStatus);
                     },
                     executor,
                     token));
@@ -182,7 +184,7 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
 
                 _dropSessionsCollection(opCtx);
 
-                _installShardIdentity(opCtx, _executorWithoutGossip);
+                _installShardIdentity(opCtx);
                 hangAfterShardingInitialization.pauseWhileSet(opCtx);
 
                 const auto fcvSnapshot =
@@ -200,14 +202,14 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
 
                 _doc.setPreExistingDatabasesOnPromotion(
                     topology_change_helpers::getDBNamesListFromReplicaSet(
-                        opCtx, targeter, _executorWithoutGossip));
+                        opCtx, targeter, _getExecutorForRemoteCommand()));
 
                 if (_doc.getIsConfigShard()) {
                     return;
                 }
 
                 topology_change_helpers::getClusterTimeKeysFromReplicaSet(
-                    opCtx, targeter, _executorWithoutGossip);
+                    opCtx, targeter, _getExecutorForRemoteCommand());
 
                 _standardizeClusterParameters(opCtx);
             }))
@@ -238,7 +240,7 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                                         targeter,
                                         database,
                                         blockCRUDOperationsRequest.toBSON(),
-                                        **executor)
+                                        _getExecutorForRemoteCommand())
                                         .commandStatus);
                 }
             }))
@@ -287,7 +289,7 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                             shard,
                             std::move(dbList),
                             generatePlacementHistoryInitMetadata,
-                            **executor);
+                            _getExecutorForRemoteCommand());
                     } catch (const ExceptionFor<ErrorCodes::DuplicateKey>&) {
                         // If this happens, it means something happened in the previous try after
                         // doing the transaction, so it's okay to swallow the duplicate key
@@ -307,10 +309,13 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                     const auto session = getNewSession(opCtx);
                     generic_argument_util::setMajorityWriteConcern(request);
                     generic_argument_util::setOperationSessionInfo(request, session);
-                    uassertStatusOK(
-                        topology_change_helpers::runCommandForAddShard(
-                            opCtx, targeter, DatabaseName::kAdmin, request.toBSON(), **executor)
-                            .commandStatus);
+                    uassertStatusOK(topology_change_helpers::runCommandForAddShard(
+                                        opCtx,
+                                        targeter,
+                                        DatabaseName::kAdmin,
+                                        request.toBSON(),
+                                        _getExecutorForRemoteCommand())
+                                        .commandStatus);
                 }
 
                 if (feature_flags::gAuthoritativeShardsDDL.isEnabled(
@@ -323,7 +328,12 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                             opCtx, dbName, repl::ReadConcernArgs::kLocal);
                         const auto& session = getNewSession(opCtx);
                         sharding_ddl_util::commitCreateDatabaseMetadataToShardCatalog(
-                            opCtx, database, session, executor, token);
+                            opCtx,
+                            database,
+                            session,
+                            std::make_shared<executor::ScopedTaskExecutor>(
+                                _getExecutorForRemoteCommand()),
+                            token);
                     }
                 }
 
@@ -380,7 +390,7 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                                         targeter,
                                         database,
                                         unblockCRUDOperationsRequest.toBSON(),
-                                        **executor)
+                                        _getExecutorForRemoteCommand())
                                         .commandStatus);
                 }
             }))
@@ -390,10 +400,10 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
                 ConfigsvrCoordinatorService::getService(opCtx)->waitForAllOngoingCoordinatorsOfType(
                     opCtx, ConfigsvrCoordinatorTypeEnum::kSetUserWriteBlockMode);
                 topology_change_helpers::propagateClusterUserWriteBlockToReplicaSet(
-                    opCtx, _getTargeter(opCtx), **executor);
+                    opCtx, _getTargeter(opCtx), _getExecutorForRemoteCommand());
                 const bool isAuthoritative = _doc.getAuthoritativeMetadataAccessLevel() >=
                     AuthoritativeMetadataAccessLevelEnum::kWritesAllowed;
-                _unblockFCVChangesOnNewShard(opCtx, **executor, isAuthoritative);
+                _unblockFCVChangesOnNewShard(opCtx, isAuthoritative);
                 topology_change_helpers::unblockDDLCoordinators(opCtx,
                                                                 /*removeRecoveryDocument=*/false);
             }))
@@ -425,8 +435,16 @@ ExecutorFuture<void> AddShardCoordinator::_runImpl(
         });
 }
 
-void AddShardCoordinator::_installShardIdentity(OperationContext* opCtx,
-                                                std::shared_ptr<executor::TaskExecutor> executor) {
+std::shared_ptr<executor::TaskExecutor> AddShardCoordinator::_getExecutorForRemoteCommand() const {
+    if (_doc.getPhase() >= Phase::kPrepareNewShard) {
+        tassert(11595701, "Gossiping executor is not yet available", _executorWithGossip);
+        return _executorWithGossip;
+    } else {
+        return _executorWithoutGossip;
+    }
+}
+
+void AddShardCoordinator::_installShardIdentity(OperationContext* opCtx) {
     auto& targeter = _getTargeter(opCtx);
     if (_doc.getIsConfigShard()) {
         // During a promotion to sharded, the config server will have a shard identity but with the
@@ -450,18 +468,21 @@ void AddShardCoordinator::_installShardIdentity(OperationContext* opCtx,
         const auto shardIdentity = topology_change_helpers::createShardIdentity(
             opCtx, std::string{*_doc.getChosenName()}, _doc.getShardUuid());
 
-        topology_change_helpers::installShardIdentity(
-            opCtx, shardIdentity, targeter, apiParameters, _osiGenerator(), _executorWithoutGossip);
+        topology_change_helpers::installShardIdentity(opCtx,
+                                                      shardIdentity,
+                                                      targeter,
+                                                      apiParameters,
+                                                      _osiGenerator(),
+                                                      _getExecutorForRemoteCommand());
     }
 }
 
-void AddShardCoordinator::_dropBlockFCVChangesCollection(
-    OperationContext* opCtx, std::shared_ptr<executor::TaskExecutor> executor) {
+void AddShardCoordinator::_dropBlockFCVChangesCollection(OperationContext* opCtx) {
     auto& targeter = _getTargeter(opCtx);
     auto dropCommand = BSON("drop" << NamespaceString::kBlockFCVChangesNamespace.coll()
                                    << "writeConcern" << BSON("w" << "majority"));
     auto dropCommandResponse = topology_change_helpers::runCommandForAddShard(
-        opCtx, targeter, DatabaseName::kConfig, dropCommand, executor);
+        opCtx, targeter, DatabaseName::kConfig, dropCommand, _getExecutorForRemoteCommand());
     uassertStatusOK(dropCommandResponse.commandStatus);
 }
 
@@ -470,6 +491,7 @@ ExecutorFuture<void> AddShardCoordinator::_cleanupOnAbort(
     const CancellationToken& token,
     const Status& status) noexcept {
     return ExecutorFuture<void>(**executor)
+        .then([this, executor] { _setGossipingExecutor(**executor); })
         .then([this, token, status, executor, _ = shared_from_this()] {
             // The replicaset might not be reachable (might be the reason why we are here), so
             // try to restore it a couple of times, then give up and keep the configserver
@@ -483,7 +505,7 @@ ExecutorFuture<void> AddShardCoordinator::_cleanupOnAbort(
                         _doc.getOriginalUserWriteBlockingLevel().has_value()) {
                         _restoreUserWrites(opCtx);
                     }
-                    _dropBlockFCVChangesCollection(opCtx, _executorWithoutGossip);
+                    _dropBlockFCVChangesCollection(opCtx);
                 },
                 executor,
                 token);
@@ -593,7 +615,7 @@ void AddShardCoordinator::_verifyInput() const {
 bool AddShardCoordinator::_isPristineReplicaset(OperationContext* opCtx,
                                                 RemoteCommandTargeter& targeter) const {
     return topology_change_helpers::getDBNamesListFromReplicaSet(
-               opCtx, targeter, _executorWithoutGossip)
+               opCtx, targeter, _getExecutorForRemoteCommand())
         .empty();
 }
 
@@ -628,7 +650,7 @@ bool AddShardCoordinator::_hasShardingDataOnReplicaSet(OperationContext* opCtx) 
             return false;
         },
         [&](const Status& status) { fetcherStatus = status; },
-        _executorWithoutGossip);
+        _getExecutorForRemoteCommand());
     uassertStatusOK(fetcher->schedule());
     uassertStatusOK(fetcher->join(opCtx));
     uassertStatusOK(fetcherStatus);
@@ -666,7 +688,7 @@ bool AddShardCoordinator::_hasShardingDataOnReplicaSet(OperationContext* opCtx) 
                 return true;
             },
             [&](const Status& status) { fetcherStatus = status; },
-            _executorWithoutGossip);
+            _getExecutorForRemoteCommand());
         uassertStatusOK(fetcher->schedule());
         uassertStatusOK(fetcher->join(opCtx));
         uassertStatusOK(fetcherStatus);
@@ -740,7 +762,7 @@ void AddShardCoordinator::_standardizeClusterParameters(OperationContext* opCtx)
             });
         if (clusterParameterDocsEmpty) {
             auto parameters = topology_change_helpers::getClusterParametersFromReplicaSet(
-                opCtx, _getTargeter(opCtx), _executorWithoutGossip);
+                opCtx, _getTargeter(opCtx), _getExecutorForRemoteCommand());
             topology_change_helpers::setClusterParametersLocally(opCtx, parameters);
             return;
         }
@@ -749,7 +771,7 @@ void AddShardCoordinator::_standardizeClusterParameters(OperationContext* opCtx)
                                                               _getTargeter(opCtx),
                                                               configSvrClusterParameterDocs,
                                                               _osiGenerator(),
-                                                              _executorWithoutGossip);
+                                                              _getExecutorForRemoteCommand());
 }
 
 bool AddShardCoordinator::_isFirstShard(OperationContext* opCtx) {
@@ -779,7 +801,7 @@ mongo::ServerGlobalParams::FCVSnapshot::FCV AddShardCoordinator::_getFCVOnReplic
             return false;
         },
         [&](const Status& status) { fetcherStatus = status; },
-        _executorWithoutGossip);
+        _getExecutorForRemoteCommand());
     uassertStatusOK(fetcher->schedule());
     uassertStatusOK(fetcher->join(opCtx));
     uassertStatusOK(fetcherStatus);
@@ -822,7 +844,7 @@ void AddShardCoordinator::_setFCVOnReplicaSet(OperationContext* opCtx,
                                                                    _getTargeter(opCtx),
                                                                    DatabaseName::kAdmin,
                                                                    setFcvCmd.toBSON(),
-                                                                   _executorWithoutGossip)
+                                                                   _getExecutorForRemoteCommand())
                         .commandStatus);
 }
 
@@ -839,7 +861,7 @@ void AddShardCoordinator::_blockUserWrites(OperationContext* opCtx) {
         topology_change_helpers::UserWriteBlockingLevel::All,
         true, /* block writes */
         _osiGenerator(),
-        _executorWithoutGossip);
+        _getExecutorForRemoteCommand());
 }
 
 void AddShardCoordinator::_restoreUserWrites(OperationContext* opCtx) {
@@ -852,11 +874,10 @@ void AddShardCoordinator::_restoreUserWrites(OperationContext* opCtx) {
                                                        level,
                                                        true, /* block writes */
                                                        _osiGenerator(),
-                                                       _executorWithoutGossip);
+                                                       _getExecutorForRemoteCommand());
 }
 
-void AddShardCoordinator::_blockFCVChangesOnReplicaSet(
-    OperationContext* opCtx, std::shared_ptr<executor::TaskExecutor> executor) {
+void AddShardCoordinator::_blockFCVChangesOnReplicaSet(OperationContext* opCtx) {
     // The block does not synchronize with ongoing setFCV commands. This is okay
     // because the addShard operation will later send its own setFCV command in its execution,
     // which will serialize with any ongoing setFCV commands.
@@ -867,8 +888,12 @@ void AddShardCoordinator::_blockFCVChangesOnReplicaSet(
     insertOp.setWriteConcern(defaultMajorityWriteConcern());
     const auto sessionInfo = getNewSession(opCtx);
     generic_argument_util::setOperationSessionInfo(insertOp, sessionInfo);
-    const auto commandResponse = topology_change_helpers::runCommandForAddShard(
-        opCtx, _getTargeter(opCtx), DatabaseName::kConfig, insertOp.toBSON(), executor);
+    const auto commandResponse =
+        topology_change_helpers::runCommandForAddShard(opCtx,
+                                                       _getTargeter(opCtx),
+                                                       DatabaseName::kConfig,
+                                                       insertOp.toBSON(),
+                                                       _getExecutorForRemoteCommand());
     Status status = getStatusFromWriteCommandReply(commandResponse.response);
     // In case of phase retrial, it is okay to swallow the duplicate key exception on the next try.
     if (!status.isOK() && status.code() != ErrorCodes::DuplicateKey) {
@@ -876,10 +901,8 @@ void AddShardCoordinator::_blockFCVChangesOnReplicaSet(
     }
 }
 
-void AddShardCoordinator::_unblockFCVChangesOnNewShard(
-    OperationContext* opCtx,
-    std::shared_ptr<executor::TaskExecutor> executor,
-    bool isAuthoritative) {
+void AddShardCoordinator::_unblockFCVChangesOnNewShard(OperationContext* opCtx,
+                                                       bool isAuthoritative) {
     // Drop the collection to clean up the namespace
     auto& targeter = _getTargeter(opCtx);
     const auto osi = (*_osiGenerator())(opCtx);
@@ -895,7 +918,7 @@ void AddShardCoordinator::_unblockFCVChangesOnNewShard(
                                                        targeter,
                                                        DatabaseName::kConfig,
                                                        dropCollectionParticipantCommand.toBSON(),
-                                                       executor);
+                                                       _getExecutorForRemoteCommand());
     uassertStatusOK(getStatusFromWriteCommandReply(dropCmdResponse.response));
 }
 
@@ -928,7 +951,7 @@ AddShardCoordinator::_getUserWritesBlockFromReplicaSet(OperationContext* opCtx) 
             return true;
         },
         [&](const Status& status) { fetcherStatus = status; },
-        _executorWithoutGossip);
+        _getExecutorForRemoteCommand());
     uassertStatusOK(fetcher->schedule());
     uassertStatusOK(fetcher->join(opCtx));
     uassertStatusOK(fetcherStatus);
@@ -989,7 +1012,7 @@ void AddShardCoordinator::_dropSessionsCollection(OperationContext* opCtx) {
                                                               _getTargeter(opCtx),
                                                               DatabaseName::kConfig,
                                                               listCollectionsCmd.toBSON(),
-                                                              _executorWithoutGossip);
+                                                              _getExecutorForRemoteCommand());
     uassertStatusOK(res.commandStatus);
 
     auto parsedResponse =
@@ -1016,15 +1039,18 @@ void AddShardCoordinator::_dropSessionsCollection(OperationContext* opCtx) {
                         _getTargeter(opCtx),
                         NamespaceString::kLogicalSessionsNamespace.dbName(),
                         builder.done(),
-                        _executorWithoutGossip)
+                        _getExecutorForRemoteCommand())
                         .commandStatus);
 }
 
 void AddShardCoordinator::_drainOngoingDDLOperations(OperationContext* opCtx) {
     ShardsvrDrainOngoingDDLOperations cmd;
     cmd.setDbName(DatabaseName::kAdmin);
-    auto res = topology_change_helpers::runCommandForAddShard(
-        opCtx, _getTargeter(opCtx), DatabaseName::kAdmin, cmd.toBSON(), _executorWithoutGossip);
+    auto res = topology_change_helpers::runCommandForAddShard(opCtx,
+                                                              _getTargeter(opCtx),
+                                                              DatabaseName::kAdmin,
+                                                              cmd.toBSON(),
+                                                              _getExecutorForRemoteCommand());
     uassertStatusOK(res.commandStatus);
 }
 
