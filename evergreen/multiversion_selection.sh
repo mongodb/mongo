@@ -47,6 +47,31 @@ fi
 last_patch_arg=""
 if [[ -n "${multiversion_include_last_patch}" ]]; then
     last_patch_arg="last-patch"
+elif $python buildscripts/resmoke.py multiversion-config \
+    --config-file-output multiversion-config.yml &&
+    $python -c "
+import sys, yaml
+
+with open('multiversion-config.yml') as handle:
+    config = yaml.safe_load(handle) or {}
+sys.exit(0 if 'last_patch' in (config.get('last_versions') or []) else 1)
+"; then
+    # Offer last-patch binaries wherever the task generator is willing to generate
+    # last-patch sub-tasks, using the same predicate it filters against: `last_patch`
+    # in multiversion-config's last_versions. Suites that declare a last_patch old
+    # version generate sub-tasks exactly when this is true (variant-level `last_versions`
+    # overrides are applied by the generator, not by multiversion-config; variants that
+    # override it themselves resolve their binary through the atlas-feed block below).
+    # Downloading the binary here keeps provisioning and generation consistent, so a
+    # generated task can never fail for lack of a binary. On master (no GA release of
+    # the current series yet) this is a no-op; it engages automatically once the series
+    # has a published release, including on a freshly cut release branch after its
+    # first GA.
+    #
+    # MULTIVERSION_LAST_PATCH_FINAL_ONLY restricts db-contrib-tool's last-patch
+    # resolution to final (GA) release tags rather than release candidates.
+    export MULTIVERSION_LAST_PATCH_FINAL_ONLY=1
+    last_patch_arg="last-patch"
 fi
 
 # For the disagg variants (atlas feed source), resolve the last DSC release
