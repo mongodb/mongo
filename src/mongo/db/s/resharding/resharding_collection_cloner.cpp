@@ -241,9 +241,9 @@ ReshardingCollectionCloner::_queryOnceWithNaturalOrder(
             readConcern.setWaitLastStableRecoveryTimestamp(true);
             request.setReadConcern(readConcern);
 
-            auto readPref = ReadPreferenceSetting{
+            auto readPref = resharding::getDonorReadPreference(ReadPreferenceSetting{
                 ReadPreference::Nearest,
-                Seconds(resharding::gReshardingCollectionClonerMaxStalenessSeconds.load())};
+                Seconds(resharding::gReshardingCollectionClonerMaxStalenessSeconds.load())});
             // The read preference on the request is merely informational (e.g. for profiler
             // entries) -- the pipeline's opCtx setting is actually used when sending the request.
             request.setUnwrappedReadPref(readPref.toContainingBSON());

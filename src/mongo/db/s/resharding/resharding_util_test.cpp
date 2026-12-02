@@ -52,6 +52,7 @@
 #include "mongo/util/cancellation.h"
 #include "mongo/util/concurrency/thread_pool.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/uuid.h"
 
@@ -149,6 +150,23 @@ private:
     const std::string _shardKey = "x";
     const ShardKeyPattern _shardKeyPattern = ShardKeyPattern(BSON("x" << "hashed"));
 };
+
+TEST(SimpleReshardingUtilTest, DonorReadPreferenceOverride) {
+    const ReadPreferenceSetting defaultReadPref{ReadPreference::Nearest, Seconds(90)};
+    const auto notOverridden = getDonorReadPreference(defaultReadPref);
+    ASSERT_EQ(ReadPreference::Nearest, notOverridden.pref);
+    ASSERT_EQ(Seconds(90), notOverridden.maxStalenessSeconds);
+
+    FailPointEnableBlock fp("reshardingDonorReadPreferenceOverride",
+                            BSON("mode" << "secondary"
+                                        << "tags" << BSON_ARRAY(BSON("role" << "frozen"))));
+    const auto overridden = getDonorReadPreference(defaultReadPref);
+    ASSERT_EQ(ReadPreference::SecondaryOnly, overridden.pref);
+    ASSERT_BSONOBJ_EQ(BSON_ARRAY(BSON("role" << "frozen")), overridden.tags.getTagBSON());
+
+    // The override replaces the default in full, including maxStalenessSeconds.
+    ASSERT_EQ(Seconds(0), overridden.maxStalenessSeconds);
+}
 
 // Confirm the highest minFetchTimestamp is properly computed.
 TEST(SimpleReshardingUtilTest, HighestMinFetchTimestampSucceeds) {

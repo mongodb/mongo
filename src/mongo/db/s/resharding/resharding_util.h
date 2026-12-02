@@ -11,6 +11,7 @@
 #include "mongo/bson/bsontypes.h"
 #include "mongo/bson/timestamp.h"
 #include "mongo/bson/unordered_fields_bsonobj_comparator.h"
+#include "mongo/client/read_preference.h"
 #include "mongo/db/basic_types.h"
 #include "mongo/db/cancelable_operation_context.h"
 #include "mongo/db/global_catalog/chunk_manager.h"
@@ -398,6 +399,11 @@ bool isFinalOplog(const repl::OplogEntry& oplog, UUID reshardingUUID);
 NamespaceString getLocalOplogBufferNamespace(UUID existingUUID, ShardId donorShardId);
 
 NamespaceString getLocalConflictStashNamespace(UUID existingUUID, ShardId donorShardId);
+
+/**
+ * Returns the read preference to use when reading from a donor shard during resharding.
+ */
+ReadPreferenceSetting getDonorReadPreference(ReadPreferenceSetting defaultReadPref);
 
 void doNoopWrite(OperationContext* opCtx, std::string_view opStr, const NamespaceString& nss);
 
