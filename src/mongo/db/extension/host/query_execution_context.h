@@ -7,6 +7,8 @@
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/util/modules.h"
 
+#include <functional>
+
 namespace mongo::extension::host {
 
 /**
@@ -23,10 +25,22 @@ namespace mongo::extension::host {
  */
 class QueryExecutionContext : public host_connector::QueryExecutionContextBase {
 public:
-    QueryExecutionContext(const ExpressionContext* ctx) : _ctx(ctx) {}
+    /**
+     * Resolves the stage's collection target on first use and returns the cached result after
+     * that. Owned by the stage so the result outlives a single get_next() call.
+     */
+    using TargetResolver = std::function<const host_connector::ResolvedCollectionTargetAdapter&()>;
+
+    QueryExecutionContext(const ExpressionContext* ctx, TargetResolver targetResolver = {})
+        : _ctx(ctx), _targetResolver(std::move(targetResolver)) {}
 
     Status checkForInterrupt() const override {
         return _ctx->getOperationContext()->checkForInterruptNoAssert();
+    }
+
+    const host_connector::ResolvedCollectionTargetAdapter* getResolvedCollectionTarget()
+        const override {
+        return _targetResolver ? &_targetResolver() : nullptr;
     }
 
     UnownedOperationMetricsHandle getMetrics(
@@ -55,6 +69,7 @@ public:
 
 private:
     const ExpressionContext* _ctx;
+    TargetResolver _targetResolver;
 };
 
 }  // namespace mongo::extension::host

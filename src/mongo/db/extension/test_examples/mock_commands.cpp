@@ -55,7 +55,7 @@ public:
     }
 
     mongo::BSONObj run(const mongo::BSONObj&,
-                       const ::MongoExtensionCommandContext&,
+                       const ::MongoExtensionNamespaceContext&,
                        const sdk::CommandExecutionContextHandle&) const override {
         return mongo::BSONObj();
     }
@@ -96,7 +96,7 @@ public:
     InterruptibleEchoCommandDescriptor() : EchoCommandDescriptor(kCommandName) {}
 
     mongo::BSONObj run(const mongo::BSONObj& request,
-                       const ::MongoExtensionCommandContext& ctx,
+                       const ::MongoExtensionNamespaceContext& ctx,
                        const sdk::CommandExecutionContextHandle& execCtx) const override {
         if (auto sleepMs = request["sleepMs"]; sleepMs.isNumber()) {
             _sleepWhilePolling(execCtx, sleepMs.numberLong());

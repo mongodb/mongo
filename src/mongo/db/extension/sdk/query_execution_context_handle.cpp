@@ -3,6 +3,8 @@
 
 #include "mongo/db/extension/sdk/query_execution_context_handle.h"
 
+#include "mongo/util/str.h"
+
 #include <string_view>
 
 namespace mongo::extension::sdk {
@@ -52,5 +54,19 @@ void QueryExecutionContextAPI::setBatchSize(uint64_t batchSize) const {
     sdk_uassert(13150704, "setBatchSize requires batchSize > 0", batchSize > 0);
     invokeCAndConvertStatusToException(
         [&]() { return _vtable().set_batch_size(get(), batchSize); });
+}
+
+const ::MongoExtensionNamespaceContext* QueryExecutionContextAPI::getResolvedCollectionTarget()
+    const {
+    sdk_uassert(13847502,
+                (str::stream() << "Resolving a collection target requires API version 1.1, but "
+                                  "the handle was created with "
+                               << getCapabilityVersion().toString()),
+                getCapabilityVersion() >= kResolvedCollectionTargetMinCapability);
+    const ::MongoExtensionNamespaceContext* target = nullptr;
+    invokeCAndConvertStatusToException(
+        [&]() { return _vtable().get_resolved_collection_target(get(), &target); });
+    sdk_tassert(13847504, "Host returned a null resolved collection target", target != nullptr);
+    return target;
 }
 }  // namespace mongo::extension::sdk

@@ -54,7 +54,7 @@ public:
      * On failure, the error triggers an assertion and nothing is appended to 'result'.
      */
     void run(const BSONObj& requestBson,
-             const ::MongoExtensionCommandContext& ctx,
+             const ::MongoExtensionNamespaceContext& ctx,
              const ::MongoExtensionCommandExecutionContext& execCtx,
              BSONObjBuilder& result) const;
 

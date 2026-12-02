@@ -72,7 +72,7 @@ struct SearchIndexTarget {
     boost::optional<std::vector<mongo::BSONObj>> viewPipeline;
 };
 
-SearchIndexTarget targetFromCommandContext(const ::MongoExtensionCommandContext& ctx) {
+SearchIndexTarget targetFromNamespaceContext(const ::MongoExtensionNamespaceContext& ctx) {
     using mongo::extension::byteViewAsStringView;
     SearchIndexTarget target{
         .db = std::string(byteViewAsStringView(ctx.namespaceString.databaseName)),
@@ -347,12 +347,12 @@ mongo::BSONObj sendManageSearchIndexRequest(const mongo::BSONObj& request) {
 }
 
 mongo::BSONObj runSearchIndexCommand(const mongo::BSONObj& userCommand,
-                                     const ::MongoExtensionCommandContext& ctx,
+                                     const ::MongoExtensionNamespaceContext& ctx,
                                      const sdk::CommandExecutionContextHandle& execCtx) {
     sdk_uassert(mongo::ErrorCodes::SearchNotEnabled,
                 "Using Atlas Search Database Commands requires additional configuration.",
                 !hostAndPort.empty());
-    const auto target = targetFromCommandContext(ctx);
+    const auto target = targetFromNamespaceContext(ctx);
     sdk_uassert(mongo::ErrorCodes::NamespaceNotFound,
                 fmt::format("Error retrieving collection UUID and view info :: caused by :: "
                             "Collection '{}.{}' does not exist.",
@@ -411,7 +411,7 @@ public:
     using sdk::CommandDescriptor::CommandDescriptor;
 
     mongo::BSONObj run(const mongo::BSONObj& request,
-                       const ::MongoExtensionCommandContext& ctx,
+                       const ::MongoExtensionNamespaceContext& ctx,
                        const sdk::CommandExecutionContextHandle& execCtx) const final {
         return runSearchIndexCommand(parseUserCommand(request), ctx, execCtx);
     }
@@ -526,16 +526,14 @@ private:
  */
 class ListSearchIndexesExecStage : public sdk::ExecAggStageSource {
 public:
-    ListSearchIndexesExecStage(std::string_view stageName,
-                               const mongo::BSONObj& spec,
-                               boost::optional<SearchIndexTarget> target)
-        : sdk::ExecAggStageSource(stageName), _spec(spec.getOwned()), _target(std::move(target)) {}
+    ListSearchIndexesExecStage(std::string_view stageName, const mongo::BSONObj& spec)
+        : sdk::ExecAggStageSource(stageName), _spec(spec.getOwned()) {}
 
-    mongo::extension::ExtensionGetNextResult getNext(const sdk::QueryExecutionContextHandle&,
-                                                     ::MongoExtensionExecAggStage*) override {
+    mongo::extension::ExtensionGetNextResult getNext(
+        const sdk::QueryExecutionContextHandle& execCtx, ::MongoExtensionExecAggStage*) override {
         if (!_fetched) {
             _fetched = true;
-            _fetchIndexes();
+            _fetchIndexes(execCtx);
         }
         if (_next == _indexes.size()) {
             return mongo::extension::ExtensionGetNextResult::eof();
@@ -554,20 +552,20 @@ public:
     }
 
 private:
-    void _fetchIndexes() {
+    void _fetchIndexes(const sdk::QueryExecutionContextHandle& execCtx) {
+        const auto* resolved = execCtx->getResolvedCollectionTarget();
         // A target that does not exist has no search indexes.
-        if (!_target) {
+        if (mongo::extension::byteViewAsStringView(resolved->uuidString).empty()) {
             return;
         }
-        const auto reply = sendManageSearchIndexRequest(
-            buildManageSearchIndexRequest(*_target, BSON(_name << _spec)));
+        const auto reply = sendManageSearchIndexRequest(buildManageSearchIndexRequest(
+            targetFromNamespaceContext(*resolved), BSON(_name << _spec)));
         for (const auto& index : reply["cursor"]["firstBatch"].Obj()) {
             _indexes.push_back(index.Obj().getOwned());
         }
     }
 
     const mongo::BSONObj _spec;
-    const boost::optional<SearchIndexTarget> _target;
     bool _fetched = false;
     std::vector<mongo::BSONObj> _indexes;
     size_t _next = 0;
@@ -575,10 +573,8 @@ private:
 
 class ListSearchIndexesLogicalStage : public sdk::LogicalAggStage {
 public:
-    ListSearchIndexesLogicalStage(std::string_view stageName,
-                                  const mongo::BSONObj& spec,
-                                  boost::optional<SearchIndexTarget> target)
-        : sdk::LogicalAggStage(stageName), _spec(spec.getOwned()), _target(std::move(target)) {}
+    ListSearchIndexesLogicalStage(std::string_view stageName, const mongo::BSONObj& spec)
+        : sdk::LogicalAggStage(stageName), _spec(spec.getOwned()) {}
 
     mongo::BSONObj serialize() const override {
         return BSON(_name << _spec);
@@ -590,7 +586,7 @@ public:
     }
 
     std::unique_ptr<sdk::ExecAggStageBase> compile() const override {
-        return std::make_unique<ListSearchIndexesExecStage>(_name, _spec, _target);
+        return std::make_unique<ListSearchIndexesExecStage>(_name, _spec);
     }
 
     boost::optional<sdk::DistributedPlanLogic> getDistributedPlanLogic() const override {
@@ -598,12 +594,11 @@ public:
     }
 
     std::unique_ptr<sdk::LogicalAggStage> clone() const override {
-        return std::make_unique<ListSearchIndexesLogicalStage>(_name, _spec, _target);
+        return std::make_unique<ListSearchIndexesLogicalStage>(_name, _spec);
     }
 
 private:
     const mongo::BSONObj _spec;
-    const boost::optional<SearchIndexTarget> _target;
 };
 
 class ListSearchIndexesAstNode : public sdk::AggStageAstNode {
@@ -634,47 +629,21 @@ public:
         return MongoExtensionFirstStageViewApplicationPolicy::kDoNothing;
     }
 
-    void bindResolvedNamespace(const sdk::ResolvedNamespace& resolvedNamespace) override {
-        _viewName = std::string(resolvedNamespace.viewName());
-        _viewPipeline = resolvedNamespace.viewPipeline();
-        for (auto& stage : *_viewPipeline) {
-            stage = stage.getOwned();
-        }
-    }
+    // A source stage must override this to accept views. The host supplies the view through the
+    // resolved target, so nothing is recorded here.
+    void bindResolvedNamespace(const sdk::ResolvedNamespace& /*resolvedNamespace*/) override {}
 
     std::unique_ptr<sdk::LogicalAggStage> promote(
-        const ::MongoExtensionCatalogContext& catalogContext) const override {
-        using mongo::extension::byteViewAsStringView;
-        // TODO SERVER-138475: Use the target that the host resolves for $listSearchIndexes. Until
-        // then, the catalog context has no UUID on a router or in a $lookup or $unionWith
-        // subpipeline, so the stage returns no documents there.
-        boost::optional<SearchIndexTarget> target;
-        if (const auto uuid = byteViewAsStringView(catalogContext.uuidString); !uuid.empty()) {
-            const auto sourceColl =
-                std::string(byteViewAsStringView(catalogContext.namespaceString.collectionName));
-            target = SearchIndexTarget{
-                .db =
-                    std::string(byteViewAsStringView(catalogContext.namespaceString.databaseName)),
-                .coll = _viewPipeline ? _viewName : sourceColl,
-                .sourceColl = sourceColl,
-                .uuid = std::string(uuid),
-                .viewPipeline = _viewPipeline,
-            };
-        }
-        return std::make_unique<ListSearchIndexesLogicalStage>(getName(), _spec, std::move(target));
+        const ::MongoExtensionCatalogContext& /*catalogContext*/) const override {
+        return std::make_unique<ListSearchIndexesLogicalStage>(getName(), _spec);
     }
 
     std::unique_ptr<sdk::AggStageAstNode> clone() const override {
-        auto cloned = std::make_unique<ListSearchIndexesAstNode>(getName(), _spec);
-        cloned->_viewName = _viewName;
-        cloned->_viewPipeline = _viewPipeline;
-        return cloned;
+        return std::make_unique<ListSearchIndexesAstNode>(getName(), _spec);
     }
 
 private:
     const mongo::BSONObj _spec;
-    std::string _viewName;
-    boost::optional<std::vector<mongo::BSONObj>> _viewPipeline;
 };
 
 class ListSearchIndexesParseNode : public sdk::TestParseNode<ListSearchIndexesAstNode> {

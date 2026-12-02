@@ -22,6 +22,7 @@ struct c_api_to_cpp_api<::MongoExtensionQueryExecutionContext> {
 };
 
 namespace sdk {
+
 /**
  * Wrapper for ::MongoExtensionQueryExecutionContext, providing safe access to its public API
  * through the underlying vtable.
@@ -50,7 +51,19 @@ public:
 
     void setBatchSize(uint64_t batchSize) const;
 
-    static void assertVTableConstraints(const VTable_t& vtable, const CapabilityVersion&) {
+    // The first API version whose vtable has 'get_resolved_collection_target'.
+    static constexpr CapabilityVersion kResolvedCollectionTargetMinCapability =
+        CapabilityVersion(1, 1);
+
+    /**
+     * Returns the collection target that the stage's namespace resolves to. The host resolves it on
+     * the first call and caches it for the stage. The returned pointer is owned by the host and
+     * valid only for the duration of the current get_next() call. Requires API version 1.1.
+     */
+    const ::MongoExtensionNamespaceContext* getResolvedCollectionTarget() const;
+
+    static void assertVTableConstraints(const VTable_t& vtable,
+                                        const CapabilityVersion& capability) {
         sdk_tassert(11098300,
                     "QueryExecutionContext' 'check_for_interrupt' is null",
                     vtable.check_for_interrupt != nullptr);
@@ -66,6 +79,12 @@ public:
         sdk_tassert(13150703,
                     "QueryExecutionContext' 'set_batch_size' is null",
                     vtable.set_batch_size != nullptr);
+        // A 1.0 host's vtable ends before this slot, so it must not be read below 1.1.
+        if (capability >= kResolvedCollectionTargetMinCapability) {
+            sdk_tassert(13847501,
+                        "QueryExecutionContext' 'get_resolved_collection_target' is null",
+                        vtable.get_resolved_collection_target != nullptr);
+        }
     };
 };
 

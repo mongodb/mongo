@@ -8,6 +8,7 @@
 #include "mongo/db/extension/sdk/distributed_plan_logic.h"
 #include "mongo/db/extension/sdk/expanded_array_container.h"
 #include "mongo/db/extension/sdk/extension_status.h"
+#include "mongo/db/extension/sdk/negotiated_capability.h"
 #include "mongo/db/extension/sdk/operation_metrics_adapter.h"
 #include "mongo/db/extension/sdk/query_execution_context_handle.h"
 #include "mongo/db/extension/sdk/query_shape_opts_handle.h"
@@ -212,7 +213,7 @@ private:
             const auto& impl =
                 static_cast<const ExtensionLogicalAggStageAdapter*>(extLogicalStage)->getImpl();
 
-            QueryExecutionContextHandle execCtx{execCtxPtr};
+            QueryExecutionContextHandle execCtx{execCtxPtr, negotiatedCapabilityVersion()};
             // Allocate a buffer on the heap. Ownership is transferred to the caller.
             *output = new ByteBuf(impl.explain(execCtx, verbosity));
         });
@@ -1011,7 +1012,7 @@ private:
             apiResult->resultDocument = createEmptyByteContainer();
             apiResult->resultMetadata = createEmptyByteContainer();
 
-            QueryExecutionContextHandle execCtx{execCtxPtr};
+            QueryExecutionContextHandle execCtx{execCtxPtr, negotiatedCapabilityVersion()};
 
             auto& impl = static_cast<ExtensionExecAggStageAdapter*>(execAggStage)->getImpl();
             auto extensionResult = impl.getNext(execCtx, execAggStage);
@@ -1079,7 +1080,7 @@ private:
             const auto& impl =
                 static_cast<const ExtensionExecAggStageAdapter*>(execAggStage)->getImpl();
 
-            QueryExecutionContextHandle execCtx{execCtxPtr};
+            QueryExecutionContextHandle execCtx{execCtxPtr, negotiatedCapabilityVersion()};
             // Allocate a buffer on the heap. Ownership is transferred to the caller.
             *output = new ByteBuf(impl.explain(execCtx, verbosity));
         });

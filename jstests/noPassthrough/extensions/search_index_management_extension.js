@@ -51,17 +51,6 @@ function withSearchIndexExtension(
     );
 }
 
-// TODO SERVER-138475: $listSearchIndexes on a router cannot see the target's search indexes until
-// the host resolves the target for the extension stage. Remove this and check the listed indexes on
-// every topology.
-function canListSearchIndexes(shardingTest) {
-    return shardingTest === null;
-}
-
-function makeAssertListed(shardingTest) {
-    return canListSearchIndexes(shardingTest) ? assertListed : () => {};
-}
-
 function listSearchIndexes(coll, spec = {}) {
     return coll.aggregate([{$listSearchIndexes: spec}]).toArray();
 }
@@ -104,7 +93,6 @@ function testIndexLifecycle(conn, shardingTest) {
     const db = conn.getDB(jsTestName() + "_lifecycle");
     const coll = db.lifecycle;
     assert.commandWorked(db.createCollection(coll.getName()));
-    const assertListedIfSupported = makeAssertListed(shardingTest);
 
     // An index without a name is named 'default', and one without a type is a 'search' index.
     const created = createSearchIndexes(db, coll.getName(), [
@@ -126,10 +114,10 @@ function testIndexLifecycle(conn, shardingTest) {
         type: "vectorSearch",
         definition: kDefinition,
     };
-    assertListedIfSupported(coll, [indexA, indexDefault]);
-    assertListedIfSupported(coll, [indexA], {name: "a"});
-    assertListedIfSupported(coll, [indexDefault], {id: idDefault});
-    assertListedIfSupported(coll, [], {name: "missing"});
+    assertListed(coll, [indexA, indexDefault]);
+    assertListed(coll, [indexA], {name: "a"});
+    assertListed(coll, [indexDefault], {id: idDefault});
+    assertListed(coll, [], {name: "missing"});
 
     assert.commandWorked(
         db.runCommand({updateSearchIndex: coll.getName(), name: "a", definition: kNewDefinition}),
@@ -141,22 +129,22 @@ function testIndexLifecycle(conn, shardingTest) {
             definition: kNewDefinition,
         }),
     );
-    assertListedIfSupported(coll, [
+    assertListed(coll, [
         {...indexA, definition: kNewDefinition},
         {...indexDefault, definition: kNewDefinition},
     ]);
 
     assert.commandWorked(db.runCommand({dropSearchIndex: coll.getName(), id: idDefault}));
-    assertListedIfSupported(coll, [{...indexA, definition: kNewDefinition}]);
+    assertListed(coll, [{...indexA, definition: kNewDefinition}]);
     assert.commandWorked(db.runCommand({dropSearchIndex: coll.getName(), name: "a"}));
-    assertListedIfSupported(coll, []);
+    assertListed(coll, []);
 
     // Search indexes belong to the collection's UUID, so a dropped and recreated collection has
     // none of its old indexes.
     createSearchIndexes(db, coll.getName(), [{name: "a", definition: kDefinition}]);
     assert(coll.drop());
     assert.commandWorked(db.createCollection(coll.getName()));
-    assertListedIfSupported(coll, []);
+    assertListed(coll, []);
     createSearchIndexes(db, coll.getName(), [{name: "a", definition: kDefinition}]);
 }
 
@@ -331,7 +319,6 @@ function testViews(conn, shardingTest) {
         db.createView("view", coll.getName(), [{$match: {$expr: {$eq: ["$a", 1]}}}]),
     );
     assert.commandWorked(db.createView("viewOnView", "view", [{$set: {b: 1}}]));
-    const assertListedIfSupported = makeAssertListed(shardingTest);
 
     // Indexes on a collection and on views over it are independent: each is listed only through
     // the namespace it was created on, so the same name can be used on each.
@@ -346,17 +333,17 @@ function testViews(conn, shardingTest) {
         };
     }
     for (const target of [coll.getName(), "view", "viewOnView"]) {
-        assertListedIfSupported(db[target], [indexes[target]]);
+        assertListed(db[target], [indexes[target]]);
     }
 
     assert.commandWorked(
         db.runCommand({updateSearchIndex: "view", name: "default", definition: kNewDefinition}),
     );
-    assertListedIfSupported(db.view, [{...indexes.view, definition: kNewDefinition}]);
-    assertListedIfSupported(coll, [indexes[coll.getName()]]);
+    assertListed(db.view, [{...indexes.view, definition: kNewDefinition}]);
+    assertListed(coll, [indexes[coll.getName()]]);
     assert.commandWorked(db.runCommand({dropSearchIndex: "view", name: "default"}));
-    assertListedIfSupported(db.view, []);
-    assertListedIfSupported(db.viewOnView, [indexes.viewOnView]);
+    assertListed(db.view, []);
+    assertListed(db.viewOnView, [indexes.viewOnView]);
 
     // A view is rejected if any view in its chain is incompatible.
     const invalidViewPipelines = [
@@ -378,9 +365,7 @@ function testViews(conn, shardingTest) {
             }
 
             // $listSearchIndexes does not validate the view's pipeline.
-            if (canListSearchIndexes(shardingTest)) {
-                assert.eq(listSearchIndexes(db[target]), [], {target, pipeline});
-            }
+            assert.eq(listSearchIndexes(db[target]), [], {target, pipeline});
         }
     }
 }
@@ -430,10 +415,6 @@ function testListSearchIndexesStage(conn, shardingTest) {
         40600,
     );
 
-    if (!canListSearchIndexes(shardingTest)) {
-        return;
-    }
-
     // Null and undefined selectors are ignored.
     assert.eq(
         listSearchIndexes(coll, {name: "a", id: null}).map((index) => index.name),
@@ -457,7 +438,8 @@ function testListSearchIndexesStage(conn, shardingTest) {
 
     // Explain reports the stage's specification without listing the indexes.
     const explain = coll.explain().aggregate([{$listSearchIndexes: {name: "a"}}]);
-    const stages = getAggPlanStages(explain, "$listSearchIndexes");
+    // On a sharded cluster the stage runs on mongos, so its stages are under 'mongos'.
+    const stages = getAggPlanStages(explain.mongos ?? explain, "$listSearchIndexes");
     assert.eq(stages.length, 1, {explain});
     assert.eq(stages[0].$listSearchIndexes, {name: "a"}, {explain});
 }
@@ -559,9 +541,7 @@ describe("search index management extension", function () {
             });
         });
 
-        // TODO SERVER-138475: Enable once the host resolves the target of $listSearchIndexes in a
-        // subpipeline.
-        it.skip("lists the indexes of the collection in a $unionWith subpipeline", function () {
+        it("lists the indexes of the collection in a $unionWith subpipeline", function () {
             withSearchIndexExtension(
                 (conn) => {
                     const db = conn.getDB(jsTestName());
@@ -583,9 +563,7 @@ describe("search index management extension", function () {
             );
         });
 
-        // TODO SERVER-138475: Enable once the host resolves the target of $listSearchIndexes in a
-        // subpipeline.
-        it.skip("lists the indexes of the collection in a $lookup subpipeline", function () {
+        it("lists the indexes of the collection in a $lookup subpipeline", function () {
             withSearchIndexExtension(
                 (conn) => {
                     const db = conn.getDB(jsTestName());

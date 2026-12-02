@@ -54,7 +54,7 @@ public:
     }
 
     BSONObj run(const BSONObj& request,
-                const ::MongoExtensionCommandContext& ctx,
+                const ::MongoExtensionNamespaceContext& ctx,
                 const CommandExecutionContextHandle&) const override {
         BSONObjBuilder bob;
         bob.append("request", request);

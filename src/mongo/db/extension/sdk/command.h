@@ -46,7 +46,7 @@ public:
      * Returns the command response as a BSON document.
      */
     virtual BSONObj run(const BSONObj& requestBson,
-                        const ::MongoExtensionCommandContext& ctx,
+                        const ::MongoExtensionNamespaceContext& ctx,
                         const CommandExecutionContextHandle& execCtx) const = 0;
 
 protected:
@@ -105,7 +105,7 @@ private:
 
     static ::MongoExtensionStatus* _extRun(const ::MongoExtensionCommandDescriptor* descriptor,
                                            ::MongoExtensionByteView requestBson,
-                                           const ::MongoExtensionCommandContext* ctx,
+                                           const ::MongoExtensionNamespaceContext* ctx,
                                            const ::MongoExtensionCommandExecutionContext* execCtx,
                                            ::MongoExtensionByteBuf** responseBson) noexcept {
         return wrapCXXAndConvertExceptionToStatus([&]() {

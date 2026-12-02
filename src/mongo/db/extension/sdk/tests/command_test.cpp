@@ -82,7 +82,7 @@ public:
     }
 
     BSONObj run(const BSONObj&,
-                const ::MongoExtensionCommandContext&,
+                const ::MongoExtensionNamespaceContext&,
                 const CommandExecutionContextHandle&) const override {
         sdk_uasserted(13729903, "run failed");
         return {};
@@ -136,7 +136,7 @@ struct CountingCommandDescriptor : public ::MongoExtensionCommandDescriptor {
 
     static ::MongoExtensionStatus* _extRun(const ::MongoExtensionCommandDescriptor*,
                                            ::MongoExtensionByteView,
-                                           const ::MongoExtensionCommandContext*,
+                                           const ::MongoExtensionNamespaceContext*,
                                            const ::MongoExtensionCommandExecutionContext*,
                                            ::MongoExtensionByteBuf** responseBson) noexcept {
         *responseBson = new CountingByteBuf(BSON("ok" << 1));
@@ -213,7 +213,8 @@ TEST_F(CommandDescriptorTest, RunRoundTripsRequestAndContext) {
     const auto request = BSON("testEcho" << "coll" << "payload" << BSON("a" << 1));
     const ::MongoExtensionNamespaceString nss{.databaseName = stringViewAsByteView("testDb"),
                                               .collectionName = stringViewAsByteView("coll")};
-    const ::MongoExtensionCommandContext ctx{.namespaceString = nss, .sourceNamespaceString = nss};
+    const ::MongoExtensionNamespaceContext ctx{.namespaceString = nss,
+                                               .sourceNamespaceString = nss};
 
     BSONObjBuilder result;
     handle->run(request, ctx, kNoopExecCtx, result);
@@ -243,7 +244,7 @@ TEST_F(CommandDescriptorTest, RunPassesResolvedContextToExtension) {
         .viewPipelineLen = 1,
         .viewPipeline = viewPipeline,
     };
-    const ::MongoExtensionCommandContext ctx{
+    const ::MongoExtensionNamespaceContext ctx{
         .namespaceString = viewNss,
         .uuidString = stringViewAsByteView("some-uuid"),
         .resolvedNamespace = &view,
@@ -271,7 +272,7 @@ TEST_F(CommandDescriptorTest, RunAppendsToExistingResult) {
     CommandDescriptorHandle handle{adapter.get(), CapabilityVersion::latestCapability()};
 
     const auto request = BSON("testEcho" << 1);
-    const ::MongoExtensionCommandContext ctx{
+    const ::MongoExtensionNamespaceContext ctx{
         .namespaceString = {.databaseName = stringViewAsByteView("testDb"),
                             .collectionName = stringViewAsByteView("")},
         .sourceNamespaceString = {.databaseName = stringViewAsByteView("testDb"),
@@ -308,7 +309,7 @@ TEST_F(CommandDescriptorTest, GetPropertiesExceptionIsReturnedAsStatus) {
 TEST_F(CommandDescriptorTest, RunExceptionIsReturnedAsStatus) {
     auto adapter = makeAdapter<ThrowingCommandDescriptor>();
     const auto request = BSON("testThrowing" << 1);
-    const ::MongoExtensionCommandContext ctx{
+    const ::MongoExtensionNamespaceContext ctx{
         .namespaceString = {.databaseName = stringViewAsByteView("testDb"),
                             .collectionName = stringViewAsByteView("coll")}};
 
@@ -338,7 +339,7 @@ TEST_F(CommandDescriptorTest, HandleTakesOwnershipOfReturnedBuffers) {
     ASSERT_BSONOBJ_EQ(properties, BSON("clusterRole" << "shard"));
 
     BSONObjBuilder result;
-    const ::MongoExtensionCommandContext ctx{
+    const ::MongoExtensionNamespaceContext ctx{
         .namespaceString = {.databaseName = stringViewAsByteView("testDb"),
                             .collectionName = stringViewAsByteView("coll")}};
     handle->run(BSON("testCounting" << 1), ctx, kNoopExecCtx, result);

@@ -344,6 +344,37 @@ typedef struct MongoExtensionResolvedNamespace {
 } MongoExtensionResolvedNamespace;
 
 /**
+ * MongoExtensionNamespaceContext describes the namespace an extension operation targets and how it
+ * resolves: the per-invocation context of an extension command, and the collection target of an
+ * aggregation stage. Note that the members of this struct are provided as views, meaning the
+ * values' underlying data is not owned by this struct. When a callee receives a
+ * MongoExtensionNamespaceContext, the callee is responsible for immediately copying the values into
+ * an owned copy if they must persist beyond the scope of the callee function.
+ *
+ * namespaceString is the namespace the user named. A target that does not exist is not
+ * automatically an error; the extension decides what to do with an empty UUID.
+ *
+ * The host resolves the namespace without checking whether the user may list the target's
+ * collections or views. An extension must ensure that only a user authorized to see this context
+ * receives it by declaring the appropriate requiredPrivileges.
+ *
+ * For a collection db.coll, or a view db.view whose source collection is db.coll:
+ *   collection: namespaceString = db.coll, uuidString = <UUID of db.coll>,
+ *               resolvedNamespace = null, sourceNamespaceString = db.coll
+ *   view:       namespaceString = db.view, uuidString = <UUID of db.coll>,
+ *               resolvedNamespace = {viewNamespace = db.view, viewPipeline = [...]},
+ *               sourceNamespaceString = db.coll
+ * For a view on another view, viewPipeline is the combined pipeline of every view down to the
+ * source collection, with the innermost view's stages first.
+ */
+typedef struct MongoExtensionNamespaceContext {
+    const ::MongoExtensionNamespaceString namespaceString;
+    const MongoExtensionByteView uuidString;
+    const ::MongoExtensionResolvedNamespace* resolvedNamespace;
+    const ::MongoExtensionNamespaceString sourceNamespaceString;
+} MongoExtensionNamespaceContext;
+
+/**
  * MongoExtensionCatalogContext contains a collection's catalog context information (i.e
  * MongoExtensionNamespaceString, uuidString, shardId, willBeMerged), which is generally
  * available when an AstNode binds into a LogicalStage. Note that the members of this struct are
@@ -951,6 +982,23 @@ typedef struct MongoExtensionQueryExecutionContextVTable {
      */
     MongoExtensionStatus* (*set_batch_size)(const MongoExtensionQueryExecutionContext* ctx,
                                             uint64_t batchSize);
+
+    /**
+     * Populates `target` with the collection target that the stage's namespace resolves to.
+     *
+     * The host resolves the target on the first call and reuses the result for the rest of the
+     * stage's lifetime, so a stage that never calls this does not pay for the lookup. A missing
+     * target is reported with an empty uuidString and a time-series target is not rejected; the
+     * extension decides what to do with either. Errors from the lookup itself (e.g. routing
+     * failures) are returned as an error status.
+     *
+     * The pointed-to struct is owned by the host and is valid only for the duration of the current
+     * get_next() call; the extension must copy any values it needs to retain. Returns an error
+     * status if called outside of get_next().
+     */
+    MongoExtensionStatus* (*get_resolved_collection_target)(
+        const MongoExtensionQueryExecutionContext* ctx,
+        const MongoExtensionNamespaceContext** target);
 } MongoExtensionQueryExecutionContextVTable;
 
 ////////////////////////////////////////////////////////////////
@@ -1231,38 +1279,6 @@ typedef struct MongoExtensionDistributedPlanLogicVTable {
 ////////////////////////////////////////////////////////////////
 
 /**
- * MongoExtensionCommandContext contains the per-invocation context of an extension command, which
- * is available when the host runs the command. Note that the members of this struct are provided as
- * views, meaning the values' underlying data is not owned by this struct. When a callee receives a
- * MongoExtensionCommandContext as a parameter, the callee is responsible for immediately copying
- * the values into an owned copy if they must persist beyond the scope of the callee function.
- *
- * The host resolves namespaceString, the namespace to which the user sent the command. A target
- * that does not exist is not automatically an error; the extension decides what to do with an empty
- * UUID.
- *
- * The host resolves the namespace for every command, without checking whether the user may list the
- * target's collections or views. An extension must ensure that only a user authorized to see this
- * context receives it by declaring requiredPrivileges on the command.
- *
- * For a command on collection db.coll, or on view db.view whose source collection is db.coll:
- *   collection: namespaceString = db.coll, uuidString = <UUID of db.coll>,
- *               resolvedNamespace = null, sourceNamespaceString = db.coll
- *   view:       namespaceString = db.view, uuidString = <UUID of db.coll>,
- *               resolvedNamespace = {viewNamespace = db.view, viewPipeline = [...]},
- *               sourceNamespaceString = db.coll
- * uuidString is empty if db.coll does not exist. For a view on another view, viewPipeline is the
- * combined pipeline of every view down to the source collection, with the innermost view's stages
- * first.
- */
-typedef struct MongoExtensionCommandContext {
-    const ::MongoExtensionNamespaceString namespaceString;
-    const MongoExtensionByteView uuidString;
-    const ::MongoExtensionResolvedNamespace* resolvedNamespace;
-    const ::MongoExtensionNamespaceString sourceNamespaceString;
-} MongoExtensionCommandContext;
-
-/**
  * MongoExtensionCommandExecutionContext exposes host services that an extension command may call
  * while its run() executes. It is owned by the host and is only valid for the duration of the
  * run() call it was passed to.
@@ -1324,7 +1340,7 @@ typedef struct MongoExtensionCommandDescriptorVTable {
      */
     MongoExtensionStatus* (*run)(const MongoExtensionCommandDescriptor* descriptor,
                                  MongoExtensionByteView requestBson,
-                                 const MongoExtensionCommandContext* ctx,
+                                 const MongoExtensionNamespaceContext* ctx,
                                  const MongoExtensionCommandExecutionContext* execCtx,
                                  MongoExtensionByteBuf** responseBson);
 } MongoExtensionCommandDescriptorVTable;

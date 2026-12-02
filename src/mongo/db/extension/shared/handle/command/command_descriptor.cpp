@@ -24,7 +24,7 @@ BSONObj CommandDescriptorAPI::getProperties() const {
 }
 
 void CommandDescriptorAPI::run(const BSONObj& requestBson,
-                               const ::MongoExtensionCommandContext& ctx,
+                               const ::MongoExtensionNamespaceContext& ctx,
                                const ::MongoExtensionCommandExecutionContext& execCtx,
                                BSONObjBuilder& result) const {
     ::MongoExtensionByteBuf* buf{nullptr};

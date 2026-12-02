@@ -106,7 +106,7 @@ public:
     }
 
     BSONObj run(const BSONObj&,
-                const ::MongoExtensionCommandContext&,
+                const ::MongoExtensionNamespaceContext&,
                 const sdk::CommandExecutionContextHandle& execCtx) const override {
         auto interrupted = execCtx->checkForInterrupt();
         if (interrupted.getCode() != MONGO_EXTENSION_STATUS_OK) {

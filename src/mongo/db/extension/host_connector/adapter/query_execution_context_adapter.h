@@ -5,12 +5,61 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/exec/agg/dynamic_batch_size.h"
 #include "mongo/db/extension/host_connector/adapter/execution_context_base.h"
+#include "mongo/db/extension/host_connector/adapter/resolved_namespace_adapter.h"
 #include "mongo/db/extension/public/api.h"
 #include "mongo/db/extension/shared/handle/aggregation_stage/executable_agg_stage.h"
 #include "mongo/db/extension/shared/handle/operation_metrics_handle.h"
+#include "mongo/db/namespace_string.h"
+#include "mongo/db/pipeline/resolved_namespace.h"
 #include "mongo/util/modules.h"
+#include "mongo/util/uuid.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <boost/optional/optional.hpp>
 
 namespace mongo::extension::host_connector {
+
+/**
+ * Host-side representation of the collection that an extension aggregation stage's namespace
+ * resolves to. 'nss' is the namespace the user ran the stage against, 'uuid' is unset when the
+ * collection does not exist, and 'view' is set when 'nss' is a view.
+ */
+struct ResolvedCollectionTarget {
+    NamespaceString nss;
+    boost::optional<UUID> uuid;
+    boost::optional<ResolvedNamespace> view;
+};
+
+/**
+ * Converts a ResolvedCollectionTarget into the boundary type
+ * ::MongoExtensionNamespaceContext. Owns the memory backing the boundary type's views, so
+ * the adapter must outlive the boundary type returned by getAsBoundaryType().
+ */
+class ResolvedCollectionTargetAdapter {
+public:
+    explicit ResolvedCollectionTargetAdapter(const ResolvedCollectionTarget& target);
+
+    const ::MongoExtensionNamespaceContext& getAsBoundaryType() const {
+        return _api;
+    }
+
+private:
+    ResolvedCollectionTargetAdapter(const ResolvedCollectionTargetAdapter&) = delete;
+    ResolvedCollectionTargetAdapter(ResolvedCollectionTargetAdapter&&) = delete;
+    ResolvedCollectionTargetAdapter& operator=(const ResolvedCollectionTargetAdapter&) = delete;
+    ResolvedCollectionTargetAdapter& operator=(ResolvedCollectionTargetAdapter&&) = delete;
+
+    const std::string _dbName;
+    const std::string _collName;
+    const std::string _sourceCollName;
+    const std::string _uuid;
+    const std::unique_ptr<ResolvedNamespaceAdapter> _viewAdapter;
+
+    const ::MongoExtensionNamespaceContext _api;
+};
 
 /**
  * QueryExecutionContextBase defines the abstract interface for query execution context
@@ -32,6 +81,14 @@ public:
     virtual UnownedOperationMetricsHandle getMetrics(
         const std::string& stageName, const UnownedExecAggStageHandle& execStage) const = 0;
     virtual BSONObj getHostMetrics(const std::vector<std::string>& metricNames) const = 0;
+
+    /**
+     * Returns the collection target that the stage's namespace resolves to, resolving it on the
+     * first call. Returns nullptr if this context cannot resolve a target.
+     */
+    virtual const ResolvedCollectionTargetAdapter* getResolvedCollectionTarget() const {
+        return nullptr;
+    }
 };
 
 /**
@@ -91,12 +148,17 @@ private:
     static MongoExtensionStatus* _extSetBatchSize(const MongoExtensionQueryExecutionContext* ctx,
                                                   uint64_t batchSize) noexcept;
 
+    static MongoExtensionStatus* _extGetResolvedCollectionTarget(
+        const MongoExtensionQueryExecutionContext* ctx,
+        const MongoExtensionNamespaceContext** target) noexcept;
+
     static constexpr ::MongoExtensionQueryExecutionContextVTable VTABLE = {
         .check_for_interrupt = &_extCheckForInterrupt,
         .get_metrics = &_extGetMetrics,
         .get_deadline_timestamp_ms = &_extGetDeadlineTimestampMs,
         .get_host_metrics = &_extGetHostMetrics,
-        .set_batch_size = &_extSetBatchSize};
+        .set_batch_size = &_extSetBatchSize,
+        .get_resolved_collection_target = &_extGetResolvedCollectionTarget};
 
     std::unique_ptr<QueryExecutionContextBase> _ctx;
     const CapabilityVersion _capability;

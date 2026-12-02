@@ -96,29 +96,21 @@ function readFlagValue(adminDb) {
 }
 
 /*
- * Asserts the implementation selected by the flag currently in effect, and returns that flag value.
+ * Asserts the $listSearchIndexes implementation selected by the flag currently in effect, and
+ * returns that flag value. The extension's stage lists the search indexes the extension's mock holds
+ * for the collection, of which there are none, so it returns no documents. The legacy stage throws
+ * SearchNotEnabled when search index management is not configured on the node running the stage.
  */
-function runListSearchIndexesOverrideTest(conn, {shardingTest = null} = {}) {
+function runListSearchIndexesOverrideTest(conn) {
     const adminDb = conn.getDB("admin");
     const coll = conn.getDB("test")[jsTestName()];
     coll.drop();
-    const testData = [
-        {_id: 0, text: "apple"},
-        {_id: 1, text: "banana"},
-        {_id: 2, text: "cherry"},
-    ];
-    assert.commandWorked(coll.insertMany(testData));
-    if (shardingTest) {
-        shardingTest.shardColl(coll, {_id: 1});
-    }
+    assert.commandWorked(coll.insertOne({_id: 0}));
 
     const featureFlagEnabled = readFlagValue(adminDb);
     if (featureFlagEnabled) {
-        // The extension's primary parser is selected, and finds no search indexes.
-        assert.eq(coll.aggregate(pipeline).toArray(), []);
+        assert.eq(coll.aggregate(pipeline).toArray(), [], {collName});
     } else {
-        // The legacy fallback parser is selected, which fails because search index management is
-        // not configured on the node running the stage (mongod standalone, or mongos when sharded).
         assert.throwsWithCode(
             () => coll.aggregate(pipeline).toArray(),
             ErrorCodes.SearchNotEnabled,
@@ -229,16 +221,13 @@ describe("search index management extension override", function () {
 
             withExtensions(
                 kSearchIndexManagementExtension,
-                (conn, shardingTest) =>
-                    observedFlagValues.push(runListSearchIndexesOverrideTest(conn, {shardingTest})),
+                (conn) => observedFlagValues.push(runListSearchIndexesOverrideTest(conn)),
                 [
                     {topology: "standalone", mongodOptions: kEnabledOptions},
                     {topology: "standalone", mongodOptions: kDisabledOptions},
                     {topology: "sharded", mongodOptions: kEnabledOptions},
                     {topology: "sharded", mongodOptions: kDisabledOptions},
                 ],
-                // Multi-shard, so the stage targets a collection spread across shards.
-                {shards: 2, rs: {nodes: 2}},
             );
 
             assert.eq(

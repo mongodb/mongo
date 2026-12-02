@@ -95,6 +95,7 @@ mongo_cc_library(
         "document_source_extension_optimizable.cpp",
         "extension_command.cpp",
         "extension_stage.cpp",
+        "resolved_collection_target.cpp",
     ],
     deps = [
         ":extension_host_utils",

@@ -5,18 +5,13 @@
 
 #include "mongo/db/auth/authorization_session.h"
 #include "mongo/db/auth/resource_pattern.h"
-#include "mongo/db/database_name_util.h"
 #include "mongo/db/extension/host/command_execution_context.h"
 #include "mongo/db/extension/host/extension_host_utils.h"
-#include "mongo/db/extension/host_connector/adapter/resolved_namespace_adapter.h"
-#include "mongo/db/extension/shared/byte_buf_utils.h"
-#include "mongo/db/pipeline/resolved_namespace.h"
+#include "mongo/db/extension/host/resolved_collection_target.h"
+#include "mongo/db/extension/host_connector/adapter/query_execution_context_adapter.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
-#include "mongo/db/query/search/search_index_process_interface.h"
 #include "mongo/db/service_context.h"
 #include "mongo/logv2/log.h"
-#include "mongo/util/str.h"
-#include "mongo/util/uuid.h"
 
 #include <array>
 #include <memory>
@@ -56,39 +51,6 @@ constexpr std::array kReservedReplyFields{
 bool isSearchIndexManagementCommand(std::string_view cmdName) {
     return cmdName == "createSearchIndexes" || cmdName == "updateSearchIndex" ||
         cmdName == "dropSearchIndex";
-}
-
-/**
- * Resolves the target of an extension command to the UUID and view metadata of the collection that
- * 'nss' names, where a view resolves to its source collection's UUID and the view's pipeline.
- * Returns both as boost::none when the command names no collection or the target does not exist,
- * since the extension decides what a missing target means. Any other failure, (e.g. a
- * timeseries target), throws with the command name added to the error context.
- */
-std::pair<boost::optional<UUID>, boost::optional<ResolvedNamespace>> resolveTargetNamespace(
-    OperationContext* opCtx, const NamespaceString& nss, std::string_view cmdName) {
-    // Command doesn't name a collection, so there's nothing to resolve.
-    if (nss.coll().empty()) {
-        return {};
-    }
-    try {
-        // TODO SPM-4543: This uses the lookup that the built-in search index commands use, which
-        // is registered for the shard and router services. Move it out of the search code before
-        // those commands are removed.
-        auto [uuid, resolvedNamespace] =
-            SearchIndexProcessInterface::get(opCtx)->fetchCollectionUUIDAndResolveView(
-                opCtx, nss, /*failOnTsColl=*/true);
-        return {std::move(uuid), std::move(resolvedNamespace)};
-    } catch (const ExceptionFor<ErrorCodes::NamespaceNotFound>&) {
-        // A router throws this when the target's database doesn't exist, whereas a shard returns
-        // no UUID. Treat both as a missing target, which the extension decides how to handle.
-        return {};
-    } catch (DBException& ex) {
-        ex.addContext(str::stream()
-                      << "Failed to resolve the target namespace " << nss.toStringForErrorMsg()
-                      << " of extension command '" << cmdName << "'");
-        throw;
-    }
 }
 
 }  // namespace
@@ -210,37 +172,18 @@ bool ExtensionCommand::run(OperationContext* opCtx,
                            const BSONObj& cmdObj,
                            BSONObjBuilder& result) {
     const auto nss = parseNs(dbName, cmdObj);
-    const auto [uuid, view] = resolveTargetNamespace(opCtx, nss, getName());
-    const auto& sourceNss = view ? view->getResolvedNamespace() : nss;
+    // A command that names no collection has nothing to resolve. A time-series target is an error
+    // for a command, unlike for an aggregation stage.
+    host_connector::ResolvedCollectionTarget target{.nss = nss};
+    target = resolveCollectionTarget(opCtx,
+                                     nss,
+                                     /*failOnTsColl=*/true,
+                                     fmt::format(" of extension command '{}'", getName()));
+    host_connector::ResolvedCollectionTargetAdapter targetAdapter(target);
 
-    const auto dbNameStr =
-        DatabaseNameUtil::serialize(dbName, SerializationContext::stateCommandRequest());
-    const auto uuidStr = uuid ? uuid->toString() : std::string{};
-
-    std::unique_ptr<host_connector::ResolvedNamespaceAdapter> viewAdapter;
-    if (view) {
-        viewAdapter = std::unique_ptr<host_connector::ResolvedNamespaceAdapter>(
-            new host_connector::ResolvedNamespaceAdapter(
-                host_connector::ResolvedNamespaceAdapter::fromResolvedNamespace(*view)));
-    }
-
-    const ::MongoExtensionCommandContext ctx{
-        .namespaceString =
-            {
-                .databaseName = stringViewAsByteView(dbNameStr),
-                .collectionName = stringViewAsByteView(nss.coll()),
-            },
-        .uuidString = stringViewAsByteView(uuidStr),
-        .resolvedNamespace = viewAdapter ? &viewAdapter->getAsBoundaryType() : nullptr,
-        .sourceNamespaceString =
-            {
-                .databaseName = stringViewAsByteView(dbNameStr),
-                .collectionName = stringViewAsByteView(sourceNss.coll()),
-            },
-    };
     host_connector::CommandExecutionContextAdapter execCtx(
         std::make_unique<CommandExecutionContext>(opCtx), _descriptor->getCapabilityVersion());
-    _descriptor->run(cmdObj, ctx, execCtx, result);
+    _descriptor->run(cmdObj, targetAdapter.getAsBoundaryType(), execCtx, result);
 
     const auto reply = result.asTempObj();
     for (auto field : kReservedReplyFields) {

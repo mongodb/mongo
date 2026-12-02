@@ -8,6 +8,7 @@
 #include "mongo/db/extension/host/extension_search_server_status.h"
 #include "mongo/db/extension/host/extension_vector_search_server_status.h"
 #include "mongo/db/extension/host/query_execution_context.h"
+#include "mongo/db/extension/host/resolved_collection_target.h"
 #include "mongo/db/extension/host_connector/adapter/executable_agg_stage_adapter.h"
 #include "mongo/db/extension/shared/get_next_result.h"
 #include "mongo/db/pipeline/search/search_helper.h"
@@ -15,6 +16,8 @@
 #include "mongo/db/stats/counters.h"
 
 #include <string_view>
+
+#include <fmt/format.h>
 
 namespace mongo {
 
@@ -65,6 +68,21 @@ ExtensionStage::ExtensionStage(std::string_view name,
     tassert(10957211, "_execAggStageHandle is invalid", _execAggStageHandle.isValid());
 }
 
+const extension::host_connector::ResolvedCollectionTargetAdapter&
+ExtensionStage::_getResolvedCollectionTarget() {
+    if (!_resolvedTargetAdapter) {
+        // The adapter copies everything it needs from the target, so the target can be a temporary.
+        _resolvedTargetAdapter =
+            std::make_unique<extension::host_connector::ResolvedCollectionTargetAdapter>(
+                extension::host::resolveCollectionTarget(
+                    getContext()->getOperationContext(),
+                    pExpCtx->getUserNss(),
+                    /*failOnTsColl=*/false,
+                    fmt::format(" of extension stage '{}'", _execAggStageHandle->getName())));
+    }
+    return *_resolvedTargetAdapter;
+}
+
 void ExtensionStage::setSource(Stage* source) {
     // First, let's check that we have a valid _execAggStageHandle before we proceed with
     // allocations.
@@ -95,8 +113,12 @@ GetNextResult ExtensionStage::doGetNext() {
     // Track and report time spent in this method:
     ScopedTimerMetric timer(getContext()->getOperationContext(), totalAggStageExecTime);
 
+    // The collection target is resolved only if the extension asks for it during this pull.
     std::unique_ptr<host::QueryExecutionContext> wrappedCtx =
-        std::make_unique<host::QueryExecutionContext>(pExpCtx.get());
+        std::make_unique<host::QueryExecutionContext>(
+            pExpCtx.get(), [this]() -> const host_connector::ResolvedCollectionTargetAdapter& {
+                return _getResolvedCollectionTarget();
+            });
     host_connector::QueryExecutionContextAdapter ctxAdapter(
         std::move(wrappedCtx), _execAggStageHandle->getCapabilityVersion(), _dynamicBatchSize);
     tassert(11357601, "_execAggStageHandle is invalid", _execAggStageHandle.isValid());
