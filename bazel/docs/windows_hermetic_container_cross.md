@@ -69,20 +69,43 @@ the original build configuration. Debug variants retain their normal symbol sett
 `--debug_symbols=False` suppresses compiler and linker symbols, including native MSVC `dbg` and
 `fastbuild` modes.
 
-Evergreen compile and unit-test tasks use `windows-2022-wsl2-xxlarge`, which supplies the local
-Linux action container. Runtime-only resmoke tasks retain their smaller Windows distros. Release
-packaging also uses the cross toolchain: published release builds execute compile/link actions
-locally in the Linux container under `public-release-local`, with the release cache restrictions
-preserved. No Evergreen task opts into native MSVC. Packaging requires a container-capable
-`release-*` host to satisfy the release guard; without a Linux container engine, the build fails
-instead of falling back to MSVC. The shared shell helper enables cross RBE before generating the
-Evergreen RC. The native switches above are for manual diagnosis only.
+Evergreen development compile and unit-test tasks use `windows-2022-wsl2-xxlarge`, which supplies
+the local Linux action container. Runtime-only resmoke tasks retain their smaller Windows distros.
+The shared shell helper enables cross RBE before generating the Evergreen RC. See the release build
+section below for the Linux compile and native Windows packaging tasks.
 
 Rust uses a Linux-hosted toolchain targeting `x86_64-pc-windows-msvc` (the Windows ABI, not the MSVC
 compiler). Cargo build scripts and their Rust compiler helpers execute on Linux, and C/C++
 dependencies use the cross Clang toolchain. These actions run in the local container for local and
 release builds, or on Linux RBE otherwise. Wasmtime's downloaded Windows CLI remains a host-local
 tool for AOT generation.
+
+## Windows release builds on Linux
+
+The Community and Enterprise Windows release variants cross-compile on x86-64 Ubuntu 24 release
+workers using the persistent Linux container. The server build produces the distribution, debug
+archives, MSI inputs, and dbtest in one Bazel invocation. Crypt uses its own build because it has a
+different configuration. Both builds use local execution without remote or disk cache reads.
+
+Windows workers still run the tests and assemble the MSI with WiX. The packaging task consumes the
+Linux-built binaries, PDBs, and installer custom action DLL. The normal MSI signing and publication
+tasks remain downstream of packaging and testing.
+
+The compile tasks read the SDK, MSVC, and VC redistributable pins from the release checkout's
+`.bazelrc` and fetch the matching bundle from
+`s3://mdb-build-private/windows-cross-sysroots/v2/x64/`. Seed the bundle before switching release
+builds or changing a pin. To publish it, activate `publish_windows_cross_sysroot` on the **Windows
+cross-build sysroot** variant of a commit with those pins. The task packages the image's installed
+headers and libraries plus the x64 VC redistributable installer used in the release ZIP. It skips
+existing keys at `msvc-<version>/winsdk-<version>/redist-<version>/sysroot.tgz`; increment the
+layout version for changes to the archive layout. Download the published object and add its SHA-256
+to `_SYSROOT_SHA256_BY_KEY` in `evergreen/windows_cross_linux.py` before enabling builds with the
+new pins. Hash the S3 object because the publisher leaves an existing key unchanged even if the
+newly generated archive differs. Release tasks assume the `cross-compile-sysroots-read-only` role
+and verify the pinned digest before extracting the bundle.
+
+The Evergreen single-task distro allowlist must include `compile_windows_release_TG` on
+`release-ubuntu2404-xlarge` and `build_windows_msi` on `release-windows-2022-wsl2-xxlarge`.
 
 ## Replaying compilation database commands
 

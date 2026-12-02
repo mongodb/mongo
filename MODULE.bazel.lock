@@ -708,7 +708,7 @@
     },
     "//bazel/toolchains/cc/mongo_windows_cross:mongo_windows_cross_toolchain.bzl%setup_mongo_windows_cross_toolchain_extension": {
       "general": {
-        "bzlTransitiveDigest": "6qmocOwIaAvbdoJZ4zgBxPPocOp4NaL8c8B1MAOyHKo=",
+        "bzlTransitiveDigest": "9289IGc3fFgDYuZfPATpx/pSbcQq5s0GtJIXvF9HooM=",
         "usagesDigest": "iG86megngEVgXydx1cO1sZKWh+DsjjQ1yq8w8E/LBIM=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
@@ -1268,7 +1268,7 @@
     },
     "@@rules_rust+//crate_universe/private:internal_extensions.bzl%cu_nr": {
       "general": {
-        "bzlTransitiveDigest": "KqmuJ3V5dof0sYefKt0r+4a+I5xBS8HmjoDIgvGG26w=",
+        "bzlTransitiveDigest": "W90xd+fXBqkobHbgUgbw1jklT3ZD4UZd5wsnVuqfbOQ=",
         "usagesDigest": "tG3p3Nb5XxC7vWY/bcKdb//g0HoAxpxxH3F5/jBVlk4=",
         "recordedInputs": [
           "REPO_MAPPING:bazel_features+,bazel_features_globals bazel_features++version_extension+bazel_features_globals",

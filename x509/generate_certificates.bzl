@@ -5,7 +5,8 @@ load("//bazel/config:render_template.bzl", "render_template")
 load("@internal_platforms_do_not_use//host:constraints.bzl", "HOST_CONSTRAINTS")
 
 def _generate_certificates(ctx):
-    python = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+    # Resolve Python in the same execution configuration as the generator's wheels.
+    python = ctx.attr._exec_python_toolchain[platform_common.ToolchainInfo].py3_runtime
     python_libs = [py_dep[PyInfo].transitive_sources for py_dep in ctx.attr.py_libs]
 
     # py_libs is `cfg = "exec"`: this action runs the exec-platform
@@ -134,8 +135,11 @@ generate_certificates = rule(
                 ),
             ],
         ),
+        "_exec_python_toolchain": attr.label(
+            default = "@rules_python//python:current_py_toolchain",
+            cfg = "exec",
+        ),
     },
-    toolchains = ["@rules_python//python:toolchain_type"],
     # Certificate generation is a host-local provenance input.  Keep its Python
     # interpreter native even when the surrounding build uses a foreign RBE
     # execution platform for cross compilation.

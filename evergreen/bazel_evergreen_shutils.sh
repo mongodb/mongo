@@ -145,9 +145,9 @@ bazel_evergreen_shutils::get_provenance_build_invocation_file() {
     esac
 }
 
-# Skip compiler-command generation and builds that disable the C++ toolchain.
+# The compiler/linker version probe supports Linux and macOS targets.
 bazel_evergreen_shutils::should_capture_toolchain_provenance() {
-    if bazel_evergreen_shutils::is_windows; then
+    if [[ -n "${windows_cross_flags:-}" ]] || bazel_evergreen_shutils::is_windows; then
         return 1
     fi
     local option

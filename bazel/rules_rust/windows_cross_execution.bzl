@@ -17,12 +17,14 @@ def windows_cross_action_environment(enabled, exec_os, env):
 
 def windows_cross_cargo_environment(enabled, exec_os, env):
     result = windows_cross_action_environment(enabled, exec_os, env)
-    if enabled and exec_os == "linux":
-        # Failed build scripts also upload their declared manifest directory.
-        # Linux absolute symlinks in that output cannot be downloaded on Windows.
-        result["RULES_RUST_CARGO_MANIFEST_COPY"] = "1"
+    if exec_os == "linux":
+        if enabled:
+            # Failed build scripts also upload their declared manifest directory.
+            # Linux absolute symlinks in that output cannot be downloaded on Windows.
+            result["RULES_RUST_CARGO_MANIFEST_COPY"] = "1"
 
-        # Build scripts run in CARGO_MANIFEST_DIR; expose execroot-relative
-        # toolchain flags, INCLUDE/LIB, and paths inside the Clang VFS overlay.
-        result["RULES_RUST_SYMLINK_EXEC_ROOT"] = "1"
+        if enabled or env.get("TARGET", "").endswith("-windows-msvc"):
+            # Build scripts run in CARGO_MANIFEST_DIR. The Windows cross toolchain
+            # needs execroot paths for its VFS overlay, resource dir, and SDK.
+            result["RULES_RUST_SYMLINK_EXEC_ROOT"] = "1"
     return result

@@ -436,8 +436,8 @@ windows_sasl = use_repo_rule("//bazel/install_rules:windows_sasl.bzl", "windows_
 
 windows_sasl(name = "windows_sasl")
 
-# Locates the host's MSVC install and VC redistributables. Windows-only; the
-# generated BUILD file is empty elsewhere.
+# Locates VC redistributables from the host's MSVC install on Windows or the
+# pinned release sysroot when cross-compiling on Linux.
 windows_msvc = use_repo_rule("//bazel/install_rules:windows_msvc.bzl", "windows_msvc")
 
 windows_msvc(name = "local_windows_msvc")

@@ -13,6 +13,10 @@ fi
 
 binary="$1"
 output_file="$2"
+if [[ -n "${windows_release_cross_flags:-}" && "$(uname -s)" == "Linux" ]]; then
+    echo "The native Windows task records the version of the archived mongod.exe."
+    exit 0
+fi
 # MongoInstallRule's declared output remains available below bazel-bin even when the host-side
 # convenience symlink cannot be recreated after a persistent container action. Prefer that
 # declared output for this metadata-only probe instead of failing the entire debug archive task.

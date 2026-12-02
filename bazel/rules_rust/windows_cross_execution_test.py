@@ -143,7 +143,11 @@ class WindowsCrossExecutionTest(unittest.TestCase):
         namespace = {}
         source = Path(__file__).with_name("windows_cross_execution.bzl")
         exec(compile(source.read_text(), str(source), "exec"), namespace)
-        env = {"INCLUDE": "external/cross/include;/sdk/include;", "LIB": "external/cross/lib"}
+        env = {
+            "TARGET": "x86_64-pc-windows-msvc",
+            "INCLUDE": "external/cross/include;/sdk/include;",
+            "LIB": "external/cross/lib",
+        }
         environment = namespace["windows_cross_cargo_environment"]
         self.assertEqual(
             environment(True, "linux", env),
@@ -154,8 +158,12 @@ class WindowsCrossExecutionTest(unittest.TestCase):
                 "RULES_RUST_SYMLINK_EXEC_ROOT": "1",
             },
         )
-        self.assertEqual(environment(False, "linux", env), env)
+        self.assertEqual(
+            environment(False, "linux", env), {**env, "RULES_RUST_SYMLINK_EXEC_ROOT": "1"}
+        )
         self.assertEqual(environment(True, "windows", env), env)
+        native_linux = {**env, "TARGET": "x86_64-unknown-linux-gnu"}
+        self.assertEqual(environment(False, "linux", native_linux), native_linux)
 
     def test_only_windows_tools_are_kept_off_linux_rbe(self) -> None:
         namespace = {}

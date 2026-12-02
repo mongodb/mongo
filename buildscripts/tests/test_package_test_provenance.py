@@ -498,12 +498,63 @@ assert result['status'] == 'fail'
                 )
 
     def test_windows_patch_does_not_fetch_missing_capture(self) -> None:
-        task = types.SimpleNamespace(task_id="build", distro_id="windows-vsCurrent-large")
-        with mock.patch.object(under_test, "fetch_task_artifact_text") as fetch:
-            under_test.validate_task_toolchain_provenance(
-                task, mock.Mock(), require_production=True
+        for distro in ("windows-vsCurrent-large", "ubuntu2404-xlarge"):
+            with (
+                self.subTest(distro=distro),
+                mock.patch.object(under_test, "fetch_task_artifact_text") as fetch,
+            ):
+                task = types.SimpleNamespace(
+                    task_id="build", distro_id=distro, build_variant="enterprise-windows"
+                )
+                under_test.validate_task_toolchain_provenance(
+                    task, mock.Mock(), require_production=True
+                )
+                fetch.assert_not_called()
+
+    def test_cross_build_toolchain_exemption_uses_evergreen_task_variant(self) -> None:
+        provenance = {
+            "distro_id": "release-ubuntu2404-xlarge",
+            "task_id": "build",
+            "build_variant": "enterprise-windows",
+        }
+        task = types.SimpleNamespace(
+            distro_id=provenance["distro_id"], task_id="build", build_variant="enterprise-windows"
+        )
+        under_test.validate_release_toolchain_provenance(
+            json.dumps(provenance), True, build_task=task
+        )
+        task.build_variant = "enterprise-ubuntu2404"
+        with self.assertRaisesRegex(ValueError, "missing a toolchain"):
+            under_test.validate_release_toolchain_provenance(
+                json.dumps(provenance), True, build_task=task
             )
-            fetch.assert_not_called()
+
+    def test_windows_cross_release_still_records_binary_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            command = root / "invocation"
+            command.write_text(
+                f"bazel build --config=public-release-local --config=windows-cross-x86_64 "
+                f"archive-dist-stripped {release_local_suffix()}"
+            )
+            Path(f"{command}.distro_id").write_text("release-ubuntu2404-xlarge\n")
+            archive_path = root / "binaries.zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                for name in under_test.RELEASE_BINARY_NAMES:
+                    archive.writestr(f"bin/{name}.exe", f"{name} bytes")
+            for variant in ("windows", "enterprise-windows"):
+                with (
+                    self.subTest(variant=variant),
+                    mock.patch.dict(os.environ, {"build_variant": variant}),
+                ):
+                    provenance = under_test.make_release_binary_provenance(
+                        command, archive_path, toolchain_provenance_file=root / "not-captured.json"
+                    )
+                    self.assertEqual("release-ubuntu2404-xlarge", provenance["distro_id"])
+                    self.assertNotIn("toolchain", provenance)
+                    under_test.validate_release_binary_provenance_against_archive(
+                        json.dumps(provenance), archive_path
+                    )
 
     def test_windows_binary_suffix_does_not_bypass_linux_toolchain_check(self) -> None:
         provenance = {

@@ -7,6 +7,7 @@ import requests
 from mock import patch
 
 from buildscripts.resmokelib.setup_multiversion.config import SetupMultiversionConfig
+from buildscripts.resmokelib.setup_multiversion.download import DownloadError
 from buildscripts.resmokelib.setup_multiversion.setup_multiversion import (
     SetupMultiversion,
     _DownloadOptions,
@@ -150,6 +151,60 @@ class TestSetupMultiversionBase(unittest.TestCase):
         ) as mock_config:
             mock_config.return_value = SetupMultiversionConfig(raw_yaml_config)
             self.setup_multiversion = SetupMultiversion(**vars(options))
+
+
+class TestSetupMultiversionVenvDownload(TestSetupMultiversionBase):
+    def setUp(self) -> None:
+        with patch.object(evergreen_conn, "get_evergreen_api"):
+            super().setUp()
+        self.setup_multiversion.download_binaries = False
+        self.setup_multiversion.download_python_venv = True
+
+    def test_prefers_native_venv_and_preserves_the_legacy_fallback(self) -> None:
+        native_url = "https://example.com/windows-venv.tgz"
+        legacy_url = "https://example.com/legacy-venv.tgz"
+        urls = {"Python venv (see included venv_readme.txt)": legacy_url}
+        with patch.object(self.setup_multiversion, "setup_mongodb") as setup:
+            self.setup_multiversion.download_and_extract_from_urls(urls, "9.1", "install")
+            self.assertEqual(setup.call_args.args[3], legacy_url)
+
+            urls["Native test Python venv"] = native_url
+            self.setup_multiversion.download_and_extract_from_urls(urls, "9.1", "install")
+            self.assertEqual(setup.call_args.args[3], native_url)
+
+    def test_cross_build_requires_venv_from_create_venv(self) -> None:
+        urls = {"requires_native_test_python_venv": True}
+        with patch.object(self.setup_multiversion, "setup_mongodb") as setup:
+            for label in (
+                "Linux build Python venv",
+                "Python venv (see included README.txt)",
+                "Python venv (see included venv_readme.txt)",
+            ):
+                with (
+                    self.subTest(label=label),
+                    self.assertRaisesRegex(DownloadError, "create_venv"),
+                ):
+                    self.setup_multiversion.download_and_extract_from_urls(
+                        {**urls, label: "https://example.com/linux-venv.tgz"}, "9.1", "install"
+                    )
+            setup.assert_not_called()
+
+            native_url = "https://example.com/windows-venv.tgz"
+            self.setup_multiversion.download_and_extract_from_urls(
+                {**urls, "Native test Python venv": native_url}, "9.1", "install"
+            )
+            self.assertEqual(setup.call_args.args[3], native_url)
+
+    def test_cross_build_without_native_venv_can_still_install_binaries(self) -> None:
+        self.setup_multiversion.download_binaries = True
+        self.setup_multiversion.download_python_venv = False
+        binaries_url = "https://example.com/binaries.zip"
+        urls = {"Binaries": binaries_url, "requires_native_test_python_venv": True}
+
+        with patch.object(self.setup_multiversion, "setup_mongodb") as setup:
+            self.setup_multiversion.download_and_extract_from_urls(urls, "9.1", "install")
+            self.assertEqual(setup.call_args.args[1], binaries_url)
+            self.assertIsNone(setup.call_args.args[3])
 
 
 class TestSetupMultiversionGetLatestUrls(TestSetupMultiversionBase):

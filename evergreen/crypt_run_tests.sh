@@ -12,7 +12,7 @@ cd src
 set -o errexit
 set -o verbose
 
-if [ "$(uname)" != "Linux" ]; then
+if [[ "$(uname)" != "Linux" || "${multiversion_platform:-}" == "windows" ]]; then
     echo "Skipping test, this is for linux only"
     exit 0
 fi

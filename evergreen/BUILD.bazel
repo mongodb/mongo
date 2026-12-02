@@ -60,6 +60,20 @@ py_test(
     deps = [dependency("pyyaml")],
 )
 
+py_test(
+    name = "windows_cross_linux_test",
+    size = "small",
+    srcs = [
+        "windows_cross_linux.py",
+        "windows_cross_linux_test.py",
+    ],
+    deps = [
+        "//bazel/wrapper_hook:hermetic_container",
+        dependency("boto3"),
+        dependency("botocore"),
+    ],
+)
+
 sh_binary(
     name = "wiki_page_minimized_agg_query_fuzzer",
     srcs = ["wiki_page_minimized_agg_query_fuzzer.sh"],
@@ -131,6 +145,9 @@ sh_test(
     data = [
         "bazel_compile.sh",
         "bazel_evergreen_shutils.sh",
+        "//bazel/platforms:remote_execution_containers.bzl",
+        "//bazel/wrapper_hook:hermetic_container",
+        "//evergreen/functions:task_group_artifacts_check.sh",
     ],
 )
 

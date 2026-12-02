@@ -4,6 +4,8 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["task_group_artifacts_check.sh"])
+
 sh_binary(
     name = "add_git_tag",
     srcs = ["add_git_tag.sh"],

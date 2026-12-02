@@ -32,10 +32,6 @@ cc_library(
         "GTEST_NO_ABSL_FLAGS=1",
         "GTEST_DONT_DEFINE_FAIL=1",
     ],
-    features = select({
-        "@platforms//os:windows": ["windows_export_all_symbols"],
-        "//conditions:default": [],
-    }),
     includes = [
         "dist/googlemock",
         "dist/googlemock/include",
@@ -45,6 +41,12 @@ cc_library(
     linkopts = select({
         "@platforms//os:windows": [],
         "//conditions:default": ["-pthread"],
+    }),
+    # MongoDB's Windows test binaries link statically. Creating a GoogleTest DLL
+    # pulls it into the dbtest archive and invokes Bazel's Windows-only DEF parser.
+    linkstatic = select({
+        "@platforms//os:windows": True,
+        "//conditions:default": False,
     }),
     deps = [
         "@com_google_absl//absl/debugging:failure_signal_handler",

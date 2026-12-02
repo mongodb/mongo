@@ -19,6 +19,12 @@ set -o pipefail
 bazel_evergreen_shutils::activate_and_cd_src
 bazel_evergreen_shutils::export_ssl_paths_if_needed
 
+# archive_dist_test packages host-side test metadata even when its binaries target Windows.
+if [[ -n "${windows_release_cross_flags:-}" && "$target" == "//buildscripts:archive_artifacts -- "* ]]; then
+    eval '"$python" ./buildscripts/archive_artifacts.py '"${target#* -- }"
+    exit 0
+fi
+
 # Use `eval` to force evaluation of the environment variables in the echo statement:
 eval echo "Execution environment: Args: ${args} Target: ${target} redact_args: ${redact_args}"
 

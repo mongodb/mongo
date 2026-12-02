@@ -4,13 +4,17 @@
 
 set -o errexit
 
+if [[ -z "${REQUIRED_ARTIFACTS:-}" ]]; then
+    exit 0
+fi
+
 cd src
 
 # Unquoted to split on whitespace. Paths stay relative to src: the failure being
 # detected is running in the wrong working directory.
 missing=()
 for path in ${REQUIRED_ARTIFACTS}; do
-    if [[ ! -e ${path} ]]; then
+    if [[ ! -e "$path" || ("${REQUIRE_NONEMPTY_ARTIFACTS:-false}" == true && (! -f "$path" || ! -s "$path")) ]]; then
         missing+=("${path}")
     fi
 done
@@ -19,9 +23,9 @@ if [[ ${#missing[@]} -eq 0 ]]; then
     exit 0
 fi
 
-echo "ERROR: build outputs from an earlier task in this task group are missing."
+echo "ERROR: required build outputs from an earlier task in this task group are missing or invalid."
 echo "Working directory: $(pwd)"
-echo "Missing:"
+echo "Missing or invalid:"
 for path in "${missing[@]}"; do
     echo "  - ${path}"
 done

@@ -316,21 +316,35 @@ The sysroot tree must use the layout documented in bazel/docs/windows_hermetic_c
         )
     return str(repository_ctx.path(output))
 
-def _tool(repository_ctx, root, name, output_name = None):
-    output_name = output_name or name
-    path = root + "/bin/" + name
-    if repository_ctx.path(path).exists:
-        repository_ctx.symlink(path, "tools/" + output_name)
-        return
+def _copy_rc_binary(repository_ctx, source, output):
+    # llvm-rc prefers a versioned clang next to its real executable over the
+    # clang wrapper on PATH. A symlink into llvm/bin would bypass the wrapper
+    # and its case-insensitive SDK overlay in local Bazel sandboxes.
+    python = repository_ctx.which("python3") or repository_ctx.which("python")
+    if python == None:
+        fail("Could not find Python 3 to stage llvm-rc")
+    result = repository_ctx.execute([
+        str(python),
+        "-c",
+        "import shutil, sys; shutil.copy(sys.argv[1], sys.argv[2])",
+        source,
+        output,
+    ], quiet = True)
+    if result.return_code != 0:
+        fail("Failed to stage llvm-rc:\n" + result.stderr)
 
-    for fallback_name in _LLVM_TOOL_FALLBACKS.get(name, []):
-        fallback_path = root + "/bin/" + fallback_name
-        if repository_ctx.path(fallback_path).exists:
-            repository_ctx.symlink(fallback_path, "tools/" + output_name)
+def _tool(repository_ctx, root, name, output_name = None):
+    output = "tools/" + (output_name or name)
+    for candidate in [name] + _LLVM_TOOL_FALLBACKS.get(name, []):
+        path = root + "/bin/" + candidate
+        if repository_ctx.path(path).exists:
+            if name == "llvm-rc":
+                _copy_rc_binary(repository_ctx, path, output)
+            else:
+                repository_ctx.symlink(path, output)
             return
 
-    if not repository_ctx.path(path).exists:
-        fail("Required LLVM tool not found: " + path)
+    fail("Required LLVM tool not found: " + root + "/bin/" + name)
 
 def _validate_sysroot(repository_ctx, sysroot_path):
     missing = []

@@ -81,3 +81,9 @@ filters:
   - "remote_execution_containers_generate.sh":
     approvers:
       - 10gen/devprod-build
+  - "windows_cross_linux.py":
+    approvers:
+      - 10gen/devprod-build
+  - "windows_cross_linux_test.py":
+    approvers:
+      - 10gen/devprod-build

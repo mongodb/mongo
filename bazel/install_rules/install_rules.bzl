@@ -14,6 +14,7 @@ load("//bazel/install_rules:providers.bzl", "TestBinaryInfo")
 load("//bazel/toolchains/cc:mongo_errors.bzl", "DWP_ERROR_MESSAGE")
 load("//bazel:transitions.bzl", "extensions_transition")
 load("@rules_cc//cc/common:debug_package_info.bzl", "DebugPackageInfo")
+load("@rules_python//python:py_runtime_info.bzl", "PyRuntimeInfo")
 
 _WINDOWS_BINARY_EXTENSIONS = {
     ".dll": True,
@@ -432,7 +433,10 @@ def mongo_install_rule_impl(ctx):
         DefaultInfo: with dep files and output file
         PackageFilesInfo: with a mapping for creating the archive
     """
-    python = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+
+    # This no-remote action runs on the Bazel host, including when the
+    # target runtime is a stub for a different OS.
+    python = ctx.attr._host_python[PyRuntimeInfo]
 
     file_map = {
         "binaries": {},
@@ -719,12 +723,12 @@ mongo_install_rule = rule(
         "publish_debug_in_stripped": attr.bool(),
         "create_dwp": attr.bool(),
         "_install_script": attr.label(allow_single_file = True, default = "//bazel/install_rules:install_rules.py"),
+        "_host_python": attr.label(providers = [PyRuntimeInfo], default = "@py_host//:py_runtime"),
         "_linux_constraint": attr.label(default = "@platforms//os:linux"),
         "_macos_constraint": attr.label(default = "@platforms//os:macos"),
         "_windows_constraint": attr.label(default = "@platforms//os:windows"),
     },
     doc = "Install targets",
-    toolchains = ["@rules_python//python:toolchain_type"],
 )
 
 def mongo_install(
@@ -838,8 +842,7 @@ def mongo_install(
             }),
             publish_debug_in_stripped = publish_debug_in_stripped,
             # This no-remote action publishes the shared install tree. Resolve
-            # its exec-config Python for the invoking machine as well, rather
-            # than for the foreign RBE execution platform.
+            # a compatible execution platform on the invoking machine.
             exec_compatible_with = HOST_CONSTRAINTS,
             testonly = testonly,
             **kwargs

@@ -1,8 +1,12 @@
 """Protocol checks for the generated Windows host tool wrappers."""
 
 import ast
+import os
 import re
 import shlex
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -145,18 +149,52 @@ class WindowsCrossToolchainTest(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 self.assertIn(f'"{pattern}"', rc_tools)
 
+    def test_resource_compiler_is_installed_beside_the_clang_wrapper(self) -> None:
+        namespace = self._load_toolchain_functions("_tool", "_copy_rc_binary")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            llvm = repo / "llvm"
+            source = llvm / "bin" / "llvm-rc"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"llvm-rc executable")
+            source.chmod(0o755)
+            (repo / "tools").mkdir()
+
+            def execute(argv: list[str], **_kwargs: object) -> SimpleNamespace:
+                result = subprocess.run(argv, cwd=repo, capture_output=True, text=True, check=False)
+                return SimpleNamespace(return_code=result.returncode, stderr=result.stderr)
+
+            ctx = SimpleNamespace(
+                path=lambda path: SimpleNamespace(exists=(repo / path).exists()),
+                which=lambda _: sys.executable,
+                symlink=lambda source, dest: (repo / dest).symlink_to(source),
+                execute=execute,
+            )
+
+            namespace["_tool"](ctx, llvm.as_posix(), "llvm-rc")
+
+            staged = repo / "tools" / "llvm-rc"
+            self.assertFalse(staged.is_symlink(), "llvm-rc must not see clang-19 in the LLVM tree")
+            self.assertEqual(staged.read_bytes(), source.read_bytes())
+            self.assertTrue(os.access(staged, os.X_OK))
+
     def _staged_tools(self, bin_files: set[str]) -> dict[str, str]:
         """Runs _symlink_toolchain_files against an LLVM tree holding only `bin_files`."""
         namespace = self._load_toolchain_functions("_tool", "_symlink_toolchain_files")
         namespace["_clang_version"] = lambda *_: "19"
         existing = {"/llvm/bin/" + name for name in bin_files} | {"/llvm/lib/clang/19/include"}
-        links: dict[str, str] = {}
+        tools: dict[str, str] = {}
+
+        def stage(source: str, dest: str) -> None:
+            tools[dest] = source
+
+        namespace["_copy_rc_binary"] = lambda _ctx, source, dest: stage(source, dest)
         ctx = SimpleNamespace(
             path=lambda path: SimpleNamespace(exists=path in existing),
-            symlink=lambda source, dest: links.update({dest: source}),
+            symlink=stage,
         )
         namespace["_symlink_toolchain_files"](ctx, "/llvm")
-        return {dest: source for dest, source in links.items() if dest.startswith("tools/")}
+        return {dest: source for dest, source in tools.items() if dest.startswith("tools/")}
 
     def test_minimal_archive_layout_resolves_every_driver_name(self) -> None:
         # package_minimal_llvm.py stores the multicall tools under their real names only.

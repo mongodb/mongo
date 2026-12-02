@@ -24,6 +24,9 @@ EVERGREEN_CONFIG_LOCATIONS = (
 GENERIC_EDITION = "base"
 GENERIC_PLATFORM = "linux_x86_64"
 GENERIC_ARCHITECTURE = "x86_64"
+NATIVE_TEST_PYTHON_VENV = "Native test Python venv"
+REQUIRES_NATIVE_TEST_PYTHON_VENV = "requires_native_test_python_venv"
+_WINDOWS_RELEASE_VARIANTS = ("windows", "enterprise-windows")
 
 LOGGER = structlog.getLogger(__name__)
 
@@ -191,7 +194,7 @@ def get_evergreen_versions(evg_api: RetryingEvergreenApi, evg_project: str) -> I
 def get_compile_artifact_urls(
     evg_api: RetryingEvergreenApi, evg_version: Version, buildvariant_name, ignore_failed_push=False
 ):
-    """Return compile urls from buildvariant in Evergreen version."""
+    """Return compile artifact URLs and metadata for the build variant in the Evergreen version."""
     try:
         build_id = evg_version.build_variants_map[buildvariant_name]
     except KeyError:
@@ -206,6 +209,7 @@ def get_compile_artifact_urls(
         symbols_task=tasks_wrapper.symbols_task,
         binary_task=tasks_wrapper.binary_task,
         push_task=tasks_wrapper.push_task,
+        native_venv_task=tasks_wrapper.native_venv_task,
     )
 
     # Ignore push tasks if specified as such, else return no results if push does not exist.
@@ -221,12 +225,13 @@ class _MultiversionTasks(object):
     """Tasks relevant for multiversion setup."""
 
     def __init__(
-        self, symbols: Union[Task, None], binary: Union[Task, None], push: Union[Task, None]
+        self, symbols: Task | None, binary: Task | None, push: Task | None, native_venv: Task | None
     ):
         """Init function."""
         self.symbols_task = symbols
         self.binary_task = binary
         self.push_task = push
+        self.native_venv_task = native_venv
 
 
 def _get_multiversion_urls(tasks_wrapper: _MultiversionTasks):
@@ -235,6 +240,7 @@ def _get_multiversion_urls(tasks_wrapper: _MultiversionTasks):
     binary = tasks_wrapper.binary_task
     push = tasks_wrapper.push_task
     symbols = tasks_wrapper.symbols_task
+    native_venv = tasks_wrapper.native_venv_task
 
     required_tasks = [binary, push] if push is not None else [binary]
 
@@ -256,6 +262,23 @@ def _get_multiversion_urls(tasks_wrapper: _MultiversionTasks):
                 "debug symbol archive was unsuccessful",
                 archive_symbols_task=f"{EVERGREEN_HOST}/task/{symbols.task_id}",
             )
+
+        if binary.build_variant in _WINDOWS_RELEASE_VARIANTS:
+            # Older Windows-hosted builds used the generic venv artifact name.
+            # A cross build can also have that name, so consider its compile distro.
+            compile_distro = (binary.distro_id or "").removeprefix("release-")
+            if "Linux build Python venv" in compile_artifact_urls or (
+                compile_distro and not compile_distro.startswith("windows")
+            ):
+                compile_artifact_urls[REQUIRES_NATIVE_TEST_PYTHON_VENV] = True
+                # Only the separate create_venv task produces the Windows venv.
+                compile_artifact_urls.pop(NATIVE_TEST_PYTHON_VENV, None)
+
+        if native_venv and native_venv.status == "success":
+            for artifact in native_venv.artifacts:
+                if artifact.name == NATIVE_TEST_PYTHON_VENV:
+                    compile_artifact_urls[artifact.name] = artifact.url
+                    break
 
         # Tack on the project id for generating a friendly decompressed name for the artifacts.
         compile_artifact_urls["project_identifier"] = binary.project_identifier
@@ -313,6 +336,7 @@ def _filter_successful_tasks(
     compile_task = None
     archive_symbols_task = None
     push_task = None
+    native_venv_task = None
     seen_task_ids: set[str] = set()
     while evg_tasks:
         evg_task = evg_tasks.popleft()
@@ -338,7 +362,15 @@ def _filter_successful_tasks(
             compile_task = _successful_execution(evg_api, evg_task)
             # archive_dist_test_debug might not be in the dep chain
             # it should always be in the same build variant as the compile task
-            evg_tasks.extend(evg_api.tasks_by_build(compile_task.build_id))
+            compile_build_tasks = evg_api.tasks_by_build(compile_task.build_id)
+            evg_tasks.extend(compile_build_tasks)
+            if compile_task.build_variant in _WINDOWS_RELEASE_VARIANTS:
+                # The Linux compile venv cannot run Windows tests. Look for the
+                # native venv only in the build that produced these binaries.
+                for task in compile_build_tasks:
+                    if task.display_name == "create_venv":
+                        native_venv_task = _successful_execution(evg_api, task)
+                        break
 
         elif evg_task.display_name == "push":
             push_task = _successful_execution(evg_api, evg_task)
@@ -354,4 +386,9 @@ def _filter_successful_tasks(
         dependent_tasks = evg_task.depends_on if evg_task.depends_on else []
         for dep_task in dependent_tasks:
             evg_tasks.append(dep_task["id"])
-    return _MultiversionTasks(symbols=archive_symbols_task, binary=compile_task, push=push_task)
+    return _MultiversionTasks(
+        symbols=archive_symbols_task,
+        binary=compile_task,
+        push=push_task,
+        native_venv=native_venv_task,
+    )

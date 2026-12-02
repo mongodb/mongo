@@ -1,3 +1,4 @@
+load("@rules_pkg//pkg:providers.bzl", "PackageFilesInfo")
 load("@rules_python//python:py_info.bzl", "PyInfo")
 load("//bazel/config:py_action_env.bzl", "py_action_env_windows_dll_path", "py_exec_import_paths", "py_runtime_pythonpath")
 
@@ -87,7 +88,8 @@ def mongo_msi_impl(ctx):
         arguments = candle_arguments,
     )
 
-    light_in = candle_out
+    # Light reads the installer payload and resources referenced by the Wix objects.
+    light_in = candle_out + candle_in
     light_out = []
     light_arguments = ["-wx", "-cultures:null"]
 
@@ -186,4 +188,36 @@ mongo_msi = rule(
     # msilib must run on Windows. Resolve all packaging tools for that platform.
     exec_compatible_with = ["@platforms//os:windows"],
     toolchains = ["@rules_python//python:toolchain_type"],
+)
+
+def _mongo_msi_inputs_impl(ctx):
+    selected = {}
+    for file in ctx.files.binaries:
+        if file.basename in ctx.attr.required_binaries:
+            if file.basename in selected:
+                fail("Multiple MSI inputs have basename %s" % file.basename)
+            selected[file.basename] = file
+    missing = [name for name in ctx.attr.required_binaries if name not in selected]
+    if missing:
+        fail("Missing MSI inputs: %s" % ", ".join(missing))
+
+    custom_action = [file for file in ctx.files.custom_action if file.extension == "dll"]
+    if len(custom_action) != 1:
+        fail("Expected one custom action DLL, got %s" % custom_action)
+
+    layout = {"release_inputs/binaries/" + name: file for name, file in selected.items()}
+    layout["release_inputs/custom_action/" + custom_action[0].basename] = custom_action[0]
+    return [
+        DefaultInfo(files = depset(layout.values())),
+        PackageFilesInfo(dest_src_map = layout, attributes = {}),
+    ]
+
+mongo_msi_inputs = rule(
+    implementation = _mongo_msi_inputs_impl,
+    attrs = {
+        "binaries": attr.label(mandatory = True),
+        "custom_action": attr.label(allow_files = [".dll"], mandatory = True),
+        "required_binaries": attr.string_list(mandatory = True),
+    },
+    doc = "Collect the target binaries needed to package an MSI on a Windows worker.",
 )

@@ -1101,52 +1101,10 @@ def _exec_env(
     return env_args
 
 
-# Runs inside the container. Records the shell pid so the host side can cancel this
-# action, runs the tool as a child so TERM/INT can be forwarded to it, and cleans up the
-# pid file when done.
-_CONTAINER_SHIM = """
-pidfile="$1"
-groupfile="$2"
-shift 2
-child=""
-cancelled=0
-forward_signal() {
-    cancelled="$2"
-    if [[ -s "$groupfile" ]]; then
-        kill -"$1" -- "-$(cat "$groupfile")" 2>/dev/null || true
-    elif [[ -n "$child" ]]; then
-        # setsid makes the action process the process-group leader. This fallback covers
-        # the short interval before the action can publish its process group.
-        kill -"$1" -- "-$child" 2>/dev/null || true
-    fi
-}
-trap 'forward_signal TERM 143' TERM
-trap 'forward_signal INT 130' INT
-echo "$$" > "$pidfile"
-if [[ "$cancelled" -ne 0 ]]; then
-    rm -f "$pidfile"
-    exit "$cancelled"
-fi
-# Publish the action's process group before executing the tool. All of the tool's
-# descendants inherit this group, so cancellation cannot leave a grandchild running.
-setsid -- /bin/bash -c 'echo "$$" > "$1"; shift; exec "$@"' action-process "$groupfile" "$@" &
-child=$!
-if [[ "$cancelled" -ne 0 ]]; then
-    forward_signal TERM "$cancelled"
-fi
-wait "$child"
-rc=$?
-# Bash can return from wait when a trapped signal is handled even though the child is
-# still running. Keep waiting so the pid files are not removed while cancellation is
-# still in progress.
-while kill -0 "$child" 2>/dev/null; do
-    wait "$child"
-    rc=$?
-done
-rm -f "$pidfile"
-rm -f "$groupfile"
-exit "$rc"
-"""
+# Read the shim on the host so it does not need to be mounted inside the container.
+_CONTAINER_SHIM = (pathlib.Path(__file__).parent / "scripts" / "action.sh").read_text(
+    encoding="utf-8"
+)
 
 _DIAGNOSTICS_SHIM = r"""
 echo "Linux container action diagnostics:" >&2

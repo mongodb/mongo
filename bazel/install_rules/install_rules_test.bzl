@@ -193,6 +193,26 @@ def _multi_destination_test_impl(ctx):
 
 _multi_destination_test = analysistest.make(_multi_destination_test_impl)
 
+def _cross_install_runtime_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    actions = _install_actions(env)
+    asserts.equals(env, 1, len(actions))
+    if actions:
+        action = actions[0]
+        asserts.equals(env, ctx.file._host_interpreter.path, action.argv[0])
+        asserts.true(env, ctx.file._host_interpreter in action.inputs.to_list())
+    return analysistest.end(env)
+
+_cross_install_runtime_test = analysistest.make(
+    _cross_install_runtime_test_impl,
+    attrs = {
+        "_host_interpreter": attr.label(default = "@py_host//:interpreter", allow_single_file = True),
+    },
+    config_settings = {
+        "//command_line_option:platforms": "@@//bazel/platforms:windows_x86_64_cross",
+    },
+)
+
 def _test_data_installation_test_impl(ctx):
     env = analysistest.begin(ctx)
     actions = _install_actions(env)
@@ -487,9 +507,16 @@ def install_rules_test_suite(name):
         expected_destination = "bin/_main/bazel/install_rules/test_inputs/runfiles_data.txt",
     )
 
+    cross_install_test = name + "_cross_install_runtime"
+    _cross_install_runtime_test(
+        name = cross_install_test,
+        target_under_test = ":" + runfiles_install,
+    )
+
     native.test_suite(
         name = name,
         tests = [
+            ":" + cross_install_test,
             ":" + input_test,
             ":" + exact_test,
             ":" + prefix_test,

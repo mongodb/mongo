@@ -20,6 +20,39 @@ set -o pipefail
 bazel_evergreen_shutils::activate_and_cd_src
 bazel_evergreen_shutils::export_ssl_paths_if_needed
 
+# These tasks publish outputs checked by "check task group artifacts" in Evergreen.
+if [[ -n "${prebuilt_bazel_outputs:-}" ]]; then
+    exit 0
+fi
+
+if [[ -n "${windows_cross_flags:-}" ]]; then
+    export MONGO_HERMETIC_CONTAINER_DISTRO=ubuntu24
+    export MONGO_LINUX_CONTAINER_ACTIONS=1
+    unset MONGO_HERMETIC_CONTAINER_IMAGE
+    if [[ ! -d .tmp/windows-cross-sysroot ]]; then
+        echo "Missing pinned Windows cross sysroot; run publish_windows_cross_sysroot." >&2
+        exit 1
+    fi
+    WINDOWS_RELEASE_BUILD_IMAGE="$(
+        "${python:-python3}" -c '
+import sys
+
+from bazel.wrapper_hook.hermetic_container.distro import load_remote_execution_containers
+
+print(load_remote_execution_containers()[sys.argv[1]]["container-url"].removeprefix("docker://"))
+' "$MONGO_HERMETIC_CONTAINER_DISTRO"
+    )"
+    if [[ ! "$WINDOWS_RELEASE_BUILD_IMAGE" =~ ^[^[:space:]]+@sha256:[[:xdigit:]]{64}$ ]]; then
+        echo "No digest-pinned Linux build container configured for $MONGO_HERMETIC_CONTAINER_DISTRO." >&2
+        exit 1
+    fi
+    # Only the wrapper can confirm it used the build container. Build event
+    # keywords are telemetry and can also be supplied with the build flags.
+    MONGO_LINUX_CONTAINER_BUILD_RECEIPT="$(mktemp)"
+    export MONGO_LINUX_CONTAINER_BUILD_RECEIPT
+    trap 'rm -f -- "$MONGO_LINUX_CONTAINER_BUILD_RECEIPT"' EXIT
+fi
+
 # Builds that must link against a system OpenSSL installed outside the toolchain (for
 # example custom builds) can set the mongo_openssl_root expansion to the installation
 # prefix; the toolchain repository rules then prepend its include/lib directories to the
@@ -48,7 +81,7 @@ if [[ -n "${build_patch_id}" && ("${is_patch:-}" != "true" || "${is_release:-fal
         ;;
     esac
 fi
-if [[ -n "${build_patch_id}" ]]; then
+if [[ -n "${build_patch_id}" && -z "${windows_cross_flags:-}" ]]; then
     echo "build_patch_id detected, trying to skip task"
 
     # On windows we change the extension to zip
@@ -149,6 +182,13 @@ BEP_FULL="build_events_full.json"
 BEP_OUT="build_events.json"
 BASE_FLAGS="--verbose_failures ${LOCAL_ARG} ${MONGO_VERSION_ARG} ${bazel_args:-}"
 BASE_FLAGS+=" ${bazel_compile_flags:-} ${task_compile_flags:-} ${patch_compile_flags:-}"
+if [[ -n "${windows_cross_flags:-}" ]]; then
+    # Do not upload stale build events if this build fails before producing them.
+    rm -f "$BEP_FULL" "$BEP_OUT"
+    # The selected platform sets Clang for Linux tools without changing the
+    # clang-cl configuration of the Windows target binaries.
+    BASE_FLAGS+=" ${windows_cross_flags} --repo_env=MONGO_WINDOWS_CROSS_SYSROOT_PATH=$(pwd)/.tmp/windows-cross-sysroot"
+fi
 if bazel_evergreen_shutils::is_windows; then
     # compile_all_but_not_unittests requests GNU's -s to skip unused executable symbols.
     # COFF linkers do not accept it. Use the build setting so both compilation and
@@ -167,6 +207,9 @@ if bazel_evergreen_shutils::should_disable_gdb_index "${task_name:-}"; then
 fi
 RELEASE_EXECUTION_LOG_FLAGS=""
 RELEASE_LOCAL_SAFETY_FLAGS=""
+# Release provenance validates this exact suffix.
+RELEASE_LOCAL_SAFETY_SUFFIX="--remote_executor= --noremote_accept_cached"
+RELEASE_LOCAL_SAFETY_SUFFIX+=" --remote_upload_local_results=false --modify_execution_info=.*=+no-cache"
 SHOULD_ENFORCE_RELEASE_LOCAL_BUILD=false
 # Nightly patches may use RBE even when exercising release settings. Published release
 # builds and explicit release patches in other projects still require local execution.
@@ -185,10 +228,13 @@ if [[ "${SHOULD_ENFORCE_RELEASE_LOCAL_BUILD}" == "true" ]]; then
         elif [[ "${task_name:-}" == "archive_dist_test" || "${task_name:-}" == "archive_dist_test_future_git_tag_multiversion" ]]; then
             RELEASE_EXECUTION_LOG_FLAGS="--execution_log_compact_file=.bazel_release_execution_log.binpb.zst"
         fi
-        RELEASE_LOCAL_SAFETY_FLAGS="--remote_executor= --noremote_accept_cached"
-        RELEASE_LOCAL_SAFETY_FLAGS+=" --remote_upload_local_results=false"
-        RELEASE_LOCAL_SAFETY_FLAGS+=" --modify_execution_info=.*=+no-cache"
+        RELEASE_LOCAL_SAFETY_FLAGS="$RELEASE_LOCAL_SAFETY_SUFFIX"
     fi
+fi
+
+if [[ -n "${windows_cross_flags:-}" ]]; then
+    # Local release policy also applies to patch validation on this build path.
+    RELEASE_LOCAL_SAFETY_FLAGS="--remote_cache= --experimental_remote_downloader= --disk_cache= $RELEASE_LOCAL_SAFETY_SUFFIX"
 fi
 
 ALL_FLAGS="${BASE_FLAGS}${GDB_INDEX_FLAGS}"
@@ -230,6 +276,13 @@ if [[ -f "${BEP_FULL}" ]]; then
 fi
 
 set -o errexit
+
+if [[ "$RET" == "0" && -n "${windows_cross_flags:-}" ]] &&
+    [[ ! -s "$MONGO_LINUX_CONTAINER_BUILD_RECEIPT" ||
+        "$(<"$MONGO_LINUX_CONTAINER_BUILD_RECEIPT")" != "$WINDOWS_RELEASE_BUILD_IMAGE" ]]; then
+    echo "Release cross-compilation did not use the pinned Linux build container." >&2
+    exit 1
+fi
 
 # Match the shell expansion performed by retry_bazel_cmd for configured CI flags.
 if [[ "$RET" == "0" ]] && eval "bazel_evergreen_shutils::should_capture_toolchain_provenance ${targets} ${BASE_FLAGS}"; then

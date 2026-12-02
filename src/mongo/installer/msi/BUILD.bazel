@@ -1,4 +1,7 @@
-load("//bazel/install_rules:msi.bzl", "mongo_msi")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@internal_platforms_do_not_use//host:constraints.bzl", "HOST_CONSTRAINTS")
+load("@rules_pkg//:pkg.bzl", "pkg_zip")
+load("//bazel/install_rules:msi.bzl", "mongo_msi", "mongo_msi_inputs")
 load("//bazel/install_rules:msi_test.bzl", "msi_test_suite")
 load("//bazel/rules_pkg:pkg_zip_test.bzl", "pkg_zip_test_suite")
 
@@ -20,6 +23,70 @@ filegroup(
     ],
 )
 
+bool_flag(
+    name = "use_prebuilt_inputs",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "prebuilt_inputs_enabled",
+    flag_values = {":use_prebuilt_inputs": "True"},
+)
+
+filegroup(
+    name = "prebuilt_install_bins",
+    srcs = glob(
+        ["release_inputs/binaries/*"],
+        allow_empty = True,
+    ),
+)
+
+filegroup(
+    name = "prebuilt_custom_action",
+    srcs = glob(
+        ["release_inputs/custom_action/*.dll"],
+        allow_empty = True,
+    ),
+)
+
+mongo_msi_inputs(
+    name = "msi_inputs",
+    testonly = True,
+    binaries = ":install_bins",
+    custom_action = "//src/mongo/installer/msi/ca:mongoca",
+    required_binaries = [
+        "Install-Compass.ps1",
+        "mongod.exe",
+        "mongod.pdb",
+        "mongos.exe",
+        "mongos.pdb",
+    ] + select({
+        "//bazel/config:build_enterprise_enabled": [
+            "mongocryptd.exe",
+            "mongocryptd.pdb",
+            "mongodecrypt.exe",
+            "mongokerberos.exe",
+            "mongoldap.exe",
+        ],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+pkg_zip(
+    name = "windows-msi-inputs",
+    testonly = True,
+    srcs = [":msi_inputs"],
+    exec_compatible_with = HOST_CONSTRAINTS,
+    exec_properties = {
+        "no-cache": "1",
+        "no-remote": "1",
+    },
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
 mongo_msi(
     name = "mongodb-win32-x86_64-windows",
     testonly = True,
@@ -30,7 +97,10 @@ mongo_msi(
         "wxs/LicensingFragment.wxs",
         "wxs/UIFragment.wxs",
     ],
-    custom_action = "//src/mongo/installer/msi/ca:mongoca",
+    custom_action = select({
+        ":prebuilt_inputs_enabled": ":prebuilt_custom_action",
+        "//conditions:default": "//src/mongo/installer/msi/ca:mongoca",
+    }),
     exec_properties = {
         "no-cache": "1",
         "no-remote": "1",
@@ -75,11 +145,13 @@ mongo_msi(
         "//conditions:default": {"Edition": "Standard"},
     }),
     deps = {
-        "BinarySource": ":install_bins",
         "ProjectDir": "//buildscripts/packaging/msi:msi_project_files",
         "SaslSource": "@windows_sasl//:bins",
         "LicenseSource": "//distsrc:license_files",
     } | select({
+        ":prebuilt_inputs_enabled": {"BinarySource": ":prebuilt_install_bins"},
+        "//conditions:default": {"BinarySource": ":install_bins"},
+    }) | select({
         "//bazel/config:build_enterprise_enabled": {"EnterpriseLicenseSource": "//src/mongo/db/modules/enterprise/distsrc:enterprise_license_files"},
         "//conditions:default": {},
     }),

@@ -363,7 +363,7 @@ def create_release_binary_provenance_from_archive_dist_test(
         "binaries": hash_release_binaries_in_archive(binary_archive_path),
     }
     validate_release_binary_provenance_distro(provenance, archive_task)
-    if not is_windows_build_distro(archive_task.distro_id):
+    if not is_windows_build_task(archive_task):
         toolchain_path = extract_file_from_tar_by_basename(
             artifacts_path, TOOLCHAIN_PROVENANCE_PATH, download_dir
         )
@@ -521,9 +521,18 @@ def _ensure_release_binary_hashes_complete(
     return hashes
 
 
-def is_windows_build_distro(distro_id: str | None) -> bool:
-    """Identify Windows using independently obtained build-distro metadata."""
-    return isinstance(distro_id, str) and distro_id.removeprefix("release-").startswith("windows-")
+def is_windows_build(distro_id: str | None, build_variant: str | None) -> bool:
+    """Identify the Windows toolchain using Evergreen's build metadata."""
+    if not isinstance(distro_id, str):
+        return False
+    distro = distro_id.removeprefix("release-")
+    return distro.startswith("windows-") or (
+        distro == "ubuntu2404-xlarge" and build_variant in ("windows", "enterprise-windows")
+    )
+
+
+def is_windows_build_task(build_task: Any) -> bool:
+    return is_windows_build(build_task.distro_id, getattr(build_task, "build_variant", None))
 
 
 def validate_task_toolchain_provenance(
@@ -532,9 +541,9 @@ def validate_task_toolchain_provenance(
     require_production: bool = False,
 ) -> None:
     """Validate a patch's toolchain with the primary build's command and distro."""
-    # Windows does not capture these artifacts yet. Only the Evergreen task's
-    # distro can grant this exemption, never a field in a supplied JSON file.
-    if is_windows_build_distro(build_task.distro_id):
+    # Windows does not capture these artifacts yet. Use the Evergreen task's
+    # metadata for this exemption, including when the worker runs Linux.
+    if is_windows_build_task(build_task):
         return
     build_command = fetch_task_artifact_text(build_task, BUILD_COMMAND_ARTIFACT_NAME, refetch_task)
     toolchain = json.loads(
@@ -565,7 +574,7 @@ def validate_release_toolchain_provenance(
                 raise ValueError(
                     f"Toolchain provenance {key} does not match Evergreen build task: {provenance.get(key)!r} != {actual!r}"
                 )
-        if is_windows_build_distro(build_task.distro_id):
+        if is_windows_build_task(build_task):
             return
     build_command = provenance.get("build_command")
     if isinstance(build_command, str):
@@ -595,10 +604,11 @@ def make_release_binary_provenance(
     build_command = build_command_file.read_text()
     validate_release_build_command(build_command)
     distro_id = read_build_distro_id(build_command_file)
+    build_variant = os.environ.get("build_variant", "")
     provenance = {
         "distro_id": distro_id,
         "build_id": os.environ.get("build_id", ""),
-        "build_variant": os.environ.get("build_variant", ""),
+        "build_variant": build_variant,
         "version_id": os.environ.get("version_id", ""),
         "execution": os.environ.get("execution", ""),
         "revision": os.environ.get("revision", ""),
@@ -607,7 +617,7 @@ def make_release_binary_provenance(
         "build_command": build_command,
         "binaries": hash_release_binaries_in_archive(dist_archive, binary_names),
     }
-    if toolchain_provenance_file is not None and not is_windows_build_distro(distro_id):
+    if toolchain_provenance_file is not None and not is_windows_build(distro_id, build_variant):
         provenance["toolchain"] = json.loads(toolchain_provenance_file.read_text())
         validate_release_toolchain_provenance(json.dumps(provenance))
     return provenance

@@ -19,7 +19,21 @@ bazel_evergreen_shutils::write_last_engflow_link() { :; }
 bazel_evergreen_shutils::is_windows() { [[ "$CAPTURE_TEST_WINDOWS" == true ]]; }
 bazel_evergreen_shutils::retry_bazel_cmd() {
     printf '%s\n' "$*" >>commands.txt
-    if [[ "$(wc -l <commands.txt)" == 1 ]]; then
+    if [[ "$(wc -l <commands.txt)" -eq 1 ]]; then
+        printf '%s\n' "${MONGO_HERMETIC_CONTAINER_IMAGE:-}" >container-image-override.txt
+        case "${CAPTURE_TEST_CONTAINER_BUILD:-}" in
+        missing)
+            # Build event telemetry alone is insufficient without a wrapper receipt.
+            cat >build_events_full.json <<'BEP'
+{"id":{"started":{}},"children":[{"optionsParsed":{}}],"started":{"uuid":"test"}}
+{"id":{"optionsParsed":{}},"optionsParsed":{"explicitCmdLine":["--bes_keywords\u003dMONGO_BUILD_CONTAINERIZED\u003dtrue"]}}
+BEP
+            ;;
+        ?*)
+            [[ -f "${MONGO_LINUX_CONTAINER_BUILD_RECEIPT:-}" && ! -s "$MONGO_LINUX_CONTAINER_BUILD_RECEIPT" ]] || return 1
+            printf '%s\n' "$CAPTURE_TEST_CONTAINER_BUILD" >"$MONGO_LINUX_CONTAINER_BUILD_RECEIPT"
+            ;;
+        esac
         return "$CAPTURE_TEST_BUILD_STATUS"
     fi
     if [[ "$CAPTURE_TEST_PROBE_STATUS" != 0 ]]; then
@@ -38,6 +52,7 @@ run_compile() {
         CAPTURE_TEST_BUILD_STATUS="$build_status" CAPTURE_TEST_PROBE_STATUS="$probe_status" \
         targets="$target" bazel_args="$flags" task_name=archive_dist_test version=9.1.0 \
         project=mongodb-mongo-master is_patch="${CAPTURE_TEST_PATCH:-true}" is_release=false \
+        PYTHONPATH="$workspace" \
         bash "${test_root}/scripts/bazel_compile.sh" >"${test_root}/${name}/log" 2>&1 || result=$?
 }
 
@@ -60,15 +75,15 @@ read_commands "${test_root}/filtered/commands.txt"
 cmp "${test_root}/filtered/bazel-bin/bazel/config/toolchain_provenance.json" "${test_root}/filtered/.bazel_toolchain_provenance.json"
 
 run_compile compiledb compiledb '' 0 0 false
-[[ "$result" == 0 && "$(wc -l <"${test_root}/compiledb/commands.txt")" == 1 ]]
+[[ "$result" == 0 && "$(wc -l <"${test_root}/compiledb/commands.txt")" -eq 1 ]]
 [[ ! -f "${test_root}/compiledb/.bazel_toolchain_provenance.json" ]]
 
 run_compile resmoke_configs //buildscripts/resmokeconfig/... '--build_tag_filters=resmoke_config --repo_env=no_c++_toolchain=1' 0 0 false
-[[ "$result" == 0 && "$(wc -l <"${test_root}/resmoke_configs/commands.txt")" == 1 ]]
+[[ "$result" == 0 && "$(wc -l <"${test_root}/resmoke_configs/commands.txt")" -eq 1 ]]
 [[ ! -f "${test_root}/resmoke_configs/.bazel_toolchain_provenance.json" ]]
 
 run_compile windows archive-dist-stripped '' 0 0 true
-[[ "$result" == 0 && "$(wc -l <"${test_root}/windows/commands.txt")" == 1 ]]
+[[ "$result" == 0 && "$(wc -l <"${test_root}/windows/commands.txt")" -eq 1 ]]
 
 run_compile windows_no_symbols //src/... '--linkopt=-s --linkopt=-s --linkopt=-static' 0 0 true
 [[ "$result" == 0 ]]
@@ -78,16 +93,83 @@ command="$(cat "${test_root}/windows_no_symbols/commands.txt")"
 [[ "$command" == *' --linkopt=-static '* ]]
 
 run_compile build_failed archive-dist-stripped '' 7 0 false
-[[ "$result" == 7 && "$(wc -l <"${test_root}/build_failed/commands.txt")" == 1 ]]
+[[ "$result" == 7 && "$(wc -l <"${test_root}/build_failed/commands.txt")" -eq 1 ]]
 
 run_compile probe_failed archive-dist-stripped '' 0 9 false
 [[ "$result" == 9 && ! -f "${test_root}/probe_failed/.bazel_toolchain_provenance.json" ]]
 [[ "$(cat "${test_root}/probe_failed/log")" == *'Compiler/linker provenance capture failed with exit code 9.'* ]]
 
-CAPTURE_TEST_PATCH=false run_compile release archive-dist-stripped '--config=public-release-local' 0 0 false
+alternate_image='quay.io/mongodb/rbe@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+CAPTURE_TEST_PATCH=false MONGO_HERMETIC_CONTAINER_IMAGE="$alternate_image" \
+    run_compile release archive-dist-stripped '--config=public-release-local' 0 0 false
 read_commands "${test_root}/release/commands.txt"
 [[ "$result" == 0 && "${#commands[@]}" == 2 ]]
+[[ "$(cat "${test_root}/release/container-image-override.txt")" == "$alternate_image" ]]
 suffix='--remote_executor= --noremote_accept_cached --remote_upload_local_results=false --modify_execution_info=.*=+no-cache'
 [[ "${commands[0]}" == *"$suffix" && "${commands[1]}" == *"$suffix" ]]
 [[ "${commands[0]}" == *'--execution_log_compact_file='* ]]
 [[ "${commands[1]}" != *'--execution_log_compact_file='* ]]
+
+# A Windows release build uses the production safety flags and Linux execution
+# platform. All targets share the primary invocation.
+cross_flags='--config=windows-cross-x86_64 --extra_execution_platforms=//bazel/platforms:ubuntu24_amd64_windows_cross_exec'
+pinned_image="$(
+    PYTHONPATH="$workspace" "${python:-python3}" -c '
+from bazel.wrapper_hook.hermetic_container.distro import load_remote_execution_containers
+
+print(load_remote_execution_containers()["ubuntu24"]["container-url"].removeprefix("docker://"))
+'
+)"
+mkdir -p "${test_root}/windows_cross/.tmp/windows-cross-sysroot"
+CAPTURE_TEST_PATCH=false CAPTURE_TEST_CONTAINER_BUILD="$pinned_image" \
+    windows_cross_flags="$cross_flags" MONGO_HERMETIC_CONTAINER_IMAGE="$alternate_image" \
+    run_compile windows_cross 'archive-dist-test-stripped archive-dbtest' '--config=public-release-local' 0 0 false
+read_commands "${test_root}/windows_cross/commands.txt"
+[[ "$result" == 0 ]] || exit 1
+[[ "${#commands[@]}" == 1 ]]
+[[ "${commands[0]}" == *'--config=windows-cross-x86_64'* ]]
+[[ "${commands[0]}" == *'archive-dist-test-stripped archive-dbtest '* ]]
+[[ "${commands[0]}" == *" --remote_cache= --experimental_remote_downloader= --disk_cache= $suffix" ]] || exit 1
+[[ "$(cat "${test_root}/windows_cross/.bazel_provenance_build_invocation")" == *" $suffix" ]] || exit 1
+
+reject_cross_receipt() {
+    local name="windows_cross_$1" receipt="$2"
+    mkdir -p "${test_root}/${name}/.tmp/windows-cross-sysroot"
+    CAPTURE_TEST_CONTAINER_BUILD="$receipt" windows_cross_flags="$cross_flags" \
+        run_compile "$name" archive-dist-test-stripped '--config=public-release-local' 0 0 false
+    [[ "$result" == 1 ]] || {
+        echo "Expected build to reject receipt: $receipt" >&2
+        exit 1
+    }
+    grep -Fxq 'Release cross-compilation did not use the pinned Linux build container.' "${test_root}/${name}/log"
+}
+reject_cross_receipt missing_receipt missing
+reject_cross_receipt malformed_receipt 'unrelated output'
+reject_cross_receipt wrong_digest "${pinned_image%@*}@${alternate_image##*@}"
+[[ -z "$(cat "${test_root}/windows_cross/container-image-override.txt")" ]]
+
+# The Evergreen setup command checks the handoff before the no-build path.
+checker="${workspace}/evergreen/functions/task_group_artifacts_check.sh"
+outputs=bazel-bin/dbtest.zip
+(
+    cd "${test_root}"
+    REQUIRED_ARTIFACTS= bash "$checker" || exit 1
+    mkdir -p src/bazel-bin
+    export REQUIRED_ARTIFACTS="$outputs"
+    export REQUIRE_NONEMPTY_ARTIFACTS=true
+    if bash "$checker" >handoff.log; then
+        echo "Expected a missing handoff to fail" >&2
+        exit 1
+    fi
+    grep -Fq "$outputs" handoff.log || exit 1
+    touch "src/$outputs"
+    if bash "$checker" >handoff.log; then
+        echo "Expected an empty archive to fail" >&2
+        exit 1
+    fi
+    REQUIRE_NONEMPTY_ARTIFACTS=false bash "$checker" || exit 1
+    echo archive >"src/$outputs"
+    bash "$checker"
+) || exit 1
+prebuilt_bazel_outputs="$outputs" run_compile prebuilt archive-dbtest '' 0 0 false
+[[ "$result" == 0 && ! -e "${test_root}/prebuilt/commands.txt" ]]

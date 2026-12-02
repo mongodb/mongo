@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 import yaml
 
@@ -23,7 +25,8 @@ class RecordMongoDBServerVersionTest(unittest.TestCase):
         task = next(
             task for task in config["tasks"] if task["name"] == "record_mongodb_server_version"
         )
-        for version in ("9.0.0", "9.0.0-patch-test-version-id"):
+        cases = (("9.0.0", "", "tar xzvf"), ("9.0.0-patch-test-version-id", ".exe", "unzip -q"))
+        for version, extension, extraction_command in cases:
             with self.subTest(version=version), tempfile.TemporaryDirectory() as temp_dir:
                 root = pathlib.Path(temp_dir)
                 src = root / "src"
@@ -31,54 +34,56 @@ class RecordMongoDBServerVersionTest(unittest.TestCase):
                 evergreen_dir.mkdir(parents=True)
                 shutil.copy2(SCRIPT, evergreen_dir)
                 (evergreen_dir / "prelude.sh").write_text("", encoding="utf-8")
-                (evergreen_dir / "materialize_ibm_test_install.sh").write_text(
-                    '#!/bin/sh\necho "Version recording must not rebuild mongod" >&2\nexit 1\n',
-                    encoding="utf-8",
+                (evergreen_dir / "run_python_script.sh").write_text(
+                    'cd src\nexec "$PYTHON" "$@"\n', encoding="utf-8"
                 )
+                functions = evergreen_dir / "functions"
+                functions.mkdir()
+                shutil.copy2(REPO_ROOT / "evergreen/functions/binaries_extract.py", functions)
                 stale_binary = src / "bazel-bin/install/bin/mongod"
                 stale_binary.parent.mkdir(parents=True)
                 stale_binary.write_text(
                     '#!/bin/sh\necho "branch-default-version"\n', encoding="utf-8"
                 )
                 stale_binary.chmod(0o755)
-                archived_binary = root / "mongod"
+                archived_binary = root / f"mongod{extension}"
                 archived_binary.write_text(f'#!/bin/sh\necho "{version}"\n', encoding="utf-8")
                 archived_binary.chmod(0o755)
-                archive = root / "archive-dist-test.tgz"
-                with tarfile.open(archive, "w:gz") as tar:
-                    tar.add(archived_binary, arcname="dist-test/bin/mongod")
+                archive = (
+                    src / "mongo-binaries.tgz"
+                )  # The Evergreen download name for both formats.
+                binary_path = f"dist-test/bin/{archived_binary.name}"
+                if extension:
+                    with zipfile.ZipFile(archive, "w") as contents:
+                        contents.write(archived_binary, binary_path)
+                else:
+                    with tarfile.open(archive, "w:gz") as contents:
+                        contents.add(archived_binary, arcname=binary_path)
 
-                # Emulate the download, then run the real extraction and recording commands.
-                # Host setup functions are unrelated to the binary selected for this probe.
+                expansions = {
+                    "exe": extension,
+                    "version_record_extraction_command": extraction_command,
+                }
                 for command in task["commands"]:
-                    if command.get("func") == "fetch binaries":
-                        shutil.copy2(archive, src / "mongo-binaries.tgz")
-                    elif command.get("func") == "extract binaries":
-                        variables = command["vars"]
-                        result = subprocess.run(
-                            [
-                                sys.executable,
-                                str(REPO_ROOT / "evergreen/functions/binaries_extract.py"),
-                                "--tarball=mongo-binaries.tgz",
-                                f"--extraction-command={variables['decompress']}",
-                                f"--change-dir={variables['extraction_change_dir']}",
-                            ],
-                            cwd=src,
-                            capture_output=True,
-                            text=True,
-                            check=False,
+                    if command.get("command") != "subprocess.exec":
+                        continue
+                    args = [
+                        re.sub(
+                            r"\$\{([^|}]+)\|([^}]*)\}",
+                            lambda m: expansions.get(m[1], m[2]),
+                            arg,
                         )
-                        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                    elif command.get("command") == "subprocess.exec":
-                        result = subprocess.run(
-                            [command["params"]["binary"], *command["params"]["args"]],
-                            cwd=root,
-                            env={**os.environ, "is_patch": str("-patch-" in version).lower()},
-                            capture_output=True,
-                            text=True,
-                            check=False,
-                        )
-                        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                        for arg in command["params"]["args"]
+                    ]
+                    result = subprocess.run(
+                        [command["params"]["binary"], *args],
+                        cwd=root,
+                        env={**os.environ, "PYTHON": sys.executable},
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
                 self.assertEqual(f"{version}\n", (src / "version_info_mongod.txt").read_text())
 

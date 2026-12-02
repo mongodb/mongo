@@ -149,6 +149,7 @@ from .symlinks import (
 from .volumes import _container_cert_env_values, _container_path
 
 CONTAINERIZED_BES_KEYWORD = "MONGO_BUILD_CONTAINERIZED"
+LINUX_CONTAINER_BUILD_RECEIPT_ENV = "MONGO_LINUX_CONTAINER_BUILD_RECEIPT"
 
 
 def _prepare_hermetic_container_process_env(env: Mapping[str, str]) -> None:
@@ -422,8 +423,19 @@ def _bazel_args_with_container_bes_keyword(args: Sequence[str], containerized: b
     )
 
 
-def _run_linux_native_fallback(bazel_real: str, args: Sequence[str], env: Mapping[str, str]) -> int:
-    """Run Bazel natively after the Linux build container services were unusable."""
+def _run_linux_native_fallback(
+    bazel_real: str,
+    args: Sequence[str],
+    env: Mapping[str, str],
+    reason: str,
+    *,
+    container_required: bool,
+) -> int:
+    """Fall back to native Bazel when the build does not require the container."""
+    if container_required:
+        print(f"ERROR: {reason}; the pinned Linux build container is required.", file=sys.stderr)
+        return 1
+    _warn_native_fallback(reason)
     native_args = _bazel_args_with_container_bes_keyword(
         _bazel_args_with_native_install_strategy(args),
         containerized=False,
@@ -479,6 +491,15 @@ def run_hermetic_container(
 ) -> int:
     system = platform.system()
     mode = select_integration_mode(env=env, system=system, args=args, repo_root=REPO_ROOT)
+    build_receipt = (
+        env.get(LINUX_CONTAINER_BUILD_RECEIPT_ENV) if _bazel_command(args) == "build" else None
+    )
+    if build_receipt and mode != IntegrationMode.LINUX_HOST_CONTAINER:
+        print(
+            "ERROR: The pinned Linux build container is required but was not selected.",
+            file=sys.stderr,
+        )
+        return 1
     if mode == IntegrationMode.DIRECT:
         direct_args = _bazel_args_with_native_install_strategy(args)
         rc = _run_direct(bazel_real, direct_args)
@@ -707,8 +728,13 @@ def run_hermetic_container(
         container_command, runtime_detail = _select_linux_container_runtime(env)
         if container_command is None:
             detail = f" ({runtime_detail})" if runtime_detail else ""
-            _warn_native_fallback(f"no usable Linux container runtime was found{detail}")
-            return _run_linux_native_fallback(bazel_real, args, env)
+            return _run_linux_native_fallback(
+                bazel_real,
+                args,
+                env,
+                f"no usable Linux container runtime was found{detail}",
+                container_required=bool(build_receipt),
+            )
 
         container_config = _linux_host_container_config(
             env,
@@ -717,10 +743,13 @@ def run_hermetic_container(
         if not container_actions.ensure_container_image(
             container_command, container_config["image"]
         ):
-            _warn_native_fallback(
-                f"the build container image {container_config['image']} could not be pulled"
+            return _run_linux_native_fallback(
+                bazel_real,
+                args,
+                env,
+                f"the build container image {container_config['image']} could not be pulled",
+                container_required=bool(build_receipt),
             )
-            return _run_linux_native_fallback(bazel_real, args, env)
 
         host_args = _linux_host_container_action_args(args, env)
         output_base = _bazel_output_base(args, env)
@@ -738,16 +767,18 @@ def run_hermetic_container(
                 str(config_path.parent),
             )
             container_ready, container_detail = _ensure_linux_action_container(config_path)
-            if not container_ready:
-                detail_suffix = f" ({container_detail})" if container_detail else ""
-                _warn_native_fallback(
-                    f"the build container {container_config['container_name']} could not "
-                    f"be started or reused{detail_suffix}"
-                )
         if not container_ready:
             # Run the fallback after the output-base lock is released so nested Bazel
             # invocations during the native build cannot deadlock on the lock.
-            return _run_linux_native_fallback(bazel_real, args, env)
+            detail = f" ({container_detail})" if container_detail else ""
+            return _run_linux_native_fallback(
+                bazel_real,
+                args,
+                env,
+                f"the build container {container_config['container_name']} could not "
+                f"be started or reused{detail}",
+                container_required=bool(build_receipt),
+            )
         image_identifier = container_config["image"].rsplit("@", 1)[-1]
         _info(
             f"Container image {image_identifier} is running in the background "
@@ -775,6 +806,14 @@ def run_hermetic_container(
         _publish_linux_shared_install_symlink(container_config)
         if f"--symlink_prefix={HERMETIC_CONTAINER_SYMLINK_PREFIX}" in host_args:
             _publish_linux_host_convenience_symlinks(env)
+        if rc == 0 and build_receipt:
+            try:
+                pathlib.Path(build_receipt).write_text(
+                    f"{container_config['image']}\n", encoding="utf-8"
+                )
+            except OSError as exc:
+                print(f"ERROR: Could not record the Linux build container: {exc}", file=sys.stderr)
+                return 1
         return rc
 
     if mode == IntegrationMode.MACOS_CROSS_HOST:

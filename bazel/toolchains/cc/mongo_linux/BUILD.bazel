@@ -23,6 +23,7 @@ exports_files(
     [
         "linux_container_action_wrapper.py",
         "mongo_toolchain_version_v5.bzl",
+        "scripts/action.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -33,6 +34,7 @@ py_test(
         "linux_container_action_wrapper.py",
         "linux_container_action_wrapper_test.py",
     ],
+    data = ["scripts/action.sh"],
     main = "linux_container_action_wrapper_test.py",
     deps = ["//bazel/toolchains/cc:container_action"],
 )

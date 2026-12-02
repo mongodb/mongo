@@ -313,6 +313,8 @@ def _make_task(
     artifacts=None,
     build_id="build_id",
     project_identifier="dummy project id",
+    build_variant: str = "test",
+    distro_id: str | None = None,
 ):
     """Build a real Task so that the attributes used by evergreen_conn follow the client."""
     return Task(
@@ -323,6 +325,8 @@ def _make_task(
             "display_name": display_name,
             "artifacts": artifacts or [],
             "build_id": build_id,
+            "build_variant": build_variant,
+            "distro_id": distro_id,
             "project_identifier": project_identifier,
             "depends_on": [],
         },
@@ -410,6 +414,99 @@ class TestGetCompileArtifactUrlsForRestartedTask(unittest.TestCase):
         )
 
         self.assertEqual(urls, {"Binaries": binaries_url, "project_identifier": "dummy project id"})
+
+
+class TestGetNativeWindowsVenvUrl(unittest.TestCase):
+    def setUp(self) -> None:
+        self.evg_api = MagicMock()
+        self.evg_version = MagicMock()
+        self.evg_version.build_variants_map = {"enterprise-windows": "build_id"}
+        self.evg_build = self.evg_api.build_by_id.return_value
+        self.compile_task = _make_task(
+            build_variant="enterprise-windows",
+            artifacts=[
+                {"name": "Binaries", "url": "https://example.com/binaries.zip"},
+                {"name": "Linux build Python venv", "url": "https://example.com/linux-venv.tgz"},
+            ],
+        )
+
+    def get_urls(self, *native_tasks: Task) -> dict[str, str | bool]:
+        tasks = [self.compile_task, *native_tasks]
+        self.evg_build.get_tasks.return_value = tasks
+        self.evg_api.tasks_by_build.return_value = tasks
+        return evergreen_conn.get_compile_artifact_urls(
+            self.evg_api, self.evg_version, "enterprise-windows", ignore_failed_push=True
+        )
+
+    def test_cross_build_without_create_venv_still_provides_binaries(self) -> None:
+        urls = self.get_urls()
+
+        self.assertIs(urls["requires_native_test_python_venv"], True)
+        self.assertNotIn("Native test Python venv", urls)
+        self.assertIn("Binaries", urls)
+
+    def test_compile_distro_distinguishes_cross_builds_with_legacy_venv_labels(self) -> None:
+        legacy_name = "Python venv (see included venv_readme.txt)"
+        legacy_url = "https://example.com/legacy-venv.tgz"
+        for variant, distro, requires_native_venv in (
+            ("windows", "release-ubuntu2404-xlarge", True),
+            ("enterprise-windows", "release-windows-2022-wsl2-xxlarge", False),
+            ("enterprise-windows", None, False),
+            ("ubuntu2404", "release-ubuntu2404-xlarge", False),
+        ):
+            with self.subTest(variant=variant, distro=distro):
+                self.compile_task = _make_task(
+                    build_variant=variant,
+                    distro_id=distro,
+                    artifacts=[{"name": legacy_name, "url": legacy_url}],
+                )
+                urls = self.get_urls()
+
+                self.assertIs(
+                    urls.get("requires_native_test_python_venv", False), requires_native_venv
+                )
+                self.assertEqual(urls[legacy_name], legacy_url)
+
+    def test_uses_successful_native_venv_execution_from_compile_build(self) -> None:
+        current = _make_task(
+            task_id="create_venv_id", display_name="create_venv", execution=1, status="started"
+        )
+        native_url = "https://example.com/windows-venv.tgz"
+        self.evg_api.task_by_id.return_value = _make_task(
+            task_id=current.task_id,
+            display_name="create_venv",
+            artifacts=[{"name": "Native test Python venv", "url": native_url}],
+        )
+
+        urls = self.get_urls(current)
+
+        self.assertEqual(urls["Native test Python venv"], native_url)
+        self.evg_api.tasks_by_build.assert_called_once_with(self.compile_task.build_id)
+        self.evg_api.task_by_id.assert_called_once_with(current.task_id, execution=0)
+
+    def test_ignores_attachment_from_failed_native_venv_task(self) -> None:
+        failed = _make_task(
+            task_id="create_venv_id",
+            display_name="create_venv",
+            status="failed",
+            artifacts=[
+                {"name": "Native test Python venv", "url": "https://example.com/failed.tgz"}
+            ],
+        )
+
+        urls = self.get_urls(failed)
+
+        self.assertIs(urls["requires_native_test_python_venv"], True)
+        self.assertNotIn("Native test Python venv", urls)
+        self.assertIn("Binaries", urls)
+
+    def test_successful_create_venv_did_not_publish_an_artifact(self) -> None:
+        create_venv = _make_task(task_id="create_venv_id", display_name="create_venv")
+
+        urls = self.get_urls(create_venv)
+
+        self.assertIs(urls["requires_native_test_python_venv"], True)
+        self.assertNotIn("Native test Python venv", urls)
 
 
 if __name__ == "__main__":

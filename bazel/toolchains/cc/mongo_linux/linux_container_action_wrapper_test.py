@@ -26,6 +26,35 @@ class LinuxContainerActionWrapperTest(unittest.TestCase):
         config.update(overrides)
         return config
 
+    def test_container_shim_preserves_restricted_action_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            pidfile = root / "shim.pid"
+            groupfile = root / "action.pgid"
+            action_path = "external/windows-toolchain/tools"
+            result = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-c",
+                    wrapper._CONTAINER_SHIM,
+                    "container-shim",
+                    str(pidfile),
+                    str(groupfile),
+                    "/bin/bash",
+                    "-c",
+                    'printf "%s\\n" "$PATH"; exit 42',
+                ],
+                env={"PATH": action_path},
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(42, result.returncode, result.stderr)
+            self.assertEqual(f"{action_path}\n", result.stdout)
+            self.assertEqual("", result.stderr)
+            self.assertFalse(pidfile.exists())
+            self.assertFalse(groupfile.exists())
+
     def test_container_shim_signals_action_process_group(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -1260,10 +1289,10 @@ class LinuxContainerActionWrapperTest(unittest.TestCase):
         self.assertIn('kill -TERM "$(cat /tmp/action.pid)"', cancellation_script)
         self.assertLess(
             wrapper._CONTAINER_SHIM.index("trap 'forward_signal TERM 143'"),
-            wrapper._CONTAINER_SHIM.index('echo "$$" > "$pidfile"'),
+            wrapper._CONTAINER_SHIM.index('echo "$$" >"$pidfile"'),
         )
         self.assertIn("setsid -- /bin/bash -c", wrapper._CONTAINER_SHIM)
-        self.assertIn('kill -"$1" -- "-$(cat "$groupfile")"', wrapper._CONTAINER_SHIM)
+        self.assertIn('kill -"$1" -- "-$(command -p cat "$groupfile")"', wrapper._CONTAINER_SHIM)
 
     def test_cancellation_before_container_pidfile_is_published_fails_promptly(self) -> None:
         handlers: dict[signal.Signals, object] = {}

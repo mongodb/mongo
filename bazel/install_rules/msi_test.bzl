@@ -1,5 +1,6 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
-load(":msi.bzl", "mongo_msi")
+load("@rules_pkg//pkg:providers.bzl", "PackageFilesInfo")
+load(":msi.bzl", "mongo_msi", "mongo_msi_inputs")
 
 def _windows_execution_test_impl(ctx):
     env = analysistest.begin(ctx)
@@ -53,3 +54,36 @@ def msi_test_suite(name, custom_action):
         tags = ["mongo_unittest"],
         target_compatible_with = ["@platforms//os:windows"],
     )
+
+def _msi_payload_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    files = analysistest.target_under_test(env)[PackageFilesInfo].dest_src_map
+    asserts.equals(env, [
+        "release_inputs/binaries/mongod.exe",
+        "release_inputs/binaries/mongod.pdb",
+        "release_inputs/custom_action/mongoca.dll",
+    ], sorted(files.keys()))
+    return analysistest.end(env)
+
+_msi_payload_test = analysistest.make(_msi_payload_test_impl)
+
+def msi_payload_test_suite(name):
+    native.genrule(
+        name = name + "_inputs",
+        outs = [
+            "msi_test_inputs/mongod.exe",
+            "msi_test_inputs/mongod.pdb",
+            "msi_test_inputs/unrelated.exe",
+            "msi_test_inputs/mongoca.dll",
+        ],
+        cmd = "touch $(OUTS)",
+        testonly = True,
+    )
+    mongo_msi_inputs(
+        name = name + "_payload",
+        binaries = ":" + name + "_inputs",
+        custom_action = ":msi_test_inputs/mongoca.dll",
+        required_binaries = ["mongod.exe", "mongod.pdb"],
+        testonly = True,
+    )
+    _msi_payload_test(name = name, target_under_test = ":" + name + "_payload")

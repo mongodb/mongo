@@ -1778,12 +1778,18 @@ class LinuxHostContainerTest(unittest.TestCase):
                 side_effect=lambda *_args: lock_events.append("run") or 0,
             ) as run_direct,
             redirect_stderr(stderr),
+            tempfile.TemporaryDirectory() as temp_dir,
         ):
+            receipt = pathlib.Path(temp_dir) / "container-build"
             rc = runner.run_hermetic_container(
                 "/usr/bin/bazel",
                 ["build", "install-dist-test"],
-                env={"MONGO_HERMETIC_CONTAINER_DISTRO": "rhel9"},
+                env={
+                    "MONGO_HERMETIC_CONTAINER_DISTRO": "rhel9",
+                    "MONGO_LINUX_CONTAINER_BUILD_RECEIPT": str(receipt),
+                },
             )
+            self.assertEqual(container_config["image"] + "\n", receipt.read_text(encoding="utf-8"))
 
         self.assertEqual(rc, 0)
         self.assertEqual(lock_events, ["lock_enter", "lock_exit", "run"])
@@ -1801,6 +1807,61 @@ class LinuxHostContainerTest(unittest.TestCase):
             "--bes_keywords=MONGO_BUILD_CONTAINERIZED=true",
             run_direct.call_args.args[1],
         )
+
+    def test_required_container_build_refuses_native_fallback(self):
+        container_config = {
+            "image": "quay.io/mongodb/rbe@sha256:abc123",
+            "container_name": "mongo_linux_action_rhel9_x86_64_example",
+        }
+        for failure in ("disabled", "runtime", "image", "preflight"):
+            with (
+                self.subTest(failure=failure),
+                tempfile.TemporaryDirectory() as temp_dir,
+                mock.patch.object(platform, "system", return_value="Linux"),
+                mock.patch.object(platform, "machine", return_value="x86_64"),
+                mock.patch.object(
+                    runner,
+                    "_select_linux_container_runtime",
+                    return_value=(None, "missing runtime")
+                    if failure == "runtime"
+                    else ("/usr/bin/docker", ""),
+                ),
+                mock.patch.object(
+                    runner, "_linux_host_container_config", return_value=container_config
+                ),
+                mock.patch.object(
+                    container_actions, "ensure_container_image", return_value=failure != "image"
+                ),
+                mock.patch.object(container_actions, "lock"),
+                mock.patch.object(
+                    runner,
+                    "_write_linux_container_actions_config_unlocked",
+                    return_value=(pathlib.Path(temp_dir) / "config.json", container_config),
+                ),
+                mock.patch.object(
+                    runner,
+                    "_ensure_linux_action_container",
+                    return_value=(failure != "preflight", "mount probe failed"),
+                ),
+                mock.patch.object(runner, "_run_direct", return_value=0) as run_direct,
+                mock.patch.object(runner, "_publish_linux_shared_install_symlink"),
+                redirect_stderr(StringIO()),
+            ):
+                receipt = pathlib.Path(temp_dir) / "container-build"
+                receipt.touch()
+                rc = runner.run_hermetic_container(
+                    "/usr/bin/bazel",
+                    ["build", "install-dist-test"],
+                    env={
+                        "MONGO_BAZEL_USE_HERMETIC_CONTAINER": "1",
+                        "MONGO_HERMETIC_CONTAINER_DISTRO": "rhel9",
+                        "MONGO_LINUX_CONTAINER_ACTIONS": "0" if failure == "disabled" else "1",
+                        "MONGO_LINUX_CONTAINER_BUILD_RECEIPT": str(receipt),
+                    },
+                )
+                self.assertEqual(1, rc)
+                run_direct.assert_not_called()
+                self.assertEqual("", receipt.read_text(encoding="utf-8"))
 
     @mock.patch.object(
         runner,

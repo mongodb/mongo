@@ -283,12 +283,18 @@ class SetupMultiversion(Subcommand):
         """Download and extract values indicated in `urls`."""
         artifacts_url = urls.get("Artifacts", "") if self.download_artifacts else None
         binaries_url = urls.get("Binaries", "") if self.download_binaries else None
-        python_venv_url = (
-            urls.get("Python venv (see included README.txt)", "")
-            or urls.get("Python venv (see included venv_readme.txt)", "")
-            if self.download_python_venv
-            else None
-        )
+        python_venv_url = None
+        if self.download_python_venv:
+            python_venv_url = urls.get(evergreen_conn.NATIVE_TEST_PYTHON_VENV)
+            if not python_venv_url:
+                if urls.get(evergreen_conn.REQUIRES_NATIVE_TEST_PYTHON_VENV):
+                    raise download.DownloadError(
+                        "Windows multiversion setup requires the native Python venv. "
+                        "Check that create_venv succeeded and uploaded the 'Native test Python venv' artifact."
+                    )
+                python_venv_url = urls.get("Python venv (see included README.txt)") or urls.get(
+                    "Python venv (see included venv_readme.txt)"
+                )
         download_symbols_url = None
 
         if self.download_symbols:
@@ -314,7 +320,7 @@ class SetupMultiversion(Subcommand):
             raise download.DownloadError("Binaries download requested but not URL available")
 
         if self.download_python_venv and not python_venv_url:
-            raise download.DownloadError("Python venv download requested but not URL available")
+            raise download.DownloadError("Python venv download requested but no URL is available")
 
         self.setup_mongodb(
             artifacts_url,
