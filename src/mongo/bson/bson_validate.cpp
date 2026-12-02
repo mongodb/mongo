@@ -1042,7 +1042,10 @@ void validateBSONDepthForUserStorageImpl(const BSONObj& obj, const F& topLevelVi
                 // Empty subdocuments do not count toward the depth of a document.
                 const auto maxDepth = BSONDepth::getMaxDepthForUserStorage();
                 uassert(ErrorCodes::Overflow,
-                        fmt::format("object exceeds {} levels of nesting", maxDepth),
+                        fmt::format("object exceeds {} levels of nesting; see "
+                                    "https://www.mongodb.com/docs/manual/reference/limits/"
+                                    "#mongodb-limit-nested-depth-for-bson-documents",
+                                    maxDepth),
                         frames.size() < maxDepth);
                 frames.emplace_back(subObj);
             }

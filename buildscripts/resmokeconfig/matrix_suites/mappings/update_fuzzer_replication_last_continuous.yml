@@ -1,4 +1,0 @@
-base_suite: update_fuzzer_replication
-overrides:
-  - "multiversion.otel_tracing"
-  - "multiversion.update_fuzzer_multiversion_testdata_last_continuous"

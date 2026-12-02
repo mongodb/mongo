@@ -164,7 +164,10 @@ void scanDocument(mutablebson::ConstElement elem,
 
         uassert(ErrorCodes::Overflow,
                 str::stream() << "Document exceeds maximum nesting depth of "
-                              << BSONDepth::getMaxDepthForUserStorage(),
+                              << BSONDepth::getMaxDepthForUserStorage()
+                              << "; see "
+                                 "https://www.mongodb.com/docs/manual/reference/limits/"
+                                 "#mongodb-limit-nested-depth-for-bson-documents",
                 recursionLevel <= BSONDepth::getMaxDepthForUserStorage());
     }
 

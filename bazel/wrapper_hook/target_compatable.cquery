@@ -1,8 +1,0 @@
-def format(target):
-    target_providers = providers(target)
-    compatible = "IncompatiblePlatformProvider" not in target_providers
-    return json.encode({
-        "label": str(target.label),
-        "compatible": compatible,
-        "tags": target_providers["//bazel:separate_debug.bzl%TagInfo"].tags if compatible else [],
-    })

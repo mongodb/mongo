@@ -1,7 +1,0 @@
-load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
-
-py_test(
-    name = "python_test",
-    srcs = ["python_test.py"],
-    visibility = ["//visibility:public"],
-)

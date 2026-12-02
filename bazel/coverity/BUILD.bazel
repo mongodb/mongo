@@ -1,7 +1,0 @@
-load("@rules_python//python:defs.bzl", "py_binary")
-
-py_binary(
-    name = "generate_coverity_targets",
-    srcs = ["generate_coverity_targets.py"],
-    visibility = ["//visibility:public"],
-)

@@ -1,3 +1,0 @@
-networkx==3.4.2
-tree-sitter==0.25.2
-tree-sitter-c==0.24.1
