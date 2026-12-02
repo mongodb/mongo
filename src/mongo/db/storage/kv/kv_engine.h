@@ -267,6 +267,13 @@ public:
                                     bool isForceUpdateMetadata) {}
 
     /**
+     * Runs any supported engine-wide verification.
+     */
+    virtual Status verify() {
+        return Status::OK();
+    }
+
+    /**
      * See StorageEngine::flushAllFiles for details
      */
     virtual void flushAllFiles(OperationContext* opCtx, bool callerHoldsReadLock) {}

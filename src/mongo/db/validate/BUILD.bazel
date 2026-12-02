@@ -140,6 +140,7 @@ mongo_cc_library(
         "//src/mongo/db/shard_role/shard_catalog:collection_catalog",
         "//src/mongo/db/shard_role/shard_catalog:database_holder",
         "//src/mongo/db/storage:storage_options",
+        "//src/mongo/db/storage/kv:kv_engine",
         "//src/mongo/transport:transport_layer_manager",
         "//src/mongo/util:processinfo",
         "//src/mongo/util/concurrency:thread_pool",

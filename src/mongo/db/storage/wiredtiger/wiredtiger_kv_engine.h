@@ -512,6 +512,8 @@ public:
 
     Status repairIdent(RecoveryUnit& ru, std::string_view ident) override;
 
+    Status verify() override;
+
     Status recoverOrphanedIdent(const rss::PersistenceProvider&,
                                 RecoveryUnit& ru,
                                 const NamespaceString& nss,

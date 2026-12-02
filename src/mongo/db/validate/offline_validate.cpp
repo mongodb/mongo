@@ -21,6 +21,8 @@
 #include "mongo/db/shard_role/shard_catalog/collection.h"
 #include "mongo/db/shard_role/shard_catalog/collection_catalog.h"
 #include "mongo/db/shard_role/shard_catalog/database_holder.h"
+#include "mongo/db/storage/kv/kv_engine.h"
+#include "mongo/db/storage/storage_engine.h"
 #include "mongo/db/storage/storage_options.h"
 #include "mongo/db/validate/collection_validation.h"
 #include "mongo/db/validate/validate_results.h"
@@ -173,8 +175,6 @@ OfflineValidateResults offlineValidateParallel(OperationContext* opCtx,
         fassert(12759001, !tlm || !tlm->hasActiveSessions());
     }
 
-    auto& serviceLifecycle = rss::ReplicatedStorageService::get(opCtx).getServiceLifecycle();
-    serviceLifecycle.initializeStateRequiredForOfflineValidation(opCtx);
     const auto dbNames = std::invoke([opCtx]() -> std::vector<DatabaseName> {
         if (gValidateDbName.empty()) {
             return CollectionCatalog::get(opCtx)->getAllDbNames();
@@ -321,9 +321,6 @@ OfflineValidateResults offlineValidateDb(OperationContext* opCtx, DatabaseName d
 OfflineValidateResults offlineValidate(OperationContext* opCtx) {
     invariant(!storageGlobalParams.queryableBackupMode);
 
-    auto& serviceLifecycle = rss::ReplicatedStorageService::get(opCtx).getServiceLifecycle();
-    serviceLifecycle.initializeStateRequiredForOfflineValidation(opCtx);
-
     OfflineValidateResults offlineValidateResults;
 
     auto databaseHolder = DatabaseHolder::get(opCtx);
@@ -353,6 +350,21 @@ OfflineValidateResults offlineValidate(OperationContext* opCtx) {
 
 void runOfflineValidation(OperationContext* opCtx,
                           boost::optional<Lock::GlobalWrite>&& globalWriteLock) {
+    // Initialize state before any verification so the engine-wide check and the per-collection
+    // checks see the same checkpoint.
+    auto& serviceLifecycle = rss::ReplicatedStorageService::get(opCtx).getServiceLifecycle();
+    serviceLifecycle.initializeStateRequiredForOfflineValidation(opCtx);
+
+    // One engine-wide verification per sweep, before the per-collection (per-URI) verify calls
+    // that collection validation makes.
+    const Status engineVerifyStatus =
+        opCtx->getServiceContext()->getStorageEngine()->getEngine()->verify();
+    if (!engineVerifyStatus.isOK()) {
+        LOGV2_ERROR(13618302,
+                    "Engine-wide verification failed",
+                    "error"_attr = engineVerifyStatus.toString());
+    }
+
     // If the feature flag is enabled and a collection is not specified, run concurrent
     // validations across the database instance.
     const bool runParallel =
@@ -363,7 +375,7 @@ void runOfflineValidation(OperationContext* opCtx,
               opCtx, std::move(globalWriteLock), gValidateParallelMaxConcurrentNamespaces.load())
         : offlineValidate(opCtx);
 
-    if (offlineValidateResults.allResultsValid) {
+    if (offlineValidateResults.allResultsValid && engineVerifyStatus.isOK()) {
         LOGV2(9437303, "Offline validation detected no issues");
     } else {
         LOGV2(9437304, "Offline validation found issues in some collections, see logs for details");

@@ -270,6 +270,55 @@ TEST_F(WiredTigerKVEngineTest, RecordIdsGroupIdTableIsNotLoggedOnReplSet) {
     EXPECT_FALSE(*logged);
 }
 
+TEST_F(WiredTigerKVEngineTest, VerifySucceedsOnHealthyDatabase) {
+    auto opCtxPtr = _makeOperationContext();
+
+    const NamespaceString nss = NamespaceString::createNamespaceString_forTest("a.b");
+    const std::string_view ident = "collection-1234";
+    auto& provider = rss::ReplicatedStorageService::get(opCtxPtr.get()).getPersistenceProvider();
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtxPtr.get());
+    StorageWriteTransaction swt(ru);
+    ASSERT_OK(_helper->getWiredTigerKVEngine()->createRecordStore(
+        provider, ru, nss, ident, RecordStore::Options{}));
+    swt.commit();
+
+    ASSERT_OK(_helper->getWiredTigerKVEngine()->verify());
+}
+
+TEST_F(WiredTigerKVEngineTest, VerifyDetectsDuplicateBtreeIds) {
+    ASSERT_OK(_helper->getWiredTigerKVEngine()->verify());
+
+    // Insert two fake shared-file entries with the same btree ID into the metadata, giving the
+    // unique btree ID check a real duplicate to find.
+    static constexpr const char* kFakeSharedFiles[] = {"file:fake1.wt_stable",
+                                                       "file:fake2.wt_stable"};
+    WT_CONNECTION* conn = _helper->getWiredTigerKVEngine()->getConnection().conn();
+    WT_SESSION* wtSession{nullptr};
+    ASSERT_EQ(0, conn->open_session(conn, nullptr, nullptr, &wtSession));
+    WT_CURSOR* cursor{nullptr};
+    ASSERT_EQ(0,
+              wtSession->open_cursor(wtSession, "metadata:", nullptr, "readonly=false", &cursor));
+    for (const auto* fakeUri : kFakeSharedFiles) {
+        cursor->set_key(cursor, fakeUri);
+        cursor->set_value(cursor, "id=2316");
+        ASSERT_EQ(0, cursor->insert(cursor));
+    }
+
+    const auto status = _helper->getWiredTigerKVEngine()->verify();
+    ASSERT_NOT_OK(status);
+    ASSERT_THAT(status.reason(), testing::HasSubstr("Engine-wide metadata verification failed"));
+
+    // Remove the fake entries so the engine is left in the state it was found in; shutdown
+    // paths that walk the metadata (e.g. a final checkpoint) would otherwise trip on files that
+    // don't exist.
+    for (const auto* fakeUri : kFakeSharedFiles) {
+        cursor->set_key(cursor, fakeUri);
+        ASSERT_EQ(0, cursor->remove(cursor));
+    }
+    ASSERT_EQ(0, cursor->close(cursor));
+    ASSERT_EQ(0, wtSession->close(wtSession, nullptr));
+}
+
 TEST_F(WiredTigerKVEngineRecoverFromOplogAsStandaloneTest,
        RecordIdsGroupIdTableIsNotLoggedAndPassesValidation) {
     auto opCtxPtr = _makeOperationContext();

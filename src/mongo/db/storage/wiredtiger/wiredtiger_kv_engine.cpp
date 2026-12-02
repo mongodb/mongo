@@ -103,6 +103,7 @@ MONGO_FAIL_POINT_DEFINE(WTSetOldestTSToStableTS);
 MONGO_FAIL_POINT_DEFINE(WTRollbackToStableReturnOnEBUSY);
 MONGO_FAIL_POINT_DEFINE(hangBeforeUnrecoverableRollbackError);
 MONGO_FAIL_POINT_DEFINE(WTSetRecoveryCheckpointMetadataEBUSY);
+MONGO_FAIL_POINT_DEFINE(wiredTigerVerifyError);
 
 const std::string kPinOldestTimestampAtStartupName = "_wt_startup";
 
@@ -961,6 +962,30 @@ Status WiredTigerKVEngine::repairIdent(RecoveryUnit& ru, std::string_view ident)
     }
     auto ensuredIdent = _ensureIdentPath(ident);
     return _salvageIfNeeded(uri.c_str());
+}
+
+Status WiredTigerKVEngine::verify() {
+    if (MONGO_unlikely(wiredTigerVerifyError.shouldFail())) {
+        return {ErrorCodes::FailPointEnabled, "fail point wiredTigerVerifyError"};
+    }
+
+    if (isEphemeral()) {
+        return Status::OK();
+    }
+
+    // Use a side session, WiredTiger's verify is not transactional and takes the connection's
+    // checkpoint and schema locks, so it must not share a session with an operation that has a
+    // transaction or cursors open on it.
+    //
+    // A NULL URI with "verify_internals" runs WiredTiger's engine-wide metadata consistency
+    // checks (currently the unique btree ID check) without verifying any particular object, so
+    // the caller only needs one call per validation sweep.
+    WiredTigerSession session(_connection.get());
+    static constexpr auto kVerifyInternalsConfig = "verify_internals=true";
+    LOGV2_DEBUG(13618303, 1, "Running WiredTiger metadata verification");
+    return wtRCToStatus(session.verify(nullptr, kVerifyInternalsConfig),
+                        session,
+                        "Engine-wide metadata verification failed:");
 }
 
 Status WiredTigerKVEngine::_salvageIfNeeded(const char* uri) {
