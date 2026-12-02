@@ -107,7 +107,7 @@ RULES: tuple[tuple[str, object, Verdict, str], ...] = (
         "exempt-automation",
         lambda f: f.exempt_automation,
         Verdict.PASS,
-        "commit author matches an exempt automation",
+        "pull request author matches an exempt automation",
     ),
     ("no-quota", lambda f: f.over_quota is None, Verdict.UNRESOLVED, "quota state unavailable"),
     ("under-quota", lambda f: not f.over_quota, Verdict.PASS, "team under hot quota"),
@@ -137,27 +137,23 @@ def decide(facts: Facts) -> Finding:
     return BLOCKED
 
 
-def read_commit(revision: str | None = None) -> tuple[str, str | None]:
-    """The subject and the author email at `revision` (default HEAD), from one git call.
+def read_subject(revision: str | None = None) -> str:
+    """The subject at `revision` (default HEAD).
 
     Only the subject is decided on. It is the PR title, which the commit-message
     check already requires to carry a ticket; the body is free text that cites
     unrelated tickets, so scanning it would block or pass the wrong merges. A
     merge group is a single squashed commit, so the tip subject is the whole
-    group and the author is the automation behind it. A git failure leaves the
-    subject empty and the author None: there is nothing to decide on, and a
-    missing author must exempt nobody rather than fail the run.
+    group. A git failure leaves it empty: there is nothing to decide on.
     """
-    command = ["git", "log", "-1", "--pretty=%s%n%ae"]
+    command = ["git", "log", "-1", "--pretty=%s"]
     if revision:
         command.append(revision)
     try:
-        output = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+        return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
     except Exception as exc:  # noqa: BLE001 - fail open, but never silently
-        LOGGER.warning("could not read the commit; the automation exemption is off", error=str(exc))
-        return "", None
-    subject, _, author = output.partition("\n")
-    return subject, author.strip() or None
+        LOGGER.warning("could not read the commit", error=str(exc))
+        return ""
 
 
 def squash_headline(
@@ -309,8 +305,27 @@ def fetch_break_glass(pull_request: int) -> BreakGlass:
     return break_glass_from_reviews(reviews, head_sha)
 
 
-def automation_authors(path: str = EXCEPTIONS_CONFIG) -> frozenset[str]:
-    """Authors of exempt automations, from the checked-in list.
+def pull_request_author(
+    pull_request: int | str | None, token: str | None, org: str, repo: str
+) -> str | None:
+    """Login of the account that opened the pull request; None if it cannot be read.
+
+    The app is the automation's identity, and GitHub sets it, so unlike a commit
+    email it cannot be claimed by whoever writes the commit. An unreadable one
+    exempts nobody rather than failing the run.
+    """
+    if not pull_request or not token:
+        return None
+    try:
+        response = github_get(f"{GITHUB_API}/repos/{org}/{repo}/pulls/{pull_request}", token)
+        return (response.json().get("user") or {}).get("login") or None
+    except Exception as exc:  # noqa: BLE001 - an exemption that cannot be read is not one
+        print(f"  could not read the pull request author ({type(exc).__name__}: {exc})")
+        return None
+
+
+def automation_apps(path: str = EXCEPTIONS_CONFIG) -> frozenset[str]:
+    """Logins of the exempt automations, from the checked-in list.
 
     A malformed list exempts nobody rather than everybody, and never fails the
     run open.
@@ -323,15 +338,15 @@ def automation_authors(path: str = EXCEPTIONS_CONFIG) -> frozenset[str]:
 
     entries = loaded.get("automations") or []
     if not isinstance(entries, list):
-        print(f"  automations: in {path} is not a list of authors; ignoring it")
+        print(f"  automations: in {path} is not a list of apps; ignoring it")
         return frozenset()
-    authors = set()
+    apps = set()
     for entry in entries:
-        if isinstance(entry, dict) and isinstance(entry.get("author"), str):
-            authors.add(entry["author"].lower())
+        if isinstance(entry, dict) and isinstance(entry.get("app"), str):
+            apps.add(entry["app"].lower())
         else:
-            print(f"  automations: in {path} has an entry without an author; ignoring it")
-    return frozenset(authors)
+            print(f"  automations: in {path} has an entry without an app; ignoring it")
+    return frozenset(apps)
 
 
 def assignee_email(issue) -> str | None:
@@ -401,8 +416,8 @@ def gather(
     config: CodeLockdownConfig,
     exceptions: frozenset[str],
     teams_exempt: frozenset[str] = frozenset(),
-    automation_authors: frozenset[str] = frozenset(),
-    author: str | None = None,
+    automation_apps: frozenset[str] = frozenset(),
+    pr_author: str | None = None,
 ) -> Facts | None:
     """Resolve one ticket into the facts `decide()` needs. Read-only.
 
@@ -422,9 +437,9 @@ def gather(
         team = None
     links = links_seen(issue)
     fix_projects = frozenset(link.key.split("-")[0] for link in links if link.counted)
-    automation_exempt = author is not None and author.lower() in automation_authors
+    automation_exempt = pr_author is not None and pr_author.lower() in automation_apps
     if automation_exempt:
-        # Skip the quota lookup - the author alone decides, whatever the quota says.
+        # Skip the quota lookup - the app alone decides, whatever the quota says.
         return Facts(
             ticket=ticket,
             team=team,
@@ -476,8 +491,8 @@ def evaluate(
     exceptions: frozenset[str],
     teams_exempt: frozenset[str] = frozenset(),
     break_glass_lookup: Callable[[int], BreakGlass] | None = None,
-    automation_authors: frozenset[str] = frozenset(),
-    author: str | None = None,
+    automation_apps: frozenset[str] = frozenset(),
+    pr_author: str | None = None,
 ) -> tuple[Finding, Facts | None]:
     """Decide on the ticket the subject names.
 
@@ -490,7 +505,7 @@ def evaluate(
         return Finding(Verdict.UNRESOLVED, "no-ticket", "no ticket id in commit"), None
 
     facts = gather(
-        ticket, jira_client, config, exceptions, teams_exempt, automation_authors, author
+        ticket, jira_client, config, exceptions, teams_exempt, automation_apps, pr_author
     )
     if facts is None:
         return Finding(Verdict.UNRESOLVED, "not-an-issue", "not a Jira issue"), None
@@ -622,9 +637,16 @@ def main(
         headline = squash_headline(pr_number, github_token, github_org, github_repo)
         if headline:
             commit_message = headline
-    # One read of the commit: the author for the automation exemption, and the
-    # subject to decide on when none was passed in by hand.
-    subject, author = read_commit(revision)
+    # The app that opened the pull request is the automation's identity. Only a
+    # pull request run has one, and the merge-queue path has no single author to
+    # read, so a merge queue re-enabled here would need its own way to exempt them.
+    pr_author = (
+        pull_request_author(pr_number, github_token, github_org, github_repo)
+        if requester == PR_REQUESTER
+        else None
+    )
+    # The subject to decide on when none was passed in by hand.
+    subject = read_subject(revision)
     commit_message = commit_message.splitlines()[0] if commit_message else subject
 
     try:
@@ -636,8 +658,8 @@ def main(
             approved_emails(),
             exempt_teams(),
             fetch_break_glass,
-            automation_authors=automation_authors(),
-            author=author,
+            automation_apps=automation_apps(),
+            pr_author=pr_author,
         )
     except Exception as exc:  # noqa: BLE001 - fail open, but never silently
         print(f"unresolved: could not evaluate the commit ({type(exc).__name__}: {exc})")

@@ -224,11 +224,11 @@ class TestMainFailsOpen(unittest.TestCase):
             ("JiraAuth", MagicMock()),
             ("approved_emails", frozenset()),
             ("enable_logging", MagicMock()),
-            ("read_commit", ("SERVER-1 x (#1)", None)),
+            ("read_subject", "SERVER-1 x (#1)"),
         ):
             patcher = (
                 patch.object(under_test, name, return_value=value)
-                if name in ("approved_emails", "read_commit")
+                if name in ("approved_emails", "read_subject")
                 else patch.object(under_test, name, value)
             )
             patcher.start()
@@ -325,7 +325,7 @@ class TestExemptTeams(unittest.TestCase):
 
 
 class TestExemptAutomation(unittest.TestCase):
-    """A PR whose commit author is an exempt automation passes."""
+    """A PR opened by an exempt app passes."""
 
     def test_an_automation_pr_passes_while_over_quota(self):
         facts = under_test.Facts(
@@ -346,7 +346,7 @@ class TestExemptAutomation(unittest.TestCase):
         self.assertEqual(finding.rule, "no-team")
 
 
-BOT_AUTHOR = "230616009+mongo-pr-bot[bot]@users.noreply.github.com"
+AUTOMATION_APP = "auto-revert-app[bot]"
 
 
 def _jira_issue():
@@ -361,16 +361,11 @@ def _jira_issue():
 
 
 class TestGatherAutomation(unittest.TestCase):
-    """The commit author alone decides, and the quota lookup is skipped."""
+    """The pull request's author alone decides, and the quota lookup is skipped."""
 
-    AUTHORS = frozenset(
-        {
-            "230616009+mongo-pr-bot[bot]@users.noreply.github.com",
-            "mongo-pr-bot@10gen.com",
-        }
-    )
+    APPS = frozenset({"mongo-pr-bot[bot]", "auto-revert-app[bot]"})
 
-    def _gather(self, author):
+    def _gather(self, pr_author):
         jira_client = MagicMock()
         jira_client.get_issues.return_value = [_jira_issue()]
         config = MagicMock()
@@ -382,17 +377,17 @@ class TestGatherAutomation(unittest.TestCase):
             config,
             exceptions=frozenset(),
             teams_exempt=frozenset(),
-            automation_authors=self.AUTHORS,
-            author=author,
+            automation_apps=self.APPS,
+            pr_author=pr_author,
         )
 
-    def test_the_profiling_author_is_exempt(self):
-        facts = self._gather("230616009+mongo-pr-bot[bot]@users.noreply.github.com")
+    def test_the_profiling_app_is_exempt(self):
+        facts = self._gather("mongo-pr-bot[bot]")
         self.assertTrue(facts.exempt_automation)
         self.assertIsNone(facts.hot_count)
 
-    def test_the_sls_proto_author_is_exempt(self):
-        facts = self._gather("mongo-pr-bot@10gen.com")
+    def test_the_revert_app_is_exempt(self):
+        facts = self._gather("auto-revert-app[bot]")
         self.assertTrue(facts.exempt_automation)
         self.assertIsNone(facts.hot_count)
 
@@ -408,29 +403,34 @@ class TestGatherAutomation(unittest.TestCase):
             config,
             exceptions=frozenset(),
             teams_exempt=frozenset(),
-            automation_authors=self.AUTHORS,
-            author="mongo-pr-bot@10gen.com",
+            automation_apps=self.APPS,
+            pr_author="auto-revert-app[bot]",
         )
         # Once for the ticket itself; a quota lookup would add one per scope.
         self.assertEqual(jira_client.get_issues.call_count, 1)
 
-    def test_a_different_author_is_not_exempt(self):
-        facts = self._gather("someone.else@mongodb.com")
+    def test_a_different_app_is_not_exempt(self):
+        facts = self._gather("someone-else[bot]")
         self.assertFalse(facts.exempt_automation)
 
-    def test_no_author_is_not_exempt(self):
+    def test_a_commit_email_is_not_an_exemption(self):
+        # What the gate matched on before; an email is whatever the committer typed.
+        facts = self._gather("230616009+mongo-pr-bot[bot]@users.noreply.github.com")
+        self.assertFalse(facts.exempt_automation)
+
+    def test_no_pull_request_author_is_not_exempt(self):
         facts = self._gather(None)
         self.assertFalse(facts.exempt_automation)
 
-    def test_the_author_match_ignores_case(self):
-        facts = self._gather("230616009+Mongo-Pr-Bot[bot]@Users.Noreply.Github.com")
+    def test_the_app_match_ignores_case(self):
+        facts = self._gather("Auto-Revert-App[BOT]")
         self.assertTrue(facts.exempt_automation)
 
     def test_an_unassigned_team_goes_to_a_human(self):
         # The exemption lifts the quota for the team the ticket names; an
         # unassigned ticket has none, so it surfaces as no-team instead of
         # passing silently.
-        facts = self._gather(BOT_AUTHOR)
+        facts = self._gather(AUTOMATION_APP)
         self.assertIsNone(facts.team)
         self.assertTrue(facts.exempt_automation)
         finding = under_test.decide(facts)
@@ -438,28 +438,25 @@ class TestGatherAutomation(unittest.TestCase):
         self.assertEqual(finding.rule, "no-team")
 
 
-class TestAutomationAuthors(unittest.TestCase):
-    """The exempt authors come from the checked-in list."""
+class TestAutomationApps(unittest.TestCase):
+    """The exempt apps come from the checked-in list."""
 
     def test_the_list_is_read_from_the_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "exceptions.yml"
             path.write_text(
                 "automations:\n"
-                "  - author: 230616009+mongo-pr-bot[bot]@users.noreply.github.com\n"
-                "    reason: profiling data refreshes\n"
-                "  - author: mongo-pr-bot@10gen.com\n"
-                "    reason: sls-proto version bumps\n"
+                "  - app: mongo-pr-bot[bot]\n"
+                "    reason: profiling data refreshes, sls-proto version bumps\n"
+                "  - app: auto-revert-app[bot]\n"
+                "    reason: buildbaron auto-reverts\n"
                 "teams: []\n"
                 "exceptions: []\n",
                 encoding="utf-8",
             )
             self.assertEqual(
-                under_test.automation_authors(str(path)),
-                {
-                    "230616009+mongo-pr-bot[bot]@users.noreply.github.com",
-                    "mongo-pr-bot@10gen.com",
-                },
+                under_test.automation_apps(str(path)),
+                {"mongo-pr-bot[bot]", "auto-revert-app[bot]"},
             )
 
     def test_a_non_mapping_document_exempts_nobody(self):
@@ -467,62 +464,62 @@ class TestAutomationAuthors(unittest.TestCase):
             path = pathlib.Path(tmp) / "exceptions.yml"
             path.write_text("- just a list\n", encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(under_test.automation_authors(str(path)), frozenset())
+                self.assertEqual(under_test.automation_apps(str(path)), frozenset())
 
     def test_a_string_instead_of_a_list_exempts_nobody(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "exceptions.yml"
-            path.write_text("automations: bot@mongodb.com\n", encoding="utf-8")
+            path.write_text("automations: mongo-pr-bot[bot]\n", encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(under_test.automation_authors(str(path)), frozenset())
+                self.assertEqual(under_test.automation_apps(str(path)), frozenset())
 
-    def test_an_entry_without_an_author_exempts_nobody(self):
+    def test_an_entry_without_an_app_exempts_nobody(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "exceptions.yml"
             path.write_text(
                 "automations:\n  - reason: profiling data refreshes\n", encoding="utf-8"
             )
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(under_test.automation_authors(str(path)), frozenset())
+                self.assertEqual(under_test.automation_apps(str(path)), frozenset())
+
+    def test_a_commit_email_exempts_nobody(self):
+        """The key the gate matched on before the app identity replaced it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "exceptions.yml"
+            path.write_text(
+                "automations:\n  - author: mongo-pr-bot@10gen.com\n    reason: old shape\n",
+                encoding="utf-8",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(under_test.automation_apps(str(path)), frozenset())
 
     def test_no_automations_key_is_not_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "exceptions.yml"
             path.write_text("exceptions: []\n", encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(under_test.automation_authors(str(path)), frozenset())
+                self.assertEqual(under_test.automation_apps(str(path)), frozenset())
 
 
-class TestReadCommit(unittest.TestCase):
-    """The subject and the author email come from one git read of the commit."""
+class TestReadSubject(unittest.TestCase):
+    """The subject comes from one git read of the commit."""
 
-    def test_reads_the_subject_and_the_author_email(self):
-        completed = MagicMock(
-            stdout="SERVER-1 Update profiling data (#123)\n"
-            "230616009+mongo-pr-bot[bot]@users.noreply.github.com\n"
-        )
+    def test_reads_the_subject(self):
+        completed = MagicMock(stdout="SERVER-1 Update profiling data (#123)\n")
         with patch.object(under_test.subprocess, "run", return_value=completed) as mock_run:
-            self.assertEqual(
-                under_test.read_commit(),
-                (
-                    "SERVER-1 Update profiling data (#123)",
-                    "230616009+mongo-pr-bot[bot]@users.noreply.github.com",
-                ),
-            )
+            self.assertEqual(under_test.read_subject(), "SERVER-1 Update profiling data (#123)")
         mock_run.assert_called_once_with(
-            ["git", "log", "-1", "--pretty=%s%n%ae"],
+            ["git", "log", "-1", "--pretty=%s"],
             capture_output=True,
             text=True,
             check=True,
         )
 
     def test_passes_the_revision_through(self):
-        completed = MagicMock(stdout="SERVER-1 Update profiling data (#123)\nsomeone@mongodb.com\n")
+        completed = MagicMock(stdout="SERVER-1 Update profiling data (#123)\n")
         with patch.object(under_test.subprocess, "run", return_value=completed) as mock_run:
-            under_test.read_commit("abc123")
-        self.assertEqual(
-            mock_run.call_args.args[0], ["git", "log", "-1", "--pretty=%s%n%ae", "abc123"]
-        )
+            under_test.read_subject("abc123")
+        self.assertEqual(mock_run.call_args.args[0], ["git", "log", "-1", "--pretty=%s", "abc123"])
 
     def test_a_git_failure_leaves_nothing_to_decide_on(self):
         with patch.object(
@@ -530,16 +527,18 @@ class TestReadCommit(unittest.TestCase):
             "run",
             side_effect=under_test.subprocess.CalledProcessError(128, "git"),
         ):
-            self.assertEqual(under_test.read_commit(), ("", None))
+            self.assertEqual(under_test.read_subject(), "")
 
-    def test_an_empty_author_is_none(self):
-        completed = MagicMock(stdout="SERVER-1 Update profiling data (#123)\n\n")
+    def test_a_blank_subject_is_empty(self):
+        completed = MagicMock(stdout="\n")
         with patch.object(under_test.subprocess, "run", return_value=completed):
-            self.assertEqual(under_test.read_commit()[1], None)
+            self.assertEqual(under_test.read_subject(), "")
 
 
-class TestMainWiresTheAuthorIn(unittest.TestCase):
-    """main() hands the exempt authors and the commit author to evaluate()."""
+class TestMainWiresTheAppIn(unittest.TestCase):
+    """main() hands the exempt apps and the pull request author to evaluate()."""
+
+    PR_RUN = {"requester": "github_pr", "pr_number": "123", "github_token": "tok"}
 
     def setUp(self):
         for name, value in (
@@ -549,17 +548,20 @@ class TestMainWiresTheAuthorIn(unittest.TestCase):
             ("approved_emails", frozenset()),
             ("enable_logging", MagicMock()),
             ("evaluate", (under_test.FAILED, None)),
-            (
-                "read_commit",
-                (
-                    "SERVER-1 Update profiling data (#123)",
-                    "230616009+mongo-pr-bot[bot]@users.noreply.github.com",
-                ),
-            ),
+            ("squash_headline", None),
+            ("read_subject", "SERVER-1 Update profiling data (#123)"),
+            ("pull_request_author", None),
         ):
             patcher = (
                 patch.object(under_test, name, return_value=value)
-                if name in ("approved_emails", "evaluate", "read_commit")
+                if name
+                in (
+                    "approved_emails",
+                    "evaluate",
+                    "squash_headline",
+                    "read_subject",
+                    "pull_request_author",
+                )
                 else patch.object(under_test, name, value)
             )
             patcher.start()
@@ -571,32 +573,47 @@ class TestMainWiresTheAuthorIn(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return under_test.main(**kwargs)
 
-    def test_the_author_and_the_list_reach_evaluate(self):
+    def test_the_app_and_the_list_reach_evaluate(self):
         with patch.object(
-            under_test, "automation_authors", return_value=frozenset({BOT_AUTHOR})
-        ) as mock_authors:
+            under_test, "automation_apps", return_value=frozenset({AUTOMATION_APP})
+        ) as mock_apps:
+            with patch.object(
+                under_test, "pull_request_author", return_value=AUTOMATION_APP
+            ) as mock_author:
+                with patch.object(
+                    under_test, "evaluate", return_value=(under_test.FAILED, None)
+                ) as mock_evaluate:
+                    self.run_main(
+                        commit_message="SERVER-1 Update profiling data (#123)", **self.PR_RUN
+                    )
+
+        mock_apps.assert_called_once_with()
+        mock_author.assert_called_once_with("123", "tok", "10gen", "mongo")
+        self.assertEqual(
+            mock_evaluate.call_args.kwargs["automation_apps"], frozenset({AUTOMATION_APP})
+        )
+        self.assertEqual(mock_evaluate.call_args.kwargs["pr_author"], AUTOMATION_APP)
+
+    def test_a_merge_queue_run_reads_no_pull_request_author(self):
+        with patch.object(under_test, "pull_request_author") as mock_author:
             with patch.object(
                 under_test, "evaluate", return_value=(under_test.FAILED, None)
             ) as mock_evaluate:
-                self.run_main(commit_message="SERVER-1 Update profiling data (#123)")
-
-        mock_authors.assert_called_once_with()
-        self.assertEqual(
-            mock_evaluate.call_args.kwargs["automation_authors"], frozenset({BOT_AUTHOR})
-        )
-        self.assertEqual(
-            mock_evaluate.call_args.kwargs["author"],
-            "230616009+mongo-pr-bot[bot]@users.noreply.github.com",
-        )
+                self.run_main(
+                    commit_message="SERVER-1 Update profiling data (#123)",
+                    requester="github_merge_queue",
+                )
+        mock_author.assert_not_called()
+        self.assertIsNone(mock_evaluate.call_args.kwargs["pr_author"])
 
     def test_no_automations_configured_exempts_nobody(self):
-        with patch.object(under_test, "automation_authors", return_value=frozenset()):
+        with patch.object(under_test, "automation_apps", return_value=frozenset()):
             with patch.object(
                 under_test, "evaluate", return_value=(under_test.FAILED, None)
             ) as mock_evaluate:
-                self.run_main(commit_message="SERVER-1 Update profiling data (#123)")
+                self.run_main(commit_message="SERVER-1 Update profiling data (#123)", **self.PR_RUN)
 
-        self.assertEqual(mock_evaluate.call_args.kwargs["automation_authors"], frozenset())
+        self.assertEqual(mock_evaluate.call_args.kwargs["automation_apps"], frozenset())
 
 
 class TestSquashHeadline(unittest.TestCase):
@@ -640,6 +657,47 @@ class TestSquashHeadline(unittest.TestCase):
         module.get_non_merge_queue_squashed_commits.assert_not_called()
 
 
+class TestPullRequestAuthor(unittest.TestCase):
+    """The app that opened the pull request, read from GitHub."""
+
+    def response(self, payload):
+        return MagicMock(json=MagicMock(return_value=payload))
+
+    def test_reads_the_login(self):
+        with patch.object(
+            under_test.requests,
+            "get",
+            return_value=self.response({"user": {"login": AUTOMATION_APP}}),
+        ) as get:
+            self.assertEqual(
+                under_test.pull_request_author("123", "tok", "10gen", "mongo"), AUTOMATION_APP
+            )
+        self.assertEqual(
+            get.call_args.args[0], "https://api.github.com/repos/10gen/mongo/pulls/123"
+        )
+
+    def test_no_token_reads_nothing(self):
+        with patch.object(under_test.requests, "get") as get:
+            self.assertIsNone(under_test.pull_request_author("123", None, "10gen", "mongo"))
+        get.assert_not_called()
+
+    def test_no_pull_request_reads_nothing(self):
+        with patch.object(under_test.requests, "get") as get:
+            self.assertIsNone(under_test.pull_request_author(None, "tok", "10gen", "mongo"))
+        get.assert_not_called()
+
+    def test_a_missing_login_is_none(self):
+        with patch.object(under_test.requests, "get", return_value=self.response({"user": {}})):
+            self.assertIsNone(under_test.pull_request_author("123", "tok", "10gen", "mongo"))
+
+    def test_a_failure_exempts_nobody(self):
+        output = io.StringIO()
+        with patch.object(under_test.requests, "get", side_effect=RuntimeError("github is down")):
+            with contextlib.redirect_stdout(output):
+                self.assertIsNone(under_test.pull_request_author("123", "tok", "10gen", "mongo"))
+        self.assertIn("could not read the pull request author", output.getvalue())
+
+
 class TestProjectSkip(unittest.TestCase):
     """The gate runs on master, and on any project's merge queue; PRs elsewhere pass.
 
@@ -659,7 +717,8 @@ class TestProjectSkip(unittest.TestCase):
             "approved_emails": MagicMock(return_value=frozenset()),
             "enable_logging": MagicMock(),
             "evaluate": MagicMock(return_value=blocked),
-            "read_commit": MagicMock(return_value=("SERVER-1 Update profiling data (#123)", None)),
+            "pull_request_author": MagicMock(return_value=None),
+            "read_subject": MagicMock(return_value="SERVER-1 Update profiling data (#123)"),
         }
         for name, mock_value in mocks.items():
             patcher = patch.object(under_test, name, mock_value)
