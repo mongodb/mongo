@@ -240,6 +240,7 @@ void ByteCode::traverseP_nested(const CodeFragment* code,
     // and the actual index in the current array in the lowest 32 bit.
     size_t arrayPos = curDepth << 32;
     value::arrayForEach(tagInput, valInput, [&](value::TypeTags elemTag, value::Value elemVal) {
+        checkForInterrupt(interruptible);
         if (maxDepth > 0 && value::isArray(elemTag)) {
             traverseP_nested(code,
                              position,

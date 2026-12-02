@@ -193,6 +193,22 @@ TEST_F(SBEInterruptibleTraversalTest, InterruptsAfterFirstArrayBatch) {
     }
 }
 
+TEST_F(SBEInterruptibleTraversalTest, TraversePInterruptsAfterFirstArrayBatch) {
+    BSONArrayBuilder array;
+    for (int i = 0; i < 4096; ++i) {
+        array.append(i);
+    }
+    auto [tag, val] = makeArray(array.arr());
+    auto expr = makeE<EFunction>(EFn::kTraverseP,
+                                 makeEs(makeE<EConstant>(tag, val),
+                                        makeE<ELocalLambda>(10, makeE<EVariable>(10, 0)),
+                                        makeC(makeInt32(1))));
+    auto code = compileExpression(*expr);
+    CountingInterruptible interruptible(2);
+    ASSERT_THROWS_CODE(_vm.run(code.get(), &interruptible), DBException, ErrorCodes::Interrupted);
+    ASSERT_EQ(interruptible.checks(), 2);
+}
+
 TEST_F(SBEInterruptibleTraversalTest, NestedMembershipSharesInterruptible) {
     BSONArrayBuilder array;
     for (int i = 0; i < 16384; ++i) {
