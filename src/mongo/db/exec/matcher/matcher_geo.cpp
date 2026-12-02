@@ -61,26 +61,23 @@ bool geoContains(const GeometryContainer& queryGeom,
 }
 
 
-bool matchesGeoContainer(const GeoMatchExpression* expr, const GeometryContainer& input) {
+bool isQueryRegionWithinFilterRegion(const GeoMatchExpression* indexFilterExpr,
+                                     const GeometryContainer& queryRegion) {
     // Never match big polygon
-    if (input.getNativeCRS() == STRICT_SPHERE) {
+    if (queryRegion.getNativeCRS() == STRICT_SPHERE) {
         return false;
     }
 
-    const auto& query = expr->getGeoExpression();
+    const auto& filterRegion = indexFilterExpr->getGeoExpression().getGeometry();
 
-    // Project this geometry into the CRS of the larger geometry.
-
-    // In the case of index validation, we are projecting the geometry of the query
-    // into the CRS of the index to confirm that the index region convers/includes
-    // the region described by the predicate.
-
-    if (!input.supportsProject(query.getGeometry().getNativeCRS())) {
+    // Project the query region into the CRS of the filter region to confirm that the filter
+    // region covers/includes it.
+    if (!queryRegion.supportsProject(filterRegion.getNativeCRS())) {
         return false;
     }
 
-    GeometryContainer geometry{input};
-    return geoContains(query.getGeometry(), query.getPred(), geometry);
+    GeometryContainer queryGeometry{queryRegion};
+    return geoContains(filterRegion, GeoExpression::WITHIN, queryGeometry);
 }
 
 void MatchesSingleElementEvaluator::visit(const GeoMatchExpression* expr) {

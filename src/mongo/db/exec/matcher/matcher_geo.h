@@ -23,7 +23,12 @@ bool geoContains(const GeometryContainer& queryGeom,
                  const GeoExpression::Predicate& queryPredicate,
                  GeometryContainer& otherContainer);
 
-bool matchesGeoContainer(const GeoMatchExpression* expr, const GeometryContainer& input);
+/**
+ * Returns true if 'queryRegion' lies within the region of the partial index filter
+ * 'indexFilterExpr'.
+ */
+bool isQueryRegionWithinFilterRegion(const GeoMatchExpression* indexFilterExpr,
+                                     const GeometryContainer& queryRegion);
 
 }  // namespace exec::matcher
 }  // namespace mongo

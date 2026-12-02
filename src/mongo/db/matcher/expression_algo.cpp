@@ -986,11 +986,15 @@ bool isSubsetOf(const MatchExpression* lhs, const MatchExpression* rhs) {
             return false;
         }
         const auto* indexMatchExpression = static_cast<const GeoMatchExpression*>(rhs);
+        if (queryMatchExpression->path() != indexMatchExpression->path()) {
+            return false;
+        }
 
         auto geometryContainer = queryMatchExpression->getGeoExpression().getGeometry();
-        if (exec::matcher::matchesGeoContainer(indexMatchExpression, geometryContainer)) {
-            // The region described by query is within the region captured by the index.
-            // Therefore this index can be used in a potential solution for this query.
+        // Both $geoWithin and $geoIntersects index filters require the query region to be inside
+        // the index region.
+        if (exec::matcher::isQueryRegionWithinFilterRegion(indexMatchExpression,
+                                                           geometryContainer)) {
             return true;
         }
     }

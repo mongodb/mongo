@@ -831,6 +831,30 @@ TEST(ExpressionAlgoIsSubsetOf, IsSubsetOfRHSDisjunction) {
     }
 }
 
+TEST(ExpressionAlgoIsSubsetOf, GeoWithinQueryRequiresContainmentInIndexRegion) {
+    constexpr auto kIndexPoly = "[[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]";
+    constexpr auto kInsidePoly = "[[[2, 2], [4, 2], [4, 4], [2, 4], [2, 2]]]";
+    constexpr auto kOverlapPoly = "[[[5, 5], [15, 5], [15, 15], [5, 15], [5, 5]]]";
+    auto geo = [](std::string_view path, std::string_view op, std::string_view coords) {
+        return fmt::format("{{{}: {{{}: {{$geometry: {{type: 'Polygon', coordinates: {}}}}}}}}}",
+                           path,
+                           op,
+                           coords);
+    };
+
+    ParsedMatchExpressionForTest indexWithin(geo("a", "$geoWithin", kIndexPoly));
+    ParsedMatchExpressionForTest indexIntersects(geo("a", "$geoIntersects", kIndexPoly));
+    ParsedMatchExpressionForTest queryInside(geo("a", "$geoWithin", kInsidePoly));
+    ParsedMatchExpressionForTest queryOverlap(geo("a", "$geoWithin", kOverlapPoly));
+    ParsedMatchExpressionForTest queryInsideOtherPath(geo("b", "$geoWithin", kInsidePoly));
+
+    ASSERT_TRUE(expression::isSubsetOf(queryInside.get(), indexWithin.get()));
+    ASSERT_TRUE(expression::isSubsetOf(queryInside.get(), indexIntersects.get()));
+    ASSERT_FALSE(expression::isSubsetOf(queryOverlap.get(), indexWithin.get()));
+    ASSERT_FALSE(expression::isSubsetOf(queryOverlap.get(), indexIntersects.get()));
+    ASSERT_FALSE(expression::isSubsetOf(queryInsideOtherPath.get(), indexWithin.get()));
+}
+
 TEST(IsIndependent, AndIsIndependentOnlyIfChildrenAre) {
     BSONObj matchPredicate = fromjson("{$and: [{a: 1}, {b: 1}]}");
     boost::intrusive_ptr<ExpressionContextForTest> expCtx(new ExpressionContextForTest());
