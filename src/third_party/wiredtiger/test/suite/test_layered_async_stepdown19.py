@@ -34,8 +34,7 @@ from wtscenario import make_scenarios
 # key again, followed by all earlier keys, whichever constituent holds the prepared update.
 @disagg_test_class
 class test_layered_async_stepdown19(wttest.WiredTigerTestCase):
-    conn_base_config = 'statistics=(all),precise_checkpoint=true,' \
-        'debug_mode=(disagg_stepdown_prepare=true),'
+    conn_base_config = 'statistics=(all),precise_checkpoint=true,'
 
     # Which constituent holds the prepared update, and therefore which one blocks.
     blocked_targets = [

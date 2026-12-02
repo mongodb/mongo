@@ -2130,13 +2130,8 @@ __session_prepare_transaction(WT_SESSION *wt_session, const char *config)
 
     WT_ERR(__wt_txn_context_check(session, true));
 
-    /*
-     * Reject straddlers before prepare, while the application can still retry them.
-     *
-     * FIXME-WT-18723: Remove the test bypass once the remaining fixtures no longer need it.
-     */
-    if (txn->mod_count != 0 && __wt_conn_is_disagg(session) &&
-      !FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE)) {
+    /* Reject straddlers before prepare, while the application can still retry them. */
+    if (txn->mod_count != 0 && __wt_conn_is_disagg(session)) {
         __wt_readlock(session, &S2C(session)->txn_global.step_down_lock);
         ret = __wt_txn_stepdown_straddler_check(session, true);
         __wt_readunlock(session, &S2C(session)->txn_global.step_down_lock);

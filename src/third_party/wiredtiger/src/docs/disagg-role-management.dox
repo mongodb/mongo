@@ -131,8 +131,9 @@ that checkpoint and reconfiguring the connection.
 
 @subsubsection disagg_role_management_blocking_requirements Requirements
 
-- All write transactions must finish before taking the concluding checkpoint. No writes are
-  allowed from the start of that checkpoint through the step-down reconfiguration.
+- All write transactions, including prepared transactions, must finish before taking the
+  concluding checkpoint. No writes are allowed from the start of that checkpoint through the
+  step-down reconfiguration.
 - The stable timestamp must cover every committed change before the concluding checkpoint is
   taken.
 - Cursors used for writes must be reset or closed before the step-down reconfiguration.
@@ -152,11 +153,12 @@ that checkpoint and reconfiguring the connection.
 
 Asynchronous step-down is initiated by calling WT_CONNECTION::set_timestamp with
 <code>step_down_timestamp=N</code> on a leader. N defines the concluding checkpoint's boundary:
-changes committed at or below N are included, while later writes are retained locally. Reads,
-writes, and schema operations can continue while the checkpoint is taken and handed to the next
-leader. Writes must still stop for the step-down reconfiguration itself, so asynchronous
-step-down shortens the period of write unavailability compared with blocking step-down, but does
-not eliminate it.
+the checkpoint includes writes through N, using the durable timestamp for prepared commits and
+the commit timestamp for other writes. Writes beyond N are retained locally. Reads, writes, and
+schema operations can continue while the checkpoint is taken and handed to the next leader.
+Writes must still stop for the step-down reconfiguration itself, so asynchronous step-down
+shortens the period of write unavailability compared with blocking step-down, but does not
+eliminate it.
 
 @subsubsection disagg_role_management_async_requirements Requirements
 
@@ -167,17 +169,26 @@ in WT_CONNECTION::set_timestamp:
   it cannot be changed or cleared; only the step-down reconfiguration clears it, so a step-down
   cannot be abandoned after N is set.
 - N must be newer than every committed transaction's commit timestamp.
-- Write transactions beginning after N is set must commit with a timestamp higher than N.
+- For write transactions that begin after N is set, the commit timestamp must be greater than N
+  for non-prepared transactions; for prepared transactions, the durable timestamp must be greater
+  than N. If a rollback timestamp is supplied for such a prepared transaction, it must also be
+  greater than N. When <code>preserve_prepared</code> is configured, the prepare timestamp of such
+  a transaction must also be greater than N.
 - Operations on layered tables must use explicit snapshot-isolation transactions. Auto-commit,
   read-committed, and read-uncommitted operations must not occur while N is set.
 - WT_SESSION::reset_snapshot must not be called while N is set.
-- Prepared transactions and truncate operations must finish before N is set and must not occur
-  while it is set.
+- Truncate operations must finish before N is set and must not occur while it is set.
+- A transaction that begins after N is set may prepare while the node is still the leader. A
+  prepared write transaction may commit or roll back while N is set, including after the
+  concluding checkpoint, as long as it finishes before demotion and meets the timestamp
+  requirements. A transaction prepared before N was set may be resolved with a durable or
+  rollback timestamp greater than N only on row-store layered tables.
 - The stable timestamp must not advance above N. Both the stable timestamp and the timestamp of
   the last completed shared checkpoint must equal N at the step-down reconfiguration.
-- All write transactions must finish, and cursors used for writes must be reset or closed,
-  before the step-down reconfiguration. No writes or active write transactions may run during
-  that call.
+- All write transactions, including prepared transactions, must finish before calling
+  WT_CONNECTION::reconfigure to switch the node to follower. Reset or close cursors used for
+  writes before the call, and keep writes stopped until it returns. Resolving a former leader's
+  outstanding prepared write after demotion is not supported.
 - Operations above N must be applied on the new leader, as described in
   @ref disagg_role_management_handoff.
 - When schema epochs are used, the requirements in @ref disagg_role_management_schema also
@@ -189,15 +200,13 @@ The usual flow of asynchronous step-down is:
 
 1. <b>Set the step-down timestamp:</b> choose N newer than every allocated commit timestamp and
    call WT_CONNECTION::set_timestamp.
-2. <b>Create the concluding checkpoint:</b> advance <code>stable_timestamp</code> to N once every
-   commit at or below N has completed, and call WT_SESSION::checkpoint. WiredTiger rolls back
-   write transactions that began before N was set, so the only such commits are those already
-   in progress when N was set.
+2. <b>Create the concluding checkpoint:</b> once every commit that belongs in the checkpoint has
+   completed, advance <code>stable_timestamp</code> to N and call WT_SESSION::checkpoint.
 3. <b>Hand off the concluding checkpoint:</b> writes can continue while the next leader adopts
    it.
-4. <b>Stop serving write operations:</b> stop new writes, wait for all ongoing write transactions
-   to finish, and reset or close cursors used for writes. Writes must remain stopped during the
-   step-down reconfiguration.
+4. <b>Stop serving write operations:</b> stop new writes, finish all ongoing write transactions
+   (commit or roll back any outstanding prepared transactions), and reset or close cursors used
+   for writes. Writes must remain stopped during the step-down reconfiguration.
 5. <b>Reconfigure:</b> call WT_CONNECTION::reconfigure with
    <code>disaggregated=(role=follower)</code> to switch WiredTiger to follower operations.
 6. Resume follower operations after reconfiguration completes.
@@ -206,8 +215,9 @@ The usual flow of asynchronous step-down is:
 
 Some transactions that overlap an asynchronous step-down receive WT_ROLLBACK:
 
-- A write transaction that began before N was set receives WT_ROLLBACK if it straddles setting the
-step-down timestamp.
+- An unprepared write transaction that began before N was set and is still running when N is set
+  receives WT_ROLLBACK, with the WT_STEP_DOWN sub-level error, from its next write to a layered
+  table, its prepare, or its commit.
 - A transaction without a read timestamp whose snapshot spans the step-down reconfiguration
   receives WT_ROLLBACK. Transactions with a read timestamp continue across the reconfiguration,
   and positioned read cursors remain usable.

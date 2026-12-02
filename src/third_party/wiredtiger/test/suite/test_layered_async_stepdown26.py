@@ -44,7 +44,6 @@ class test_layered_async_stepdown26(LayeredStepdownMixin, wttest.WiredTigerTestC
 
     def conn_config(self):
         return 'statistics=(all),precise_checkpoint=true,' \
-            'debug_mode=(disagg_stepdown_prepare=true),' \
             'disaggregated=(role="leader",stepdown_write_mirroring=' + \
             str(self.mirroring).lower() + ')'
 
@@ -203,7 +202,6 @@ class test_layered_async_stepdown26_reversal(LayeredStepdownMixin, wttest.WiredT
         ('next', dict(forward=True)), ('prev', dict(forward=False))], [
         ('insert', dict(shared_key=False)), ('shared_key', dict(shared_key=True))])
     conn_config = 'statistics=(all),precise_checkpoint=true,' \
-        'debug_mode=(disagg_stepdown_prepare=true),' \
         'disaggregated=(role="leader",stepdown_write_mirroring=false)'
 
     def key(self, rank):
@@ -266,7 +264,6 @@ class test_layered_async_stepdown26_reversal_write(LayeredStepdownMixin, wttest.
         ('next', dict(forward=True)), ('prev', dict(forward=False))], [
         ('update', dict(remove=False)), ('remove', dict(remove=True))])
     conn_config = 'statistics=(all),precise_checkpoint=true,' \
-        'debug_mode=(disagg_stepdown_prepare=true),' \
         'disaggregated=(role="leader",stepdown_write_mirroring=false)'
 
     def key(self, rank):
@@ -354,7 +351,6 @@ class test_layered_async_stepdown26_search(LayeredStepdownMixin, wttest.WiredTig
 
     def conn_config(self):
         return 'statistics=(all),precise_checkpoint=true,' \
-            'debug_mode=(disagg_stepdown_prepare=true),' \
             'disaggregated=(role="leader",stepdown_write_mirroring=' + \
             str(self.mirroring).lower() + ')'
 

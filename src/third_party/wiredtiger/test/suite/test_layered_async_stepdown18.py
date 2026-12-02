@@ -38,8 +38,7 @@ from wtscenario import make_scenarios
 # positioned again.
 @disagg_test_class
 class test_layered_async_stepdown18(wttest.WiredTigerTestCase):
-    conn_base_config = 'statistics=(all),precise_checkpoint=true,' \
-        'debug_mode=(disagg_stepdown_prepare=true),'
+    conn_base_config = 'statistics=(all),precise_checkpoint=true,'
 
     directions = [
         ('next', dict(forward=True)),

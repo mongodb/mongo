@@ -74,7 +74,7 @@ class test_layered_prepare01(LayeredStepdownMixin, wttest.WiredTigerTestCase):
         (not s.get('prepare_in_window', False) and
             (not s['stepdown'] or s['commit_ts'] is None)))
 
-    conn_base_config = 'precise_checkpoint=true,debug_mode=(disagg_stepdown_prepare=true),'
+    conn_base_config = 'precise_checkpoint=true,'
 
     def conn_config(self):
         return self.conn_base_config + 'disaggregated=(role="leader",stepdown_write_mirroring=' + \

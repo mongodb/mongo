@@ -729,11 +729,6 @@ connection_runtime_config = [
             instead of the optimized range delete. Intended for debugging the disaggregated
             slow/fast truncate split; leader always uses fast truncate.''',
             type='boolean', undoc=True),
-        # FIXME-WT-18723: Remove once the remaining fixtures no longer need the bypass.
-        Config('disagg_stepdown_prepare', 'false', r'''
-            !!! FOR INTERNAL TESTING ONLY. Bypass the late-prepare check and the diagnostic check
-            for active writes during step-down.''',
-            type='boolean', undoc=True),
         Config('eviction', 'false', r'''
             if true, modify internal algorithms to change skew to force history store eviction
             to happen more aggressively. This includes but is not limited to not skewing newest,
@@ -1890,6 +1885,15 @@ methods = {
     Config('next_random_seed', '0', r'''
         configure the cursor to set an initial random seed when using \c next_random configuration.
         This is used for testing purposes only. See @ref cursor_random for details'''),
+    Config('prefetch', '', r'''
+        configure pre-fetching of pages from disk into the cache for this cursor''',
+        type='category', subconfig=[
+        Config('enabled', '', r'''
+            whether pre-fetch is enabled for this cursor. If not set, the cursor uses the
+            session's \c prefetch setting. Pre-fetching cannot be enabled on the session or
+            a cursor if it is configured as unavailable on the connection''',
+            type='boolean'),
+        ]),
     Config('raw', 'false', r'''
         ignore the encodings for the key and value, manage data as if the formats were \c "u".
         See @ref cursor_raw for details''',

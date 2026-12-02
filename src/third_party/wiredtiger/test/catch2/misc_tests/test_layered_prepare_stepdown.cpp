@@ -181,8 +181,32 @@ TEST_CASE(
     REQUIRE(conn->set_timestamp(conn, "step_down_timestamp=11") == 0);
 
     CHECK(session->prepare_transaction(session, "prepare_timestamp=12") == WT_ROLLBACK);
+    int err, sub_level_err;
+    const char *err_msg;
+    session->get_last_error(session, &err, &sub_level_err, &err_msg);
+    CHECK(err == WT_ROLLBACK);
+    CHECK(sub_level_err == WT_STEP_DOWN);
+    CHECK(strcmp(err_msg, WT_TXN_ROLLBACK_REASON_STEP_DOWN) == 0);
     REQUIRE(cursor->close(cursor) == 0);
     REQUIRE(session->rollback_transaction(session, nullptr) == 0);
+
+    /* The session can retry the write in a new transaction. */
+    REQUIRE(session->open_cursor(session, TABLE_URI.c_str(), nullptr, nullptr, &cursor) == 0);
+    REQUIRE(session->begin_transaction(session, nullptr) == 0);
+    cursor->set_key(cursor, "too-late");
+    cursor->set_value(cursor, "retried-value");
+    REQUIRE(cursor->insert(cursor) == 0);
+    REQUIRE(session->prepare_transaction(session, "prepare_timestamp=12") == 0);
+    REQUIRE(session->commit_transaction(session, "commit_timestamp=12,durable_timestamp=12") == 0);
+
+    REQUIRE(session->begin_transaction(session, "read_timestamp=20") == 0);
+    cursor->set_key(cursor, "too-late");
+    REQUIRE(cursor->search(cursor) == 0);
+    const char *value;
+    REQUIRE(cursor->get_value(cursor, &value) == 0);
+    CHECK(std::string(value) == "retried-value");
+    REQUIRE(session->rollback_transaction(session, nullptr) == 0);
+    REQUIRE(cursor->close(cursor) == 0);
 
     delete conn_wrap;
 }

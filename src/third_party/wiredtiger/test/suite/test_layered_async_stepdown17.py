@@ -34,14 +34,11 @@ from wtscenario import make_scenarios
 # A walk blocked on a stable prepared update, whose node then steps down, resumes from the key it
 # stopped at. The stable cursor is reopened on the follower's checkpoint like any other, which holds
 # no prepared update, so the walk returns the stopped key with its value from before the update.
-# Leaving the prepared transaction unresolved at demotion deliberately bypasses the write-drain
-# requirement; the supported sequence resolves it before demotion.
+# The writer rolls back either before or after demotion.
 @disagg_test_class
 class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestCase):
     def conn_config(self):
-        debug_config = '' if self.resolve_before_demotion else \
-            'debug_mode=(disagg_stepdown_prepare=true),'
-        return 'statistics=(all),precise_checkpoint=true,' + debug_config + \
+        return 'statistics=(all),precise_checkpoint=true,' \
             'disaggregated=(role="leader",stepdown_write_mirroring=' + \
             str(self.write_mirroring).lower() + ')'
 
@@ -58,7 +55,7 @@ class test_layered_async_stepdown17(LayeredStepdownMixin, wttest.WiredTigerTestC
     ]
     resolution_times = [
         ('before_demotion', dict(resolve_before_demotion=True)),
-        ('debug_after_demotion', dict(resolve_before_demotion=False)),
+        ('after_demotion', dict(resolve_before_demotion=False)),
     ]
     scenarios = make_scenarios(disagg_storages, directions, mirroring_modes, resolution_times)
 

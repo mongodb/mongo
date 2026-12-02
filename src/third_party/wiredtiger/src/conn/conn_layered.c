@@ -2383,7 +2383,7 @@ __disagg_mark_btrees_outdated_then_step_down(WT_SESSION_IMPL *session)
 #ifdef HAVE_DIAGNOSTIC
 /*
  * __disagg_assert_no_active_writes_callback --
- *     Session array walk callback to assert no active writes.
+ *     Check that application writers have finished or are waiting for prepared resolution.
  */
 static int
 __disagg_assert_no_active_writes_callback(
@@ -2392,10 +2392,11 @@ __disagg_assert_no_active_writes_callback(
     WT_UNUSED(exit_walkp);
     WT_UNUSED(cookiep);
 
-    /* FIXME-WT-18723: Remove the test bypass once the remaining fixtures no longer need it. */
-    if (!FLD_ISSET(S2C(session)->debug.flags, WT_CONN_DEBUG_DISAGG_STEPDOWN_PREPARE))
-        WT_ASSERT_ALWAYS(session, txn_session->txn->mod_count == 0,
-          "application write transaction is active during disaggregated step-down");
+    WT_ASSERT_ALWAYS(session,
+      txn_session->txn->mod_count == 0 ||
+        (F_ISSET(txn_session->txn, WT_TXN_PREPARE) &&
+          !F_ISSET(txn_session, WT_SESSION_RESOLVING_TXN)),
+      "application write transaction is active during disaggregated step-down");
     return (0);
 }
 #endif
@@ -2427,8 +2428,6 @@ __disagg_step_down_int(WT_SESSION_IMPL *session)
 
 #ifdef HAVE_DIAGNOSTIC
     /*
-     * Assert that there are no concurrent or uncommitted write transactions during step-down.
-     *
      * WT_TXN structures are allocated and freed as sessions are activated and closed. Lock the
      * session open/close to ensure we don't race.
      */

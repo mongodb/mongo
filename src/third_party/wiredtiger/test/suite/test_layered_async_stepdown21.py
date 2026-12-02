@@ -37,8 +37,7 @@ from wtscenario import make_scenarios
 # one is already on, and the walk must not let the resume decide which version wins.
 @disagg_test_class
 class test_layered_async_stepdown21(LayeredStepdownMixin, wttest.WiredTigerTestCase):
-    conn_base_config = 'statistics=(all),precise_checkpoint=true,' \
-        'debug_mode=(disagg_stepdown_prepare=true),'
+    conn_base_config = 'statistics=(all),precise_checkpoint=true,'
 
     def conn_config(self):
         return self.conn_base_config + 'disaggregated=(role="leader",stepdown_write_mirroring=false)'

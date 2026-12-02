@@ -34,8 +34,7 @@ from wtscenario import make_scenarios
 # Independent prepares must block retries until both constituents have resolved.
 @disagg_test_class
 class test_layered_async_stepdown23(LayeredStepdownMixin, wttest.WiredTigerTestCase):
-    conn_base_config = 'statistics=(all),precise_checkpoint=true,' \
-        'debug_mode=(disagg_stepdown_prepare=true),'
+    conn_base_config = 'statistics=(all),precise_checkpoint=true,'
 
     def conn_config(self):
         return self.conn_base_config + 'disaggregated=(role="leader",stepdown_write_mirroring=false)'
