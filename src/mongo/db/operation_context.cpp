@@ -35,6 +35,9 @@ MONGO_FAIL_POINT_DEFINE(maxTimeAlwaysTimeOut);
 
 MONGO_FAIL_POINT_DEFINE(maxTimeNeverTimeOut);
 
+MONGO_FAIL_POINT_DEFINE(
+    setOverdueInterruptCheckMetricsInRunWithoutInterruptionExceptAtGlobalShutdown);
+
 namespace {
 
 // Enabling the checkForInterruptFail fail point will start a game of random chance on the

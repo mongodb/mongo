@@ -4,6 +4,7 @@
 #include "mongo/db/exec/sbe/stages/hybrid_hash_join.h"
 
 #include "mongo/base/error_codes.h"
+#include "mongo/db/operation_context.h"
 #include "mongo/db/sorter/sorter_file_name.h"
 #include "mongo/db/sorter/sorter_template_defs.h"  // IWYU pragma: keep
 #include "mongo/db/stats/counters.h"
@@ -30,7 +31,7 @@ constexpr size_t kMinBloomFilterSize = 32 * 1024;         // 32 KB
 class JoinCursor::Impl {
 public:
     virtual ~Impl() = default;
-    virtual boost::optional<MatchResult> next() = 0;
+    virtual boost::optional<MatchResult> next(OperationContext* opCtx) = 0;
     virtual void saveState() {}
     virtual bool tryReprobe() {
         return false;
@@ -46,8 +47,8 @@ JoinCursor& JoinCursor::operator=(JoinCursor&&) noexcept = default;
 
 JoinCursor::JoinCursor(std::unique_ptr<Impl> impl) : _impl(std::move(impl)) {}
 
-boost::optional<MatchResult> JoinCursor::next() {
-    return _impl ? _impl->next() : boost::none;
+boost::optional<MatchResult> JoinCursor::next(OperationContext* opCtx) {
+    return _impl ? _impl->next(opCtx) : boost::none;
 }
 
 void JoinCursor::saveState() {
@@ -83,7 +84,7 @@ public:
         std::tie(_htIt, _htItEnd) = _ht.equal_range(_probeKey);
     }
 
-    boost::optional<MatchResult> next() override;
+    boost::optional<MatchResult> next(OperationContext* opCtx) override;
 
     // Reprobe the hash table for matches into the cursor to stream them.
     bool tryReprobe() override {
@@ -108,7 +109,7 @@ private:
     HHJTableType::iterator _htItEnd{};
 };
 
-boost::optional<MatchResult> InMemoryJoinCursor::next() {
+boost::optional<MatchResult> InMemoryJoinCursor::next(OperationContext*) {
     if (_htIt == _htItEnd) {
         return boost::none;
     }
@@ -147,7 +148,7 @@ public:
         }
     }
 
-    boost::optional<MatchResult> next() override;
+    boost::optional<MatchResult> next(OperationContext* opCtx) override;
 
 private:
     HHJTableType& _ht;
@@ -161,7 +162,7 @@ private:
     value::MaterializedRow _probeProject{};
 };
 
-boost::optional<MatchResult> SpilledPartitionJoinCursor::next() {
+boost::optional<MatchResult> SpilledPartitionJoinCursor::next(OperationContext*) {
     while (true) {
         if (_htIt != _htItEnd) {
             // Continue yielding matches for the current probe row.
@@ -218,7 +219,7 @@ public:
         _join->finishBuild();
     }
 
-    boost::optional<MatchResult> next() override;
+    boost::optional<MatchResult> next(OperationContext* opCtx) override;
 
 private:
     enum class JoinPhase {
@@ -243,9 +244,9 @@ private:
  * - kSpillProcessing: Processing any spilled partitions from the nested join.
  * - kComplete: All matches have been yielded.
  */
-boost::optional<MatchResult> RecursiveJoinJoinCursor::next() {
+boost::optional<MatchResult> RecursiveJoinJoinCursor::next(OperationContext* opCtx) {
     while (true) {
-        if (auto matchResult = _cursor.next()) {
+        if (auto matchResult = _cursor.next(opCtx)) {
             if (_swapped) {
                 matchResult->swapRecords();
             }
@@ -260,12 +261,15 @@ boost::optional<MatchResult> RecursiveJoinJoinCursor::next() {
                     _join->probe(_probeKey, _probeProject, _cursor);
                     continue;
                 }
-                _join->finishProbe();
+                _join->finishProbe(opCtx);
                 _joinPhase = JoinPhase::kSpillProcessing;
                 _cursor.reset();
+                if (opCtx) {
+                    opCtx->checkForInterrupt();
+                }
                 [[fallthrough]];
             case JoinPhase::kSpillProcessing:
-                if (auto cursorOpt = _join->nextSpilledJoinCursor()) {
+                if (auto cursorOpt = _join->nextSpilledJoinCursor(opCtx)) {
                     _cursor = std::move(*cursorOpt);
                     continue;
                 }
@@ -297,7 +301,7 @@ public:
         }
     }
 
-    boost::optional<MatchResult> next() override;
+    boost::optional<MatchResult> next(OperationContext* opCtx) override;
 
 private:
     // Loads the next chunk of build data into _buildBuffer until memory limit is reached.
@@ -374,7 +378,7 @@ bool BlockNestedLoopJoinCursor::advanceProbeIterator() {
  * 3. When all probe records are exhausted, load next build chunk and rewind probe
  * 4. Repeat until all build chunks are processed
  */
-boost::optional<MatchResult> BlockNestedLoopJoinCursor::next() {
+boost::optional<MatchResult> BlockNestedLoopJoinCursor::next(OperationContext*) {
     const value::MaterializedRowEq keyEq(_collator);
 
     while (_hasProbeRow) {
@@ -723,7 +727,7 @@ void HybridHashJoin::probe(value::MaterializedRow& key,
     }
 }
 
-void HybridHashJoin::finishProbe() {
+void HybridHashJoin::finishProbe(OperationContext* opCtx) {
     tassert(
         11538805, "called finishProbe() outside of kProbe phase", _phase == HashJoinPhase::kProbe);
 
@@ -746,9 +750,8 @@ void HybridHashJoin::finishProbe() {
         // size here.
     }
 
-    // Clear the in-memory hash table to free memory for spill processing
-    _ht->clear();
-    _ht->rehash(0);
+    // Clear the in-memory table before spill processing, even if an interrupt is pending.
+    resetHashTable(opCtx);
     _memUsage = 0;
 
     // Reset iterator for spilled partition processing
@@ -760,7 +763,7 @@ void HybridHashJoin::finishProbe() {
 
 // ==================== Spill Processing HashJoinPhase ====================
 
-boost::optional<JoinCursor> HybridHashJoin::nextSpilledJoinCursor() {
+boost::optional<JoinCursor> HybridHashJoin::nextSpilledJoinCursor(OperationContext* opCtx) {
     tassert(11538806,
             "called nextSpilledJoinCursor() outside of kProcessSpilled phase",
             _phase == HashJoinPhase::kProcessSpilled);
@@ -774,7 +777,21 @@ boost::optional<JoinCursor> HybridHashJoin::nextSpilledJoinCursor() {
     }
 
     // Clear previous partition's hash table
-    _ht->clear();
+    if (!_ht->empty()) {
+        if (opCtx) {
+            runWithoutInterruptionOrDelinquency(opCtx, [&] { _ht->clear(); });
+        } else {
+            _ht->clear();
+        }
+    }
+    if (opCtx) {
+        if (auto status = opCtx->checkForInterruptNoAssert(); !status.isOK()) {
+            // findNextSpilledPartitionIdx() advanced before cleanup. Leave the partition
+            // available to a subsequent call with a new OperationContext.
+            _currentSpilledPartitionIdx = pIdx;
+            uassertStatusOK(status);
+        }
+    }
 
     // Move the ownership of spilledPartition to the JoinCursor.
     // _partitionSpills[pIdx] is not needed again after this.
@@ -865,16 +882,25 @@ size_t HybridHashJoin::findNextSpilledPartitionIdx() {
  * Resets the join to its initial state for reuse. Called between executions
  * when the stage is reopened.
  */
-void HybridHashJoin::reset() {
+void HybridHashJoin::reset(OperationContext* opCtx) {
     if (_fileStats) {
         updateSpillingStats(_recordsAddedToWriter);
     }
 
-    _ht->clear();
-    _ht->rehash(0);
-
-    _partitionBuffers.clear();
-    _partitionBuffers.shrink_to_fit();
+    // Reset also runs during close. Exclude only the hash-table destruction; spill-file cleanup
+    // and phase bookkeeping remain outside this span.
+    resetHashTable(opCtx);
+    auto clearPartitionBuffers = [&] {
+        _partitionBuffers = std::vector<BuildBuffer>{};
+    };
+    const bool hasBufferedRows = std::any_of(_partitionBuffers.begin(),
+                                             _partitionBuffers.end(),
+                                             [](const auto& buffer) { return !buffer.empty(); });
+    if (hasBufferedRows && opCtx) {
+        runWithoutInterruptionOrDelinquency(opCtx, clearPartitionBuffers);
+    } else {
+        clearPartitionBuffers();
+    }
     _partitionMemUsage = {};
     _isSpilled = {};
     _partitionSpills.clear();
@@ -888,6 +914,17 @@ void HybridHashJoin::reset() {
     _recordsAddedToWriter = 0;
     _htBucketCountBeforePartitioning = 0;
     _phase = HashJoinPhase::kBuild;
+}
+
+void HybridHashJoin::resetHashTable(OperationContext* opCtx) {
+    auto reset = [&] {
+        _ht.emplace(0, HashedKeyHasher{_collator}, HashedKeyEq{_collator});
+    };
+    if (opCtx) {
+        runWithoutInterruptionOrDelinquency(opCtx, reset);
+    } else {
+        reset();
+    }
 }
 }  // namespace sbe
 }  // namespace mongo

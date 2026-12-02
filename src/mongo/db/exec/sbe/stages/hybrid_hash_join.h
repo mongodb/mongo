@@ -20,6 +20,10 @@
 #include <boost/filesystem/path.hpp>
 #include <boost/optional/optional.hpp>
 
+namespace mongo {
+class OperationContext;
+}
+
 namespace mongo::sbe {
 
 /**
@@ -111,7 +115,7 @@ public:
 
     static JoinCursor empty();
 
-    [[nodiscard]] boost::optional<MatchResult> next();
+    [[nodiscard]] boost::optional<MatchResult> next(OperationContext* opCtx);
 
     void saveState();
 
@@ -198,8 +202,8 @@ private:
  *   for (each probe row)
  *       auto cursor = hhj.probe(key, project);
  *       // drain cursor
- *   hhj.finishProbe();
- *   while (auto cursor = hhj.nextSpilledJoinCursor()) {
+ *   hhj.finishProbe(nullptr);
+ *   while (auto cursor = hhj.nextSpilledJoinCursor(nullptr)) {
  *       // drain cursor
  *   }
  */
@@ -231,11 +235,11 @@ public:
     // Updates the join cursor over matches for this probe row (may be empty; may spill the probe
     // row)
     void probe(value::MaterializedRow& key, value::MaterializedRow& project, JoinCursor& cursor);
-    void finishProbe();
+    void finishProbe(OperationContext* opCtx);
 
     // Spill processing phase
     // Processes spilled partition pairs one-by-one; caller pulls match streams
-    [[nodiscard]] boost::optional<JoinCursor> nextSpilledJoinCursor();
+    [[nodiscard]] boost::optional<JoinCursor> nextSpilledJoinCursor(OperationContext* opCtx);
 
     // Utilities
     int64_t getMemUsage() const {
@@ -246,9 +250,12 @@ public:
         return _isPartitioned;
     }
 
-    void reset();
+    void reset(OperationContext* opCtx);
 
 private:
+    // Releases the hash table and reconstructs it with the current collator.
+    void resetHashTable(OperationContext* opCtx);
+
     // Computes partition index using hash bits at the current recursion level.
     int getPartitionId(size_t hash) const;
 
@@ -314,5 +321,7 @@ private:
     size_t _htBucketCountBeforePartitioning{0};
 
     HashJoinStats& _stats;
+
+    friend class HybridHashJoinDelinquencyTest;
 };
 }  // namespace mongo::sbe

@@ -38,6 +38,7 @@
 #include "mongo/util/timer.h"
 
 #include <algorithm>
+#include <concepts>
 #include <memory>
 #include <utility>
 
@@ -68,6 +69,9 @@ extern FailPoint maxTimeAlwaysTimeOut;
 //
 // This fail point cannot be used with the maxTimeAlwaysTimeOut fail point.
 extern FailPoint maxTimeNeverTimeOut;
+
+// Sets overdue interrupt check metrics and backdates the accounting window for testing.
+extern FailPoint setOverdueInterruptCheckMetricsInRunWithoutInterruptionExceptAtGlobalShutdown;
 
 /**
  * This class encapsulates the OperationContext state, that must be initialized before all the
@@ -873,6 +877,24 @@ public:
                 setDeadlineByDate(Date_t::max(), ErrorCodes::ExceededTimeLimit);
                 _ignoreInterrupts = true;
             }
+            setOverdueInterruptCheckMetricsInRunWithoutInterruptionExceptAtGlobalShutdown.execute(
+                [&](const BSONObj& data) {
+                    if (!_overdueInterruptCheckStats) {
+                        return;
+                    }
+                    auto& stats = *_overdueInterruptCheckStats;
+                    stats.overdueInterruptChecks.storeRelaxed(
+                        data["overdueInterruptChecks"].numberLong());
+                    stats.overdueAccumulator.storeRelaxed(
+                        Milliseconds{data["overdueInterruptTotalMillis"].numberLong()});
+                    stats.overdueMaxTime.storeRelaxed(
+                        Milliseconds{data["overdueInterruptApproxMaxMillis"].numberLong()});
+                    const auto ticksAgo =
+                        data["interruptCheckWindowStartTimeMillisAgo"].numberLong() *
+                        tickSource().getTicksPerSecond() * Milliseconds::period::num /
+                        Milliseconds::period::den;
+                    stats.interruptCheckWindowStartTime = tickSource().getTicks() - ticksAgo;
+                });
             return std::forward<Callback>(cb)();
         } catch (const ExceptionFor<ErrorCategory::ExceededTimeLimitError>&) {
             // May throw replacement exception
@@ -1211,6 +1233,18 @@ public:
 private:
     OperationContext* _opCtx;
 };
+
+/**
+ * Runs 'callback' with operation-level interrupts disabled and overdue interrupt check accounting
+ * paused. Accounts for the interval preceding the call before pausing. Global shutdown remains
+ * interruptible.
+ */
+template <std::invocable Callback>
+void runWithoutInterruptionOrDelinquency(OperationContext* opCtx, Callback&& callback) {
+    invariant(opCtx);
+    OverdueInterruptCheckAccountingPause _{opCtx};
+    opCtx->runWithoutInterruptionExceptAtGlobalShutdown(std::forward<Callback>(callback));
+}
 
 /**
  * DO NOT USE THIS CLASS. USING THIS IS A PROGRAMMING ERROR AND WILL REQUIRE REVIEW FROM SERVICE

@@ -9,6 +9,7 @@
 #include "mongo/db/exec/sbe/stages/hash_agg.h"
 #include "mongo/db/exec/sbe/util/spilling.h"
 #include "mongo/db/exec/sbe/values/value.h"
+#include "mongo/db/operation_context.h"
 #include "mongo/db/stats/counters.h"
 #include "mongo/db/storage/spill_util.h"
 #include "mongo/db/storage/storage_options.h"
@@ -152,7 +153,8 @@ void HashAggBaseStage<Derived>::spill() {
                     2,
                     "All in memory data has been consumed. HashAgg stage has nothing to spill. "
                     "Clearing memory.");
-        ht->clear();
+        // Destruction cannot usefully check interrupts, so exclude it from delinquency.
+        runWithoutInterruptionOrDelinquency(_opCtx, [&] { ht->clear(); });
         htIt = ht->end();
         _memoryTracker.value().set(0);
         _opCtx->checkForInterrupt();
@@ -174,7 +176,8 @@ void HashAggBaseStage<Derived>::spill() {
 
     auto [spilledBytes, spilledRecords] = derived().spillImpl(_recordStore.get());
 
-    ht->clear();
+    // Destruction cannot usefully check interrupts, so exclude it from delinquency.
+    runWithoutInterruptionOrDelinquency(_opCtx, [&] { ht->clear(); });
     htIt = ht->end();
     _memoryTracker.value().set(0);
 

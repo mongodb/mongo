@@ -4,6 +4,7 @@
 #include "mongo/db/pipeline/tee_buffer.h"
 
 #include "mongo/db/exec/document_value/document.h"
+#include "mongo/db/operation_context.h"
 #include "mongo/db/query/stage_memory_limit_knobs/knobs.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/str.h"
@@ -59,7 +60,11 @@ DocumentSource::GetNextResult TeeBuffer::getNext(size_t consumerId) {
 }
 
 void TeeBuffer::loadNextBatch() {
-    _buffer.clear();
+    clearBuffer();
+    // A pending interrupt must stop batch loading, but never interrupt destruction in progress.
+    if (auto* opCtx = _source->getContext()->getOperationContext()) {
+        opCtx->checkForInterrupt();
+    }
     size_t bytesInBuffer = 0;
 
     auto input = _source->getNext();
@@ -82,6 +87,19 @@ void TeeBuffer::loadNextBatch() {
     for (size_t consumerId = 0; consumerId < _consumers.size(); ++consumerId) {
         if (_consumers[consumerId].stillInUse) {
             _consumers[consumerId].nLeftToReturn = _buffer.size();
+        }
+    }
+}
+
+void TeeBuffer::clearBuffer() {
+    // The source's expression context follows detach/reattach; do not retain the opCtx from
+    // create().
+    auto* opCtx = _source ? _source->getContext()->getOperationContext() : nullptr;
+    if (!_buffer.empty()) {
+        if (opCtx) {
+            runWithoutInterruptionOrDelinquency(opCtx, [&] { _buffer.clear(); });
+        } else {
+            _buffer.clear();
         }
     }
 }

@@ -52,7 +52,7 @@ public:
         if (std::none_of(_consumers.begin(), _consumers.end(), [](const ConsumerInfo& info) {
                 return info.stillInUse;
             })) {
-            _buffer.clear();
+            clearBuffer();
             if (_source) {
                 _source->dispose();
             }
@@ -75,6 +75,8 @@ private:
      * '_source' is exhausted.
      */
     void loadNextBatch();
+
+    void clearBuffer();
 
     exec::agg::Stage* _source = nullptr;
 

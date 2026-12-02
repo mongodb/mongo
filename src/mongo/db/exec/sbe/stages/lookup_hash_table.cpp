@@ -414,6 +414,8 @@ void LookupHashTable::forceSpill() {
         makeInternalRecordStore();
     }
 
+    // Keep both frees narrow: the buffer and hash table are written independently, with
+    // interruptible serialization and I/O in between.
     // Every record in the buffer of the inner collection is assigned an index. This index is
     // used to associate records of the inner collection to those of the outer collection. When
     // a buffer record is spilled, the index is stored with it. Since the index is increasing as
@@ -421,16 +423,23 @@ void LookupHashTable::forceSpill() {
     for (size_t spilledValueId = 0; spilledValueId < _buffer.size(); ++spilledValueId) {
         spillBufferedValueToDisk(_recordStoreBuf.get(), spilledValueId, _buffer[spilledValueId]);
     }
-    _buffer.clear();
-    _buffer.shrink_to_fit();
+    if (_buffer.capacity() > 0) {
+        runWithoutInterruptionOrDelinquency(_opCtx, [&] { _buffer = BufferType{}; });
+    }
+
+    // Do not continue serializing the hash table after an interrupt during buffer cleanup.
+    _opCtx->checkForInterrupt();
 
     for (const auto& [key, value] : *_memoryHt) {
         spillIndicesToRecordStore(_recordStoreHt.get(), key.getViewOfValue(0), value);
     }
-    _memoryHt.reset();
+    if (!_memoryHt->empty()) {
+        runWithoutInterruptionOrDelinquency(_opCtx, [&] { _memoryHt.reset(); });
+    }
     _computedTotalMemUsage = 0;
 
     // Initialise the _memoryHt again to make sure it is valid;
     init();
+    _opCtx->checkForInterrupt();
 }
 }  // namespace mongo::sbe

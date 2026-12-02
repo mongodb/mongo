@@ -32,6 +32,7 @@
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/tick_source_mock.h"
 
 #include <algorithm>
 #include <array>
@@ -1508,6 +1509,41 @@ TEST_F(HashAggStageTest, SpilledMergeLoopChecksForInterruptEveryIteration) {
     ASSERT_GT(stats->spillingStats.getSpilledRecords(), kInputs / 2);
     ASSERT_GTE(checksDelta, stats->spillingStats.getSpilledRecords() - 1);
 
+    stage->close();
+}
+
+class HashAggDelinquencyTest : public HashAggStageTest {
+public:
+    Options makeServiceContextOptions() override {
+        return HashAggStageTest::makeServiceContextOptions().useMockTickSource(true);
+    }
+};
+
+TEST_F(HashAggDelinquencyTest, SpillClearExcludesOnlyDestruction) {
+    unittest::ServerParameterGuard interval("overdueInterruptCheckIntervalMillis", 10);
+    auto ctx = makeCompileCtx();
+    auto input = value::TagValueOwned::fromRaw(stage_builder::makeValue(BSON_ARRAY(1 << 2)));
+    auto [scanSlot, scanStage] = generateVirtualScan(std::move(input));
+    auto [countsSlot, stage] = makeCountHashAgg(std::move(scanStage), scanSlot);
+    std::ignore = prepareTree(ctx.get(), stage.get(), countsSlot);
+    ASSERT_EQ(stage->getNext(), PlanState::ADVANCED);
+    stage->saveState();
+
+    auto* opCtx = operationContext();
+    auto* ticks = static_cast<TickSourceMock<>*>(getServiceContext()->getTickSource());
+    opCtx->trackOverdueInterruptChecks(ticks->getTicks());
+    const auto* stats = opCtx->overdueInterruptCheckStats();
+    ticks->advance(Milliseconds{20});
+    const auto before = ticks->getTicks();
+    ticks->setAdvanceOnRead(Milliseconds{5});
+    stage->forceSpill(nullptr);
+    ticks->setAdvanceOnRead(Milliseconds{0});
+    ASSERT_EQ(stage->getMemoryTracker()->inUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{10});
+    ASSERT_GT(stats->interruptCheckWindowStartTime, before);
+    std::ignore = opCtx->checkForInterruptNoAssert();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
     stage->close();
 }
 }  // namespace mongo::sbe

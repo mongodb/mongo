@@ -150,7 +150,8 @@ void HashJoinStage::open(bool reOpen) {
 
     innerChild()->open(false);
 
-    _joinImpl->reset();
+    _joinImpl->reset(_opCtx);
+    _opCtx->checkForInterrupt();
 
     // Insert the inner side into the hash table.
     while (innerChild()->getNext() == PlanState::ADVANCED) {
@@ -188,7 +189,7 @@ PlanState HashJoinStage::getNext() {
     checkForInterruptAndYield(_opCtx);
 
     while (true) {
-        if (auto matchResult = _cursor.next(); matchResult) {
+        if (auto matchResult = _cursor.next(_opCtx); matchResult) {
             _outInnerKeyRow = matchResult->buildKeyRow;
             _outInnerProjectRow = matchResult->buildProjectRow;
             _outOuterKeyRow = matchResult->probeKeyRow;
@@ -223,12 +224,13 @@ PlanState HashJoinStage::getNext() {
                 }
 
                 // Probe side exhausted, transition to spill processing
-                _joinImpl->finishProbe();
+                _joinImpl->finishProbe(_opCtx);
                 _joinPhase = JoinPhase::kSpillProcessing;
                 _cursor.reset();
+                _opCtx->checkForInterrupt();
                 [[fallthrough]];
             case JoinPhase::kSpillProcessing:
-                if (auto joinCursorOpt = _joinImpl->nextSpilledJoinCursor()) {
+                if (auto joinCursorOpt = _joinImpl->nextSpilledJoinCursor(_opCtx)) {
                     _cursor = std::move(*joinCursorOpt);
                     continue;
                 }
@@ -250,7 +252,7 @@ void HashJoinStage::close() {
     _cursor.reset();
     _joinPhase = JoinPhase::kComplete;
     if (_joinImpl) {
-        _joinImpl->reset();
+        _joinImpl->reset(_opCtx);
     }
 
     trackClose();

@@ -9,6 +9,10 @@
 #include "mongo/db/exec/sbe/sbe_hash_lookup_shared_test.h"
 #include "mongo/db/exec/sbe/sbe_unittest_assert.h"
 #include "mongo/db/exec/sbe/stages/hash_lookup.h"
+#include "mongo/db/exec/sbe/stages/lookup_hash_table.h"
+#include "mongo/db/operation_context.h"
+#include "mongo/unittest/server_parameter_guard.h"
+#include "mongo/util/tick_source_mock.h"
 
 namespace mongo::sbe {
 
@@ -88,6 +92,114 @@ public:
             ctx.get(), stream, slotNames, lookupStage.get(), params.expectMemUse);
     }  // runVariation
 };  // class HashLookupStageTest
+
+class HashLookupSpillDelinquencyTest : public HashLookupStageTest {
+public:
+    Options makeServiceContextOptions() override {
+        return HashLookupStageTest::makeServiceContextOptions().useMockTickSource(true);
+    }
+
+    size_t bufferCapacity(const LookupHashTable& table) const {
+        return table._buffer.capacity();
+    }
+};
+
+TEST_F(HashLookupSpillDelinquencyTest, ForceSpillReleasesCapacityAfterResetForReopen) {
+    LookupHashTable table;
+    table.doAttachToOperationContext(operationContext());
+    table.open();
+    value::FixedSizeRow<1> row{1};
+    row.reset(0,
+              value::TagValueOwned::fromRaw(value::TypeTags::NumberInt32,
+                                            value::bitcastFrom<int32_t>(42)));
+    table.bufferValueOrSpill(row);
+    table.reset(false);
+    ASSERT_GT(bufferCapacity(table), 0);
+    table.open();
+
+    table.forceSpill();
+
+    ASSERT_EQ(bufferCapacity(table), 0);
+    table.reset(true);
+}
+
+TEST_F(HashLookupSpillDelinquencyTest, ForceSpillBufferClearExcludesOnlyDestruction) {
+    unittest::ServerParameterGuard interval("overdueInterruptCheckIntervalMillis", 10);
+    LookupHashTable table;
+    auto* opCtx = operationContext();
+    table.doAttachToOperationContext(opCtx);
+    table.open();
+    value::OwnedValueAccessor key;
+    key.reset(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(42));
+    value::FixedSizeRow<1> row{1};
+    row.reset(0, key.getCopyOfValue());
+    auto idx = table.bufferValueOrSpill(row);
+    ASSERT_EQ(idx, 0);
+
+    auto* ticks = static_cast<TickSourceMock<>*>(getServiceContext()->getTickSource());
+    opCtx->trackOverdueInterruptChecks(ticks->getTicks());
+    const auto* stats = opCtx->overdueInterruptCheckStats();
+    ticks->advance(Milliseconds{20});
+    ticks->setAdvanceOnRead(Milliseconds{5});
+    table.forceSpill();
+    ASSERT_EQ(table.getHashLookupStats()->spillingBuffStats.getSpilledRecords(), 1);
+    ASSERT_EQ(table.getHashLookupStats()->spillingHtStats.getSpilledRecords(), 0);
+    ASSERT_EQ(table.getMemUsage(), 0);
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{10});
+    ASSERT_EQ(stats->interruptCheckWindowStartTime, ticks->getTicks() - 5);
+    ticks->setAdvanceOnRead(Milliseconds{0});
+    std::ignore = opCtx->checkForInterruptNoAssert();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    table.reset(true);
+}
+
+TEST_F(HashLookupSpillDelinquencyTest, ForceSpillDoesNotExemptWritesBeforeBufferClear) {
+    LookupHashTable table;
+    auto* opCtx = operationContext();
+    table.doAttachToOperationContext(opCtx);
+    table.open();
+    value::OwnedValueAccessor key;
+    key.reset(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(42));
+    value::FixedSizeRow<1> row{1};
+    row.reset(0, key.getCopyOfValue());
+    auto idx = table.bufferValueOrSpill(row);
+    table.addHashTableEntry(&key, idx);
+
+    opCtx->markKilled(ErrorCodes::Interrupted);
+    ASSERT_THROWS_CODE(table.forceSpill(), DBException, ErrorCodes::Interrupted);
+    ASSERT_EQ(table.getHashLookupStats()->spillingBuffStats.getSpilledRecords(), 0);
+    ASSERT_EQ(table.getHashLookupStats()->spillingHtStats.getSpilledRecords(), 0);
+    ASSERT_GT(table.getMemUsage(), 0);
+    table.reset(true);
+}
+
+TEST_F(HashLookupSpillDelinquencyTest, ForceSpillHashTableClearExcludesOnlyDestruction) {
+    unittest::ServerParameterGuard interval("overdueInterruptCheckIntervalMillis", 10);
+    LookupHashTable table;
+    auto* opCtx = operationContext();
+    table.doAttachToOperationContext(opCtx);
+    table.open();
+    value::OwnedValueAccessor key;
+    key.reset(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(42));
+    table.addHashTableEntry(&key, 0);
+
+    auto* ticks = static_cast<TickSourceMock<>*>(getServiceContext()->getTickSource());
+    opCtx->trackOverdueInterruptChecks(ticks->getTicks());
+    const auto* stats = opCtx->overdueInterruptCheckStats();
+    ticks->advance(Milliseconds{20});
+    ticks->setAdvanceOnRead(Milliseconds{5});
+    table.forceSpill();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{10});
+    ASSERT_EQ(stats->interruptCheckWindowStartTime, ticks->getTicks() - 5);
+    ticks->setAdvanceOnRead(Milliseconds{0});
+    ASSERT_EQ(table.getHashLookupStats()->spillingHtStats.getSpilledRecords(), 1);
+    ASSERT_EQ(table.getMemUsage(), 0);
+    std::ignore = opCtx->checkForInterruptNoAssert();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    table.reset(true);
+}
 
 TEST_F(HashLookupStageTest, BasicTests) {
     unittest::GoldenTestContext gctx(&goldenTestConfigSbe);

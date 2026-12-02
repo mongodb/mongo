@@ -314,5 +314,6 @@ private:
     static constexpr long long kMaxSpilledBytesForDiskSpaceCheck = 100ll * 1024 * 1024;
 
     friend class LookupHashTableIter;
+    friend class HashLookupSpillDelinquencyTest;
 };  // class LookupHashTable
 }  // namespace mongo::sbe

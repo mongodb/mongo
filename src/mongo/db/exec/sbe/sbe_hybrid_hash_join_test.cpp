@@ -11,10 +11,13 @@
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
 #include "mongo/db/exec/sbe/stages/hybrid_hash_join.h"
 #include "mongo/db/exec/sbe/values/value.h"
+#include "mongo/db/operation_context.h"
 #include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/unittest/assert.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/framework.h"
+#include "mongo/unittest/server_parameter_guard.h"
+#include "mongo/util/tick_source_mock.h"
 
 #include <algorithm>
 #include <cmath>
@@ -64,7 +67,7 @@ int64_t getKeyValue(const value::MaterializedRow* row) {
  */
 std::vector<int64_t> drainCursor(JoinCursor& cursor) {
     std::vector<int64_t> results;
-    while (auto matchOpt = cursor.next()) {
+    while (auto matchOpt = cursor.next(nullptr)) {
         results.push_back(getKeyValue(matchOpt->buildKeyRow));
     }
     return results;
@@ -102,7 +105,7 @@ struct MatchTuple {
 
 std::vector<MatchTuple> drainCursorWithProjects(JoinCursor& cursor) {
     std::vector<MatchTuple> results;
-    while (auto matchOpt = cursor.next()) {
+    while (auto matchOpt = cursor.next(nullptr)) {
         MatchTuple tuple;
         tuple.buildKey = getStringValue(matchOpt->buildKeyRow);
         tuple.buildProject = getStringValue(matchOpt->buildProjectRow);
@@ -199,7 +202,7 @@ TEST_F(HybridHashJoinTestFixture, MultipleMatchesForSameKey) {
     hhj->probe(probeKey, probeProject, cursor);
 
     std::vector<std::string> projectValues{};
-    while (auto matchOpt = cursor.next()) {
+    while (auto matchOpt = cursor.next(nullptr)) {
         auto key = getKeyValue(matchOpt->buildKeyRow);
         ASSERT_EQ(key, 42);
         projectValues.push_back(getStringValue(matchOpt->buildProjectRow));
@@ -251,7 +254,7 @@ DEATH_TEST_F(HybridHashJoinDeathTest,
     hhj->probe(probeKey, probeProject, cursor);
 
     // nextSpilledJoinCursor before finishProbe should fail (tassert)
-    (void)hhj->nextSpilledJoinCursor();
+    (void)hhj->nextSpilledJoinCursor(nullptr);
 }
 
 TEST_F(HybridHashJoinTestFixture, EmptyBuildSide) {
@@ -273,11 +276,214 @@ TEST_F(HybridHashJoinTestFixture, EmptyProbeSide) {
     hhj->addBuild(makeKeyRow(1), makeProjectRow("proj_1"));
     hhj->addBuild(makeKeyRow(2), makeProjectRow("proj_2"));
     hhj->finishBuild();
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // No spilled partitions to process since nothing triggered spilling
-    auto cursorOpt = hhj->nextSpilledJoinCursor();
+    auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr);
     ASSERT_FALSE(cursorOpt.has_value());
+}
+
+}  // namespace
+
+class HybridHashJoinDelinquencyTest : public HybridHashJoinTestFixture {
+public:
+    Options makeServiceContextOptions() override {
+        return HybridHashJoinTestFixture::makeServiceContextOptions().useMockTickSource(true);
+    }
+
+    size_t hashTableBucketCount(const HybridHashJoin& hhj) const {
+        return hhj._ht->bucket_count();
+    }
+
+    void clearHashTableWithRetainedBuckets(HybridHashJoin& hhj) {
+        hhj._ht->rehash(100);
+        hhj._ht->clear();
+    }
+};
+
+namespace {
+
+TEST_F(HybridHashJoinDelinquencyTest, ResetReleasesBucketsFromEmptyHashTable) {
+    auto fresh = makeHHJ();
+    const auto freshBucketCount = hashTableBucketCount(*fresh);
+    auto hhj = makeHHJ();
+    clearHashTableWithRetainedBuckets(*hhj);
+    ASSERT_GT(hashTableBucketCount(*hhj), freshBucketCount);
+
+    hhj->reset(nullptr);
+
+    ASSERT_EQ(hashTableBucketCount(*hhj), freshBucketCount);
+}
+
+TEST_F(HybridHashJoinDelinquencyTest, FinishProbeExcludesOnlyHashTableDestruction) {
+    unittest::ServerParameterGuard interval("overdueInterruptCheckIntervalMillis", 10);
+    auto hhj = makeHHJ(nullptr, true, 1024 * 1024);
+    hhj->addBuild(makeKeyRow(1), makeProjectRow("value"));
+    hhj->finishBuild();
+    auto* opCtx = operationContext();
+    auto* ticks = static_cast<TickSourceMock<>*>(getServiceContext()->getTickSource());
+    opCtx->trackOverdueInterruptChecks(ticks->getTicks());
+    const auto* stats = opCtx->overdueInterruptCheckStats();
+    ticks->advance(Milliseconds{20});
+    ticks->setAdvanceOnRead(Milliseconds{5});
+    hhj->finishProbe(opCtx);
+    ticks->setAdvanceOnRead(Milliseconds{0});
+    ASSERT_EQ(hhj->getMemUsage(), 0);
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{10});
+    std::ignore = opCtx->checkForInterruptNoAssert();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ticks->advance(Milliseconds{20});
+    std::ignore = opCtx->checkForInterruptNoAssert();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 2);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{20});
+}
+
+TEST_F(HybridHashJoinDelinquencyTest, NextSpilledPartitionAccountsForWorkBeforeButNotDuringClear) {
+    unittest::ServerParameterGuard interval("overdueInterruptCheckIntervalMillis", 10);
+    auto hhj = makeHHJ();
+    for (int i = 0; i < 100; ++i) {
+        hhj->addBuild(makeKeyRow(i), makeProjectRow("value"));
+    }
+    hhj->finishBuild();
+    auto cursor = JoinCursor::empty();
+    for (int i = 0; i < 100; ++i) {
+        auto key = makeKeyRow(i);
+        auto project = makeProjectRow("probe");
+        hhj->probe(key, project, cursor);
+        cursor.reset();
+    }
+    hhj->finishProbe(operationContext());
+    {
+        auto first = hhj->nextSpilledJoinCursor(nullptr);
+        ASSERT(first);
+        ASSERT(first->next(nullptr));  // The next clear must destroy a populated hash table.
+    }
+    auto* opCtx = operationContext();
+    auto* ticks = static_cast<TickSourceMock<>*>(getServiceContext()->getTickSource());
+    opCtx->trackOverdueInterruptChecks(ticks->getTicks());
+    const auto* stats = opCtx->overdueInterruptCheckStats();
+    ticks->advance(Milliseconds{20});
+    ticks->setAdvanceOnRead(Milliseconds{5});
+    auto second = hhj->nextSpilledJoinCursor(opCtx);
+    ticks->setAdvanceOnRead(Milliseconds{0});
+    ASSERT(second);
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{10});
+    std::ignore = opCtx->checkForInterruptNoAssert();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+}
+
+TEST_F(HybridHashJoinDelinquencyTest, NextSpilledPartitionStopsBeforeLoadingAfterInterrupt) {
+    auto hhj = makeHHJ();
+    for (int i = 0; i < 100; ++i) {
+        hhj->addBuild(makeKeyRow(i), makeProjectRow("value"));
+    }
+    hhj->finishBuild();
+    auto cursor = JoinCursor::empty();
+    for (int i = 0; i < 100; ++i) {
+        auto key = makeKeyRow(i);
+        auto project = makeProjectRow("probe");
+        hhj->probe(key, project, cursor);
+        cursor.reset();
+    }
+    auto* opCtx = operationContext();
+    hhj->finishProbe(opCtx);
+    {
+        auto first = hhj->nextSpilledJoinCursor(opCtx);
+        ASSERT(first);
+        ASSERT(first->next(nullptr));
+    }
+
+    opCtx->markKilled(ErrorCodes::Interrupted);
+    ASSERT_THROWS_CODE(hhj->nextSpilledJoinCursor(opCtx), DBException, ErrorCodes::Interrupted);
+    ASSERT_TRUE(hhj->nextSpilledJoinCursor(nullptr));
+}
+
+TEST_F(HybridHashJoinDelinquencyTest, ResetAccountsForWorkBeforeButNotDuringClear) {
+    unittest::ServerParameterGuard interval("overdueInterruptCheckIntervalMillis", 10);
+    auto hhj = makeHHJ(nullptr, true, 1024 * 1024);
+    hhj->addBuild(makeKeyRow(1), makeProjectRow("value"));
+    auto* opCtx = operationContext();
+    auto* ticks = static_cast<TickSourceMock<>*>(getServiceContext()->getTickSource());
+    opCtx->trackOverdueInterruptChecks(ticks->getTicks());
+    const auto* stats = opCtx->overdueInterruptCheckStats();
+    ticks->advance(Milliseconds{20});
+    ticks->setAdvanceOnRead(Milliseconds{5});
+    hhj->reset(opCtx);
+    ticks->setAdvanceOnRead(Milliseconds{0});
+    ASSERT_EQ(hhj->getMemUsage(), 0);
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{10});
+    std::ignore = opCtx->checkForInterruptNoAssert();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ticks->advance(Milliseconds{20});
+    std::ignore = opCtx->checkForInterruptNoAssert();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 2);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{20});
+    hhj->addBuild(makeKeyRow(2), makeProjectRow("next"));
+    ASSERT_GT(hhj->getMemUsage(), 0);
+}
+
+TEST_F(HybridHashJoinDelinquencyTest, ResetExcludesPopulatedPartitionBuffers) {
+    unittest::ServerParameterGuard interval("overdueInterruptCheckIntervalMillis", 10);
+    auto hhj = makeHHJ(nullptr, true, 1024 * 1024);
+    for (int i = 0; i < 6000; ++i) {
+        hhj->addBuild(makeKeyRow(0), makeProjectRow(std::string(128, 'x')));
+    }
+    for (int i = 1; i < 1001; ++i) {
+        hhj->addBuild(makeKeyRow(i), makeProjectRow(std::string(128, 'x')));
+    }
+    ASSERT_TRUE(hhj->isPartitioned());
+
+    auto* opCtx = operationContext();
+    auto* ticks = static_cast<TickSourceMock<>*>(getServiceContext()->getTickSource());
+    opCtx->trackOverdueInterruptChecks(ticks->getTicks());
+    const auto* stats = opCtx->overdueInterruptCheckStats();
+    ticks->advance(Milliseconds{20});
+    ticks->setAdvanceOnRead(Milliseconds{5});
+    hhj->reset(opCtx);
+    ticks->setAdvanceOnRead(Milliseconds{0});
+
+    ASSERT_FALSE(hhj->isPartitioned());
+    ASSERT_EQ(hhj->getMemUsage(), 0);
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{10});
+    std::ignore = opCtx->checkForInterruptNoAssert();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+}
+
+TEST_F(HybridHashJoinDelinquencyTest, RecursiveCursorPropagatesInterruptAfterNestedCleanup) {
+    auto hhj = makeHHJ();
+    for (int i = 0; i < 200; ++i) {
+        hhj->addBuild(makeKeyRow(i), makeProjectRow("payload_" + std::to_string(i)));
+    }
+    hhj->finishBuild();
+    auto cursor = JoinCursor::empty();
+    for (int i = 0; i < 200; ++i) {
+        auto key = makeKeyRow(i);
+        auto project = makeProjectRow("probe_payload_" + std::to_string(i));
+        hhj->probe(key, project, cursor);
+        cursor.reset();
+    }
+    auto* opCtx = operationContext();
+    hhj->finishProbe(opCtx);
+    while (auto partitionCursor = hhj->nextSpilledJoinCursor(opCtx)) {
+        if (stats.recursionDepthMax > 0) {
+            opCtx->markKilled(ErrorCodes::Interrupted);
+            ASSERT_THROWS_CODE(
+                [&] {
+                    while (partitionCursor->next(opCtx)) {
+                    }
+                }(),
+                DBException,
+                ErrorCodes::Interrupted);
+            return;
+        }
+        while (partitionCursor->next(opCtx)) {
+        }
+    }
+    FAIL("expected a recursive spilled partition");
 }
 
 TEST_F(HybridHashJoinTestFixture, ResetState) {
@@ -292,10 +498,10 @@ TEST_F(HybridHashJoinTestFixture, ResetState) {
     hhj->probe(probeKey, probeProject, cursor);
     auto matches = drainCursor(cursor);
     ASSERT_EQ(matches.size(), 1u);
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // Reset and start over
-    hhj->reset();
+    hhj->reset(nullptr);
     ASSERT_EQ(hhj->getMemUsage(), 0u);
 
     // Second pass with different data
@@ -333,7 +539,7 @@ TEST_F(HybridHashJoinTestFixture, ProbeReturnsCorrectValue) {
     auto probeProject = makeProjectRow("probe_proj_10");
     auto cursor = JoinCursor::empty();
     hhj->probe(probeKey, probeProject, cursor);
-    auto matchOpt = cursor.next();
+    auto matchOpt = cursor.next(nullptr);
 
     ASSERT_TRUE(matchOpt.has_value());
     // Verify all the pointers are set
@@ -344,7 +550,7 @@ TEST_F(HybridHashJoinTestFixture, ProbeReturnsCorrectValue) {
     ASSERT_EQ(getKeyValue(matchOpt->buildKeyRow), 10);
 
     // No more matches
-    ASSERT_FALSE(cursor.next().has_value());
+    ASSERT_FALSE(cursor.next(nullptr).has_value());
 }
 
 TEST_F(HybridHashJoinTestFixture, StatsTrackPeakMemory) {
@@ -420,15 +626,15 @@ TEST_F(HybridHashJoinTestFixture, SpilledPartitionsProcessedCorrectly) {
         probeKey = makeKeyRow(i);
         probeProject = makeProjectRow(probePayload);
         hhj->probe(probeKey, probeProject, cursor);
-        while (auto matchOpt = cursor.next()) {
+        while (auto matchOpt = cursor.next(nullptr)) {
             matchedKeys.insert(getKeyValue(matchOpt->buildKeyRow));
         }
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // Process all spilled partitions and collect matched keys
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             ASSERT_EQ(getKeyValue(matchOpt->buildKeyRow), getKeyValue(matchOpt->probeKeyRow));
             matchedKeys.insert(getKeyValue(matchOpt->buildKeyRow));
         }
@@ -462,15 +668,15 @@ TEST_F(HybridHashJoinTestFixture, HandlesRecursivePartitions) {
         probeKey = makeKeyRow(i);
         probeProject = makeProjectRow(probePayload);
         hhj->probe(probeKey, probeProject, cursor);
-        while (auto matchOpt = cursor.next()) {
+        while (auto matchOpt = cursor.next(nullptr)) {
             matchedKeys.insert(getKeyValue(matchOpt->buildKeyRow));
         }
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // Process spilled partitions - this should trigger recursive processing
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             ASSERT_EQ(getKeyValue(matchOpt->buildKeyRow), getKeyValue(matchOpt->probeKeyRow));
             matchedKeys.insert(getKeyValue(matchOpt->buildKeyRow));
         }
@@ -537,18 +743,18 @@ TEST_F(HybridHashJoinTestFixture, SpilledPartitionsPreserveProjectValues) {
         probeKey = makeStringKeyRow(key);
         probeProject = makeProjectRow(probeProj);
         hhj->probe(probeKey, probeProject, cursor);
-        while (auto matchOpt = cursor.next()) {
+        while (auto matchOpt = cursor.next(nullptr)) {
             std::string buildKey = getStringValue(matchOpt->buildKeyRow);
             std::string buildProj = getStringValue(matchOpt->buildProjectRow);
             probeMatches[buildKey] = buildProj;
         }
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     std::map<std::string, std::pair<std::string, std::string>> spilledMatches;
     // Process spilled partitions
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             std::string buildKey = getStringValue(matchOpt->buildKeyRow);
             std::string buildProj = getStringValue(matchOpt->buildProjectRow);
             std::string probeKey = getStringValue(matchOpt->probeKeyRow);
@@ -656,9 +862,9 @@ TEST_F(HybridHashJoinTestFixture, EmptyCursorBehavior) {
     hhj->probe(probeKey, probeProject, cursor);
 
     // Calling next() multiple times on empty cursor should be safe
-    ASSERT_FALSE(cursor.next().has_value());
-    ASSERT_FALSE(cursor.next().has_value());
-    ASSERT_FALSE(cursor.next().has_value());
+    ASSERT_FALSE(cursor.next(nullptr).has_value());
+    ASSERT_FALSE(cursor.next(nullptr).has_value());
+    ASSERT_FALSE(cursor.next(nullptr).has_value());
 }
 
 TEST_F(HybridHashJoinTestFixture, CaseInsensitiveJoinWithCollator) {
@@ -680,6 +886,45 @@ TEST_F(HybridHashJoinTestFixture, CaseInsensitiveJoinWithCollator) {
     ASSERT_EQ(matches.size(), 1u);
     ASSERT_EQ(matches[0].buildKey, "ABC");
     ASSERT_EQ(matches[0].buildProject, "build_ABC");
+}
+
+TEST_F(HybridHashJoinTestFixture, ResetWithPopulatedHashTablePreservesCollator) {
+    CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
+    auto hhj = makeHHJ(&collator);
+
+    hhj->addBuild(makeStringKeyRow("ABC"), makeProjectRow("build_ABC"));
+    hhj->finishBuild();
+    hhj->reset(nullptr);
+
+    hhj->addBuild(makeStringKeyRow("DEF"), makeProjectRow("build_DEF"));
+    hhj->finishBuild();
+    auto probeKey = makeStringKeyRow("def");
+    auto probeProject = makeProjectRow("probe_def");
+    auto cursor = JoinCursor::empty();
+    hhj->probe(probeKey, probeProject, cursor);
+    auto matches = drainCursorWithProjects(cursor);
+    ASSERT_EQ(matches.size(), 1u);
+    ASSERT_EQ(matches[0].buildKey, "DEF");
+}
+
+TEST_F(HybridHashJoinTestFixture, FinishProbeHashTableReconstructionPreservesCollator) {
+    CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
+    auto hhj = makeHHJ(&collator);
+
+    hhj->addBuild(makeStringKeyRow("ABC"), makeProjectRow("build_ABC"));
+    hhj->finishBuild();
+    hhj->finishProbe(nullptr);
+    hhj->reset(nullptr);
+
+    hhj->addBuild(makeStringKeyRow("DEF"), makeProjectRow("build_DEF"));
+    hhj->finishBuild();
+    auto probeKey = makeStringKeyRow("def");
+    auto probeProject = makeProjectRow("probe_def");
+    auto cursor = JoinCursor::empty();
+    hhj->probe(probeKey, probeProject, cursor);
+    auto matches = drainCursorWithProjects(cursor);
+    ASSERT_EQ(matches.size(), 1u);
+    ASSERT_EQ(matches[0].buildKey, "DEF");
 }
 
 TEST_F(HybridHashJoinTestFixture, CollatorNoMatchWhenDifferent) {
@@ -759,16 +1004,16 @@ TEST_F(HybridHashJoinTestFixture, ResetAfterSpillAllowsReuse) {
         probeProject = makeProjectRow("probe1_" + std::to_string(i));
         hhj->probe(probeKey, probeProject, cursor);
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // Drain spilled partitions
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (cursorOpt->next(nullptr)) {
         }
     }
 
     // Reset and reuse
-    hhj->reset();
+    hhj->reset(nullptr);
     ASSERT_EQ(hhj->getMemUsage(), 0u);
 
     // Second pass: different data
@@ -810,9 +1055,9 @@ TEST_F(HybridHashJoinTestFixture, SpillingStatsAccumulateAcrossReset) {
             probeProject = makeProjectRow("probe_payload_" + std::to_string(i));
             hhj.probe(probeKey, probeProject, cursor);
         }
-        hhj.finishProbe();
-        while (auto cursorOpt = hhj.nextSpilledJoinCursor()) {
-            while (cursorOpt->next()) {
+        hhj.finishProbe(nullptr);
+        while (auto cursorOpt = hhj.nextSpilledJoinCursor(nullptr)) {
+            while (cursorOpt->next(nullptr)) {
             }
         }
     };
@@ -826,7 +1071,7 @@ TEST_F(HybridHashJoinTestFixture, SpillingStatsAccumulateAcrossReset) {
     ASSERT_GT(singleBytes, 0u);
     ASSERT_GT(singleStorage, 0u);
 
-    hhj->reset();
+    hhj->reset(nullptr);
     runSpillingPass(*hhj);
     ASSERT_EQ(stats.spillingStats.getSpills(), 2 * singleSpills);
     ASSERT_EQ(stats.spillingStats.getSpilledRecords(), 2 * singleRecords);
@@ -857,7 +1102,7 @@ TEST_F(HybridHashJoinTestFixture, ResetReportsUnreportedSpilledRecords) {
         hhj->probe(probeKey, probeProject, cursor);
     }
 
-    hhj->reset();
+    hhj->reset(nullptr);
 
     ASSERT_GT(stats.spillingStats.getSpilledRecords(), recordsAfterBuild);
     ASSERT_EQ(stats.spillingStats.getSpills(), spillsAfterBuild + 1);
@@ -893,14 +1138,14 @@ TEST_F(HybridHashJoinTestFixture, ProbeOnlyNonMatchingKeysToSpilledPartition) {
         probeKey = makeKeyRow(i);
         probeProject = makeProjectRow("probe_" + std::to_string(i));
         hhj->probe(probeKey, probeProject, cursor);
-        ASSERT_EQ(cursor.next(), boost::none);
+        ASSERT_EQ(cursor.next(nullptr), boost::none);
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // Process spilled partitions - should return no matches
     size_t spilledMatches = 0;
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             spilledMatches++;
         }
     }
@@ -934,7 +1179,7 @@ TEST_F(HybridHashJoinTestFixture, ProbeIsSmallerThanBuild) {
         probeKey = makeKeyRow(i);
         probeProject = makeProjectRow(proj);
         hhj->probe(probeKey, probeProject, cursor);
-        if (auto matchOpt = cursor.next()) {
+        if (auto matchOpt = cursor.next(nullptr)) {
             int64_t buildKeyVal = getKeyValue(matchOpt->buildKeyRow);
             int64_t probeKeyVal = getKeyValue(matchOpt->probeKeyRow);
             ASSERT_EQ(buildKeyVal, probeKeyVal);
@@ -947,19 +1192,19 @@ TEST_F(HybridHashJoinTestFixture, ProbeIsSmallerThanBuild) {
                 << "Build project mismatch for key " << buildKeyVal;
             ASSERT_EQ(actualProbeProj, proj) << "Probe project mismatch for key " << probeKeyVal;
 
-            ASSERT_EQ(cursor.next(), boost::none);
+            ASSERT_EQ(cursor.next(nullptr), boost::none);
             inmemMatches++;
         } else {
             // spilled
             spilledProbeProjects[i] = proj;
         }
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // Process spilled partitions and verify key-project mappings are correct
     std::set<int64_t> matchedKeys;
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             int64_t buildKeyVal = getKeyValue(matchOpt->buildKeyRow);
             int64_t probeKeyVal = getKeyValue(matchOpt->probeKeyRow);
             ASSERT_EQ(buildKeyVal, probeKeyVal);
@@ -1012,7 +1257,7 @@ TEST_F(HybridHashJoinTestFixture, ProbeIsSmallerThanBuildWithRecursion) {
         probeKey = makeKeyRow(i);
         probeProject = makeProjectRow(proj);
         hhj->probe(probeKey, probeProject, cursor);
-        if (auto matchOpt = cursor.next()) {
+        if (auto matchOpt = cursor.next(nullptr)) {
             int64_t buildKeyVal = getKeyValue(matchOpt->buildKeyRow);
 
             std::string actualBuildProj = getStringValue(matchOpt->buildProjectRow);
@@ -1021,19 +1266,19 @@ TEST_F(HybridHashJoinTestFixture, ProbeIsSmallerThanBuildWithRecursion) {
             ASSERT_EQ(actualBuildProj, buildProjects[buildKeyVal])
                 << "Build project mismatch for key " << buildKeyVal;
 
-            ASSERT_EQ(cursor.next(), boost::none);
+            ASSERT_EQ(cursor.next(nullptr), boost::none);
             inmemMatches++;
         } else {
             // spilled
             spilledProbeProjects[i] = proj;
         }
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // Process spilled partitions and verify key-project mappings are correct
     std::set<int64_t> matchedKeys;
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             int64_t buildKeyVal = getKeyValue(matchOpt->buildKeyRow);
             int64_t probeKeyVal = getKeyValue(matchOpt->probeKeyRow);
             ASSERT_EQ(buildKeyVal, probeKeyVal);
@@ -1084,15 +1329,15 @@ TEST_F(HybridHashJoinTestFixture, BasicBlockNestedLoopJoin) {
         probeKey = makeKeyRow(42);
         probeProject = makeProjectRow(probePayload);
         hhj->probe(probeKey, probeProject, cursor);
-        ASSERT_EQ(cursor.next(), boost::none);
+        ASSERT_EQ(cursor.next(nullptr), boost::none);
         probeProjects.insert(probePayload);
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // Process spilled partitions - should use BlockNestedLoopJoin
     int numMatches = 0;
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             ASSERT_EQ(getKeyValue(matchOpt->buildKeyRow), getKeyValue(matchOpt->probeKeyRow));
             ASSERT_EQ(getKeyValue(matchOpt->buildKeyRow), 42);
             ASSERT_TRUE(buildProjects.contains(getStringValue(matchOpt->buildProjectRow)));
@@ -1127,16 +1372,16 @@ TEST_F(HybridHashJoinTestFixture, BlockNestedLoopJoinWithAlwaysEqualCollator) {
         probeKeyRow = makeStringKeyRow(key);
         probeProjectRow = makeProjectRow(probeProj);
         hhj->probe(probeKeyRow, probeProjectRow, cursor);
-        ASSERT_EQ(cursor.next(), boost::none);
+        ASSERT_EQ(cursor.next(nullptr), boost::none);
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     // Process spilled partitions
     std::set<int> matchedBuildIndices;
     std::set<int> matchedProbeIndices;
     int numMatches = 0;
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             std::string buildKey = getStringValue(matchOpt->buildKeyRow);
             int buildIdx = std::stoi(buildKey.substr(10));
             matchedBuildIndices.insert(buildIdx);
@@ -1181,7 +1426,7 @@ TEST_F(HybridHashJoinTestFixture, BloomFilterReducesProbeSpills) {
         auto probeProjectRow = makeProjectRow("probe_" + std::to_string(key));
         hhj->probe(probeKeyRow, probeProjectRow, cursor);
         // Should return empty cursor (no matches in memory)
-        auto result = cursor.next();
+        auto result = cursor.next(nullptr);
         ASSERT_FALSE(result.has_value());
     }
 
@@ -1192,18 +1437,18 @@ TEST_F(HybridHashJoinTestFixture, BloomFilterReducesProbeSpills) {
         auto probeKeyRow = makeKeyRow(key);
         auto probeProjectRow = makeProjectRow("probe_" + std::to_string(key));
         hhj->probe(probeKeyRow, probeProjectRow, cursor);
-        while (auto matchOpt = cursor.next()) {
+        while (auto matchOpt = cursor.next(nullptr)) {
             matchedInMemory.insert(getKeyValue(matchOpt->buildKeyRow));
         }
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     ASSERT_GT(stats.numProbeRecordsDiscarded, 0);
 
     // Process spilled partitions
     std::set<int64_t> matchedFromSpill;
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             matchedFromSpill.insert(getKeyValue(matchOpt->buildKeyRow));
         }
     }
@@ -1242,7 +1487,7 @@ TEST_F(HybridHashJoinTestFixture, BloomFilterWithStringKeys) {
         auto probeProjectRow = makeProjectRow("probe_" + key);
         hhj->probe(probeKeyRow, probeProjectRow, cursor);
         // Should not match anything
-        ASSERT_FALSE(cursor.next().has_value());
+        ASSERT_FALSE(cursor.next(nullptr).has_value());
     }
 
     // Probe with even-numbered keys (in build)
@@ -1251,18 +1496,18 @@ TEST_F(HybridHashJoinTestFixture, BloomFilterWithStringKeys) {
         auto probeKeyRow = makeStringKeyRow(key);
         auto probeProjectRow = makeProjectRow("probe_" + key);
         hhj->probe(probeKeyRow, probeProjectRow, cursor);
-        while (cursor.next()) {
+        while (cursor.next(nullptr)) {
             // Just drain the cursor
         }
     }
-    hhj->finishProbe();
+    hhj->finishProbe(nullptr);
 
     ASSERT_GT(stats.numProbeRecordsDiscarded, 0);
 
     // Process spilled partitions and verify correctness
     size_t numMatches = 0;
-    while (auto cursorOpt = hhj->nextSpilledJoinCursor()) {
-        while (auto matchOpt = cursorOpt->next()) {
+    while (auto cursorOpt = hhj->nextSpilledJoinCursor(nullptr)) {
+        while (auto matchOpt = cursorOpt->next(nullptr)) {
             std::string buildKey = getStringValue(matchOpt->buildKeyRow);
             std::string probeKey = getStringValue(matchOpt->probeKeyRow);
             ASSERT_EQ(buildKey, probeKey);
@@ -1469,13 +1714,13 @@ TEST_F(HybridHashJoinTestFixture, SaveStateOwnsProbeRowsWhenCursorHasMatches) {
     outerKey.reset(0, value::TagValueView::nothing());
     outerProject.reset(0, value::TagValueView::nothing());
 
-    auto matchOpt = cursor.next();
+    auto matchOpt = cursor.next(nullptr);
     ASSERT_TRUE(matchOpt.has_value());
     ASSERT_EQ(getStringValue(matchOpt->buildKeyRow), "match_key_value");
     ASSERT_EQ(getStringValue(matchOpt->buildProjectRow), "build_projection");
     ASSERT_EQ(getStringValue(matchOpt->probeKeyRow), "match_key_value");
     ASSERT_EQ(getStringValue(matchOpt->probeProjectRow), "probe_projection_value");
-    ASSERT_FALSE(cursor.next().has_value());
+    ASSERT_FALSE(cursor.next(nullptr).has_value());
 }
 }  // namespace
 }  // namespace mongo::sbe

@@ -205,6 +205,56 @@ TEST_F(OperationContextTest, IgnoreInterruptsWorks) {
     });
 }
 
+DEATH_TEST_F(OperationContextTestDeathTest,
+             RunWithoutInterruptionOrDelinquencyRequiresOperationContext,
+             "invariant") {
+    runWithoutInterruptionOrDelinquency(nullptr, [] {});
+}
+
+TEST_F(OperationContextTest, RunWithoutInterruptionOrDelinquencyForwardsRvalueOnlyCallback) {
+    struct RvalueOnlyCallback {
+        void operator()() && {
+            *ran = true;
+        }
+
+        bool* ran;
+    };
+
+    auto client = makeClient();
+    auto opCtx = client->makeOperationContext();
+    bool ran = false;
+    runWithoutInterruptionOrDelinquency(opCtx.get(), RvalueOnlyCallback{&ran});
+    ASSERT_TRUE(ran);
+}
+
+TEST_F(OperationContextTest, RunWithoutInterruptionOrDelinquencyCompletesWithPendingInterrupt) {
+    auto client = makeClient();
+    auto opCtx = client->makeOperationContext();
+    opCtx->markKilled(ErrorCodes::BadValue);
+
+    bool ran = false;
+    runWithoutInterruptionOrDelinquency(opCtx.get(), [&] {
+        ran = true;
+        ASSERT_OK(opCtx->checkForInterruptNoAssert());
+    });
+    ASSERT_TRUE(ran);
+    ASSERT_THROWS_CODE(opCtx->checkForInterrupt(), DBException, ErrorCodes::BadValue);
+}
+
+TEST_F(OperationContextTest, RunWithoutInterruptionOrDelinquencyStillAllowsGlobalShutdown) {
+    auto client = makeClient();
+    auto opCtx = client->makeOperationContext();
+    getServiceContext()->setKillAllOperations();
+
+    bool ran = false;
+    runWithoutInterruptionOrDelinquency(opCtx.get(), [&] {
+        ran = true;
+        ASSERT_THROWS_CODE(
+            opCtx->checkForInterrupt(), DBException, ErrorCodes::InterruptedAtShutdown);
+    });
+    ASSERT_TRUE(ran);
+}
+
 TEST_F(OperationContextTest, setIsExecutingShutdownWorks) {
     auto client = makeClient();
     auto opCtx = client->makeOperationContext();
