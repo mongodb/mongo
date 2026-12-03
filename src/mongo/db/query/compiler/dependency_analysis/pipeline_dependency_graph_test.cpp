@@ -4742,8 +4742,6 @@ TEST_F(PipelineDependencyGraphTest, GetTypeConsidersMatchesOnPathAndItsPrefixes)
     });
 }
 
-// TODO(SERVER-135797): A $match on any path under 'x' may narrow the type of 'x' and its subpaths,
-// so none of these stages should be skipped.
 TEST_F(PipelineDependencyGraphTest, GetTypeSkipsMatchesOnSubpathsAndSiblings) {
     setPipeline(R"([
         {$set: {'x.y': '$a', 'x.z': '$b'}},
