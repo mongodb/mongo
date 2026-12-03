@@ -10,6 +10,7 @@
 #include "mongo/db/shard_role/shard_catalog/commit_collection_metadata_locally.h"
 #include "mongo/db/shard_role/shard_catalog/commit_database_metadata_locally.h"
 #include "mongo/db/shard_role/shard_catalog/database_sharding_runtime.h"
+#include "mongo/db/shard_role/shard_catalog/database_sharding_state_factory_shard.h"
 #include "mongo/db/shard_role/shard_catalog/operation_sharding_state.h"
 #include "mongo/db/shard_role/shard_role_loop.h"
 #include "mongo/db/sharding_environment/shard_server_test_fixture.h"
@@ -735,9 +736,22 @@ private:
             // sharding metadata with the new name.
             if (existingDataFrom) {
                 mockClient.eraseCollectionMetadata(pass, op.from);
+                // Like the real rename coordinator, the renamed collection gets a new epoch and
+                // timestamp. Keeping the old ones could make the routing information for "to" go
+                // back in time, which the CatalogCache rejects.
                 auto newCollEntry = existingDataFrom->first;
                 newCollEntry.setNss(op.to);
-                mockClient.setCollectionMetadata(pass, newCollEntry, existingDataFrom->second);
+                newCollEntry.setEpoch(OID::gen());
+                newCollEntry.setTimestamp(nextClusterTime());
+                const CollectionGeneration newGeneration{newCollEntry.getEpoch(),
+                                                         newCollEntry.getTimestamp()};
+                auto newChunks = existingDataFrom->second;
+                for (auto& chunk : newChunks) {
+                    const auto& version = chunk.getVersion();
+                    chunk.setVersion(ChunkVersion{
+                        newGeneration, {version.majorVersion(), version.minorVersion()}});
+                }
+                mockClient.setCollectionMetadata(pass, newCollEntry, std::move(newChunks));
             }
         });
 
@@ -1027,6 +1041,10 @@ private:
             if (it->second.collType == ShardingCollType::kUntracked) {
                 return;
             }
+            if (isMoveCollection && it->second.collType == ShardingCollType::kSharded) {
+                // moveCollection is rejected for sharded collections.
+                return;
+            }
         }
 
         // Note, we deliberately reproduce the steps done by resharding with an intermediate
@@ -1040,8 +1058,12 @@ private:
         const auto tempUuid = UUID::gen();
         ON_BLOCK_EXIT([&] {
             // Make sure the currentCatalog entry is updated since rename needs the proper UUID
-            // used.
-            currentCatalog.at(op.nss).uuid = tempUuid;
+            // used. The collection type changes as well: moveCollection leaves an unsplittable
+            // collection behind, whereas resharding leaves a sharded one.
+            auto& collInfo = currentCatalog.at(op.nss);
+            collInfo.uuid = tempUuid;
+            collInfo.collType =
+                isMoveCollection ? ShardingCollType::kUnsplittable : ShardingCollType::kSharded;
         });
         const auto targetUUID =
             actualFixture->mockCatalogClient()->getCollection(opCtx, op.nss, {}).getUuid();
@@ -1124,6 +1146,10 @@ private:
         //   agreement
         // * The router-role routing table for the collection can be checked for ownership in the
         //   shard and matches the router's view
+
+        // Set once we've checked this shard has refused a request for a database it isn't the
+        // primary of, to quit retrying the router loop.
+        bool rejectionChecked = false;
         sharding::router::CollectionRouter routingCtx{opCtx, nss};
         routingCtx.route("router", [&](OperationContext* opCtx, const CollectionRoutingInfo& cri) {
             boost::optional<ScopedSetShardRole> setShardRole;
@@ -1135,11 +1161,38 @@ private:
                 setShardRole.emplace(opCtx, nss, ShardVersion::UNTRACKED(), cri.getDbVersion());
             }
 
-            shard_role_loop::withStaleShardRetry(opCtx, [&] {
-                auto acq = acquireCollectionMaybeLockFree(
+            auto acquire = [&] {
+                return acquireCollectionMaybeLockFree(
                     opCtx,
                     CollectionAcquisitionRequest::fromOpCtx(
                         opCtx, nss, AcquisitionPrerequisites::kRead));
+            };
+
+            if (!isTracked && cri.getDbPrimaryShardId() != kThisShard) {
+                if (rejectionChecked) {
+                    // The refreshed routing info still says another shard is the primary, and we
+                    // already checked that this shard refuses the request.
+                    return;
+                }
+                // The router targets untracked collections to the primary shard. Since this shard
+                // isn't the primary one, it must refuse the request rather than serve it.
+                const auto status = [&] {
+                    try {
+                        shard_role_loop::withStaleShardRetry(opCtx, acquire);
+                        return Status::OK();
+                    } catch (const DBException& ex) {
+                        return ex.toStatus();
+                    }
+                }();
+                invariant(status == ErrorCodes::StaleDbVersion, status.toString());
+                rejectionChecked = true;
+                // Let the router refresh its cached database info and retry, as it would in
+                // production.
+                uassertStatusOK(status);
+            }
+
+            shard_role_loop::withStaleShardRetry(opCtx, [&] {
+                auto acq = acquire();
                 const auto& shardingDesc = acq.getShardingDescription();
                 if (!isTracked) {
                     invariant(!shardingDesc.hasRoutingTable());
@@ -1226,9 +1279,20 @@ private:
                 return currDbEntry;
             });
 
-        // The shard is now back to being the primary.
-        shard_catalog_commit::commitCreateDatabaseMetadataLocally(actualFixture->getFixtureOpCtx(),
-                                                                  dbEntry);
+        // The shard is now back to being the primary. Like movePrimary, commit the database
+        // metadata under the critical section, which grants write access to it.
+        auto* const opCtx = actualFixture->getFixtureOpCtx();
+        static const auto csReason = BSON("reason" << "reset");
+        {
+            auto scopedDsr = DatabaseShardingRuntime::acquireExclusive(opCtx, kTargetNss.dbName());
+            scopedDsr->enterCriticalSectionCatchUpPhase(opCtx, csReason);
+            scopedDsr->enterCriticalSectionCommitPhase(opCtx, csReason);
+        }
+        ON_BLOCK_EXIT([&] {
+            auto scopedDsr = DatabaseShardingRuntime::acquireExclusive(opCtx, kTargetNss.dbName());
+            scopedDsr->exitCriticalSection(opCtx, csReason);
+        });
+        shard_catalog_commit::commitCreateDatabaseMetadataLocally(opCtx, dbEntry);
     };
 
     void executeDDLOperations(const std::vector<DDL>& ddls, std::atomic_flag& doneSignal) {
@@ -1262,6 +1326,13 @@ public:
         actualFixture.emplace();
         actualFixture->SetUp();
 
+        // The base fixture installs DatabaseShardingStateMock, whose database version checks are
+        // no-ops. Use the real implementation so that the shard actually validates the database
+        // versions attached by the router.
+        DatabaseShardingStateFactory::clear(actualFixture->getServiceContext());
+        DatabaseShardingStateFactory::set(actualFixture->getServiceContext(),
+                                          std::make_unique<DatabaseShardingStateFactoryShard>());
+
         actualFixture->mockCatalogClient()->updateAtomically([&](auto& client, auto pass) {
             DatabaseType dbEntry{
                 kTargetNss.dbName(), kThisShard, DatabaseVersion{UUID::gen(), Timestamp{1, 0}}};
@@ -1278,6 +1349,9 @@ public:
         std::atomic_flag doneSignal;
         auto backgroundWriter = stdx::thread(
             &DDLStateMachine::executeDDLOperations, this, std::ref(ddls), std::ref(doneSignal));
+        // Always join the writer, even if checking the invariants throws. Otherwise destroying the
+        // joinable thread calls std::terminate and hides the original error.
+        ScopeGuard joinBackgroundWriter([&] { backgroundWriter.join(); });
 
         auto service = actualFixture->getService();
         ASSERT_NE(service, nullptr);
@@ -1292,8 +1366,6 @@ public:
             }
             std::this_thread::yield();
         }
-
-        backgroundWriter.join();
     }
 };
 
