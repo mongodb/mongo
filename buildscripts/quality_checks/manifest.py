@@ -92,6 +92,15 @@ def _streams_file(candidate: CandidateFile) -> bool:
     )
 
 
+_ASPIO_DIR = "src/mongo/db/modules/enterprise/src/streams/aspio/"
+
+
+def _aspio_java_file(candidate: CandidateFile) -> bool:
+    return any(
+        path.startswith(_ASPIO_DIR) and path.endswith(".java") for path in candidate.selection_paths
+    )
+
+
 def _codeowners_file(candidate: CandidateFile) -> bool:
     if candidate.status in {
         ChangeStatus.ADDED,
@@ -340,6 +349,19 @@ CHECKS: tuple[RegisteredCheck, ...] = (
     ),
     RegisteredCheck(
         CheckSpec(
+            "lint.aspio-java-format",
+            "ASPIO Java formatting",
+            "lint",
+            CheckPhase.MUTATING_SERIAL,
+            dependencies=_BAZEL_SERVER_DEPENDENCY,
+            description="google-java-format on the ASPIO sidecar's Java sources",
+            supports_fix=True,
+        ),
+        _aspio_java_file,
+        adapters.run_aspio_java_format,
+    ),
+    RegisteredCheck(
+        CheckSpec(
             "lint.markdown-links",
             "Markdown links",
             "lint",
@@ -389,6 +411,20 @@ CHECKS: tuple[RegisteredCheck, ...] = (
         ),
         lambda candidate: _has_suffix(candidate, (".py", ".js", ".mjs", ".rs")),
         adapters.run_combined_rules_lint,
+    ),
+    RegisteredCheck(
+        CheckSpec(
+            "format.aspio-java-format",
+            "ASPIO Java formatting",
+            "format",
+            CheckPhase.MUTATING_SERIAL,
+            dependencies=_BAZEL_SERVER_DEPENDENCY,
+            description="google-java-format on the ASPIO sidecar's Java sources, so that "
+            "`bazel run format` fixes what lint.aspio-java-format reports",
+            supports_fix=True,
+        ),
+        _aspio_java_file,
+        adapters.run_aspio_java_format,
     ),
     RegisteredCheck(
         CheckSpec(

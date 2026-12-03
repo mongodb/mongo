@@ -36,6 +36,9 @@ filters:
   - "test_backports_required_multiversion.py":
     approvers:
       - 10gen/devprod-test-infrastructure
+  - "test_aspio_java_format.py":
+    approvers:
+      - 10gen/streams-engine
   - "test_lint_backports_required_multiversion.py":
     approvers:
       - 10gen/devprod-test-infrastructure

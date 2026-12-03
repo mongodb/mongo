@@ -96,8 +96,8 @@ log "OUTPUT_DIR: $OUTPUT_DIR"
 
 mkdir -p "$TOOLS_DIR"
 
-# If you update this Maven version, also update it in evergreen/streams_aspio_lint.sh
-# (and update MAVEN_SHA512 below to match the new release's checksum from Apache)
+# If you update this Maven version, also update MAVEN_SHA512 below to match the new release's
+# checksum from Apache
 if [ ! -d "$TOOLS_DIR/apache-maven-3.9.14" ]; then
     log "Downloading Maven 3.9.14..."
     wget -q https://archive.apache.org/dist/maven/maven-3/3.9.14/binaries/apache-maven-3.9.14-bin.zip -O "$TOOLS_DIR/maven.zip"
