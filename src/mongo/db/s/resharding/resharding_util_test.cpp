@@ -592,24 +592,6 @@ TEST_F(ReshardingUtilTest, ValidatePerformVerification) {
         ASSERT_THROWS_CODE(
             validatePerformVerification(fom, true), DBException, ErrorCodes::InvalidOptions);
     }
-
-    // The VersionContext overload (used by the refresh path) behaves the same as the FOM overload.
-    const auto& vCtx = VersionContext::getDecoration(operationContext());
-    {
-        unittest::ServerParameterGuard featureFlagController("featureFlagReshardingVerification",
-                                                             true);
-        unittest::ServerParameterGuard serverParamController("reshardingDocumentVerification",
-                                                             true);
-        ASSERT_DOES_NOT_THROW(validatePerformVerification(vCtx, true));
-    }
-    {
-        unittest::ServerParameterGuard featureFlagController("featureFlagReshardingVerification",
-                                                             false);
-        unittest::ServerParameterGuard serverParamController("reshardingDocumentVerification",
-                                                             true);
-        ASSERT_THROWS_CODE(
-            validatePerformVerification(vCtx, true), DBException, ErrorCodes::InvalidOptions);
-    }
 }
 
 class ReshardingUtilTunablesTest : public ReshardingUtilTest {

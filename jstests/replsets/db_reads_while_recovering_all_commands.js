@@ -74,7 +74,6 @@ const allCommands = {
     _dropMirrorMaestroConnections: {skip: isAnInternalCommand},
     _flushDatabaseCacheUpdates: {skip: isPrimaryOnly},
     _flushDatabaseCacheUpdatesWithWriteConcern: {skip: isPrimaryOnly},
-    _flushReshardingStateChange: {skip: isPrimaryOnly},
     _flushRoutingTableCacheUpdates: {skip: isPrimaryOnly},
     _flushRoutingTableCacheUpdatesWithWriteConcern: {skip: isPrimaryOnly},
     _getNextSessionMods: {skip: isPrimaryOnly},

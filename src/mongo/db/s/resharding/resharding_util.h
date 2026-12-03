@@ -537,7 +537,6 @@ std::shared_ptr<ThreadPool> makeThreadPoolForMarkKilledExecutor(const std::strin
  */
 void validatePerformVerification(const boost::optional<ForwardableOperationMetadata>& fom,
                                  OptionalBool performVerification);
-void validatePerformVerification(const VersionContext& vCtx, OptionalBool performVerification);
 
 /**
  * Validates and normalizes the per-operation 'options' of a resharding request into the tunables
@@ -690,23 +689,21 @@ CancelableOperationContext makeReshardingOperationContext(
     const boost::optional<ForwardableOperationMetadata>& fom = boost::none);
 
 /**
- * Extracts the VersionContext from an optional ForwardableOperationMetadata. When no VersionContext
- * is present, falls back to a default derived from the current global FCV: uses v8.3 when the
- * cluster is at v8.3 (or upgrading from v8.3 to v9.0), or uses v8.0 when the cluster is at v8.0 (or
- * upgrading from v8.0 to v9.0).
+ * Extracts the VersionContext pinned in 'fom'.
+ *
+ * The minimum supported FCV is 9.0 (the last LTS), and at 9.0 and later the coordinator always pins
+ * a VersionContext in the ForwardableOperationMetadata it persists and propagates to every
+ * participant. A missing ForwardableOperationMetadata or VersionContext is therefore an invariant
+ * violation.
  *
  * NOTE: The returned VersionContext is tied to the lifetime of the resharding coordinator.
  * Using it after the resharding coordinator has finished is incorrect, as it won't serialize with
  * setFCV.
- *
- * TODO (SERVER-99655): Update comment to reflect that ForwadableOpMetadata should always have a
- * pinned FCV when this function is called.
  */
-VersionContext getVersionContextOrDefault(const boost::optional<ForwardableOperationMetadata>& fom);
+VersionContext getVersionContext(const boost::optional<ForwardableOperationMetadata>& fom);
 
 /**
- * Returns true if 'flag' is enabled for the FCV pinned in 'fom'. When 'fom' is absent or carries
- * no VersionContext, falls back to default defined in getVersionContextOrDefault.
+ * Returns true if 'flag' is enabled for the FCV pinned in 'fom'.
  */
 bool isEnabledWithPinnedVersion(const boost::optional<ForwardableOperationMetadata>& fom,
                                 const FCVGatedFeatureFlag& flag);

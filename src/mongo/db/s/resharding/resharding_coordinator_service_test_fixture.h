@@ -70,7 +70,6 @@ public:
     };
 
     enum class ExternalFunction {
-        kTellAllRecipientsToRefresh,
         kGetDocumentsDeltaFromDonors,
     };
 
@@ -149,22 +148,6 @@ public:
 
     void pushResumeMigrationsError(ErrorCodes::Error errorCode) {
         _resumeMigrationsErrors.push_back(errorCode);
-    }
-
-    void tellAllRecipientsToRefresh(OperationContext* opCtx,
-                                    const NamespaceString& nssToRefresh,
-                                    const UUID& reshardingUUID,
-                                    const std::vector<RecipientShardEntry>& recipientShards,
-                                    const std::shared_ptr<executor::TaskExecutor>& executor,
-                                    CancellationToken token) override {
-        _maybeThrowErrorForFunction(opCtx, ExternalFunction::kTellAllRecipientsToRefresh);
-        resharding::sendFlushReshardingStateChangeToShards(
-            opCtx,
-            nssToRefresh,
-            reshardingUUID,
-            resharding::extractShardIdsFromParticipantEntries(recipientShards),
-            executor,
-            token);
     }
 
     std::map<ShardId, int64_t> getDocumentsToCopyFromDonors(
@@ -435,12 +418,10 @@ public:
         if (cmdName == ShardsvrReshardRecipientClone::kCommandName) {
             _recipientCloneCommandCount.fetchAndAdd(1);
         }
-        if (!kOsiExemptCommands.count(cmdName)) {
-            ASSERT(cmdBSON.hasField("lsid"))
-                << "ReshardingCoordinator RPC '" << cmdName << "' missing lsid (OSI)";
-            ASSERT(cmdBSON.hasField("txnNumber"))
-                << "ReshardingCoordinator RPC '" << cmdName << "' missing txnNumber (OSI)";
-        }
+        ASSERT(cmdBSON.hasField("lsid"))
+            << "ReshardingCoordinator RPC '" << cmdName << "' missing lsid (OSI)";
+        ASSERT(cmdBSON.hasField("txnNumber"))
+            << "ReshardingCoordinator RPC '" << cmdName << "' missing txnNumber (OSI)";
         return _inner->_sendCommand(std::move(exec),
                                     std::move(token),
                                     opCtx,
@@ -457,15 +438,6 @@ public:
     }
 
 private:
-    // Commands sent by the coordinator that are exempt from carrying OSI.
-    // _flushReshardingStateChange is idempotent, so OSI-based deduplication is unnecessary.
-    // One instance is also sent post-commit on a best-effort basis, after the coordinator
-    // document and its associated session have already been removed, making it impossible
-    // to include OSI.
-    static inline const StringSet kOsiExemptCommands{
-        "_flushReshardingStateChange",
-    };
-
     std::unique_ptr<async_rpc::detail::AsyncRPCRunner> _inner;
     AtomicWord<int> _recipientCloneCommandCount{0};
 };

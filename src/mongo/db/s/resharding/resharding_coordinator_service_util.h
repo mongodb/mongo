@@ -118,13 +118,6 @@ std::vector<AsyncRequestsSender::Response> sendCommandToShards(
         opCtx, opts, shardVersions, readPref, throwOnError);
 }
 
-void sendFlushReshardingStateChangeToShards(OperationContext* opCtx,
-                                            const NamespaceString& nss,
-                                            const UUID& reshardingUUID,
-                                            const std::vector<ShardId>& shardIds,
-                                            const std::shared_ptr<executor::TaskExecutor>& executor,
-                                            CancellationToken token);
-
 TypeCollectionRecipientFields constructRecipientFields(
     const ReshardingCoordinatorDocument& coordinatorDoc);
 

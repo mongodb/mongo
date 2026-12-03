@@ -962,8 +962,7 @@ public:
     void notifyReshardingCommitting(OperationContext* opCtx,
                                     RecipientStateMachine& recipient,
                                     const ReshardingRecipientDocument& recipientDoc) {
-        _onReshardingFieldsChanges(
-            opCtx, recipient, recipientDoc, CoordinatorStateEnum::kCommitting);
+        recipient.onCoordinatorStateAdvanced(CoordinatorStateEnum::kCommitting);
     }
 
     void awaitChangeStreamsMonitorStarted(OperationContext* opCtx,
@@ -1522,16 +1521,6 @@ private:
         recipientFields.setReshardingApproxCopySizeStruct(std::move(approxCopySize));
 
         return recipientFields;
-    }
-
-    void _onReshardingFieldsChanges(OperationContext* opCtx,
-                                    RecipientStateMachine& recipient,
-                                    const ReshardingRecipientDocument& recipientDoc,
-                                    CoordinatorStateEnum coordinatorState) {
-        auto reshardingFields = TypeCollectionReshardingFields{recipientDoc.getReshardingUUID()};
-        reshardingFields.setRecipientFields(_makeRecipientFields(recipientDoc));
-        reshardingFields.setState(coordinatorState);
-        recipient.onReshardingFieldsChanges(opCtx, reshardingFields);
     }
 
     std::shared_ptr<RecipientStateTransitionController> _controller;
@@ -3625,33 +3614,6 @@ TEST_F(ReshardingRecipientServiceTest, ReadDurableSnapshotReturnsNoneWhenDocumen
 
     auto opCtx = makeOperationContext();
     ASSERT_FALSE(recipient.readDurableSnapshotForTest(opCtx.get()));
-}
-
-TEST_F(ReshardingRecipientServiceTest, OnReshardingFieldsChangesTassertsInAuthoritativePath) {
-    auto testOptions = makeBasicTestOptions().front();
-
-    auto doc = makeRecipientDocument(testOptions);
-    auto commonMetadata = doc.getCommonReshardingMetadata();
-    commonMetadata.setAuthoritativeMetadataAccessLevel(
-        ReshardingAuthoritativeMetadataAccessLevelEnum::kWritesAllowed);
-    doc.setCommonReshardingMetadata(std::move(commonMetadata));
-
-    RecipientStateMachine recipient{checked_cast<ReshardingRecipientService*>(_service),
-                                    doc,
-                                    std::make_unique<ExternalStateForTest>(),
-                                    getServiceContext()};
-
-    auto opCtx = makeOperationContext();
-    auto reshardingFields = TypeCollectionReshardingFields{doc.getReshardingUUID()};
-    reshardingFields.setState(CoordinatorStateEnum::kApplying);
-
-    // onReshardingFieldsChanges throws when called in the authoritative path.
-    ASSERT_THROWS_WITH_CHECK(recipient.onReshardingFieldsChanges(opCtx.get(), reshardingFields),
-                             DBException,
-                             [](const DBException& ex) {
-                                 EXPECT_EQ(ex.code(), 12862901);
-                                 assertionCount.tripwire.subtractAndFetch(1);
-                             });
 }
 
 class ReshardingRecipientServiceSingleThreadTest : public ReshardingRecipientServiceTest {

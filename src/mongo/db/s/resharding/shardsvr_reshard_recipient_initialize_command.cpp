@@ -116,7 +116,7 @@ public:
                 resharding::createReshardingStateMachine<
                     ReshardingRecipientService,
                     ReshardingRecipientService::RecipientStateMachine,
-                    ReshardingRecipientDocument>(opCtx, recipientDoc, true);
+                    ReshardingRecipientDocument>(opCtx, recipientDoc);
 
                 LOGV2(12092603,
                       "Initialized resharding recipient state machine via "

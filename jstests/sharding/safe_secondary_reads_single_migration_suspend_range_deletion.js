@@ -92,7 +92,6 @@ let testCases = {
     _configsvrUpdateZoneKeyRange: {skip: "primary only"},
     _dropConnectionsToMongot: {skip: "internal command"},
     _dropMirrorMaestroConnections: {skip: "internal command"},
-    _flushReshardingStateChange: {skip: "does not return user data"},
     _flushRoutingTableCacheUpdates: {skip: "does not return user data"},
     _flushRoutingTableCacheUpdatesWithWriteConcern: {skip: "does not return user data"},
     _getUserCacheGeneration: {skip: "does not return user data"},

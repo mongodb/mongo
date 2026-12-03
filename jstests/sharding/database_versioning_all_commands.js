@@ -1124,7 +1124,6 @@ const allTestCases = {
         _dropMirrorMaestroConnections: {skip: "TODO", conditional: true},
         _flushDatabaseCacheUpdates: {skip: "TODO"},
         _flushDatabaseCacheUpdatesWithWriteConcern: {skip: "TODO"},
-        _flushReshardingStateChange: {skip: "TODO"},
         _flushRoutingTableCacheUpdates: {skip: "TODO"},
         _flushRoutingTableCacheUpdatesWithWriteConcern: {skip: "TODO"},
         _getNextSessionMods: {skip: "TODO"},

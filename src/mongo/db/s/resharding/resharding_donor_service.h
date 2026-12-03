@@ -123,17 +123,14 @@ public:
         MongoProcessInterface::CurrentOpConnectionsMode connMode,
         MongoProcessInterface::CurrentOpSessionsMode sessionMode) noexcept override;
 
-    void onReshardingFieldsChanges(OperationContext* opCtx,
-                                   const TypeCollectionReshardingFields& reshardingFields);
-
     void onReadDuringCriticalSection();
     void onWriteDuringCriticalSection();
 
     /**
      * Fulfills the subset of donor promises that are driven by the coordinator advancing through
-     * its state machine. Shared entry point for command handlers and onReshardingFieldsChanges.
-     * Idempotent and cascading: invoking with a later state also fulfills promises associated with
-     * all earlier coordinator states.
+     * its state machine. Shared entry point for command handlers. Idempotent and cascading:
+     * invoking with a later state also fulfills promises associated with all earlier coordinator
+     * states.
      *
      * Promises fulfilled here:
      *   newState >= kApplying        -> _allRecipientsDoneCloning   (via _promises)

@@ -533,14 +533,7 @@ ExecutorFuture<ReshardingCoordinatorDocument> ReshardingCoordinator::_runUntilRe
                                otel::traces::span_names::
                                    kReshardingCoordinatorTellAllParticipantsReshardingReadyToCommit);
                            _notifyDonorsCriticalSectionStarted(executor);
-                           if (resharding::isEnabledWithPinnedVersion(
-                                   _forwardableOpMetadata,
-                                   resharding::
-                                       gFeatureFlagReshardingSkipCloningAndApplyingIfApplicable)) {
-                               _tellAllRecipientsCriticalSectionStarted(executor);
-                           } else {
-                               _tellAllRecipientsToRefresh(executor);
-                           }
+                           _tellAllRecipientsCriticalSectionStarted(executor);
                        }
                    })
                    .then([this, executor, telemetryCtx = telemetryCtx->clone()]() {
@@ -1055,11 +1048,8 @@ boost::optional<BSONObj> ReshardingCoordinator::reportForCurrentOp(
     MongoProcessInterface::CurrentOpSessionsMode) noexcept {
     auto obj = _metrics->reportForCurrentOp();
     BSONObjBuilder b(std::move(obj));
-    // TODO(SERVER-99655): Remove this try/catch once getVersionContextOrDefault() can no longer
-    // throw.
     try {
-        b.append("versionContext",
-                 resharding::getVersionContextOrDefault(_forwardableOpMetadata).toBSON());
+        b.append("versionContext", resharding::getVersionContext(_forwardableOpMetadata).toBSON());
     } catch (const DBException& ex) {
         LOGV2_DEBUG(13001303,
                     2,
@@ -2131,14 +2121,12 @@ void ReshardingCoordinator::_generateCommitNotificationForChangeStreams(
 
     // In case the recipient is running a legacy binary, swallow the error.
     try {
-        resharding::sendReshardingCommand(
-            opCtx,
-            _getNewSession(opCtx),
-            std::move(request),
-            _ctHolder->getStepdownToken(),
-            executor,
-            {notifierShard},
-            _coordinatorDoc.getCommonReshardingMetadata().getForwardableOpMetadata());
+        resharding::sendReshardingCommand(opCtx,
+                                          _getNewSession(opCtx),
+                                          std::move(request),
+                                          _ctHolder->getStepdownToken(),
+                                          executor,
+                                          {notifierShard});
     } catch (const ExceptionFor<ErrorCodes::UnsupportedShardingEventNotification>& e) {
         LOGV2_WARNING(7403100,
                       "Unable to generate op entry on reshardCollection commit",
@@ -2164,14 +2152,12 @@ void ReshardingCoordinator::_generatePlacementChangeNotificationForChangeStreams
 
     // In case the recipient is running a legacy binary, swallow the error.
     try {
-        resharding::sendReshardingCommand(
-            opCtx,
-            _getNewSession(opCtx),
-            std::move(request),
-            _ctHolder->getStepdownToken(),
-            executor,
-            {notifierShard},
-            _coordinatorDoc.getCommonReshardingMetadata().getForwardableOpMetadata());
+        resharding::sendReshardingCommand(opCtx,
+                                          _getNewSession(opCtx),
+                                          std::move(request),
+                                          _ctHolder->getStepdownToken(),
+                                          executor,
+                                          {notifierShard});
     } catch (const ExceptionFor<ErrorCodes::UnsupportedShardingEventNotification>& e) {
         tasserted(
             10674000,
@@ -2229,29 +2215,25 @@ ExecutorFuture<void> ReshardingCoordinator::_awaitAllParticipantShardsDone(
                 auto cmd = ShardsvrDropCollectionIfUUIDNotMatchingWithWriteConcernRequest(
                     nss, notMatchingThisUUID);
 
-                resharding::sendReshardingCommand(
-                    opCtx.get(),
-                    _getNewSession(opCtx.get()),
-                    cmd,
-                    _ctHolder->getStepdownToken(),
-                    executor,
-                    allShardIds,
-                    coordinatorDoc.getCommonReshardingMetadata().getForwardableOpMetadata());
+                resharding::sendReshardingCommand(opCtx.get(),
+                                                  _getNewSession(opCtx.get()),
+                                                  cmd,
+                                                  _ctHolder->getStepdownToken(),
+                                                  executor,
+                                                  allShardIds);
 
                 // Additionally, ensure that no more stale chunks are present on the authoritative
                 // shard catalog. At this point there are no users of the old chunks anymore, so
                 // this can be done outside of a critical section.
                 if (coordinatorDoc.getAuthoritativeMetadataAccessLevel() >=
                     ReshardingAuthoritativeMetadataAccessLevelEnum::kWritesAllowed) {
-                    resharding::tellAllShardsToCleanupStaleChunks(
-                        opCtx.get(),
-                        _getNewSession(opCtx.get()),
-                        allShardIds,
-                        coordinatorDoc.getSourceNss(),
-                        coordinatorDoc.getSourceUUID(),
-                        _ctHolder->getStepdownToken(),
-                        executor,
-                        coordinatorDoc.getCommonReshardingMetadata().getForwardableOpMetadata());
+                    resharding::tellAllShardsToCleanupStaleChunks(opCtx.get(),
+                                                                  _getNewSession(opCtx.get()),
+                                                                  allShardIds,
+                                                                  coordinatorDoc.getSourceNss(),
+                                                                  coordinatorDoc.getSourceUUID(),
+                                                                  _ctHolder->getStepdownToken(),
+                                                                  executor);
                 }
             }
 
@@ -2431,28 +2413,7 @@ void ReshardingCoordinator::_notifyDonorsCloningComplete(
         cmd,
         _ctHolder->getAbortToken(),
         executor,
-        resharding::extractShardIdsFromParticipantEntries(_coordinatorDoc.getDonorShards()),
-        _coordinatorDoc.getCommonReshardingMetadata().getForwardableOpMetadata());
-}
-
-void ReshardingCoordinator::_tellAllRecipientsToRefresh(
-    const std::shared_ptr<executor::ScopedTaskExecutor>& executor) {
-    // Refresh the temporary namespace if the coordinator is in a state prior to 'kCommitting'.
-    // A refresh of recipients while in 'kCommitting' should be accompanied by a refresh of
-    // all participants for the original namespace to ensure correctness.
-    const bool isCommitting = _coordinatorDoc.getState() >= CoordinatorStateEnum::kCommitting;
-    const auto nssToRefresh =
-        isCommitting ? _coordinatorDoc.getSourceNss() : _coordinatorDoc.getTempReshardingNss();
-    auto token = isCommitting ? _ctHolder->getStepdownToken() : _ctHolder->getAbortToken();
-
-    auto opCtx = _makeOperationContext();
-    _reshardingCoordinatorExternalState->tellAllRecipientsToRefresh(
-        opCtx.get(),
-        nssToRefresh,
-        _coordinatorDoc.getReshardingUUID(),
-        _coordinatorDoc.getRecipientShards(),
-        **executor,
-        std::move(token));
+        resharding::extractShardIdsFromParticipantEntries(_coordinatorDoc.getDonorShards()));
 }
 
 void ReshardingCoordinator::_notifyDonorsCriticalSectionStarted(
@@ -2465,8 +2426,7 @@ void ReshardingCoordinator::_notifyDonorsCriticalSectionStarted(
         cmd,
         _ctHolder->getAbortToken(),
         executor,
-        resharding::extractShardIdsFromParticipantEntries(_coordinatorDoc.getDonorShards()),
-        _coordinatorDoc.getCommonReshardingMetadata().getForwardableOpMetadata());
+        resharding::extractShardIdsFromParticipantEntries(_coordinatorDoc.getDonorShards()));
 }
 
 void ReshardingCoordinator::_tellAllDonorsToStartChangeStreamsMonitor(

@@ -62,7 +62,6 @@
 #include "mongo/s/analyze_shard_key_documents_gen.h"
 #include "mongo/s/request_types/abort_reshard_collection_gen.h"
 #include "mongo/s/request_types/commit_reshard_collection_gen.h"
-#include "mongo/s/request_types/flush_resharding_state_change_gen.h"
 #include "mongo/s/request_types/update_zone_key_range_gen.h"
 #include "mongo/s/resharding/common_types_gen.h"
 #include "mongo/s/resharding/resharding_coordinator_service_conflicting_op_in_progress_info.h"
@@ -333,19 +332,6 @@ void removeChunkAndTagsDocs(OperationContext* opCtx,
                                                          tagsQuery,
                                                          resharding::kMajorityWriteConcern,
                                                          tagDeleteOperationHint));
-}
-
-std::shared_ptr<async_rpc::AsyncRPCOptions<_flushReshardingStateChange>>
-createFlushReshardingStateChangeOptions(const NamespaceString& nss,
-                                        const UUID& reshardingUUID,
-                                        const std::shared_ptr<executor::TaskExecutor>& exec,
-                                        CancellationToken token) {
-    _flushReshardingStateChange cmd(nss);
-    cmd.setDbName(DatabaseName::kAdmin);
-    cmd.setReshardingUUID(reshardingUUID);
-    auto opts =
-        std::make_shared<async_rpc::AsyncRPCOptions<_flushReshardingStateChange>>(exec, token, cmd);
-    return opts;
 }
 
 }  // namespace
@@ -941,19 +927,6 @@ void executeMetadataChangesInTxn(
         NamespaceString::kConfigReshardingOperationsNamespace,
         std::move(changeMetadataFunc),
         ShardingCatalogClient::writeConcernLocalHavingUpstreamWaiter());
-}
-
-void sendFlushReshardingStateChangeToShards(OperationContext* opCtx,
-                                            const NamespaceString& nss,
-                                            const UUID& reshardingUUID,
-                                            const std::vector<ShardId>& shardIds,
-                                            const std::shared_ptr<executor::TaskExecutor>& executor,
-                                            CancellationToken token) {
-    auto opts = createFlushReshardingStateChangeOptions(nss, reshardingUUID, executor, token);
-    generic_argument_util::setMajorityWriteConcern(opts->cmd, &resharding::kMajorityWriteConcern);
-    opts->cmd.setDbName(DatabaseName::kAdmin);
-
-    sendCommandToShards(opCtx, opts, {shardIds.begin(), shardIds.end()});
 }
 
 ShardOwnership computeRecipientChunkOwnership(OperationContext* opCtx,

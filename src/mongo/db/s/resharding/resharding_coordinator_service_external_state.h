@@ -45,14 +45,6 @@ public:
 
     bool getIsUnsplittable(OperationContext* opCtx, const NamespaceString& nss);
 
-    virtual void tellAllRecipientsToRefresh(
-        OperationContext* opCtx,
-        const NamespaceString& nssToRefresh,
-        const UUID& reshardingUUID,
-        const std::vector<mongo::RecipientShardEntry>& recipientShards,
-        const std::shared_ptr<executor::TaskExecutor>& executor,
-        CancellationToken token) = 0;
-
     /**
      * Returns a map from each donor shard id to the number of documents copied from that donor
      * shard by performing at snapshot read at the clone timestamp on that shard. 'shardVersions'
@@ -152,13 +144,6 @@ public:
 
     bool searchIndexExistsForCollection(OperationContext* opCtx,
                                         const NamespaceString& nss) override;
-
-    void tellAllRecipientsToRefresh(OperationContext* opCtx,
-                                    const NamespaceString& nssToRefresh,
-                                    const UUID& reshardingUUID,
-                                    const std::vector<mongo::RecipientShardEntry>& recipientShards,
-                                    const std::shared_ptr<executor::TaskExecutor>& executor,
-                                    CancellationToken token) override;
 
     std::map<ShardId, int64_t> getDocumentsToCopyFromDonors(
         OperationContext* opCtx,

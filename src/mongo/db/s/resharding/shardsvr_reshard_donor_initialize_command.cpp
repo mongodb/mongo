@@ -78,8 +78,7 @@ public:
 
                 resharding::createReshardingStateMachine<ReshardingDonorService,
                                                          ReshardingDonorService::DonorStateMachine,
-                                                         ReshardingDonorDocument>(
-                    opCtx, donorDoc, true);
+                                                         ReshardingDonorDocument>(opCtx, donorDoc);
 
                 LOGV2(12092601,
                       "Initialized resharding donor state machine via "

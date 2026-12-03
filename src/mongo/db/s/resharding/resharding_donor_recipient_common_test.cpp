@@ -41,6 +41,7 @@
 #include "mongo/executor/task_executor_pool.h"
 #include "mongo/logv2/log.h"
 #include "mongo/s/resharding/common_types_gen.h"
+#include "mongo/s/resharding/type_collection_fields_gen.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
@@ -49,6 +50,7 @@
 
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -57,7 +59,6 @@
 #include <boost/none.hpp>
 #include <boost/optional.hpp>
 #include <boost/optional/optional.hpp>
-#include <fmt/format.h>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kTest
 
@@ -108,21 +109,6 @@ protected:
                                    kExistingUUID,
                                    kExistingTimestamp,
                                    kOriginalEpoch,
-                                   shardThatChunkExistsOn,
-                                   primaryShard ? *primaryShard : kThisShard.getShardId());
-    }
-
-    CollectionMetadata makeShardedMetadataForTemporaryReshardingCollection(
-        OperationContext* opCtx,
-        const ShardId& shardThatChunkExistsOn,
-        const boost::optional<ShardId>& primaryShard = boost::none) {
-        return makeShardedMetadata(opCtx,
-                                   kTemporaryReshardingNss,
-                                   kReshardingKey,
-                                   kReshardingKeyPattern,
-                                   kReshardingUUID,
-                                   kReshardingTimestamp,
-                                   kReshardingEpoch,
                                    shardThatChunkExistsOn,
                                    primaryShard ? *primaryShard : kThisShard.getShardId());
     }
@@ -211,115 +197,6 @@ protected:
         return doc;
     }
 
-    ReshardingFields createCommonReshardingFields(const UUID& reshardingUUID,
-                                                  CoordinatorStateEnum state) {
-        auto fields = ReshardingFields(reshardingUUID);
-        fields.setState(state);
-        return fields;
-    };
-
-    void appendDonorFieldsToReshardingFields(ReshardingFields& fields,
-                                             const BSONObj& reshardingKey) {
-        std::vector<ShardId> donorShardIds;
-        for (const auto& shard : kShards) {
-            donorShardIds.emplace_back(shard.getShardId());
-        }
-
-        fields.setDonorFields(
-            TypeCollectionDonorFields(kTemporaryReshardingNss, reshardingKey, donorShardIds));
-    }
-
-    void appendRecipientFieldsToReshardingFields(
-        ReshardingFields& fields,
-        const std::vector<DonorShardFetchTimestamp> donorShards,
-        const UUID& existingUUID,
-        const NamespaceString& originalNss,
-        const boost::optional<Timestamp>& cloneTimestamp = boost::none) {
-        auto recipientFields =
-            TypeCollectionRecipientFields(donorShards, existingUUID, originalNss, 5000);
-        resharding::emplaceCloneTimestampIfExists(recipientFields, cloneTimestamp);
-        fields.setRecipientFields(std::move(recipientFields));
-    }
-
-    template <class ReshardingDocument>
-    void assertCommonDocFieldsMatchReshardingFields(const NamespaceString& nss,
-                                                    const UUID& reshardingUUID,
-                                                    const UUID& existingUUID,
-                                                    const BSONObj& reshardingKey,
-                                                    bool performVerification,
-                                                    const ReshardingDocument& reshardingDoc) {
-        ASSERT_EQ(reshardingDoc.getReshardingUUID(), reshardingUUID);
-        ASSERT_EQ(reshardingDoc.getSourceNss(), nss);
-        ASSERT_EQ(reshardingDoc.getSourceUUID(), existingUUID);
-        ASSERT_BSONOBJ_EQ(reshardingDoc.getReshardingKey().toBSON(), reshardingKey);
-        ASSERT_EQ(reshardingDoc.getPerformVerification(), performVerification);
-    }
-
-    void assertDonorDocMatchesReshardingFields(const NamespaceString& nss,
-                                               const UUID& existingUUID,
-                                               const ReshardingFields& reshardingFields,
-                                               const ReshardingDonorDocument& donorDoc) {
-        assertCommonDocFieldsMatchReshardingFields<ReshardingDonorDocument>(
-            nss,
-            reshardingFields.getReshardingUUID(),
-            existingUUID,
-            reshardingFields.getDonorFields()->getReshardingKey().toBSON(),
-            reshardingFields.getPerformVerification(),
-            donorDoc);
-        ASSERT(donorDoc.getMutableState().getState() == DonorStateEnum::kPreparingToDonate);
-        ASSERT(donorDoc.getMutableState().getMinFetchTimestamp() == boost::none);
-        if (reshardingFields.getTelemetryContext()) {
-            ASSERT_TRUE(donorDoc.getTelemetryContext().has_value());
-            ASSERT_BSONOBJ_EQ(*donorDoc.getTelemetryContext(),
-                              *reshardingFields.getTelemetryContext());
-        }
-    }
-
-    void assertRecipientDocMatchesReshardingFields(
-        const CollectionMetadata& metadata,
-        const ReshardingFields& reshardingFields,
-        const ReshardingRecipientDocument& recipientDoc) {
-        assertCommonDocFieldsMatchReshardingFields<ReshardingRecipientDocument>(
-            reshardingFields.getRecipientFields()->getSourceNss(),
-            reshardingFields.getReshardingUUID(),
-            reshardingFields.getRecipientFields()->getSourceUUID(),
-            metadata.getShardKeyPattern().toBSON(),
-            reshardingFields.getPerformVerification(),
-            recipientDoc);
-
-        ASSERT(recipientDoc.getMutableState().getState() ==
-               RecipientStateEnum::kAwaitingFetchTimestamp);
-        ASSERT(!recipientDoc.getCloneTimestamp());
-
-        if (reshardingFields.getTelemetryContext()) {
-            ASSERT_TRUE(recipientDoc.getTelemetryContext().has_value());
-            ASSERT_BSONOBJ_EQ(*recipientDoc.getTelemetryContext(),
-                              *reshardingFields.getTelemetryContext());
-        }
-
-        const auto donorShards = reshardingFields.getRecipientFields()->getDonorShards();
-        std::map<ShardId, DonorShardFetchTimestamp> donorShardMap;
-        for (const auto& donor : donorShards) {
-            donorShardMap.emplace(donor.getShardId(), donor);
-        }
-
-        for (const auto& donorShardFromRecipientDoc : recipientDoc.getDonorShards()) {
-            auto donorIter = donorShardMap.find(donorShardFromRecipientDoc.getShardId());
-            ASSERT(donorIter != donorShardMap.end());
-            ASSERT_EQ(donorIter->second.getMinFetchTimestamp().has_value(),
-                      donorShardFromRecipientDoc.getMinFetchTimestamp().has_value());
-
-            if (donorIter->second.getMinFetchTimestamp()) {
-                ASSERT_EQ(*donorIter->second.getMinFetchTimestamp(),
-                          *donorShardFromRecipientDoc.getMinFetchTimestamp());
-            }
-
-            donorShardMap.erase(donorShardFromRecipientDoc.getShardId());
-        }
-
-        ASSERT(donorShardMap.empty());
-    }
-
     void addFilteringMetadata(OperationContext* opCtx, NamespaceString sourceNss, ShardId shardId) {
         const auto metadata{makeShardedMetadataForOriginalCollection(opCtx, shardId)};
         ScopedSetShardRole scopedSetShardRole{
@@ -339,61 +216,6 @@ private:
         donorFetchTimestamp.setMinFetchTimestamp(fetchTimestamp);
         return donorFetchTimestamp;
     }
-};
-
-struct DonorFieldsValidator {
-    void validate(ReshardingDonorDocument doc) {
-        // 'performVerification' should only be set if it is specified.
-        if (performVerification) {
-            ASSERT_EQ(doc.getPerformVerification(), *performVerification);
-        } else {
-            ASSERT_FALSE(doc.getPerformVerification().has_value());
-            ASSERT_EQ(doc.getPerformVerification(), false);
-        }
-    }
-
-    boost::optional<bool> performVerification;
-};
-
-struct RecipientFieldsValidator {
-    void validate(ReshardingRecipientDocument doc) {
-        // 'skipCloningAndApplying' should only be set if it is true.
-        if (skipCloningAndApplying) {
-            ASSERT_EQ(doc.getSkipCloningAndApplying(), skipCloningAndApplying);
-        } else {
-            ASSERT_FALSE(doc.getSkipCloningAndApplying().has_value());
-            ASSERT_EQ(doc.getSkipCloningAndApplying(), false);
-        }
-
-        // 'skipCloning' should only be set if it is true.
-        if (skipCloning) {
-            ASSERT_EQ(doc.getSkipCloning(), skipCloning);
-        } else {
-            ASSERT_FALSE(doc.getSkipCloning().has_value());
-            ASSERT_EQ(doc.getSkipCloning(), false);
-        }
-
-        // 'storeOplogFetcherProgress' should only be set if it is true.
-        if (storeOplogFetcherProgress) {
-            ASSERT_EQ(doc.getStoreOplogFetcherProgress(), storeOplogFetcherProgress);
-        } else {
-            ASSERT_FALSE(doc.getStoreOplogFetcherProgress().has_value());
-            ASSERT_EQ(doc.getStoreOplogFetcherProgress(), false);
-        }
-        // 'performVerification' should only be set if it is specified.
-        if (performVerification) {
-            ASSERT_EQ(doc.getPerformVerification(), *performVerification);
-        } else {
-            ASSERT_FALSE(doc.getPerformVerification().has_value());
-            ASSERT_EQ(doc.getPerformVerification(), false);
-        }
-    }
-
-    bool skipCloningAndApplying{false};
-    bool skipCloning{false};
-    // featureFlagReshardingStoreOplogFetcherProgress defaults to true.
-    bool storeOplogFetcherProgress = true;
-    boost::optional<bool> performVerification;
 };
 
 /**
@@ -451,177 +273,12 @@ public:
         _primaryOnlyServiceRegistry->onStepUpComplete(operationContext(), _term);
     }
 
-    void testProcessDonorFields(
-        const ShardId& shardThatChunkExistsOn,
-        const ShardId& primaryShard,
-        boost::optional<bool> performVerification,
-        bool expectDonorStateMachine,
-        boost::optional<DonorFieldsValidator> fieldsValidator = boost::none) {
-        ASSERT(!expectDonorStateMachine || fieldsValidator.has_value());
-        OperationContext* opCtx = operationContext();
-
-        auto temporaryCollMetadata =
-            makeShardedMetadataForOriginalCollection(opCtx, shardThatChunkExistsOn, primaryShard);
-        ScopedSetShardRole scopedSetShardRole{
-            opCtx,
-            kOriginalNss,
-            ShardVersionFactory::make(temporaryCollMetadata) /* shardVersion */,
-            boost::none /* databaseVersion */};
-
-        auto reshardingFields =
-            createCommonReshardingFields(kReshardingUUID, CoordinatorStateEnum::kPreparingToDonate);
-        if (performVerification) {
-            reshardingFields.setPerformVerification(*performVerification);
-        }
-        appendDonorFieldsToReshardingFields(reshardingFields, kReshardingKeyPattern);
-
-        resharding::processReshardingFieldsForCollection(
-            opCtx, kOriginalNss, temporaryCollMetadata, reshardingFields);
-
-        auto donorStateMachine =
-            resharding::tryGetReshardingStateMachine<ReshardingDonorService,
-                                                     ReshardingDonorService::DonorStateMachine,
-                                                     ReshardingDonorDocument>(opCtx,
-                                                                              kReshardingUUID);
-
-        if (expectDonorStateMachine) {
-            ASSERT(donorStateMachine != boost::none);
-            auto donorDoc = getPersistedDonorDocument(opCtx, kReshardingUUID);
-            fieldsValidator->validate(donorDoc);
-        } else {
-            ASSERT(donorStateMachine == boost::none);
-        }
-    }
-
-    void testProcessRecipientFields(
-        const ShardId& shardThatChunkExistsOn,
-        const ShardId& primaryShard,
-        boost::optional<bool> performVerification,
-        bool expectRecipientStateMachine,
-        boost::optional<RecipientFieldsValidator> fieldsValidator = boost::none) {
-        ASSERT(!expectRecipientStateMachine || fieldsValidator.has_value());
-        OperationContext* opCtx = operationContext();
-
-        auto originalCollMetadata =
-            makeShardedMetadataForOriginalCollection(opCtx, shardThatChunkExistsOn, primaryShard);
-
-        auto temporaryCollMetadata = makeShardedMetadataForTemporaryReshardingCollection(
-            opCtx, shardThatChunkExistsOn, primaryShard);
-
-        ScopedSetShardRole scopedSetShardRole{
-            opCtx,
-            kTemporaryReshardingNss,
-            ShardVersionFactory::make(temporaryCollMetadata) /* shardVersion */,
-            boost::none /* databaseVersion */};
-
-        auto reshardingFields =
-            createCommonReshardingFields(kReshardingUUID, CoordinatorStateEnum::kPreparingToDonate);
-        if (performVerification) {
-            reshardingFields.setPerformVerification(*performVerification);
-        }
-        appendRecipientFieldsToReshardingFields(
-            reshardingFields, kShards, kExistingUUID, kOriginalNss);
-
-        resharding::processReshardingFieldsForCollection(
-            opCtx, kTemporaryReshardingNss, temporaryCollMetadata, reshardingFields);
-
-        auto recipientStateMachine = resharding::tryGetReshardingStateMachine<
-            ReshardingRecipientService,
-            ReshardingRecipientService::RecipientStateMachine,
-            ReshardingRecipientDocument>(opCtx, kReshardingUUID);
-
-        if (expectRecipientStateMachine) {
-            ASSERT(recipientStateMachine != boost::none);
-
-            // Make the recipient transition to the "cloning" state and check its cloning metrics.
-            reshardingFields.setState(mongo::CoordinatorStateEnum::kCloning);
-            reshardingFields.getRecipientFields()->setCloneTimestamp(_minFetchTimestamp);
-            reshardingFields.getRecipientFields()->setApproxBytesToCopy(_approxBytesToCopy);
-            reshardingFields.getRecipientFields()->setApproxDocumentsToCopy(_approxDocumentsToCopy);
-            resharding::processReshardingFieldsForCollection(
-                opCtx, kTemporaryReshardingNss, temporaryCollMetadata, reshardingFields);
-
-            // The shard version refresh above does not initiate cloning; the coordinator drives it
-            // directly.
-            ASSERT_FALSE(getPersistedRecipientDocument(opCtx, kReshardingUUID).getCloneTimestamp());
-            (*recipientStateMachine)
-                ->onCoordinatorStateAdvanced(
-                    CoordinatorStateEnum::kCloning,
-                    ReshardingRecipientService::RecipientStateMachine::CloneDetails{
-                        _minFetchTimestamp,
-                        _approxDocumentsToCopy,
-                        _approxBytesToCopy,
-                        reshardingFields.getRecipientFields()->getDonorShards()});
-
-            bool noChunksToCopy = shardThatChunkExistsOn != kThisShard.getShardId();
-            while (true) {
-                auto recipientDoc = getPersistedRecipientDocument(opCtx, kReshardingUUID);
-                fieldsValidator->validate(recipientDoc);
-                if (!recipientDoc.getCloneTimestamp()) {
-                    opCtx->sleepFor(Milliseconds{10});
-                    continue;
-                }
-                auto metrics = recipientDoc.getMetrics();
-                ASSERT_EQ(*metrics->getApproxBytesToCopy(),
-                          noChunksToCopy ? 0 : _approxBytesToCopy);
-                ASSERT_EQ(*metrics->getApproxDocumentsToCopy(),
-                          noChunksToCopy ? 0 : _approxDocumentsToCopy);
-                break;
-            }
-            // Schedule a dummy response to the find command against config.shards from the
-            // shard registry to avoid a hang.
-            onCommand([&](const executor::RemoteCommandRequest& request) {
-                ASSERT_EQ(request.dbname, DatabaseName::kConfig);
-                auto firstElement = request.cmdObj.firstElement();
-                ASSERT_EQ(firstElement.fieldNameStringData(), "find");
-                ASSERT_EQ(firstElement.str(), "shards");
-                return BSONObj();
-            });
-        } else {
-            ASSERT(recipientStateMachine == boost::none);
-        }
-    }
-
-protected:
-    ReshardingDonorDocument getPersistedDonorDocument(OperationContext* opCtx,
-                                                      UUID reshardingUUID) {
-        boost::optional<ReshardingDonorDocument> persistedDonorDocument;
-        PersistentTaskStore<ReshardingDonorDocument> store(
-            NamespaceString::kDonorReshardingOperationsNamespace);
-        store.forEach(opCtx,
-                      BSON(ReshardingDonorDocument::kReshardingUUIDFieldName << reshardingUUID),
-                      [&](const auto& DonorDocument) {
-                          persistedDonorDocument.emplace(DonorDocument);
-                          return false;
-                      });
-        ASSERT(persistedDonorDocument);
-        return persistedDonorDocument.get();
-    }
-
-    ReshardingRecipientDocument getPersistedRecipientDocument(OperationContext* opCtx,
-                                                              UUID reshardingUUID) {
-        boost::optional<ReshardingRecipientDocument> persistedRecipientDocument;
-        PersistentTaskStore<ReshardingRecipientDocument> store(
-            NamespaceString::kRecipientReshardingOperationsNamespace);
-        store.forEach(opCtx,
-                      BSON(ReshardingRecipientDocument::kReshardingUUIDFieldName << reshardingUUID),
-                      [&](const auto& recipientDocument) {
-                          persistedRecipientDocument.emplace(recipientDocument);
-                          return false;
-                      });
-        ASSERT(persistedRecipientDocument);
-        return persistedRecipientDocument.get();
-    }
-
     repl::PrimaryOnlyServiceRegistry* _primaryOnlyServiceRegistry;
     long long _term = 0;
-    Timestamp _minFetchTimestamp{100, 1};
-    long _approxBytesToCopy = 10000;
-    long _approxDocumentsToCopy = 100;
 };
 
 TEST_F(ReshardingDonorRecipientCommonInternalsTest, PerformVerificationDefaultReshardingFields) {
-    ReshardingFields reshardingFields;
+    TypeCollectionReshardingFields reshardingFields;
     // The default should be false since the absence of this field implies that the cluster might
     // contain nodes that do not support verification.
     ASSERT_EQ(reshardingFields.getPerformVerification(), false);
@@ -648,303 +305,6 @@ TEST_F(ReshardingDonorRecipientCommonInternalsTest,
     // The default should be false since the absence of this field implies that the cluster might
     // contain nodes that do not support verification.
     ASSERT_EQ(doc.getPerformVerification(), false);
-}
-
-TEST_F(ReshardingDonorRecipientCommonInternalsTest, ConstructDonorDocumentFromReshardingFields) {
-    OperationContext* opCtx = operationContext();
-    auto metadata = makeShardedMetadataForOriginalCollection(opCtx, kThisShard.getShardId());
-    ScopedSetShardRole scopedSetShardRole{opCtx,
-                                          kOriginalNss,
-                                          ShardVersionFactory::make(metadata) /* shardVersion */,
-                                          boost::none /* databaseVersion */};
-
-    for (bool performVerification : {true, false}) {
-        for (bool enableVerification : {true, false}) {
-            LOGV2(9849100,
-                  "Running case",
-                  "test"_attr = unittest::getTestName(),
-                  "performVerification"_attr = performVerification,
-                  "enableVerification"_attr = enableVerification);
-
-            unittest::ServerParameterGuard verificationFeatureFlagController(
-                "featureFlagReshardingVerification", enableVerification);
-            unittest::ServerParameterGuard documentVerificationController(
-                "reshardingDocumentVerification", true);
-
-            auto reshardingFields = createCommonReshardingFields(
-                kReshardingUUID, CoordinatorStateEnum::kPreparingToDonate);
-            reshardingFields.setPerformVerification(performVerification);
-
-            appendDonorFieldsToReshardingFields(reshardingFields, kReshardingKeyPattern);
-            if (performVerification && !enableVerification) {
-                ASSERT_THROWS_CODE(resharding::constructDonorDocumentFromReshardingFields(
-                                       VersionContext::getDecoration(opCtx),
-                                       kOriginalNss,
-                                       metadata,
-                                       reshardingFields),
-                                   DBException,
-                                   ErrorCodes::InvalidOptions);
-                continue;
-            }
-            auto donorDoc = resharding::constructDonorDocumentFromReshardingFields(
-                VersionContext::getDecoration(opCtx), kOriginalNss, metadata, reshardingFields);
-            assertDonorDocMatchesReshardingFields(
-                kOriginalNss, kExistingUUID, reshardingFields, donorDoc);
-        }
-    }
-}
-
-TEST_F(ReshardingDonorRecipientCommonInternalsTest,
-       ConstructRecipientDocumentFromReshardingFields) {
-    OperationContext* opCtx = operationContext();
-    auto metadata =
-        makeShardedMetadataForTemporaryReshardingCollection(opCtx, kThisShard.getShardId());
-    ScopedSetShardRole scopedSetShardRole{opCtx,
-                                          kTemporaryReshardingNss,
-                                          ShardVersionFactory::make(metadata) /* shardVersion */,
-                                          boost::none /* databaseVersion */};
-
-    for (bool performVerification : {true, false}) {
-        for (bool enableVerification : {true, false}) {
-            LOGV2(9849101,
-                  "Running case",
-                  "test"_attr = unittest::getTestName(),
-                  "performVerification"_attr = performVerification,
-                  "enableVerification"_attr = enableVerification);
-
-            unittest::ServerParameterGuard verificationFeatureFlagController(
-                "featureFlagReshardingVerification", enableVerification);
-            unittest::ServerParameterGuard documentVerificationController(
-                "reshardingDocumentVerification", true);
-
-            auto reshardingFields = createCommonReshardingFields(
-                kReshardingUUID, CoordinatorStateEnum::kPreparingToDonate);
-            reshardingFields.setPerformVerification(performVerification);
-
-            appendRecipientFieldsToReshardingFields(
-                reshardingFields, kShards, kExistingUUID, kOriginalNss);
-            if (performVerification && !enableVerification) {
-                ASSERT_THROWS_CODE(resharding::constructRecipientDocumentFromReshardingFields(
-                                       VersionContext::getDecoration(opCtx),
-                                       kTemporaryReshardingNss,
-                                       metadata,
-                                       reshardingFields),
-                                   DBException,
-                                   ErrorCodes::InvalidOptions);
-                continue;
-            }
-            auto recipientDoc = resharding::constructRecipientDocumentFromReshardingFields(
-                VersionContext::getDecoration(opCtx),
-                kTemporaryReshardingNss,
-                metadata,
-                reshardingFields);
-            assertRecipientDocMatchesReshardingFields(metadata, reshardingFields, recipientDoc);
-        }
-    }
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest, CreateDonorServiceInstance) {
-    OperationContext* opCtx = operationContext();
-    auto metadata = makeShardedMetadataForOriginalCollection(opCtx, kThisShard.getShardId());
-    ScopedSetShardRole scopedSetShardRole{opCtx,
-                                          kOriginalNss,
-                                          ShardVersionFactory::make(metadata) /* shardVersion */,
-                                          boost::none /* databaseVersion */};
-
-    auto reshardingFields =
-        createCommonReshardingFields(kReshardingUUID, CoordinatorStateEnum::kPreparingToDonate);
-    appendDonorFieldsToReshardingFields(reshardingFields, kReshardingKeyPattern);
-
-    resharding::processReshardingFieldsForCollection(
-        opCtx, kOriginalNss, metadata, reshardingFields);
-
-    auto donorStateMachine =
-        resharding::tryGetReshardingStateMachine<ReshardingDonorService,
-                                                 ReshardingDonorService::DonorStateMachine,
-                                                 ReshardingDonorDocument>(opCtx, kReshardingUUID);
-
-    ASSERT(donorStateMachine != boost::none);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest, CreateRecipientServiceInstance) {
-    OperationContext* opCtx = operationContext();
-    auto metadata =
-        makeShardedMetadataForTemporaryReshardingCollection(opCtx, kThisShard.getShardId());
-    ScopedSetShardRole scopedSetShardRole{opCtx,
-                                          kTemporaryReshardingNss,
-                                          ShardVersionFactory::make(metadata) /* shardVersion */,
-                                          boost::none /* databaseVersion */};
-
-    auto reshardingFields =
-        createCommonReshardingFields(kReshardingUUID, CoordinatorStateEnum::kPreparingToDonate);
-    appendRecipientFieldsToReshardingFields(reshardingFields, kShards, kExistingUUID, kOriginalNss);
-
-    resharding::processReshardingFieldsForCollection(
-        opCtx, kTemporaryReshardingNss, metadata, reshardingFields);
-
-    auto recipientStateMachine =
-        resharding::tryGetReshardingStateMachine<ReshardingRecipientService,
-                                                 ReshardingRecipientService::RecipientStateMachine,
-                                                 ReshardingRecipientDocument>(opCtx,
-                                                                              kReshardingUUID);
-
-    ASSERT(recipientStateMachine != boost::none);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       CreateDonorServiceInstanceWithIncorrectCoordinatorState) {
-    OperationContext* opCtx = operationContext();
-    auto metadata = makeShardedMetadataForOriginalCollection(opCtx, kThisShard.getShardId());
-    ScopedSetShardRole scopedSetShardRole{opCtx,
-                                          kOriginalNss,
-                                          ShardVersionFactory::make(metadata) /* shardVersion */,
-                                          boost::none /* databaseVersion */};
-
-    auto reshardingFields =
-        createCommonReshardingFields(kReshardingUUID, CoordinatorStateEnum::kCommitting);
-    appendDonorFieldsToReshardingFields(reshardingFields, kReshardingKeyPattern);
-
-    auto donorStateMachine =
-        resharding::tryGetReshardingStateMachine<ReshardingDonorService,
-                                                 ReshardingDonorService::DonorStateMachine,
-                                                 ReshardingDonorDocument>(opCtx, kReshardingUUID);
-    ASSERT(donorStateMachine == boost::none);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       CreateRecipientServiceInstanceWithIncorrectCoordinatorState) {
-    OperationContext* opCtx = operationContext();
-    auto metadata =
-        makeShardedMetadataForTemporaryReshardingCollection(opCtx, kThisShard.getShardId());
-    ScopedSetShardRole scopedSetShardRole{opCtx,
-                                          kTemporaryReshardingNss,
-                                          ShardVersionFactory::make(metadata) /* shardVersion */,
-                                          boost::none /* databaseVersion */};
-
-    auto reshardingFields =
-        createCommonReshardingFields(kReshardingUUID, CoordinatorStateEnum::kCommitting);
-    appendRecipientFieldsToReshardingFields(
-        reshardingFields, kShards, kExistingUUID, kOriginalNss, kCloneTimestamp);
-
-    ASSERT_THROWS_CODE(resharding::processReshardingFieldsForCollection(
-                           opCtx, kTemporaryReshardingNss, metadata, reshardingFields),
-                       DBException,
-                       5274202);
-
-    auto recipientStateMachine =
-        resharding::tryGetReshardingStateMachine<ReshardingRecipientService,
-                                                 ReshardingRecipientService::RecipientStateMachine,
-                                                 ReshardingRecipientDocument>(opCtx,
-                                                                              kReshardingUUID);
-
-    ASSERT(recipientStateMachine == boost::none);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       ProcessDonorFieldsWhenShardDoesNotOwnAnyChunks_NotPrimaryShard) {
-    testProcessDonorFields(/*shardThatChunkExistsOn=*/kOtherShard.getShardId(),
-                           /*primaryShard=*/kOtherShard.getShardId(),
-                           /*performVerification=*/boost::none,
-                           /*expectDonorStateMachine=*/false);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       ProcessDonorFieldsWhenShardDoesNotOwnAnyChunks_PrimaryShard) {
-    testProcessDonorFields(/*shardThatChunkExistsOn=*/kOtherShard.getShardId(),
-                           /*primaryShard=*/kThisShard.getShardId(),
-                           /*performVerification=*/boost::none,
-                           /*expectDonorStateMachine=*/false);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       ProcessDonorFieldsPerformVerificationUnspecified_FeatureFlagEnabled) {
-    unittest::ServerParameterGuard verificationFeatureFlagController(
-        "featureFlagReshardingVerification", true);
-    auto performVerification = boost::none;
-
-    testProcessDonorFields(/*shardThatChunkExistsOn=*/kThisShard.getShardId(),
-                           /*primaryShard=*/kOtherShard.getShardId(),
-                           performVerification,
-                           /*expectDonorStateMachine=*/true,
-                           DonorFieldsValidator{});
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       ProcessDonorFieldsPerformVerificationUnspecified_FeatureFlagDisabled) {
-    unittest::ServerParameterGuard verificationFeatureFlagController(
-        "featureFlagReshardingVerification", false);
-    auto performVerification = boost::none;
-
-    testProcessDonorFields(/*shardThatChunkExistsOn=*/kThisShard.getShardId(),
-                           /*primaryShard=*/kOtherShard.getShardId(),
-                           performVerification,
-                           /*expectDonorStateMachine=*/true,
-                           DonorFieldsValidator{});
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest, ProcessDonorFieldsNotPerformVerification) {
-    bool performVerification = false;
-
-    testProcessDonorFields(/*shardThatChunkExistsOn=*/kThisShard.getShardId(),
-                           /*primaryShard=*/kOtherShard.getShardId(),
-                           performVerification,
-                           /*expectDonorStateMachine=*/true,
-                           DonorFieldsValidator{.performVerification = performVerification});
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       ProcessDonorFieldsPerformVerification_FeatureFlagDisabled) {
-    unittest::ServerParameterGuard verificationFeatureFlagController(
-        "featureFlagReshardingVerification", false);
-    bool performVerification = true;
-
-    ASSERT_THROWS_CODE(testProcessDonorFields(/*shardThatChunkExistsOn=*/kThisShard.getShardId(),
-                                              /*primaryShard=*/kOtherShard.getShardId(),
-                                              performVerification,
-                                              /*expectDonorStateMachine=*/false),
-                       DBException,
-                       ErrorCodes::InvalidOptions);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       ProcessRecipientFieldsWhenShardDoesNotOwnAnyChunks_NotPrimaryShard) {
-    testProcessRecipientFields(/*shardThatChunkExistsOn=*/kOtherShard.getShardId(),
-                               /*primaryShard=*/kOtherShard.getShardId(),
-                               /*performVerification=*/boost::none,
-                               /*expectRecipientStateMachine=*/false);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       ProcessRecipientFieldsPerformVerification_FeatureFlagDisabled) {
-    unittest::ServerParameterGuard verificationFeatureFlagController(
-        "featureFlagReshardingVerification", false);
-    bool performVerification = true;
-
-    ASSERT_THROWS_CODE(
-        testProcessRecipientFields(/*shardThatChunkExistsOn=*/kThisShard.getShardId(),
-                                   /*primaryShard=*/kOtherShard.getShardId(),
-                                   performVerification,
-                                   /*expectRecipientStateMachine=*/false),
-        DBException,
-        ErrorCodes::InvalidOptions);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest, ProcessReshardingFieldsWithoutDonorOrRecipientFields) {
-    OperationContext* opCtx = operationContext();
-    auto metadata =
-        makeShardedMetadataForTemporaryReshardingCollection(opCtx, kThisShard.getShardId());
-    ScopedSetShardRole scopedSetShardRole{opCtx,
-                                          kTemporaryReshardingNss,
-                                          ShardVersionFactory::make(metadata) /* shardVersion */,
-                                          boost::none /* databaseVersion */};
-
-    auto reshardingFields =
-        createCommonReshardingFields(kReshardingUUID, CoordinatorStateEnum::kPreparingToDonate);
-
-    ASSERT_THROWS_CODE(resharding::processReshardingFieldsForCollection(
-                           opCtx, kTemporaryReshardingNss, metadata, reshardingFields),
-                       DBException,
-                       5274201);
 }
 
 TEST_F(ReshardingDonorRecipientCommonInternalsTest, ClearReshardingFilteringMetaData) {
@@ -1053,16 +413,7 @@ TEST_F(ReshardingDonorRecipientCommonInternalsTest, ClearReshardingFilteringMeta
     }
 }
 
-TEST_F(ReshardingDonorRecipientCommonTest, ProcessRecipientFieldsForCloningNoRefresh) {
-    testProcessRecipientFields(/*shardThatChunkExistsOn=*/kThisShard.getShardId(),
-                               /*primaryShard=*/kThisShard.getShardId(),
-                               /*performVerification=*/boost::none,
-                               /*expectRecipientStateMachine=*/true,
-                               RecipientFieldsValidator{});
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       CreateReshardingStateMachine_PropagatesNotPrimaryWhenFlagTrue) {
+TEST_F(ReshardingDonorRecipientCommonTest, CreateReshardingStateMachinePropagatesNotPrimary) {
     OperationContext* opCtx = operationContext();
     ReshardingRecipientDocument recipDoc = makeRecipientStateDoc();
     ReshardingRecipientService::RecipientStateMachine::insertStateDocument(opCtx, recipDoc);
@@ -1070,23 +421,9 @@ TEST_F(ReshardingDonorRecipientCommonTest,
     ASSERT_THROWS_CODE(
         (resharding::createReshardingStateMachine<ReshardingRecipientService,
                                                   ReshardingRecipientService::RecipientStateMachine,
-                                                  ReshardingRecipientDocument>(
-            opCtx, recipDoc, true)),
+                                                  ReshardingRecipientDocument>(opCtx, recipDoc)),
         DBException,
         ErrorCodes::NotWritablePrimary);
-}
-
-TEST_F(ReshardingDonorRecipientCommonTest,
-       CreateReshardingStateMachine_SwallowsNotPrimaryWhenFlagFalse) {
-    OperationContext* opCtx = operationContext();
-    ReshardingRecipientDocument recipDoc = makeRecipientStateDoc();
-    ReshardingRecipientService::RecipientStateMachine::insertStateDocument(opCtx, recipDoc);
-    _primaryOnlyServiceRegistry->onStepDown();
-    ASSERT_DOES_NOT_THROW(
-        (resharding::createReshardingStateMachine<ReshardingRecipientService,
-                                                  ReshardingRecipientService::RecipientStateMachine,
-                                                  ReshardingRecipientDocument>(
-            opCtx, recipDoc, false)));
 }
 
 TEST_F(ReshardingDonorRecipientCommonTest,

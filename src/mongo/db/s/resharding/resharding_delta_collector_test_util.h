@@ -42,14 +42,6 @@ public:
                                         const NamespaceString& nss) override {
         MONGO_UNREACHABLE;
     }
-    void tellAllRecipientsToRefresh(OperationContext*,
-                                    const NamespaceString&,
-                                    const UUID&,
-                                    const std::vector<RecipientShardEntry>&,
-                                    const std::shared_ptr<executor::TaskExecutor>&,
-                                    CancellationToken) override {
-        MONGO_UNREACHABLE;
-    }
     std::map<ShardId, int64_t> getDocumentsToCopyFromDonors(
         OperationContext*,
         const std::shared_ptr<executor::TaskExecutor>&,

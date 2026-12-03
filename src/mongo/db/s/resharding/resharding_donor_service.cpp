@@ -702,11 +702,8 @@ boost::optional<BSONObj> ReshardingDonorService::DonorStateMachine::reportForCur
     MongoProcessInterface::CurrentOpSessionsMode sessionMode) noexcept {
     auto obj = _metrics->reportForCurrentOp();
     BSONObjBuilder b(std::move(obj));
-    // TODO(SERVER-99655): Remove this try/catch once getVersionContextOrDefault() can no longer
-    // throw.
     try {
-        b.append("versionContext",
-                 resharding::getVersionContextOrDefault(_forwardableOpMetadata).toBSON());
+        b.append("versionContext", resharding::getVersionContext(_forwardableOpMetadata).toBSON());
     } catch (const DBException& ex) {
         LOGV2_DEBUG(13001301,
                     2,
@@ -714,24 +711,6 @@ boost::optional<BSONObj> ReshardingDonorService::DonorStateMachine::reportForCur
                     "error"_attr = ex.toStatus());
     }
     return b.obj();
-}
-
-void ReshardingDonorService::DonorStateMachine::onReshardingFieldsChanges(
-    OperationContext* opCtx, const TypeCollectionReshardingFields& reshardingFields) {
-    // onReshardingFieldsChanges is driven by shard version refreshes. In the authoritative path,
-    // the coordinator drives participant state directly so this method must never be reached.
-    tassert(12862900,
-            "onReshardingFieldsChanges must not be called in the authoritative shards path",
-            _metadata.getAuthoritativeMetadataAccessLevel() ==
-                ReshardingAuthoritativeMetadataAccessLevelEnum::kNone);
-
-    if (reshardingFields.getState() == CoordinatorStateEnum::kAborting) {
-        abort(reshardingFields.getUserCanceled().value());
-        return;
-    }
-
-    std::lock_guard<std::mutex> lk(_mutex);
-    _onCoordinatorStateAdvanced(lk, reshardingFields.getState());
 }
 
 void ReshardingDonorService::DonorStateMachine::_fulfillPromisesOnStepup(

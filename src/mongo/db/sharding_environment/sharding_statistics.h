@@ -155,14 +155,6 @@ struct [[MONGO_MOD_NEEDS_REPLACEMENT]] ShardingStatistics {
     // completed.
     Atomic<long long> countTransitionFromDedicatedConfigServerCompleted{0};
 
-    // Cumulative, always-increasing total number of sharding metadata refreshes that have been
-    // kicked off by the _flushReshardingStateChange command.
-    Atomic<long long> countFlushReshardingStateChangeTotalShardingMetadataRefreshes{0};
-    // Cumulative, always-increasing number of successful and failed sharding metadata refreshes
-    // that have been kicked off by the _flushReshardingStateChange command.
-    Atomic<long long> countFlushReshardingStateChangeSuccessfulShardingMetadataRefreshes{0};
-    Atomic<long long> countFlushReshardingStateChangeFailedShardingMetadataRefreshes{0};
-
     // Total number of times a compound wildcard index prefixed by shard key has been detected
     // during a moveChunk, range deleter or any other operation which needs to fetch a valid shard
     // key index. This will help estimate the impact of SERVER-103774.

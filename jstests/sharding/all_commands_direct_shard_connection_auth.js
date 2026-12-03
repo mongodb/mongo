@@ -78,7 +78,6 @@ const allCommands = {
     _dropMirrorMaestroConnections: {skip: isAnInternalCommand},
     _flushDatabaseCacheUpdates: {skip: isAnInternalCommand},
     _flushDatabaseCacheUpdatesWithWriteConcern: {skip: isAnInternalCommand},
-    _flushReshardingStateChange: {skip: isAnInternalCommand},
     _flushRoutingTableCacheUpdates: {skip: isAnInternalCommand},
     _flushRoutingTableCacheUpdatesWithWriteConcern: {skip: isAnInternalCommand},
     _getNextSessionMods: {skip: isAnInternalCommand},

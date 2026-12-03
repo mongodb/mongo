@@ -378,9 +378,7 @@ private:
         const boost::optional<AbortRequest>& abortRequest);
 
     /**
-     * Does the following writes:
-     * 1. Inserts the coordinator document into config.reshardingOperations
-     * 2. Adds reshardingFields to the config.collections entry for the original collection
+     * Inserts the coordinator document into config.reshardingOperations.
      *
      * Transitions to 'kInitializing'.
      */
@@ -390,10 +388,9 @@ private:
      * Calculates the participant shards and target chunks under the new shard key, then does the
      * following writes:
      * 1. Updates the coordinator state to 'kPreparingToDonate'.
-     * 2. Updates reshardingFields to reflect the state change on the original collection entry.
-     * 3. Inserts an entry into config.collections for the temporary collection
-     * 4. Inserts entries into config.chunks for ranges based on the new shard key
-     * 5. Upserts entries into config.tags for any zones associated with the new shard key
+     * 2. Inserts an entry into config.collections for the temporary collection
+     * 3. Inserts entries into config.chunks for ranges based on the new shard key
+     * 4. Upserts entries into config.tags for any zones associated with the new shard key
      *
      * Transitions to 'kPreparingToDonate'.
      */
@@ -597,15 +594,6 @@ private:
      */
     void _notifyDonorsCloningComplete(
         const std::shared_ptr<executor::ScopedTaskExecutor>& executor);
-
-    /**
-     * Sends '_flushReshardingStateChange' to all recipient shards.
-     *
-     * When the coordinator is in a state before 'kCommitting', refreshes the temporary
-     * namespace. When the coordinator is in a state at or after 'kCommitting', refreshes the
-     * original namespace.
-     */
-    void _tellAllRecipientsToRefresh(const std::shared_ptr<executor::ScopedTaskExecutor>& executor);
 
     /**
      * Sends '_shardsvrReshardDonorCriticalSectionStarted' to all donor shards.

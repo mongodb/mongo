@@ -259,15 +259,12 @@ public:
         MongoProcessInterface::CurrentOpConnectionsMode,
         MongoProcessInterface::CurrentOpSessionsMode) noexcept override;
 
-    void onReshardingFieldsChanges(OperationContext* opCtx,
-                                   const TypeCollectionReshardingFields& reshardingFields);
-
     /**
      * Fulfills the subset of recipient promises that are driven by the coordinator advancing
-     * through its state machine. Shared entry point for command handlers and
-     * onReshardingFieldsChanges. Idempotent and cascading: calling with the same state multiple
-     * times is safe, and calling with a later state fulfills all promises up to and including that
-     * state (via >= checks in ReshardingRecipientPromises::onCoordinatorStateAdvanced).
+     * through its state machine. Shared entry point for command handlers. Idempotent and
+     * cascading: calling with the same state multiple times is safe, and calling with a later
+     * state fulfills all promises up to and including that state (via >= checks in
+     * ReshardingRecipientPromises::onCoordinatorStateAdvanced).
      *
      * Promises fulfilled here:
      *   newState >= kCloning && cloneDetails -> _allDonorsPreparedToDonate
@@ -298,7 +295,7 @@ public:
 private:
     /**
      * With-lock implementation of onCoordinatorStateAdvanced. Used by callers that already hold
-     * _mutex (e.g. onReshardingFieldsChanges).
+     * _mutex.
      */
     void _onCoordinatorStateAdvanced(WithLock lk,
                                      CoordinatorStateEnum newState,

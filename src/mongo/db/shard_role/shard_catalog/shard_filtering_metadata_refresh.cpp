@@ -30,7 +30,6 @@
 #include "mongo/db/s/migration_source_manager.h"
 #include "mongo/db/s/migration_util.h"
 #include "mongo/db/s/range_deletion_util.h"
-#include "mongo/db/s/resharding/resharding_donor_recipient_common.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
@@ -885,14 +884,6 @@ SharedSemiFuture<void> FilteringMetadataCache::_recoverRefreshCollectionPlacemen
                     if (waitForMigrationAbort) {
                         waitForMigrationAbort->get(opCtx);
                     }
-                }
-
-                // If the collection metadata after a refresh has 'reshardingFields', then pass it
-                // to the resharding subsystem to process.
-                const auto& reshardingFields = currentMetadata.getReshardingFields();
-                if (reshardingFields) {
-                    resharding::processReshardingFieldsForCollection(
-                        opCtx, nss, currentMetadata, *reshardingFields);
                 }
             }
 

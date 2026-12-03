@@ -29,13 +29,8 @@ void tellAllParticipantsToJoinMigrations(
     CancellationToken stepdownToken,
     const std::shared_ptr<executor::ScopedTaskExecutor>& executor) {
     ShardsvrJoinMigrations joinMigrationsCmd;
-    sendReshardingCommand(opCtx,
-                          osi,
-                          joinMigrationsCmd,
-                          stepdownToken,
-                          executor,
-                          getAllParticipantShardIds(doc),
-                          doc.getCommonReshardingMetadata().getForwardableOpMetadata());
+    sendReshardingCommand(
+        opCtx, osi, joinMigrationsCmd, stepdownToken, executor, getAllParticipantShardIds(doc));
 }
 
 void tellAllShardsToCleanupStaleChunks(
@@ -45,12 +40,11 @@ void tellAllShardsToCleanupStaleChunks(
     const NamespaceString& nss,
     const UUID& oldUUID,
     CancellationToken stepdownToken,
-    const std::shared_ptr<executor::ScopedTaskExecutor>& executor,
-    boost::optional<ForwardableOperationMetadata> fom) {
+    const std::shared_ptr<executor::ScopedTaskExecutor>& executor) {
     ShardsvrReshardCleanupStaleChunks cmd(nss);
     cmd.setOldUUID(oldUUID);
 
-    sendReshardingCommand(opCtx, osi, cmd, stepdownToken, executor, shardIds, fom);
+    sendReshardingCommand(opCtx, osi, cmd, stepdownToken, executor, shardIds);
 }
 
 void tellAllParticipantsToCommit(OperationContext* opCtx,
@@ -61,13 +55,7 @@ void tellAllParticipantsToCommit(OperationContext* opCtx,
     ShardsvrCommitReshardCollection cmd(doc.getSourceNss());
     cmd.setReshardingUUID(doc.getReshardingUUID());
 
-    sendReshardingCommand(opCtx,
-                          osi,
-                          cmd,
-                          stepdownToken,
-                          executor,
-                          getAllParticipantShardIds(doc),
-                          doc.getCommonReshardingMetadata().getForwardableOpMetadata());
+    sendReshardingCommand(opCtx, osi, cmd, stepdownToken, executor, getAllParticipantShardIds(doc));
 }
 
 void tellAllParticipantsToAbort(OperationContext* opCtx,
@@ -78,13 +66,8 @@ void tellAllParticipantsToAbort(OperationContext* opCtx,
                                 bool isUserAborted) {
     ShardsvrAbortReshardCollection abortCmd(doc.getReshardingUUID(), isUserAborted);
 
-    sendReshardingCommand(opCtx,
-                          osi,
-                          abortCmd,
-                          stepdownToken,
-                          executor,
-                          getAllParticipantShardIds(doc),
-                          doc.getCommonReshardingMetadata().getForwardableOpMetadata());
+    sendReshardingCommand(
+        opCtx, osi, abortCmd, stepdownToken, executor, getAllParticipantShardIds(doc));
 }
 
 void tellAllDonorsToInitialize(OperationContext* opCtx,
@@ -102,8 +85,7 @@ void tellAllDonorsToInitialize(OperationContext* opCtx,
                           cmd,
                           stepdownToken,
                           executor,
-                          resharding::extractShardIdsFromParticipantEntries(doc.getDonorShards()),
-                          doc.getCommonReshardingMetadata().getForwardableOpMetadata());
+                          resharding::extractShardIdsFromParticipantEntries(doc.getDonorShards()));
 }
 
 void tellAllRecipientsToInitialize(OperationContext* opCtx,
@@ -132,8 +114,7 @@ void tellAllRecipientsToInitialize(OperationContext* opCtx,
         cmd,
         stepdownToken,
         executor,
-        resharding::extractShardIdsFromParticipantEntries(doc.getRecipientShards()),
-        doc.getCommonReshardingMetadata().getForwardableOpMetadata());
+        resharding::extractShardIdsFromParticipantEntries(doc.getRecipientShards()));
 }
 
 void tellAllDonorsToStartChangeStreamsMonitor(
@@ -154,7 +135,6 @@ void tellAllDonorsToStartChangeStreamsMonitor(
                           stepdownToken,
                           executor,
                           resharding::extractShardIdsFromParticipantEntries(doc.getDonorShards()),
-                          doc.getCommonReshardingMetadata().getForwardableOpMetadata(),
                           /*setWriteConcern=*/false);
 }
 
@@ -177,8 +157,7 @@ void tellAllRecipientsToClone(OperationContext* opCtx,
                           cmd,
                           stepdownToken,
                           executor,
-                          {shardsOwningChunks.begin(), shardsOwningChunks.end()},
-                          doc.getCommonReshardingMetadata().getForwardableOpMetadata());
+                          {shardsOwningChunks.begin(), shardsOwningChunks.end()});
 
     if (!shardsNotOwningChunks.empty()) {
         ReshardingApproxCopySize approxCopySize;
@@ -191,8 +170,7 @@ void tellAllRecipientsToClone(OperationContext* opCtx,
                               cmd,
                               stepdownToken,
                               executor,
-                              {shardsNotOwningChunks.begin(), shardsNotOwningChunks.end()},
-                              doc.getCommonReshardingMetadata().getForwardableOpMetadata());
+                              {shardsNotOwningChunks.begin(), shardsNotOwningChunks.end()});
     }
 }
 
@@ -210,8 +188,7 @@ void tellAllRecipientsCriticalSectionStarted(
         cmd,
         abortToken,
         executor,
-        resharding::extractShardIdsFromParticipantEntries(doc.getRecipientShards()),
-        doc.getCommonReshardingMetadata().getForwardableOpMetadata());
+        resharding::extractShardIdsFromParticipantEntries(doc.getRecipientShards()));
 }
 
 }  // namespace resharding

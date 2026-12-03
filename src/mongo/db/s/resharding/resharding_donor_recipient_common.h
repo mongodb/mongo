@@ -9,8 +9,6 @@
 #include "mongo/db/repl/primary_only_service.h"
 #include "mongo/db/s/resharding/donor_document_gen.h"
 #include "mongo/db/s/resharding/recipient_document_gen.h"
-#include "mongo/db/shard_role/shard_catalog/collection_metadata.h"
-#include "mongo/s/resharding/type_collection_fields_gen.h"
 #include "mongo/stdx/unordered_set.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/uuid.h"
@@ -21,8 +19,6 @@
 
 namespace mongo {
 namespace resharding {
-
-using ReshardingFields = TypeCollectionReshardingFields;
 
 /**
  * Looks up the StateMachine by the 'reshardingUUID'. Returns boost::none in the following cases:
@@ -80,9 +76,7 @@ boost::optional<std::shared_ptr<StateMachine>> tryGetReshardingStateMachineAndTh
  * It is safe to call this function when this node is actually a secondary.
  */
 template <class Service, class StateMachine, class ReshardingDocument>
-void createReshardingStateMachine(OperationContext* opCtx,
-                                  const ReshardingDocument& doc,
-                                  bool throwOnNotPrimaryError = false);
+void createReshardingStateMachine(OperationContext* opCtx, const ReshardingDocument& doc);
 
 /**
  * Returns the in-memory StateMachine for 'reshardingUUID'. If there is no in-memory instance but a
@@ -138,34 +132,6 @@ boost::optional<std::shared_ptr<StateMachine>> getOrRecoverReshardingStateMachin
  */
 void waitForStateDocumentMajorityCommitted(OperationContext* opCtx);
 
-/**
- * The following functions construct a ReshardingDocument from the given 'reshardingFields'.
- */
-ReshardingDonorDocument constructDonorDocumentFromReshardingFields(
-    const VersionContext& vCtx,
-    const NamespaceString& nss,
-    const CollectionMetadata& metadata,
-    const ReshardingFields& reshardingFields);
-
-ReshardingRecipientDocument constructRecipientDocumentFromReshardingFields(
-    const VersionContext& vCtx,
-    const NamespaceString& nss,
-    const CollectionMetadata& metadata,
-    const ReshardingFields& reshardingFields);
-
-/**
- * Takes in the reshardingFields from a collection's config.collections entry and gives the
- * corresponding ReshardingDonorStateMachine or ReshardingRecipientStateMachine the updated
- * information. Will construct a ReshardingDonorStateMachine or ReshardingRecipientStateMachine if:
- *     1. The reshardingFields state indicates that the resharding operation is new, and
- *     2. A state machine does not exist on this node for the given namespace.
- */
-[[MONGO_MOD_PUBLIC]] void processReshardingFieldsForCollection(
-    OperationContext* opCtx,
-    const NamespaceString& nss,
-    const CollectionMetadata& metadata,
-    const ReshardingFields& reshardingFields);
-
 [[MONGO_MOD_PUBLIC]] void clearCollectionMetadata(OperationContext* opCtx,
                                                   bool scheduleAsyncRefresh);
 
@@ -173,8 +139,6 @@ ReshardingRecipientDocument constructRecipientDocumentFromReshardingFields(
     OperationContext* opCtx,
     stdx::unordered_set<NamespaceString> namespacesToRefresh,
     bool scheduleAsyncRefresh);
-
-void refreshShardVersion(OperationContext* opCtx, const NamespaceString& nss);
 
 bool isRetryableChangeStreamsMonitorError(const Status& status);
 

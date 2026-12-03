@@ -274,18 +274,6 @@ bool ReshardingCoordinatorExternalStateImpl::searchIndexExistsForCollection(
     }
 }
 
-void ReshardingCoordinatorExternalStateImpl::tellAllRecipientsToRefresh(
-    OperationContext* opCtx,
-    const NamespaceString& nssToRefresh,
-    const UUID& reshardingUUID,
-    const std::vector<mongo::RecipientShardEntry>& recipientShards,
-    const std::shared_ptr<executor::TaskExecutor>& executor,
-    CancellationToken token) {
-    auto recipientShardIds = resharding::extractShardIdsFromParticipantEntries(recipientShards);
-    resharding::sendFlushReshardingStateChangeToShards(
-        opCtx, nssToRefresh, reshardingUUID, recipientShardIds, executor, token);
-}
-
 std::map<ShardId, int64_t> ReshardingCoordinatorExternalStateImpl::getDocumentsToCopyFromDonors(
     OperationContext* opCtx,
     const std::shared_ptr<executor::TaskExecutor>& executor,

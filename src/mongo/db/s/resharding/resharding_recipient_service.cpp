@@ -829,11 +829,8 @@ boost::optional<BSONObj> ReshardingRecipientService::RecipientStateMachine::repo
     }
     auto obj = _metrics->reportForCurrentOp();
     BSONObjBuilder b(std::move(obj));
-    // TODO(SERVER-99655): Remove this try/catch once getVersionContextOrDefault() can no longer
-    // throw.
     try {
-        b.append("versionContext",
-                 resharding::getVersionContextOrDefault(_forwardableOpMetadata).toBSON());
+        b.append("versionContext", resharding::getVersionContext(_forwardableOpMetadata).toBSON());
     } catch (const DBException& ex) {
         LOGV2_DEBUG(13001302,
                     2,
@@ -841,27 +838,6 @@ boost::optional<BSONObj> ReshardingRecipientService::RecipientStateMachine::repo
                     "error"_attr = ex.toStatus());
     }
     return b.obj();
-}
-
-void ReshardingRecipientService::RecipientStateMachine::onReshardingFieldsChanges(
-    OperationContext* opCtx, const TypeCollectionReshardingFields& reshardingFields) {
-    // onReshardingFieldsChanges is driven by shard version refreshes. In the authoritative path,
-    // the coordinator drives participant state directly so this method must never be reached.
-    tassert(12862901,
-            "onReshardingFieldsChanges must not be called in the authoritative shards path",
-            _metadata.getAuthoritativeMetadataAccessLevel() ==
-                ReshardingAuthoritativeMetadataAccessLevelEnum::kNone);
-
-    if (reshardingFields.getState() == CoordinatorStateEnum::kAborting) {
-        abort(reshardingFields.getUserCanceled().value());
-        return;
-    }
-
-    std::lock_guard<std::mutex> lk(_mutex);
-    auto coordinatorState = reshardingFields.getState();
-    // A shard version refresh never drives cloning; the coordinator drives it directly through
-    // onCoordinatorStateAdvanced().
-    _onCoordinatorStateAdvanced(lk, coordinatorState, /*cloneDetails=*/boost::none);
 }
 
 void ReshardingRecipientService::RecipientStateMachine::onCoordinatorStateAdvanced(
@@ -1351,7 +1327,7 @@ ReshardingRecipientService::RecipientStateMachine::_buildIndexThenTransitionToAp
                            const auto isPrimaryDrivenIndexBuild =
                                index_builds::primary_driven::enabled(
                                    opCtx.get(),
-                                   resharding::getVersionContextOrDefault(_forwardableOpMetadata),
+                                   resharding::getVersionContext(_forwardableOpMetadata),
                                    serverGlobalParams.featureCompatibility.acquireFCVSnapshot());
                            IndexBuildsCoordinator::IndexBuildOptions indexBuildOptions{
                                // TODO(SERVER-109664): Set this to IndexBuildMethodEnum::kHybrid

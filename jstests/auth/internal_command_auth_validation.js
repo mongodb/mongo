@@ -382,13 +382,6 @@ const internalCommandsMap = {
         testname: "_flushDatabaseCacheUpdatesWithWriteConcern",
         command: {_flushDatabaseCacheUpdatesWithWriteConcern: "test", writeConcern: {w: 2}},
     },
-    _flushReshardingStateChange: {
-        testname: "_flushReshardingStateChange",
-        command: {
-            _flushReshardingStateChange: ns,
-            reshardingUUID: UUID(),
-        },
-    },
     _flushRoutingTableCacheUpdates: {
         skip: true, // This command isn't valid when the shards are authoritative for collection metadata.
         // Also, it can not be used during the FCV upgrade. The command will be removed

@@ -10,11 +10,8 @@
 #include "mongo/db/s/resharding/resharding_donor_service.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
-#include "mongo/db/shard_role/shard_catalog/collection_metadata.h"
-#include "mongo/db/shard_role/shard_catalog/collection_sharding_runtime.h"
 #include "mongo/db/versioning_protocol/stale_exception.h"
 #include "mongo/logv2/log.h"
-#include "mongo/s/resharding/type_collection_fields_gen.h"
 #include "mongo/util/uuid.h"
 
 #include <memory>
@@ -29,29 +26,17 @@ namespace mongo {
 namespace resharding_metrics {
 namespace {
 
-boost::optional<UUID> tryGetReshardingUUID(OperationContext* opCtx, const NamespaceString& nss) {
+boost::optional<UUID> tryGetReshardingUUID(const NamespaceString& nss) {
     // The user CRUD opCtx has no coordinator-pinned VersionContext, so a flag gate here would
-    // race with FCV transitions. Consult the registry (populated by the op observer under the
-    // coordinator's pinned OFCV) first; fall back to the legacy reshardingFields lookup for
-    // pre-registry ops.
+    // race with FCV transitions. Consult the registry, which is maintained by the op observer
+    // under the coordinator's pinned OFCV.
     if (auto op = LocalReshardingOperationsRegistry::get().getOperation(nss)) {
         return op->metadata.getReshardingUUID();
     }
 
-    // If the metadata is not known (because this is a secondary that stepped up during the critical
-    // section), the metrics will not be incremented. The resharding metrics already do not attempt
-    // to restore the number of reads/writes done on a previous primary during a critical section,
-    // so this is considered acceptable.
-    const auto scopedCsr = CollectionShardingRuntime::acquireShared(opCtx, nss);
-    auto metadata = scopedCsr->getCurrentMetadataIfKnown();
-    if (!metadata || !metadata->isSharded()) {
-        return boost::none;
-    }
-    const auto& reshardingFields = metadata->getReshardingFields();
-    if (!reshardingFields) {
-        return boost::none;
-    }
-    return reshardingFields->getReshardingUUID();
+    // The registry is resynced from disk on step-up and rollback, so a missing entry means there
+    // is no resharding operation in progress for this namespace.
+    return boost::none;
 }
 
 void onCriticalSectionErrorThrows(OperationContext* opCtx, const StaleConfigInfo& info) {
@@ -59,7 +44,7 @@ void onCriticalSectionErrorThrows(OperationContext* opCtx, const StaleConfigInfo
     if (!operationType) {
         return;
     }
-    auto reshardingId = tryGetReshardingUUID(opCtx, info.getNss());
+    auto reshardingId = tryGetReshardingUUID(info.getNss());
     if (!reshardingId) {
         return;
     }

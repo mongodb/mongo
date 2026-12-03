@@ -285,28 +285,6 @@ function runTest(testOptions) {
 
 const testCases = [
     {
-        // Note: need to specify both all the time in order for all feature flag
-        // suites not to override them.
-        setParameters: {
-            featureFlagReshardingSkipCloningAndApplyingIfApplicable: false,
-            featureFlagReshardingSkipCloningIfApplicable: false,
-            // AuthoritativeShardsDDL requires all resharding no-refresh flags to be enabled.
-            featureFlagAuthoritativeShardsCRUD: false,
-            featureFlagAuthoritativeShardsDDL: false,
-        },
-        shouldBufferCollectionExistsInNoChunkRecipient: true,
-    },
-    {
-        setParameters: {
-            featureFlagReshardingSkipCloningAndApplyingIfApplicable: false,
-            featureFlagReshardingSkipCloningIfApplicable: true,
-            // AuthoritativeShardsDDL requires all resharding no-refresh flags to be enabled.
-            featureFlagAuthoritativeShardsCRUD: false,
-            featureFlagAuthoritativeShardsDDL: false,
-        },
-        shouldBufferCollectionExistsInNoChunkRecipient: true,
-    },
-    {
         setParameters: {
             featureFlagReshardingSkipCloningAndApplyingIfApplicable: true,
             featureFlagReshardingSkipCloningIfApplicable: false,

@@ -143,7 +143,6 @@ let testCases = {
     _dropMirrorMaestroConnections: {skip: "internal command"},
     _flushDatabaseCacheUpdates: {skip: "internal command"},
     _flushDatabaseCacheUpdatesWithWriteConcern: {skip: "internal command"},
-    _flushReshardingStateChange: {skip: "internal command"},
     _flushRoutingTableCacheUpdates: {skip: "internal command"},
     _flushRoutingTableCacheUpdatesWithWriteConcern: {skip: "internal command"},
     _getNextSessionMods: {skip: "internal command"},

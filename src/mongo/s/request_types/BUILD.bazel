@@ -84,15 +84,6 @@ idl_generator(
 )
 
 idl_generator(
-    name = "flush_resharding_state_change_gen",
-    src = "flush_resharding_state_change.idl",
-    deps = [
-        "//src/mongo/db:basic_types_gen",
-        "//src/mongo/idl:generic_argument_gen",
-    ],
-)
-
-idl_generator(
     name = "get_stats_for_balancing_gen",
     src = "get_stats_for_balancing.idl",
     deps = [
