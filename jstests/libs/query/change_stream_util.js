@@ -396,6 +396,50 @@ export function assertNoEventsAfterEndOfTransaction(changes) {
 }
 
 /**
+ * Validates the 'commitTimestamp' field of the transactional events in 'events' against the
+ * per-transaction state in 'commitTimestamps', a Map from transaction id to the 'commitTimestamp'
+ * observed for that transaction. A transaction whose events carry the field maps to the Timestamp
+ * value; one whose events do not maps to 'undefined'.
+ *
+ * The field is optional: it is present for every event of a cross-shard transaction and absent for
+ * every event of a replica-set or single-shard transaction. The first event observed for a
+ * transaction fixes whether the field is present; every later event of the same transaction must
+ * agree on both presence and value. Events without an 'lsid' are ignored.
+ */
+export function verifyTransactionCommitTimestamps(events, commitTimestamps) {
+    for (const change of events) {
+        if (!change.hasOwnProperty("lsid")) {
+            continue;
+        }
+        const txnId = tojsononeline({lsid: change.lsid, txnNumber: change.txnNumber});
+        const hasCommitTimestamp = change.hasOwnProperty("commitTimestamp");
+        if (!commitTimestamps.has(txnId)) {
+            // Record the first event's state. 'undefined' represents the absence of the field, so
+            // that later events are checked for presence as well as value.
+            commitTimestamps.set(txnId, hasCommitTimestamp ? change.commitTimestamp : undefined);
+            continue;
+        }
+        const expectedCommitTimestamp = commitTimestamps.get(txnId);
+        assert.eq(
+            hasCommitTimestamp,
+            expectedCommitTimestamp !== undefined,
+            "transactional change event disagrees with an earlier event of the same transaction " +
+                "about carrying a commitTimestamp",
+            {change, txnId, expectedCommitTimestamp},
+        );
+        if (hasCommitTimestamp) {
+            assert.eq(
+                change.commitTimestamp,
+                expectedCommitTimestamp,
+                "transactional change event has a different commitTimestamp than an earlier event " +
+                    "of the same transaction",
+                {change, txnId},
+            );
+        }
+    }
+}
+
+/**
  * Asserts that 'events' contains exactly one endOfTransaction for the transaction identified by
  * 'lsid' and that every other event of that transaction precedes it. When 'txnNumber' is provided,
  * also asserts that the endOfTransaction carries it; when 'expectedInserts' is provided, also
@@ -567,10 +611,15 @@ export function assertNoControlEventToken(resumeToken) {
     }
 }
 
-// Top-level change event fields that the end-of-transaction validation relies on. A pipeline
-// that removes or rewrites any of them delivers post-pipeline documents the validation can no
-// longer interpret, so the checks are skipped for such streams.
-const kEndOfTransactionMetadataFields = ["lsid", "txnNumber", "commitTimestamp", "operationType"];
+// Top-level change event fields that the end-of-transaction ordering validation relies on. A
+// pipeline that removes or rewrites any of them delivers post-pipeline documents the validation
+// can no longer interpret, so the check is skipped for such streams.
+const kEndOfTransactionOrderingFields = ["lsid", "txnNumber", "operationType"];
+
+// Top-level change event fields that the commit-timestamp validation relies on. The 'lsid' and
+// 'txnNumber' fields identify the transaction an event belongs to; the 'commitTimestamp' field is
+// the value being validated. All three must survive the pipeline untouched.
+const kCommitTimestampFields = ["lsid", "txnNumber", "commitTimestamp"];
 
 // Returns true if the '$project' specification provably retains every field in 'fieldNames'.
 function _projectPreservesFields(spec, fieldNames) {
@@ -641,21 +690,66 @@ function _stagePreservesFields(stage, fieldNames) {
     return false;
 }
 
+// Returns true if 'path' provably leaves the transaction-identity subfields untouched. The
+// transaction validations key events by the whole 'lsid' and by 'txnNumber', so removing or
+// rewriting an 'lsid' subfield that distinguishes sessions would collapse distinct transactions
+// into one validation key and make the validations fail on legitimate data. The one exception is
+// 'lsid.uid', which is the same for every session of a user and therefore does not distinguish
+// transactions; tests routinely project it away because it cannot be derived from the session.
+function _pathPreservesTransactionIdentity(path) {
+    const str = String(path);
+    return !str.startsWith("lsid.") || str === "lsid.uid";
+}
+
+// Returns true if 'stage' provably leaves the transaction-identity subfields untouched. The
+// top-level field checks in _stagePreservesFields already reject removing or rewriting the whole
+// 'lsid' (or 'txnNumber'); this additionally rejects '$unset' and '$project' paths that remove or
+// rewrite an 'lsid' subfield.
+function _stagePreservesTransactionIdentity(stage) {
+    if (!stage || typeof stage !== "object" || Array.isArray(stage)) {
+        return false;
+    }
+    let paths = [];
+    if (stage.$unset !== undefined) {
+        paths = Array.isArray(stage.$unset) ? stage.$unset : [stage.$unset];
+    } else if (stage.$project !== undefined && !Array.isArray(stage.$project)) {
+        paths = Object.keys(stage.$project);
+    }
+    return paths.every(_pathPreservesTransactionIdentity);
+}
+
 // Returns true if 'pipeline' is a change stream pipeline whose stages after the leading
-// '$changeStream' stage provably preserve the end-of-transaction metadata fields, so that the
-// ordering and commit-timestamp checks can be applied to the events the stream delivers.
-export function pipelinePreservesEndOfTransactionMetadata(pipeline) {
+// '$changeStream' stage provably preserve every field in 'fieldNames' and the transaction-identity
+// subfields, so that a validation depending on those fields can be applied to the events the
+// stream delivers.
+function _pipelinePreservesFields(pipeline, fieldNames) {
     if (!pipeline || pipeline.length === 0) {
         return false;
     }
-    // The metadata fields are produced by the '$changeStream' stage, which must be the first
-    // stage. Only skip it once it has been confirmed to be that stage.
+    // The fields are produced by the '$changeStream' stage, which must be the first stage. Only
+    // skip it once it has been confirmed to be that stage.
     if (!pipeline[0] || !pipeline[0].$changeStream) {
         return false;
     }
     return pipeline
         .slice(1)
-        .every((stage) => _stagePreservesFields(stage, kEndOfTransactionMetadataFields));
+        .every(
+            (stage) =>
+                _stagePreservesFields(stage, fieldNames) &&
+                _stagePreservesTransactionIdentity(stage),
+        );
+}
+
+// Returns true if 'pipeline' is a change stream pipeline whose stages after the leading
+// '$changeStream' stage provably preserve the fields the end-of-transaction ordering check needs.
+export function pipelinePreservesEndOfTransactionMetadata(pipeline) {
+    return _pipelinePreservesFields(pipeline, kEndOfTransactionOrderingFields);
+}
+
+// Returns true if 'pipeline' is a change stream pipeline whose stages after the leading
+// '$changeStream' stage provably preserve the fields the commit-timestamp check needs.
+export function pipelinePreservesCommitTimestampMetadata(pipeline) {
+    return _pipelinePreservesFields(pipeline, kCommitTimestampFields);
 }
 
 export function ChangeStreamTest(_db, options) {
@@ -698,6 +792,17 @@ export function ChangeStreamTest(_db, options) {
         );
     }
 
+    // Returns true if the given change stream pipeline was opened with 'showCommitTimestamp',
+    // which is what makes the server emit the 'commitTimestamp' field on change events at all.
+    function _usesShowCommitTimestamp(pipeline) {
+        if (!pipeline || pipeline.length === 0) {
+            return false;
+        }
+        const stage = pipeline[0];
+        const options = stage && stage.$changeStream ? stage.$changeStream : {};
+        return options.showCommitTimestamp === true;
+    }
+
     // Lazily determines whether the end-of-transaction ordering check may run. It requires the
     // feature to be usable on this fixture and the test not to be a multiversion test.
     // 'isEndOfTransactionUsable' inspects every node in the fixture, so the result is cached.
@@ -710,10 +815,8 @@ export function ChangeStreamTest(_db, options) {
     }
 
     // Asserts that a transaction produces exactly one 'endOfTransaction' event and that no event
-    // of that transaction, including a second 'endOfTransaction', is observed after it. Also
-    // asserts that the 'endOfTransaction' event carries the same 'commitTimestamp' as any earlier
-    // event of the same transaction. Both the set of finished transactions and the per-transaction
-    // commit timestamps are tracked per cursor, so the checks span batches as well as the events
+    // of that transaction, including a second 'endOfTransaction', is observed after it. The set of
+    // finished transactions is tracked per cursor, so the check spans batches as well as the events
     // within a batch, in order.
     //
     // Tracking these transactions can in theory cause unbounded memory usage, but this is not a
@@ -727,11 +830,7 @@ export function ChangeStreamTest(_db, options) {
         if (!cursorInfo.finishedTransactions) {
             cursorInfo.finishedTransactions = new Set();
         }
-        if (!cursorInfo.transactionCommitTimestamps) {
-            cursorInfo.transactionCommitTimestamps = new Map();
-        }
         const finishedTransactions = cursorInfo.finishedTransactions;
-        const transactionCommitTimestamps = cursorInfo.transactionCommitTimestamps;
         for (const change of events) {
             assert.eq(
                 change.hasOwnProperty("lsid"),
@@ -753,29 +852,24 @@ export function ChangeStreamTest(_db, options) {
                 {change, txnId},
             );
             if (change.operationType === "endOfTransaction") {
-                // If an earlier event of this transaction carried a 'commitTimestamp', the
-                // 'endOfTransaction' event must carry the same 'commitTimestamp'.
-                if (transactionCommitTimestamps.has(txnId)) {
-                    const expectedCommitTimestamp = transactionCommitTimestamps.get(txnId);
-                    assert(
-                        change.hasOwnProperty("commitTimestamp"),
-                        "endOfTransaction event is missing the commitTimestamp observed on an " +
-                            "earlier event of the same transaction",
-                        {change, txnId, expectedCommitTimestamp},
-                    );
-                    assert.eq(
-                        change.commitTimestamp,
-                        expectedCommitTimestamp,
-                        "endOfTransaction event has a different commitTimestamp than an earlier " +
-                            "event of the same transaction",
-                        {change, txnId},
-                    );
-                }
                 finishedTransactions.add(txnId);
-            } else if (change.hasOwnProperty("commitTimestamp")) {
-                transactionCommitTimestamps.set(txnId, change.commitTimestamp);
             }
         }
+    }
+
+    // Records and validates the 'commitTimestamp' of the transactional events observed on a cursor.
+    // The first event seen for a transaction is recorded per cursor, fixing whether the field is
+    // present; every later event of the same transaction must agree on presence and value, so the
+    // check spans batches. This is independent of the end-of-transaction ordering check and runs
+    // whenever the stream exposes the field (see startWatchingChanges).
+    function _verifyTransactionCommitTimestamps(cursorInfo, events) {
+        if (!events) {
+            return;
+        }
+        if (!cursorInfo.transactionCommitTimestamps) {
+            cursorInfo.transactionCommitTimestamps = new Map();
+        }
+        verifyTransactionCommitTimestamps(events, cursorInfo.transactionCommitTimestamps);
     }
 
     // Carries the end-of-transaction validation state over from 'fromCursorInfo' to
@@ -808,9 +902,16 @@ export function ChangeStreamTest(_db, options) {
 
         const events = changeEvents && changeEvents.length > 0 ? changeEvents : null;
 
+        // Verify that all events of a transaction that expose a 'commitTimestamp' agree on it.
+        // Whether the check applies to this stream was decided once, when the cursor was opened
+        // (see startWatchingChanges).
+        if (cursorInfo.verifyCommitTimestamp) {
+            _verifyTransactionCommitTimestamps(cursorInfo, events);
+        }
+
         // Verify that the stream never observes a transactional event after the
-        // 'endOfTransaction' event of the same transaction. Whether the checks apply to this stream
-        // was decided once, when the cursor was opened (see startWatchingChanges).
+        // 'endOfTransaction' event of the same transaction. Whether the check applies to this
+        // stream was decided once, when the cursor was opened (see startWatchingChanges).
         if (cursorInfo.verifyEndOfTransactionOrdering) {
             _verifyEndOfTransactionOrdering(cursorInfo, events);
         }
@@ -1008,6 +1109,12 @@ export function ChangeStreamTest(_db, options) {
                 _usesShowEndOfTransaction(pipeline) &&
                 pipelinePreservesEndOfTransactionMetadata(pipeline) &&
                 _canVerifyEndOfTransactionOrdering();
+            // The commit-timestamp check is independent of the ordering check: it runs whenever
+            // the stream exposes the field ('showCommitTimestamp') and the pipeline preserves it,
+            // regardless of whether the stream opted into end-of-transaction events.
+            cursorInfo.verifyCommitTimestamp =
+                _usesShowCommitTimestamp(pipeline) &&
+                pipelinePreservesCommitTimestampMetadata(pipeline);
 
             updateResumeToken(res.cursor, firstBatch);
             return {...res.cursor, _changeStreamVersion: res._changeStreamVersion};

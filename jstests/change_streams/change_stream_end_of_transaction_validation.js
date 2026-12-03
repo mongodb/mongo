@@ -14,10 +14,12 @@ import {
     assertDropCollection,
 } from "jstests/libs/collection_drop_recreate.js";
 import {
+    pipelinePreservesCommitTimestampMetadata,
     pipelinePreservesEndOfTransactionMetadata,
     assertChangeStreamEventEq,
     assertNoEventsAfterEndOfTransaction,
     itWhenEndOfTransactionIsUsable,
+    verifyTransactionCommitTimestamps,
     withChangeStreamTest,
 } from "jstests/libs/query/change_stream_util.js";
 
@@ -92,6 +94,211 @@ describe("pipelinePreservesEndOfTransactionMetadata", function () {
 
     it("rejects a pipeline whose later stage rewrites a metadata field", function () {
         assert(!pipelinePreservesEndOfTransactionMetadata([changeStreamStage, {$unset: "lsid"}]));
+    });
+
+    it("rejects a pipeline that drops the session-identifying 'lsid.id' subfield", function () {
+        assert(
+            !pipelinePreservesEndOfTransactionMetadata([changeStreamStage, {$unset: "lsid.id"}]),
+        );
+        assert(
+            !pipelinePreservesEndOfTransactionMetadata([
+                changeStreamStage,
+                {$project: {"lsid.id": 0}},
+            ]),
+        );
+    });
+
+    it("accepts a pipeline that drops only the non-identifying 'lsid.uid' subfield", function () {
+        assert(
+            pipelinePreservesEndOfTransactionMetadata([changeStreamStage, {$unset: "lsid.uid"}]),
+        );
+        assert(
+            pipelinePreservesEndOfTransactionMetadata([
+                changeStreamStage,
+                {$project: {"lsid.uid": 0}},
+            ]),
+        );
+    });
+
+    it("does not require the commit-timestamp field, which the ordering check does not use", function () {
+        assert(
+            pipelinePreservesEndOfTransactionMetadata([
+                changeStreamStage,
+                {$unset: "commitTimestamp"},
+            ]),
+        );
+    });
+});
+
+describe("pipelinePreservesCommitTimestampMetadata", function () {
+    const changeStreamStage = {
+        $changeStream: {showEndOfTransaction: "required", showCommitTimestamp: true},
+    };
+
+    it("accepts pipelines that preserve the commit-timestamp fields", function () {
+        assert(
+            pipelinePreservesCommitTimestampMetadata([
+                changeStreamStage,
+                {$match: {"fullDocument._id": 1}},
+            ]),
+        );
+        assert(
+            pipelinePreservesCommitTimestampMetadata([
+                changeStreamStage,
+                {$project: {lsid: 1, txnNumber: 1, commitTimestamp: 1}},
+            ]),
+        );
+        assert(
+            pipelinePreservesCommitTimestampMetadata([changeStreamStage, {$addFields: {extra: 1}}]),
+        );
+    });
+
+    it("rejects a pipeline whose later stage drops or rewrites a commit-timestamp field", function () {
+        assert(
+            !pipelinePreservesCommitTimestampMetadata([
+                changeStreamStage,
+                {$unset: "commitTimestamp"},
+            ]),
+        );
+        // Dropping the transaction identity prevents the events from being keyed by transaction.
+        assert(
+            !pipelinePreservesCommitTimestampMetadata([
+                changeStreamStage,
+                {$project: {commitTimestamp: 1}},
+            ]),
+        );
+        assert(
+            !pipelinePreservesCommitTimestampMetadata([
+                changeStreamStage,
+                {$project: {operationType: 1}},
+            ]),
+        );
+        assert(
+            !pipelinePreservesCommitTimestampMetadata([
+                changeStreamStage,
+                {$set: {commitTimestamp: 1}},
+            ]),
+        );
+    });
+
+    it("rejects a pipeline that drops the session-identifying 'lsid.id' subfield", function () {
+        assert(!pipelinePreservesCommitTimestampMetadata([changeStreamStage, {$unset: "lsid.id"}]));
+        assert(
+            !pipelinePreservesCommitTimestampMetadata([
+                changeStreamStage,
+                {$project: {"lsid.id": 0}},
+            ]),
+        );
+    });
+
+    it("accepts a pipeline that drops only the non-identifying 'lsid.uid' subfield", function () {
+        assert(pipelinePreservesCommitTimestampMetadata([changeStreamStage, {$unset: "lsid.uid"}]));
+        assert(
+            pipelinePreservesCommitTimestampMetadata([
+                changeStreamStage,
+                {$project: {"lsid.uid": 0}},
+            ]),
+        );
+    });
+
+    it("rejects a pipeline whose first stage is not a $changeStream stage", function () {
+        assert(!pipelinePreservesCommitTimestampMetadata([{$match: {"fullDocument._id": 1}}]));
+    });
+});
+
+describe("verifyTransactionCommitTimestamps", function () {
+    const lsid = {id: UUID()};
+    const otherLsid = {id: UUID()};
+    const ts1 = Timestamp(1, 1);
+    const ts2 = Timestamp(2, 2);
+
+    const event = (txnNumber, commitTimestamp, eventLsid = lsid) => {
+        const e = {operationType: "insert", lsid: eventLsid, txnNumber};
+        if (commitTimestamp !== undefined) {
+            e.commitTimestamp = commitTimestamp;
+        }
+        return e;
+    };
+
+    it("records the first commitTimestamp and accepts later events that match", function () {
+        verifyTransactionCommitTimestamps(
+            [event(NumberLong(1), ts1), event(NumberLong(1), ts1)],
+            new Map(),
+        );
+    });
+
+    it("accepts transactions whose events never carry a commitTimestamp", function () {
+        verifyTransactionCommitTimestamps([event(NumberLong(1)), event(NumberLong(1))], new Map());
+    });
+
+    it("rejects a later event with a different commitTimestamp", function () {
+        assert.throws(() =>
+            verifyTransactionCommitTimestamps(
+                [event(NumberLong(1), ts1), event(NumberLong(1), ts2)],
+                new Map(),
+            ),
+        );
+    });
+
+    it("rejects a later event missing the commitTimestamp seen on the first event", function () {
+        assert.throws(() =>
+            verifyTransactionCommitTimestamps(
+                [event(NumberLong(1), ts1), event(NumberLong(1))],
+                new Map(),
+            ),
+        );
+    });
+
+    it("rejects a commitTimestamp that appears only on a later event", function () {
+        assert.throws(() =>
+            verifyTransactionCommitTimestamps(
+                [event(NumberLong(1)), event(NumberLong(1), ts1)],
+                new Map(),
+            ),
+        );
+    });
+
+    it("rejects a commitTimestamp that appears only on a later batch", function () {
+        const commitTimestamps = new Map();
+        verifyTransactionCommitTimestamps([event(NumberLong(1))], commitTimestamps);
+        assert.throws(() =>
+            verifyTransactionCommitTimestamps([event(NumberLong(1), ts1)], commitTimestamps),
+        );
+    });
+
+    it("rejects a commitTimestamp that disappears in a later batch", function () {
+        const commitTimestamps = new Map();
+        verifyTransactionCommitTimestamps([event(NumberLong(1), ts1)], commitTimestamps);
+        assert.throws(() =>
+            verifyTransactionCommitTimestamps([event(NumberLong(1))], commitTimestamps),
+        );
+    });
+
+    it("tracks commitTimestamps independently per transaction", function () {
+        const commitTimestamps = new Map();
+        verifyTransactionCommitTimestamps(
+            [
+                event(NumberLong(1), ts1),
+                event(NumberLong(2), ts2, otherLsid),
+                event(NumberLong(1), ts1),
+                event(NumberLong(2), ts2, otherLsid),
+            ],
+            commitTimestamps,
+        );
+        assert.eq(ts1, commitTimestamps.get(tojsononeline({lsid, txnNumber: NumberLong(1)})));
+        assert.eq(
+            ts2,
+            commitTimestamps.get(tojsononeline({lsid: otherLsid, txnNumber: NumberLong(2)})),
+        );
+    });
+
+    it("ignores non-transactional events", function () {
+        const commitTimestamps = new Map();
+        verifyTransactionCommitTimestamps(
+            [{operationType: "insert", commitTimestamp: ts1}, {operationType: "invalidate"}],
+            commitTimestamps,
+        );
+        assert.eq(0, commitTimestamps.size);
     });
 });
 
