@@ -4040,18 +4040,6 @@ std::pair<std::unique_ptr<sbe::PlanStage>, PlanStageData> buildSlotBasedExecutab
     // execute the query.
     invariant(solution.root());
 
-    if (const auto* parallelRoot = solution.parallelRoot(); parallelRoot &&
-        solution.parallelPlanExplain()->decision == ParallelPlanDecision::kParallel) {
-        try {
-            auto builder = std::make_unique<SlotBasedStageBuilder>(
-                opCtx, collections, cq, solution, yieldPolicy, estimates);
-            auto [root, data] = builder->build(parallelRoot);
-
-            return {std::move(root), std::move(data)};
-        } catch (const ExceptionFor<ErrorCodes::UnsupportedParallelPlan>& ex) {
-            LOGV2_DEBUG(13440203, 3, "Failed to build parallel plan", "error"_attr = redact(ex));
-        }
-    }
     auto builder = std::make_unique<SlotBasedStageBuilder>(
         opCtx, collections, cq, solution, yieldPolicy, estimates);
     auto [root, data] = builder->build(solution.root());

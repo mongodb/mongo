@@ -226,19 +226,6 @@ describe("gating of parallel collection scans", function () {
                 planner,
             });
 
-            const explain = assert.commandWorked(
-                db.runCommand({explain: kFindCmd, verbosity: "queryPlanner"}),
-            );
-            const sbePlan = getWinningPlanFromExplain(explain, true /* isSBEPlan */);
-            const {system} = assert.commandWorked(db.adminCommand({hostInfo: 1}));
-            const availableCores = system.numCoresAvailableToProcess ?? system.numCores;
-            assert.eq(
-                availableCores >= 2,
-                sbePlan.stages.includes("exchange_gather"),
-                () =>
-                    `Unexpected SBE plan for ${availableCores} available cores: ${sbePlan.stages}`,
-            );
-
             // The results must not depend on the plan. Order is ignored since a parallel plan does
             // not preserve it.
             const sortById = (docs) => [...docs].sort((l, r) => l._id - r._id);
