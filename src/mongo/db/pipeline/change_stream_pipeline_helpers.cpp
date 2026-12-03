@@ -273,8 +273,14 @@ std::list<boost::intrusive_ptr<DocumentSource>> buildPipeline(
         }
     }
 
-    // If the resume point is an event, we must include a DSCSEnsureResumeTokenPresent stage.
-    if (!ResumeToken::isHighWaterMarkToken(resumeToken)) {
+    // If the resume point is an event, we must include a DSCSEnsureResumeTokenPresent stage. With
+    // 'showErrorsAsEvents' on, an opted-in high-water-mark start on a router also installs it, so
+    // that error events reported by the shards are positioned and forwarded consistently (the
+    // start point is not an event, so there is no presence check).
+    const bool shouldInstallEnsureResumabilityStage =
+        !ResumeToken::isHighWaterMarkToken(resumeToken) ||
+        (expCtx->getInRouter() && changeStreamShowsErrorsAsEvents(expCtx));
+    if (shouldInstallEnsureResumabilityStage) {
         stages.push_back(DocumentSourceChangeStreamEnsureResumeTokenPresent::create(expCtx, spec));
     }
 

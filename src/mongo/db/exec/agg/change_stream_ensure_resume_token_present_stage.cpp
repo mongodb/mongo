@@ -5,6 +5,7 @@
 
 #include "mongo/db/exec/agg/document_source_to_stage_registry.h"
 #include "mongo/db/exec/agg/high_water_mark_provider.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/change_stream_start_after_invalidate_info.h"
 #include "mongo/db/pipeline/document_source_change_stream_ensure_resume_token_present.h"
 #include "mongo/db/pipeline/resume_token.h"
@@ -40,9 +41,19 @@ ChangeStreamEnsureResumeTokenPresentStage::ChangeStreamEnsureResumeTokenPresentS
     std::string_view stageName,
     const boost::intrusive_ptr<ExpressionContext>& pExpCtx,
     ResumeTokenData token)
-    : ChangeStreamCheckResumabilityStage(stageName, pExpCtx, std::move(token)) {}
+    : ChangeStreamCheckResumabilityStage(stageName, pExpCtx, std::move(token)) {
+    if (change_stream::changeStreamShowsErrorsAsEvents(pExpCtx)) {
+        _errorEventsHandler =
+            std::make_unique<ChangeStreamErrorEventsResumeHandler>(pExpCtx, _tokenFromClient);
+    }
+}
 
 GetNextResult ChangeStreamEnsureResumeTokenPresentStage::doGetNext() {
+    if (MONGO_unlikely(_errorEventsHandler)) {
+        return _errorEventsHandler->getNext(
+            *pSource, [this] { return _getSourceHighWaterMarkClusterTime(); });
+    }
+
     // If we have already verified the resume token is present, return the next doc immediately.
     if (_resumeStatus == ResumeStatus::kSurpassedToken) {
         return pSource->getNext();

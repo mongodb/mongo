@@ -35,56 +35,8 @@ boost::intrusive_ptr<exec::agg::Stage> documentSourceChangeStreamCheckResumabili
 namespace exec::agg {
 
 namespace {
-// Field names in a resume-gap error event.
-constexpr std::string_view kEarliestOplogTimestamp{"earliestOplogTimestamp"};
-constexpr std::string_view kSkippedClusterTimeRange{"skippedClusterTimeRange"};
-constexpr std::string_view kSkippedFrom{"from"};
-constexpr std::string_view kSkippedTo{"to"};
-
-bool isErrorEvent(const Document& doc) {
-    const Value opType = doc[DocumentSourceChangeStream::kOperationTypeField];
-    return opType.getType() == BSONType::string &&
-        opType.getStringData() == DocumentSourceChangeStream::kErrorOpType;
-}
-
 bool isErrorEventResult(const GetNextResult& result) {
-    return result.isAdvanced() && isErrorEvent(result.getDocument());
-}
-
-// Builds an operationType:"error" resume-gap event under the client's requested resume token
-// 'requested', which it also uses as the sort key. 'earliestOplogTimestamp' is the oldest available
-// oplog entry.
-Document makeHistoryLostGapEvent(const ResumeTokenData& requested,
-                                 Timestamp earliestOplogTimestamp,
-                                 boost::optional<ShardId> shardId) {
-    const Value token(ResumeToken(requested).toDocument());
-    const auto code = ErrorCodes::ChangeStreamHistoryLost;
-
-    MutableDocument errorDoc;
-    errorDoc[DocumentSourceChangeStream::kErrorSourceField] =
-        Value(toString(ChangeStreamErrorSource::kResumeGap));
-    errorDoc[DocumentSourceChangeStream::kErrorCodeField] = Value(static_cast<int>(code));
-    errorDoc[DocumentSourceChangeStream::kErrorCodeNameField] =
-        Value(std::string(ErrorCodes::errorString(code)));
-    errorDoc[DocumentSourceChangeStream::kErrorMessageField] =
-        Value(std::string("resume point predates the earliest available oplog entry"));
-    errorDoc[kEarliestOplogTimestamp] = Value(earliestOplogTimestamp);
-    errorDoc[kSkippedClusterTimeRange] = Value(
-        Document{{kSkippedFrom, requested.clusterTime}, {kSkippedTo, earliestOplogTimestamp}});
-    if (shardId) {
-        errorDoc[DocumentSourceChangeStream::kShardIdField] = Value(shardId->toString());
-    }
-
-    MutableDocument event;
-    event[DocumentSourceChangeStream::kOperationTypeField] =
-        Value(DocumentSourceChangeStream::kErrorOpType);
-    event[DocumentSourceChangeStream::kIdField] = token;
-    event[DocumentSourceChangeStream::kErrorField] = Value(errorDoc.freeze());
-    event[DocumentSourceChangeStream::kClusterTimeField] = Value(requested.clusterTime);
-
-    constexpr bool isSingleElementKey = true;
-    event.metadata().setSortKey(token, isSingleElementKey);
-    return event.freeze();
+    return result.isAdvanced() && change_stream::isErrorEvent(result.getDocument());
 }
 }  // namespace
 
@@ -114,8 +66,9 @@ bool ChangeStreamCheckResumabilityStage::isBackfillingScan(
     return spec && spec->getBackfillingStartAtOperationTime();
 }
 
-bool ChangeStreamCheckResumabilityStage::isResumeGapForClientToken(const Document& doc) const {
-    if (!isErrorEvent(doc)) {
+bool ChangeStreamCheckResumabilityStage::isResumeGapForClientToken(
+    const Document& doc, const ResumeTokenData& tokenFromClient) {
+    if (!change_stream::isErrorEvent(doc)) {
         return false;
     }
     const auto source =
@@ -123,16 +76,16 @@ bool ChangeStreamCheckResumabilityStage::isResumeGapForClientToken(const Documen
     return source.getType() == BSONType::string &&
         source.getStringData() == toString(ChangeStreamErrorSource::kResumeGap) &&
         ValueComparator::kInstance.evaluate(doc[DocumentSourceChangeStream::kIdField] ==
-                                            Value(ResumeToken(_tokenFromClient).toDocument()));
+                                            Value(ResumeToken(tokenFromClient).toDocument()));
 }
 
 void ChangeStreamCheckResumabilityStage::failClosedOnUnsplitErrorEvent(
-    const Document& /*errorEvent*/) const {
+    const ResumeTokenData& tokenFromClient) {
     uasserted(ErrorCodes::ChangeStreamFatalError,
               str::stream() << "Cannot resume from a split change stream event: the resume token "
                                "matches an error event whose token has no fragment number "
                                "(resumeTimestamp: "
-                            << _tokenFromClient.clusterTime << ")");
+                            << tokenFromClient.clusterTime << ")");
 }
 
 GetNextResult ChangeStreamCheckResumabilityStage::_getNextRethrowingScanErrors() {
@@ -180,9 +133,12 @@ bool ChangeStreamCheckResumabilityStage::_hasUnreportedResumeGap() const {
 void ChangeStreamCheckResumabilityStage::_signalResumeGap(
     boost::optional<GetNextResult> displacedInput) {
     const auto floor = *pExpCtx->getChangeStreamOplogFloorAfterRollover();
-    pExpCtx->setPendingChangeStreamResumeGap(makeHistoryLostGapEvent(
+    pExpCtx->setPendingChangeStreamResumeGap(change_stream::makeResumeGapEvent(
         _tokenFromClient,
-        floor,
+        ErrorCodes::ChangeStreamHistoryLost,
+        "resume point predates the earliest available oplog entry",
+        floor /* skippedTo */,
+        floor /* earliestOplogTimestamp */,
         pExpCtx->getMongoProcessInterface()->getShardId(pExpCtx->getOperationContext())));
     _resumePointAccountedFor = true;
     _inputDisplacedByGap = std::move(displacedInput);
@@ -202,20 +158,20 @@ GetNextResult ChangeStreamCheckResumabilityStage::_emitInputDisplacedByGap() {
     _inputDisplacedByGap = boost::none;
 
     // Only the event which surpassed the resume point is ever set aside, so it is an advanced
-    // result.
+    // result. Fail closed: clear the in-flight identity so the tassert is not converted into an
+    // error event.
+    change_stream::clearActiveErrorState(pExpCtx);
     tassert(13732402,
             "Expected the input displaced by a resume gap to be an event",
             input.isAdvanced());
 
-    // The transform recorded the event's identity before the gap signal cleared it, so record it
-    // again for failures in the stages above.
+    // The gap replaced this event, so its identity was cleared. Record it again, so that a failure
+    // in the stages above is attributed to it. An event without a resume token sort key cannot be
+    // described by an error event, so nothing is recorded for it (the identity is already clear).
     const auto& doc = input.getDocument();
     const auto& metadata = doc.metadata();
-    if (!metadata.hasSortKey() || !metadata.isSingleElementKey() ||
-        metadata.getSortKey().getType() != BSONType::object) {
-        // An event without a resume token sort key cannot be described by an error event.
-        pExpCtx->clearActiveChangeStreamEvent();
-    } else {
+    if (metadata.hasSortKey() && metadata.isSingleElementKey() &&
+        metadata.getSortKey().getType() == BSONType::object) {
         change_stream::recordActiveEventIdentity(pExpCtx, doc);
     }
     return input;
@@ -303,14 +259,21 @@ GetNextResult ChangeStreamCheckResumabilityStage::doGetNext() {
             }
             // A gap for the client's token accounts for the resume point. It is forwarded by the
             // comparison below, once per shard since the status stays kFoundToken.
-            if (isResumeGapForClientToken(errorEvent)) {
+            if (isResumeGapForClientToken(errorEvent, _tokenFromClient)) {
                 _resumePointAccountedFor = true;
             }
         }
 
         // Determine whether the current event sorts before, equal to or after the resume token.
-        _resumeStatus = ChangeStreamCheckResumabilityStage::compareAgainstClientResumeToken(
-            nextInput.getDocument(), _tokenFromClient, scanStartsBeforeResumePoint);
+        // Fail closed on the comparator's internal tassert: clear the in-flight identity so the
+        // tassert is not converted into an error event.
+        try {
+            _resumeStatus = ChangeStreamCheckResumabilityStage::compareAgainstClientResumeToken(
+                nextInput.getDocument(), _tokenFromClient, scanStartsBeforeResumePoint);
+        } catch (...) {
+            change_stream::clearActiveErrorState(pExpCtx);
+            throw;
+        }
         switch (_resumeStatus) {
             case ResumeStatus::kCheckNextDoc:
                 // If the result was kCheckNextDoc, we are resumable but must swallow this event.
@@ -320,7 +283,7 @@ GetNextResult ChangeStreamCheckResumabilityStage::doGetNext() {
                     isErrorEventResult(nextInput)) {
                     // An error event is never split, so the fragments the client's token names
                     // cannot be regenerated from it.
-                    failClosedOnUnsplitErrorEvent(nextInput.getDocument());
+                    failClosedOnUnsplitErrorEvent(_tokenFromClient);
                 }
                 // If the result was kNeedsSplit, we found a resume token which matches the client's
                 // except for the splitNum attribute. Allow this document to pass through so that

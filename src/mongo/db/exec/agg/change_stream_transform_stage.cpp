@@ -52,8 +52,7 @@ GetNextResult ChangeStreamTransformStage::doGetNext() {
     // event would be used by the top-level conversion stage to mislabel the failure. Clear it
     // before pulling the next input so it is only ever set for the event currently being produced.
     if (_showErrorsAsEvents) {
-        pExpCtx->clearActiveChangeStreamEvent();
-        pExpCtx->clearActiveChangeStreamErrorSource();
+        change_stream::clearActiveErrorState(pExpCtx);
     }
 
     auto input = pSource->getNext();

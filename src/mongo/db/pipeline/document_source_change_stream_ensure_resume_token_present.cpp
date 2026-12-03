@@ -32,8 +32,9 @@ DocumentSourceChangeStreamEnsureResumeTokenPresent::create(
     const DocumentSourceChangeStreamSpec& spec) {
     auto resumeToken = change_stream::resolveResumeTokenFromSpec(expCtx, spec);
     tassert(5666902,
-            "Expected non-high-water-mark resume token",
-            !ResumeToken::isHighWaterMarkToken(resumeToken));
+            "Expected non-high-water-mark resume token unless the stream shows errors as events",
+            change_stream::changeStreamShowsErrorsAsEvents(expCtx) ||
+                !ResumeToken::isHighWaterMarkToken(resumeToken));
     return new DocumentSourceChangeStreamEnsureResumeTokenPresent(expCtx, std::move(resumeToken));
 }
 

@@ -41,8 +41,7 @@ GetNextResult ChangeStreamConvertErrorsStage::doGetNext() {
     // rebuild the error event from the pre-user-stage snapshot; everywhere else it runs as soon as
     // the method leaves, which is exactly what is wanted for pause/EOF and exception exits.
     ScopeGuard clearErrorState{[&] {
-        pExpCtx->clearActiveChangeStreamEvent();
-        pExpCtx->clearActiveChangeStreamErrorSource();
+        change_stream::clearActiveErrorState(pExpCtx);
     }};
 
     // Gather the document to return: a normal change event, or an error event converted from a

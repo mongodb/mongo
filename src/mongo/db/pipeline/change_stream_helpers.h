@@ -135,6 +135,29 @@ inline bool changeStreamShowsErrorsAsEvents(const boost::intrusive_ptr<Expressio
 void recordActiveEventIdentity(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                                const Document& doc);
 
+/**
+ * Clears the identity and the error source recorded on 'expCtx'. The two describe the same
+ * in-flight event, so they are always cleared together: a stale source would label a later failure
+ * wrongly, and a stale identity would attribute it to the wrong event.
+ */
+void clearActiveErrorState(const boost::intrusive_ptr<ExpressionContext>& expCtx);
+
+// Returns true if 'doc' is an operationType:"error" change stream event.
+bool isErrorEvent(const Document& doc);
+
+/**
+ * Builds an operationType:"error" resume-gap event under the client's requested resume token
+ * 'requested', which it also uses as the sort key, so the gap is itself a valid resume point. The
+ * event names the skipped span in 'error.skippedClusterTimeRange', from the token's clusterTime to
+ * 'skippedTo'. 'earliestOplogTimestamp' and 'shardId' are recorded when set.
+ */
+Document makeResumeGapEvent(const ResumeTokenData& requested,
+                            ErrorCodes::Error code,
+                            std::string_view message,
+                            Timestamp skippedTo,
+                            boost::optional<Timestamp> earliestOplogTimestamp = boost::none,
+                            boost::optional<ShardId> shardId = boost::none);
+
 // Builds an operationType:"error" event for a recoverable failure, using the identity and error
 // source recorded on 'expCtx'. Returns boost::none when the stream is not opted in, no identity is
 // recorded, or the error is not convertible (the caller rethrows). Pure: it does not mutate

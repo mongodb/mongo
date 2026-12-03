@@ -5,9 +5,11 @@
 
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/exec/agg/change_stream_check_resumability_stage.h"
+#include "mongo/db/exec/agg/change_stream_error_events_resume_handler.h"
 #include "mongo/db/pipeline/expression_context.h"
 #include "mongo/util/modules.h"
 
+#include <memory>
 #include <string_view>
 
 #include <boost/optional/optional.hpp>
@@ -18,6 +20,9 @@ namespace mongo::exec::agg {
  * This class handles the execution part of the change stream ensure resume token present
  * aggregation stage and is part of the execution pipeline. Its construction is based on
  * DocumentSourceChangeStreamEnsureResumeTokenPresent, which handles the optimization part.
+ *
+ * A stream opted in to 'showErrorsAsEvents' is handled by 'ChangeStreamErrorEventsResumeHandler'
+ * instead.
  */
 class ChangeStreamEnsureResumeTokenPresentStage final : public ChangeStreamCheckResumabilityStage {
 public:
@@ -47,5 +52,8 @@ private:
 
     // Records whether we have observed the token in the resumed stream.
     bool _hasSeenResumeToken = false;
+
+    // Set only for a stream opted in to 'showErrorsAsEvents', which it handles instead.
+    std::unique_ptr<ChangeStreamErrorEventsResumeHandler> _errorEventsHandler;
 };
 }  // namespace mongo::exec::agg

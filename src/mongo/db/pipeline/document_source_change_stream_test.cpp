@@ -7896,6 +7896,73 @@ TEST_F(ChangeStreamStageTest, ChangeStreamWithMultipleMatchAndResumeToken) {
                            "$_internalChangeStreamEnsureResumeTokenPresent"});
 }
 
+// A high-water-mark start has no event to find, so it gets the resume stage only on a router and
+// only when the stream is opted in to 'showErrorsAsEvents'.
+TEST_F(ChangeStreamStageTest, EnsureResumeTokenPresentOnHighWaterMarkStartOnlyOnOptedInRouter) {
+    unittest::ServerParameterGuard flagEnabler("featureFlagChangeStreamEmitErrorEvents", true);
+
+    auto hasEnsureStage = [&](bool inRouter, bool showErrorsAsEvents) {
+        auto expCtx = getExpCtx();
+        expCtx->setNamespaceString(NamespaceString::createNamespaceString_forTest("a.collection"));
+        expCtx->setInRouter(inRouter);
+        BSONObj spec =
+            BSON("$changeStream" << (showErrorsAsEvents
+                                         ? BSON("showErrorsAsEvents"
+                                                << true << "startAtOperationTime" << kDefaultTs)
+                                         : BSON("startAtOperationTime" << kDefaultTs)));
+        auto pipeline =
+            pipeline_factory::makePipeline({spec}, expCtx, pipeline_factory::kOptionsMinimal);
+        for (const auto& source : pipeline->getSources()) {
+            if (source->getSourceName() == "$_internalChangeStreamEnsureResumeTokenPresent") {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    ASSERT_TRUE(hasEnsureStage(true /* inRouter */, true /* showErrorsAsEvents */));
+    ASSERT_FALSE(hasEnsureStage(true /* inRouter */, false /* showErrorsAsEvents */));
+    ASSERT_FALSE(hasEnsureStage(false /* inRouter */, true /* showErrorsAsEvents */));
+    ASSERT_FALSE(hasEnsureStage(false /* inRouter */, false /* showErrorsAsEvents */));
+}
+
+// Resuming from an event, every stream keeps the check-resumability stage and gets the
+// ensure-resume-token-present stage, whether or not it is opted in to 'showErrorsAsEvents'.
+TEST_F(ChangeStreamStageTest, CheckResumabilityAndEnsureStagesAlwaysPresentOnResume) {
+    unittest::ServerParameterGuard flagEnabler("featureFlagChangeStreamEmitErrorEvents", true);
+    const auto resumeToken =
+        makeResumeToken(kDefaultTs, testUuid(), Value(), DSChangeStream::kDropCollectionOpType);
+
+    auto hasStage = [&](bool inRouter, bool showErrorsAsEvents, std::string_view stageName) {
+        auto expCtx = getExpCtx();
+        expCtx->setNamespaceString(NamespaceString::createNamespaceString_forTest("a.collection"));
+        expCtx->setInRouter(inRouter);
+        BSONObj spec = BSON("$changeStream"
+                            << (showErrorsAsEvents ? BSON("showErrorsAsEvents"
+                                                          << true << "resumeAfter" << resumeToken)
+                                                   : BSON("resumeAfter" << resumeToken)));
+        auto pipeline =
+            pipeline_factory::makePipeline({spec}, expCtx, pipeline_factory::kOptionsMinimal);
+        for (const auto& source : pipeline->getSources()) {
+            if (source->getSourceName() == stageName) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    constexpr auto kCheck = "$_internalChangeStreamCheckResumability"sv;
+    constexpr auto kEnsure = "$_internalChangeStreamEnsureResumeTokenPresent"sv;
+    for (bool inRouter : {false, true}) {
+        for (bool showErrorsAsEvents : {false, true}) {
+            ASSERT_TRUE(hasStage(inRouter, showErrorsAsEvents, kCheck))
+                << "inRouter: " << inRouter << ", showErrorsAsEvents: " << showErrorsAsEvents;
+            ASSERT_TRUE(hasStage(inRouter, showErrorsAsEvents, kEnsure))
+                << "inRouter: " << inRouter << ", showErrorsAsEvents: " << showErrorsAsEvents;
+        }
+    }
+}
+
 //
 // Tests that multiple '$match' gets merged and promoted before the
 // '$_internalChangeStreamHandleTopologyChange' in a v2 change stream when resume token is present.

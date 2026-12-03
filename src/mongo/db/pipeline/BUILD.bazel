@@ -1163,6 +1163,7 @@ mongo_cc_library(
         "//src/mongo/db/exec/agg:change_stream_convert_errors_stage.cpp",
         "//src/mongo/db/exec/agg:change_stream_end_of_transaction_stage.cpp",
         "//src/mongo/db/exec/agg:change_stream_ensure_resume_token_present_stage.cpp",
+        "//src/mongo/db/exec/agg:change_stream_error_events_resume_handler.cpp",
         "//src/mongo/db/exec/agg:change_stream_handle_topology_change_stage.cpp",
         "//src/mongo/db/exec/agg:change_stream_handle_topology_change_v2_metrics.cpp",
         "//src/mongo/db/exec/agg:change_stream_handle_topology_change_v2_stage.cpp",

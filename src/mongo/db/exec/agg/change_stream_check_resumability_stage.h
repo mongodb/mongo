@@ -31,6 +31,9 @@ public:
         kNeedsSplit       // We found a candidate resume token but the event must be split.
     };
 
+    /**
+     * 'tokenFromClient' is the resume token the client opened or resumed the change stream with.
+     */
     ChangeStreamCheckResumabilityStage(std::string_view stageName,
                                        const boost::intrusive_ptr<ExpressionContext>& pExpCtx,
                                        ResumeTokenData tokenFromClient);
@@ -61,6 +64,18 @@ public:
      */
     static bool isBackfillingScan(const boost::intrusive_ptr<ExpressionContext>& expCtx);
 
+    /**
+     * Returns true if 'doc' is a resume-gap error event whose _id is the client's requested token.
+     */
+    static bool isResumeGapForClientToken(const Document& doc,
+                                          const ResumeTokenData& tokenFromClient);
+
+    /**
+     * Fails the stream with ChangeStreamFatalError: the client's token matches the token of an
+     * error event except for the fragment number.
+     */
+    [[noreturn]] static void failClosedOnUnsplitErrorEvent(const ResumeTokenData& tokenFromClient);
+
     // Test-only accessor: lets a unit test assert that forwarding a resume-gap error event which
     // names the client's token also advances the resume status to kFoundToken.
     ResumeStatus getResumeStatusForTest() const {
@@ -69,17 +84,6 @@ public:
 
 protected:
     GetNextResult doGetNext() override;
-
-    /**
-     * Returns true if 'doc' is a resume-gap error event whose _id is the client's requested token.
-     */
-    bool isResumeGapForClientToken(const Document& doc) const;
-
-    /**
-     * Fails the stream with ChangeStreamFatalError: the client's token matches the token of
-     * 'errorEvent' except for the fragment number.
-     */
-    [[noreturn]] void failClosedOnUnsplitErrorEvent(const Document& errorEvent) const;
 
     ResumeStatus _resumeStatus = ResumeStatus::kCheckNextDoc;
     const ResumeTokenData _tokenFromClient;

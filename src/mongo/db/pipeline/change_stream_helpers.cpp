@@ -17,6 +17,8 @@
 #include "mongo/util/assert_util.h"
 
 #include <exception>
+#include <string>
+#include <string_view>
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
@@ -106,6 +108,14 @@ Document makeChangeStreamErrorEvent(const DBException& ex,
 
 namespace mongo::change_stream {
 
+namespace {
+// Field names in a resume-gap error event.
+constexpr std::string_view kSkippedClusterTimeRange{"skippedClusterTimeRange"};
+constexpr std::string_view kEarliestOplogTimestamp{"earliestOplogTimestamp"};
+constexpr std::string_view kSkippedFrom{"from"};
+constexpr std::string_view kSkippedTo{"to"};
+}  // namespace
+
 bool showEndOfTransactionRequested(const DocumentSourceChangeStreamSpec& spec) {
     return spec.getShowEndOfTransaction().value_or(ShowEndOfTransactionModeEnum::kOff) !=
         ShowEndOfTransactionModeEnum::kOff;
@@ -192,6 +202,14 @@ bool shouldEmitCollectionUUIDForChangeEvent(const DocumentSourceChangeStreamSpec
     return spec.getShowExpandedEvents();
 }
 
+// The identity lifecycle: exactly one stage records, and everything it records is consumed or
+// cleared. The recorder is the last stage below the user stages which touches events: the
+// transform stage on a replica set and on the shards, and this resume-token stage on a router
+// (which has no transform below it). A recorded identity attributes a later failure to the event
+// in flight: the conversion points ('tryBuildErrorEvent', the oversized-event rebuild) build the
+// error event's resume token from it. It is cleared when the event is delivered, dropped, or
+// replaced by a gap - always by the same stage which recorded it, so a later failure is never
+// attributed to a stale event.
 void recordActiveEventIdentity(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                                const Document& doc) {
     // Retain only the identity fields needed to reconstruct an error event, rather than the whole
@@ -221,6 +239,11 @@ void recordActiveEventIdentity(const boost::intrusive_ptr<ExpressionContext>& ex
     expCtx->setActiveChangeStreamEvent(identity.freeze());
 }
 
+void clearActiveErrorState(const boost::intrusive_ptr<ExpressionContext>& expCtx) {
+    expCtx->clearActiveChangeStreamEvent();
+    expCtx->clearActiveChangeStreamErrorSource();
+}
+
 boost::optional<Document> tryBuildErrorEvent(
     const DBException& ex, const boost::intrusive_ptr<ExpressionContext>& expCtx) {
     if (!changeStreamShowsErrorsAsEvents(expCtx)) {
@@ -239,6 +262,48 @@ boost::optional<Document> tryBuildErrorEvent(
         expCtx->getMongoProcessInterface()->getShardId(expCtx->getOperationContext()));
 }
 
+bool isErrorEvent(const Document& doc) {
+    const Value opType = doc[DocumentSourceChangeStream::kOperationTypeField];
+    return opType.getType() == BSONType::string &&
+        opType.getStringData() == DocumentSourceChangeStream::kErrorOpType;
+}
+
+Document makeResumeGapEvent(const ResumeTokenData& requested,
+                            ErrorCodes::Error code,
+                            std::string_view message,
+                            Timestamp skippedTo,
+                            boost::optional<Timestamp> earliestOplogTimestamp,
+                            boost::optional<ShardId> shardId) {
+    const Value token(ResumeToken(requested).toDocument());
+
+    MutableDocument errorDoc;
+    errorDoc[DocumentSourceChangeStream::kErrorSourceField] =
+        Value(toString(ChangeStreamErrorSource::kResumeGap));
+    errorDoc[DocumentSourceChangeStream::kErrorCodeField] = Value(static_cast<int>(code));
+    errorDoc[DocumentSourceChangeStream::kErrorCodeNameField] =
+        Value(std::string(ErrorCodes::errorString(code)));
+    errorDoc[DocumentSourceChangeStream::kErrorMessageField] = Value(std::string(message));
+    if (earliestOplogTimestamp) {
+        errorDoc[kEarliestOplogTimestamp] = Value(*earliestOplogTimestamp);
+    }
+    errorDoc[kSkippedClusterTimeRange] =
+        Value(Document{{kSkippedFrom, requested.clusterTime}, {kSkippedTo, skippedTo}});
+    if (shardId) {
+        errorDoc[DocumentSourceChangeStream::kShardIdField] = Value(shardId->toString());
+    }
+
+    MutableDocument event;
+    event[DocumentSourceChangeStream::kOperationTypeField] =
+        Value(DocumentSourceChangeStream::kErrorOpType);
+    event[DocumentSourceChangeStream::kIdField] = token;
+    event[DocumentSourceChangeStream::kErrorField] = Value(errorDoc.freeze());
+    event[DocumentSourceChangeStream::kClusterTimeField] = Value(requested.clusterTime);
+
+    constexpr bool isSingleElementKey = true;
+    event.metadata().setSortKey(token, isSingleElementKey);
+    return event.freeze();
+}
+
 boost::optional<Document> tryBuildOversizedEventError(
     const DBException& ex,
     const Document& doc,
@@ -250,9 +315,7 @@ boost::optional<Document> tryBuildOversizedEventError(
     // code and message with BSONObjectTooLarge. Fail the stream closed with ChangeStreamFatalError
     // (consistent with the sibling path below for a converted error event that is still too large)
     // rather than surfacing a misleading, retryable-looking BSONObjectTooLarge.
-    const Value opType = doc[DocumentSourceChangeStream::kOperationTypeField];
-    if (opType.getType() == BSONType::string &&
-        opType.getStringData() == DocumentSourceChangeStream::kErrorOpType) {
+    if (isErrorEvent(doc)) {
         uasserted(ErrorCodes::ChangeStreamFatalError,
                   "the change stream error event exceeded the BSON size limit and must not be "
                   "re-wrapped");

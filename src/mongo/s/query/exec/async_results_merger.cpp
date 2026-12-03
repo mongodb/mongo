@@ -519,12 +519,17 @@ void AsyncResultsMerger::setNextHighWaterMarkDeterminingStrategy(
 
 void AsyncResultsMerger::enableUndoNextReadyMode() {
     std::lock_guard<std::mutex> lk(_mutex);
-    _undoModeEnabled = true;
+    ++_undoModeUsers;
 }
 
 void AsyncResultsMerger::disableUndoNextReadyMode() {
     std::lock_guard<std::mutex> lk(_mutex);
-    _undoModeEnabled = false;
+    if (_undoModeUsers > 0) {
+        --_undoModeUsers;
+    }
+    if (_undoModeUsers > 0) {
+        return;
+    }
     _stateForNextReadyCallUndo.reset();
     _highWaterMarkBeforeUndo = BSONObj();
     _clientHighWaterMarkBeforeUndo = BSONObj();
@@ -534,7 +539,7 @@ void AsyncResultsMerger::undoNextReady() {
     std::lock_guard<std::mutex> lk(_mutex);
     tassert(11057500,
             "expecting undo mode to be enabled when calling 'undoNextReady()'",
-            _undoModeEnabled);
+            _undoModeUsers > 0);
 
     tassert(11937600,
             "nextReady() was not invoked or returned EOF",
@@ -1043,7 +1048,7 @@ StatusWith<ClusterQueryResult> AsyncResultsMerger::nextReady() {
     }();
 
     // If undo-buffering is enabled, buffer the result for later usage if it's not empty.
-    if (_undoModeEnabled) {
+    if (_undoModeUsers > 0) {
         if (std::get<ClusterQueryResult>(result).isEOF()) {
             // No result was returned. Clear undo state.
             _stateForNextReadyCallUndo.reset();
@@ -1166,7 +1171,7 @@ AsyncResultsMerger::NextReadyResult AsyncResultsMerger::_nextReadySorted(WithLoc
             // If the caller may undo this 'nextReady()' call, save the current high water marks so
             // that 'undoNextReady()' can restore them. This prevents an undone overfetched event
             // from advancing the client-visible high water mark.
-            if (_undoModeEnabled) {
+            if (_undoModeUsers > 0) {
                 _highWaterMarkBeforeUndo = _highWaterMark;
                 _clientHighWaterMarkBeforeUndo = _clientHighWaterMark;
             }

@@ -403,12 +403,15 @@ public:
      * Enables an undo mode in which the effects of the last 'nextReady()' call can be partially
      * reverted. In this mode, the 'AsyncResultsMerger' keeps track of the last result that was
      * returned by a call to 'nextReady()'. The effects of fetching the last result via
-     * 'nextReady()' can then be "undone" by calling 'undoNextReady()'.
+     * 'nextReady()' can then be "undone" by calling 'undoNextReady()'. The mode is shared: each
+     * call must be matched by a call to 'disableUndoNextReadyMode()', and the mode stays on until
+     * every user has disabled it.
      */
     void enableUndoNextReadyMode();
 
     /**
-     * Disables the undo mode. Also clears a buffered undo result.
+     * Ends one use of the undo mode. The mode, and the buffered undo result, end with the last
+     * user. A call without a matching 'enableUndoNextReadyMode()' has no effect.
      */
     void disableUndoNextReadyMode();
 
@@ -1184,10 +1187,11 @@ private:
     bool _eofNext = false;
 
     /**
-     * True if the undo mode is enabled and the results merger stores the last returned result of
-     * 'nextReady()' so it can be undone later.
+     * The number of users which have enabled the undo mode and not yet disabled it. While it is
+     * above zero, the results merger stores the last returned result of 'nextReady()' so it can be
+     * undone later.
      */
-    bool _undoModeEnabled = false;
+    int _undoModeUsers = 0;
 
     // High-water-mark values saved before the most recent '_updateHighWaterMark()' when undo
     // mode is enabled. 'undoNextReady()' restores these values so that an undone event does not
@@ -1197,7 +1201,7 @@ private:
 
     /**
      * State required to undo a previous invocation of the function 'nextReady()'. Will only be
-     * populated if '_undoModeEnabled' is true and a call to 'nextReady()' has been performed.
+     * populated if '_undoModeUsers' is above zero and a call to 'nextReady()' has been performed.
      */
     boost::optional<NextReadyResult> _stateForNextReadyCallUndo;
 

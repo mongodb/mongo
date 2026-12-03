@@ -1448,6 +1448,81 @@ TEST_F(AsyncResultsMergerTest, UndoNextReadyRestoresClientHighWaterMark) {
     ASSERT_BSONOBJ_EQ(initialPBRT, arm->getHighWaterMarkForClient());
 }
 
+// Two users share the undo mode: one disabling it does not take it away from the other.
+TEST_F(AsyncResultsMergerTest, UndoModeStaysOnWhileAnotherUserNeedsIt) {
+    AsyncResultsMergerParams params = AsyncResultsMergerTest::buildARMParamsForChangeStream();
+
+    auto initialPBRT = makePostBatchResumeToken(Timestamp(1, 1));
+    std::vector<RemoteCursor> cursors;
+    cursors.push_back(makeRemoteCursor(kTestShardIds[0],
+                                       kTestShardHosts[0],
+                                       CursorResponse(kTestNss, 1, {}, boost::none, initialPBRT)));
+    params.setRemotes(std::move(cursors));
+    params.setTailableMode(TailableModeEnum::kTailableAndAwaitData);
+    params.setSort(change_stream_constants::kSortSpec);
+
+    auto arm = buildARM(std::move(params), /*recognizeControlEvents=*/false);
+    arm->setHighWaterMark(initialPBRT);
+    arm->disablePromisedSortKeyHighWaterMarkAdvancement();
+    // Two users of the undo mode.
+    arm->enableUndoNextReadyMode();
+    arm->enableUndoNextReadyMode();
+
+    auto readyEvent = unittest::assertGet(arm->nextEvent());
+    auto docPBRT = makePostBatchResumeToken(Timestamp(42, 1));
+    auto doc = BSON("_id" << docPBRT << "$sortKey" << BSON_ARRAY(docPBRT) << "value" << 1);
+    std::vector<CursorResponse> responses;
+    responses.emplace_back(kTestNss, CursorId(0), std::vector<BSONObj>{doc}, boost::none, docPBRT);
+    scheduleNetworkResponses(std::move(responses));
+    ASSERT_TRUE(executor()->waitForEvent(operationContext(), readyEvent).isOK());
+    ASSERT_TRUE(arm->ready());
+    ASSERT_BSONOBJ_EQ(doc, *unittest::assertGet(arm->nextReady()).getResult());
+
+    arm->disableUndoNextReadyMode();
+
+    arm->undoNextReady();
+    ASSERT_TRUE(arm->ready());
+    ASSERT_BSONOBJ_EQ(doc, *unittest::assertGet(arm->nextReady()).getResult());
+}
+
+// The undo mode ends with its last user.
+DEATH_TEST_REGEX_F(AsyncResultsMergerTestDeathTest,
+                   UndoModeEndsWithItsLastUser,
+                   "Tripwire assertion.*11057500") {
+    AsyncResultsMergerParams params = AsyncResultsMergerTest::buildARMParamsForChangeStream();
+
+    auto initialPBRT = makePostBatchResumeToken(Timestamp(1, 1));
+    std::vector<RemoteCursor> cursors;
+    cursors.push_back(makeRemoteCursor(kTestShardIds[0],
+                                       kTestShardHosts[0],
+                                       CursorResponse(kTestNss, 1, {}, boost::none, initialPBRT)));
+    params.setRemotes(std::move(cursors));
+    params.setTailableMode(TailableModeEnum::kTailableAndAwaitData);
+    params.setSort(change_stream_constants::kSortSpec);
+
+    auto arm = buildARM(std::move(params), /*recognizeControlEvents=*/false);
+    arm->setHighWaterMark(initialPBRT);
+    arm->disablePromisedSortKeyHighWaterMarkAdvancement();
+    // Two users of the undo mode.
+    arm->enableUndoNextReadyMode();
+    arm->enableUndoNextReadyMode();
+
+    auto readyEvent = unittest::assertGet(arm->nextEvent());
+    auto docPBRT = makePostBatchResumeToken(Timestamp(42, 1));
+    auto doc = BSON("_id" << docPBRT << "$sortKey" << BSON_ARRAY(docPBRT) << "value" << 1);
+    std::vector<CursorResponse> responses;
+    responses.emplace_back(kTestNss, CursorId(0), std::vector<BSONObj>{doc}, boost::none, docPBRT);
+    scheduleNetworkResponses(std::move(responses));
+    ASSERT_TRUE(executor()->waitForEvent(operationContext(), readyEvent).isOK());
+    ASSERT_TRUE(arm->ready());
+    ASSERT_BSONOBJ_EQ(doc, *unittest::assertGet(arm->nextReady()).getResult());
+
+    arm->disableUndoNextReadyMode();
+    arm->disableUndoNextReadyMode();
+
+    ASSERT_THROWS_CODE(arm->undoNextReady(), AssertionException, 11057500);
+}
+
 TEST_F(AsyncResultsMergerTest, SetHighWaterMarkDoesNotRegressClientHighWaterMark) {
     AsyncResultsMergerParams params = AsyncResultsMergerTest::buildARMParamsForChangeStream();
 
