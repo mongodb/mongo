@@ -156,10 +156,29 @@ const CoordinatorPreConstraint kExistingAbortReasonUnchanged{
         return checkAbortReasonUnchanged(in.before.getAbortReason(), in.proposed.getAbortReason());
     }};
 
+Status checkNoShardEntries(const ReshardingCoordinatorDocument& doc) {
+    Status status = checkNoEntries("donorShards", doc.getDonorShards());
+    if (!status.isOK()) {
+        return status;
+    }
+    return checkNoEntries("recipientShards", doc.getRecipientShards());
+}
+
+/**
+ * An operation aborted in kInitializing quiesces before any participants are chosen.
+ */
+bool quiescedWithoutParticipants(const ReshardingCoordinatorDocument& doc) {
+    return doc.getState() == kQuiesced && doc.getAbortReason() && doc.getDonorShards().empty() &&
+        doc.getRecipientShards().empty();
+}
+
 const CoordinatorPreConstraint kParticipantIdsUnchanged{
     "participantIdsUnchanged", [](const CoordinatorPreTransitionInput& in) -> Status {
         if (in.before.getState() < kPreparingToDonate) {
             return Status::OK();
+        }
+        if (quiescedWithoutParticipants(in.before)) {
+            return checkNoShardEntries(in.proposed);
         }
         Status status = checkIdsUnchanged(
             "donorShards", in.before.getDonorShards(), in.proposed.getDonorShards());
@@ -172,11 +191,7 @@ const CoordinatorPreConstraint kParticipantIdsUnchanged{
 
 const CoordinatorPreConstraint kNoShardEntries{
     "noShardEntries", [](const CoordinatorPreTransitionInput& in) -> Status {
-        Status status = checkNoEntries("donorShards", in.proposed.getDonorShards());
-        if (!status.isOK()) {
-            return status;
-        }
-        return checkNoEntries("recipientShards", in.proposed.getRecipientShards());
+        return checkNoShardEntries(in.proposed);
     }};
 
 const CoordinatorPreConstraint kNoCloneTimestamp{

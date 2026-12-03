@@ -212,6 +212,10 @@ std::vector<DocPair> validEdges() {
     const auto quiesced = docAt(kQuiesced);
     edges.emplace_back(quiesced, withState(quiesced, kDone));
 
+    // Aborted in initializing, so no participants were ever chosen.
+    const auto quiescedWithoutParticipants = abortExitPair(kInitializing, kQuiesced).second;
+    edges.emplace_back(quiescedWithoutParticipants, withState(quiescedWithoutParticipants, kDone));
+
     return edges;
 }
 
@@ -539,6 +543,34 @@ TEST(ReshardingCoordinatorTransitionValidationTest, RejectsEmptyParticipantLists
     noDonors.setDonorShards({});
     assertViolated({"participantIdsUnchanged", "noParticipantAbortReason"},
                    validate(noDonors, withState(noDonors, kCommitting)));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, LeavingQuiescedWithoutParticipantsAddsNone) {
+    const auto before = abortExitPair(kInitializing, kQuiesced).second;
+
+    auto withDonor = withState(before, kDone);
+    withDonor.setDonorShards(
+        {DonorShardEntry(ShardId("donor0"), makeDonorContext(DonorStateEnum::kDone))});
+    assertViolated({"participantIdsUnchanged"}, validate(before, withDonor));
+
+    auto withRecipient = withState(before, kDone);
+    withRecipient.setRecipientShards({RecipientShardEntry(
+        ShardId("recipient0"), makeRecipientContext(RecipientStateEnum::kDone))});
+    assertViolated({"participantIdsUnchanged"}, validate(before, withRecipient));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, LeavingQuiescedRejectsDroppedParticipants) {
+    const auto before = docAt(kQuiesced);
+
+    auto noDonors = withState(before, kDone);
+    noDonors.setDonorShards({});
+    assertViolated({"participantIdsUnchanged"}, validate(before, noDonors));
+
+    // Empty lists are only exempt for an operation aborted before choosing participants.
+    auto bothEmpty = before;
+    bothEmpty.setDonorShards({});
+    bothEmpty.setRecipientShards({});
+    assertViolated({"participantIdsUnchanged"}, validate(bothEmpty, withState(bothEmpty, kDone)));
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, EnteringAbortRequiresAbortReason) {

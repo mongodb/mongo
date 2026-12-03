@@ -1631,7 +1631,41 @@ TEST_F(ReshardingCoordinatorServiceTest, RetryOfQuiescedOperationJoinsItRegardle
         {resharding::kUserAbortReason, resharding::AbortType::kAbortSkipQuiesce});
     activeStateTransitionsGuard.reset();
     activeCoordinator->getCompletionFuture().wait();
+    // The quiesced -> done transition runs after completion; finish it within this test.
+    activeCoordinator->getQuiescePeriodFinishedFuture().wait();
     quiescedCoordinator->getQuiescePeriodFinishedFuture().wait();
+}
+
+TEST_F(ReshardingCoordinatorServiceTest,
+       AbortDuringInitializingWithUserReshardingUUIDStillQuiesces) {
+    auto opCtx = operationContext();
+    unittest::ServerParameterGuard quiescePeriodMillis{"reshardingCoordinatorQuiescePeriodMillis",
+                                                       kOneDayMillis.count()};
+
+    auto pauseAfterInsertCoordinatorDoc =
+        globalFailPointRegistry().find("pauseAfterInsertCoordinatorDoc");
+    auto timesEnteredFailPoint = pauseAfterInsertCoordinatorDoc->setMode(FailPoint::alwaysOn, 0);
+
+    auto reshardingOptions = makeDefaultReshardingOptions();
+    reshardingOptions.userReshardingUUID = UUID::gen();
+    auto coordinator = initializeAndGetCoordinator(_reshardingUUID,
+                                                   _originalNss,
+                                                   _tempNss,
+                                                   _newShardKey,
+                                                   _originalUUID,
+                                                   _oldShardKey,
+                                                   reshardingOptions);
+
+    // Abort while in initializing, before participants are chosen. A user resharding UUID still
+    // routes the abort through kQuiesced, even though the abort skips the quiesce period.
+    pauseAfterInsertCoordinatorDoc->waitForTimesEntered(timesEnteredFailPoint + 1);
+    unittest::TassertGuard tassertGuard(0);
+    coordinator->abort({resharding::kUserAbortReason, resharding::AbortType::kAbortSkipQuiesce});
+    pauseAfterInsertCoordinatorDoc->setMode(FailPoint::off, 0);
+
+    ASSERT_EQ(coordinator->getCompletionFuture().getNoThrow(), resharding::kUserAbortReason);
+    coordinator->getQuiescePeriodFinishedFuture().wait();
+    checkCoordinatorDocumentRemoved(opCtx);
 }
 
 TEST_F(ReshardingCoordinatorServiceTest, SuccessfullyAbortReshardOperationImmediately) {
