@@ -211,6 +211,7 @@ boost::optional<BSONObj> buildSbeDebugInfoWithinBudget(const sbe::PlanStage* roo
 
 PlanExplainer::PlanStatsDetails buildPlanStatsDetails(
     const QuerySolution* solution,
+    boost::optional<size_t> solutionHash,
     const sbe::PlanStageStats& stats,
     const sbe::PlanStage* sbePlanStageRoot,
     const stage_builder::PlanStageData* sbePlanStageData,
@@ -218,24 +219,16 @@ PlanExplainer::PlanStatsDetails buildPlanStatsDetails(
     const boost::optional<BSONArray>& remotePlanInfo,
     const ExplainPolicy& explainPolicy,
     bool isCached,
-    bool usedJoinOpt = false,
-    const cost_based_ranker::EstimateMap& _estimates = {},
-    boost::optional<size_t> preExtensionSolutionHash = boost::none) {
+    bool usedJoinOpt,
+    const cost_based_ranker::EstimateMap& _estimates) {
     BSONObjBuilder bob;
-
-    // The winning solution may have been extended with a pushed-down pipeline, which changes its
-    // hash(). Report the pre-extension hash if stored, so a later command using this hash as
-    // forcedPlanSolutionHash still matches this plan.
-    const auto forceableHash = [&] {
-        return (long long)preExtensionSolutionHash.value_or(solution->hash());
-    };
 
     if (explainPolicy.hasExecStats()) {
         auto summary = sbe::collectExecutionStatsSummary(stats);
         if (solution != nullptr && explainPolicy.hasAllPlansStats()) {
             summary.score = solution->score;
-            if (internalQueryAllowForcedPlanByHash.load()) {
-                bob.append("solutionHashUnstable", forceableHash());
+            if (solutionHash && internalQueryAllowForcedPlanByHash.load()) {
+                bob.append("solutionHashUnstable", static_cast<long long>(*solutionHash));
             }
         }
         statsToBSON(&stats, &bob, &bob);
@@ -250,8 +243,8 @@ PlanExplainer::PlanStatsDetails buildPlanStatsDetails(
 
     if (solution != nullptr) {
         statsToBSON(solution->root(), &bob, &bob, _estimates);
-        if (internalQueryAllowForcedPlanByHash.load()) {
-            bob.append("solutionHashUnstable", forceableHash());
+        if (solutionHash && internalQueryAllowForcedPlanByHash.load()) {
+            bob.append("solutionHashUnstable", static_cast<long long>(*solutionHash));
         }
     }
 
@@ -755,13 +748,18 @@ PlanExplainerSBEBase::PlanExplainerSBEBase(
 }
 
 bool PlanExplainerSBEBase::matchesCachedPlan() const {
-    if (_cachedPlanHash) {
-        tassert(13700200, "Expected _cachedPlanHash & _solution to be present together", _solution);
+    if (!_cachedPlanHash) {
+        return false;
     }
-    // Compare against the pre-extension hash: a pushed-down winner's hash() reflects the extension,
-    // but the plan cache stores the pre-extension hash.
-    return _cachedPlanHash &&
-        (*_cachedPlanHash == _preExtensionWinningPlanHash.value_or(_solution->hash()));
+    tassert(13700200, "Expected _cachedPlanHash & _solution to be present together", _solution);
+    return _cachedPlanHash == getWinningSolutionHash();
+}
+
+boost::optional<size_t> PlanExplainerSBEBase::getWinningSolutionHash() const {
+    if (_preExtensionWinningPlanHash || !_solution) {
+        return _preExtensionWinningPlanHash;
+    }
+    return _solution->hash();
 }
 
 std::string PlanExplainerSBEBase::getPlanSummary() const {
@@ -841,24 +839,22 @@ std::vector<ExplainPlanEntry> PlanExplainerSBEBase::getPlanEntries(const Explain
     auto stats = _root->getStats(/*includeDebugInfo=*/true);
     tassert(9378611, "encountered unexpected nullptr for PlanStageStats", stats);
 
+    ExplainPlanEntry entry;
+    entry.solutionHash = getWinningSolutionHash();
+    entry.isCached = matchesCachedPlan();
     auto [planStatsTree, summary] = buildPlanStatsDetails(_solution,
+                                                          entry.solutionHash,
                                                           *stats,
                                                           _root,
                                                           _rootData,
                                                           /*queryParams=*/boost::none,
                                                           buildRemotePlanInfo(),
                                                           policy,
-                                                          matchesCachedPlan(),
+                                                          entry.isCached,
                                                           _usedJoinOpt,
-                                                          _estimates,
-                                                          _preExtensionWinningPlanHash);
-    ExplainPlanEntry entry;
+                                                          _estimates);
     entry.planStatsTree = std::move(planStatsTree);
     entry.summary = std::move(summary);
-    entry.isCached = matchesCachedPlan();
-    if (_solution) {
-        entry.solutionHash = _solution->hash();
-    }
     return std::vector<ExplainPlanEntry>{std::move(entry)};
 }
 
@@ -945,7 +941,7 @@ PlanExplainerClassicRuntimePlannerForSBE::PlanExplainerClassicRuntimePlannerForS
                                             : boost::none},
       _classicRuntimePlannerStage{std::move(classicRuntimePlannerStage)},
       // TODO SERVER-129170: Refactor to avoid copying on the explain path.
-      _ceSamplingMetadata{maybeExplainData
+      _ceSamplingMetadata{maybeExplainData && !maybeExplainData->ceSamplingMetadata.empty()
                               ? boost::make_optional(maybeExplainData->ceSamplingMetadata)
                               : boost::none},
       _fieldStatsMetadata{maybeExplainData && !maybeExplainData->fieldStatsMetadata.empty()
@@ -996,8 +992,11 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::_getPlan
         // Join optimization keeps its rejected candidates as fully built SBE plans of its own.
         for (auto&& soln : _rejectedPlansForJoinOpt) {
             auto stats = soln.stage->getStats(/*includeDebugInfo=*/true);
+            ExplainPlanEntry entry;
+            entry.solutionHash = soln.soln->hash();
             const bool isCached = _cachedPlanHash && *_cachedPlanHash == soln.soln->hash();
             auto [planStatsTree, summary] = buildPlanStatsDetails(soln.soln.get(),
+                                                                  entry.solutionHash,
                                                                   *stats,
                                                                   soln.stage.get(),
                                                                   &soln.data,
@@ -1007,10 +1006,8 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::_getPlan
                                                                   isCached,
                                                                   /*usedJoinOpt=*/true,
                                                                   _estimates);
-            ExplainPlanEntry entry;
             entry.planStatsTree = std::move(planStatsTree);
             entry.summary = std::move(summary);
-            entry.solutionHash = soln.soln->hash();
             entries.push_back(std::move(entry));
         }
         return entries;
@@ -1029,16 +1026,14 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::_getPlan
     return entries;
 }
 
-ExplainPlanEntry PlanExplainerClassicRuntimePlannerForSBE::makeQsnPlanEntry(
-    const QuerySolution& solution,
-    const ExplainPolicy& policy,
-    const cost_based_ranker::EstimateMap& estimates) const {
+ExplainPlanEntry PlanExplainerClassicRuntimePlannerForSBE::makeWinnerQsnPlanEntry(
+    const ExplainPolicy& policy) const {
     ExplainPlanEntry entry;
-    entry.solutionHash = solution.hash();
-    entry.isCached = _cachedPlanHash && (*_cachedPlanHash == *entry.solutionHash);
+    entry.solutionHash = getWinningSolutionHash();
+    entry.isCached = matchesCachedPlan();
     BSONObjBuilder bob;
     // Append the stats of the portion of the QSN which was ranked.
-    statsToBsonV3(rankedRootOf(solution), policy, estimates, &bob, &bob);
+    statsToBsonV3(rankedRootOf(*_solution), policy, _estimates, &bob, &bob);
     entry.planStatsTree = bob.obj();
     return entry;
 }
@@ -1090,7 +1085,7 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::getPlanE
             return {};
         }
         std::vector<ExplainPlanEntry> entries;
-        entries.push_back(makeQsnPlanEntry(*_solution, policy, _estimates));
+        entries.push_back(makeWinnerQsnPlanEntry(policy));
         attachWinnerSbeInfo(policy, entries);
         return entries;
     }
@@ -1106,7 +1101,7 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::getPlanE
     // whether the winner is the cached plan - is supplied here.
     auto& winner = entries.front();
     if (_solution) {
-        winner.solutionHash = _solution->hash();
+        winner.solutionHash = getWinningSolutionHash();
         winner.isCached = matchesCachedPlan();
     }
     attachWinnerSbeInfo(policy, entries);

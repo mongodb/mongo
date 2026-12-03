@@ -133,6 +133,7 @@ protected:
     }
 
     boost::optional<BSONArray> buildRemotePlanInfo() const;
+    boost::optional<size_t> getWinningSolutionHash() const;
 
     // These fields are are owned elsewhere (e.g. the PlanExecutor or CandidatePlan).
     const sbe::PlanStage* _root{nullptr};
@@ -146,8 +147,7 @@ protected:
     const bool _usedJoinOpt{false};
     const boost::optional<PlanSelectionStrategy> _planSelectionStrategy{boost::none};
     const boost::optional<size_t> _cachedPlanHash{boost::none};
-    // Winning solution's hash before pipeline extension; see PlanExplainerData. Reported as
-    // 'solutionHashUnstable' so the winning plan can be re-selected with forcedPlanSolutionHash.
+    // Winning solution's hash before pipeline extension; see PlanExplainerData.
     const boost::optional<size_t> _preExtensionWinningPlanHash{boost::none};
     // Pre-computed debugging info so we don't necessarily have to collect them from QuerySolution.
     // All plans recovered from the same cached entry share the same debug info.
@@ -201,13 +201,10 @@ private:
     std::vector<ExplainPlanEntry> _getPlanEntriesLegacy(const ExplainPolicy& policy) const;
 
     /**
-     * Serializes 'solution' into a V3 plan entry using the QuerySolution-derived node shape. Used
-     * for the plans that never ran a multi-planning trial, so the entry carries no trial
-     * statistics.
+     * Serializes the winner into a V3 plan entry when there was no multi-planning trial, so the
+     * entry carries no trial statistics.
      */
-    ExplainPlanEntry makeQsnPlanEntry(const QuerySolution& solution,
-                                      const ExplainPolicy& policy,
-                                      const cost_based_ranker::EstimateMap& estimates) const;
+    ExplainPlanEntry makeWinnerQsnPlanEntry(const ExplainPolicy& policy) const;
 
     /**
      * Attaches the SBE-only, winner-only content (the compiled SBE tree) to the first entry of

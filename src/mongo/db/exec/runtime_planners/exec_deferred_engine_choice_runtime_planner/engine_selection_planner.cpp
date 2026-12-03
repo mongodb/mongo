@@ -4,7 +4,6 @@
 #include "mongo/db/exec/classic/multi_plan.h"
 #include "mongo/db/exec/runtime_planners/exec_deferred_engine_choice_runtime_planner/planner_interface.h"
 #include "mongo/db/query/engine_selection.h"
-#include "mongo/db/query/query_execution_knobs_gen.h"
 
 namespace mongo::exec_deferred_engine_choice {
 namespace {
@@ -68,17 +67,21 @@ EngineSelectionPlanner::EngineSelectionPlanner(std::unique_ptr<PlannerInterface>
         return;
     }
 
-    // On explain, snapshot the winning solution's hash before it is extended with a pushed-down
-    // pipeline, so explain can report the value forcedPlanSolutionHash matches against.
-    if (internalQueryAllowForcedPlanByHash.load() && cq->getExpCtxRaw()->getExplain()) {
-        if (!_result.maybeExplainData) {
-            _result.maybeExplainData.emplace();
-        }
-        _result.maybeExplainData->preExtensionWinningPlanHash = solution->hash();
-    }
+    // The plan cache and forcedPlanSolutionHash identify the winner before pipeline pushdown.
+    // Capture the hash independently of the runtime knob, which can change before serialization.
+    const auto preExtensionHash = cq->getExplain() && pipeline && !pipeline->empty()
+        ? boost::make_optional(solution->hash())
+        : boost::none;
 
     _result.engineSelection = extendSolutionAndSelectEngine(
         solution, opCtx, cq, pipeline, collections, *_result.plannerParams);
+
+    if (preExtensionHash && solution->hasExtension()) {
+        if (!_result.maybeExplainData) {
+            _result.maybeExplainData.emplace();
+        }
+        _result.maybeExplainData->preExtensionWinningPlanHash = preExtensionHash;
+    }
 }
 
 PlanRankingResult EngineSelectionPlanner::extractPlanRankingResult() {

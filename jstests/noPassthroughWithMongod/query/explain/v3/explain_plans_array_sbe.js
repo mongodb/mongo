@@ -1,7 +1,9 @@
 /**
  * Tests the V3 explain output for queries which use SBE.
  */
+import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
+import {Thread} from "jstests/libs/parallelTester.js";
 import {
     assertChosenRanker,
     ChosenRanker,
@@ -20,6 +22,7 @@ import {
 
 const collName = jsTestName();
 const coll = db[collName];
+const foreignColl = db[`${collName}_foreign`];
 
 function explainFind(filter, verbosity = "plannerStats") {
     return assert.commandWorked(
@@ -68,6 +71,9 @@ describe("V3 queryPlanner.plans array on the SBE engine", function () {
         assert.commandWorked(coll.insert(docs));
         assert.commandWorked(coll.createIndex({a: 1}));
         assert.commandWorked(coll.createIndex({b: 1}));
+        foreignColl.drop();
+        assert.commandWorked(foreignColl.insertOne({a: 0}));
+        assert.commandWorked(foreignColl.createIndex({a: 1}));
     });
 
     after(function () {
@@ -80,6 +86,7 @@ describe("V3 queryPlanner.plans array on the SBE engine", function () {
             }),
         );
         coll.drop();
+        foreignColl.drop();
     });
 
     // An SBE-lowered aggregation: $group is not supported by the classic engine's find path, so this
@@ -216,6 +223,141 @@ describe("V3 queryPlanner.plans array on the SBE engine", function () {
                 {plans},
             );
         }
+    });
+
+    function lookupCommand(match) {
+        return {
+            aggregate: collName,
+            pipeline: [
+                {$match: match},
+                {
+                    $lookup: {
+                        from: foreignColl.getName(),
+                        localField: "a",
+                        foreignField: "a",
+                        as: "joined",
+                    },
+                },
+            ],
+            cursor: {},
+        };
+    }
+
+    function withServerParameter(name, value, test) {
+        const {was} = assert.commandWorked(db.adminCommand({setParameter: 1, [name]: value}));
+        try {
+            return test();
+        } finally {
+            assert.commandWorked(db.adminCommand({setParameter: 1, [name]: was}));
+        }
+    }
+
+    const planForcing = "internalQueryAllowForcedPlanByHash";
+    const singleSolutionTrial = "internalQueryPlannerUseMultiplannerForSingleSolutions";
+
+    function explainLookup(command, verbosity = "plannerStats") {
+        return assert.commandWorked(db.runCommand({explain: command, verbosity}));
+    }
+
+    function getLookupPlans(explain, expectedCount) {
+        const plans = getV3Plans(explain);
+        assert.eq(plans.length, expectedCount, {plans});
+        assert.eq(plans[0].executedPlanStages?.stage, "EQ_LOOKUP", {plans});
+        return plans;
+    }
+
+    function assertReplayableLookupHash(command, winner) {
+        const hash = winner.solutionHashUnstable;
+        assert.neq(hash, undefined, "missing winner hash", {winner});
+        const [forcedWinner] = getLookupPlans(
+            explainLookup({...command, forcedPlanSolutionHash: hash}),
+            1,
+        );
+        assert.eq(String(forcedWinner.solutionHashUnstable), String(hash), {winner, forcedWinner});
+    }
+
+    const multiPlanMatch = {a: {$gte: 0}, b: {$gte: 0}};
+    it("reports a replayable V3 winner hash after $lookup pushdown", function () {
+        withServerParameter(planForcing, true, () => {
+            for (const {match, expectedPlans} of [
+                {match: {nonexistent: 1}, expectedPlans: 1},
+                {match: multiPlanMatch, expectedPlans: 2},
+            ]) {
+                const command = lookupCommand(match);
+                const [winner] = getLookupPlans(explainLookup(command), expectedPlans);
+                assertReplayableLookupHash(command, winner);
+            }
+        });
+    });
+
+    for (const {label, match, expectedPlans} of [
+        {label: "single-plan", match: {a: {$gte: 0}}, expectedPlans: 1},
+        {label: "multi-planned", match: multiPlanMatch, expectedPlans: 2},
+    ]) {
+        it(`identifies a cached ${label} $lookup winner with plan forcing disabled`, function () {
+            withServerParameter(planForcing, false, () => {
+                const command = lookupCommand(match);
+                const cache = coll.getPlanCache();
+                cache.clear();
+                try {
+                    // Force a trial even for a single candidate so it can populate the cache.
+                    withServerParameter(singleSolutionTrial, true, () => {
+                        for (let i = 0; i < 2; ++i) {
+                            assert.eq(coll.aggregate(command.pipeline).itcount(), 1000);
+                        }
+                    });
+                    const explain = withServerParameter(singleSolutionTrial, false, () =>
+                        explainLookup(command),
+                    );
+                    const {planCacheKey} = explain.queryPlanner;
+                    const activeEntries = cache.list([{$match: {planCacheKey, isActive: true}}]);
+                    assert.eq(activeEntries.length, 1, "expected an active cache entry", {explain});
+
+                    const [winner] = getLookupPlans(explain, expectedPlans);
+                    assert.eq(hasMultiPlanGroup(winner), expectedPlans > 1, {winner});
+                    assert.eq(winner.isCached, true, {winner});
+                    assert.eq(winner.solutionHashUnstable, undefined, {winner});
+                    assert.eq(explain.queryPlanner.ceSamplingMetadata, undefined, {explain});
+
+                    const legacy = explainLookup(command, "queryPlanner");
+                    assert.eq(legacy.queryPlanner.winningPlan.isCached, true, {legacy});
+                } finally {
+                    cache.clear();
+                }
+            });
+        });
+    }
+
+    it("reports a replayable hash when plan forcing is enabled during execution", function () {
+        withServerParameter(planForcing, false, () => {
+            // Use a single collection-scan candidate so the first yield is in execution, not
+            // multi-planning. The unindexed predicate matches every document.
+            const command = lookupCommand({nonexistent: {$exists: false}});
+            withServerParameter("internalQueryExecYieldIterations", 1, () => {
+                const pause = configureFailPoint(db, "setYieldAllLocksHang", {
+                    namespace: coll.getFullName(),
+                });
+                const worker = new Thread(
+                    function (host, dbName, explainCommand) {
+                        return new Mongo(host).getDB(dbName).runCommand(explainCommand);
+                    },
+                    db.getMongo().host,
+                    db.getName(),
+                    {explain: command, verbosity: "execStats"},
+                );
+                worker.start();
+                try {
+                    pause.wait();
+                    assert.commandWorked(db.adminCommand({setParameter: 1, [planForcing]: true}));
+                } finally {
+                    pause.off();
+                    worker.join();
+                }
+
+                const [winner] = getLookupPlans(assert.commandWorked(worker.returnData()), 1);
+                assertReplayableLookupHash(command, winner);
+            });
+        });
     });
 
     it("Warn if the SBE plan is too large to include", function () {
