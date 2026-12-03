@@ -162,10 +162,8 @@ BENCHMARK_CAPTURE(BM_RecordStoreAdvance, AdvanceForward, kForward, 0);
 BENCHMARK_CAPTURE(BM_RecordStoreAdvance, AdvanceBackward, kBackward, 0);
 BENCHMARK(BM_RecordStoreAdvanceForwardBatchSweep)
     ->ArgName("maxBatch")
-    ->Arg(2)
-    ->Arg(125)
-    ->Arg(500)
-    ->Arg(1000);
+    ->RangeMultiplier(2)
+    ->Range(2, 1000);
 
 BENCHMARK(BM_RecordStoreSaveRestore);
 

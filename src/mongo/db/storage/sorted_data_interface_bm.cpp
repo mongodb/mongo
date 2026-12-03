@@ -292,10 +292,8 @@ BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceForwardUniqueBatch1, kForwar
 BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceBackwardBatch1, kBackward, kNonUnique, 1);
 BENCHMARK(BM_SDIAdvanceKeyValueViewForwardBatchSweep)
     ->ArgName("maxBatch")
-    ->Arg(2)
-    ->Arg(125)
-    ->Arg(500)
-    ->Arg(1000);
+    ->RangeMultiplier(2)
+    ->Range(2, 1000);
 
 BENCHMARK_CAPTURE(BM_SDISeek, SeekForwardKey, kForward, kRecordId, kNonUnique);
 BENCHMARK_CAPTURE(BM_SDISeek, SeekForwardKeyAndLoc, kForward, kRecordIdAndKey, kNonUnique);
