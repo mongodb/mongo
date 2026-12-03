@@ -196,6 +196,42 @@ void setUpdateSizeMetadataIfNeeded(OplogEntryOrOperation& entry,
     setSizeMetadata(entry, replicatedSizeDelta, docHash);
 }
 
+// Sets the fields that every update oplog operation carries, whether the write is standalone,
+// batched, or part of a multi-document transaction.
+template <typename OplogEntryOrOperation>
+void setCommonFieldsForUpdateOp(OplogEntryOrOperation& op,
+                                ShardingWriteRouter* shardingWriteRouter,
+                                const OplogUpdateEntryArgs& args,
+                                bool useValidationHash) {
+    op.setDestinedRecipient(
+        shardingWriteRouter->getReshardingDestinedRecipient(args.updateArgs->updatedDoc));
+    op.setFromMigrateIfTrue(args.updateArgs->source == OperationSource::kFromMigrate);
+    if (!args.updateArgs->replicatedRecordId.isNull()) {
+        op.setRecordId(args.updateArgs->replicatedRecordId);
+    }
+    setUpdateSizeMetadataIfNeeded(op,
+                                  args.replicatedSizeDelta,
+                                  args.updateArgs->preImageDoc,
+                                  args.updateArgs->updatedDoc,
+                                  useValidationHash);
+}
+
+// Sets the fields that every delete oplog operation carries, whether the write is standalone,
+// batched, or part of a multi-document transaction.
+template <typename OplogEntryOrOperation>
+void setCommonFieldsForDeleteOp(OplogEntryOrOperation& op,
+                                const boost::optional<ShardId>& destinedRecipient,
+                                const OplogDeleteEntryArgs& args,
+                                const BSONObj& doc,
+                                bool useValidationHash) {
+    op.setDestinedRecipient(destinedRecipient);
+    op.setFromMigrateIfTrue(args.fromMigrate);
+    if (!args.replicatedRecordId.isNull()) {
+        op.setRecordId(args.replicatedRecordId);
+    }
+    setSizeMetadataIfNeeded(op, args.replicatedSizeDelta, doc, useValidationHash);
+}
+
 repl::OpTime logOperation(OperationContext* opCtx,
                           MutableOplogEntry* oplogEntry,
                           bool assignCommonFields,
@@ -330,7 +366,6 @@ OpTimeBundle replLogUpdate(OperationContext* opCtx,
     oplogEntry->setOpType(repl::OpTypeEnum::kUpdate);
     oplogEntry->setObject(args.updateArgs->update);
     oplogEntry->setObject2(args.updateArgs->criteria);
-    oplogEntry->setFromMigrateIfTrue(args.updateArgs->source == OperationSource::kFromMigrate);
     if (args.updateArgs->mustCheckExistenceForInsertOperations) {
         oplogEntry->setCheckExistenceForDiffInsert();
     }
@@ -351,15 +386,12 @@ OpTimeBundle replLogDelete(OperationContext* opCtx,
                            MutableOplogEntry* oplogEntry,
                            const boost::optional<UUID>& uuid,
                            StmtId stmtId,
-                           bool fromMigrate,
                            const DocumentKey& documentKey,
-                           const boost::optional<ShardId>& destinedRecipient,
                            bool isTimeseries,
                            OperationLogger* operationLogger) {
     oplogEntry->setTid(nss.tenantId());
     oplogEntry->setNss(nss);
     oplogEntry->setUuid(uuid);
-    oplogEntry->setDestinedRecipient(destinedRecipient);
 
     if (isTimeseries && shouldSetIsTimeseriesField(VersionContext::getDecoration(opCtx))) {
         oplogEntry->setIsTimeseries();
@@ -370,7 +402,6 @@ OpTimeBundle replLogDelete(OperationContext* opCtx,
     OpTimeBundle opTimes;
     oplogEntry->setOpType(repl::OpTypeEnum::kDelete);
     oplogEntry->setObject(documentKey.getShardKeyAndId());
-    oplogEntry->setFromMigrateIfTrue(fromMigrate);
     opTimes.writeOpTime =
         logOperation(opCtx, oplogEntry, /*assignCommonFields=*/true, operationLogger);
     opTimes.wallClockTime = oplogEntry->getWallClockTime();
@@ -1122,22 +1153,12 @@ void OpObserverImpl::onUpdate(OperationContext* opCtx,
             nss, args.coll->uuid(), args.updateArgs->update, args.updateArgs->criteria);
         // versionContext is set in the batched write oplog entry, but not each individual op.
         operation.setVersionContext(boost::none);
-        operation.setDestinedRecipient(
-            shardingWriteRouter->getReshardingDestinedRecipient(args.updateArgs->updatedDoc));
-        operation.setFromMigrateIfTrue(args.updateArgs->source == OperationSource::kFromMigrate);
-        setUpdateSizeMetadataIfNeeded(operation,
-                                      args.replicatedSizeDelta,
-                                      args.updateArgs->preImageDoc,
-                                      args.updateArgs->updatedDoc,
-                                      useValidationHash);
-        if (args.updateArgs->mustCheckExistenceForInsertOperations) {
-            operation.setCheckExistenceForDiffInsert(true);
-        }
-        if (!args.updateArgs->replicatedRecordId.isNull()) {
-            operation.setRecordId(args.updateArgs->replicatedRecordId);
-        } else if (auto groupId =
-                       _groupRecordIdForClusteredOp(opCtx, args.coll, args.updateArgs->criteria)) {
-            operation.setGroupRecordId(std::move(groupId));
+        setCommonFieldsForUpdateOp(operation, shardingWriteRouter.get(), args, useValidationHash);
+        if (args.updateArgs->replicatedRecordId.isNull()) {
+            if (auto groupId =
+                    _groupRecordIdForClusteredOp(opCtx, args.coll, args.updateArgs->criteria)) {
+                operation.setGroupRecordId(std::move(groupId));
+            }
         }
         if (args.coll->isNewTimeseriesWithoutView() &&
             shouldSetIsTimeseriesField(VersionContext::getDecoration(opCtx))) {
@@ -1160,6 +1181,9 @@ void OpObserverImpl::onUpdate(OperationContext* opCtx,
                 // Or if we're storing a postImage.
                 operation.setNeedsRetryImage({repl::RetryImageEnum::kPostImage});
             }
+        }
+        if (args.updateArgs->mustCheckExistenceForInsertOperations) {
+            operation.setCheckExistenceForDiffInsert(true);
         }
         operation.setInitializedStatementIds(args.updateArgs->stmtIds);
         batchedWriteContext.addBatchedOperation(opCtx, operation);
@@ -1203,15 +1227,7 @@ void OpObserverImpl::onUpdate(OperationContext* opCtx,
             }
         }
 
-        if (!args.updateArgs->replicatedRecordId.isNull()) {
-            operation.setRecordId(args.updateArgs->replicatedRecordId);
-        }
-
-        setUpdateSizeMetadataIfNeeded(operation,
-                                      args.replicatedSizeDelta,
-                                      args.updateArgs->preImageDoc,
-                                      args.updateArgs->updatedDoc,
-                                      useValidationHash);
+        setCommonFieldsForUpdateOp(operation, shardingWriteRouter.get(), args, useValidationHash);
 
         if (args.updateArgs->changeStreamPreAndPostImagesEnabledForCollection) {
             invariant(!args.updateArgs->preImageDoc.isEmpty(),
@@ -1231,9 +1247,6 @@ void OpObserverImpl::onUpdate(OperationContext* opCtx,
                     .getOwned());
         }
 
-        operation.setDestinedRecipient(
-            shardingWriteRouter->getReshardingDestinedRecipient(args.updateArgs->updatedDoc));
-        operation.setFromMigrateIfTrue(args.updateArgs->source == OperationSource::kFromMigrate);
         if (args.updateArgs->mustCheckExistenceForInsertOperations) {
             operation.setCheckExistenceForDiffInsert(true);
         }
@@ -1241,8 +1254,7 @@ void OpObserverImpl::onUpdate(OperationContext* opCtx,
     } else {
         MutableOplogEntry oplogEntry;
         oplogEntry.setNss(nss);
-        oplogEntry.setDestinedRecipient(
-            shardingWriteRouter->getReshardingDestinedRecipient(args.updateArgs->updatedDoc));
+        setCommonFieldsForUpdateOp(oplogEntry, shardingWriteRouter.get(), args, useValidationHash);
 
         if (args.retryableFindAndModifyLocation ==
             RetryableFindAndModifyLocation::kSideCollection) {
@@ -1255,16 +1267,6 @@ void OpObserverImpl::onUpdate(OperationContext* opCtx,
                 oplogEntry.setNeedsRetryImage({repl::RetryImageEnum::kPostImage});
             }
         }
-
-        if (!args.updateArgs->replicatedRecordId.isNull()) {
-            oplogEntry.setRecordId(args.updateArgs->replicatedRecordId);
-        }
-
-        setUpdateSizeMetadataIfNeeded(oplogEntry,
-                                      args.replicatedSizeDelta,
-                                      args.updateArgs->preImageDoc,
-                                      args.updateArgs->updatedDoc,
-                                      useValidationHash);
 
         opTime = replLogUpdate(opCtx, args, &oplogEntry, _operationLogger.get());
         if (opAccumulator) {
@@ -1328,15 +1330,13 @@ void OpObserverImpl::onDelete(OperationContext* opCtx,
             MutableOplogEntry::makeDeleteOperation(nss, uuid, documentKey.getShardKeyAndId());
         // versionContext is set in the batched write oplog entry, but not each individual op.
         operation.setVersionContext(boost::none);
-        operation.setDestinedRecipient(destinedRecipient);
-        operation.setFromMigrateIfTrue(args.fromMigrate);
-        if (!args.replicatedRecordId.isNull()) {
-            operation.setRecordId(args.replicatedRecordId);
-        } else if (auto groupId =
-                       _groupRecordIdForClusteredOp(opCtx, coll, documentKey.getShardKeyAndId())) {
-            operation.setGroupRecordId(std::move(groupId));
+        setCommonFieldsForDeleteOp(operation, destinedRecipient, args, doc, useValidationHash);
+        if (args.replicatedRecordId.isNull()) {
+            if (auto groupId =
+                    _groupRecordIdForClusteredOp(opCtx, coll, documentKey.getShardKeyAndId())) {
+                operation.setGroupRecordId(std::move(groupId));
+            }
         }
-        setSizeMetadataIfNeeded(operation, args.replicatedSizeDelta, doc, useValidationHash);
         if (coll->isNewTimeseriesWithoutView() &&
             shouldSetIsTimeseriesField(VersionContext::getDecoration(opCtx))) {
             operation.setIsTimeseries(true);
@@ -1368,10 +1368,6 @@ void OpObserverImpl::onDelete(OperationContext* opCtx,
             MutableOplogEntry::makeDeleteOperation(nss, uuid, documentKey.getShardKeyAndId());
         operation.setVersionContextIfHasOperationFCV(VersionContext::getDecoration(opCtx));
 
-        if (!args.replicatedRecordId.isNull()) {
-            operation.setRecordId(args.replicatedRecordId);
-        }
-        setSizeMetadataIfNeeded(operation, args.replicatedSizeDelta, doc, useValidationHash);
         if (inRetryableInternalTransaction) {
             operation.setInitializedStatementIds({stmtId});
             if (args.retryableFindAndModifyLocation ==
@@ -1385,6 +1381,8 @@ void OpObserverImpl::onDelete(OperationContext* opCtx,
             }
         }
 
+        setCommonFieldsForDeleteOp(operation, destinedRecipient, args, doc, useValidationHash);
+
         if (args.changeStreamPreAndPostImagesEnabledForCollection) {
             invariant(!doc.isEmpty(),
                       str::stream() << "Deleted document must be present for pre-image recording");
@@ -1393,12 +1391,11 @@ void OpObserverImpl::onDelete(OperationContext* opCtx,
                 ChangeStreamPreImageRecordingMode::kPreImagesCollection);
         }
 
-        operation.setDestinedRecipient(destinedRecipient);
-        operation.setFromMigrateIfTrue(args.fromMigrate);
         txnParticipant.addTransactionOperation(opCtx, operation);
     } else {
         MutableOplogEntry oplogEntry;
         oplogEntry.setNss(nss);
+        setCommonFieldsForDeleteOp(oplogEntry, destinedRecipient, args, doc, useValidationHash);
 
         if (args.retryableFindAndModifyLocation ==
             RetryableFindAndModifyLocation::kSideCollection) {
@@ -1412,20 +1409,12 @@ void OpObserverImpl::onDelete(OperationContext* opCtx,
             }
         }
 
-        if (!args.replicatedRecordId.isNull()) {
-            oplogEntry.setRecordId(args.replicatedRecordId);
-        }
-
-        setSizeMetadataIfNeeded(oplogEntry, args.replicatedSizeDelta, doc, useValidationHash);
-
         opTime = replLogDelete(opCtx,
                                nss,
                                &oplogEntry,
                                uuid,
                                stmtId,
-                               args.fromMigrate,
                                documentKey,
-                               destinedRecipient,
                                coll->isNewTimeseriesWithoutView(),
                                _operationLogger.get());
         if (opAccumulator) {
