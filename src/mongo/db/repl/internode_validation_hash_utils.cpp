@@ -9,7 +9,9 @@
 #include "mongo/db/rss/replicated_storage_service.h"
 #include "mongo/db/server_feature_flags_gen.h"
 #include "mongo/db/server_options.h"
+#include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
+#include "mongo/db/storage/storage_engine.h"
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/db/version_context.h"
 
@@ -19,6 +21,17 @@
 
 namespace mongo {
 namespace repl {
+
+bool isOnFirstStorageCheckpoint(OperationContext* opCtx) {
+    auto* replCoord = ReplicationCoordinator::get(opCtx);
+    auto* storageEngine = opCtx->getServiceContext()->getStorageEngine();
+    if (!replCoord || !storageEngine || !storageEngine->supportsRecoverToStableTimestamp()) {
+        return false;
+    }
+    const auto recoveryTs = replCoord->getRecoveryTimestamp();
+    const auto currentCheckpointTs = storageEngine->getLastStableRecoveryTimestamp();
+    return recoveryTs && currentCheckpointTs && *currentCheckpointTs <= *recoveryTs;
+}
 
 int64_t computeDocValidationHash(ConstDataRange doc) {
     // XXH3 is a non-cryptographic hash, so this value is only used to guard against replication

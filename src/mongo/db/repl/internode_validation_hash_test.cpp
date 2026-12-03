@@ -26,6 +26,7 @@
 #include "mongo/db/session/logical_session_id_helpers.h"
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
+#include "mongo/db/storage/storage_engine.h"
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/db/update/document_diff_calculator.h"
 #include "mongo/db/update/update_oplog_entry_serialization.h"
@@ -776,7 +777,18 @@ TEST_F(VerifyValidationHashTest, FatalOnMismatchDefaultsToEnabled) {
     EXPECT_TRUE(continuousInternodeValidationFatalOnMismatch.load());
 }
 
+class DurableVerifyValidationHashTest : public VerifyValidationHashTest {
+protected:
+    Options makeServiceContextOptions() override {
+        return VerifyValidationHashTest::makeServiceContextOptions()
+            .engine("wiredTiger")
+            .inMemory(false);
+    }
+};
+
 using VerifyValidationHashStartupTest = FatalOnMismatchTest<VerifyValidationHashTest>;
+using VerifyValidationHashDurableStartupTest = FatalOnMismatchTest<DurableVerifyValidationHashTest>;
+using VerifyValidationHashDurableDeathTest = FatalOnMismatchTest<DurableVerifyValidationHashTest>;
 
 // A mismatch that reproduces from the last checkpoint is hit again on every restart, so making it
 // fatal during startup would be a crash loop the node can never start out of. Startup logs it and
@@ -813,6 +825,76 @@ TEST_F(VerifyValidationHashStartupTest, MismatchDuringStartupOnlyLogs) {
                   1)
             << "memberState: " << MemberState(state).toString();
     }
+}
+
+TEST_F(VerifyValidationHashDurableStartupTest,
+       StableTimestampAdvanceDoesNotEndFirstStorageCheckpoint) {
+    setMemberState(MemberState::RS_SECONDARY);
+
+    const Timestamp wt1Ts = nextOpTime().getTimestamp();
+    static_cast<ReplicationCoordinatorMock*>(ReplicationCoordinator::get(_opCtx.get()))
+        ->setRecoveryTimestamp(wt1Ts);
+    auto* storageEngine = _opCtx->getServiceContext()->getStorageEngine();
+    storageEngine->setInitialDataTimestamp(wt1Ts);
+    storageEngine->setStableTimestamp(wt1Ts, /*force=*/true);
+    storageEngine->checkpoint();
+    ASSERT_EQ(storageEngine->getLastStableRecoveryTimestamp(), wt1Ts);
+
+    const BSONObj firstDoc = BSON("_id" << 1 << "x" << 100);
+    OplogEntry firstOp = makeInsertOplogEntryWithRecordIdAndHash(
+        nextOpTime(), _nss, _uuid, firstDoc, RecordId(1), computeDocValidationHash(firstDoc));
+    ASSERT_OK(runOpSteadyState(firstOp));
+
+    const Timestamp stableOnlyTs = nextOpTime().getTimestamp();
+    storageEngine->setStableTimestamp(stableOnlyTs, /*force=*/true);
+    ASSERT_EQ(storageEngine->getLastStableRecoveryTimestamp(), wt1Ts);
+
+    const RecordId rid(2);
+    const BSONObj doc = BSON("_id" << 2 << "x" << 200);
+    const int64_t actualHash = computeDocValidationHash(doc);
+    OplogEntry op = makeInsertOplogEntryWithRecordIdAndHash(
+        nextOpTime(), _nss, _uuid, doc, rid, corrupt(actualHash));
+
+    unittest::LogCaptureGuard logs;
+    ASSERT_OK(runOpSteadyState(op));
+    logs.stop();
+
+    assertDocumentIs(rid, doc);
+    EXPECT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << kMismatchLogId << "attr"
+                            << BSON("expectedHash" << corrupt(actualHash) << "actualHash"
+                                                   << actualHash << "opType" << "i"))),
+              1);
+    EXPECT_EQ(logs.countBSONContainingSubset(BSON("id" << kContinuingStartupLogId)), 1);
+}
+
+DEATH_TEST_F(VerifyValidationHashDurableDeathTest,
+             MismatchAfterSecondStorageCheckpointFasserts,
+             "12851600") {
+    setMemberState(MemberState::RS_SECONDARY);
+
+    auto* storageEngine = _opCtx->getServiceContext()->getStorageEngine();
+    const Timestamp wt1Ts = nextOpTime().getTimestamp();
+    static_cast<ReplicationCoordinatorMock*>(ReplicationCoordinator::get(_opCtx.get()))
+        ->setRecoveryTimestamp(wt1Ts);
+    storageEngine->setInitialDataTimestamp(wt1Ts);
+    storageEngine->setStableTimestamp(wt1Ts, /*force=*/true);
+    storageEngine->checkpoint();
+
+    const Timestamp wt2Ts = nextOpTime().getTimestamp();
+    storageEngine->setStableTimestamp(wt2Ts, /*force=*/true);
+    storageEngine->checkpoint();
+    ASSERT_GT(storageEngine->getLastStableRecoveryTimestamp().value(), wt1Ts);
+
+    const BSONObj secondDoc = BSON("_id" << 2 << "x" << 200);
+    OplogEntry secondOp =
+        makeInsertOplogEntryWithRecordIdAndHash(nextOpTime(),
+                                                _nss,
+                                                _uuid,
+                                                secondDoc,
+                                                RecordId(2),
+                                                corrupt(computeDocValidationHash(secondDoc)));
+    std::ignore = runOpSteadyState(secondOp);
 }
 
 // The startup exemption only covers startup. Once the node reaches steady state the same mismatch

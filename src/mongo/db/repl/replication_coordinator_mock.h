@@ -408,6 +408,10 @@ public:
 
     boost::optional<Timestamp> getRecoveryTimestamp() override;
 
+    void setRecoveryTimestamp(boost::optional<Timestamp> ts) {
+        _recoveryTimestamp = ts;
+    }
+
     bool setContainsArbiter() const override;
 
     void attemptToAdvanceStableTimestamp() override;
@@ -517,6 +521,7 @@ private:
     ServiceContext* const _service;
     ReplSettings _settings;
     StorageInterface* _storage = nullptr;
+    boost::optional<Timestamp> _recoveryTimestamp;
     AwaitReplicationReturnValueFunction _awaitReplicationReturnValueFunction = [](OperationContext*,
                                                                                   const OpTime&) {
         return StatusAndDuration(Status::OK(), Milliseconds(0));

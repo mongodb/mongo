@@ -784,6 +784,9 @@ void ReplicationCoordinatorMock::incrementNumCatchUpOpsIfCatchingUp(long numOps)
 }
 
 boost::optional<Timestamp> ReplicationCoordinatorMock::getRecoveryTimestamp() {
+    if (_recoveryTimestamp) {
+        return _recoveryTimestamp;
+    }
     if (_storage) {
         return _storage->getRecoveryTimestamp(getServiceContext());
     }

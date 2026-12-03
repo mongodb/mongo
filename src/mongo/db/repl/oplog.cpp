@@ -163,6 +163,10 @@ using namespace std::literals::string_view_literals;
 // Failpoint to block oplog application after receiving an IndexBuildAlreadyInProgress error.
 MONGO_FAIL_POINT_DEFINE(hangAfterIndexBuildConflict);
 
+// Flips the low bit of the computed document validation hash on a secondary to test mismatch
+// handling.
+MONGO_FAIL_POINT_DEFINE(skewStandbyDocumentValidationHash);
+
 void abortIndexBuilds(OperationContext* opCtx,
                       const OplogEntry::CommandType& commandType,
                       const NamespaceString& nss,
@@ -1759,7 +1763,8 @@ RecordId resolveRecordIdForDiagnostics(const CollectionPtr& collection,
 // and with the primary down that leaves the set hard down with no node able to complete startup
 // and take over. Startup therefore logs and continues, accepting that the node may serve or make
 // durable the diverged data, and keeps the fatal behaviour for mismatches seen once the node is
-// past startup and the set has a healthy source of truth to fall back on.
+// past startup and the set has a healthy source of truth to fall back on. Mismatches are also
+// non-fatal while the node is on its initial startup storage checkpoint.
 void verifyValidationHash(OperationContext* opCtx,
                           const CollectionPtr& collection,
                           const RecordId& recordId,
@@ -1769,6 +1774,9 @@ void verifyValidationHash(OperationContext* opCtx,
                           const OplogEntry& op) {
     const boost::optional<int64_t> expectedHash = getValidationHash(op);
     invariant(expectedHash);
+    if (MONGO_unlikely(skewStandbyDocumentValidationHash.shouldFail()) && actualHash) {
+        *actualHash ^= 1;
+    }
     if (actualHash && *expectedHash == *actualHash) {
         return;
     }
@@ -1803,7 +1811,8 @@ void verifyValidationHash(OperationContext* opCtx,
     const HostAndPort nodeId = replCoord->getMyHostAndPort();
     const MemberState memberState = replCoord->getMemberState();
 
-    const bool inStartup = memberState.startup() || memberState.startup2();
+    const bool inStartup =
+        memberState.startup() || memberState.startup2() || isOnFirstStorageCheckpoint(opCtx);
     const bool isFatal = continuousInternodeValidationFatalOnMismatch.load() && !inStartup;
 
     // Reported the same way whether this node is about to abort or about to carry on, so that a

@@ -52,5 +52,11 @@ bool isContinuousInternodeValidationPerCollectionEnabled(OperationContext* opCtx
  * eligible to carry per-document validation hashes for its collection hash.
  */
 [[MONGO_MOD_PUBLIC]] bool isCollectionHashEligible(const CollectionPtr& coll);
+
+/**
+ * Returns true if the storage engine has a startup recovery checkpoint timestamp
+ * and its latest stable recovery checkpoint timestamp has not yet advanced past it.
+ */
+[[MONGO_MOD_PUBLIC]] bool isOnFirstStorageCheckpoint(OperationContext* opCtx);
 }  // namespace repl
 }  // namespace mongo
