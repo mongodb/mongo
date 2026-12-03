@@ -578,8 +578,6 @@ std::vector<std::size_t> resolvedStoreKeys(QueryStatsStoreManager& manager,
 }  // namespace
 
 TEST_F(QueryStatsStoreTest, KeyHashIndexRetainsEntriesRetainedByResetSize) {
-    unittest::ServerParameterGuard knobGuard("internalQueryStatsMatchPushdownOptimizationEnabled",
-                                             true);
     QueryStatsStoreManager manager{/*cacheSize*/ 100000, /*numPartitions*/ 4};
     auto opCtx = makeOperationContext();
 
@@ -597,8 +595,6 @@ TEST_F(QueryStatsStoreTest, KeyHashIndexRetainsEntriesRetainedByResetSize) {
 }
 
 TEST_F(QueryStatsStoreTest, KeyHashIndexPrunedForEntriesEvictedByResetSize) {
-    unittest::ServerParameterGuard knobGuard("internalQueryStatsMatchPushdownOptimizationEnabled",
-                                             true);
     QueryStatsStoreManager manager{/*cacheSize*/ 100000, /*numPartitions*/ 1};
     auto opCtx = makeOperationContext();
 
@@ -615,8 +611,6 @@ TEST_F(QueryStatsStoreTest, KeyHashIndexPrunedForEntriesEvictedByResetSize) {
 }
 
 TEST_F(QueryStatsStoreTest, KeyHashIndexResolvesAndEvictsMultipleStoreKeysPerKeyHash) {
-    unittest::ServerParameterGuard knobGuard("internalQueryStatsMatchPushdownOptimizationEnabled",
-                                             true);
     // One partition so both store keys resolve under it.
     QueryStatsStoreManager manager{/*cacheSize*/ 100000, /*numPartitions*/ 1};
 
@@ -654,8 +648,6 @@ TEST_F(QueryStatsStoreTest, KeyHashIndexResolvesAndEvictsMultipleStoreKeysPerKey
 }
 
 TEST_F(QueryStatsStoreTest, EvictionKeepsLocalManagerIndexInSync) {
-    unittest::ServerParameterGuard knobGuard("internalQueryStatsMatchPushdownOptimizationEnabled",
-                                             true);
     // Fill a local manager's store past its budget so entries are evicted; the keyHash index must
     // shrink in lockstep. The manager under test is local (not the service decoration), so an
     // eviction that reached a global manager would leave the index over-counted.
@@ -673,8 +665,8 @@ TEST_F(QueryStatsStoreTest, EvictionKeepsLocalManagerIndexInSync) {
 }
 
 TEST_F(QueryStatsStoreTest, KeyHashIndexDisabledByKnob) {
-    // The shared knob defaults to off; keep the guard explicit so this test is robust to the
-    // default flipping on.
+    // The shared knob defaults to on; keep the guard explicit so this test still covers the
+    // disabled path.
     unittest::ServerParameterGuard knobGuard("internalQueryStatsMatchPushdownOptimizationEnabled",
                                              false);
     QueryStatsStoreManager manager{/*cacheSize*/ 100000, /*numPartitions*/ 4};
@@ -691,8 +683,6 @@ TEST_F(QueryStatsStoreTest, KeyHashIndexDisabledByKnob) {
 }
 
 TEST_F(QueryStatsStoreTest, InsertedEntryCachesKeyHash) {
-    unittest::ServerParameterGuard knobGuard("internalQueryStatsMatchPushdownOptimizationEnabled",
-                                             true);
     QueryStatsStoreManager manager{/*cacheSize*/ 100000, /*numPartitions*/ 4};
     auto opCtx = makeOperationContext();
 

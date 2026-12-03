@@ -301,8 +301,6 @@ TEST(QueryStatsKeyBsonValidation, RejectsKeyTooDeepToBeWrappedInAReply) {
 }
 
 TEST_F(QueryStatsTest, KeyHashIndexStaysBoundedAfterEviction) {
-    unittest::ServerParameterGuard knobGuard("internalQueryStatsMatchPushdownOptimizationEnabled",
-                                             true);
     // With the errors flag off, an entry reserves no error budget, so a budgeted entry stays small
     // enough that 'kCacheSizeBytes' below holds at least one of them.
     const bool errorsFlagWasEnabled = feature_flags::gFeatureFlagQueryStatsErrors.checkEnabled();

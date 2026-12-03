@@ -27,9 +27,7 @@ class QueryStatsMatchPushdownOptimizationRulesTest : public AggregationContextFi
 public:
     QueryStatsMatchPushdownOptimizationRulesTest()
         : AggregationContextFixture(
-              NamespaceString::makeCollectionlessAggregateNSS(DatabaseName::kAdmin)),
-          _enableMatchPushdownOptimization("internalQueryStatsMatchPushdownOptimizationEnabled",
-                                           true) {}
+              NamespaceString::makeCollectionlessAggregateNSS(DatabaseName::kAdmin)) {}
 
 protected:
     // Runs pipeline optimization over 'stagesJson' (the first stage must be $queryStats) and
@@ -57,10 +55,6 @@ protected:
     boost::optional<std::vector<std::string>> decisionForMatch(const BSONObj& filter) {
         return pushdownDecisionFor({R"({$queryStats: {}})", BSON("$match" << filter).jsonString()});
     }
-
-private:
-    // Restores the knob to its pre-suite value on fixture teardown.
-    unittest::ServerParameterGuard _enableMatchPushdownOptimization;
 };
 
 TEST_F(QueryStatsMatchPushdownOptimizationRulesTest, KeyHashEqEngagesLookup) {

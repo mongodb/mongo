@@ -194,13 +194,6 @@ public:
 
     static const BSONObj kQueryStatsStage;
     static const BSONObj kQueryStatsStageWithTransformIdentifiers;
-
-private:
-    // Entries are only indexed, and the keyHash lookup path only taken, while the match pushdown
-    // optimization is enabled.
-    // TODO (SERVER-135371): Remove once knob enabled by default.
-    unittest::ServerParameterGuard _enableMatchPushdown{
-        "internalQueryStatsMatchPushdownOptimizationEnabled", true};
 };
 
 const BSONObj DocumentSourceQueryStatsTest::kQueryStatsStage = fromjson(R"({
