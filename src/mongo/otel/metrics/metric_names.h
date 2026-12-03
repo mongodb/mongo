@@ -862,6 +862,11 @@ public:
         MetricNameMaker::make("mongodb.serverStatus.metrics.repl.network.bytes");
     static constexpr MetricName kReplNetworkBytesSent =
         MetricNameMaker::make("mongodb.serverStatus.metrics.repl.network.bytesSent");
+    static constexpr MetricName kReplNetworkOplogConnectionResets =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.repl.network.oplogConnectionResets");
+    static constexpr MetricName kReplNetworkOplogConnectionDisconnectedMillis =
+        MetricNameMaker::make(
+            "mongodb.serverStatus.metrics.repl.network.oplogConnectionDisconnectedMillis");
     static constexpr MetricName kGetLastErrorWtimeNum =
         MetricNameMaker::make("mongodb.serverStatus.metrics.getLastError.wtime.num");
     static constexpr MetricName kGetLastErrorWtimeTotalMillis =
