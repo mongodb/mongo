@@ -561,6 +561,16 @@ void qsnToBson(const QuerySolutionNode* node,
             bob->append(
                 "nss",
                 NamespaceStringUtil::serialize(fn->nss, SerializationContext::stateDefault()));
+            if (fn->staleKeyFilter) {
+                auto staleKeyFilter = fn->staleKeyFilter->serialize();
+                if (topLevelBob->len() + staleKeyFilter.objsize() >
+                    internalQueryExplainSizeThresholdBytes.load()) {
+                    bob->append("warning",
+                                "stale key filter omitted due to BSON size limit for explain");
+                } else {
+                    bob->append("staleKeyFilter", staleKeyFilter);
+                }
+            }
             break;
         }
         case STAGE_HASH_JOIN_EMBEDDING_NODE:

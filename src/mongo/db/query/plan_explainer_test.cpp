@@ -1362,6 +1362,45 @@ BSONObj callStatsToBSON(const QuerySolutionNode* node) {
 }
 }  // namespace
 
+TEST_F(PlanExplainerTest, StatsToBSONIncludesStaleKeyFilterForBatchedFetch) {
+    auto root = std::make_unique<FetchNode>(
+        makeCollScanNode("testdb.explain"), kNss, FetchNode::BatchingHint::kAllowBatching);
+    const auto residualFilter = fromjson("{b: 2}");
+    const auto staleKeyFilter = fromjson("{a: 1, b: 2}");
+    root->filter = uassertStatusOK(MatchExpressionParser::parse(residualFilter, expCtx));
+    root->staleKeyFilter = uassertStatusOK(MatchExpressionParser::parse(staleKeyFilter, expCtx));
+
+    const auto legacy = callStatsToBSON(root.get());
+    BSONObjBuilder v3Builder;
+    statsToBsonV3(
+        root.get(), ExplainPolicy{ExplainSettings::kCostBasedStats}, {}, &v3Builder, &v3Builder);
+    for (const auto& explain : {legacy, v3Builder.obj()}) {
+        ASSERT_BSONOBJ_EQ(explain.getObjectField("filter"), root->filter->serialize());
+        ASSERT_BSONOBJ_EQ(explain.getObjectField("staleKeyFilter"),
+                          root->staleKeyFilter->serialize());
+    }
+}
+
+TEST_F(PlanExplainerTest, StatsToBSONOmitsStaleKeyFilterExceedingExplainSizeThreshold) {
+    auto root = std::make_unique<FetchNode>(
+        makeCollScanNode("testdb.explain"), kNss, FetchNode::BatchingHint::kAllowBatching);
+
+    // Measure the size of the FETCH node's explain output without the filter, then lower the
+    // explain size threshold to just above it so that only the filter pushes the output over the
+    // limit.
+    const auto baseSize = callStatsToBSON(root.get()).objsize();
+    const auto staleKeyFilter = BSON("a" << std::string(4096, 'x'));
+    root->staleKeyFilter = uassertStatusOK(MatchExpressionParser::parse(staleKeyFilter, expCtx));
+
+    unittest::ServerParameterGuard thresholdGuard("internalQueryExplainSizeThresholdBytes",
+                                                  baseSize + 100);
+
+    const auto result = callStatsToBSON(root.get());
+    ASSERT_FALSE(result.hasField("staleKeyFilter"));
+    ASSERT_STRING_CONTAINS(result["warning"].str(),
+                           "stale key filter omitted due to BSON size limit for explain");
+}
+
 TEST_F(PlanExplainerTest, StatsToBSONTruncatesPlanExceedingMaxBSONDepth) {
     // Build a plan tree that is deeper than the max BSON depth allowed for user storage.
     std::unique_ptr<QuerySolutionNode> root = makeCollScanNode("testdb.explain");
