@@ -102,7 +102,7 @@ def parse_volatile_status(path: str) -> dict:
 
 def normalize(value: str) -> str:
     """Apply Evergreen's id normalization to a name."""
-    return value.replace("-", "_").replace("/", "_")
+    return value.replace("-", "_").replace(" ", "_").replace("/", "_")
 
 
 def construct_task_id(volatile: dict, task_name: str) -> str:
@@ -122,8 +122,8 @@ def construct_task_id(volatile: dict, task_name: str) -> str:
     )
     if not build_id or not prefix or not build_id.startswith(prefix):
         return ""
-    # Only "/" is normalized in the task name; Evergreen keeps the ":" of a bazel label.
-    return f"{prefix}_{task_name.replace('/', '_')}{build_id[len(prefix):]}"
+    # Evergreen keeps the ":" of a bazel label.
+    return f"{prefix}_{normalize(task_name)}{build_id[len(prefix):]}"
 
 
 def task_id_format_is_understood(volatile: dict) -> bool:

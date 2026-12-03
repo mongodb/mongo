@@ -110,6 +110,17 @@ class TestConstructTaskId(unittest.TestCase):
             task_id,
         )
 
+    def test_label_converts_dashes(self):
+        task_id = under_test.construct_task_id(
+            PATCH, "//jstests/suites/query-integration-search:search_community"
+        )
+        self.assertEqual(
+            "mongodb_mongo_master_promote_sys_perf_build"
+            "___jstests_suites_query_integration_search:search_community_patch"
+            "_238c5d20ff0586f2ec829e431de5808348d2c63d_6a79dddb29e7b30007ee6a44_26_08_10_14_19_25",
+            task_id,
+        )
+
     def test_patch_keeps_patch_marker_revision_and_version(self):
         # The task name is spliced in before "_patch_", not after it.
         task_id = under_test.construct_task_id(PATCH, "promote_sys_perf_build")
