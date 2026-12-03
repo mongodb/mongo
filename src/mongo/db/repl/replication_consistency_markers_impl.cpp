@@ -29,6 +29,7 @@
 #include "mongo/db/storage/control/journal_flusher.h"
 #include "mongo/db/storage/recovery_unit.h"
 #include "mongo/db/storage/storage_engine.h"
+#include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
@@ -510,19 +511,40 @@ ReplicationConsistencyMarkersImpl::refreshOplogTruncateAfterPointIfPrimary(
     return _lastNoHolesOplogOpTimeAndWallTime;
 }
 
-Status ReplicationConsistencyMarkersImpl::createInternalCollections(OperationContext* opCtx) {
+Status ReplicationConsistencyMarkersImpl::initInternalCollections(OperationContext* opCtx) {
     std::vector<NamespaceString> collections = {_oplogTruncateAfterPointNss, _minValidNss};
-    // The recordIdsGroupId collection is created here, untimestamped like the others, so that it
-    // exists on every node before any fencing entry is written or applied. (Ignore FCV check) the
-    // flag cannot be toggled at runtime, so the parameter value is the whole decision, and FCV may
-    // be uninitialized when this runs at startup. When the persistence provider mandates
-    // replicated RecordIds, membership is the fixed sentinel and no marker is ever stored, so the
-    // collection is never needed.
-    if (gFeatureFlagRecordIdsReplicated.isEnabledAndIgnoreFCVUnsafe() &&
-        !rss::ReplicatedStorageService::get(opCtx)
+    // When the persistence provider mandates replicated RecordIds, membership is the fixed
+    // sentinel and no marker is ever stored, so the collection is never created or cleared.
+    if (!rss::ReplicatedStorageService::get(opCtx)
              .getPersistenceProvider()
              .shouldUseReplicatedRecordIds()) {
-        collections.push_back(_recordIdsGroupIdNss);
+        // (Ignore FCV check) the flag cannot be toggled at runtime, so the parameter value is the
+        // whole decision, and FCV may be uninitialized when this runs at startup.
+        if (gFeatureFlagRecordIdsReplicated.isEnabledAndIgnoreFCVUnsafe()) {
+            // The recordIdsGroupId collection is created here, untimestamped like the others, so
+            // that it exists on every node before any fencing entry is written or applied.
+            collections.push_back(_recordIdsGroupIdNss);
+        } else {
+            // A node starting with the flag off must not carry a groupId from a previous flag-on
+            // lifetime into replication: it ignores recordIds, and a stale marker would resurface
+            // as membership if the flag were re-enabled on a later restart. The clear is an
+            // untimestamped collection drop (see clearRecordIdsGroupId) and a no-op when the
+            // collection is absent. The membership cache was already loaded with the stale marker
+            // by reloadEffectiveRecordIdsGroupId before this runs, so log the marker being
+            // dropped to close that sequence. The read must happen outside the WriteUnitOfWork:
+            // the collection acquisition it opens releases the global lock on destruction, which
+            // is only legal outside a WriteUnitOfWork.
+            if (auto oldMarker = getRecordIdsGroupId(opCtx)) {
+                LOGV2(13822400,
+                      "Dropping the recordIdsGroupId marker: the recordIdsReplicated feature flag "
+                      "is disabled",
+                      "groupId"_attr = oldMarker->getGroupId(),
+                      "foundingOpTime"_attr = oldMarker->getFoundingOpTime());
+            }
+            WriteUnitOfWork wuow(opCtx);
+            clearRecordIdsGroupId(opCtx);
+            wuow.commit();
+        }
     }
     for (const auto& nss : collections) {
         auto status = _storageInterface->createCollection(opCtx, nss, CollectionOptions());
@@ -617,7 +639,7 @@ void ReplicationConsistencyMarkersImpl::setRecordIdsGroupId(OperationContext* op
         MODE_IX);
     invariant(collection.exists(),
               "setRecordIdsGroupId requires the recordIdsGroupId collection to have been created "
-              "first, see createInternalCollections");
+              "first, see initInternalCollections");
 
     // A groupId is only ever written while groupless: minted by a groupless primary, or adopted at
     // initial sync completion onto an empty (or cleared) collection. A node that already holds a

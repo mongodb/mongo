@@ -68,7 +68,7 @@ public:
     void clearAppliedThrough(OperationContext* opCtx) override;
     OpTime getAppliedThrough(OperationContext* opCtx) const override;
 
-    Status createInternalCollections(OperationContext* opCtx) override;
+    Status initInternalCollections(OperationContext* opCtx) override;
 
     void setInitialSyncIdIfNotSet(OperationContext* opCtx) override;
     void clearInitialSyncId(OperationContext* opCtx) override;
@@ -94,7 +94,7 @@ private:
 
     /**
      * Updates the MinValid document according to the provided update spec. The collection must
-     * exist, see `createInternalCollections`. If the document does not exist, it is upserted.
+     * exist, see `initInternalCollections`. If the document does not exist, it is upserted.
      *
      * This fasserts on failure.
      */
@@ -117,7 +117,7 @@ private:
 
     /**
      * Upserts the OplogTruncateAfterPoint document according to the provided update spec. The
-     * collection must already exist. See `createInternalCollections`.
+     * collection must already exist. See `initInternalCollections`.
      */
     Status _upsertOplogTruncateAfterPointDocument(const CollectionPtr& collection,
                                                   OperationContext* opCtx,

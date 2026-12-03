@@ -57,7 +57,7 @@ public:
     OpTime getAppliedThrough(OperationContext* opCtx) const override;
     mutable std::function<void(OperationContext*)> getAppliedThroughFn;
 
-    Status createInternalCollections(OperationContext* opCtx) override;
+    Status initInternalCollections(OperationContext* opCtx) override;
 
     void setInitialSyncIdIfNotSet(OperationContext* opCtx) override;
     void clearInitialSyncId(OperationContext* opCtx) override;

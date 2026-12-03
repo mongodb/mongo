@@ -95,7 +95,7 @@ OpTime ReplicationConsistencyMarkersMock::getAppliedThrough(OperationContext* op
     return _appliedThrough;
 }
 
-Status ReplicationConsistencyMarkersMock::createInternalCollections(OperationContext* opCtx) {
+Status ReplicationConsistencyMarkersMock::initInternalCollections(OperationContext* opCtx) {
     return Status::OK();
 }
 

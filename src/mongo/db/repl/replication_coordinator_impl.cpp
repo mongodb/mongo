@@ -477,7 +477,7 @@ bool ReplicationCoordinatorImpl::_startLoadLocalConfig(
     LOGV2(4280500, "Attempting to create internal replication collections");
     // Create necessary replication collections to guarantee that if a checkpoint sees data after
     // initial sync has completed, it also sees these collections.
-    fassert(50708, _replicationProcess->getConsistencyMarkers()->createInternalCollections(opCtx));
+    fassert(50708, _replicationProcess->getConsistencyMarkers()->initInternalCollections(opCtx));
 
     // Ensure (update if needed) the in-memory count for the oplogTruncateAfterPoint collection
     // matches the collection contents.

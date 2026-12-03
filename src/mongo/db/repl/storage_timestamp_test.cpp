@@ -2618,7 +2618,7 @@ TEST_F(StorageTimestampTest, SetMinValidInitialSyncFlag) {
     create(nss);
 
     repl::ReplicationConsistencyMarkersImpl consistencyMarkers(repl::StorageInterface::get(_opCtx));
-    ASSERT(consistencyMarkers.createInternalCollections(_opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(_opCtx).isOK());
     consistencyMarkers.initializeMinValidDocument(_opCtx);
     consistencyMarkers.setInitialSyncFlag(_opCtx);
 

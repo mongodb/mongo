@@ -115,7 +115,7 @@ void BM_refreshOplogTruncateAFterPointIfPrimary(benchmark::State& state) {
     auto opCtx = bmTest.getOperationContext();
     consistencyMarkers.startUsingOplogTruncateAfterPointForPrimary();
 
-    auto status = consistencyMarkers.createInternalCollections(opCtx);
+    auto status = consistencyMarkers.initInternalCollections(opCtx);
     for (auto _ : state) {
         consistencyMarkers.refreshOplogTruncateAfterPointIfPrimary(opCtx);
     }
@@ -190,7 +190,7 @@ void BM_setOplogTruncateAfterPoint(benchmark::State& state) {
 
     setUpObservers(serviceContext, ClusterRole::None);
 
-    auto status = consistencyMarkers.createInternalCollections(opCtx);
+    auto status = consistencyMarkers.initInternalCollections(opCtx);
     for (auto _ : state) {
         consistencyMarkers.setOplogTruncateAfterPoint(opCtx, Timestamp());
     }

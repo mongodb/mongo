@@ -24,6 +24,7 @@
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -171,7 +172,7 @@ TEST_F(ReplicationConsistencyMarkersTest, InitialSyncFlag) {
                                                          kInitialSyncIdNss,
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     consistencyMarkers.initializeMinValidDocument(opCtx);
 
     // Initial sync flag should be unset after initializing a new storage engine.
@@ -198,7 +199,7 @@ TEST_F(ReplicationConsistencyMarkersTest, GetMarkersAfterSettingInitialSyncFlagW
                                                          kInitialSyncIdNss,
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     consistencyMarkers.initializeMinValidDocument(opCtx);
 
     // Initial sync flag should be unset after initializing a new storage engine.
@@ -219,7 +220,7 @@ TEST_F(ReplicationConsistencyMarkersTest, ClearInitialSyncFlagResetsOplogTruncat
                                                          kInitialSyncIdNss,
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     consistencyMarkers.initializeMinValidDocument(opCtx);
 
     ASSERT(consistencyMarkers.getOplogTruncateAfterPoint(opCtx).isNull());
@@ -245,7 +246,7 @@ TEST_F(ReplicationConsistencyMarkersTest, ReplicationConsistencyMarkers) {
                                                          kInitialSyncIdNss,
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     consistencyMarkers.initializeMinValidDocument(opCtx);
 
     // MinValid boundaries should all be null after initializing a new storage engine.
@@ -324,8 +325,57 @@ TEST_F(ReplicationConsistencyMarkersTest, RecordIdsGroupIdCollectionRequiresFeat
 
     // With the recordIdsReplicated feature flag disabled, startup does not create the
     // recordIdsGroupId collection.
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     ASSERT_TRUE(collectionExists(opCtx, kMinValidNss));
+    ASSERT_FALSE(collectionExists(opCtx, kRecordIdsGroupIdNss));
+}
+
+TEST_F(ReplicationConsistencyMarkersTest, FlagOffStartupDropsPersistedRecordIdsGroupId) {
+    ReplicationConsistencyMarkersImpl consistencyMarkers(getStorageInterface(),
+                                                         kMinValidNss,
+                                                         kOplogTruncateAfterPointNss,
+                                                         kInitialSyncIdNss,
+                                                         kRecordIdsGroupIdNss);
+    auto opCtx = getOperationContext();
+
+    // Stand in for a marker persisted by a previous flag-on lifetime. The timestamped
+    // WriteUnitOfWork stands in for the fencing entry's.
+    auto groupId = UUID::gen();
+    OpTime foundingOpTime({Seconds(123), 4}, 1LL);
+    {
+        unittest::ServerParameterGuard flagOn{"featureFlagRecordIdsReplicated", true};
+        ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
+        inTimestampedWriteUnitOfWork(opCtx, foundingOpTime.getTimestamp(), [&] {
+            consistencyMarkers.setRecordIdsGroupId(opCtx, groupId, foundingOpTime);
+        });
+    }
+    ASSERT_TRUE(collectionExists(opCtx, kRecordIdsGroupIdNss));
+    ASSERT_TRUE(consistencyMarkers.getRecordIdsGroupId(opCtx));
+
+    // A flag-off startup drops the marker collection before joining replication: the flag-off
+    // node ignores recordIds, so it must not carry membership from a previous flag-on lifetime.
+    // The drop logs the stale marker it removed.
+    {
+        unittest::LogCaptureGuard logs;
+        ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
+        ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13822400)), 1);
+        // UUID log attrs serialize through UUID::toBSON, nested under a "uuid" field.
+        ASSERT_EQ(logs.countBSONContainingSubset(
+                      BSON("id" << 13822400 << "attr"
+                                << BSON("groupId" << BSON("uuid" << groupId) << "foundingOpTime"
+                                                  << foundingOpTime.toBSON()))),
+                  1);
+    }
+    ASSERT_FALSE(collectionExists(opCtx, kRecordIdsGroupIdNss));
+    ASSERT_FALSE(consistencyMarkers.getRecordIdsGroupId(opCtx));
+
+    // The clear is idempotent: another flag-off startup with nothing on disk is a no-op and logs
+    // nothing.
+    {
+        unittest::LogCaptureGuard logs;
+        ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
+        ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13822400)), 0);
+    }
     ASSERT_FALSE(collectionExists(opCtx, kRecordIdsGroupIdNss));
 }
 
@@ -344,12 +394,12 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, RecordIdsGroupIdLifecycle) {
     // Startup creates the collection alongside the other internal replication collections, so
     // the collection exists on every node before any fencing entry is written or applied. The
     // collection alone does not make the node a group member.
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     ASSERT_TRUE(collectionExists(opCtx, kRecordIdsGroupIdNss));
     ASSERT_FALSE(consistencyMarkers.getRecordIdsGroupId(opCtx));
 
     // Creating the collections again is a no-op.
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     ASSERT_TRUE(collectionExists(opCtx, kRecordIdsGroupIdNss));
 
     // A fenced clear on an empty collection is a no-op that leaves the collection in place. The
@@ -414,7 +464,7 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, EffectiveRecordIdsGroupIdCach
     consistencyMarkers.reloadEffectiveRecordIdsGroupId(opCtx);
     ASSERT_FALSE(consistencyMarkers.getEffectiveRecordIdsGroupId(opCtx));
 
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     ASSERT_FALSE(consistencyMarkers.getEffectiveRecordIdsGroupId(opCtx));
 
     auto groupId = UUID::gen();
@@ -481,7 +531,7 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, UnfencedClearDropsCollection)
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
 
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     consistencyMarkers.reloadEffectiveRecordIdsGroupId(opCtx);
 
     inTimestampedWriteUnitOfWork(opCtx, Timestamp(Seconds(123), 4), [&] {
@@ -510,7 +560,7 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, EffectiveRecordIdsGroupIdLoad
                                                              kOplogTruncateAfterPointNss,
                                                              kInitialSyncIdNss,
                                                              kRecordIdsGroupIdNss);
-        ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+        ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
         WriteUnitOfWork wuow(opCtx);
         ASSERT_OK(
             shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(Timestamp(Seconds(123), 4)));
@@ -545,7 +595,7 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, EffectiveRecordIdsGroupIdDoes
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
     auto groupId = UUID::gen();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     {
         WriteUnitOfWork wuow(opCtx);
         ASSERT_OK(
@@ -587,7 +637,7 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, EffectiveRecordIdsGroupIdCach
                                                        kOplogTruncateAfterPointNss,
                                                        kInitialSyncIdNss,
                                                        kRecordIdsGroupIdNss);
-        ASSERT(otherMarkers.createInternalCollections(opCtx).isOK());
+        ASSERT(otherMarkers.initInternalCollections(opCtx).isOK());
         WriteUnitOfWork wuow(opCtx);
         ASSERT_OK(
             shard_role_details::getRecoveryUnit(opCtx)->setTimestamp(Timestamp(Seconds(123), 4)));
@@ -652,7 +702,7 @@ TEST_F(ReplicationConsistencyMarkersRecordIdsTest, EffectiveRecordIdsGroupIdIfLo
     ASSERT_FALSE(consistencyMarkers.getEffectiveRecordIdsGroupIdIfLoaded(opCtx));
 
     // Loaded and a member.
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     const auto groupId = UUID::gen();
     const OpTime foundingOpTime({Seconds(123), 4}, 1LL);
     inTimestampedWriteUnitOfWork(opCtx, foundingOpTime.getTimestamp(), [&] {
@@ -711,7 +761,7 @@ TEST_F(ReplicationConsistencyMarkersReplicatedRecordIdsProviderTest,
 
     // Startup collection creation skips the marker collection when the provider mandates
     // replicated RecordIds: membership is the fixed sentinel and no marker is ever stored.
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     ASSERT_FALSE(collectionExists(opCtx, kRecordIdsGroupIdNss));
 
     // Even if a marker were present, the provider mandate wins.
@@ -725,6 +775,14 @@ TEST_F(ReplicationConsistencyMarkersReplicatedRecordIdsProviderTest,
         wuow.commit();
     }
     assertIsAllZero();
+
+    // The flag-off startup clear is skipped too (this fixture runs with the flag disabled): the
+    // marker collection's lifecycle is entirely unmanaged when the provider mandates replicated
+    // RecordIds.
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
+    ASSERT_TRUE(collectionExists(opCtx, kRecordIdsGroupIdNss));
+    ASSERT_TRUE(consistencyMarkers.getRecordIdsGroupId(opCtx));
+    assertIsAllZero();
 }
 
 DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
@@ -736,7 +794,7 @@ DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
                                                          kInitialSyncIdNss,
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
 
     // Document writes to the recordIdsGroupId collection must always be timestamped, so a write
     // outside of the fencing entry's WriteUnitOfWork is a programming error.
@@ -752,7 +810,7 @@ DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
                                                          kInitialSyncIdNss,
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
 
     // The write must commit at the fencing entry's timestamp, so an untimestamped WriteUnitOfWork
     // is a programming error.
@@ -769,7 +827,7 @@ DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
                                                          kInitialSyncIdNss,
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
 
     // The clear rides the caller's WriteUnitOfWork (the fencing entry's, or one the unfenced
     // callers open around the call), so calling it outside of one is a programming error.
@@ -785,7 +843,7 @@ DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
                                                          kInitialSyncIdNss,
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
 
     // The WriteUnitOfWork must be timestamped at the fencing entry's OpTime, not just any
     // timestamp.
@@ -803,7 +861,7 @@ DEATH_TEST_F(ReplicationConsistencyMarkersRecordIdsDeathTest,
                                                          kInitialSyncIdNss,
                                                          kRecordIdsGroupIdNss);
     auto opCtx = getOperationContext();
-    ASSERT(consistencyMarkers.createInternalCollections(opCtx).isOK());
+    ASSERT(consistencyMarkers.initInternalCollections(opCtx).isOK());
     {
         WriteUnitOfWork wuow(opCtx);
         ASSERT_OK(

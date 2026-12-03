@@ -262,16 +262,20 @@ public:
     virtual OpTime getAppliedThrough(OperationContext* opCtx) const = 0;
 
     /**
-     * Create the set of collections required for steady-state replication to work. E.g: `minvalid`
-     * or `oplogTruncateAfterPoint`. The creations are untimestamped and idempotent.
+     * Initialize the set of collections required for steady-state replication to work. E.g:
+     * `minvalid` or `oplogTruncateAfterPoint`. The creations are untimestamped and idempotent.
      *
      * This includes 'local.replset.recordIdsGroupId' when the recordIdsReplicated feature flag is
      * enabled, so that the collection exists on every such node before any fencing entry is
      * written or applied (see clearRecordIdsGroupId), unless the persistence provider mandates
      * replicated RecordIds: then membership is the fixed sentinel and no marker is ever stored, so
      * the collection is not created.
+     *
+     * When the flag is disabled, a recordIdsGroupId collection left on disk by a previous flag-on
+     * lifetime is dropped instead (an unfenced clear, see clearRecordIdsGroupId), so that the
+     * node joins replication carrying no group membership.
      */
-    virtual Status createInternalCollections(OperationContext* opCtx) = 0;
+    virtual Status initInternalCollections(OperationContext* opCtx) = 0;
 
     /**
      * Set the initial sync ID and wall time if it is not already set.  This will create the
@@ -300,7 +304,7 @@ public:
      * WriteUnitOfWork whose commit timestamp is the fencing entry's (the new-primary noop's
      * WriteUnitOfWork on a minting primary, or the setFCV upgrade-complete WriteUnitOfWork), and
      * the collection must already exist. It is only ever created at startup or initial sync,
-     * never on demand at mint time (see createInternalCollections). This shares the
+     * never on demand at mint time (see initInternalCollections). This shares the
      * fencing entry's WriteUnitOfWork so that mints are atomic with their fencing entries.
      * Secondaries never acquire a groupId during oplog application. The announced fields in the
      * new-primary noop are read-only for them and only feed the membership comparison, and
@@ -404,7 +408,7 @@ public:
      *  - Within an untimestamped WriteUnitOfWork (the flag-off startup clear, the standalone
      *    first-write clear, or an FCV downgrade on a standalone), this drops the collection,
      *    untimestamped like its creation, and replication startup can recreate it (see
-     *    createInternalCollections) when the feature flag is on.
+     *    initInternalCollections) when the feature flag is on.
      *
      * It is idempotent. Storage errors fassert. A WriteConflictException escapes to the caller so
      * that the whole fencing WriteUnitOfWork retries; this method must not retry internally
