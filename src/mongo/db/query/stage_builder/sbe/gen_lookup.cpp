@@ -1593,10 +1593,8 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildEqLookup(
         _state.data->foreignHashJoinCollections.emplace(eqLookupNode->foreignCollection);
     }
 
-    bool canParticipate = false;
     boost::optional<FieldEffects> effects;
-    boost::optional<FieldSet> reqTrackedFieldSetForChild;
-    boost::optional<FieldEffects> reqEffectsForChild;
+    boost::optional<FieldEffects> composedEffects;
 
     if (reqs.hasResultInfo() &&
         (eqLookupNode->lookupStrategy == EqLookupNode::LookupStrategy::kHashJoin ||
@@ -1605,24 +1603,16 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildEqLookup(
 
         if (effects) {
             effects->narrow(reqs.getResultInfoTrackedFieldSet());
-
-            if (auto composedEffects =
-                    composeEffectsForResultInfo(*effects, reqs.getResultInfoEffects())) {
-                canParticipate = true;
-
-                reqTrackedFieldSetForChild.emplace(reqs.getResultInfoTrackedFieldSet());
-                reqTrackedFieldSetForChild->setIntersect(
-                    effects->getFieldsWithEffects([](auto e) { return !effectIsDropOrAdd(e); }));
-
-                reqEffectsForChild.emplace(std::move(*composedEffects));
-                reqEffectsForChild->narrow(*reqTrackedFieldSetForChild);
-            }
+            tassert(13573902,
+                    "Lookup effects must not drop or add tracked fields",
+                    !effects->hasFieldsWithEffects(&effectIsDropOrAdd));
+            composedEffects = composeEffectsForResultInfo(*effects, reqs.getResultInfoEffects());
         }
     }
 
     PlanStageReqs childReqs = reqs.copyForChild();
-    if (canParticipate) {
-        childReqs.setResultInfo(*reqTrackedFieldSetForChild, *reqEffectsForChild);
+    if (composedEffects) {
+        childReqs.setResultInfo(reqs.getResultInfoTrackedFieldSet(), *composedEffects);
         childReqs.clearAffectedFields(eqLookupNode->joinField.fullPath());
     } else {
         childReqs.setResultObj();
@@ -1787,20 +1777,18 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildEqLookup(
         }
     }
 
-    if (canParticipate) {
+    if (composedEffects) {
         tassert(13573901,
                 "Expected the local side to produce ResultInfo when participating",
                 localOutputs.hasResultInfo());
 
-        PlanStageSlots outputs = localOutputs;
+        localOutputs.clearAffectedFields(eqLookupNode->joinField.fullPath());
+        localOutputs.set(std::make_pair(PlanStageSlots::kField, eqLookupNode->joinField.fullPath()),
+                         matchedDocumentsSlot);
 
-        outputs.clearAffectedFields(eqLookupNode->joinField.fullPath());
-        outputs.set(std::make_pair(PlanStageSlots::kField, eqLookupNode->joinField.fullPath()),
-                    matchedDocumentsSlot);
+        localOutputs.addEffectsToResultInfo(_state, reqs, *effects);
 
-        outputs.addEffectsToResultInfo(_state, reqs, *effects);
-
-        return {std::move(foreignStage), std::move(outputs)};
+        return {std::move(foreignStage), std::move(localOutputs)};
     }
 
     if (eqLookupNode->unwindSpec &&

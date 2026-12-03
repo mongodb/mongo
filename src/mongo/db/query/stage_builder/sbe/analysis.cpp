@@ -751,11 +751,8 @@ void QsnAnalysis::analyzeQsNode(const QuerySolutionNode* qsNode, QsnInfo& qsnInf
                 return;
             }
 
-            FieldEffects::CreatedFieldVectorType createdFieldVec;
-            createdFieldVec.emplace_back(eqLookup->joinField.fullPath(), FieldEffect::kSet);
-
-            auto effects = FieldEffects(
-                FieldSet::makeUniverseSet(), FieldSet::makeEmptySet(), createdFieldVec);
+            FieldEffects effects(
+                {eqLookup->joinField.fullPath()}, {FieldEffect::kSet}, FieldEffect::kKeep);
 
             const auto& preimageAllowedFields =
                 *getQsnInfo(qsNode->children[0]).postimageAllowedFields;
