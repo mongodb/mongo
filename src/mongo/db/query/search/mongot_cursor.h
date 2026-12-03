@@ -91,7 +91,6 @@ std::vector<std::unique_ptr<executor::TaskExecutorCursor>> establishCursors(
 /**
  * Run the given search query against mongot and build one cursor object for each
  * cursor returned from mongot.
- * TODO SERVER-86733 Bounds should not be optional once batchSize tuning is enabled for SBE.
  */
 std::vector<std::unique_ptr<executor::TaskExecutorCursor>> establishCursorsForSearchStage(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
