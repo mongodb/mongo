@@ -452,10 +452,10 @@ runTest(pipeline, true /* expectRejected */);
     {
         // Now validate the HLL case.
         assert.commandWorked(
-            db.runCommand({analyze: coll1.getName(), mode: "fieldStats", key: "b"}),
+            db.runCommand({analyze: coll1.getName(), statType: "fieldStats", key: "b"}),
         );
         assert.commandWorked(
-            db.runCommand({analyze: coll1.getName(), mode: "fieldStats", key: "c"}),
+            db.runCommand({analyze: coll1.getName(), statType: "fieldStats", key: "c"}),
         );
         const explain = coll1.explain().aggregate(inljPipeline, detailedExplain);
         validateJoinCostComponents(

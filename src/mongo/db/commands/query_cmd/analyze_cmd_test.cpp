@@ -26,7 +26,7 @@ namespace {
 TEST(AnalyzeCommandParseTest, SampleSizeRejectsZero) {
     auto cmd = BSON("analyze" << "myColl"
                               << "$db" << "test"
-                              << "mode" << "histograms"
+                              << "statType" << "histograms"
                               << "key" << "a"
                               << "sampleSize" << 0);
     ASSERT_THROWS_CODE(AnalyzeCommandRequest::parse(cmd, IDLParserContext("analyze")),
@@ -37,7 +37,7 @@ TEST(AnalyzeCommandParseTest, SampleSizeRejectsZero) {
 TEST(AnalyzeCommandParseTest, SampleSizeRejectsNegative) {
     auto cmd = BSON("analyze" << "myColl"
                               << "$db" << "test"
-                              << "mode" << "histograms"
+                              << "statType" << "histograms"
                               << "key" << "a"
                               << "sampleSize" << -1);
     ASSERT_THROWS_CODE(AnalyzeCommandRequest::parse(cmd, IDLParserContext("analyze")),
@@ -45,16 +45,16 @@ TEST(AnalyzeCommandParseTest, SampleSizeRejectsNegative) {
                        ErrorCodes::BadValue);
 }
 
-TEST(AnalyzeCommandParseTest, ModeRejectsUnknownValue) {
+TEST(AnalyzeCommandParseTest, StatTypeRejectsUnknownValue) {
     auto cmd = BSON("analyze" << "myColl"
                               << "$db" << "test"
-                              << "mode" << "invalid_mode");
+                              << "statType" << "invalid_statType");
     ASSERT_THROWS_CODE(AnalyzeCommandRequest::parse(cmd, IDLParserContext("analyze")),
                        DBException,
                        ErrorCodes::BadValue);
 }
 
-TEST(AnalyzeCommandParseTest, ModeIsRequired) {
+TEST(AnalyzeCommandParseTest, StatTypeIsRequired) {
     auto cmd = BSON("analyze" << "myColl"
                               << "$db" << "test"
                               << "key" << "a.b");
@@ -63,23 +63,23 @@ TEST(AnalyzeCommandParseTest, ModeIsRequired) {
                        ErrorCodes::IDLFailedToParse);
 }
 
-TEST(AnalyzeCommandParseTest, FieldStatsModeParses) {
+TEST(AnalyzeCommandParseTest, FieldStatsStatTypeParses) {
     auto cmd = BSON("analyze" << "myColl"
                               << "$db" << "test"
-                              << "mode" << "fieldStats"
+                              << "statType" << "fieldStats"
                               << "key" << "a.b");
     auto request = AnalyzeCommandRequest::parse(cmd, IDLParserContext("analyze"));
-    ASSERT(request.getMode() == AnalyzeModeEnum::kFieldStats);
+    ASSERT(request.getStatType() == AnalyzeStatTypeEnum::kFieldStats);
     ASSERT_EQ(std::get<std::string>(*request.getKey()), "a.b");
 }
 
-TEST(AnalyzeCommandParseTest, FieldStatsModeParsesTupleKey) {
+TEST(AnalyzeCommandParseTest, FieldStatsStatTypeParsesTupleKey) {
     auto cmd = BSON("analyze" << "myColl"
                               << "$db" << "test"
-                              << "mode" << "fieldStats"
+                              << "statType" << "fieldStats"
                               << "key" << BSON_ARRAY("a.b" << "c"));
     auto request = AnalyzeCommandRequest::parse(cmd, IDLParserContext("analyze"));
-    ASSERT(request.getMode() == AnalyzeModeEnum::kFieldStats);
+    ASSERT(request.getStatType() == AnalyzeStatTypeEnum::kFieldStats);
     const auto& paths = std::get<std::vector<std::string>>(*request.getKey());
     ASSERT_EQ(paths, (std::vector<std::string>{"a.b", "c"}));
 }

@@ -314,7 +314,7 @@ const allCommands = {
             assert.commandWorked(conn.getDB(dbName).runCommand({create: collName}));
         },
         // TODO SERVER-124374: add testing for sample mode
-        command: {analyze: collName, mode: "histograms", key: "a"},
+        command: {analyze: collName, statType: "histograms", key: "a"},
         teardown: function (conn) {
             assert.commandWorked(conn.getDB(dbName).runCommand({drop: collName}));
         },

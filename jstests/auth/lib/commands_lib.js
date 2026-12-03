@@ -688,7 +688,7 @@ export const authCommandsLib = {
         },
         {
             testname: "analyze",
-            command: {analyze: "x", mode: "histograms", key: "a"},
+            command: {analyze: "x", statType: "histograms", key: "a"},
             setup: function (db) {
                 assert.commandWorked(db.x.insert({}));
             },
@@ -722,10 +722,11 @@ export const authCommandsLib = {
             ],
         },
         {
-            // Sample mode of analyze enforces the same authorization as histograms mode: both the
-            // 'analyze' and 'find' privileges are required on the target collection.
+            // The "sample" statType of analyze enforces the same authorization as
+            // "histograms": both the 'analyze' and 'find' privileges are required on the
+            // target collection.
             testname: "analyze_sample",
-            command: {analyze: "x", mode: "sample"},
+            command: {analyze: "x", statType: "sample"},
             setup: function (db) {
                 assert.commandWorked(db.x.insert({}));
             },

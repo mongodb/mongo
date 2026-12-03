@@ -484,8 +484,8 @@ StatusWith<PersistedSampleSummary> SampleManager::persistAndReplaceExisting(
     {
         FixedFCVRegion fcvRegion(opCtx);
         uassert(ErrorCodes::CommandNotSupported,
-                "The analyze command with sampling mode requires featureFlagPersistentStats to be "
-                "enabled",
+                "The analyze command with the sample statType requires featureFlagPersistentStats "
+                "to be enabled",
                 feature_flags::gFeatureFlagPersistentStats.isEnabled(
                     VersionContext::getDecoration(opCtx), fcvRegion->acquireFCVSnapshot()));
 

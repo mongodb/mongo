@@ -196,8 +196,8 @@ describe("ceSamplingMetadata in join explain", function () {
                     }),
                 );
 
-                assert.commandWorked(db.runCommand({analyze: ordersName, mode: "sample"}));
-                assert.commandWorked(db.runCommand({analyze: productsName, mode: "sample"}));
+                assert.commandWorked(db.runCommand({analyze: ordersName, statType: "sample"}));
+                assert.commandWorked(db.runCommand({analyze: productsName, statType: "sample"}));
 
                 const pipeline = [
                     {

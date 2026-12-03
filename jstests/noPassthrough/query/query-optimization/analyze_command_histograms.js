@@ -33,29 +33,29 @@ let res = null;
 
 setup();
 
-(function validateModeIsRequired() {
+(function validateStatTypeIsRequired() {
     res = db.runCommand({analyze: coll.getName()});
     assert.commandFailedWithCode(res, ErrorCodes.IDLFailedToParse);
 })();
 
 (function validateNamespace() {
-    res = db.runCommand({analyze: "", mode: "histograms", key: "a"});
+    res = db.runCommand({analyze: "", statType: "histograms", key: "a"});
     assert.commandFailedWithCode(res, ErrorCodes.InvalidNamespace);
 
-    res = db.runCommand({analyze: "hello", mode: "histograms", key: "a"});
+    res = db.runCommand({analyze: "hello", statType: "histograms", key: "a"});
     assert.commandFailedWithCode(res, 6799700);
 
     const view = db.cqf_analyze_view;
     view.drop();
     assert.commandWorked(db.createView(view.getName(), coll.getName(), []));
-    res = db.runCommand({analyze: view.getName(), mode: "histograms", key: "a"});
+    res = db.runCommand({analyze: view.getName(), statType: "histograms", key: "a"});
     assert.commandFailedWithCode(res, ErrorCodes.CommandNotSupportedOnView);
 
     const ts = db.cqf_analyze_timeseries;
     ts.drop();
     const timeField = "tm";
     assert.commandWorked(db.createCollection(ts.getName(), {timeseries: {timeField: timeField}}));
-    res = db.runCommand({analyze: ts.getName(), mode: "histograms", key: "a"});
+    res = db.runCommand({analyze: ts.getName(), statType: "histograms", key: "a"});
     assert.commandFailedWithCode(
         res,
         areViewlessTimeseriesEnabled(db)
@@ -66,33 +66,33 @@ setup();
     const capped = db.cqf_analyze_capped;
     capped.drop();
     assert.commandWorked(db.createCollection(capped.getName(), {capped: true, size: 256}));
-    res = db.runCommand({analyze: capped.getName(), mode: "histograms", key: "a"});
+    res = db.runCommand({analyze: capped.getName(), statType: "histograms", key: "a"});
     assert.commandFailedWithCode(res, 6799701);
 
     const system_profile = db.system.profile;
     system_profile.drop();
     assert.commandWorked(db.createCollection(system_profile.getName()));
-    res = db.runCommand({analyze: system_profile.getName(), mode: "histograms", key: "a"});
+    res = db.runCommand({analyze: system_profile.getName(), statType: "histograms", key: "a"});
     assert.commandFailedWithCode(res, 6799702);
 
     // Works correctly when there's a normal collection.
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a"});
+    res = db.runCommand({analyze: coll.getName(), statType: "histograms", key: "a"});
     assert.commandWorked(res);
 })();
 
 setup();
 
 (function validateKey() {
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: ""});
+    res = db.runCommand({analyze: coll.getName(), statType: "histograms", key: ""});
     assert.commandFailedWithCode(res, 6799703);
 
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a..b"});
+    res = db.runCommand({analyze: coll.getName(), statType: "histograms", key: "a..b"});
     assert.commandFailedWithCode(res, 15998);
 
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a.$b"});
+    res = db.runCommand({analyze: coll.getName(), statType: "histograms", key: "a.$b"});
     assert.commandFailedWithCode(res, 16410);
 
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a.0.b"});
+    res = db.runCommand({analyze: coll.getName(), statType: "histograms", key: "a.0.b"});
     assert.commandFailedWithCode(res, 6799704);
 
     const testAnalayzeValidKey = (keyPath, docs) => {
@@ -104,7 +104,7 @@ setup();
 
         // Check the stats collection is created, data is inserted, and the index is created.
         const key = keyPath.join(".");
-        res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: key});
+        res = db.runCommand({analyze: coll.getName(), statType: "histograms", key: key});
         assert.commandWorked(res);
         assert.neq(null, findHistogramDoc(db, coll.getName(), key));
     };
@@ -126,7 +126,7 @@ setup();
     assert.commandFailedWithCode(
         db.runCommand({
             analyze: coll.getName(),
-            mode: "histograms",
+            statType: "histograms",
             key: Array(maxDepth + 1)
                 .fill("a")
                 .join("."),
@@ -140,52 +140,62 @@ setup();
 (function validateSampleRateAndSize() {
     res = db.runCommand({
         analyze: coll.getName(),
-        mode: "histograms",
+        statType: "histograms",
         key: "a.b",
         sampleRate: 0.1,
         sampleSize: 1000,
     });
     assert.commandFailedWithCode(res, 6799705);
 
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", sampleRate: 0.1});
+    res = db.runCommand({analyze: coll.getName(), statType: "histograms", sampleRate: 0.1});
     assert.commandFailedWithCode(res, 9820001);
 
     res = db.runCommand({
         analyze: coll.getName(),
-        mode: "histograms",
+        statType: "histograms",
         key: "a.b",
         sampleRate: "hello",
     });
     assert.commandFailedWithCode(res, ErrorCodes.TypeMismatch);
 
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a.b", sampleRate: 1.5});
+    res = db.runCommand({
+        analyze: coll.getName(),
+        statType: "histograms",
+        key: "a.b",
+        sampleRate: 1.5,
+    });
     assert.commandFailedWithCode(res, [ErrorCodes.BadValue, 51024]); // getting BadValue when binary is > 7.1, else 51024
 
     res = db.runCommand({
         analyze: coll.getName(),
-        mode: "histograms",
+        statType: "histograms",
         key: "a.b",
         sampleRate: null,
     });
     assert.commandWorked(res);
 
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", sampleSize: 123});
+    res = db.runCommand({analyze: coll.getName(), statType: "histograms", sampleSize: 123});
     assert.commandFailedWithCode(res, 9820001);
 
     res = db.runCommand({
         analyze: coll.getName(),
-        mode: "histograms",
+        statType: "histograms",
         key: "a.b",
         sampleSize: "hello",
     });
     assert.commandFailedWithCode(res, ErrorCodes.TypeMismatch);
 
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a.b", sampleSize: -5});
+    res = db.runCommand({
+        analyze: coll.getName(),
+        statType: "histograms",
+        key: "a.b",
+        sampleSize: -5,
+    });
     assert.commandFailedWithCode(res, [ErrorCodes.BadValue, 51024]); // getting BadValue when binary is > 7.1, else 51024
 
     res = db.runCommand({
         analyze: coll.getName(),
-        mode: "histograms",
+        statType: "histograms",
         key: "a.b",
         sampleSize: null,
     });
@@ -195,7 +205,7 @@ setup();
 // Test API Strict
 res = db.runCommand({
     analyze: coll.getName(),
-    mode: "histograms",
+    statType: "histograms",
     key: "a",
     apiVersion: "1",
     apiStrict: true,
@@ -205,7 +215,7 @@ assert.commandFailedWithCode(res, ErrorCodes.APIStrictError);
 // Test write concern
 res = db.runCommand({
     analyze: coll.getName(),
-    mode: "histograms",
+    statType: "histograms",
     key: "a",
     writeConcern: {w: 1},
 });
@@ -227,14 +237,19 @@ assert.commandWorked(
     for (let i = 0; i <= 2; i++) {
         res = db.runCommand({
             analyze: coll.getName(),
-            mode: "histograms",
+            statType: "histograms",
             key: "a",
             numberBuckets: i,
         });
         assert.commandFailed(res);
     }
     // Verify that we can bucket into numberic, string, and date buckets
-    res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a", numberBuckets: 4});
+    res = db.runCommand({
+        analyze: coll.getName(),
+        statType: "histograms",
+        key: "a",
+        numberBuckets: 4,
+    });
     assert.commandWorked(res);
     assert.eq(
         4,
@@ -245,7 +260,7 @@ assert.commandWorked(
 cleanup();
 
 assert.commandWorked(coll.insert(Array.from(Array(10000), (_, i) => Object.create({a: i}))));
-res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a"});
+res = db.runCommand({analyze: coll.getName(), statType: "histograms", key: "a"});
 assert.commandWorked(res);
 // Assert on default number of buckets
 assert.eq(100, findHistogramDoc(db, coll.getName(), "a").statistics.scalarHistogram.buckets.length);
@@ -268,7 +283,7 @@ cleanup();
         assert.commandFailedWithCode(
             coll.runCommand({
                 analyze: coll.getName(),
-                mode: "histograms",
+                statType: "histograms",
                 key: "a",
                 numberBuckets: 1,
             }),
@@ -277,7 +292,7 @@ cleanup();
         assert.commandWorked(
             coll.runCommand({
                 analyze: coll.getName(),
-                mode: "histograms",
+                statType: "histograms",
                 key: "a",
                 numberBuckets: 2,
             }),
@@ -292,7 +307,7 @@ cleanup();
         assert.commandFailedWithCode(
             coll.runCommand({
                 analyze: coll.getName(),
-                mode: "histograms",
+                statType: "histograms",
                 key: "a",
                 numberBuckets: 2,
             }),
@@ -301,7 +316,7 @@ cleanup();
         assert.commandWorked(
             coll.runCommand({
                 analyze: coll.getName(),
-                mode: "histograms",
+                statType: "histograms",
                 key: "a",
                 numberBuckets: 3,
             }),
@@ -319,7 +334,7 @@ cleanup();
         assert.commandFailedWithCode(
             coll.runCommand({
                 analyze: coll.getName(),
-                mode: "histograms",
+                statType: "histograms",
                 key: "a",
                 numberBuckets: 2,
             }),
@@ -328,7 +343,7 @@ cleanup();
         assert.commandFailedWithCode(
             coll.runCommand({
                 analyze: coll.getName(),
-                mode: "histograms",
+                statType: "histograms",
                 key: "a",
                 numberBuckets: 3,
             }),
@@ -337,7 +352,7 @@ cleanup();
         assert.commandWorked(
             coll.runCommand({
                 analyze: coll.getName(),
-                mode: "histograms",
+                statType: "histograms",
                 key: "a",
                 numberBuckets: 4,
             }),
@@ -350,8 +365,8 @@ cleanup();
 
 assert.commandWorked(coll.insertMany([{a: 1}, {a: 2}, {a: 3}]));
 
-(function validateHistogramsModeExplicit() {
-    res = db.runCommand({analyze: coll.getName(), key: "a", mode: "histograms"});
+(function validateHistogramsStatTypeExplicit() {
+    res = db.runCommand({analyze: coll.getName(), key: "a", statType: "histograms"});
     assert.commandWorked(res);
 
     const stats = findHistogramDocs(db, coll.getName()).filter((d) => d._id === "a");
@@ -369,7 +384,7 @@ cleanup();
     );
     const analyze = () => {
         assert.commandWorked(
-            db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a.b"}),
+            db.runCommand({analyze: coll.getName(), statType: "histograms", key: "a.b"}),
         );
         return findHistogramDoc(db, coll.getName(), "a.b").statistics;
     };
@@ -401,7 +416,7 @@ cleanup();
         {times: 1},
     );
     assert.commandFailedWithCode(
-        db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a"}),
+        db.runCommand({analyze: coll.getName(), statType: "histograms", key: "a"}),
         ErrorCodes.OperationFailed,
     );
     failPoint.off();

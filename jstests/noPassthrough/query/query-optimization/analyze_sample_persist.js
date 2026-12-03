@@ -1,5 +1,6 @@
 /**
- * Tests that the analyze command with mode: "sample" persists a sample with the right attributes
+ * Tests that the analyze command with statType: "sample" persists a sample with the right
+ * attributes.
  *
  * @tags: [
  *   # Requires featureFlagPersistentStats for persisted samples.
@@ -142,7 +143,7 @@ insertDocs(20);
 cleanup();
 insertDocs(20);
 {
-    const analyzeCmd = {analyze: collName, mode: "sample"};
+    const analyzeCmd = {analyze: collName, statType: "sample"};
     const expectedSample = {
         sampledCollName: collName,
         samplingMethod: "random",
@@ -202,7 +203,7 @@ insertDocs(20);
 cleanup();
 insertDocs(20);
 {
-    const analyzeCmd = {analyze: collName, mode: "sample"};
+    const analyzeCmd = {analyze: collName, statType: "sample"};
     const writeConflictsBefore = getWriteConflictCounts();
 
     const fp = configureFailPoint(conn, "hangAfterFindingMaxPersistentSampleGenId");
@@ -472,7 +473,7 @@ insertDocs(20);
         funWithArgs(
             (dbName, collName) => {
                 assert.commandFailedWithCode(
-                    db.getSiblingDB(dbName).runCommand({analyze: collName, mode: "sample"}),
+                    db.getSiblingDB(dbName).runCommand({analyze: collName, statType: "sample"}),
                     ErrorCodes.CollectionUUIDMismatch,
                 );
             },
@@ -501,7 +502,7 @@ insertDocs(20);
         funWithArgs(
             (dbName, collName) => {
                 assert.commandFailedWithCode(
-                    db.getSiblingDB(dbName).runCommand({analyze: collName, mode: "sample"}),
+                    db.getSiblingDB(dbName).runCommand({analyze: collName, statType: "sample"}),
                     ErrorCodes.CollectionUUIDMismatch,
                 );
             },
@@ -537,10 +538,11 @@ assert.commandWorked(db.createCollection(collName));
     });
 }
 
-// Non-existent collection: analyze with sample mode fails with a "collection not found" uassert
+// Non-existent collection: analyze with statType: "sample" fails with a "collection not found"
+// uassert
 cleanup();
 assert.commandFailedWithCode(
-    db.runCommand({analyze: "no_such_coll", mode: "sample"}),
+    db.runCommand({analyze: "no_such_coll", statType: "sample"}),
     13786900,
     "analyze on a non-existent collection should fail with 13786900",
 );
@@ -649,35 +651,35 @@ for (const enableJoinOptimization of [true, false]) {
     }
 }
 
-// Invalid mode values/types fail to parse.
+// Invalid statType values/types fail to parse.
 cleanup();
 insertDocs(20);
 {
-    // Unknown enum string for mode.
+    // Unknown enum string for statType.
     assert.commandFailedWithCode(
-        db.runCommand({analyze: collName, mode: "bogus"}),
+        db.runCommand({analyze: collName, statType: "bogus"}),
         ErrorCodes.BadValue,
-        "unknown mode should fail to parse",
+        "unknown statType should fail to parse",
     );
-    // Wrong BSON type for mode (expects a string).
+    // Wrong BSON type for statType (expects a string).
     assert.commandFailedWithCode(
-        db.runCommand({analyze: collName, mode: 1}),
+        db.runCommand({analyze: collName, statType: 1}),
         ErrorCodes.TypeMismatch,
-        "non-string mode should fail to parse",
+        "non-string statType should fail to parse",
     );
 }
 
 // =============================================================================
-// sampleSize parameter is rejected in sample mode
+// sampleSize parameter is rejected with statType: "sample"
 // =============================================================================
 
 cleanup();
 insertDocs(20);
 {
     assert.commandFailedWithCode(
-        db.runCommand({analyze: collName, mode: "sample", sampleSize: 10}),
+        db.runCommand({analyze: collName, statType: "sample", sampleSize: 10}),
         ErrorCodes.InvalidOptions,
-        'analyze with mode: "sample" and sampleSize should fail with InvalidOptions',
+        'analyze with statType: "sample" and sampleSize should fail with InvalidOptions',
     );
     assert.eq(
         0,
@@ -697,7 +699,7 @@ const tsCollName = jsTestName() + "_ts";
 db[tsCollName].drop();
 assert.commandWorked(db.createCollection(tsCollName, {timeseries: {timeField: "timestamp"}}));
 assert.commandFailedWithCode(
-    db.runCommand({analyze: tsCollName, mode: "sample"}),
+    db.runCommand({analyze: tsCollName, statType: "sample"}),
     ErrorCodes.IllegalOperation,
     "analyze on a timeseries collection should fail with IllegalOperation",
 );
@@ -789,7 +791,8 @@ MongoRunner.stopMongod(conn);
 // featureFlagPersistentStats disabled
 // =============================================================================
 
-// When the feature flag is disabled, analyze with sample mode fails with CommandNotSupported.
+// When the feature flag is disabled, analyze with statType: "sample" fails with
+// CommandNotSupported.
 // Skip in environments where the flag is force-enabled for all mongods (e.g. all-feature-flags
 // suites, or suites passing --additionalFeatureFlags=featureFlagPersistentStats):
 // MongoRunner.runMongod() inherits such settings from TestData.setParameters, so the flag cannot
@@ -801,7 +804,7 @@ const db2 = conn2.getDB(jsTestName());
 if (!FeatureFlagUtil.isEnabled(db2, "PersistentStats")) {
     assert.commandWorked(db2[collName].insert({a: 1}));
     assert.commandFailedWithCode(
-        db2.runCommand({analyze: collName, mode: "sample"}),
+        db2.runCommand({analyze: collName, statType: "sample"}),
         ErrorCodes.CommandNotSupported,
     );
 }

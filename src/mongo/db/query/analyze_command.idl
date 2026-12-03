@@ -11,8 +11,8 @@ imports:
     - "mongo/db/basic_types.idl"
 
 enums:
-    AnalyzeMode:
-        description: "Mode controlling what the analyze command generates."
+    AnalyzeStatType:
+        description: "The type of statistic the analyze command generates."
         type: string
         values:
             kSample: "sample"
@@ -38,10 +38,10 @@ commands:
         fields:
             key:
                 description: >-
-                    The possibly dotted field path for which to create or update stats. Mode
-                    "fieldStats" also accepts an array of paths, building independent statistics
-                    for each path. Mode "compoundNdv" requires an array of 2 or 3 paths, building
-                    one compound NDV statistic over the tuple of fields.
+                    The possibly dotted field path for which to create or update stats. The
+                    "fieldStats" statType also accepts an array of paths, building independent
+                    statistics for each path. The "compoundNdv" statType requires an array of 2 or
+                    3 paths, building one compound NDV statistic over the tuple of fields.
                 type:
                     variant: [string, array<string>]
                 optional: true
@@ -64,8 +64,8 @@ commands:
                 type: safeInt
                 validator: {gt: 0}
                 optional: true
-            mode:
+            statType:
                 description: >-
                     Whether to collect a persistent sample, build histograms, collect
                     single-field statistics, or collect compound NDV statistics.
-                type: AnalyzeMode
+                type: AnalyzeStatType

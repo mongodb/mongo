@@ -1,5 +1,5 @@
 /**
- * Tests that the analyze command with mode: "sample" sizes the sample it persists from the
+ * Tests that the analyze command with statType: "sample" sizes the sample it persists from the
  * 'persistentStatsConfig' collection option, set with create or collMod. A single sample serves
  * both the cost-based ranker and the join optimizer, so analyze persists the larger of the two
  * sizes they ask for; each size the option leaves unset falls back to its query knob.
@@ -65,7 +65,7 @@ function assertAnalyzePersistsSampleOfSize(collName, expectedSampleSize, {expect
         {config},
     );
 
-    assert.commandWorked(db.runCommand({analyze: collName, mode: "sample"}));
+    assert.commandWorked(db.runCommand({analyze: collName, statType: "sample"}));
     PersistentSamplesUtils.validatePersistentSample(db, {
         sampledCollName: collName,
         samplingMethod: kSamplingMethod,

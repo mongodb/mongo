@@ -40,7 +40,7 @@ describe("keystring extraction over a stale persisted sample", function () {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
 

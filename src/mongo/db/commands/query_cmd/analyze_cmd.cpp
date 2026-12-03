@@ -95,7 +95,7 @@ auto& analyzeByMethodRandom = *MetricBuilder<Counter64>{"query.analyze.sample.by
 auto& analyzeByMethodFullCollScan =
     *MetricBuilder<Counter64>{"query.analyze.sample.byMethod.fullCollScan"};
 
-// Latency of analyze's sample-mode path.
+// Latency of analyze's sample statType path.
 auto& analyzeMicros = *MetricBuilder<DurationCounter64<Microseconds>>{"commands.analyze.micros"};
 // Histogram produces a vector bounds from 0.256 ms to 268000 ms (268 s)
 auto& analyzeMicrosHistogram =
@@ -116,7 +116,7 @@ auto& analyzeBytesPersistedHistogram =
          .bind(HistogramServerStatusMetric::computeBounds<uint64_t>(11, 256, 4));
 
 /**
- * Records server status metrics for a sample persisted by analyze's sample mode.
+ * Records server status metrics for a sample persisted by analyze's sample statType.
  */
 void recordPersistedSampleMetrics(const ce::PersistedSampleSummary& summary) {
     analyzeDocsPersisted.incrementRelaxed(summary.docsPersisted);
@@ -143,8 +143,8 @@ void recordPersistedSampleMetrics(const ce::PersistedSampleSummary& summary) {
 
 /**
  * Acquires 'nss' for reading and performs the collection validation shared by the histograms and
- * fieldStats modes: the collection must exist ('notFoundCode' preserves each mode's error code) and
- * must not be timeseries. Views never reach this point; the acquisition rejects them.
+ * fieldStats statTypes: the collection must exist ('notFoundCode' preserves each statType's error
+ * code) and must not be timeseries. Views never reach this point; the acquisition rejects them.
  */
 CollectionAcquisition acquireAndValidateCollection(OperationContext* opCtx,
                                                    const NamespaceString& nss,
@@ -186,7 +186,7 @@ auto scanCollectionForFieldStats(OperationContext* opCtx,
     // system.stats.fieldStats is shard-local and invisible through mongos.
     // TODO SERVER-133119: Support NDV statistics for sharded collections.
     uassert(13175803,
-            "fieldStats mode is not supported on sharded collections",
+            "The fieldStats statType is not supported on sharded collections",
             !coll.getShardingDescription().isSharded());
 
     const auto collUuid = coll.uuid();
@@ -228,26 +228,29 @@ std::pair<UUID, std::vector<BSONObj>> collectCompoundFieldStatsDocuments(
 }
 
 /** Rejects the command unless persistent statistics are enabled. */
-void uassertFieldStatsModeEnabled(OperationContext* opCtx, std::string_view modeName) {
+void uassertFieldStatsEnabled(OperationContext* opCtx, std::string_view statTypeName) {
     uassert(ErrorCodes::CommandNotSupported,
-            str::stream() << "The analyze command with " << modeName
-                          << " mode requires featureFlagPersistentStats to be enabled",
+            str::stream() << "The analyze command with the " << statTypeName
+                          << " statType requires featureFlagPersistentStats to be enabled",
             feature_flags::gFeatureFlagPersistentStats.isEnabled(
                 VersionContext::getDecoration(opCtx),
                 serverGlobalParams.featureCompatibility.acquireFCVSnapshot()));
     // The knob gates the whole persistent-NDV feature: while it is off, statistics are neither
     // collected nor consumed.
     uassert(ErrorCodes::CommandNotSupported,
-            str::stream() << "The analyze command with " << modeName
-                          << " mode requires internalQueryEnablePersistentNDVStats to be enabled",
+            str::stream() << "The analyze command with the " << statTypeName
+                          << " statType requires internalQueryEnablePersistentNDVStats to be "
+                             "enabled",
             QueryKnobConfiguration(query_settings::QuerySettings{}).getEnablePersistentNDVStats());
 }
 
 /** Returns the key of the command as a list of paths, requiring that a key was specified. */
 std::vector<std::string> getFieldStatsKeyPaths(const AnalyzeCommandRequest& cmd,
-                                               std::string_view modeName) {
+                                               std::string_view statTypeName) {
     const auto& key = cmd.getKey();
-    uassert(13175800, str::stream() << modeName << " mode requires a key to be specified", key);
+    uassert(13175800,
+            str::stream() << "The " << statTypeName << " statType requires a key to be specified",
+            key);
     return std::visit(OverloadedVisitor{[](const std::string& single) {
                                             return std::vector<std::string>{single};
                                         },
@@ -305,16 +308,16 @@ void persistFieldStatsDocuments(OperationContext* opCtx,
     uassertStatusOK(getStatusFromWriteCommandReply(reply));
 }
 
-void runFieldStatsMode(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
-    uassertFieldStatsModeEnabled(opCtx, "fieldStats");
+void runFieldStats(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
+    uassertFieldStatsEnabled(opCtx, "fieldStats");
     const auto paths = getFieldStatsKeyPaths(cmd, "fieldStats");
     const auto [collUuid, documents] =
         collectSingleFieldStatsDocuments(opCtx, cmd.getNamespace(), paths);
     persistFieldStatsDocuments(opCtx, cmd.getNamespace(), collUuid, documents);
 }
 
-void runCompoundNdvMode(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
-    uassertFieldStatsModeEnabled(opCtx, "compoundNdv");
+void runCompoundNdv(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
+    uassertFieldStatsEnabled(opCtx, "compoundNdv");
     const auto paths = getFieldStatsKeyPaths(cmd, "compoundNdv");
     const auto [collUuid, documents] =
         collectCompoundFieldStatsDocuments(opCtx, cmd.getNamespace(), paths);
@@ -334,13 +337,13 @@ std::pair<UUID, boost::optional<PersistentStatsConfig>> readPersistentStatsConfi
     return std::pair{coll.uuid(), coll.getCollectionPtr()->getPersistentStatsConfig()};
 }
 
-void runSampleMode(OperationContext* opCtx, const NamespaceString& nss) {
+void runSample(OperationContext* opCtx, const NamespaceString& nss) {
     auto* tickSource = opCtx->getServiceContext()->getTickSource();
     auto startTicks = tickSource->getTicks();
 
     uassert(ErrorCodes::CommandNotSupported,
-            "The analyze command with sampling mode requires featureFlagPersistentStats to be "
-            "enabled",
+            "The analyze command with the sample statType requires featureFlagPersistentStats to "
+            "be enabled",
             feature_flags::gFeatureFlagPersistentStats.isEnabled(
                 VersionContext::getDecoration(opCtx),
                 serverGlobalParams.featureCompatibility.acquireFCVSnapshot()));
@@ -454,15 +457,15 @@ collectHistogramValues(OperationContext* opCtx,
     return {collUuid, std::move(collator), std::move(values)};
 }
 
-void runHistogramsMode(OperationContext* opCtx,
-                       const NamespaceString& nss,
-                       boost::optional<std::string_view> key,
-                       boost::optional<double> sampleRate,
-                       boost::optional<int> sampleSize,
-                       boost::optional<int> numberBuckets) {
+void runHistograms(OperationContext* opCtx,
+                   const NamespaceString& nss,
+                   boost::optional<std::string_view> key,
+                   boost::optional<double> sampleRate,
+                   boost::optional<int> sampleSize,
+                   boost::optional<int> numberBuckets) {
     uassert(ErrorCodes::CommandNotSupported, "no such command: analyze", getTestCommandsEnabled());
 
-    uassert(9820001, "Histograms mode requires a key to be specified", key);
+    uassert(9820001, "The histograms statType requires a key to be specified", key);
 
     // Sample rate and sample size can't both be present
     uassert(6799705,
@@ -547,32 +550,32 @@ public:
             const NamespaceString& nss = ns();
 
             // TODO SERVER-133120: Model the analyze command as an abstract class with one
-            // implementation per mode instead of dispatching here.
-            const auto mode = cmd.getMode();
+            // implementation per statType instead of dispatching here.
+            const auto statType = cmd.getStatType();
             const auto& key = cmd.getKey();
-            // Only the field statistics modes give the array form of 'key' a meaning.
+            // Only the field statistics statTypes give the array form of 'key' a meaning.
             uassert(13176200,
-                    "an array of key paths is only supported with mode: \"fieldStats\" or "
+                    "an array of key paths is only supported with statType: \"fieldStats\" or "
                     "\"compoundNdv\"",
                     !key || std::holds_alternative<std::string>(*key) ||
-                        mode == AnalyzeModeEnum::kFieldStats ||
-                        mode == AnalyzeModeEnum::kCompoundNdv);
+                        statType == AnalyzeStatTypeEnum::kFieldStats ||
+                        statType == AnalyzeStatTypeEnum::kCompoundNdv);
 
-            switch (mode) {
-                case AnalyzeModeEnum::kSample:
+            switch (statType) {
+                case AnalyzeStatTypeEnum::kSample:
                     uassert(ErrorCodes::InvalidOptions,
-                            "sampleSize is not supported with sample mode",
+                            "sampleSize is not supported with the sample statType",
                             !cmd.getSampleSize());
-                    runSampleMode(opCtx, nss);
+                    runSample(opCtx, nss);
                     break;
-                case AnalyzeModeEnum::kFieldStats:
-                    runFieldStatsMode(opCtx, cmd);
+                case AnalyzeStatTypeEnum::kFieldStats:
+                    runFieldStats(opCtx, cmd);
                     break;
-                case AnalyzeModeEnum::kCompoundNdv:
-                    runCompoundNdvMode(opCtx, cmd);
+                case AnalyzeStatTypeEnum::kCompoundNdv:
+                    runCompoundNdv(opCtx, cmd);
                     break;
-                case AnalyzeModeEnum::kHistograms:
-                    runHistogramsMode(
+                case AnalyzeStatTypeEnum::kHistograms:
+                    runHistograms(
                         opCtx,
                         nss,
                         key ? boost::optional<std::string_view>(std::get<std::string>(*key))

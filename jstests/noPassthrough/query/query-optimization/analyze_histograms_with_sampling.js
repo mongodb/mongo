@@ -16,12 +16,12 @@ for (let i = 0; i < 10000; i++) {
 
 assert.commandWorked(coll.insertMany(data));
 
-assert.commandWorked(db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x"}));
+assert.commandWorked(db.runCommand({analyze: coll.getName(), statType: "histograms", key: "x"}));
 const fullStats = findHistogramDoc(db, coll.getName(), "x");
 const fullBounds = fullStats.statistics.scalarHistogram.bounds;
 
 assert.commandWorked(
-    db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleRate: 0.01}),
+    db.runCommand({analyze: coll.getName(), statType: "histograms", key: "x", sampleRate: 0.01}),
 );
 const sampleStats = findHistogramDoc(db, coll.getName(), "x");
 const sampleBounds = sampleStats.statistics.scalarHistogram.bounds;
@@ -34,14 +34,19 @@ assert.eq(100, sampleStats.statistics.documents);
 
 // Test sampleSize
 assert.commandWorked(
-    db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleSize: 1000}),
+    db.runCommand({analyze: coll.getName(), statType: "histograms", key: "x", sampleSize: 1000}),
 );
 const sampleSizeStats = findHistogramDoc(db, coll.getName(), "x");
 assert.eq(0.1, sampleSizeStats.statistics.sampleRate);
 assert.eq(1000, sampleSizeStats.statistics.documents);
 
 assert.commandWorked(
-    db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleSize: 100000000}),
+    db.runCommand({
+        analyze: coll.getName(),
+        statType: "histograms",
+        key: "x",
+        sampleSize: 100000000,
+    }),
 );
 const sampleSizeFullStats = findHistogramDoc(db, coll.getName(), "x");
 assert.eq(1.0, sampleSizeFullStats.statistics.sampleRate);
@@ -50,17 +55,17 @@ assert.eq(1.0, sampleSizeFullStats.statistics.sampleRate);
 assert.commandWorked(coll.deleteMany({}));
 assert.commandWorked(coll.insertMany([{_id: 0}, {_id: 1}, {_id: 2}]));
 assert.commandWorked(
-    db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleRate: 0.01}),
+    db.runCommand({analyze: coll.getName(), statType: "histograms", key: "x", sampleRate: 0.01}),
 );
 assert.eq(1, findHistogramDoc(db, coll.getName(), "x").statistics.documents);
 
 // Test sampling on empty collection
 assert.commandWorked(coll.deleteMany({}));
 assert.commandWorked(
-    db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleRate: 0.5}),
+    db.runCommand({analyze: coll.getName(), statType: "histograms", key: "x", sampleRate: 0.5}),
 );
 assert.commandWorked(
-    db.runCommand({analyze: coll.getName(), mode: "histograms", key: "x", sampleSize: 1000}),
+    db.runCommand({analyze: coll.getName(), statType: "histograms", key: "x", sampleSize: 1000}),
 );
 
 MongoRunner.stopMongod(conn);

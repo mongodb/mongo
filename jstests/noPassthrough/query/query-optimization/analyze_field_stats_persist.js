@@ -1,6 +1,6 @@
 /**
- * Tests the analyze command with modes "fieldStats" and "compoundNdv": parameter validation and the shape of the
- * field-stats documents it persists into system.stats.fieldStats.
+ * Tests the analyze command with the "fieldStats" and "compoundNdv" statTypes: parameter
+ * validation and the shape of the field-stats documents it persists into system.stats.fieldStats.
  *
  * @tags: [
  *   featureFlagPersistentStats,
@@ -19,7 +19,7 @@ function fieldStatsPaths(doc) {
     return doc._id.split("|").slice(2, -1);
 }
 
-describe("analyze mode: fieldStats", function () {
+describe("analyze statType: fieldStats", function () {
     before(function () {
         this.conn = MongoRunner.runMongod({
             setParameter: {
@@ -52,15 +52,15 @@ describe("analyze mode: fieldStats", function () {
     });
 
     it("requires a key", function () {
-        assert.commandFailedWithCode(this.analyze({mode: "fieldStats"}), 13175800);
+        assert.commandFailedWithCode(this.analyze({statType: "fieldStats"}), 13175800);
     });
 
     it("ignores sampling and histogram parameters", function () {
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
         const baseline = this.statsDocs()[0];
         for (const params of [{sampleRate: 0.5}, {numberBuckets: 10}]) {
             assert.commandWorked(
-                this.analyze(Object.assign({mode: "fieldStats", key: "a"}, params)),
+                this.analyze(Object.assign({statType: "fieldStats", key: "a"}, params)),
             );
             const doc = this.statsDocs()[0];
             assert.eq(doc.ndvSketch, baseline.ndvSketch);
@@ -69,16 +69,16 @@ describe("analyze mode: fieldStats", function () {
     });
 
     it("rejects invalid key paths", function () {
-        assert.commandFailedWithCode(this.analyze({mode: "fieldStats", key: ""}), 6799703);
-        assert.commandFailedWithCode(this.analyze({mode: "fieldStats", key: "a.0.b"}), 6799704);
-        assert.commandFailed(this.analyze({mode: "fieldStats", key: "$a"}));
+        assert.commandFailedWithCode(this.analyze({statType: "fieldStats", key: ""}), 6799703);
+        assert.commandFailedWithCode(this.analyze({statType: "fieldStats", key: "a.0.b"}), 6799704);
+        assert.commandFailed(this.analyze({statType: "fieldStats", key: "$a"}));
     });
 
     it("rejects timeseries collections and views", function () {
         const tsColl = jsTestName() + "_ts";
         assert.commandWorked(this.db.createCollection(tsColl, {timeseries: {timeField: "t"}}));
         assert.commandFailedWithCode(
-            this.db.runCommand({analyze: tsColl, mode: "fieldStats", key: "a"}),
+            this.db.runCommand({analyze: tsColl, statType: "fieldStats", key: "a"}),
             areViewlessTimeseriesEnabled(this.db)
                 ? ErrorCodes.CommandNotSupported
                 : ErrorCodes.CommandNotSupportedOnView,
@@ -88,7 +88,7 @@ describe("analyze mode: fieldStats", function () {
         const view = jsTestName() + "_view";
         assert.commandWorked(this.db.createView(view, this.coll.getName(), []));
         assert.commandFailedWithCode(
-            this.db.runCommand({analyze: view, mode: "fieldStats", key: "a"}),
+            this.db.runCommand({analyze: view, statType: "fieldStats", key: "a"}),
             ErrorCodes.CommandNotSupportedOnView,
         );
         this.db[view].drop();
@@ -101,7 +101,7 @@ describe("analyze mode: fieldStats", function () {
         );
         assert.commandWorked(this.db[cappedName].insert([{a: 1}, {a: 2}]));
         assert.commandWorked(
-            this.db.runCommand({analyze: cappedName, mode: "fieldStats", key: "a"}),
+            this.db.runCommand({analyze: cappedName, statType: "fieldStats", key: "a"}),
         );
 
         const docs = this.statsDocs();
@@ -111,22 +111,22 @@ describe("analyze mode: fieldStats", function () {
     });
 
     it("rejects system collections", function () {
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
         assert.commandFailedWithCode(
-            this.db.runCommand({analyze: kFieldStatsCollName, mode: "fieldStats", key: "a"}),
+            this.db.runCommand({analyze: kFieldStatsCollName, statType: "fieldStats", key: "a"}),
             13175804,
         );
     });
 
     it("fails on a nonexistent collection", function () {
         assert.commandFailedWithCode(
-            this.db.runCommand({analyze: "does_not_exist", mode: "fieldStats", key: "a"}),
+            this.db.runCommand({analyze: "does_not_exist", statType: "fieldStats", key: "a"}),
             13175802,
         );
     });
 
     it("persists a field-stats document with the expected schema", function () {
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
 
         const docs = this.statsDocs();
         assert.eq(docs.length, 1, "expected exactly one field-stats doc", {docs});
@@ -164,15 +164,15 @@ describe("analyze mode: fieldStats", function () {
     });
 
     it("replaces the document when rerun and keys dotted paths separately", function () {
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
         const firstRun = this.statsDocs();
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
         assert.eq(this.statsDocs().length, 1, "rerun must replace, not duplicate");
 
         // A new distinct value must be reflected after a rerun, along with a fresh collectedAt.
         assert.commandWorked(this.coll.insert({a: 9}));
         sleep(10);
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
         assert.eq(this.statsDocs()[0].ndvSketch.ndv, NumberLong(4));
         assert.sameMembers(
             this.statsDocs()[0].mcvSketch.entries.map((entry) => entry.value),
@@ -181,7 +181,7 @@ describe("analyze mode: fieldStats", function () {
         assert.gt(this.statsDocs()[0].collectedAt, firstRun[0].collectedAt);
 
         // A different key gets its own document. Distinct values of "a.b": 1 and missing.
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a.b"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a.b"}));
         const docs = this.statsDocs();
         assert.eq(docs.length, 2, "expected one doc per field", {docs});
         const dottedDoc = docs.find((doc) => fieldStatsPaths(doc)[0] === "a.b");
@@ -198,7 +198,7 @@ describe("analyze mode: fieldStats", function () {
         );
 
         // Deliberately unsorted: the command canonicalizes the order.
-        assert.commandWorked(this.analyze({mode: "compoundNdv", key: ["other", "a"]}));
+        assert.commandWorked(this.analyze({statType: "compoundNdv", key: ["other", "a"]}));
 
         const docs = this.statsDocs();
         assert.eq(docs.length, 1, "expected exactly one field-stats doc", {docs});
@@ -225,14 +225,14 @@ describe("analyze mode: fieldStats", function () {
     });
 
     it("stores one compound document regardless of key order", function () {
-        assert.commandWorked(this.analyze({mode: "compoundNdv", key: ["a", "other"]}));
-        assert.commandWorked(this.analyze({mode: "compoundNdv", key: ["other", "a"]}));
+        assert.commandWorked(this.analyze({statType: "compoundNdv", key: ["a", "other"]}));
+        assert.commandWorked(this.analyze({statType: "compoundNdv", key: ["other", "a"]}));
         // The reversed order replaces the same document rather than creating a second one.
         assert.eq(this.statsDocs().length, 1, "expected a single doc per tuple");
     });
 
     it("persists one single-field document per path for an array key", function () {
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: ["other", "a"]}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: ["other", "a"]}));
         const docs = this.statsDocs();
         assert.sameMembers(docs.map(fieldStatsPaths), [["a"], ["other"]]);
         for (const doc of docs) {
@@ -242,44 +242,50 @@ describe("analyze mode: fieldStats", function () {
     });
 
     it("requires at least two paths for compoundNdv", function () {
-        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv"}), 13175800);
-        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv", key: "a"}), 14001802);
-        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv", key: ["a"]}), 14001802);
+        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv"}), 13175800);
+        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: "a"}), 14001802);
+        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: ["a"]}), 14001802);
     });
 
     it("rejects invalid compound keys", function () {
-        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv", key: []}), 13176201);
+        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: []}), 13176201);
         assert.commandFailedWithCode(
-            this.analyze({mode: "compoundNdv", key: ["a", "b", "c", "d"]}),
+            this.analyze({statType: "compoundNdv", key: ["a", "b", "c", "d"]}),
             13176201,
         );
         assert.commandFailedWithCode(
-            this.analyze({mode: "compoundNdv", key: ["a", "a"]}),
+            this.analyze({statType: "compoundNdv", key: ["a", "a"]}),
             13176202,
         );
         // Overlapping paths describe redundant NDV components.
         assert.commandFailedWithCode(
-            this.analyze({mode: "compoundNdv", key: ["a", "a.b"]}),
+            this.analyze({statType: "compoundNdv", key: ["a", "a.b"]}),
             13176203,
         );
         // Per-path validation applies to every tuple element.
-        assert.commandFailedWithCode(this.analyze({mode: "compoundNdv", key: ["a", ""]}), 6799703);
+        assert.commandFailedWithCode(
+            this.analyze({statType: "compoundNdv", key: ["a", ""]}),
+            6799703,
+        );
     });
 
-    it("rejects the array key form outside fieldStats mode", function () {
+    it("rejects the array key form outside the field statistics statTypes", function () {
         assert.commandFailedWithCode(
-            this.analyze({mode: "histograms", key: ["a", "other"]}),
+            this.analyze({statType: "histograms", key: ["a", "other"]}),
             13176200,
         );
-        assert.commandFailedWithCode(this.analyze({mode: "sample", key: ["a", "other"]}), 13176200);
+        assert.commandFailedWithCode(
+            this.analyze({statType: "sample", key: ["a", "other"]}),
+            13176200,
+        );
     });
 
     it("keys stats by collection UUID across drop and recreate", function () {
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
 
         this.coll.drop();
         assert.commandWorked(this.coll.insert({a: 1}));
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
 
         // The recreated collection gets its own document; the old-UUID document stays behind
         // as an orphan (cleanup after collection drop is an accepted non-goal for now).
@@ -291,12 +297,12 @@ describe("analyze mode: fieldStats", function () {
     });
 
     const zero = NumberLong(0);
-    for (const {name, mode, key} of [
-        {name: "single-field", mode: "fieldStats", key: "a"},
-        {name: "compound", mode: "compoundNdv", key: ["a", "other"]},
+    for (const {name, statType, key} of [
+        {name: "single-field", statType: "fieldStats", key: "a"},
+        {name: "compound", statType: "compoundNdv", key: ["a", "other"]},
     ]) {
         it(`replaces ${name} statistics after an empty scan`, function () {
-            assert.commandWorked(this.analyze({mode, key}));
+            assert.commandWorked(this.analyze({statType, key}));
 
             // Seed an old timestamp so refresh is observable without waiting for the clock.
             const previousCollectedAt = new Date(0);
@@ -304,14 +310,14 @@ describe("analyze mode: fieldStats", function () {
                 this.fieldStats.updateOne({}, {$set: {collectedAt: previousCollectedAt}}),
             );
             assert.commandWorked(this.coll.deleteMany({}));
-            assert.commandWorked(this.analyze({mode, key}));
+            assert.commandWorked(this.analyze({statType, key}));
 
             const docs = this.statsDocs();
             assert.eq(docs.length, 1, "rerun must replace the stats document", {docs});
             const doc = docs[0];
             assert.gt(doc.collectedAt, previousCollectedAt, "timestamp must be refreshed", {doc});
 
-            if (mode === "fieldStats") {
+            if (statType === "fieldStats") {
                 const basic = doc.basicStatistics;
                 assert.eq(basic.documentCount, zero, "unexpected documentCount", {doc});
                 assert.eq(basic.nonScalarCount, zero, "unexpected nonScalarCount", {doc});
@@ -333,7 +339,7 @@ describe("analyze mode: fieldStats", function () {
 
     it("excludes multikey documents from persisted NDV", function () {
         assert.commandWorked(this.coll.insert({a: [{b: 2}, {b: 3}]}));
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a.b"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a.b"}));
         assert.eq(this.fieldStats.findOne().ndvSketch.ndv, NumberLong(2));
     });
 
@@ -349,7 +355,7 @@ describe("analyze mode: fieldStats", function () {
             ]),
         );
 
-        assert.commandWorked(this.analyze({mode: "fieldStats", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
         const single = this.fieldStats.findOne();
         assert.eq(single.collation.locale, "en", "unexpected collation locale", {single});
         assert.eq(single.collation.strength, 2, "unexpected collation strength", {single});
@@ -359,7 +365,7 @@ describe("analyze mode: fieldStats", function () {
             [NumberLong(2)],
         );
 
-        assert.commandWorked(this.analyze({mode: "histograms", key: "a"}));
+        assert.commandWorked(this.analyze({statType: "histograms", key: "a"}));
         const updated = this.statsDocs();
         assert.eq(updated.length, 1, "expected the histogram to share the stats doc", {updated});
         assert.eq(updated[0]._id, single._id);
@@ -367,7 +373,7 @@ describe("analyze mode: fieldStats", function () {
         assert.eq(updated[0].ndvSketch, single.ndvSketch);
         assert.eq(updated[0].mcvSketch, single.mcvSketch);
 
-        assert.commandWorked(this.analyze({mode: "compoundNdv", key: ["a", "b"]}));
+        assert.commandWorked(this.analyze({statType: "compoundNdv", key: ["a", "b"]}));
         const compound = this.fieldStats.findOne({ndvSketches: {$exists: true}});
         assert.eq(compound.collation, single.collation);
         assert.eq(compound.ndvSketches[0].ndv, NumberLong(1), "expected case-insensitive NDV", {
@@ -387,7 +393,7 @@ describe("analyze mode: fieldStats", function () {
     });
 });
 
-describe("analyze mode: fieldStats gating", function () {
+describe("analyze statType: fieldStats gating", function () {
     it("fails without featureFlagPersistentStats", function () {
         // Explicitly disable to override all-feature-flags test variants.
         const conn = MongoRunner.runMongod({
@@ -400,7 +406,7 @@ describe("analyze mode: fieldStats gating", function () {
             const db = conn.getDB("test");
             assert.commandWorked(db[jsTestName()].insert({a: 1}));
             assert.commandFailedWithCode(
-                db.runCommand({analyze: jsTestName(), mode: "fieldStats", key: "a"}),
+                db.runCommand({analyze: jsTestName(), statType: "fieldStats", key: "a"}),
                 ErrorCodes.CommandNotSupported,
             );
         } finally {
@@ -419,7 +425,7 @@ describe("analyze mode: fieldStats gating", function () {
             const db = conn.getDB("test");
             assert.commandWorked(db[jsTestName()].insert({a: 1}));
             assert.commandFailedWithCode(
-                db.runCommand({analyze: jsTestName(), mode: "fieldStats", key: "a"}),
+                db.runCommand({analyze: jsTestName(), statType: "fieldStats", key: "a"}),
                 ErrorCodes.CommandNotSupported,
             );
         } finally {
@@ -427,7 +433,7 @@ describe("analyze mode: fieldStats gating", function () {
         }
     });
 
-    // The fieldStats-mode-without-test-commands case lives in
-    // analyze_field_stats_mode_test_commands_disabled.js: it needs a mongod started without test
+    // The fieldStats-statType-without-test-commands case lives in
+    // analyze_field_stats_test_commands_disabled.js: it needs a mongod started without test
     // commands, which is incompatible with suites that inject failpoint setParameters.
 });

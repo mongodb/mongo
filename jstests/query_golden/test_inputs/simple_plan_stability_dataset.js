@@ -122,7 +122,7 @@ export function populateSimplePlanStabilityDataset(collName, collSize) {
         for (const suffix of ["_idx", "_noidx", "_compound"]) {
             db.runCommand({
                 analyze: collName,
-                mode: "histograms",
+                statType: "histograms",
                 key: field + suffix,
                 numberBuckets: 1000,
             });

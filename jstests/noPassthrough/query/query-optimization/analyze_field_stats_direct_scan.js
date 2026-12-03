@@ -1,5 +1,5 @@
 /**
- * Tests the analyze command with mode: "fieldStats" specific to the direct collection scan.
+ * Tests the analyze command with statType: "fieldStats" specific to the direct collection scan.
  *
  * @tags: [featureFlagPersistentStats]
  */
@@ -24,7 +24,7 @@ function assertAnalyzeAborted(source, {failPoint, whilePaused, expectedCode}) {
             awaitAnalyze = assertCommandFailedWithCodeInParallelShell(
                 conn,
                 db,
-                {analyze: source.getName(), mode: "fieldStats", key: "a"},
+                {analyze: source.getName(), statType: "fieldStats", key: "a"},
                 expectedCode,
             );
             fp.wait({maxTimeMS: 60 * 1000});
@@ -65,7 +65,7 @@ describe("analyze fieldStats direct scan", function () {
     it("includes _id in the values fed to the sketch", function () {
         assert.commandWorked(this.coll.insertMany([{_id: 1}, {_id: 2}]));
         assert.commandWorked(
-            this.db.runCommand({analyze: this.coll.getName(), mode: "fieldStats", key: "_id"}),
+            this.db.runCommand({analyze: this.coll.getName(), statType: "fieldStats", key: "_id"}),
         );
         assert.eq(this.fieldStats.findOne().ndvSketch.ndv, NumberLong(2));
     });
@@ -74,7 +74,7 @@ describe("analyze fieldStats direct scan", function () {
         assert.commandFailedWithCode(
             this.db.runCommand({
                 analyze: this.coll.getName(),
-                mode: "fieldStats",
+                statType: "fieldStats",
                 key: Array(201).fill("a").join("."),
             }),
             ErrorCodes.Overflow,
@@ -85,7 +85,7 @@ describe("analyze fieldStats direct scan", function () {
     it("restores caller permissions after persisting stats", function () {
         assert.commandWorked(this.coll.insertOne({a: 1}));
         assert.commandWorked(
-            this.db.runCommand({analyze: this.coll.getName(), mode: "fieldStats", key: "a"}),
+            this.db.runCommand({analyze: this.coll.getName(), statType: "fieldStats", key: "a"}),
         );
         assert.commandFailedWithCode(
             this.db.runCommand({
@@ -134,7 +134,7 @@ describe("analyze fieldStats direct scan", function () {
         const pauseScan = configureFailPoint(this.conn, "setPreYieldWaitDeferred", {}, {skip: 2});
         const awaitAnalyze = assertCommandWorkedInParallelShell(this.conn, this.db, {
             analyze: this.coll.getName(),
-            mode: "fieldStats",
+            statType: "fieldStats",
             key: "a",
             comment,
         });

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: SSPL-1.0
 
 /**
- * Tests for serving NDV estimates from persisted field statistics (analyze mode "fieldStats") in
- * SamplingEstimatorImpl::estimateNDV(), including all fallbacks to the sample-based estimate.
+ * Tests for serving NDV estimates from persisted field statistics (analyze statType "fieldStats")
+ * in SamplingEstimatorImpl::estimateNDV(), including all fallbacks to the sample-based estimate.
  */
 
 #include "mongo/bson/bsonobj.h"

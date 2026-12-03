@@ -27,7 +27,7 @@ describe("field_stats point lookup", function () {
         const coll = this.db[jsTestName()];
         assert.commandWorked(coll.insert([{a: 1}, {a: 2}]));
         assert.commandWorked(
-            this.db.runCommand({analyze: coll.getName(), mode: "fieldStats", key: "a"}),
+            this.db.runCommand({analyze: coll.getName(), statType: "fieldStats", key: "a"}),
         );
 
         // Look the document up by the _id 'analyze' actually wrote, so that a change to the _id

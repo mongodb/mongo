@@ -94,7 +94,7 @@ export function runCommandOverride(conn, dbName, _cmdName, cmdObj, clientFunctio
         // Create histogram for each path
         indexedPaths.forEach((path) =>
             assert.commandWorked(
-                db.runCommand({analyze: collectionName, mode: "histograms", key: path}),
+                db.runCommand({analyze: collectionName, statType: "histograms", key: path}),
             ),
         );
     }

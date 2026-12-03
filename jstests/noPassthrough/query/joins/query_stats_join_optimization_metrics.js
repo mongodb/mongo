@@ -52,7 +52,7 @@ seed(items, 100);
 assert.commandWorked(
     db.runCommand({
         analyze: customers.getName(),
-        mode: "sample",
+        statType: "sample",
     }),
 );
 
@@ -346,15 +346,19 @@ assert.eq(orders.aggregate(pipeline).itcount(), 1000);
     // Disable plan cache so that we can assert on 'numPlanEnumerations' metric.
     assert.commandWorked(db.adminCommand({setParameter: 1, internalEnableJoinPlanCache: false}));
 
-    // Validate that we count join edges served from persisted NDV statistics (analyze mode
+    // Validate that we count join edges served from persisted NDV statistics (analyze statType
     // "ndv"). The unique index from the previous block still covers the 'a' edge, so only the
     // 'b' edge requests NDV estimates; persist statistics for both of its sides so that both are
     // served.
     assert.commandWorked(
         db.adminCommand({setParameter: 1, internalQueryEnablePersistentNDVStats: true}),
     );
-    assert.commandWorked(db.runCommand({analyze: orders.getName(), mode: "fieldStats", key: "b"}));
-    assert.commandWorked(db.runCommand({analyze: items.getName(), mode: "fieldStats", key: "b"}));
+    assert.commandWorked(
+        db.runCommand({analyze: orders.getName(), statType: "fieldStats", key: "b"}),
+    );
+    assert.commandWorked(
+        db.runCommand({analyze: items.getName(), statType: "fieldStats", key: "b"}),
+    );
 
     // Clearing the store also drops the analyze commands' own recorded shapes: their internal
     // pipeline contains an internal-only accumulator whose shape fails re-parsing on $queryStats

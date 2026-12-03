@@ -1,7 +1,7 @@
 /**
- * Verifies that NDV estimates served from persisted statistics (analyze mode "fieldStats") are surfaced
- * in explain output as queryPlanner.fieldStatsMetadata.<ns>.ndv for queries that go through
- * the join optimizer.
+ * Verifies that NDV estimates served from persisted statistics (analyze statType "fieldStats")
+ * are surfaced in explain output as queryPlanner.fieldStatsMetadata.<ns>.ndv for queries that go
+ * through the join optimizer.
  *
  * @tags: [
  *   featureFlagPersistentStats,
@@ -67,14 +67,14 @@ describe("persistedNdv in join explain", function () {
         assert.commandWorked(
             this.db.runCommand({
                 analyze: this.orders.getName(),
-                mode: "fieldStats",
+                statType: "fieldStats",
                 key: ["productId", "qty"],
             }),
         );
         assert.commandWorked(
             this.db.runCommand({
                 analyze: this.products.getName(),
-                mode: "fieldStats",
+                statType: "fieldStats",
                 key: ["sku", "_id"],
             }),
         );
@@ -152,7 +152,7 @@ describe("persistedNdv in join explain", function () {
         assert.commandWorked(
             this.db.runCommand({
                 analyze: products.getName(),
-                mode: "compoundNdv",
+                statType: "compoundNdv",
                 key: ["sku", "region"],
             }),
         );
@@ -218,7 +218,7 @@ describe("persistedNdv in join explain", function () {
         assert.commandWorked(
             this.db.runCommand({
                 analyze: products.getName(),
-                mode: "compoundNdv",
+                statType: "compoundNdv",
                 key: ["sku", "region"],
             }),
         );
@@ -286,7 +286,7 @@ describe("persistedNdv in join explain", function () {
         assert.commandWorked(
             this.db.runCommand({
                 analyze: products.getName(),
-                mode: "compoundNdv",
+                statType: "compoundNdv",
                 key: ["sku", "region"],
             }),
         );

@@ -1,7 +1,8 @@
 /**
- * Tests that the 'analyze' command's histogram mode is rejected when test commands are disabled.
+ * Tests that the 'analyze' command's histograms statType is rejected when test commands are
+ * disabled.
  *
- * The histogram mode's behavior when test commands are disabled is covered by this test, which
+ * The histograms statType's behavior when test commands are disabled is covered by this test, which
  * needs a mongod started without test commands and so cannot run in suites that inject failpoint
  * setParameters.
  *
@@ -23,7 +24,7 @@ try {
 
     assert.commandWorked(coll.insertMany([{a: 1}, {a: 2}, {a: 3}]));
 
-    const res = db.runCommand({analyze: coll.getName(), key: "a", mode: "histograms"});
+    const res = db.runCommand({analyze: coll.getName(), key: "a", statType: "histograms"});
     assert.commandFailedWithCode(res, ErrorCodes.CommandNotSupported);
 
     coll.drop();

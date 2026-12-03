@@ -147,8 +147,8 @@ function getJoinSamplingMetadata() {
 }
 
 function analyzeBoth() {
-    assert.commandWorked(db.runCommand({analyze: ordersName, mode: "sample"}));
-    assert.commandWorked(db.runCommand({analyze: productsName, mode: "sample"}));
+    assert.commandWorked(db.runCommand({analyze: ordersName, statType: "sample"}));
+    assert.commandWorked(db.runCommand({analyze: productsName, statType: "sample"}));
 }
 
 describe("the single persisted sample shared by CBR and join optimization", () => {
@@ -200,7 +200,7 @@ describe("the single persisted sample shared by CBR and join optimization", () =
             requestedSampleSize: kLargerSize,
             actualSampleSize: kLargerSize,
         };
-        assert.commandWorked(db.runCommand({analyze: ordersName, mode: "sample"}));
+        assert.commandWorked(db.runCommand({analyze: ordersName, statType: "sample"}));
         const originalSamplePages = PersistentSamplesUtils.validatePersistentSample(
             db,
             expectedSample,
@@ -208,7 +208,7 @@ describe("the single persisted sample shared by CBR and join optimization", () =
 
         // A second analyze replaces the sample with the next generation rather than accumulating
         // another one.
-        assert.commandWorked(db.runCommand({analyze: ordersName, mode: "sample"}));
+        assert.commandWorked(db.runCommand({analyze: ordersName, statType: "sample"}));
         const updatedSamplePages = PersistentSamplesUtils.validatePersistentSample(db, {
             ...expectedSample,
             expectedGenId: PersistentSamplesUtils.kFirstPersistentSampleGenId + 1,

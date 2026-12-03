@@ -43,7 +43,7 @@ describe("mcvNdvCE", function () {
         assert.commandWorked(this.coll.createIndexes([{a: 1}, {a: 1, b: 1}]));
         for (const key of ["a", "b"]) {
             assert.commandWorked(
-                this.db.runCommand({analyze: this.coll.getName(), mode: "fieldStats", key}),
+                this.db.runCommand({analyze: this.coll.getName(), statType: "fieldStats", key}),
             );
         }
 

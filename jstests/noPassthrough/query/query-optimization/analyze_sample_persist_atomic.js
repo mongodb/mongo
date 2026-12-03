@@ -44,7 +44,7 @@ describe("analyze sample persist atomicity under interruption", function () {
 
         const analyzeCmd = {
             analyze: collName,
-            mode: "sample",
+            statType: "sample",
         };
 
         // First analyze succeeds and persists a sample.

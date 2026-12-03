@@ -1,6 +1,6 @@
 /**
- * Tests that the 'analyze' command's fieldStats mode works when test commands are disabled, unlike
- * histograms mode.
+ * Tests that the 'analyze' command's fieldStats statType works when test commands are disabled,
+ * unlike histograms.
  *
  * This needs a mongod started without test commands and so cannot run in suites that inject
  * failpoint setParameters, which are only registered as server parameters when test commands are
@@ -35,14 +35,16 @@ try {
     const coll = db.test_coll;
     assert.commandWorked(coll.insertMany([{a: 1}, {a: 2}]));
 
-    assert.commandWorked(db.runCommand({analyze: coll.getName(), mode: "fieldStats", key: "a"}));
+    assert.commandWorked(
+        db.runCommand({analyze: coll.getName(), statType: "fieldStats", key: "a"}),
+    );
     const docs = db[kFieldStatsCollName].find().toArray();
     assert.eq(docs.length, 1, "expected a stats doc", {docs});
     assert.eq(docs[0].ndvSketch.ndv, NumberLong(2), "unexpected ndv", {docs});
 
-    // Histograms mode remains a test-only command.
+    // The histograms statType remains test-only.
     assert.commandFailedWithCode(
-        db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a"}),
+        db.runCommand({analyze: coll.getName(), statType: "histograms", key: "a"}),
         ErrorCodes.CommandNotSupported,
     );
 

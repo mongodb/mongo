@@ -1,6 +1,6 @@
 /**
  * Tests the serverStatus metrics for the persistent-samples write path (analyze command in
- * "sample" mode) and read path (SamplingEstimatorImpl loading a persisted sample).
+ * "sample" statType) and read path (SamplingEstimatorImpl loading a persisted sample).
  *
  * @tags: [
  *   # Requires featureFlagPersistentStats for persisted samples.
@@ -91,7 +91,7 @@ describe("persistent sample serverStatus metrics", function () {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
 
@@ -138,7 +138,7 @@ describe("persistent sample serverStatus metrics", function () {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
         const afterSecond = getAnalyzeMetrics(db);
@@ -240,7 +240,7 @@ describe("persistent sample serverStatus metrics", function () {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
 
@@ -299,7 +299,7 @@ describe("persistent sample serverStatus metrics", function () {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
         const afterSuccess = getAnalyzeCommandMetrics(db);
@@ -325,7 +325,7 @@ describe("persistent sample serverStatus metrics", function () {
         assert.commandFailed(
             db.runCommand({
                 analyze: "nonexistentCollection",
-                mode: "sample",
+                statType: "sample",
             }),
         );
         const afterFailure = getAnalyzeCommandMetrics(db);
@@ -360,7 +360,7 @@ describe("persistent sample serverStatus metrics", function () {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
 
@@ -403,7 +403,7 @@ describe("persistent sample serverStatus metrics", function () {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
 
@@ -433,7 +433,7 @@ describe("persistent sample serverStatus metrics", function () {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
 
@@ -479,7 +479,7 @@ describe("persistent sample serverStatus metrics", function () {
             assert.commandWorked(
                 db.runCommand({
                     analyze: largeCollName,
-                    mode: "sample",
+                    statType: "sample",
                 }),
             );
             const pages = PersistentSamplesUtils.getSamplesColl(db)

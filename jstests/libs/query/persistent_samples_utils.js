@@ -1,5 +1,6 @@
 /**
- * Utils for writing tests for the persistent samples collection/analyze command in sample mode
+ * Utils for writing tests for the persistent samples collection/analyze command with
+ * statType: "sample"
  */
 
 import {runWithKnobs} from "jstests/libs/query/knob_utils.js";
@@ -109,10 +110,10 @@ export function expectedPersistedSampleSize(db, persistentStatsConfig = undefine
     );
 }
 
-// Runs the analyze command in sample mode on 'collName' with the given knobs set for the duration of
-// the command, and returns the command response. On success, also asserts that the persistent
-// samples collection remains clustered on _id. analyze persists the larger of the CBR and join
-// sample sizes, so 'sampleSize' sets both unless 'joinSampleSize' is given.
+// Runs the analyze command with statType: "sample" on 'collName' with the given knobs set for
+// the duration of the command, and returns the command response. On success, also asserts that
+// the persistent samples collection remains clustered on _id. analyze persists the larger of the
+// CBR and join sample sizes, so 'sampleSize' sets both unless 'joinSampleSize' is given.
 export function runAnalyzeSampleWithKnobs(
     db,
     collName,
@@ -128,7 +129,11 @@ export function runAnalyzeSampleWithKnobs(
     if (enableJoinOptimization !== undefined) {
         knobs.internalEnableJoinOptimization = enableJoinOptimization;
     }
-    const res = runWithKnobs(db, () => db.runCommand({analyze: collName, mode: "sample"}), knobs);
+    const res = runWithKnobs(
+        db,
+        () => db.runCommand({analyze: collName, statType: "sample"}),
+        knobs,
+    );
     if (res.ok) {
         assertSamplesCollClustered(db);
     }

@@ -59,7 +59,7 @@ function runOneTest({dataset, indexes, analyze, numberBuckets = 1000}) {
         for (const analyze_key of analyze ? analyze : ["a"]) {
             let analyze_cmd = {
                 analyze: collName,
-                mode: "histograms",
+                statType: "histograms",
                 key: analyze_key,
                 numberBuckets: numberBuckets,
             };

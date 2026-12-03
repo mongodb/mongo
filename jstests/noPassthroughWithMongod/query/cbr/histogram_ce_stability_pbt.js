@@ -46,7 +46,7 @@ function histogramPlanStabilityProperty(getQuery, testHelpers, {numberBuckets}) 
         assert.commandWorked(
             experimentColl.runCommand({
                 analyze: experimentColl.getName(),
-                mode: "histograms",
+                statType: "histograms",
                 key: analyzeKey,
                 numberBuckets,
             }),

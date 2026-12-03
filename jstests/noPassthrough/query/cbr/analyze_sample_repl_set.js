@@ -1,5 +1,5 @@
 /**
- * Tests that analyze with mode: "sample" replicates persisted samples to secondaries and
+ * Tests that analyze with statType: "sample" replicates persisted samples to secondaries and
  * that secondaries use the persisted sample for cardinality estimation.
  *
  * @tags: [
@@ -120,7 +120,7 @@ describe("analyze sample on replica sets", function () {
             assert.commandWorked(
                 primaryDB.runCommand({
                     analyze: kCollName,
-                    mode: "sample",
+                    statType: "sample",
                 }),
             );
             rst.awaitReplication();
@@ -136,7 +136,7 @@ describe("analyze sample on replica sets", function () {
             assert.commandWorked(
                 primaryDB.runCommand({
                     analyze: kCollName,
-                    mode: "sample",
+                    statType: "sample",
                 }),
             );
             rst.awaitReplication();
@@ -150,7 +150,7 @@ describe("analyze sample on replica sets", function () {
             assert.commandWorked(
                 primaryDB.runCommand({
                     analyze: kCollName,
-                    mode: "sample",
+                    statType: "sample",
                 }),
             );
             rst.awaitReplication();
@@ -202,7 +202,7 @@ describe("analyze sample on replica sets", function () {
             assert.commandWorked(
                 primaryDB.runCommand({
                     analyze: kCollName,
-                    mode: "sample",
+                    statType: "sample",
                 }),
             );
             rst.awaitReplication();

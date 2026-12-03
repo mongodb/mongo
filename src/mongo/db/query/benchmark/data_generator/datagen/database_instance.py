@@ -111,7 +111,7 @@ class DatabaseInstance:
         await self.database.command(
             {
                 "analyze": collection_name,
-                "mode": "histograms",
+                "statType": "histograms",
                 "key": field,
                 "numberBuckets": number_buckets,
             }

@@ -22,12 +22,12 @@ assert.commandWorked(
 
 assert.commandWorked(coll.insert({a: 1, b: 2}));
 
-let res = db.runCommand({analyze: coll.getName(), mode: "histograms", key: "a"});
+let res = db.runCommand({analyze: coll.getName(), statType: "histograms", key: "a"});
 assert.commandWorked(res);
 
 res = db.runCommand({
     analyze: coll.getName(),
-    mode: "histograms",
+    statType: "histograms",
     key: "a",
     apiVersion: "1",
     apiStrict: true,
@@ -36,7 +36,7 @@ assert.commandFailedWithCode(res, ErrorCodes.APIStrictError);
 
 res = db.runCommand({
     analyze: coll.getName(),
-    mode: "histograms",
+    statType: "histograms",
     key: "a",
     writeConcern: {w: 1},
 });
@@ -50,7 +50,7 @@ assert.commandWorked(st.s.adminCommand({split: orphans.getFullName(), middle: {_
 assert.commandWorked(
     st.s.adminCommand({moveChunk: orphans.getFullName(), find: {_id: 10}, to: st.shard0.shardName}),
 );
-assert.commandWorked(db.runCommand({analyze: orphans.getName(), mode: "histograms", key: "a"}));
+assert.commandWorked(db.runCommand({analyze: orphans.getName(), statType: "histograms", key: "a"}));
 let observed = 0;
 for (const shard of [st.shard0, st.shard1]) {
     observed += findHistogramDoc(shard.getDB("test"), "analyze_orphans", "a").statistics.documents;

@@ -1,7 +1,8 @@
 /**
  * Override for passthrough testing of CBR with persistent samples:
- *   1. After every write that adds or removes at least one document, runs `analyze` in sample mode
- *      to keep the persisted sample current. Clears tracking on drop/dropDatabase.
+ *   1. After every write that adds or removes at least one document, runs `analyze` with
+ *      statType: "sample" to keep the persisted sample current. Clears tracking on
+ *      drop/dropDatabase.
  *   2. For every query command, runs the original command and only if it succeeds, runs explain
  *      and checks that ceSamplingMetadata reports a persisted sample for the command's target namespace.
  *   3. On every explicit explain result that includes ceSamplingMetadata, performs the same check.
@@ -34,7 +35,7 @@ function analyzeNamespace(conn, fullNs) {
         assert.commandWorked(
             dbObj.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         ),
     );

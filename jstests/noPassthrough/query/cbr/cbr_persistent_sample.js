@@ -96,7 +96,7 @@ try {
         // Collect a sample
         db.runCommand({
             analyze: collName,
-            mode: "sample",
+            statType: "sample",
         });
 
         const meta = getWinningPlanMetadata({a: {$gte: 0}});
@@ -183,7 +183,7 @@ try {
         const meta = runWithKnobs(
             db,
             () => {
-                assert.commandWorked(db.runCommand({analyze: collName, mode: "sample"}));
+                assert.commandWorked(db.runCommand({analyze: collName, statType: "sample"}));
                 return getWinningPlanMetadata({a: {$gte: 0}});
             },
             {
@@ -221,7 +221,7 @@ try {
             ),
         );
 
-        assert.commandWorked(db.runCommand({analyze: collName, mode: "sample"}));
+        assert.commandWorked(db.runCommand({analyze: collName, statType: "sample"}));
 
         const meta = getWinningPlanMetadata({a: {$gte: 0}});
         assert.eq(
@@ -269,7 +269,7 @@ try {
             ),
         );
 
-        assert.commandWorked(db.runCommand({analyze: collName, mode: "sample"}));
+        assert.commandWorked(db.runCommand({analyze: collName, statType: "sample"}));
 
         assert.commandWorked(
             coll.insertMany(
@@ -308,7 +308,7 @@ try {
         );
         resetCollections();
 
-        assert.commandWorked(db.runCommand({analyze: collName, mode: "sample"}));
+        assert.commandWorked(db.runCommand({analyze: collName, statType: "sample"}));
 
         assert.commandWorked(coll.deleteMany({_id: {$gte: kSmallCollSize}}));
         assert.lt(coll.count(), kSampleSize, "collection should now be below the sample size");
@@ -393,7 +393,7 @@ try {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
 
@@ -469,7 +469,7 @@ try {
         );
         resetCollections();
 
-        assert.commandWorked(db.runCommand({analyze: collName, mode: "sample"}));
+        assert.commandWorked(db.runCommand({analyze: collName, statType: "sample"}));
 
         const meta = getWinningPlanMetadata({a: {$gte: 0}});
         assert.eq(meta.sampleSource, "persisted", "expected persisted sample on hit", {meta});
@@ -556,7 +556,7 @@ try {
         assert.commandWorked(
             db.runCommand({
                 analyze: collName,
-                mode: "sample",
+                statType: "sample",
             }),
         );
 

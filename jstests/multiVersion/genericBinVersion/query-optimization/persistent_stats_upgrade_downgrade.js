@@ -37,7 +37,7 @@ function setFCV(db, version) {
 
 function persistSample(db) {
     assert.commandWorked(db[collName].insert([{a: 1}, {a: 2}, {a: 2}, {a: 3}]));
-    assert.commandWorked(db.runCommand({analyze: collName, mode: "sample"}));
+    assert.commandWorked(db.runCommand({analyze: collName, statType: "sample"}));
 }
 
 function createKeptColls(db) {
@@ -213,7 +213,7 @@ describe(`Sample persisted while downgrading on ${raceDeployment.name}`, functio
                     function (dbName, collName) {
                         const res = db.getSiblingDB(dbName).runCommand({
                             analyze: collName,
-                            mode: "sample",
+                            statType: "sample",
                         });
                         assert.commandFailedWithCode(res, ErrorCodes.CommandNotSupported);
                     },

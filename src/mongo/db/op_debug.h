@@ -502,9 +502,9 @@ public:
             // Number of join edges whose NDV came from index uniqueness metadata instead of
             // sampling.
             int numUniqueIndexesUsedForNDV = 0;
-            // Number of distinct persisted NDV statistics (analyze mode "fieldStats") served during
-            // plan enumeration, for edge selectivity estimation or costing. Repeated requests
-            // for the same statistics are memoized and counted once.
+            // Number of distinct persisted NDV statistics (analyze statType "fieldStats") served
+            // during plan enumeration, for edge selectivity estimation or costing. Repeated
+            // requests for the same statistics are memoized and counted once.
             int numPersistentNDVStatsUsed = 0;
             // Number of join-graph collections for which the storage engine did not report a
             // usable approximate leaf page count (see RecordStore::approxNumLeafPages()), forcing

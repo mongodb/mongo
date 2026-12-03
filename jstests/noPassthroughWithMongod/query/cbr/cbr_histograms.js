@@ -33,10 +33,10 @@ coll.createIndex({a: 1});
 
 // Generate histograms for field 'a' and 'b'
 assert.commandWorked(
-    coll.runCommand({analyze: collName, mode: "histograms", key: "a", numberBuckets: 10}),
+    coll.runCommand({analyze: collName, statType: "histograms", key: "a", numberBuckets: 10}),
 );
-assert.commandWorked(coll.runCommand({analyze: collName, mode: "histograms", key: "b"}));
-assert.commandWorked(coll.runCommand({analyze: collName, mode: "histograms", key: "c"}));
+assert.commandWorked(coll.runCommand({analyze: collName, statType: "histograms", key: "b"}));
+assert.commandWorked(coll.runCommand({analyze: collName, statType: "histograms", key: "c"}));
 
 // Run a find command with the given filter and verify that every plan uses a histogram estimate.
 function assertQueryUsesHistograms({query, expectedCE}) {
@@ -121,10 +121,10 @@ try {
         ]),
     );
     assert.commandWorked(
-        coll.runCommand({analyze: collName, mode: "histograms", key: "a", numberBuckets: 10}),
+        coll.runCommand({analyze: collName, statType: "histograms", key: "a", numberBuckets: 10}),
     );
     assert.commandWorked(
-        coll.runCommand({analyze: collName, mode: "histograms", key: "b", numberBuckets: 10}),
+        coll.runCommand({analyze: collName, statType: "histograms", key: "b", numberBuckets: 10}),
     );
     assert.commandWorked(
         db.adminCommand({
@@ -157,7 +157,7 @@ try {
     // scan so we can test CE of MatchExpressions using histogram.
     assert.commandWorked(coll.createIndex({a: 1}));
     assert.commandWorked(
-        coll.runCommand({analyze: collName, mode: "histograms", key: "a", numberBuckets: 10}),
+        coll.runCommand({analyze: collName, statType: "histograms", key: "a", numberBuckets: 10}),
     );
     assert.commandWorked(
         db.adminCommand({
@@ -207,10 +207,10 @@ try {
         ]),
     );
     assert.commandWorked(
-        coll.runCommand({analyze: collName, mode: "histograms", key: "a", numberBuckets: 10}),
+        coll.runCommand({analyze: collName, statType: "histograms", key: "a", numberBuckets: 10}),
     );
     assert.commandWorked(
-        coll.runCommand({analyze: collName, mode: "histograms", key: "b", numberBuckets: 10}),
+        coll.runCommand({analyze: collName, statType: "histograms", key: "b", numberBuckets: 10}),
     );
     assert.commandWorked(
         db.adminCommand({
