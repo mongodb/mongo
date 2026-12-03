@@ -106,7 +106,7 @@ public:
     }
 
 protected:
-    void accumulateState(vm::ByteCode&, CountedState&) const final {}
+    void accumulateState(vm::ByteCode&, CountedState&, Interruptible*) const final {}
 
     value::TagValueMaybeOwned finalizeState(CountedState& state) const final {
         return value::TagValueMaybeOwned::nothing();

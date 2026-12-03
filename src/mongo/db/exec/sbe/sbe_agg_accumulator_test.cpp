@@ -3,7 +3,10 @@
 
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/sbe/expressions/compile_ctx.h"
+#include "mongo/db/exec/sbe/expressions/expression.h"
 #include "mongo/db/exec/sbe/expressions/runtime_environment.h"
+#include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
+#include "mongo/db/exec/sbe/expressions/sbe_test_interruptible.h"
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
 #include "mongo/db/exec/sbe/size_estimator.h"
 #include "mongo/db/exec/sbe/stages/agg_accumulator.h"
@@ -212,7 +215,7 @@ protected:
         vm::ByteCode bytecode;
         for (const auto& input : inputs) {
             _ctx.getRuntimeEnvAccessor(_inSlot)->reset(input.view());
-            accumulator.accumulate(bytecode, buffer);
+            accumulator.accumulate(bytecode, buffer, Interruptible::notInterruptible());
         }
     }
 
@@ -230,8 +233,8 @@ protected:
         vm::ByteCode bytecode;
         for (const auto& input : inputs) {
             _ctx.getRuntimeEnvAccessor(_inSlot)->reset(input.view());
-            first.accumulate(bytecode, buffer);
-            second.accumulate(bytecode, buffer);
+            first.accumulate(bytecode, buffer, Interruptible::notInterruptible());
+            second.accumulate(bytecode, buffer, Interruptible::notInterruptible());
         }
         value::OwnedValueAccessor firstResult;
         value::OwnedValueAccessor secondResult;
@@ -321,6 +324,31 @@ TEST_F(AggAccumulatorTest, SumMatchesVm) {
     }
 }
 
+TEST_F(AggAccumulatorTest, SumInputCanBeInterrupted) {
+    auto values = TagValueOwned::fromRaw(value::makeNewArray());
+    auto* array = value::getArrayViewChecked(values);
+    for (int i = 0; i < 2048; ++i) {
+        array->push_back(TagValueOwned::numberInt32(0));
+    }
+    auto arrayExpr = makeE<EConstant>(values.tag(), values.value());
+    values.releaseToRaw();
+    auto isMember =
+        makeE<EFunction>(EFn::kIsMember, makeEs(makeInt32Constant(1), std::move(arrayExpr)));
+    CompactSumHashAggAccumulatorTerminal sum{
+        0, makeE<EIf>(std::move(isMember), makeInt32Constant(0), makeInt32Constant(1))};
+
+    withState(sum, [&](std::byte* buffer) {
+        vm::ByteCode bytecode;
+        CountingInterruptible interruptible{1};
+        ASSERT_THROWS_CODE(
+            sum.accumulate(bytecode, buffer, &interruptible), DBException, ErrorCodes::Interrupted);
+        sum.accumulate(bytecode, buffer, &interruptible);
+        value::OwnedValueAccessor result;
+        sum.finalize(buffer, result);
+        ASSERT_TRUE(identical(result.getViewOfValue(), TagValueView::numberInt32(1)));
+    });
+}
+
 TEST_F(AggAccumulatorTest, Count) {
     auto terminal = countAccumulator<CompactCountHashAggAccumulatorTerminal>();
     auto partial = countAccumulator<CompactCountHashAggAccumulatorPartial>();
@@ -342,7 +370,7 @@ TEST_F(AggAccumulatorTest, CountPromotesResult) {
         return withState(accumulator, [&](std::byte* buffer) {
             position(buffer) = initialCount;
             vm::ByteCode bytecode;
-            accumulator.accumulate(bytecode, buffer);
+            accumulator.accumulate(bytecode, buffer, Interruptible::notInterruptible());
             value::OwnedValueAccessor result;
             accumulator.finalize(buffer, result);
             return result.copyOrMoveValue();

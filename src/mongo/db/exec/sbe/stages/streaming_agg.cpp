@@ -239,7 +239,7 @@ bool StreamingAggStage::prepareGroup() {
 void StreamingAggStage::accumulate() {
     tassert(13625708, "Current group must reference an allocated value", _curGroup < _groups.end());
     for (const auto& accumulator : _accumulatorList) {
-        accumulator->accumulate(*_bytecode, _curGroup->second);
+        accumulator->accumulate(*_bytecode, _curGroup->second, _opCtx);
     }
 }
 

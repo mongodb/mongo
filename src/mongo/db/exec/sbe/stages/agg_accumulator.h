@@ -12,6 +12,7 @@
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/exec/sbe/vm/code_fragment.h"
 #include "mongo/db/exec/sbe/vm/vm.h"
+#include "mongo/util/interruptible.h"
 #include "mongo/util/modules.h"
 
 #include <cstddef>
@@ -46,7 +47,9 @@ public:
 
     virtual void addState(CompactStateLayout& layout) = 0;
 
-    virtual void accumulate(vm::ByteCode& bytecode, std::byte* buffer) const = 0;
+    virtual void accumulate(vm::ByteCode& bytecode,
+                            std::byte* buffer,
+                            Interruptible* interruptible) const = 0;
 
     virtual void finalize(std::byte* buffer, value::OwnedValueAccessor& result) const = 0;
 
@@ -57,7 +60,7 @@ public:
     std::vector<DebugPrinter::Block> debugPrint() const;
 
 protected:
-    value::TagValueMaybeOwned runInput(vm::ByteCode& bytecode) const;
+    value::TagValueMaybeOwned runInput(vm::ByteCode& bytecode, Interruptible* interruptible) const;
 
     size_t estimateSizeWithInput(size_t objectSize) const;
 
@@ -86,8 +89,10 @@ public:
         _position = layout.add<State>();
     }
 
-    void accumulate(vm::ByteCode& bytecode, std::byte* buffer) const final {
-        accumulateState(bytecode, _position(buffer));
+    void accumulate(vm::ByteCode& bytecode,
+                    std::byte* buffer,
+                    Interruptible* interruptible) const final {
+        accumulateState(bytecode, _position(buffer), interruptible);
     }
 
     void finalize(std::byte* buffer, value::OwnedValueAccessor& result) const final {
@@ -99,7 +104,9 @@ public:
     }
 
 protected:
-    virtual void accumulateState(vm::ByteCode& bytecode, State& state) const = 0;
+    virtual void accumulateState(vm::ByteCode& bytecode,
+                                 State& state,
+                                 Interruptible* interruptible) const = 0;
     virtual value::TagValueMaybeOwned finalizeState(State& state) const = 0;
     virtual size_t stateHeapMemUsage(const State& state) const = 0;
 
@@ -116,7 +123,9 @@ public:
     }
 
 protected:
-    void accumulateState(vm::ByteCode& bytecode, value::DoubleDoubleSumState& state) const final;
+    void accumulateState(vm::ByteCode& bytecode,
+                         value::DoubleDoubleSumState& state,
+                         Interruptible* interruptible) const final;
 
     size_t stateHeapMemUsage(const value::DoubleDoubleSumState& state) const final {
         return 0;
@@ -166,7 +175,7 @@ public:
     }
 
 protected:
-    void accumulateState(vm::ByteCode&, uint64_t& count) const final {
+    void accumulateState(vm::ByteCode&, uint64_t& count, Interruptible*) const final {
         ++count;
     }
 
@@ -229,7 +238,9 @@ public:
     }
 
 protected:
-    void accumulateState(vm::ByteCode& bytecode, CompactPushState& state) const final;
+    void accumulateState(vm::ByteCode& bytecode,
+                         CompactPushState& state,
+                         Interruptible* interruptible) const final;
 
     value::TagValueMaybeOwned finalizeState(CompactPushState& state) const final;
 

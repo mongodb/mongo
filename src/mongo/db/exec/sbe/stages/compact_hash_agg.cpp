@@ -164,7 +164,7 @@ void CompactHashAggStage::open(bool reOpen) {
         }
 
         for (const auto& accumulator : _accumulators) {
-            accumulator->accumulate(*_bytecode, _htIt->second);
+            accumulator->accumulate(*_bytecode, _htIt->second, _opCtx);
         }
 
         // If the group-by key is empty we will only ever aggregate into a single row so no

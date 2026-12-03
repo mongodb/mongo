@@ -39,8 +39,9 @@ void AggAccumulator::prepare(CompileCtx& ctx) {
     }
 }
 
-value::TagValueMaybeOwned AggAccumulator::runInput(vm::ByteCode& bytecode) const {
-    return bytecode.run(_inputCode.get());
+value::TagValueMaybeOwned AggAccumulator::runInput(vm::ByteCode& bytecode,
+                                                   Interruptible* interruptible) const {
+    return bytecode.run(_inputCode.get(), interruptible);
 }
 
 size_t AggAccumulator::estimateSizeWithInput(size_t objectSize) const {
@@ -59,8 +60,9 @@ std::vector<DebugPrinter::Block> AggAccumulator::debugPrint() const {
 }
 
 void CompactSumHashAggAccumulatorBase::accumulateState(vm::ByteCode& bytecode,
-                                                       value::DoubleDoubleSumState& state) const {
-    auto input = runInput(bytecode);
+                                                       value::DoubleDoubleSumState& state,
+                                                       Interruptible* interruptible) const {
+    auto input = runInput(bytecode, interruptible);
     state.add(input.tag(), input.value());
 }
 
@@ -90,8 +92,9 @@ value::TagValueMaybeOwned CompactCountHashAggAccumulatorPartial::finalizeState(
 }
 
 void CompactPushHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
-                                                    CompactPushState& state) const {
-    auto input = runInput(bytecode);
+                                                    CompactPushState& state,
+                                                    Interruptible* interruptible) const {
+    auto input = runInput(bytecode, interruptible);
     vm::ByteCode::addToArrayCapped(state.values, state.valuesSize, std::move(input), _sizeCap);
 }
 
