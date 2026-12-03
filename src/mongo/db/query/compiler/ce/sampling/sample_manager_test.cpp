@@ -16,6 +16,7 @@
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
 #include "mongo/unittest/server_parameter_guard.h"
+#include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/time_support.h"
@@ -604,6 +605,37 @@ TEST_F(SamplingEstimatorTest, SampleManagerRefreshLeavesOtherCollectionsSamplesU
     ASSERT_EQ(samplesCollIds(operationContext(), samplesNss),
               (std::set<std::string>{makePersistentSampleId(uuid, /*pageNo=*/0, 6),
                                      makePersistentSampleId(otherUuid, /*pageNo=*/0, 7)}));
+}
+
+TEST_F(SamplingEstimatorTest, SampleManagerRefreshDeletesPageWithoutGenId) {
+    // TODO SERVER-124372: Remove once featureFlagPersistentStats is enabled by default.
+    unittest::ServerParameterGuard persistentStatsFlag{"featureFlagPersistentStats", true};
+    insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2), BSON("_id" << 3)});
+    const UUID uuid =
+        acquireCollectionForSampling(operationContext(), _kTestNss).getCollectionPtr()->uuid();
+    const auto samplesNss =
+        NamespaceStringUtil::deserialize(_kTestNss.dbName(), kSamplesCollectionName);
+    const std::string genIdlessId = makePersistentSampleAllGenerationsIdRange(uuid).first +
+        std::string(kPersistentSamplePageNoWidth, '0');
+    createCollAndInsertDocuments(
+        operationContext(),
+        samplesNss,
+        {buildPersistentSampleDoc(uuid,
+                                  SamplingTechniqueEnum::kRandom,
+                                  /*requestedSampleSize=*/2,
+                                  /*docs=*/{},
+                                  kPersistentSampleSchemaVersion,
+                                  /*overrides=*/BSON("_id" << genIdlessId))},
+        /*clustered=*/true);
+
+    // Refreshing over the page without a gen_id fires a tassertedNoThrow tripwire. The guard checks
+    // it fires exactly once and excuses it so the test binary doesn't abort at exit.
+    unittest::TassertGuard tassertGuard(1);
+    const auto summary = refreshRandomSample(operationContext(), _kTestNss, /*sampleSize=*/2);
+    ASSERT_OK(summary);
+    ASSERT_EQ(summary.getValue().genId, 1u);
+    ASSERT_EQ(samplesCollIds(operationContext(), samplesNss),
+              std::set<std::string>{makePersistentSampleId(uuid, /*pageNo=*/0, /*genId=*/1)});
 }
 
 TEST_F(SamplingEstimatorTest, SampleManagerFallsBackToOnTheFlyWhenNoGenerationIsComplete) {

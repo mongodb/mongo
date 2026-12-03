@@ -13,7 +13,6 @@
 #include "mongo/db/commands/feature_compatibility_version.h"
 #include "mongo/db/commands/server_status/histogram_server_status_metric.h"
 #include "mongo/db/commands/server_status/server_status_metric.h"
-#include "mongo/db/exec/classic/delete_stage.h"
 #include "mongo/db/exec/collection_scan_common.h"
 #include "mongo/db/feature_flag.h"
 #include "mongo/db/namespace_string_util.h"
@@ -36,6 +35,7 @@
 #include "mongo/db/shard_role/shard_catalog/clustered_collection_util.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
 #include "mongo/db/shard_role/shard_role.h"
+#include "mongo/db/storage/snapshot.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/version_context.h"
 #include "mongo/idl/idl_parser.h"
@@ -63,10 +63,21 @@ MONGO_FAIL_POINT_DEFINE(hangBeforePersistingSample);
 namespace {
 
 MONGO_FAIL_POINT_DEFINE(hangAfterFindingMaxPersistentSampleGenId);
+MONGO_FAIL_POINT_DEFINE(hangBeforeDeletingPreviousPersistentSampleGenerations);
+MONGO_FAIL_POINT_DEFINE(hangAfterFindingPersistentSamplePageToDelete);
+MONGO_FAIL_POINT_DEFINE(hangAfterInsertingPersistentSamplePage);
 
-// Write conflicts hit by each persisted sample. Bounds are 1 to 16 conflicts.
+// Write conflicts hit by each persisted sample while writing its generation. Bounds are 1 to 16
+// conflicts.
 auto& persistSampleWriteConflictsHistogram =
     *MetricBuilder<HistogramServerStatusMetric>{"query.analyze.sample.histograms.writeConflicts"}
+         .bind(HistogramServerStatusMetric::computeBounds<uint64_t>(5, 1, 2));
+
+// Write conflicts hit by each persisted sample while deleting the previous generations. Bounds are
+// 1 to 16 conflicts.
+auto& persistSampleDeleteWriteConflictsHistogram =
+    *MetricBuilder<HistogramServerStatusMetric>{
+        "query.analyze.sample.histograms.deleteWriteConflicts"}
          .bind(HistogramServerStatusMetric::computeBounds<uint64_t>(5, 1, 2));
 
 /**
@@ -120,11 +131,30 @@ void appendSamplePageMetadata(BSONObjBuilder& builder,
     builder.append(PersistentSampleDoc::kRequestedSamplingMethodFieldName, idlSerialize(method));
 }
 
-uint64_t findMaxPersistentSampleGenId(OperationContext* opCtx,
-                                      const CollectionAcquisition& collection,
-                                      RecordIdBound minId,
-                                      RecordIdBound maxId,
-                                      const UUID& collectionUuid) {
+/**
+ * Results of running `findPersistentSampleGenIds`.
+ *
+ * This contains the found document IDs and the next available gen_id to insert.
+ */
+struct FindPersistentSampleGenIdsResult {
+    std::vector<RecordId> found = {};
+    uint64_t nextGenId = 0;
+};
+
+/**
+ * Find all currently available persistent sample IDs with generation information
+ *
+ * Note that this fails if the next available genId overflows
+ */
+FindPersistentSampleGenIdsResult findPersistentSampleGenIds(OperationContext* opCtx,
+                                                            const CollectionAcquisition& collection,
+                                                            const UUID& collectionUuid) {
+    const auto [minId, maxId] = makePersistentSampleAllGenerationsIdRange(collectionUuid);
+    const auto recordIdForId = [&opCtx](std::string_view id) {
+        return RecordIdBound(
+            record_id_helpers::keyForObj(BSON(PersistentSampleDoc::k_idFieldName << id)));
+    };
+
     // TODO SERVER-138844. Compare this approach to a query that sorts and limits 1.
     auto exec = InternalPlanner::collectionScan(
         opCtx,
@@ -132,25 +162,55 @@ uint64_t findMaxPersistentSampleGenId(OperationContext* opCtx,
         PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY,
         InternalPlanner::FORWARD,
         /*resumeAfterRecordId=*/boost::none,
-        std::move(minId),
-        std::move(maxId),
+        recordIdForId(minId),
+        recordIdForId(maxId),
         CollectionScanParams::ScanBoundInclusion::kIncludeStartRecordOnly);
 
-    uint64_t maxGenId = 0;
-    BSONObj page;
     // page here is a view into WT's own buffer so adding a projection to only fetch the _id field
     // would not be more efficient.
-    while (exec->getNext(&page, nullptr) == PlanExecutor::ADVANCED) {
+    uint64_t maxGenId = 0;
+    std::vector<RecordId> found;
+    BSONObj page;
+    RecordId recordId;
+    while (exec->getNext(&page, &recordId) == PlanExecutor::ADVANCED) {
+        found.emplace_back(recordId);
+
         const BSONElement idElem = page[PersistentSampleDoc::k_idFieldName];
         if (idElem.type() != BSONType::string) {
+            // Logging it to get it monitored but intentionally not affecting the server
+            // since this record is now in found and will be deleted in next execution.
+            tassertedNoThrow(13542700,
+                             str::stream() << "persistent sample _id of collection "
+                                           << collectionUuid << " is not a string: " << idElem);
             continue;
         }
         const auto genId = parsePersistentSampleGenId(idElem.valueStringData(), collectionUuid);
-        if (genId.isOK()) {
-            maxGenId = std::max(maxGenId, genId.getValue());
+        if (!genId.isOK()) {
+            // Logging it to get it monitored but intentionally not affecting the server
+            // since this record is now in found and will be deleted in next execution.
+            tassertedNoThrow(13542701, genId.getStatus().reason());
+            continue;
         }
+
+        maxGenId = std::max(maxGenId, genId.getValue());
     }
-    return maxGenId;
+
+    // Now that we've found the current max value (0 if no previous entries were
+    // found), we return the next logical one.
+    //
+    // Note that while it is unlikely that a generation ever reach the max value,
+    // we still assert here.
+    //
+    // TODO SERVER-138846 let it wrap to zero and handle it gracefully.
+    tassert(13541600,
+            str::stream() << "Persistent sample gen_id of collection " << collectionUuid
+                          << " cannot be incremented past " << maxGenId,
+            maxGenId < std::numeric_limits<uint64_t>::max());
+
+    return FindPersistentSampleGenIdsResult{
+        .found = std::move(found),
+        .nextGenId = maxGenId + 1,
+    };
 }
 
 /**
@@ -438,62 +498,56 @@ StatusWith<PersistedSampleSummary> SampleManager::persistAndReplaceExisting(
         }
     }
 
-    const auto [minId, maxId] = makePersistentSampleAllGenerationsIdRange(collectionUuid);
-    const auto recordIdForId = [](std::string_view id) {
-        return RecordIdBound(
-            record_id_helpers::keyForObj(BSON(PersistentSampleDoc::k_idFieldName << id)));
+    // Helper method to run a lambda within a unit of work
+    const auto runAtomicTransaction = [&opCtx]<typename F>(F&& transactionFn) {
+        WriteUnitOfWork wuow(opCtx, WriteUnitOfWork::atomicGroup);
+        transactionFn();
+        wuow.commit();
     };
 
+    const auto collection =
+        acquireCollection(opCtx,
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              opCtx, samplesNss, AcquisitionPrerequisites::kWrite),
+                          MODE_IX);
+    uassert(12844400,
+            str::stream() << "Sample collection " << samplesNss.toStringForErrorMsg()
+                          << " does not exist",
+            collection.exists());
+
+    tassert(13097201,
+            "Samples collection must be clustered on _id",
+            collection.getCollectionPtr()->isClustered());
+
     uint64_t genId = 0;
+    std::vector<RecordId> previousDocsRecordIds;
     size_t pagesPersisted = 0;
     size_t totalBytesPersisted = 0;
     // Tracks the actual number of docs persisted for server status metric on successful upsert.
     size_t docsPersistedCount = 0;
 
-    size_t writeConflicts = 0;
+    size_t genIdAlreadyBookedInstancesCount = 0;
     // A concurrent writer of the same generation makes the insert conflict, so the retry picks
     // the next one.
+    // Any document potentially inserted will be deleted later as it belongs to a previous
+    // generation.
     writeConflictRetry(opCtx, "analyzePersistSample", samplesNss, [&] {
         try {
-            const auto collection =
-                acquireCollection(opCtx,
-                                  CollectionAcquisitionRequest::fromOpCtx(
-                                      opCtx, samplesNss, AcquisitionPrerequisites::kWrite),
-                                  MODE_IX);
-            uassert(12844400,
-                    str::stream() << "Sample collection " << samplesNss.toStringForErrorMsg()
-                                  << " does not exist",
-                    collection.exists());
+            auto [found, nextGenId] = findPersistentSampleGenIds(opCtx, collection, collectionUuid);
 
-            tassert(13097201,
-                    "Samples collection must be clustered on _id",
-                    collection.getCollectionPtr()->isClustered());
-
-            WriteUnitOfWork wuow(opCtx, WriteUnitOfWork::atomicGroup);
-
-            const uint64_t maxGenId = findMaxPersistentSampleGenId(
-                opCtx, collection, recordIdForId(minId), recordIdForId(maxId), collectionUuid);
-            // TODO SERVER-138846 let it wrap to zero and handle it gracefully.
-            tassert(13541600,
-                    str::stream() << "Persistent sample gen_id of collection " << collectionUuid
-                                  << " cannot be incremented past " << maxGenId,
-                    maxGenId < std::numeric_limits<uint64_t>::max());
-            genId = maxGenId + 1;
             hangAfterFindingMaxPersistentSampleGenId.pauseWhileSet(opCtx);
 
             std::vector<BSONObj> pageDocs = makePersistentSamplePageDocs(collectionUuid,
                                                                          samplingMethodToPersist,
                                                                          actualSamplingMethod,
                                                                          spec.requestedSampleSize,
-                                                                         genId,
+                                                                         nextGenId,
                                                                          docsToPersist,
                                                                          createdAt);
             pagesPersisted = pageDocs.size();
             totalBytesPersisted = 0;
             docsPersistedCount = 0;
-            std::vector<InsertStatement> inserts;
-            inserts.reserve(pageDocs.size());
-            for (auto& pageDoc : pageDocs) {
+            for (const auto& pageDoc : pageDocs) {
                 totalBytesPersisted += pageDoc.objsize();
                 const BSONElement docsField = pageDoc.getField(PersistentSampleDoc::kDocsFieldName);
                 tassert(13106002,
@@ -503,35 +557,73 @@ StatusWith<PersistedSampleSummary> SampleManager::persistAndReplaceExisting(
                         docsField.type() == BSONType::array);
                 // kDocsFieldName is an array and nFields return its size
                 docsPersistedCount += static_cast<size_t>(docsField.Obj().nFields());
-                inserts.emplace_back(std::move(pageDoc));
+
+                // Write each document, one transaction at a time. If there are
+                // write conflicts, they will only happen on page 0, when two threads
+                // may be trying to write the same gen_id. Past that point, each
+                // thread has "secured" its own gen_id and should not encounter write conflicts.
+                runAtomicTransaction([&opCtx, &collection, &pageDoc] {
+                    uassertStatusOK(
+                        collection_internal::insertDocument(opCtx,
+                                                            collection.getCollectionPtr(),
+                                                            InsertStatement(pageDoc),
+                                                            /*opDebug=*/nullptr));
+                });
+                hangAfterInsertingPersistentSamplePage.executeIf(
+                    [&](const BSONObj&) {
+                        hangAfterInsertingPersistentSamplePage.pauseWhileSet(opCtx);
+                    },
+                    [&](const BSONObj& data) {
+                        return data["genId"].safeNumberLong() == static_cast<long long>(nextGenId);
+                    });
             }
 
-            DeleteStageParams deleteParams;
-            deleteParams.isMulti = true;
-            auto deleteExec = InternalPlanner::deleteWithCollectionScan(
-                opCtx,
-                collection,
-                deleteParams,
-                PlanYieldPolicy::YieldPolicy::INTERRUPT_ONLY,
-                InternalPlanner::FORWARD,
-                recordIdForId(minId),
-                recordIdForId(maxId),
-                CollectionScanParams::ScanBoundInclusion::kIncludeStartRecordOnly);
-            deleteExec->executeDelete();
-
-            uassertStatusOK(collection_internal::insertDocuments(opCtx,
-                                                                 collection.getCollectionPtr(),
-                                                                 inserts.begin(),
-                                                                 inserts.end(),
-                                                                 /*opDebug=*/nullptr));
-
-            wuow.commit();
+            // Now that we know that all transactions exited correctly, signal that
+            // the written genId is the newly chosen one
+            genId = nextGenId;
+            previousDocsRecordIds = std::move(found);
         } catch (const ExceptionFor<ErrorCodes::WriteConflict>&) {
-            ++writeConflicts;
+            ++genIdAlreadyBookedInstancesCount;
             throw;
         }
     });
-    persistSampleWriteConflictsHistogram.increment(writeConflicts);
+
+    hangBeforeDeletingPreviousPersistentSampleGenerations.pauseWhileSet(opCtx);
+
+    size_t documentAlreadyDeletedInstancesCount = 0;
+    // Delete all other found generations, skipping those just inserted
+    for (const auto& recordId : previousDocsRecordIds) {
+        try {
+            runAtomicTransaction([&opCtx, &collection, &recordId, &genId] {
+                Snapshotted<BSONObj> page;
+                if (!collection.getCollectionPtr()->findDoc(opCtx, recordId, &page)) {
+                    // A concurrent analyze that found the same generations may have already
+                    // deleted this page. Needs to stay here to cover the case where a concurrent
+                    // operation deleted this same page before we hold the snapshot.
+                    return;
+                }
+                hangAfterFindingPersistentSamplePageToDelete.executeIf(
+                    [&](const BSONObj&) {
+                        hangAfterFindingPersistentSamplePageToDelete.pauseWhileSet(opCtx);
+                    },
+                    [&](const BSONObj& data) {
+                        return data["genId"].safeNumberLong() == static_cast<long long>(genId);
+                    });
+                collection_internal::deleteDocument(opCtx,
+                                                    collection.getCollectionPtr(),
+                                                    std::move(page),
+                                                    /* stmtId= */ kUninitializedStmtId,
+                                                    recordId,
+                                                    /* opDebug= */ nullptr);
+            });
+        } catch (const ExceptionFor<ErrorCodes::WriteConflict>&) {
+            // A concurrent thread deleted the document we were trying to delete.
+            ++documentAlreadyDeletedInstancesCount;
+        }
+    }
+
+    persistSampleWriteConflictsHistogram.increment(genIdAlreadyBookedInstancesCount);
+    persistSampleDeleteWriteConflictsHistogram.increment(documentAlreadyDeletedInstancesCount);
 
     return PersistedSampleSummary{.samplingMethod = actualSamplingMethod,
                                   .genId = genId,

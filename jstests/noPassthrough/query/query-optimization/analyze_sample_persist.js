@@ -47,8 +47,8 @@ function insertDocs(n) {
 }
 
 // Returns how many persisted samples hit no write conflict and how many hit at least one.
-function getWriteConflictCounts() {
-    const [noConflicts, ...someConflicts] = getAnalyzeMetrics(db).histograms.writeConflicts;
+function getWriteConflictCounts(histogramName = "writeConflicts") {
+    const [noConflicts, ...someConflicts] = getAnalyzeMetrics(db).histograms[histogramName];
     return {
         none: Number(noConflicts.count),
         some: someConflicts.reduce((sum, bucket) => sum + Number(bucket.count), 0),
@@ -249,6 +249,217 @@ insertDocs(20);
         {none: writeConflictsBefore.none + 1, some: writeConflictsBefore.some + 1},
         getWriteConflictCounts(),
         "only the analyze that lost the gen_id race should have hit a write conflict",
+    );
+}
+
+// Two concurrent analyze commands find the same previous generation: the one that deletes it last
+// skips the pages that the other one already deleted.
+cleanup();
+insertDocs(20);
+{
+    const analyzeCmd = {analyze: collName, mode: "sample"};
+    assert.commandWorked(PersistentSamplesUtils.runAnalyzeSampleWithKnobs(db, collName));
+    const writeConflictsBefore = getWriteConflictCounts();
+    const deleteWriteConflictsBefore = getWriteConflictCounts("deleteWriteConflicts");
+
+    const startAnalyze = () =>
+        startParallelShell(
+            funWithArgs(
+                (dbName, cmd) => {
+                    assert.commandWorked(db.getSiblingDB(dbName).runCommand(cmd));
+                },
+                db.getName(),
+                analyzeCmd,
+            ),
+            conn.port,
+        );
+
+    const hangBeforeDeleting = configureFailPoint(
+        conn,
+        "hangBeforeDeletingPreviousPersistentSampleGenerations",
+    );
+    const awaitFirstAnalyze = startAnalyze();
+    hangBeforeDeleting.wait();
+
+    const hangAfterFindingMaxGenId = configureFailPoint(
+        conn,
+        "hangAfterFindingMaxPersistentSampleGenId",
+    );
+    const awaitSecondAnalyze = startAnalyze();
+    hangAfterFindingMaxGenId.wait();
+
+    hangBeforeDeleting.off();
+    awaitFirstAnalyze();
+    hangAfterFindingMaxGenId.off();
+    awaitSecondAnalyze();
+
+    PersistentSamplesUtils.validatePersistentSample(db, {
+        sampledCollName: collName,
+        samplingMethod: "random",
+        requestedSampleSize: defaultPersistedSampleSize,
+        actualSampleSize: 20,
+        expectedSchemaVersion: expectedSchemaVersion,
+        expectedFields: sourceDocFields,
+        expectedGenId: PersistentSamplesUtils.kFirstPersistentSampleGenId + 2,
+    });
+    assert.docEq(
+        {none: writeConflictsBefore.none + 2, some: writeConflictsBefore.some},
+        getWriteConflictCounts(),
+        "neither analyze should have hit a write conflict writing its generation",
+    );
+    assert.docEq(
+        {none: deleteWriteConflictsBefore.none + 2, some: deleteWriteConflictsBefore.some},
+        getWriteConflictCounts("deleteWriteConflicts"),
+        "neither analyze should have hit a write conflict deleting the previous generations",
+    );
+}
+
+// Two concurrent analyze commands find the same previous generation, and one deletes a page after
+// the other has read it but before the other deletes it: the other skips that page instead of
+// persisting its whole sample again.
+cleanup();
+insertDocs(20);
+{
+    const analyzeCmd = {analyze: collName, mode: "sample"};
+    assert.commandWorked(PersistentSamplesUtils.runAnalyzeSampleWithKnobs(db, collName));
+    const writeConflictsBefore = getWriteConflictCounts();
+    const deleteWriteConflictsBefore = getWriteConflictCounts("deleteWriteConflicts");
+
+    const hangAfterFindingPageToDelete = configureFailPoint(
+        conn,
+        "hangAfterFindingPersistentSamplePageToDelete",
+        {genId: PersistentSamplesUtils.kFirstPersistentSampleGenId + 1},
+    );
+    const awaitFirstAnalyze = startParallelShell(
+        funWithArgs(
+            (dbName, cmd) => {
+                assert.commandWorked(db.getSiblingDB(dbName).runCommand(cmd));
+            },
+            db.getName(),
+            analyzeCmd,
+        ),
+        conn.port,
+    );
+    hangAfterFindingPageToDelete.wait();
+
+    assert.commandWorked(db.runCommand(analyzeCmd));
+
+    hangAfterFindingPageToDelete.off();
+    awaitFirstAnalyze();
+
+    PersistentSamplesUtils.validatePersistentSample(db, {
+        sampledCollName: collName,
+        samplingMethod: "random",
+        requestedSampleSize: defaultPersistedSampleSize,
+        actualSampleSize: 20,
+        expectedSchemaVersion: expectedSchemaVersion,
+        expectedFields: sourceDocFields,
+        expectedGenId: PersistentSamplesUtils.kFirstPersistentSampleGenId + 2,
+    });
+    assert.docEq(
+        {none: writeConflictsBefore.none + 2, some: writeConflictsBefore.some},
+        getWriteConflictCounts(),
+        "neither analyze should have hit a write conflict writing its generation",
+    );
+    assert.docEq(
+        {none: deleteWriteConflictsBefore.none + 1, some: deleteWriteConflictsBefore.some + 1},
+        getWriteConflictCounts("deleteWriteConflicts"),
+        "only the analyze whose delete lost the race should have hit a write conflict deleting",
+    );
+}
+
+// Two concurrent analyze commands persist a multi-page sample, and one writes its whole generation
+// after the other has written only its first page: both succeed, the overtaken generation is left
+// without its first page, and the next analyze deletes it.
+cleanup();
+{
+    const kNumDocs = 20;
+    const kDocSize = 1024 * 1024;
+    assert.commandWorked(
+        coll.insertMany(
+            Array.from({length: kNumDocs}, (_, i) =>
+                PersistentSamplesUtils.makeDocOfSize(kDocSize, i),
+            ),
+        ),
+    );
+    const analyzeCmd = {analyze: collName, mode: "sample"};
+    assert.commandWorked(db.runCommand(analyzeCmd));
+
+    const uuid = PersistentSamplesUtils.getCollUUID(db, collName);
+    const sampleFilter = PersistentSamplesUtils.getSampleLookupFilter(uuid, expectedSchemaVersion);
+    const sampleIds = () =>
+        samplesColl
+            .find(sampleFilter, {_id: 1})
+            .toArray()
+            .map((page) => page._id);
+    const numPages = sampleIds().length;
+    assert.gte(numPages, 2, "expected the sample to span multiple pages", {numPages});
+    const pageIds = (genId, firstPageNo) =>
+        Array.from({length: numPages - firstPageNo}, (_, i) =>
+            PersistentSamplesUtils.getExpectedId(
+                uuid,
+                expectedSchemaVersion,
+                firstPageNo + i,
+                genId,
+            ),
+        );
+
+    const writeConflictsBefore = getWriteConflictCounts();
+    const deleteWriteConflictsBefore = getWriteConflictCounts("deleteWriteConflicts");
+
+    const hangAfterInsertingPage = configureFailPoint(
+        conn,
+        "hangAfterInsertingPersistentSamplePage",
+        {
+            genId: PersistentSamplesUtils.kFirstPersistentSampleGenId + 1,
+        },
+    );
+    const awaitFirstAnalyze = startParallelShell(
+        funWithArgs(
+            (dbName, cmd) => {
+                assert.commandWorked(db.getSiblingDB(dbName).runCommand(cmd));
+            },
+            db.getName(),
+            analyzeCmd,
+        ),
+        conn.port,
+    );
+    hangAfterInsertingPage.wait();
+
+    assert.commandWorked(db.runCommand(analyzeCmd));
+
+    hangAfterInsertingPage.off();
+    awaitFirstAnalyze();
+
+    assert.sameMembers(
+        sampleIds(),
+        [
+            ...pageIds(PersistentSamplesUtils.kFirstPersistentSampleGenId + 2, /*firstPageNo=*/ 0),
+            ...pageIds(PersistentSamplesUtils.kFirstPersistentSampleGenId + 1, /*firstPageNo=*/ 1),
+        ],
+        "the last generation written should be complete and the overtaken one missing its first page",
+    );
+
+    assert.commandWorked(db.runCommand(analyzeCmd));
+    PersistentSamplesUtils.validatePersistentSample(db, {
+        sampledCollName: collName,
+        samplingMethod: "random",
+        requestedSampleSize: defaultPersistedSampleSize,
+        actualSampleSize: kNumDocs,
+        expectedSchemaVersion: expectedSchemaVersion,
+        expectedFields: ["pad"],
+        expectedNumPages: numPages,
+        expectedGenId: PersistentSamplesUtils.kFirstPersistentSampleGenId + 3,
+    });
+    assert.docEq(
+        {none: writeConflictsBefore.none + 3, some: writeConflictsBefore.some},
+        getWriteConflictCounts(),
+        "no analyze should have hit a write conflict writing its generation",
+    );
+    assert.docEq(
+        {none: deleteWriteConflictsBefore.none + 3, some: deleteWriteConflictsBefore.some},
+        getWriteConflictCounts("deleteWriteConflicts"),
+        "no analyze should have hit a write conflict deleting the previous generations",
     );
 }
 
