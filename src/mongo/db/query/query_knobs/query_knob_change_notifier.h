@@ -20,7 +20,7 @@ template <typename T, typename U>
 concept HasOnUpdateHook =
     requires(T t) { t.setOnUpdate(std::declval<std::function<Status(const U&)>>()); };
 
-struct [[MONGO_MOD_PARENT_PRIVATE]] QueryKnobChange {
+struct [[MONGO_MOD_PUBLIC]] QueryKnobChange {
     QueryKnobId id;
     QueryKnobValue newValue;
 };
@@ -67,14 +67,17 @@ private:
 };
 
 namespace detail {
-[[MONGO_MOD_PARENT_PRIVATE]] void registerQueryKnobListener(
+// Only meant to be called through REGISTER_QUERY_KNOBS_LISTENER below.
+[[MONGO_MOD_PUBLIC_FOR_TECHNICAL_REASONS]] void registerQueryKnobListener(
     QueryKnobChangeNotifier::Listener&& listener);
 }  // namespace detail
 
 // clang-format off
 // Registers a knob-change listener. `name` is the initializer name (must be a unique
 // identifier); `listener` is any expression convertible to QueryKnobChangeNotifier::Listener
-// (Status(const QueryKnobChange&)). Place at namespace scope in a .cpp.
+// (Status(const QueryKnobChange&)). Place at namespace scope in a .cpp. Listeners run in
+// registration order and the first non-OK status stops the rest from running. Listeners that only
+// observe a change, such as metrics, should always return OK.
 #define REGISTER_QUERY_KNOBS_LISTENER(name, listener)                                           \
     namespace {                                                                                 \
     MONGO_INITIALIZER_GENERAL(name,                                                              \

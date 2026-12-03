@@ -30,7 +30,7 @@ inline long long defaultInternalQueryMaxMemoryUsageBytesPerOperation(
  * Production entry point: resolves the percentage against ProcessInfo::getMemSizeBytes(), which
  * respects cgroup/container limits rather than raw hardware size.
  */
-inline long long defaultInternalQueryMaxMemoryUsageBytesPerOperation() {
+[[MONGO_MOD_PUBLIC]] inline long long defaultInternalQueryMaxMemoryUsageBytesPerOperation() {
     return defaultInternalQueryMaxMemoryUsageBytesPerOperation(ProcessInfo::getMemSizeBytes());
 }
 

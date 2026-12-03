@@ -194,7 +194,7 @@ struct [[MONGO_MOD_PUBLIC]] QueryKnob {
 // Internal: emits one extern QueryKnob declaration per EXPAND row. The trailing getter
 // column is unused here.
 #define MONGO_DETAIL_DECLARE_QUERY_KNOB(var, name, global, ...) \
-    [[MONGO_MOD_PARENT_PRIVATE]] extern const QueryKnob<decltype(detail::queryKnobValueType<global>())> var;
+    [[MONGO_MOD_PUBLIC]] extern const QueryKnob<decltype(detail::queryKnobValueType<global>())> var;
 
 #define MONGO_DETAIL_DEFINE_GETTER(var, name, global, getter) \
     auto getter() const {                                     \

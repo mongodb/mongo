@@ -65,9 +65,6 @@ server_parameters:
             OperationMemoryUsageTracker root enforces this operation-wide cap. The default is
             max(1GB, 20% of the memory available to the process), evaluated once at startup.
         set_at: [startup, runtime]
-        # TODO SERVER-131159: Replace the periodic job in query_memory_metrics.cpp with a query
-        # knob listener so this knob no longer needs to be visible outside query.knobs.
-        mod_visibility: needs_replacement
         cpp_varname: "internalQueryMaxMemoryUsageBytesPerOperation"
         cpp_vartype: Atomic<long long>
         default:
