@@ -271,8 +271,10 @@ hit the limit for an optimizer knob, and whether a particular plan was cached. T
 `planSummary` is a compact rendering of its plan tree. It is close to the slow query log's
 `planSummary`, which only lists the leaves of the plan, e.g. `IXSCAN { a: 1 }, IXSCAN { b: 1 }`.
 Explain also shows the index unions and intersections that combine them, e.g.
-`OR(IXSCAN { a: 1 }, IXSCAN { b: 1 })`. It counts toward `internalQueryExplainSizeThresholdBytes`
-together with the plan, and is replaced by `['...']` if it does not fit.
+`OR(IXSCAN { a: 1 }, IXSCAN { b: 1 })`. A join plan is instead drawn as a tree of its optimized join
+prefix, with a line for each join and collection access. It counts toward
+`internalQueryExplainSizeThresholdBytes` together with the plan, and is replaced by `['...']` if it
+does not fit.
 
 #### `executionStats` Mode
 

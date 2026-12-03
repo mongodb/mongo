@@ -509,6 +509,16 @@ public:
      */
     std::string summaryString(bool wrapInputs = false) const;
 
+    /**
+     * Returns the lines of explain's 'planSummary'. A join plan is drawn as a tree of its optimized
+     * join prefix, with a line for each join and collection access, e.g.
+     *   HASH_JOIN [prod._id = productId]
+     *   +-- BUILD: COLLSCAN prod
+     *   +-- PROBE: IXSCAN orders { status: 1 }
+     * Other plans are summarized by summaryString() with 'wrapInputs' set.
+     */
+    std::vector<std::string> explainPlanSummary() const;
+
     [[MONGO_MOD_NEEDS_REPLACEMENT]] const QuerySolutionNode* root() const {
         return _root.get();
     }

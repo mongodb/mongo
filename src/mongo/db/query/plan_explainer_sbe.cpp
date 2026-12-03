@@ -764,8 +764,7 @@ std::vector<std::string> PlanExplainerSBEBase::getExplainPlanSummary() const {
     if (!_solution) {
         return PlanExplainer::getExplainPlanSummary();
     }
-    // TODO SERVER-138707: Give join plans their own explain format instead of the slow query log's.
-    return {_solution->summaryString(/*wrapInputs=*/true)};
+    return _solution->explainPlanSummary();
 }
 
 void PlanExplainerSBEBase::doGetSummaryStats(PlanSummaryStats* statsOut) const {

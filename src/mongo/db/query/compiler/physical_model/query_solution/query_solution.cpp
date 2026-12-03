@@ -163,6 +163,11 @@ boost::optional<NamespaceString> getNamespace(const QuerySolutionNode* qsn) {
         return node->nss;
     }
 
+    // Unions and intersections read the collection that their index scans read.
+    if (isUnionOrIntersectionStageType(qsn->getType()) && !qsn->children.empty()) {
+        return getNamespace(qsn->children[0].get());
+    }
+
     return boost::none;
 }
 
@@ -188,11 +193,13 @@ void getAllSecondaryNamespacesHelper(const QuerySolutionNode* qsn,
 // with each operand's collections named, and each operand wrapped in parentheses so that it reads
 // as a single argument of the join. Other interior nodes render their children in order. If
 // 'wrapInputs' is set, unions and intersections wrap them in the node's stage type, e.g.
-// "OR(IXSCAN { a: 1 }, IXSCAN { b: 1 })".
+// "OR(IXSCAN { a: 1 }, IXSCAN { b: 1 })". A non-empty 'leafName' follows the stage type of each
+// leaf, e.g. "IXSCAN cust { a: 1 }".
 void summaryStringRecursive(const QuerySolutionNode* node,
                             StringBuilder& sb,
                             bool wrapInputs,
-                            bool includeNss = false) {
+                            bool includeNss = false,
+                            std::string_view leafName = "") {
     if (auto joinNode = dynamic_cast<const BinaryJoinEmbeddingNode*>(node)) {
         // Join node!
         sb << nodeStageTypeToString(node, /*brief=*/true);
@@ -220,6 +227,9 @@ void summaryStringRecursive(const QuerySolutionNode* node,
                    << "]";
             }
         }
+        if (!leafName.empty()) {
+            sb << " " << leafName;
+        }
         if (auto kp = getKeyPattern(node); kp) {
             sb << " " << *kp;
         }
@@ -236,12 +246,82 @@ void summaryStringRecursive(const QuerySolutionNode* node,
         if (comma) {
             sb << ", ";
         }
-        summaryStringRecursive(child.get(), sb, wrapInputs, includeNss);
+        summaryStringRecursive(child.get(), sb, wrapInputs, includeNss, leafName);
         comma = true;
     }
     if (wrap) {
         sb << ")";
     }
+}
+
+/**
+ * Appends a line for the join input 'node' to 'lines', followed by the lines of its inputs if it
+ * is a join, e.g.
+ *   HASH_JOIN [prod._id = productId]
+ *   +-- BUILD: COLLSCAN prod
+ *   +-- PROBE: IXSCAN cust { tier: 1 }
+ * 'prefix' starts the line of 'node', e.g. "|   +-- BUILD: ", and 'indent' starts the lines of its
+ * inputs.
+ */
+void appendJoinSummaryLines(const QuerySolutionNode* node,
+                            std::vector<std::string>& lines,
+                            const boost::optional<FieldPath>& embedding = boost::none,
+                            const std::string& prefix = "",
+                            const std::string& indent = "") {
+    // Leave out stages with a single input, e.g. fetches and projections. This stops at the first
+    // stage with several inputs, e.g. a join or an index union, or at a scan.
+    while (node->children.size() == 1) {
+        node = node->children[0].get();
+    }
+
+    StringBuilder sb;
+    sb << prefix;
+
+    auto join = dynamic_cast<const BinaryJoinEmbeddingNode*>(node);
+    if (!join) {
+        // Name the input by the field that its documents are embedded under, e.g. "cust" for
+        // {$lookup: {as: "cust"}}, or else by its collection.
+        std::string name;
+        if (embedding) {
+            name = embedding->fullPath();
+        } else if (auto nss = getNamespace(node)) {
+            name = std::string{nss->coll()};
+        }
+        summaryStringRecursive(node, sb, /*wrapInputs=*/true, /*includeNss=*/false, name);
+        lines.push_back(sb.str());
+        return;
+    }
+
+    sb << nodeStageTypeToString(join) << " [";
+    for (size_t i = 0; i < join->joinPredicates.size(); ++i) {
+        sb << (i ? ", " : "")
+           << join->joinPredicates[i].toString(join->leftEmbeddingField, join->rightEmbeddingField);
+    }
+    sb << "]";
+    lines.push_back(sb.str());
+
+    const bool hashJoin = join->getType() == STAGE_HASH_JOIN_EMBEDDING_NODE;
+    appendJoinSummaryLines(join->children[0].get(),
+                           lines,
+                           join->leftEmbeddingField,
+                           indent + "+-- " + (hashJoin ? "BUILD: " : ""),
+                           indent + "|   ");
+    appendJoinSummaryLines(join->children[1].get(),
+                           lines,
+                           join->rightEmbeddingField,
+                           indent + "+-- " + (hashJoin ? "PROBE: " : ""),
+                           indent + "    ");
+}
+
+/**
+ * Returns the root of the optimized join prefix of a join plan, or nullptr for other plans. The
+ * stages after the prefix, e.g. a pushed-down $group or $lookup, extend it along first children.
+ */
+const QuerySolutionNode* findJoinPrefix(const QuerySolutionNode* node) {
+    while (node && !dynamic_cast<const BinaryJoinEmbeddingNode*>(node)) {
+        node = node->children.empty() ? nullptr : node->children[0].get();
+    }
+    return node;
 }
 }  // namespace
 
@@ -332,6 +412,16 @@ std::pair<const QuerySolutionNode*, size_t> QuerySolutionNode::getFirstNodeByTyp
     }
 
     return {result, count};
+}
+
+std::vector<std::string> QuerySolution::explainPlanSummary() const {
+    auto joinPrefix = findJoinPrefix(_root.get());
+    if (!joinPrefix) {
+        return {summaryString(/*wrapInputs=*/true)};
+    }
+    std::vector<std::string> lines;
+    appendJoinSummaryLines(joinPrefix, lines);
+    return lines;
 }
 
 std::string QuerySolution::summaryString(bool wrapInputs) const {

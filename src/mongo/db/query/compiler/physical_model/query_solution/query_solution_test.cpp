@@ -2528,6 +2528,8 @@ TEST(QuerySolutionTest, SummaryStringWrapsInputsOfIndexUnionsAndIntersections) {
     ASSERT_STR_EQ_AUTO(  // NOLINT
         "OR(IXSCAN { a: 1 }, AND_SORTED(IXSCAN { b: 1 }, IXSCAN { c: 1 }))",
         solution.summaryString(/*wrapInputs=*/true));
+    ASSERT_EQ(std::vector<std::string>{solution.summaryString(/*wrapInputs=*/true)},
+              solution.explainPlanSummary());
 }
 
 TEST(QuerySolutionTest, SummaryStringDoesNotWrapInputsOfLookups) {
@@ -2696,6 +2698,105 @@ TEST(QuerySolutionTest, SummaryStringBracketsMultipleJoinSubtreesUnderAJoinInput
         "HJ( _ = ( NLJ( _ = ( COLLSCAN [db.a] ), out = ( COLLSCAN [db.b] ) ), NLJ( _ = ( "
         "COLLSCAN [db.a] ), out = ( COLLSCAN [db.c] ) ) ), cOut = ( IXSCAN [db.c] { c: 1 } ) )",
         solution.summaryString());
+}
+
+TEST(QuerySolutionTest, ExplainPlanSummaryDrawsJoinPrefixAsTree) {
+    const auto orders = NamespaceString::createNamespaceString_forTest("shop.orders");
+    const auto customers = NamespaceString::createNamespaceString_forTest("shop.customers");
+    const auto products = NamespaceString::createNamespaceString_forTest("shop.products");
+    const auto suppliers = NamespaceString::createNamespaceString_forTest("shop.suppliers");
+    const auto reviews = NamespaceString::createNamespaceString_forTest("shop.reviews");
+    auto inlj = std::make_unique<IndexedNestedLoopJoinEmbeddingNode>(
+        std::make_unique<IndexScanNode>(customers, buildSimpleIndexEntry(BSON("tier" << 1))),
+        std::make_unique<FetchNode>(std::make_unique<IndexProbeNode>(
+                                        orders, buildSimpleIndexEntry(BSON("customerId" << 1))),
+                                    orders),
+        makeJoinPredicates("_id", "customerId"),
+        /*probePredicates=*/std::vector<QSNJoinPredicate>{},
+        FieldPath{"cust"},
+        /*rightEmbeddingField=*/boost::none);
+    auto hashJoin =
+        std::make_unique<HashJoinEmbeddingNode>(std::make_unique<CollectionScanNode>(products),
+                                                std::move(inlj),
+                                                makeJoinPredicates("_id", "productId"),
+                                                FieldPath{"prod"},
+                                                /*rightEmbeddingField=*/boost::none);
+    auto nlj = std::make_unique<NestedLoopJoinEmbeddingNode>(
+        std::move(hashJoin),
+        std::make_unique<CollectionScanNode>(suppliers),
+        makeJoinPredicates("prod.supplierCode", "code"),
+        /*leftEmbeddingField=*/boost::none,
+        FieldPath{"supp"});
+    // An unoptimized $lookup after the join prefix, which the summary leaves out.
+    std::vector<std::unique_ptr<QuerySolutionNode>> lookupChildren;
+    lookupChildren.push_back(std::move(nlj));
+    lookupChildren.push_back(std::make_unique<CollectionScanNode>(reviews));
+    auto lookup = std::make_unique<EqLookupNode>(std::move(lookupChildren),
+                                                 reviews,
+                                                 "prod._id",
+                                                 "productId",
+                                                 "reviews",
+                                                 EqLookupNode::LookupStrategy::kNestedLoopJoin,
+                                                 /*shouldProduceBson=*/false);
+
+    QuerySolution solution;
+    solution.setRoot(std::move(lookup));
+    ASSERT_EQ((std::vector<std::string>{
+                  "NESTED_LOOP_JOIN [prod.supplierCode = supp.code]",
+                  "+-- HASH_JOIN [prod._id = productId]",
+                  "|   +-- BUILD: COLLSCAN prod",
+                  "|   +-- PROBE: INDEXED_NESTED_LOOP_JOIN [cust._id = customerId]",
+                  "|       +-- IXSCAN cust { tier: 1 }",
+                  "|       +-- IXPROBE orders { customerId: 1 }",
+                  "+-- COLLSCAN supp",
+              }),
+              solution.explainPlanSummary());
+}
+
+TEST(QuerySolutionTest, ExplainPlanSummaryNamesEachScanOfAnIndexUnionJoinInput) {
+    std::vector<std::unique_ptr<QuerySolutionNode>> orChildren;
+    orChildren.push_back(
+        std::make_unique<IndexScanNode>(kNssA, buildSimpleIndexEntry(BSON("a" << 1))));
+    orChildren.push_back(
+        std::make_unique<IndexScanNode>(kNssA, buildSimpleIndexEntry(BSON("b" << 1))));
+    auto orNode = std::make_unique<OrNode>();
+    orNode->addChildren(std::move(orChildren));
+    // The fetch above the union is left out, but the union and each of its scans are shown.
+    auto hashJoin = std::make_unique<HashJoinEmbeddingNode>(
+        std::make_unique<FetchNode>(std::move(orNode), kNssA),
+        std::make_unique<CollectionScanNode>(kNssB),
+        makeJoinPredicates("a", "b"),
+        /*leftEmbeddingField=*/boost::none,
+        FieldPath{"out"});
+
+    QuerySolution solution;
+    solution.setRoot(std::move(hashJoin));
+    ASSERT_EQ((std::vector<std::string>{
+                  "HASH_JOIN [a = out.b]",
+                  "+-- BUILD: OR(IXSCAN a { a: 1 }, IXSCAN a { b: 1 })",
+                  "+-- PROBE: COLLSCAN out",
+              }),
+              solution.explainPlanSummary());
+}
+
+TEST(QuerySolutionTest, ExplainPlanSummaryListsEveryJoinCondition) {
+    auto nlj = std::make_unique<NestedLoopJoinEmbeddingNode>(
+        std::make_unique<CollectionScanNode>(kNssA),
+        std::make_unique<CollectionScanNode>(kNssB),
+        std::vector<QSNJoinPredicate>{
+            {QSNJoinPredicate::ComparisonOp::Eq, FieldPath{"a"}, FieldPath{"b"}},
+            {QSNJoinPredicate::ComparisonOp::ExprEq, FieldPath{"c"}, FieldPath{"d"}}},
+        /*leftEmbeddingField=*/boost::none,
+        FieldPath{"out"});
+
+    QuerySolution solution;
+    solution.setRoot(std::move(nlj));
+    ASSERT_EQ((std::vector<std::string>{
+                  "NESTED_LOOP_JOIN [a = out.b, c $= out.d]",
+                  "+-- COLLSCAN a",
+                  "+-- COLLSCAN out",
+              }),
+              solution.explainPlanSummary());
 }
 
 void assertCloneKeepsPhysicalProps(std::unique_ptr<QuerySolutionNode> node) {

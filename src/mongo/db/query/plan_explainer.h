@@ -311,9 +311,9 @@ public:
     /**
      * Returns the lines of explain's 'winningPlan.planSummary'. Unlike getPlanSummary(), index
      * unions and intersections wrap their inputs. Single-collection plans fit on one line, but join
-     * plans are drawn as a tree with a line per join and collection access (SERVER-138707). The
-     * default suits explainers whose plans have no unions or intersections, where the two summaries
-     * are the same.
+     * plans are drawn as a tree with a line per join and collection access. The default suits
+     * explainers whose plans have no unions, intersections or joins, where the two summaries are
+     * the same.
      */
     virtual std::vector<std::string> getExplainPlanSummary() const {
         return {getPlanSummary()};

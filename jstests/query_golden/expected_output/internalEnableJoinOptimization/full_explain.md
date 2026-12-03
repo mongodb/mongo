@@ -121,6 +121,15 @@ Explain values that change between runs or are covered by other tests are replac
 	"maxScansToExplodeReached" : false,
 	"prunedSimilarIndexes" : false,
 	"winningPlan" : {
+		"planSummary" : [
+			"NESTED_LOOP_JOIN [prod.supplierCode = supp.code]",
+			"+-- HASH_JOIN [productId = prod._id]",
+			"|   +-- BUILD: INDEXED_NESTED_LOOP_JOIN [cust._id = customerId]",
+			"|   |   +-- IXSCAN cust { tier: 1 }",
+			"|   |   +-- IXPROBE orders { customerId: 1 }",
+			"|   +-- PROBE: COLLSCAN prod",
+			"+-- COLLSCAN supp"
+		],
 		"isCached" : false,
 		"usedJoinOptimization" : true,
 		"queryPlan" : {
@@ -517,6 +526,15 @@ Explain values that change between runs or are covered by other tests are replac
 	"maxScansToExplodeReached" : false,
 	"prunedSimilarIndexes" : false,
 	"winningPlan" : {
+		"planSummary" : [
+			"NESTED_LOOP_JOIN [prod.supplierCode = supp.code]",
+			"+-- HASH_JOIN [productId = prod._id]",
+			"|   +-- BUILD: INDEXED_NESTED_LOOP_JOIN [cust._id = customerId]",
+			"|   |   +-- IXSCAN cust { tier: 1 }",
+			"|   |   +-- IXPROBE orders { customerId: 1 }",
+			"|   +-- PROBE: COLLSCAN prod",
+			"+-- COLLSCAN supp"
+		],
 		"isCached" : false,
 		"usedJoinOptimization" : true,
 		"queryPlan" : {
