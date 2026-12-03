@@ -60,7 +60,7 @@ feature_flags:
         cpp_varname: gFeatureFlagSbeStreamingGroup
         default: false
         fcv_gated: false
-        incremental_rollout_phase: in_development
+        incremental_rollout_phase: rollout
 
     featureFlagSbeCompactHashAgg:
         description: "Feature flag to enable compact hash $group in SBE."

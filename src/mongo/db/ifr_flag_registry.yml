@@ -39,6 +39,7 @@ rollout:
   featureFlagSbeEqLookupUnwindLocalCollscan: {}
   featureFlagSbeEqLookupUnwindLocalComplexDataAccessPlans: {}
   featureFlagSbeEqLookupUnwindLocalIxscanFetch: {}
+  featureFlagSbeStreamingGroup: {}
 
 release:
   featureFlagCMKRotation: {}
