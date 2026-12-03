@@ -7,37 +7,12 @@
 #include "mongo/db/matcher/matcher_type_set.h"
 #include "mongo/db/query/compiler/dependency_analysis/path_view.h"
 #include "mongo/db/query/compiler/type_system/field_map.h"
+#include "mongo/db/query/compiler/type_system/type_set.h"
 
 #include <string>
 #include <string_view>
 
 namespace mongo::pipeline::type_system {
-
-/**
- * Used to specify whether the BSON type covers the entire set of values of that type or a
- * portion of the values.
- */
-enum class Extent : uint8_t {
-    /// The entire set of values is covered.
-    kAll,
-    /// Only a subset of the set of values is covered.
-    kSubset,
-};
-
-/// Returns true if 'extent' is Extent::kAll.
-inline bool isAll(Extent extent) {
-    return extent == Extent::kAll;
-}
-
-/// Returns true if 'extent' is Extent::kSubset.
-inline bool isSubset(Extent extent) {
-    return extent == Extent::kSubset;
-}
-
-namespace detail {
-/// Integer type used to encode all BSONTypes.
-using TypeMask = uint32_t;
-}  // namespace detail
 
 /**
  * Specifies whether unnamed fields may hold any value.
@@ -64,75 +39,6 @@ inline Open operator&&(Open lhs, Open rhs) {
     return isOpen(lhs) && isOpen(rhs) ? Open::kYes : Open::kNo;
 }
 
-/**
- * Represents a set of BSON types.
- * Each type carries an Extent property.
- */
-class TypeSet {
-public:
-    /// A TypeSet covering every value of every type, missing included.
-    static TypeSet any();
-
-    /// A TypeSet covering no values at all.
-    static TypeSet never();
-
-    /// A TypeSet covering the type of 'value'. Generally a kSubset, except for singleton types.
-    static TypeSet fromValue(const Value& value);
-
-    /// A TypeSet covering every value of every type named by 'matcherTypeSet'.
-    static TypeSet fromMatcherTypeSet(const MatcherTypeSet& matcherTypeSet);
-
-    /// A TypeSet covering all numeric types with the given extent.
-    static TypeSet numericTypes(Extent extent);
-
-    /// A TypeSet covering all or some of the values within 'type'.
-    TypeSet(BSONType type, Extent extent);
-
-    /// Returns true if 'type' is contained in the set.
-    bool hasType(BSONType type) const;
-
-    /// Returns true if 'type' is the only type contained in the set, whatever its extent.
-    bool hasOnlyType(BSONType type) const;
-
-    /// Returns true if the set contains exactly one singleton BSON type.
-    bool isSingletonType() const;
-
-    /// Returns true if the set covers no values at all.
-    bool isNever() const;
-
-    /// Returns the extent of 'type'. A type absent from the set is covered in full.
-    Extent getExtent(BSONType type) const;
-
-    /// Returns kSubset if any type is covered as a subset, and kAll otherwise.
-    Extent getExtent() const;
-
-    /// Returns true if 'other' covers the same types with the same extents.
-    bool operator==(const TypeSet& other) const = default;
-
-    /**
-     * Renders the set in the debug syntax, such as 'any', 'never', 'number|string' or '~array'.
-     * A type covered as a subset carries a '(S)' suffix. Every set has exactly one rendering.
-     */
-    std::string toDebugString() const;
-
-private:
-    friend TypeSet unionType(TypeSet lhs, TypeSet rhs);
-    friend TypeSet intersectType(TypeSet lhs, TypeSet rhs);
-    friend TypeSet complement(TypeSet typeSet);
-    friend TypeSet sameCanonicalClass(BSONType type);
-    friend TypeSet orderedComparisonTypes(TypeSet bound, bool less, bool inclusive);
-
-    TypeSet(detail::TypeMask types, detail::TypeMask subsetTypes);
-
-    /// Bitset of the types whose every value is covered.
-    detail::TypeMask extentAllTypes() const;
-
-    /// The types covered in this set.
-    detail::TypeMask _types;
-    /// The types covered only as a subset of their values.
-    detail::TypeMask _subsetTypes;
-};
-
 class Type;
 
 namespace detail {
@@ -158,6 +64,7 @@ struct Shape {
  * Represents a type in the type system.
  * A type can be a single BSONType, a union of BSONTypes and for objects, it could also have a
  * specific known set of fields.
+ * Type algebra and other operations producing a new type are free functions.
  */
 class Type {
 public:
@@ -188,6 +95,15 @@ public:
     /// A type covering any value except BSONType::object or BSONType::array
     static Type anyScalar();
 
+    /// A type covering all numeric values.
+    static Type anyNumber();
+
+    /// A type covering a subset of numeric values.
+    static Type someNumber();
+
+    /// A type covering all numeric types with the given extent.
+    static Type numbers(Extent extent);
+
     /**
      * A type covering the type of 'value'. Generally a kSubset, except for singleton types.
      * If 'value' contains a Document, returns an object type covering the document with fields of
@@ -208,10 +124,10 @@ public:
     /// A type covering all or some of the values within 'type'.
     Type(BSONType type, Extent extent);
 
-    explicit Type(TypeSet typeSet);
+    explicit Type(detail::TypeSet typeSet);
 
     /// Returns the set of BSON types this type covers.
-    TypeSet getTypeSet() const;
+    detail::TypeSet getTypeSet_forTest() const;
 
     /// Returns the shape of the objects covered.
     const detail::Shape& getShape_forTest() const;
@@ -244,18 +160,21 @@ public:
 
     /**
      * Returns the type of the 'fieldName' field of the covered object subset.
-     * Returns 'never' if this type covers no object.
+     * Requires an object type to be present.
      */
     Type getField(std::string_view fieldName) const;
 
-    /// Returns whether any component of 'path' may have BSON type array.
-    bool canPathBeArray(PathView path) const;
-
     /**
      * Sets the type of the 'fieldName' field of the objects covered to 'fieldType'.
-     * Does nothing if this type covers no object.
+     * Requires an object type to be present.
      */
     void setField(std::string_view fieldName, Type fieldType);
+
+    /**
+     * Clears object fields while retaining BSON types and their extents.
+     * Does nothing if an object type is not present.
+     */
+    void clearFields();
 
     /// Returns true if 'other' covers the same values with the same extent and fields.
     bool operator==(const Type& other) const;
@@ -267,15 +186,16 @@ public:
     std::string toDebugString() const;
 
 private:
-    friend Type unionType(Type lhs, Type rhs);
-    friend Type intersectType(Type lhs, Type rhs);
-    friend Type complement(Type type);
-    friend Type narrowField(Type input, std::string_view fieldName, Type fieldType);
+    friend Type unionOf(Type lhs, Type rhs);
+    friend Type intersectionOf(Type lhs, Type rhs);
+    friend Type complementOf(Type type);
+    friend Type equalityConstraintType(Type type);
+    friend Type orderingConstraintType(Type bound, bool less, bool inclusive);
 
     /// Constructs a Type where the 'object' type is refined by the 'shape'.
-    Type(TypeSet typeSet, detail::Shape shape);
+    Type(detail::TypeSet typeSet, detail::Shape shape);
 
-    TypeSet _typeSet;
+    detail::TypeSet _typeSet;
     /**
      * The shape of the objects covered. A shape describing every object leaves the 'object' type
      * covered in full, which is the only state the two may agree on.
@@ -290,54 +210,64 @@ private:
  */
 Type getPathType(const Type& type, PathView path);
 
-/// Returns the values covered by 'lhs' or by 'rhs'.
-TypeSet unionType(TypeSet lhs, TypeSet rhs);
-
-/// Returns the values covered by both 'lhs' and 'rhs'.
-TypeSet intersectType(TypeSet lhs, TypeSet rhs);
+/// Returns whether any component of 'path' may have BSON type array.
+bool canPathBeArray(const Type& type, PathView path);
 
 /**
- * Returns the values 'typeSet' does not cover. A type covered as a subset remains covered as
- * subset.
+ * Returns the type covering the values of 'lhs' and of 'rhs'.
+ * Passing the Type by-value may allow the shape allocation to be reused.
+ *
+ * Examples:
+ * - unionOf(number, string) -> number|string
+ * - unionOf({a: number}, null) -> {a: number}|null
+ * - unionOf({a: number}, {a: string}) -> {a: number|string}
+ * - unionOf({a: number, b: string}, {a: string, b: number})
+ *        -> {a: number|string, b: number|string}
+ *
+ * Note that instead of creating two shape alternatives, we union the types of the fields
+ * member-wise.
  */
-TypeSet complement(TypeSet typeSet);
-
-/// Returns the type covering the values of 'lhs' and of 'rhs'.
-Type unionType(Type lhs, Type rhs);
+Type unionOf(Type lhs, Type rhs);
 
 /**
  * Returns the type covering the values overlapped by both 'lhs' and 'rhs'.
  * The intersection of two incompatible object types removes the 'object' type.
+ * Passing the Type by-value may allow the shape allocation to be reused.
+ *
+ * Examples:
+ * - intersectionOf(number, string) -> never
+ * - intersectionOf(number|string, string|null) -> string
+ * - intersectionOf({a: string|null}, {a: string}) -> {a: string}
  */
-Type intersectType(Type lhs, Type rhs);
+Type intersectionOf(Type lhs, Type rhs);
 
 /**
  * Returns the type covering the values 'type' does not hold. A type covered as a subset remains
- * covered as subset.
+ * covered as subset. The complement of an object shape loses its field constraints.
+ *
+ * Examples:
+ * - complementOf(string) -> ~string (all types except string)
+ * - complementOf(~string) -> string
+ * - complementOf(string(S)) -> ~string(S) (all types including a subset of strings)
+ * - complementOf(~string(S)) -> string(S)
+ * - complementOf({a: number}) -> ~object(S) (all types including a subset of objects)
+ *
+ * Note that the type ~string does not allow string, whereas ~string(S) does allow strings, but
+ * retains the subset extent. This enables complementOf(complementOf(string(S))) -> string(S).
  */
-Type complement(Type type);
+Type complementOf(Type type);
 
 /**
  * Returns the set of BSON types that can compare equal to 'type' under BSON ordering: those sharing
  * its canonical type (numbers together, string and symbol together, eoo and undefined together).
  * Covered as a subset.
  */
-TypeSet sameCanonicalClass(BSONType type);
-
-/// Returns the union of the equality comparison classes for all types represented by 'types'.
-TypeSet sameCanonicalClasses(TypeSet types);
+Type equalityConstraintType(Type type);
 
 /**
  * Returns a conservative set of types that can compare less than (or greater than, when 'less' is
  * false) some value in 'bound'. When 'inclusive' is true, equality is also allowed.
  */
-TypeSet orderedComparisonTypes(TypeSet bound, bool less, bool inclusive);
-
-/**
- * Returns 'input' with the type of the 'fieldName' field of the object intersected with
- * 'fieldType', so the field never widens beyond it.
- * Returns 'input' unchanged if it covers no object.
- */
-Type narrowField(Type input, std::string_view fieldName, Type fieldType);
+Type orderingConstraintType(Type bound, bool less, bool inclusive);
 
 }  // namespace mongo::pipeline::type_system

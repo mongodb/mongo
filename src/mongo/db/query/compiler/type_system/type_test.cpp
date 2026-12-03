@@ -17,6 +17,10 @@ using namespace std::literals::string_view_literals;
 
 namespace {
 
+using TypeSet = detail::TypeSet;
+using detail::equalityConstraintType;
+using detail::orderingConstraintType;
+
 constexpr std::array kAllTypes{
     BSONType::minKey,        BSONType::eoo,       BSONType::numberDouble, BSONType::string,
     BSONType::object,        BSONType::array,     BSONType::binData,      BSONType::undefined,
@@ -53,7 +57,7 @@ void assertCoversEveryTypeExcept(const TypeSet& typeSet, BSONType excluded) {
 TypeSet unionOfEveryType() {
     auto typeSet = TypeSet::never();
     for (auto type : kAllTypes) {
-        typeSet = unionType(typeSet, TypeSet(type, Extent::kAll));
+        typeSet = unionOf(typeSet, TypeSet(type, Extent::kAll));
     }
     return typeSet;
 }
@@ -96,7 +100,7 @@ TEST(TypeSetTest, FromBSONTypeHoldingSingleValueCoveredInFull) {
 
 TEST(TypeSetTest, SameCanonicalClassCoversOnlyComparableTypes) {
     for (auto type : kAllTypes) {
-        const auto comparisonClass = sameCanonicalClass(type);
+        const auto comparisonClass = equalityConstraintType(type);
         for (auto candidate : kAllTypes) {
             const bool sameClass = canonicalizeBSONType(type) == canonicalizeBSONType(candidate);
             ASSERT_EQ(comparisonClass.hasType(candidate), sameClass)
@@ -111,58 +115,57 @@ TEST(TypeSetTest, SameCanonicalClassCoversOnlyComparableTypes) {
 }
 
 TEST(TypeSetTest, SameCanonicalClassesWidensEachIncludedType) {
-    const auto types = unionType(TypeSet(BSONType::numberInt, Extent::kSubset),
-                                 TypeSet(BSONType::string, Extent::kSubset));
-    ASSERT_EQ(
-        sameCanonicalClasses(types),
-        unionType(sameCanonicalClass(BSONType::numberInt), sameCanonicalClass(BSONType::string)));
+    const auto types = unionOf(TypeSet(BSONType::numberInt, Extent::kSubset),
+                               TypeSet(BSONType::string, Extent::kSubset));
+    ASSERT_EQ(equalityConstraintType(types),
+              unionOf(equalityConstraintType(BSONType::numberInt),
+                      equalityConstraintType(BSONType::string)));
 }
 
 TEST(TypeSetTest, SameCanonicalClassesLeavesAnyUnconstrained) {
-    ASSERT_EQ(sameCanonicalClasses(TypeSet::any()), TypeSet::any());
+    ASSERT_EQ(equalityConstraintType(TypeSet::any()), TypeSet::any());
 }
 
 TEST(TypeSetTest, OrderedComparisonTypesWithNumericAndUnionBounds) {
-    const TypeSet beforeNumbers = unionType(
-        unionType(TypeSet(BSONType::minKey, Extent::kAll), TypeSet(BSONType::eoo, Extent::kAll)),
-        unionType(TypeSet(BSONType::undefined, Extent::kAll),
-                  TypeSet(BSONType::null, Extent::kAll)));
-    const TypeSet numbers = TypeSet::numericTypes(Extent::kAll);
-    const TypeSet numberSubset = TypeSet::numericTypes(Extent::kSubset);
-    const TypeSet stringSubset = unionType(TypeSet(BSONType::string, Extent::kSubset),
-                                           TypeSet(BSONType::symbol, Extent::kSubset));
-    const TypeSet numberOrString = unionType(numbers, TypeSet(BSONType::string, Extent::kAll));
-    const TypeSet afterNumbers = complement(unionType(beforeNumbers, numbers));
+    const TypeSet beforeNumbers = unionOf(
+        unionOf(TypeSet(BSONType::minKey, Extent::kAll), TypeSet(BSONType::eoo, Extent::kAll)),
+        unionOf(TypeSet(BSONType::undefined, Extent::kAll), TypeSet(BSONType::null, Extent::kAll)));
+    const TypeSet numbers = TypeSet::numbers(Extent::kAll);
+    const TypeSet numberSubset = TypeSet::numbers(Extent::kSubset);
+    const TypeSet stringSubset = unionOf(TypeSet(BSONType::string, Extent::kSubset),
+                                         TypeSet(BSONType::symbol, Extent::kSubset));
+    const TypeSet numberOrString = unionOf(numbers, TypeSet(BSONType::string, Extent::kAll));
+    const TypeSet afterNumbers = complementOf(unionOf(beforeNumbers, numbers));
 
     for (bool inclusive : {false, true}) {
-        ASSERT_EQ(orderedComparisonTypes(numbers, true, inclusive),
-                  unionType(beforeNumbers, numberSubset));
-        ASSERT_EQ(orderedComparisonTypes(numberOrString, true, inclusive),
-                  unionType(unionType(beforeNumbers, numbers), stringSubset));
-        ASSERT_EQ(orderedComparisonTypes(numbers, false, inclusive),
-                  unionType(afterNumbers, numberSubset));
-        ASSERT_EQ(orderedComparisonTypes(numberOrString, false, inclusive),
-                  unionType(afterNumbers, numberSubset));
+        ASSERT_EQ(orderingConstraintType(numbers, true, inclusive),
+                  unionOf(beforeNumbers, numberSubset));
+        ASSERT_EQ(orderingConstraintType(numberOrString, true, inclusive),
+                  unionOf(unionOf(beforeNumbers, numbers), stringSubset));
+        ASSERT_EQ(orderingConstraintType(numbers, false, inclusive),
+                  unionOf(afterNumbers, numberSubset));
+        ASSERT_EQ(orderingConstraintType(numberOrString, false, inclusive),
+                  unionOf(afterNumbers, numberSubset));
     }
 }
 
 TEST(TypeSetTest, OrderedComparisonTypesWithNullBound) {
-    const TypeSet beforeNull = unionType(TypeSet(BSONType::minKey, Extent::kAll),
-                                         unionType(TypeSet(BSONType::eoo, Extent::kAll),
-                                                   TypeSet(BSONType::undefined, Extent::kAll)));
+    const TypeSet beforeNull = unionOf(
+        TypeSet(BSONType::minKey, Extent::kAll),
+        unionOf(TypeSet(BSONType::eoo, Extent::kAll), TypeSet(BSONType::undefined, Extent::kAll)));
     const TypeSet null(BSONType::null, Extent::kAll);
-    const TypeSet afterNull = complement(unionType(beforeNull, null));
+    const TypeSet afterNull = complementOf(unionOf(beforeNull, null));
 
-    ASSERT_EQ(orderedComparisonTypes(null, true, false), beforeNull);
-    ASSERT_EQ(orderedComparisonTypes(null, true, true), unionType(beforeNull, null));
-    ASSERT_EQ(orderedComparisonTypes(null, false, false), afterNull);
-    ASSERT_EQ(orderedComparisonTypes(null, false, true), unionType(afterNull, null));
+    ASSERT_EQ(orderingConstraintType(null, true, false), beforeNull);
+    ASSERT_EQ(orderingConstraintType(null, true, true), unionOf(beforeNull, null));
+    ASSERT_EQ(orderingConstraintType(null, false, false), afterNull);
+    ASSERT_EQ(orderingConstraintType(null, false, true), unionOf(afterNull, null));
 }
 
 TEST(TypeSetTest, OrderedComparisonTypesWithEmptyBound) {
     for (bool less : {false, true}) {
         for (bool inclusive : {false, true}) {
-            ASSERT_EQ(orderedComparisonTypes(TypeSet::never(), less, inclusive), TypeSet::never());
+            ASSERT_EQ(orderingConstraintType(TypeSet::never(), less, inclusive), TypeSet::never());
         }
     }
 }
@@ -172,7 +175,7 @@ TEST(TypeSetTest, OrderedComparisonTypesCoversEachCanonicalClass) {
         for (bool less : {false, true}) {
             for (bool inclusive : {false, true}) {
                 const auto result =
-                    orderedComparisonTypes(TypeSet(bound, Extent::kAll), less, inclusive);
+                    orderingConstraintType(TypeSet(bound, Extent::kAll), less, inclusive);
                 for (BSONType candidate : kAllTypes) {
                     const auto candidateType = TypeSet(candidate, Extent::kSubset);
                     const int candidateOrder = canonicalizeBSONType(candidate);
@@ -206,9 +209,9 @@ TEST(TypeSetTest, OrderedComparisonTypesWithUnionBounds) {
             for (bool less : {false, true}) {
                 for (bool inclusive : {false, true}) {
                     ASSERT_EQ(
-                        orderedComparisonTypes(unionType(firstBound, secondBound), less, inclusive),
-                        unionType(orderedComparisonTypes(firstBound, less, inclusive),
-                                  orderedComparisonTypes(secondBound, less, inclusive)))
+                        orderingConstraintType(unionOf(firstBound, secondBound), less, inclusive),
+                        unionOf(orderingConstraintType(firstBound, less, inclusive),
+                                orderingConstraintType(secondBound, less, inclusive)))
                         << typeName(first) << ", " << typeName(second) << ", less " << less
                         << ", inclusive " << inclusive;
                 }
@@ -223,7 +226,7 @@ TEST(TypeSetTest, SameCanonicalClassRejectsInvalidBSONTypes) {
                       static_cast<BSONType>(126),
                       static_cast<BSONType>(128)}) {
         ASSERT_THROWS_CODE(
-            sameCanonicalClass(type), AssertionException, ErrorCodes::InvalidBSONType);
+            equalityConstraintType(type), AssertionException, ErrorCodes::InvalidBSONType);
     }
 }
 
@@ -231,9 +234,9 @@ TEST(TypeSetTest, ExtentIsSubsetIfAnyTypeIsCoveredAsSubset) {
     ASSERT_TRUE(isAll(TypeSet::any().getExtent()));
     ASSERT_TRUE(isAll(TypeSet::never().getExtent()));
     ASSERT_TRUE(isAll(TypeSet(BSONType::null, Extent::kSubset).getExtent()));
-    ASSERT_TRUE(isSubset(TypeSet::numericTypes(Extent::kSubset).getExtent()));
-    ASSERT_TRUE(isSubset(unionType(TypeSet(BSONType::numberInt, Extent::kAll),
-                                   TypeSet(BSONType::string, Extent::kSubset))
+    ASSERT_TRUE(isSubset(TypeSet::numbers(Extent::kSubset).getExtent()));
+    ASSERT_TRUE(isSubset(unionOf(TypeSet(BSONType::numberInt, Extent::kAll),
+                                 TypeSet(BSONType::string, Extent::kSubset))
                              .getExtent()));
 }
 
@@ -259,7 +262,7 @@ TEST(TypeSetTest, HasOnlyTypeRejectsSetsCoveringOtherTypes) {
     ASSERT_FALSE(TypeSet::never().hasOnlyType(BSONType::object));
     ASSERT_FALSE(TypeSet(BSONType::string, Extent::kAll).hasOnlyType(BSONType::object));
     ASSERT_FALSE(
-        unionType(TypeSet(BSONType::object, Extent::kAll), TypeSet(BSONType::array, Extent::kAll))
+        unionOf(TypeSet(BSONType::object, Extent::kAll), TypeSet(BSONType::array, Extent::kAll))
             .hasOnlyType(BSONType::object));
 }
 
@@ -273,10 +276,10 @@ TEST(TypeSetTest, IsSingletonTypeRequiresExactlyOneSingleton) {
     ASSERT_FALSE(TypeSet::any().isSingletonType());
     ASSERT_FALSE(TypeSet(BSONType::numberInt, Extent::kSubset).isSingletonType());
     ASSERT_FALSE(
-        unionType(TypeSet(BSONType::null, Extent::kAll), TypeSet(BSONType::numberInt, Extent::kAll))
+        unionOf(TypeSet(BSONType::null, Extent::kAll), TypeSet(BSONType::numberInt, Extent::kAll))
             .isSingletonType());
     ASSERT_FALSE(
-        unionType(TypeSet(BSONType::null, Extent::kAll), TypeSet(BSONType::minKey, Extent::kAll))
+        unionOf(TypeSet(BSONType::null, Extent::kAll), TypeSet(BSONType::minKey, Extent::kAll))
             .isSingletonType());
 }
 
@@ -317,7 +320,7 @@ TEST(TypeSetTest, FromValueHoldingSingleValueCoversInFull) {
 }
 
 TEST(TypeSetTest, ComplementOfTypeHoldingSingleValueExcludesIt) {
-    auto typeSet = complement(TypeSet(BSONType::eoo, Extent::kSubset));
+    auto typeSet = complementOf(TypeSet(BSONType::eoo, Extent::kSubset));
     ASSERT_FALSE(typeSet.hasType(BSONType::eoo));
     ASSERT_TRUE(typeSet.hasType(BSONType::null));
     ASSERT_TRUE(isAll(typeSet.getExtent(BSONType::null)));
@@ -349,8 +352,8 @@ TEST(TypeSetTest, FromEmptyMatcherTypeSetCoversNoType) {
 }
 
 TEST(TypeSetTest, UnionOfDistinctTypesKeepsEachExtent) {
-    auto typeSet = unionType(TypeSet(BSONType::string, Extent::kSubset),
-                             TypeSet(BSONType::numberInt, Extent::kAll));
+    auto typeSet = unionOf(TypeSet(BSONType::string, Extent::kSubset),
+                           TypeSet(BSONType::numberInt, Extent::kAll));
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_TRUE(typeSet.hasType(BSONType::numberInt));
     ASSERT_TRUE(isSubset(typeSet.getExtent(BSONType::string)));
@@ -358,28 +361,28 @@ TEST(TypeSetTest, UnionOfDistinctTypesKeepsEachExtent) {
 }
 
 TEST(TypeSetTest, UnionOfFullAndSubsetSameTypeIsFull) {
-    auto typeSet = unionType(TypeSet(BSONType::string, Extent::kSubset),
-                             TypeSet(BSONType::string, Extent::kAll));
+    auto typeSet = unionOf(TypeSet(BSONType::string, Extent::kSubset),
+                           TypeSet(BSONType::string, Extent::kAll));
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_TRUE(isAll(typeSet.getExtent(BSONType::string)));
 }
 
 TEST(TypeSetTest, UnionOfSubsetSameTypeStaysSubset) {
-    auto typeSet = unionType(TypeSet(BSONType::string, Extent::kSubset),
-                             TypeSet(BSONType::string, Extent::kSubset));
+    auto typeSet = unionOf(TypeSet(BSONType::string, Extent::kSubset),
+                           TypeSet(BSONType::string, Extent::kSubset));
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_TRUE(isSubset(typeSet.getExtent(BSONType::string)));
 }
 
 TEST(TypeSetTest, UnionOfFullSameTypeStaysFull) {
     auto typeSet =
-        unionType(TypeSet(BSONType::string, Extent::kAll), TypeSet(BSONType::string, Extent::kAll));
+        unionOf(TypeSet(BSONType::string, Extent::kAll), TypeSet(BSONType::string, Extent::kAll));
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_TRUE(isAll(typeSet.getExtent(BSONType::string)));
 }
 
 TEST(TypeSetTest, UnionWithNeverIsUnchanged) {
-    auto typeSet = unionType(TypeSet(BSONType::string, Extent::kSubset), TypeSet::never());
+    auto typeSet = unionOf(TypeSet(BSONType::string, Extent::kSubset), TypeSet::never());
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_FALSE(typeSet.hasType(BSONType::numberInt));
     ASSERT_TRUE(isSubset(typeSet.getExtent(BSONType::string)));
@@ -390,34 +393,34 @@ TEST(TypeSetTest, UnionWithAnyIsAny) {
                          TypeSet(BSONType::string, Extent::kSubset),
                          TypeSet::never(),
                          TypeSet::any()}) {
-        ASSERT_EQ(TypeSet::any(), unionType(typeSet, TypeSet::any()));
+        ASSERT_EQ(TypeSet::any(), unionOf(typeSet, TypeSet::any()));
     }
 }
 
 TEST(TypeSetTest, IntersectionOfFullAndSubsetSameTypeIsSubset) {
-    auto typeSet = intersectType(TypeSet(BSONType::string, Extent::kAll),
-                                 TypeSet(BSONType::string, Extent::kSubset));
+    auto typeSet = intersectionOf(TypeSet(BSONType::string, Extent::kAll),
+                                  TypeSet(BSONType::string, Extent::kSubset));
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_TRUE(isSubset(typeSet.getExtent(BSONType::string)));
 }
 
 TEST(TypeSetTest, IntersectionOfSubsetSameTypeStaysSubset) {
-    auto typeSet = intersectType(TypeSet(BSONType::string, Extent::kSubset),
-                                 TypeSet(BSONType::string, Extent::kSubset));
+    auto typeSet = intersectionOf(TypeSet(BSONType::string, Extent::kSubset),
+                                  TypeSet(BSONType::string, Extent::kSubset));
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_TRUE(isSubset(typeSet.getExtent(BSONType::string)));
 }
 
 TEST(TypeSetTest, IntersectionOfFullSameTypeStaysFull) {
-    auto typeSet = intersectType(TypeSet(BSONType::string, Extent::kAll),
-                                 TypeSet(BSONType::string, Extent::kAll));
+    auto typeSet = intersectionOf(TypeSet(BSONType::string, Extent::kAll),
+                                  TypeSet(BSONType::string, Extent::kAll));
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_TRUE(isAll(typeSet.getExtent(BSONType::string)));
 }
 
 TEST(TypeSetTest, IntersectionOfDistinctTypesCoversNoType) {
-    assertCoversNoType(intersectType(TypeSet(BSONType::string, Extent::kSubset),
-                                     TypeSet(BSONType::numberInt, Extent::kAll)));
+    assertCoversNoType(intersectionOf(TypeSet(BSONType::string, Extent::kSubset),
+                                      TypeSet(BSONType::numberInt, Extent::kAll)));
 }
 
 TEST(TypeSetTest, IntersectionWithAnyIsUnchanged) {
@@ -425,33 +428,33 @@ TEST(TypeSetTest, IntersectionWithAnyIsUnchanged) {
                          TypeSet(BSONType::string, Extent::kSubset),
                          TypeSet::never(),
                          TypeSet::any()}) {
-        ASSERT_EQ(typeSet, intersectType(typeSet, TypeSet::any()));
+        ASSERT_EQ(typeSet, intersectionOf(typeSet, TypeSet::any()));
     }
 }
 
 TEST(TypeSetTest, IntersectionWithNeverCoversNoType) {
-    assertCoversNoType(intersectType(TypeSet(BSONType::string, Extent::kAll), TypeSet::never()));
+    assertCoversNoType(intersectionOf(TypeSet(BSONType::string, Extent::kAll), TypeSet::never()));
 }
 
 TEST(TypeSetTest, ComplementOfAnyCoversNoType) {
-    assertCoversNoType(complement(TypeSet::any()));
+    assertCoversNoType(complementOf(TypeSet::any()));
 }
 
 TEST(TypeSetTest, ComplementOfNeverCoversEveryType) {
-    assertCoversEveryType(complement(TypeSet::never()));
+    assertCoversEveryType(complementOf(TypeSet::never()));
 }
 
 TEST(TypeSetTest, ComplementOfUnionOfEveryTypeEqualsNever) {
-    ASSERT_EQ(complement(unionOfEveryType()), TypeSet::never());
+    ASSERT_EQ(complementOf(unionOfEveryType()), TypeSet::never());
 }
 
 TEST(TypeSetTest, ComplementOfFullTypeExcludesOnlyThatType) {
-    assertCoversEveryTypeExcept(complement(TypeSet(BSONType::string, Extent::kAll)),
+    assertCoversEveryTypeExcept(complementOf(TypeSet(BSONType::string, Extent::kAll)),
                                 BSONType::string);
 }
 
 TEST(TypeSetTest, ComplementOfSubsetTypeKeepsItASubset) {
-    auto typeSet = complement(TypeSet(BSONType::string, Extent::kSubset));
+    auto typeSet = complementOf(TypeSet(BSONType::string, Extent::kSubset));
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_TRUE(isSubset(typeSet.getExtent(BSONType::string)));
     ASSERT_TRUE(typeSet.hasType(BSONType::numberInt));
@@ -459,7 +462,7 @@ TEST(TypeSetTest, ComplementOfSubsetTypeKeepsItASubset) {
 }
 
 TEST(TypeSetTest, ComplementOfPartlySubsetUnionRemovesOnlyTheFullType) {
-    auto typeSet = complement(unionType(TypeSet(BSONType::string, Extent::kSubset),
+    auto typeSet = complementOf(unionOf(TypeSet(BSONType::string, Extent::kSubset),
                                         TypeSet(BSONType::numberInt, Extent::kAll)));
     ASSERT_FALSE(typeSet.hasType(BSONType::numberInt));
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
@@ -469,16 +472,16 @@ TEST(TypeSetTest, ComplementOfPartlySubsetUnionRemovesOnlyTheFullType) {
 }
 
 TEST(TypeSetTest, ComplementOfComplementRestoresSubsetType) {
-    auto negated = complement(TypeSet(BSONType::string, Extent::kSubset));
-    auto typeSet = complement(negated);
+    auto negated = complementOf(TypeSet(BSONType::string, Extent::kSubset));
+    auto typeSet = complementOf(negated);
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_FALSE(typeSet.hasType(BSONType::numberInt));
     ASSERT_TRUE(isSubset(typeSet.getExtent(BSONType::string)));
 }
 
 TEST(TypeSetTest, ComplementOfComplementRestoresFullType) {
-    auto negated = complement(TypeSet(BSONType::string, Extent::kAll));
-    auto typeSet = complement(negated);
+    auto negated = complementOf(TypeSet(BSONType::string, Extent::kAll));
+    auto typeSet = complementOf(negated);
     ASSERT_TRUE(typeSet.hasType(BSONType::string));
     ASSERT_FALSE(typeSet.hasType(BSONType::numberInt));
     ASSERT_TRUE(isAll(typeSet.getExtent(BSONType::string)));
@@ -493,7 +496,7 @@ TEST(TypeSetTest, NeverRendersAsNever) {
 }
 
 TEST(TypeSetTest, ComplementOfAnyRendersAsNever) {
-    ASSERT_EQ(complement(TypeSet::any()).toDebugString(), "never");
+    ASSERT_EQ(complementOf(TypeSet::any()).toDebugString(), "never");
 }
 
 TEST(TypeSetTest, FullTypeRendersItsName) {
@@ -509,9 +512,9 @@ TEST(TypeSetTest, MissingTypeRendersAsMissing) {
 }
 
 TEST(TypeSetTest, UnionRendersInSortOrder) {
-    auto typeSet = unionType(
+    auto typeSet = unionOf(
         TypeSet(BSONType::object, Extent::kAll),
-        unionType(TypeSet(BSONType::string, Extent::kAll), TypeSet(BSONType::null, Extent::kAll)));
+        unionOf(TypeSet(BSONType::string, Extent::kAll), TypeSet(BSONType::null, Extent::kAll)));
     ASSERT_EQ(typeSet.toDebugString(), "null|string|object");
 }
 
@@ -522,61 +525,59 @@ TEST(TypeSetTest, EveryNumericTypeCollapsesToNumber) {
 }
 
 TEST(TypeSetTest, SomeNumericTypesRenderIndividually) {
-    auto typeSet = unionType(TypeSet(BSONType::numberInt, Extent::kAll),
-                             TypeSet(BSONType::numberLong, Extent::kAll));
+    auto typeSet = unionOf(TypeSet(BSONType::numberInt, Extent::kAll),
+                           TypeSet(BSONType::numberLong, Extent::kAll));
     ASSERT_EQ(typeSet.toDebugString(), "int|long");
 }
 
 TEST(TypeSetTest, NumericTypesDisagreeingOnExtentRenderIndividually) {
-    auto typeSet = unionType(TypeSet(BSONType::numberDouble, Extent::kSubset),
-                             unionType(TypeSet(BSONType::numberInt, Extent::kAll),
-                                       unionType(TypeSet(BSONType::numberLong, Extent::kAll),
-                                                 TypeSet(BSONType::numberDecimal, Extent::kAll))));
+    auto typeSet = unionOf(TypeSet(BSONType::numberDouble, Extent::kSubset),
+                           unionOf(TypeSet(BSONType::numberInt, Extent::kAll),
+                                   unionOf(TypeSet(BSONType::numberLong, Extent::kAll),
+                                           TypeSet(BSONType::numberDecimal, Extent::kAll))));
     ASSERT_EQ(typeSet.toDebugString(), "double(S)|int|long|decimal");
 }
 
 TEST(TypeSetTest, SubsetNumericTypeAmongFullOnesRendersIndividually) {
-    auto typeSet = unionType(TypeSet(BSONType::numberInt, Extent::kSubset),
-                             unionType(TypeSet(BSONType::numberDouble, Extent::kAll),
-                                       unionType(TypeSet(BSONType::numberLong, Extent::kAll),
-                                                 TypeSet(BSONType::numberDecimal, Extent::kAll))));
+    auto typeSet = unionOf(TypeSet(BSONType::numberInt, Extent::kSubset),
+                           unionOf(TypeSet(BSONType::numberDouble, Extent::kAll),
+                                   unionOf(TypeSet(BSONType::numberLong, Extent::kAll),
+                                           TypeSet(BSONType::numberDecimal, Extent::kAll))));
     ASSERT_EQ(typeSet.toDebugString(), "double|int(S)|long|decimal");
 }
 
 TEST(TypeSetTest, EveryNumericTypeAsSubsetCollapsesToSubsetNumber) {
-    auto typeSet =
-        unionType(TypeSet(BSONType::numberDouble, Extent::kSubset),
-                  unionType(TypeSet(BSONType::numberInt, Extent::kSubset),
-                            unionType(TypeSet(BSONType::numberLong, Extent::kSubset),
-                                      TypeSet(BSONType::numberDecimal, Extent::kSubset))));
+    auto typeSet = unionOf(TypeSet(BSONType::numberDouble, Extent::kSubset),
+                           unionOf(TypeSet(BSONType::numberInt, Extent::kSubset),
+                                   unionOf(TypeSet(BSONType::numberLong, Extent::kSubset),
+                                           TypeSet(BSONType::numberDecimal, Extent::kSubset))));
     ASSERT_EQ(typeSet.toDebugString(), "number(S)");
 }
 
 TEST(TypeSetTest, ComplementOfOneTypeRendersAsNegation) {
-    auto typeSet = complement(TypeSet(BSONType::array, Extent::kAll));
+    auto typeSet = complementOf(TypeSet(BSONType::array, Extent::kAll));
     ASSERT_EQ(typeSet.toDebugString(), "~array");
 }
 
 TEST(TypeSetTest, ComplementOfUnionIsParenthesised) {
-    auto typeSet = complement(
-        unionType(TypeSet(BSONType::null, Extent::kAll), TypeSet(BSONType::array, Extent::kAll)));
+    auto typeSet = complementOf(
+        unionOf(TypeSet(BSONType::null, Extent::kAll), TypeSet(BSONType::array, Extent::kAll)));
     ASSERT_EQ(typeSet.toDebugString(), "~(null|array)");
 }
 
 TEST(TypeSetTest, ComplementOfSubsetTypeKeepsSuffix) {
-    auto typeSet = complement(TypeSet(BSONType::string, Extent::kSubset));
+    auto typeSet = complementOf(TypeSet(BSONType::string, Extent::kSubset));
     ASSERT_EQ(typeSet.toDebugString(), "~string(S)");
 }
 
 TEST(TypeSetTest, TypesSortingAtOrBelowNumbersRenderAsUnion) {
     MatcherTypeSet matcherTypeSet;
     matcherTypeSet.allNumbers = true;
-    auto typeSet =
-        unionType(TypeSet::fromMatcherTypeSet(matcherTypeSet),
-                  unionType(TypeSet(BSONType::minKey, Extent::kAll),
-                            unionType(TypeSet(BSONType::eoo, Extent::kAll),
-                                      unionType(TypeSet(BSONType::undefined, Extent::kAll),
-                                                TypeSet(BSONType::null, Extent::kAll)))));
+    auto typeSet = unionOf(TypeSet::fromMatcherTypeSet(matcherTypeSet),
+                           unionOf(TypeSet(BSONType::minKey, Extent::kAll),
+                                   unionOf(TypeSet(BSONType::eoo, Extent::kAll),
+                                           unionOf(TypeSet(BSONType::undefined, Extent::kAll),
+                                                   TypeSet(BSONType::null, Extent::kAll)))));
     ASSERT_EQ(typeSet.toDebugString(), "minKey|missing|undefined|null|number");
 }
 
@@ -585,7 +586,7 @@ TEST(TypeTest, RendersItsTypeSet) {
 }
 
 TEST(TypeTest, ComplementRendersAsNegation) {
-    auto type = complement(Type(BSONType::array, Extent::kAll));
+    auto type = complementOf(Type(BSONType::array, Extent::kAll));
     ASSERT_EQ(type.toDebugString(), "~array");
 }
 
@@ -605,7 +606,7 @@ bool describesEveryObject(const Type& type) {
 }
 
 Type allNumbers() {
-    return Type(TypeSet::numericTypes(Extent::kAll));
+    return Type::anyNumber();
 }
 
 TEST(TypeTest, OpenObjectWithoutFieldsDescribesOnlySomeObjects) {
@@ -629,15 +630,15 @@ TEST(TypeTest, ObjectWithKnownFieldsIsASubset) {
 }
 
 TEST(TypeTest, ExtentIsSubsetIfAnyTypeIsCoveredAsSubset) {
-    ASSERT_TRUE(isAll(unionType(Type::anyObject(), Type::anyArray()).getExtent()));
-    ASSERT_TRUE(isSubset(unionType(Type::anyObject(), Type::someArray()).getExtent()));
+    ASSERT_TRUE(isAll(unionOf(Type::anyObject(), Type::anyArray()).getExtent()));
+    ASSERT_TRUE(isSubset(unionOf(Type::anyObject(), Type::someArray()).getExtent()));
     ASSERT_TRUE(isSubset(
-        unionType(openObject({{"x", allValues(BSONType::string)}}), Type::anyArray()).getExtent()));
+        unionOf(openObject({{"x", allValues(BSONType::string)}}), Type::anyArray()).getExtent()));
 }
 
 TEST(TypeTest, ShapeIsDroppedWhenTheObjectTypeIsNotCovered) {
-    auto type = intersectType(openObject({{"x", allValues(BSONType::string)}}),
-                              allValues(BSONType::string));
+    auto type = intersectionOf(openObject({{"x", allValues(BSONType::string)}}),
+                               allValues(BSONType::string));
     ASSERT_FALSE(type.hasType(BSONType::object));
 }
 
@@ -669,7 +670,7 @@ TEST(TypeTest, FieldCoveringNoValueRemovesTheObjectType) {
 }
 
 TEST(TypeTest, FieldCoveringNoValueLeavesTheOtherTypesCovered) {
-    auto type = unionType(openObject({{"x", Type::never()}}), allValues(BSONType::string));
+    auto type = unionOf(openObject({{"x", Type::never()}}), allValues(BSONType::string));
     ASSERT_EQ(type, allValues(BSONType::string));
 }
 
@@ -707,28 +708,28 @@ TEST(TypeTest, GetFieldRequiresObjectType) {
 }
 
 TEST(TypeTest, CanPathBeArrayHandlesNonObjectTypes) {
-    ASSERT_FALSE(allValues(BSONType::string).canPathBeArray(FieldRef("x")));
-    ASSERT_FALSE(closedObject({}).canPathBeArray(FieldRef("x.y")));
-    ASSERT_TRUE(allValues(BSONType::array).canPathBeArray(FieldRef("x")));
+    ASSERT_FALSE(canPathBeArray(allValues(BSONType::string), FieldRef("x")));
+    ASSERT_FALSE(canPathBeArray(closedObject({}), FieldRef("x.y")));
+    ASSERT_TRUE(canPathBeArray(allValues(BSONType::array), FieldRef("x")));
 
     auto mixed =
-        unionType(openObject({{"y", allValues(BSONType::array)}}), allValues(BSONType::string));
-    ASSERT_TRUE(openObject({{"x", mixed}}).canPathBeArray(FieldRef("x.y")));
+        unionOf(openObject({{"y", allValues(BSONType::array)}}), allValues(BSONType::string));
+    ASSERT_TRUE(canPathBeArray(openObject({{"x", mixed}}), FieldRef("x.y")));
 }
 
 TEST(TypeTest, CanPathBeArrayStopsAtScalarField) {
-    ASSERT_FALSE(openObject({{"x", allValues(BSONType::string)}}).canPathBeArray(FieldRef("x.y")));
+    ASSERT_FALSE(canPathBeArray(openObject({{"x", allValues(BSONType::string)}}), FieldRef("x.y")));
 }
 
 TEST(TypeTest, CanPathBeArrayStopsAtNever) {
-    ASSERT_FALSE(Type::never().canPathBeArray(FieldRef("x.y")));
+    ASSERT_FALSE(canPathBeArray(Type::never(), FieldRef("x.y")));
 }
 
 TEST(TypeTest, GetPathTypeTraversesNestedFieldsConservatively) {
     const auto inner = Type::object({{"b", Type(BSONType::string, Extent::kAll)}}, Open::kYes);
     const auto objectOrNumber =
-        unionType(Type::object({{"x", Type(BSONType::string, Extent::kAll)}}, Open::kNo),
-                  Type(BSONType::numberInt, Extent::kAll));
+        unionOf(Type::object({{"x", Type(BSONType::string, Extent::kAll)}}, Open::kNo),
+                Type(BSONType::numberInt, Extent::kAll));
     const auto root = Type::object({{"a", inner},
                                     {"array", Type(BSONType::array, Extent::kAll)},
                                     {"scalar", Type(BSONType::string, Extent::kAll)},
@@ -748,15 +749,15 @@ TEST(TypeTest, GetPathTypeOfNeverIsNever) {
 
 TEST(TypeTest, GetPathTypeUnderMixedArrayPrefixIsAny) {
     const auto root = Type::object(
-        {{"a", unionType(Type::object({{"b", Type::null()}}, Open::kNo), Type::anyArray())}},
+        {{"a", unionOf(Type::object({{"b", Type::null()}}, Open::kNo), Type::anyArray())}},
         Open::kYes);
     ASSERT_EQ(getPathType(root, FieldRef("a.b")), Type::any());
 }
 
 TEST(TypeTest, GetPathTypeUnionsMissingOfEachScalarPrefix) {
-    const auto inner = unionType(Type::object({{"c", Type::null()}}, Open::kNo), Type::anyScalar());
+    const auto inner = unionOf(Type::object({{"c", Type::null()}}, Open::kNo), Type::anyScalar());
     const auto a =
-        unionType(Type::object({{"b", inner}}, Open::kNo), Type(BSONType::string, Extent::kAll));
+        unionOf(Type::object({{"b", inner}}, Open::kNo), Type(BSONType::string, Extent::kAll));
     const auto root = Type::object({{"a", a}}, Open::kYes);
     ASSERT_EQ(getPathType(root, FieldRef("a.b.c")).toDebugString(), "missing|null");
 }
@@ -853,140 +854,86 @@ TEST(TypeTest, SetFieldRequiresObjectType) {
     ASSERT_TASSERT_CODE(type.setField("x", allValues(BSONType::numberInt)), 13459104);
 }
 
-TEST(TypeTest, NarrowFieldIntersectsTheNamedFieldInsteadOfReplacingIt) {
-    auto type = narrowField(openObject({{"x", Type::any()}}), "x", allValues(BSONType::numberInt));
-    ASSERT_EQ(type.getField("x"), allValues(BSONType::numberInt));
-    ASSERT_EQ(narrowField(std::move(type), "x", allValues(BSONType::string)), Type::never());
-}
-
-TEST(TypeTest, NarrowFieldRequiresObjectType) {
-    auto type = allValues(BSONType::string);
-    ASSERT_TASSERT_CODE(narrowField(type, "x", allValues(BSONType::numberInt)), 13459105);
-}
-
-TEST(TypeTest, NarrowFieldLeavesItsArgumentUnchanged) {
-    auto original = openObject({{"x", Type::any()}});
-    auto narrowed = narrowField(original, "x", allValues(BSONType::string));
-    ASSERT_EQ(original.getField("x"), Type::any());
-    ASSERT_EQ(narrowed.getField("x"), allValues(BSONType::string));
-}
-
-TEST(TypeTest, NarrowFieldOnUnsharedShapeReusesIt) {
-    auto type = openObject({{"x", allNumbers()}});
-    const void* shape = getFieldStorage(type);
-    auto narrowed = narrowField(std::move(type), "x", allValues(BSONType::numberInt));
-    ASSERT_EQ(getFieldStorage(narrowed), shape);
-    ASSERT_EQ(narrowed.getField("x"), allValues(BSONType::numberInt));
-}
-
-TEST(TypeTest, NarrowFieldOnUnsharedNestedShapeReusesEveryLevel) {
-    auto type = openObject({{"a", openObject({{"b", allNumbers()}})}});
-    const void* outer = getFieldStorage(type);
-    const void* inner = getFieldStorage(type.getField("a"));
-    auto narrowed =
-        narrowField(std::move(type), "a", openObject({{"b", allValues(BSONType::numberInt)}}));
-    ASSERT_EQ(getFieldStorage(narrowed), outer);
-    ASSERT_EQ(getFieldStorage(narrowed.getField("a")), inner);
-    ASSERT_EQ(narrowed.getField("a").getField("b"), allValues(BSONType::numberInt));
-}
-
-TEST(TypeTest, NarrowFieldOnSharedShapeLeavesTheOtherOwnerUnchanged) {
-    auto original = openObject({{"x", allNumbers()}});
-    auto shared = original;
-    const void* shape = getFieldStorage(original);
-    auto narrowed = narrowField(std::move(original), "x", allValues(BSONType::numberInt));
-    ASSERT_NE(getFieldStorage(narrowed), shape);
-    ASSERT_EQ(getFieldStorage(shared), shape);
-    ASSERT_EQ(shared.getField("x"), allNumbers());
-}
-
-TEST(TypeTest, NarrowFieldToNoValueAtDepthRemovesTheOuterObjectType) {
-    auto type = openObject({{"a", openObject({{"b", allValues(BSONType::string)}})}});
-    auto narrowed = narrowField(std::move(type), "a", openObject({{"b", allNumbers()}}));
-    ASSERT_EQ(narrowed, Type::never());
-}
-
 TEST(TypeTest, UnionOfOpenObjectsIsOpen) {
-    auto type = unionType(openObject({{"x", allValues(BSONType::string)}}),
-                          openObject({{"x", allValues(BSONType::numberInt)}}));
+    auto type = unionOf(openObject({{"x", allValues(BSONType::string)}}),
+                        openObject({{"x", allValues(BSONType::numberInt)}}));
     ASSERT_TRUE(isOpen(type.getShape_forTest().open));
 }
 
 TEST(TypeTest, UnionOfClosedObjectsStaysClosed) {
-    auto type = unionType(closedObject({{"x", allValues(BSONType::string)}}),
-                          closedObject({{"x", allValues(BSONType::numberInt)}}));
+    auto type = unionOf(closedObject({{"x", allValues(BSONType::string)}}),
+                        closedObject({{"x", allValues(BSONType::numberInt)}}));
     ASSERT_FALSE(isOpen(type.getShape_forTest().open));
 }
 
 TEST(TypeTest, UnionOfClosedAndOpenObjectsIsOpen) {
-    auto type = unionType(closedObject({{"x", allValues(BSONType::string)}}),
-                          openObject({{"y", allValues(BSONType::numberInt)}}));
+    auto type = unionOf(closedObject({{"x", allValues(BSONType::string)}}),
+                        openObject({{"y", allValues(BSONType::numberInt)}}));
     ASSERT_TRUE(isOpen(type.getShape_forTest().open));
 }
 
 TEST(TypeTest, UnionOfObjectsUnionsTheTypeOfEachField) {
-    auto type = unionType(openObject({{"x", allValues(BSONType::string)}}),
-                          openObject({{"x", allValues(BSONType::numberInt)}}));
+    auto type = unionOf(openObject({{"x", allValues(BSONType::string)}}),
+                        openObject({{"x", allValues(BSONType::numberInt)}}));
     ASSERT_EQ(type.getField("x"),
-              unionType(allValues(BSONType::string), allValues(BSONType::numberInt)));
+              unionOf(allValues(BSONType::string), allValues(BSONType::numberInt)));
 }
 
 TEST(TypeTest, UnionAllowsAFieldNamedByOneObjectToBeMissing) {
-    auto type = unionType(closedObject({{"x", allValues(BSONType::string)}}),
-                          closedObject({{"y", allValues(BSONType::numberInt)}}));
-    ASSERT_EQ(type.getField("x"), unionType(allValues(BSONType::string), Type::missing()));
-    ASSERT_EQ(type.getField("y"), unionType(allValues(BSONType::numberInt), Type::missing()));
+    auto type = unionOf(closedObject({{"x", allValues(BSONType::string)}}),
+                        closedObject({{"y", allValues(BSONType::numberInt)}}));
+    ASSERT_EQ(type.getField("x"), unionOf(allValues(BSONType::string), Type::missing()));
+    ASSERT_EQ(type.getField("y"), unionOf(allValues(BSONType::numberInt), Type::missing()));
 }
 
 TEST(TypeTest, UnionWithBareFullObjectTypeDropsTheShape) {
-    auto type = unionType(openObject({{"x", allValues(BSONType::string)}}), object(Extent::kAll));
+    auto type = unionOf(openObject({{"x", allValues(BSONType::string)}}), object(Extent::kAll));
     ASSERT_TRUE(describesEveryObject(type));
     ASSERT_TRUE(isAll(type.getExtent(BSONType::object)));
 }
 
 TEST(TypeTest, UnionWithBareSubsetObjectTypeDropsTheShape) {
-    auto type =
-        unionType(openObject({{"x", allValues(BSONType::string)}}), object(Extent::kSubset));
+    auto type = unionOf(openObject({{"x", allValues(BSONType::string)}}), object(Extent::kSubset));
     ASSERT_TRUE(describesEveryObject(type));
 }
 
 TEST(TypeTest, UnionKeepsTheShapeOfWhicheverSideCoversObjects) {
     auto object = openObject({{"x", allValues(BSONType::string)}});
-    ASSERT_EQ(unionType(allValues(BSONType::array), object),
-              unionType(object, allValues(BSONType::array)));
-    ASSERT_EQ(unionType(allValues(BSONType::array), object).getField("x"),
+    ASSERT_EQ(unionOf(allValues(BSONType::array), object),
+              unionOf(object, allValues(BSONType::array)));
+    ASSERT_EQ(unionOf(allValues(BSONType::array), object).getField("x"),
               allValues(BSONType::string));
 }
 
 TEST(TypeTest, UnionOfClosedObjectsWithoutFieldsNamesNoField) {
-    auto type = unionType(closedObject({}), closedObject({}));
+    auto type = unionOf(closedObject({}), closedObject({}));
     ASSERT_EQ(type, closedObject({}));
     ASSERT_TRUE(type.getShape_forTest().fields.empty());
 }
 
 TEST(TypeTest, IntersectionOfClosedObjectsWithoutFieldsNamesNoField) {
-    auto type = intersectType(closedObject({}), closedObject({}));
+    auto type = intersectionOf(closedObject({}), closedObject({}));
     ASSERT_EQ(type, closedObject({}));
     ASSERT_TRUE(type.getShape_forTest().fields.empty());
 }
 
 TEST(TypeTest, UnionWithATypeNotCoveringObjectsKeepsTheShape) {
     auto object = openObject({{"x", allValues(BSONType::string)}});
-    auto type = unionType(object, allValues(BSONType::array));
+    auto type = unionOf(object, allValues(BSONType::array));
     ASSERT_EQ(type.getField("x"), allValues(BSONType::string));
     ASSERT_TRUE(type.hasType(BSONType::array));
 }
 
 TEST(TypeTest, UnionOfNestedObjectsRecurses) {
-    auto type = unionType(openObject({{"a", openObject({{"b", allValues(BSONType::string)}})}}),
-                          openObject({{"a", openObject({{"b", allValues(BSONType::numberInt)}})}}));
+    auto type = unionOf(openObject({{"a", openObject({{"b", allValues(BSONType::string)}})}}),
+                        openObject({{"a", openObject({{"b", allValues(BSONType::numberInt)}})}}));
     ASSERT_EQ(type.getField("a").getField("b"),
-              unionType(allValues(BSONType::string), allValues(BSONType::numberInt)));
+              unionOf(allValues(BSONType::string), allValues(BSONType::numberInt)));
 }
 
 TEST(TypeTest, IntersectionOfOpenObjectsIsOpen) {
-    auto type = intersectType(openObject({{"x", allValues(BSONType::string)}}),
-                              openObject({{"y", allValues(BSONType::numberInt)}}));
+    auto type = intersectionOf(openObject({{"x", allValues(BSONType::string)}}),
+                               openObject({{"y", allValues(BSONType::numberInt)}}));
     ASSERT_TRUE(isOpen(type.getShape_forTest().open));
     ASSERT_EQ(type.getField("x"), allValues(BSONType::string));
     ASSERT_EQ(type.getField("y"), allValues(BSONType::numberInt));
@@ -994,67 +941,68 @@ TEST(TypeTest, IntersectionOfOpenObjectsIsOpen) {
 
 TEST(TypeTest, IntersectionOfOpenAndClosedObjectsIsClosed) {
     auto type =
-        intersectType(openObject({{"x", unionType(allValues(BSONType::string), Type::missing())}}),
-                      closedObject({{"x", allValues(BSONType::string)}}));
+        intersectionOf(openObject({{"x", unionOf(allValues(BSONType::string), Type::missing())}}),
+                       closedObject({{"x", allValues(BSONType::string)}}));
     ASSERT_FALSE(isOpen(type.getShape_forTest().open));
     ASSERT_EQ(type.getField("x"), allValues(BSONType::string));
 }
 
 TEST(TypeTest, IntersectionOfObjectsIntersectsTheTypeOfEachField) {
-    auto type = intersectType(
-        openObject({{"x", unionType(allValues(BSONType::string), allValues(BSONType::numberInt))}}),
+    auto type = intersectionOf(
+        openObject({{"x", unionOf(allValues(BSONType::string), allValues(BSONType::numberInt))}}),
         openObject({{"x", allValues(BSONType::string)}}));
     ASSERT_EQ(type.getField("x"), allValues(BSONType::string));
 }
 
 TEST(TypeTest, IntersectionWithAClosedObjectRemovingARequiredFieldRemovesTheObjectType) {
-    auto type = intersectType(openObject({{"x", allValues(BSONType::string)}}),
-                              closedObject({{"y", allValues(BSONType::numberInt)}}));
+    auto type = intersectionOf(openObject({{"x", allValues(BSONType::string)}}),
+                               closedObject({{"y", allValues(BSONType::numberInt)}}));
     ASSERT_FALSE(type.hasType(BSONType::object));
 }
 
 TEST(TypeTest, IntersectionOfClosedObjectsNamingDifferentFieldsRemovesTheObjectType) {
-    auto type = intersectType(closedObject({{"x", allValues(BSONType::string)}}),
-                              closedObject({{"y", allValues(BSONType::numberInt)}}));
+    auto type = intersectionOf(closedObject({{"x", allValues(BSONType::string)}}),
+                               closedObject({{"y", allValues(BSONType::numberInt)}}));
     ASSERT_EQ(type, Type::never());
 }
 
 TEST(TypeTest, IntersectionWithBareObjectTypeKeepsTheShape) {
     auto type = openObject({{"x", allValues(BSONType::string)}});
-    ASSERT_EQ(intersectType(type, object(Extent::kAll)), type);
+    ASSERT_EQ(intersectionOf(type, object(Extent::kAll)), type);
 }
 
 TEST(TypeTest, IntersectionRemovingTheObjectTypeIsNotTheIntersectionOfTheTypeSets) {
     auto lhs = openObject({{"x", allValues(BSONType::string)}});
     auto rhs = closedObject({{"y", allValues(BSONType::numberInt)}});
-    ASSERT_TRUE(intersectType(lhs.getTypeSet(), rhs.getTypeSet()).hasType(BSONType::object));
-    ASSERT_FALSE(intersectType(lhs, rhs).hasType(BSONType::object));
+    ASSERT_TRUE(intersectionOf(lhs.getTypeSet_forTest(), rhs.getTypeSet_forTest())
+                    .hasType(BSONType::object));
+    ASSERT_FALSE(intersectionOf(lhs, rhs).hasType(BSONType::object));
 }
 
 TEST(TypeTest, IntersectionOfNestedObjectsRecurses) {
-    auto type =
-        intersectType(openObject({{"a",
-                                   openObject({{"b",
-                                                unionType(allValues(BSONType::string),
-                                                          allValues(BSONType::numberInt))}})}}),
-                      openObject({{"a", openObject({{"b", allValues(BSONType::string)}})}}));
+    auto type = intersectionOf(
+        openObject(
+            {{"a",
+              openObject(
+                  {{"b", unionOf(allValues(BSONType::string), allValues(BSONType::numberInt))}})}}),
+        openObject({{"a", openObject({{"b", allValues(BSONType::string)}})}}));
     ASSERT_EQ(type.getField("a").getField("b"), allValues(BSONType::string));
 }
 
 TEST(TypeTest, ComplementDropsTheShape) {
-    auto type = complement(openObject({{"x", allValues(BSONType::string)}}));
+    auto type = complementOf(openObject({{"x", allValues(BSONType::string)}}));
     ASSERT_TRUE(describesEveryObject(type));
 }
 
 TEST(TypeTest, ComplementLeavesObjectsPossible) {
-    auto type = complement(openObject({{"x", allValues(BSONType::string)}}));
+    auto type = complementOf(openObject({{"x", allValues(BSONType::string)}}));
     ASSERT_TRUE(type.hasType(BSONType::object));
     ASSERT_TRUE(isSubset(type.getExtent(BSONType::object)));
 }
 
 TEST(TypeTest, ComplementOfComplementDoesNotRestoreTheShape) {
     auto object = openObject({{"x", allValues(BSONType::string)}});
-    ASSERT_NE(complement(complement(object)), object);
+    ASSERT_NE(complementOf(complementOf(object)), object);
 }
 
 TEST(TypeTest, ObjectsDescribingTheSameValuesCompareEqual) {
@@ -1106,18 +1054,18 @@ TEST(TypeTest, ObjectFieldsAreEscaped) {
 
 TEST(TypeTest, ObjectRendersInSortOrderWithinAUnion) {
     auto type =
-        unionType(closedObject({{"x", allValues(BSONType::string)}}), allValues(BSONType::array));
+        unionOf(closedObject({{"x", allValues(BSONType::string)}}), allValues(BSONType::array));
     ASSERT_EQ(type.toDebugString(), "{x: string}|array");
 }
 
 TEST(TypeTest, ObjectWithKnownFieldsAloneRendersItsFields) {
-    auto type = intersectType(openObject({{"x", allValues(BSONType::string)}}),
-                              complement(allValues(BSONType::array)));
+    auto type = intersectionOf(openObject({{"x", allValues(BSONType::string)}}),
+                               complementOf(allValues(BSONType::array)));
     ASSERT_EQ(type.toDebugString(), "{x: string, ...}");
 }
 
 TEST(TypeTest, ObjectWithKnownFieldsAmongEveryOtherTypeRendersAsNegation) {
-    auto type = unionType(complement(object(Extent::kAll)), openObject({{"y", Type::missing()}}));
+    auto type = unionOf(complementOf(object(Extent::kAll)), openObject({{"y", Type::missing()}}));
     // The syntax means "not an object or (if an object) an object of this shape".
     // This is shorter than the positive case, which is to construct a union of all BSON types,
     // with the shape in place of 'object'.
@@ -1126,72 +1074,72 @@ TEST(TypeTest, ObjectWithKnownFieldsAmongEveryOtherTypeRendersAsNegation) {
 
 TEST(TypeTest, NegationBesideObjectWithKnownFieldsKeepsSubsetSuffix) {
     auto nonObjects =
-        complement(unionType(object(Extent::kAll), Type(BSONType::array, Extent::kSubset)));
-    auto type = unionType(nonObjects, openObject({{"y", Type::missing()}}));
+        complementOf(unionOf(object(Extent::kAll), Type(BSONType::array, Extent::kSubset)));
+    auto type = unionOf(nonObjects, openObject({{"y", Type::missing()}}));
     // The syntax extends to multiple excluded types, same as normal union.
     ASSERT_EQ(type.toDebugString(), "~(object|array(S))|{y: missing, ...}");
 }
 
 TEST(TypeTest, NegationBesideObjectWithKnownFieldsRendersInSortOrder) {
-    auto nonObjects = complement(unionType(object(Extent::kAll), allValues(BSONType::null)));
-    auto type = unionType(nonObjects, openObject({{"y", Type::missing()}}));
+    auto nonObjects = complementOf(unionOf(object(Extent::kAll), allValues(BSONType::null)));
+    auto type = unionOf(nonObjects, openObject({{"y", Type::missing()}}));
     ASSERT_EQ(type.toDebugString(), "~(null|object)|{y: missing, ...}");
 }
 
 TEST(TypeTest, NestedNegationBesideObjectWithKnownFieldsRendersInsideField) {
-    auto field = unionType(complement(object(Extent::kAll)), openObject({{"y", Type::missing()}}));
+    auto field = unionOf(complementOf(object(Extent::kAll)), openObject({{"y", Type::missing()}}));
     ASSERT_EQ(openObject({{"a", field}}).toDebugString(), "{a: ~object|{y: missing, ...}, ...}");
 }
 
 TEST(TypeTest, UnionOfTypesWithoutKnownFieldsHasNoShape) {
-    auto type = unionType(object(Extent::kAll), Type::any());
+    auto type = unionOf(object(Extent::kAll), Type::any());
     ASSERT_TRUE(describesEveryObject(type));
     ASSERT_EQ(type, Type::any());
 }
 
 TEST(TypeTest, IntersectionOfTypesWithoutKnownFieldsHasNoShape) {
-    auto type = intersectType(object(Extent::kAll), Type::any());
+    auto type = intersectionOf(object(Extent::kAll), Type::any());
     ASSERT_TRUE(describesEveryObject(type));
     ASSERT_EQ(type, object(Extent::kAll));
 }
 
 TEST(TypeTest, UnionOfAnObjectWithItselfIsThatObject) {
     auto object = openObject({{"x", allValues(BSONType::string)}});
-    ASSERT_EQ(unionType(object, object), object);
+    ASSERT_EQ(unionOf(object, object), object);
 }
 
 TEST(TypeTest, IntersectionOfAnObjectWithItselfIsThatObject) {
     auto object = openObject({{"x", allValues(BSONType::string)}});
-    ASSERT_EQ(intersectType(object, object), object);
+    ASSERT_EQ(intersectionOf(object, object), object);
 }
 
 TEST(TypeTest, UnionOfObjectWithItselfKeepsShape) {
     auto object = openObject({{"x", allValues(BSONType::string)}});
-    ASSERT_EQ(getFieldStorage(unionType(object, object)), getFieldStorage(object));
+    ASSERT_EQ(getFieldStorage(unionOf(object, object)), getFieldStorage(object));
 }
 
 TEST(TypeTest, IntersectionOfObjectWithItselfKeepsShape) {
     auto object = openObject({{"x", allValues(BSONType::string)}});
-    ASSERT_EQ(getFieldStorage(intersectType(object, object)), getFieldStorage(object));
+    ASSERT_EQ(getFieldStorage(intersectionOf(object, object)), getFieldStorage(object));
 }
 
 TEST(TypeTest, UnionOfObjectsIsCommutative) {
     auto lhs = closedObject({{"x", allValues(BSONType::string)}});
     auto rhs = openObject({{"y", allValues(BSONType::numberInt)}});
-    ASSERT_EQ(unionType(lhs, rhs), unionType(rhs, lhs));
+    ASSERT_EQ(unionOf(lhs, rhs), unionOf(rhs, lhs));
 }
 
 TEST(TypeTest, IntersectionOfObjectsIsCommutative) {
     auto lhs = openObject({{"x", allValues(BSONType::string)}});
     auto rhs = openObject({{"y", allValues(BSONType::numberInt)}});
-    ASSERT_EQ(intersectType(lhs, rhs), intersectType(rhs, lhs));
+    ASSERT_EQ(intersectionOf(lhs, rhs), intersectionOf(rhs, lhs));
 }
 
 TEST(TypeTest, IntersectionWithAnUnsharedShapeReusesIt) {
     auto lhs = openObject({{"x", allNumbers()}, {"y", allValues(BSONType::string)}});
     const void* shape = getFieldStorage(lhs);
     auto result =
-        intersectType(std::move(lhs), openObject({{"x", allValues(BSONType::numberInt)}}));
+        intersectionOf(std::move(lhs), openObject({{"x", allValues(BSONType::numberInt)}}));
     ASSERT_EQ(getFieldStorage(result), shape);
     ASSERT_EQ(result.getField("x"), allValues(BSONType::numberInt));
     ASSERT_EQ(result.getField("y"), allValues(BSONType::string));
@@ -1202,7 +1150,7 @@ TEST(TypeTest, IntersectionReusesWhicheverSideIsUnshared) {
     auto shared = lhs;
     auto rhs = openObject({{"x", allValues(BSONType::numberInt)}});
     const void* rhsShape = getFieldStorage(rhs);
-    auto result = intersectType(std::move(lhs), std::move(rhs));
+    auto result = intersectionOf(std::move(lhs), std::move(rhs));
     ASSERT_EQ(getFieldStorage(result), rhsShape);
     ASSERT_EQ(result.getField("x"), allValues(BSONType::numberInt));
     ASSERT_EQ(result.getField("y"), allValues(BSONType::string));
@@ -1213,7 +1161,7 @@ TEST(TypeTest, IntersectionWithASharedShapeLeavesTheOtherOwnerUnchanged) {
     auto shared = lhs;
     const void* shape = getFieldStorage(lhs);
     auto result =
-        intersectType(std::move(lhs), openObject({{"x", allValues(BSONType::numberInt)}}));
+        intersectionOf(std::move(lhs), openObject({{"x", allValues(BSONType::numberInt)}}));
     ASSERT_NE(getFieldStorage(result), shape);
     ASSERT_EQ(getFieldStorage(shared), shape);
     ASSERT_EQ(shared.getField("x"), allNumbers());
@@ -1222,10 +1170,10 @@ TEST(TypeTest, IntersectionWithASharedShapeLeavesTheOtherOwnerUnchanged) {
 TEST(TypeTest, UnionWithAnUnsharedShapeReusesIt) {
     auto lhs = openObject({{"x", allValues(BSONType::numberInt)}, {"y", allNumbers()}});
     const void* shape = getFieldStorage(lhs);
-    auto result = unionType(std::move(lhs), openObject({{"y", allValues(BSONType::string)}}));
+    auto result = unionOf(std::move(lhs), openObject({{"y", allValues(BSONType::string)}}));
     ASSERT_EQ(getFieldStorage(result), shape);
     ASSERT_EQ(result.getField("x"), Type::any());
-    ASSERT_EQ(result.getField("y"), unionType(allNumbers(), allValues(BSONType::string)));
+    ASSERT_EQ(result.getField("y"), unionOf(allNumbers(), allValues(BSONType::string)));
 }
 
 TEST(TypeTest, IntersectionAgreesWhetherOrNotTheShapeIsShared) {
@@ -1234,7 +1182,7 @@ TEST(TypeTest, IntersectionAgreesWhetherOrNotTheShapeIsShared) {
     auto unshared = openObject({{"x", allNumbers()}, {"y", allValues(BSONType::string)}});
     auto shared = openObject({{"x", allNumbers()}, {"y", allValues(BSONType::string)}});
     auto otherOwner = shared;
-    ASSERT_EQ(intersectType(std::move(unshared), rhs), intersectType(std::move(shared), rhs));
+    ASSERT_EQ(intersectionOf(std::move(unshared), rhs), intersectionOf(std::move(shared), rhs));
 }
 
 TEST(TypeTest, UnionAgreesWhetherOrNotTheShapeIsShared) {
@@ -1243,7 +1191,7 @@ TEST(TypeTest, UnionAgreesWhetherOrNotTheShapeIsShared) {
     auto unshared = openObject({{"x", allNumbers()}, {"y", allValues(BSONType::string)}});
     auto shared = openObject({{"x", allNumbers()}, {"y", allValues(BSONType::string)}});
     auto otherOwner = shared;
-    ASSERT_EQ(unionType(std::move(unshared), rhs), unionType(std::move(shared), rhs));
+    ASSERT_EQ(unionOf(std::move(unshared), rhs), unionOf(std::move(shared), rhs));
 }
 
 /// Parses the 'json' string into a value holding the document.
@@ -1270,7 +1218,7 @@ TEST(TypeTest, ObjectWithoutShapeHasEveryDocument) {
 
 TEST(TypeTest, DoesNotHaveDocumentWithoutObjectType) {
     ASSERT_FALSE(allNumbers().hasValue(parseDocument("{}")));
-    ASSERT_FALSE(complement(Type::anyObject()).hasValue(parseDocument("{a: 1}")));
+    ASSERT_FALSE(complementOf(Type::anyObject()).hasValue(parseDocument("{a: 1}")));
 }
 
 TEST(TypeTest, NamedFieldIsCheckedAgainstDocument) {
@@ -1290,7 +1238,7 @@ TEST(TypeTest, NamedFieldIsCheckedRecursively) {
 
 TEST(TypeTest, NamedFieldAbsentFromDocumentHoldsMissing) {
     ASSERT_FALSE(openObject({{"a", allNumbers()}}).hasValue(parseDocument("{b: 1}")));
-    ASSERT_TRUE(openObject({{"a", unionType(allNumbers(), Type::missing())}})
+    ASSERT_TRUE(openObject({{"a", unionOf(allNumbers(), Type::missing())}})
                     .hasValue(parseDocument("{b: 1}")));
     ASSERT_TRUE(openObject({{"a", Type::missing()}}).hasValue(parseDocument("{b: 1}")));
 }

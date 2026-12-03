@@ -71,7 +71,7 @@ Type narrowBySomeChild(Type inputType,
     for (size_t i = 0; i < expr->numChildren(); ++i) {
         // Independently evaluate the type that would match at this branch.
         Type childType = narrowType(inputType, expr->getChild(i), assumeTrue, filter);
-        narrowed = unionType(std::move(narrowed), std::move(childType));
+        narrowed = unionOf(std::move(narrowed), std::move(childType));
     }
     return narrowed;
 }
@@ -127,7 +127,7 @@ struct NarrowTypeMatchExpressionVisitor final : public SelectiveMatchExpressionV
     }
 
     void visit(const ExistsMatchExpression* expr) override {
-        applyPathConstraint(expr, complement(Type::missing()));
+        applyPathConstraint(expr, complementOf(Type::missing()));
     }
 
     void visit(const InternalSchemaTypeExpression* expr) override {
@@ -137,12 +137,13 @@ struct NarrowTypeMatchExpressionVisitor final : public SelectiveMatchExpressionV
 
     void visit(const InternalSchemaObjectMatchExpression* expr) override {
         // We negate the child here and pass assumeTrue=true to narrowPath, rather than forwarding
-        // assumeTrue, because narrowPath negates via complement(), which can't complement a shape:
-        // it would collapse a shaped object like {b: number} to ~object, dropping the "object that
-        // fails the child" case. Under negation we also add the non-object case, which fails too.
+        // assumeTrue, because narrowPath negates via complementOf(), which can't complement a
+        // shape: it would collapse a shaped object like {b: number} to ~object, dropping the
+        // "object that fails the child" case. Under negation we also add the non-object case, which
+        // fails too.
         Type constraint = narrowType(Type::anyObject(), expr->getChild(0), assumeTrue);
         if (!assumeTrue) {
-            constraint = unionType(std::move(constraint), complement(Type::anyObject()));
+            constraint = unionOf(std::move(constraint), complementOf(Type::anyObject()));
         }
         applyPathConstraint(expr, std::move(constraint), true);
     }
@@ -252,8 +253,8 @@ namespace {
  */
 Type addMatchingArrays(Type constraint) {
     // 'missing' is the only value that cannot be an array element.
-    const auto elementTypes = complement(Type::missing());
-    if (intersectType(constraint, elementTypes).isNever()) {
+    const auto elementTypes = complementOf(Type::missing());
+    if (intersectionOf(constraint, elementTypes).isNever()) {
         // If we cannot have any values that is allowable in an array, then we cannot match an
         // element in the array. This propagates 'missing' and 'never' without adding 'array(S)'.
         return constraint;
@@ -261,7 +262,7 @@ Type addMatchingArrays(Type constraint) {
     // Otherwise, we could have matched a value inside the array. Therefore we either have a value
     // matching the constraint or an array with a value matching the constraint (array with
     // kSubset).
-    return unionType(std::move(constraint), Type(BSONType::array, Extent::kSubset));
+    return unionOf(std::move(constraint), Type(BSONType::array, Extent::kSubset));
 }
 
 /// Returns a type describing documents where traversing 'fieldRef' can produce 'leaf'.
@@ -271,7 +272,7 @@ Type documentTypeFromLeaf(const FieldRef& fieldRef, Type leaf) {
     // Traversing a scalar value produces missing. Hence a scalar type along the path prefix is
     // only possible if the leaf can be missing.
     if (leaf.hasType(BSONType::eoo)) {
-        prefixTypes = unionType(std::move(prefixTypes), Type::anyScalar());
+        prefixTypes = unionOf(std::move(prefixTypes), Type::anyScalar());
     }
 
     // Build the full nested Type based on what we know about the leaf. E.g. for the path "a.b.c",
@@ -280,7 +281,7 @@ Type documentTypeFromLeaf(const FieldRef& fieldRef, Type leaf) {
     for (auto i = fieldRef.numParts(); i-- > 0;) {
         Type object = Type::anyObject();
         object.setField(fieldRef.getPart(i), std::move(result));
-        result = unionType(prefixTypes, std::move(object));
+        result = unionOf(prefixTypes, std::move(object));
     }
     return result;
 }
@@ -321,9 +322,9 @@ Type narrowPath(Type inputType, const ElementPath& path, Type constraint, bool a
             return inputType;
     }
 
-    Type leaf = assumeTrue ? std::move(matched) : complement(matched);
+    Type leaf = assumeTrue ? std::move(matched) : complementOf(matched);
     Type docType = documentTypeFromLeaf(fieldRef, std::move(leaf));
-    return intersectType(std::move(inputType), std::move(docType));
+    return intersectionOf(std::move(inputType), std::move(docType));
 }
 
 }  // namespace matcher

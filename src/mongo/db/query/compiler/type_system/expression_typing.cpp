@@ -125,8 +125,7 @@ Type narrowBySomeChild(Type inputType,
     }
     Type result = Type::never();
     for (const auto& child : children) {
-        result =
-            unionType(std::move(result), narrowType(inputType, child.get(), assumeTrue, filter));
+        result = unionOf(std::move(result), narrowType(inputType, child.get(), assumeTrue, filter));
     }
     return result;
 }
@@ -153,7 +152,7 @@ boost::optional<ComparisonOperands> findComparisonOperands(
     }
 
     Type otherType = getOutputType(inputType, children[1 - pathIndex].get());
-    if (otherType.getTypeSet() == TypeSet::any()) {
+    if (otherType == Type::any()) {
         return boost::none;
     }
     return ComparisonOperands{path, std::move(otherType), pathIndex == 0};
@@ -169,8 +168,8 @@ Type getComparisonConstraint(const ComparisonOperands& operands,
                              bool assumeTrue) {
     if (op == ExpressionCompare::EQ || op == ExpressionCompare::NE) {
         const bool assumeEqual = op == ExpressionCompare::EQ ? assumeTrue : !assumeTrue;
-        Type constraint(sameCanonicalClasses(operands.otherType.getTypeSet()));
-        return assumeEqual ? std::move(constraint) : complement(std::move(constraint));
+        Type constraint = equalityConstraintType(operands.otherType);
+        return assumeEqual ? std::move(constraint) : complementOf(std::move(constraint));
     }
 
     const bool isLess = op == ExpressionCompare::LT || op == ExpressionCompare::LTE;
@@ -184,7 +183,7 @@ Type getComparisonConstraint(const ComparisonOperands& operands,
     const bool less = (isLess == operands.pathIsFirst) == assumeTrue;
     const bool inclusive =
         (op == ExpressionCompare::LTE || op == ExpressionCompare::GTE) == assumeTrue;
-    return Type(orderedComparisonTypes(operands.otherType.getTypeSet(), less, inclusive));
+    return orderingConstraintType(operands.otherType, less, inclusive);
 }
 
 /**
@@ -352,11 +351,11 @@ Type traverseFieldPath(Type inputType, PathView path) {
     }
     if (inputType.hasType(BSONType::array)) {
         // If there is an array along the path, we treat everything beneath it as possibly an array.
-        result = unionType(std::move(result), Type::someArray());
+        result = unionOf(std::move(result), Type::someArray());
     }
-    if (!intersectType(std::move(inputType), Type::anyScalar()).isNever()) {
+    if (!intersectionOf(std::move(inputType), Type::anyScalar()).isNever()) {
         // If there may be a scalar along the path, the result might be missing.
-        result = unionType(std::move(result), Type::missing());
+        result = unionOf(std::move(result), Type::missing());
     }
     return result;
 }
@@ -366,11 +365,11 @@ Type traverseFieldPath(Type inputType, PathView path) {
 Type documentTypeFromLeaf(PathView path, Type leaf) {
     // Traversing a path inside an array causes the result to be wrapped in an array. Hence an array
     // along the path prefix is only possible if the leaf can be one.
-    Type prefixTypes = intersectType(leaf, Type::anyArray());
+    Type prefixTypes = intersectionOf(leaf, Type::anyArray());
     // Traversing a scalar value produces missing. Hence a scalar type along the path prefix is
     // only possible if the leaf can be missing.
     if (leaf.hasType(BSONType::eoo)) {
-        prefixTypes = unionType(std::move(prefixTypes), Type::anyScalar());
+        prefixTypes = unionOf(std::move(prefixTypes), Type::anyScalar());
     }
 
     // Build the full nested Type based on what we know about the leaf. E.g. for the path "a.b.c",
@@ -379,7 +378,7 @@ Type documentTypeFromLeaf(PathView path, Type leaf) {
     for (boost::optional<PathView> prefix = path; prefix; prefix = prefix->removeLast()) {
         Type object = Type::anyObject();
         object.setField(prefix->back(), std::move(result));
-        result = unionType(prefixTypes, std::move(object));
+        result = unionOf(prefixTypes, std::move(object));
     }
     return result;
 }
@@ -405,9 +404,9 @@ Type narrowPath(
 
     switch (semantics) {
         case PathSemantics::kFieldPath: {
-            Type leaf = assumeTrue ? std::move(constraint) : complement(std::move(constraint));
+            Type leaf = assumeTrue ? std::move(constraint) : complementOf(std::move(constraint));
             Type docType = documentTypeFromLeaf(path, std::move(leaf));
-            return intersectType(std::move(inputType), std::move(docType));
+            return intersectionOf(std::move(inputType), std::move(docType));
         }
         case PathSemantics::kOther:
             // Not modelled.

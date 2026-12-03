@@ -682,7 +682,7 @@ Type resolvePathType(Type type, PathView path) {
 
 /// Returns the type of a non-array value which holds no array along the dotted 'path' below it.
 Type nonArrayPathType(boost::optional<PathView> path) {
-    Type type = ts::complement(Type(BSONType::array, ts::Extent::kAll));
+    Type type = ts::complementOf(Type(BSONType::array, ts::Extent::kAll));
     if (path) {
         type.setField(path->front(), nonArrayPathType(path->tail()));
     }
@@ -715,10 +715,10 @@ Type getFieldAtPath(Type type, PathView path) {
         if (!type.hasType(BSONType::object)) {
             return Type::missing();
         }
-        const bool hasScalar = !intersectType(type, scalars).isNever();
+        const bool hasScalar = !intersectionOf(type, scalars).isNever();
         type = type.getField(component);
         if (hasScalar) {
-            type = unionType(std::move(type), Type::missing());
+            type = unionOf(std::move(type), Type::missing());
         }
     }
     return type;
@@ -839,7 +839,9 @@ public:
 
     Type getPathType(const PathMatch& pathMatch) const {
         Type docType = getDocumentType(pathMatch, false /*arraynessOnly*/);
-        return Type(ts::getPathType(docType, pathMatch.path).getTypeSet());
+        Type type = ts::getPathType(docType, pathMatch.path);
+        type.clearFields();
+        return type;
     }
 
     /**
@@ -1383,7 +1385,7 @@ private:
             return Type::missing();
         }
         if (!metadata.canFieldBeArray) {
-            return complement(Type::anyArray());
+            return complementOf(Type::anyArray());
         }
         return Type::any();
     }
@@ -1424,11 +1426,11 @@ private:
                 currentType = objectWithField(fieldName, std::move(prefixType));
                 continue;
             }
-            prefixType = unionType(std::move(prefixType), Type::anyObject());
+            prefixType = unionOf(std::move(prefixType), Type::anyObject());
             // The shape + all other non-object types.
-            currentType = unionType(std::move(currentType), complement(Type::anyObject()));
+            currentType = unionOf(std::move(currentType), complementOf(Type::anyObject()));
             // Intersect to keep the currentType's shape and the alternatives from prefixType.
-            currentType = intersectType(std::move(currentType), std::move(prefixType));
+            currentType = intersectionOf(std::move(currentType), std::move(prefixType));
             currentType = objectWithField(fieldName, std::move(currentType));
         }
         return currentType;
@@ -1452,9 +1454,9 @@ private:
                     auto embeddedType = subGraph->_impl->getDocumentType(
                         subGraph->_impl->lookupPath(nullptr, pathMatch.suffix()), arraynessOnly);
                     if (canBeMissing) {
-                        embeddedType = unionType(std::move(embeddedType), Type::missing());
+                        embeddedType = unionOf(std::move(embeddedType), Type::missing());
                     }
-                    fieldType = intersectType(std::move(fieldType), std::move(embeddedType));
+                    fieldType = intersectionOf(std::move(fieldType), std::move(embeddedType));
                 }
                 if (auto* alias = getCollectionAlias(pathMatch.field.fieldId)) {
                     const auto aliasPath = buildDottedPath(*alias);
@@ -1468,9 +1470,8 @@ private:
                     // If 'p' is an array, 'y' can be an array even if 'a.b' is an object.
                     // For 'y.c', fieldType correctly includes the array. Clearing it here would
                     // incorrectly infer 'y.c' as non-array.
-                    fieldType =
-                        intersectType(std::move(fieldType),
-                                      unionType(std::move(aliasPathType), Type::anyArray()));
+                    fieldType = intersectionOf(std::move(fieldType),
+                                               unionOf(std::move(aliasPathType), Type::anyArray()));
                 }
                 break;
             }
@@ -1505,10 +1506,10 @@ private:
         const std::string_view topLevelField = path.front();
         Type rootType = Type::anyObject();
         rootType.setField(topLevelField, getTypeFromSchema(topLevelField));
-        if (!rootType.canPathBeArray(path)) {
+        if (!ts::canPathBeArray(rootType, path)) {
             return rootType;
         }
-        return ts::intersectType(std::move(rootType), getConstraintFromPathArrayness(path));
+        return ts::intersectionOf(std::move(rootType), getConstraintFromPathArrayness(path));
     }
 
     /**

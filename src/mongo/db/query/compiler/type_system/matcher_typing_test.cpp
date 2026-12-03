@@ -195,13 +195,13 @@ TEST(MatcherTypingTest, InputCoveringNonObjectTypeIsRejected) {
     auto expr = parseMatchExpr("{a: 1}");
     ASSERT_TASSERT_CODE(narrowType(allValues(BSONType::string), expr.get(), true), 13459201);
     ASSERT_TASSERT_CODE(
-        narrowType(unionType(Type::anyObject(), allValues(BSONType::array)), expr.get(), true),
+        narrowType(unionOf(Type::anyObject(), allValues(BSONType::array)), expr.get(), true),
         13459201);
 }
 
 TEST(MatcherPathTypingTest, UnsupportedLeafArrayNarrowsNothing) {
     auto input =
-        openObject({{"x", unionType(allValues(BSONType::numberInt), allValues(BSONType::string))}});
+        openObject({{"x", unionOf(allValues(BSONType::numberInt), allValues(BSONType::string))}});
     auto constraint = allValues(BSONType::numberInt);
     for (std::string_view dottedPath : {"x", "x.y"}) {
         auto path = ElementPath(dottedPath, ElementPath::LeafArrayBehavior::kTraverseOmitArray);
@@ -236,7 +236,7 @@ TEST(MatcherPathTypingTest, NarrowPathAddsArraysHoldingMatch) {
 }
 
 TEST(MatcherPathTypingTest, NarrowPathOnNonArrayFieldLeavesOnlyConstraint) {
-    auto input = openObject({{"x", complement(allValues(BSONType::array))}});
+    auto input = openObject({{"x", complementOf(allValues(BSONType::array))}});
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("x"), allValues(BSONType::numberInt), true)
                   .toDebugString(),
               "{x: int, ...}");
@@ -250,7 +250,7 @@ TEST(MatcherPathTypingTest, NegatedNarrowPathKeepsArraysHoldingNoMatch) {
 }
 
 TEST(MatcherPathTypingTest, NegatedNarrowPathOnNonArrayFieldRemovesConstraintAndArrays) {
-    auto input = openObject({{"x", complement(allValues(BSONType::array))}});
+    auto input = openObject({{"x", complementOf(allValues(BSONType::array))}});
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("x"), allValues(BSONType::numberInt), false)
                   .toDebugString(),
               "{x: ~(int|array), ...}");
@@ -289,7 +289,7 @@ TEST(MatcherPathTypingTest, NarrowPathToNeverLeavesNoDocument) {
 }
 
 TEST(MatcherPathTypingTest, NarrowPathToMissingOrValueAddsArrays) {
-    auto constraint = unionType(Type::missing(), allValues(BSONType::numberInt));
+    auto constraint = unionOf(Type::missing(), allValues(BSONType::numberInt));
     ASSERT_EQ(matcher::narrowPath(Type::anyObject(), traversedPath("x"), constraint, true)
                   .toDebugString(),
               "{x: missing|int|array(S), ...}");
@@ -357,7 +357,7 @@ TEST(MatcherPathTypingTest, NegatedNarrowDottedPathKeepsScalarsOnPrefix) {
 TEST(MatcherPathTypingTest, NarrowDottedPathToMissingKeepsScalarsOnPrefix) {
     // This is the same as narrowing {'a.b': null}, which matches any document where 'a' is a
     // scalar value.
-    auto constraint = unionType(Type::missing(), allValues(BSONType::null));
+    auto constraint = unionOf(Type::missing(), allValues(BSONType::null));
     // The array on 'a' can't be e.g. [{b: 1}]. Hence only a subset of arrays is covered.
     ASSERT_EQ(matcher::narrowPath(Type::anyObject(), traversedPath("a.b"), constraint, true)
                   .toDebugString(),
@@ -373,7 +373,7 @@ TEST(MatcherPathTypingTest, NarrowDottedPathOnScalarPrefixLeavesNoDocument) {
 
 TEST(MatcherPathTypingTest, NarrowDottedPathToMissingOnScalarPrefixKeepsTheOriginalType) {
     auto input = openObject({{"a", allValues(BSONType::numberInt)}});
-    auto constraint = unionType(Type::missing(), allValues(BSONType::null));
+    auto constraint = unionOf(Type::missing(), allValues(BSONType::null));
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("a.b"), constraint, true).toDebugString(),
               "{a: int, ...}");
 }
@@ -388,7 +388,7 @@ TEST(MatcherPathTypingTest, NegatedNarrowDottedPathOnScalarPrefixKeepsTheOrigina
 
 TEST(MatcherPathTypingTest, NegatedNarrowDottedPathToMissingOnScalarPrefixLeavesNoDocument) {
     auto input = openObject({{"a", allValues(BSONType::numberInt)}});
-    auto constraint = unionType(Type::missing(), allValues(BSONType::null));
+    auto constraint = unionOf(Type::missing(), allValues(BSONType::null));
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("a.b"), constraint, false).toDebugString(),
               "never");
 }
@@ -398,13 +398,13 @@ TEST(MatcherPathTypingTest, NarrowDottedPathOnMissingPrefix) {
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("a.b"), allValues(BSONType::numberInt), true)
                   .toDebugString(),
               "never");
-    auto constraint = unionType(Type::missing(), allValues(BSONType::null));
+    auto constraint = unionOf(Type::missing(), allValues(BSONType::null));
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("a.b"), constraint, true).toDebugString(),
               "{}");
 }
 
 TEST(MatcherPathTypingTest, NarrowDottedPathOnNonArrayPrefixLeavesOnlyObjects) {
-    auto input = openObject({{"a", complement(Type::anyArray())}});
+    auto input = openObject({{"a", complementOf(Type::anyArray())}});
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("a.b"), allValues(BSONType::numberInt), true)
                   .toDebugString(),
               "{a: {b: int|array(S), ...}, ...}");
@@ -429,7 +429,7 @@ TEST(MatcherPathTypingTest, NarrowDottedPathOnClosedPrefix) {
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("a.b"), allValues(BSONType::numberInt), true)
                   .toDebugString(),
               "never");
-    auto constraint = unionType(Type::missing(), allValues(BSONType::null));
+    auto constraint = unionOf(Type::missing(), allValues(BSONType::null));
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("a.b"), constraint, true).toDebugString(),
               "{a: {}, ...}");
 }
@@ -441,11 +441,11 @@ TEST(MatcherPathTypingTest, NarrowPathAdmitsEveryDocumentTheTraversalLeavesPossi
         allValues(BSONType::numberInt),
         allValues(BSONType::null),
         Type::missing(),
-        unionType(Type::missing(), allValues(BSONType::null)),
+        unionOf(Type::missing(), allValues(BSONType::null)),
         Type::anyArray(),
         Type::anyObject(),
-        unionType(allValues(BSONType::numberInt), Type::anyArray()),
-        complement(Type::missing()),
+        unionOf(allValues(BSONType::numberInt), Type::anyArray()),
+        complementOf(Type::missing()),
         Type::any(),
     };
     for (bool legacyNullSemantics : {true, false}) {
@@ -489,7 +489,7 @@ TEST(MatcherPathTypingTest, NarrowPathOnNonObjectType) {
 }
 
 TEST(MatcherPathTypingTest, NarrowPathOnObjectOrNonObjectTypeKeepsOnlyObjects) {
-    auto input = unionType(Type::anyObject(), allValues(BSONType::string));
+    auto input = unionOf(Type::anyObject(), allValues(BSONType::string));
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("x"), allValues(BSONType::numberInt), true)
                   .toDebugString(),
               "{x: int|array(S), ...}");
@@ -497,15 +497,15 @@ TEST(MatcherPathTypingTest, NarrowPathOnObjectOrNonObjectTypeKeepsOnlyObjects) {
 
 TEST(MatcherPathTypingTest, NarrowPathToNumberSetKeepsOnlyOverlappingNumericType) {
     auto input = openObject(
-        {{"x", unionType(allValues(BSONType::numberDouble), allValues(BSONType::string))}});
-    auto numbers = Type(TypeSet::numericTypes(Extent::kAll));
+        {{"x", unionOf(allValues(BSONType::numberDouble), allValues(BSONType::string))}});
+    auto numbers = Type::anyNumber();
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("x"), numbers, true).toDebugString(),
               "{x: double, ...}");
 }
 
 TEST(MatcherPathTypingTest, NegatedNarrowPathToNumberSetLeavesNoDocumentForNumericField) {
     auto input = openObject({{"x", allValues(BSONType::numberLong)}});
-    auto numbers = Type(TypeSet::numericTypes(Extent::kAll));
+    auto numbers = Type::anyNumber();
     ASSERT_EQ(matcher::narrowPath(input, traversedPath("x"), numbers, false).toDebugString(),
               "never");
 }
@@ -540,7 +540,7 @@ TEST(MatcherPathTypingTest, NegatedNarrowPathWithoutLeafTraversalToArrayRemovesW
 }
 
 TEST(MatcherPathTypingTest, NarrowPathWithoutLeafTraversalToMissingOrValueAddsNoArrays) {
-    auto constraint = unionType(Type::missing(), allValues(BSONType::numberInt));
+    auto constraint = unionOf(Type::missing(), allValues(BSONType::numberInt));
     ASSERT_EQ(matcher::narrowPath(Type::anyObject(), noLeafTraversalPath("x"), constraint, true)
                   .toDebugString(),
               "{x: missing|int, ...}");
@@ -554,7 +554,7 @@ TEST(MatcherPathTypingTest, NarrowPathWithoutLeafTraversalToNeverLeavesNoDocumen
 
 TEST(MatcherPathTypingTest, NarrowPathWithoutLeafTraversalDropsArrayFromField) {
     auto input =
-        openObject({{"x", unionType(allValues(BSONType::numberInt), allValues(BSONType::array))}});
+        openObject({{"x", unionOf(allValues(BSONType::numberInt), allValues(BSONType::array))}});
     ASSERT_EQ(
         matcher::narrowPath(input, noLeafTraversalPath("x"), allValues(BSONType::numberInt), true)
             .toDebugString(),
@@ -571,7 +571,7 @@ TEST(MatcherPathTypingTest, NarrowPathWithoutLeafTraversalOnArrayFieldLeavesNoDo
 
 TEST(MatcherPathTypingTest, NegatedNarrowPathWithoutLeafTraversalKeepsArrayField) {
     auto input =
-        openObject({{"x", unionType(allValues(BSONType::numberInt), allValues(BSONType::array))}});
+        openObject({{"x", unionOf(allValues(BSONType::numberInt), allValues(BSONType::array))}});
     ASSERT_EQ(
         matcher::narrowPath(input, noLeafTraversalPath("x"), allValues(BSONType::numberInt), false)
             .toDebugString(),
@@ -610,8 +610,8 @@ TEST(MatcherPathTypingTest, NarrowPathWithoutLeafTraversalToMissingOnPresentFiel
 
 TEST(MatcherPathTypingTest, NarrowPathWithoutLeafTraversalToNumberSetKeepsOnlyOverlappingType) {
     auto input = openObject(
-        {{"x", unionType(allValues(BSONType::numberDouble), allValues(BSONType::string))}});
-    auto numbers = Type(TypeSet::numericTypes(Extent::kAll));
+        {{"x", unionOf(allValues(BSONType::numberDouble), allValues(BSONType::string))}});
+    auto numbers = Type::anyNumber();
     ASSERT_EQ(matcher::narrowPath(input, noLeafTraversalPath("x"), numbers, true).toDebugString(),
               "{x: double, ...}");
 }
@@ -623,7 +623,7 @@ TEST(MatcherTypingTest, TypeNarrowsFieldToTypeOrArrayHoldingIt) {
 
 TEST(MatcherTypingTest, TypeNarrowsNonArrayFieldToTypeAlone) {
     ASSERT_EQ(narrowedDebugString("{x: {$type: 'number'}}",
-                                  openObject({{"x", complement(allValues(BSONType::array))}})),
+                                  openObject({{"x", complementOf(allValues(BSONType::array))}})),
               "{x: number, ...}");
 }
 
@@ -634,7 +634,7 @@ TEST(MatcherTypingTest, NegatedTypeRemovesTypeButLeavesArrays) {
 
 TEST(MatcherTypingTest, NegatedTypeOnNonArrayFieldRemovesTypeAndArrays) {
     ASSERT_EQ(narrowedDebugString("{x: {$not: {$type: 'number'}}}",
-                                  openObject({{"x", complement(allValues(BSONType::array))}})),
+                                  openObject({{"x", complementOf(allValues(BSONType::array))}})),
               "{x: ~(number|array), ...}");
 }
 
@@ -715,14 +715,12 @@ TEST(MatcherTypingTest, TypeNumberOnIntInputFieldKeepsInt) {
 }
 
 TEST(MatcherTypingTest, TypeIntOnNumericInputFieldNarrowsToInt) {
-    ASSERT_EQ(narrowedDebugString("{x: {$type: 'int'}}",
-                                  openObject({{"x", Type(TypeSet::numericTypes(Extent::kAll))}})),
+    ASSERT_EQ(narrowedDebugString("{x: {$type: 'int'}}", openObject({{"x", Type::anyNumber()}})),
               "{x: int, ...}");
 }
 
 TEST(MatcherTypingTest, TypeIntOnArrayCapableInputFieldKeepsArraysHoldingMatch) {
-    const Type input = openObject(
-        {{"x", unionType(Type(TypeSet::numericTypes(Extent::kAll)), allValues(BSONType::array))}});
+    const Type input = openObject({{"x", unionOf(Type::anyNumber(), allValues(BSONType::array))}});
     ASSERT_EQ(narrowedDebugString("{x: {$type: 'int'}}", input), "{x: int|array(S), ...}");
 }
 
@@ -1001,7 +999,7 @@ TEST(MatcherTypingTest, AndOfDisjointChildrenNarrowsToArraysHoldingBoth) {
 
 TEST(MatcherTypingTest, AndOfDisjointChildrenLeavesNoDocumentForNonArrayField) {
     // Same as above case, but if 'x' is already known to be non-array!
-    auto input = openObject({{"x", complement(allValues(BSONType::array))}});
+    auto input = openObject({{"x", complementOf(allValues(BSONType::array))}});
     auto predicate =
         "{$and: [{x: {$type: 'number'}}, "
         "        {x: {$type: 'string'}}]}";
@@ -1194,7 +1192,7 @@ TEST(MatcherTypingTest, OrWithAlwaysFalseChildNarrowsByOtherChild) {
 
 TEST(MatcherTypingTest, OrKeepsTheFieldsNoChildConstrains) {
     auto input = openObject(
-        {{"x", complement(allValues(BSONType::array))}, {"y", allValues(BSONType::numberInt)}});
+        {{"x", complementOf(allValues(BSONType::array))}, {"y", allValues(BSONType::numberInt)}});
     auto predicate =
         "{$or: [{x: {$type: 'number'}}, "
         "       {x: {$type: 'string'}}]}";
@@ -1207,7 +1205,7 @@ TEST(MatcherTypingTest, OrKeepsTheFieldsNoChildConstrains) {
 }
 
 TEST(MatcherTypingTest, OrKeepsOnlySatisfiableChildren) {
-    auto input = openObject({{"x", complement(allValues(BSONType::array))}});
+    auto input = openObject({{"x", complementOf(allValues(BSONType::array))}});
     auto predicate =
         "{$or: [{$and: [{x: {$type: 'number'}}, "
         "               {x: {$type: 'string'}}]}, "
@@ -1621,7 +1619,7 @@ TEST(MatcherTypingTest, NotExistsFalseNarrowsLeaf) {
 }
 
 TEST(MatcherTypingTest, ExistsTrueRemovesMissingFromKnownField) {
-    auto input = openObject({{"x", unionType(Type::missing(), allValues(BSONType::numberInt))}});
+    auto input = openObject({{"x", unionOf(Type::missing(), allValues(BSONType::numberInt))}});
     auto predicate = "{x: {$exists: true}}";
     auto expected = "{x: int, ...}";
     ASSERT_TRUE(matches(predicate, "{x: 1}"));
@@ -1630,7 +1628,7 @@ TEST(MatcherTypingTest, ExistsTrueRemovesMissingFromKnownField) {
 }
 
 TEST(MatcherTypingTest, ExistsFalseKeepsOnlyMissingOfKnownField) {
-    auto input = openObject({{"x", unionType(Type::missing(), allValues(BSONType::numberInt))}});
+    auto input = openObject({{"x", unionOf(Type::missing(), allValues(BSONType::numberInt))}});
     auto predicate = "{x: {$exists: false}}";
     auto expected = "{x: missing, ...}";
     ASSERT_FALSE(matches(predicate, "{x: 1}"));
@@ -1718,7 +1716,7 @@ TEST(MatcherTypingTest, ExprMatchExpressionNarrowing) {
 TEST(MatcherTypingTest, NorOfFieldEqualityKeepsPossibleDocuments) {
     auto input =
         openObject({{"a", allValues(BSONType::null)},
-                    {"b", unionType(allValues(BSONType::null), allValues(BSONType::numberInt))}});
+                    {"b", unionOf(allValues(BSONType::null), allValues(BSONType::numberInt))}});
     const std::string predicate = "{$nor: [{$expr: {$eq: ['$a', '$b']}}]}";
     ASSERT_TRUE(matches(predicate, "{a: null, b: 5}"));
     ASSERT_EQ(narrowedDebugString(predicate, input), "{a: null, b: int, ...}");

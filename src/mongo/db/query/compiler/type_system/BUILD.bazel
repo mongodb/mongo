@@ -17,6 +17,7 @@ mongo_cc_library(
         "path_filter.cpp",
         "transformation_typing.cpp",
         "type.cpp",
+        "type_set.cpp",
     ],
     deps = [
         "//src/mongo:base",

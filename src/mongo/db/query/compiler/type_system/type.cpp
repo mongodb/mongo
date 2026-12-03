@@ -10,8 +10,6 @@
 #include "mongo/util/str_escape.h"
 
 #include <algorithm>
-#include <array>
-#include <bit>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -21,194 +19,14 @@
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
 namespace mongo::pipeline::type_system {
+
+using TypeSet = detail::TypeSet;
+
 namespace {
-
-using detail::TypeMask;
-
-/**
- * Bitmask of 'type', one bit per type.
- */
-constexpr TypeMask typeMask(BSONType type) {
-    switch (type) {
-        case BSONType::minKey:
-            return TypeMask{1} << 0;
-        case BSONType::eoo:
-            return TypeMask{1} << 1;
-        case BSONType::numberDouble:
-            return TypeMask{1} << 2;
-        case BSONType::string:
-            return TypeMask{1} << 3;
-        case BSONType::object:
-            return TypeMask{1} << 4;
-        case BSONType::array:
-            return TypeMask{1} << 5;
-        case BSONType::binData:
-            return TypeMask{1} << 6;
-        case BSONType::undefined:
-            return TypeMask{1} << 7;
-        case BSONType::oid:
-            return TypeMask{1} << 8;
-        case BSONType::boolean:
-            return TypeMask{1} << 9;
-        case BSONType::date:
-            return TypeMask{1} << 10;
-        case BSONType::null:
-            return TypeMask{1} << 11;
-        case BSONType::regEx:
-            return TypeMask{1} << 12;
-        case BSONType::dbRef:
-            return TypeMask{1} << 13;
-        case BSONType::code:
-            return TypeMask{1} << 14;
-        case BSONType::symbol:
-            return TypeMask{1} << 15;
-        case BSONType::codeWScope:
-            return TypeMask{1} << 16;
-        case BSONType::numberInt:
-            return TypeMask{1} << 17;
-        case BSONType::timestamp:
-            return TypeMask{1} << 18;
-        case BSONType::numberLong:
-            return TypeMask{1} << 19;
-        case BSONType::numberDecimal:
-            return TypeMask{1} << 20;
-        case BSONType::maxKey:
-            return TypeMask{1} << 21;
-    }
-    MONGO_UNREACHABLE;
-}
-
-template <typename It>
-constexpr TypeMask typeMask(It first, It last) {
-    TypeMask mask = 0;
-    for (; first != last; ++first) {
-        mask |= typeMask(*first);
-    }
-    return mask;
-}
-
-/// All BSONTypes.
-constexpr std::array kAllTypes{
-    BSONType::minKey,        BSONType::eoo,       BSONType::numberDouble, BSONType::string,
-    BSONType::object,        BSONType::array,     BSONType::binData,      BSONType::undefined,
-    BSONType::oid,           BSONType::boolean,   BSONType::date,         BSONType::null,
-    BSONType::regEx,         BSONType::dbRef,     BSONType::code,         BSONType::symbol,
-    BSONType::codeWScope,    BSONType::numberInt, BSONType::timestamp,    BSONType::numberLong,
-    BSONType::numberDecimal, BSONType::maxKey};
-
-constexpr std::int8_t kCanonicalTypeMin = canonicalizeBSONTypeUnsafeLookup(BSONType::minKey);
-constexpr std::int8_t kCanonicalTypeMax = canonicalizeBSONTypeUnsafeLookup(BSONType::maxKey);
-
-constexpr auto kCanonicalClassMasks = [] {
-    std::array<TypeMask, kCanonicalTypeMax - kCanonicalTypeMin + 1> masks{};
-    for (BSONType type : kAllTypes) {
-        const std::int8_t canonical = canonicalizeBSONTypeUnsafeLookup(type);
-        masks[canonical - kCanonicalTypeMin] |= typeMask(type);
-    }
-    return masks;
-}();
-
-constexpr auto kLessCanonicalClassMasks = [] {
-    std::array<TypeMask, kCanonicalClassMasks.size()> masks{};
-    TypeMask lowerTypes = 0;
-    for (size_t i = 0; i < masks.size(); ++i) {
-        masks[i] = lowerTypes;
-        lowerTypes |= kCanonicalClassMasks[i];
-    }
-    return masks;
-}();
-
-/// A bitmask containing all BSONTypes.
-constexpr TypeMask kAllTypesMask = typeMask(kAllTypes.begin(), kAllTypes.end());
-
-/// Singleton types hold only one value.
-constexpr std::array kSingletonTypes{
-    BSONType::minKey, BSONType::eoo, BSONType::undefined, BSONType::null, BSONType::maxKey};
-
-/// A bitmask containing all singleton types.
-constexpr TypeMask kSingletonTypesMask = typeMask(kSingletonTypes.begin(), kSingletonTypes.end());
-
-/// The types the 'number' alias stands for.
-constexpr std::array kNumericTypes{
-    BSONType::numberDouble, BSONType::numberInt, BSONType::numberLong, BSONType::numberDecimal};
-
-/// A bitmask containing all types in the 'number' alias.
-constexpr TypeMask kNumericTypesMask = typeMask(kNumericTypes.begin(), kNumericTypes.end());
-
-/// Every type in the order for printing, which is based on BSON sort order.
-constexpr std::array kTypesInPrintOrder{
-    BSONType::minKey,       BSONType::eoo,       BSONType::undefined,  BSONType::null,
-    BSONType::numberDouble, BSONType::numberInt, BSONType::numberLong, BSONType::numberDecimal,
-    BSONType::string,       BSONType::symbol,    BSONType::object,     BSONType::array,
-    BSONType::binData,      BSONType::oid,       BSONType::boolean,    BSONType::date,
-    BSONType::timestamp,    BSONType::regEx,     BSONType::dbRef,      BSONType::code,
-    BSONType::codeWScope,   BSONType::maxKey,
-};
-
-/**
- * Returns true if the numeric types are covered in full as the 'number' alias covers them,
- * which is when the alias can stand for all of them.
- */
-bool canCollapseNumbers(const TypeSet& typeSet) {
-    const TypeSet allNumbers = TypeSet::numericTypes(Extent::kAll);
-    const TypeSet numbers = intersectType(typeSet, allNumbers);
-    return numbers == allNumbers || numbers == TypeSet::numericTypes(Extent::kSubset);
-}
-
-/// Returns true if 'type' is one of the types the 'number' alias stands for.
-bool isNumericType(BSONType type) {
-    return typeMask(type) & kNumericTypesMask;
-}
 
 /// Returns 'typeSet' with 'type' removed.
 TypeSet withoutType(TypeSet typeSet, BSONType type) {
-    return intersectType(typeSet, complement(TypeSet(type, Extent::kAll)));
-}
-
-/**
- * Renders the types of 'typeSet' as a '|'-separated union in BSON sort order, suffixing the
- * ones covered only as a subset.
- * 'objectRendering' stands in for the object type.
- */
-std::string renderUnion(const TypeSet& typeSet, const std::string& objectRendering = {}) {
-    const bool collapseNumbers = canCollapseNumbers(typeSet);
-    bool numberRendered = false;
-    std::string rendered;
-    for (auto type : kTypesInPrintOrder) {
-        if (!typeSet.hasType(type)) {
-            continue;
-        }
-        std::string_view name = typeName(type);
-        if (isNumericType(type) && collapseNumbers) {
-            // The 'number' alias stands for all four numeric types, so it is rendered once.
-            if (numberRendered) {
-                continue;
-            }
-            numberRendered = true;
-            name = "number";
-        }
-        if (!rendered.empty()) {
-            rendered += "|";
-        }
-        if (type == BSONType::object && !objectRendering.empty()) {
-            rendered += objectRendering;
-            continue;
-        }
-        rendered += name;
-        if (isSubset(typeSet.getExtent(type))) {
-            rendered += "(S)";
-        }
-    }
-    return rendered;
-}
-
-/// Renders 'typeSet' as the negation of the types it does not cover, such as '~(null|array)'.
-std::string renderNegation(const TypeSet& typeSet) {
-    const std::string negatedUnion = renderUnion(complement(typeSet));
-    if (negatedUnion.find('|') == std::string::npos) {
-        return fmt::format("~{}", negatedUnion);
-    }
-    return fmt::format("~({})", negatedUnion);
+    return intersectionOf(typeSet, complementOf(TypeSet(type, Extent::kAll)));
 }
 
 /// Returns the type of unset fields (any or missing).
@@ -320,112 +138,6 @@ std::string renderShape(const detail::Shape& shape) {
 
 }  // namespace
 
-TypeSet::TypeSet(TypeMask types, TypeMask subsetTypes)
-    : _types(types),
-      // Singleton types are always Extent::kAll.
-      _subsetTypes(subsetTypes & ~kSingletonTypesMask) {
-    // A type not in the set cannot be covered as a subset.
-    dassert((_subsetTypes & ~_types) == 0);
-    // Other bits should not be used.
-    dassert((_types & ~kAllTypesMask) == 0);
-}
-
-TypeSet::TypeSet(BSONType type, Extent extent)
-    : TypeSet(typeMask(type), isSubset(extent) ? typeMask(type) : 0) {}
-
-TypeSet TypeSet::any() {
-    return TypeSet(kAllTypesMask, 0);
-}
-
-TypeSet TypeSet::never() {
-    return TypeSet(0, 0);
-}
-
-TypeSet TypeSet::fromValue(const Value& value) {
-    return TypeSet(value.getType(), Extent::kSubset);
-}
-
-TypeSet TypeSet::fromMatcherTypeSet(const MatcherTypeSet& matcherTypeSet) {
-    // The 'number' alias is stored separately in MatcherTypeSet.
-    TypeMask types = matcherTypeSet.allNumbers ? kNumericTypesMask : 0;
-    types |= typeMask(matcherTypeSet.bsonTypes.begin(), matcherTypeSet.bsonTypes.end());
-    return TypeSet(types, 0);
-}
-
-TypeSet TypeSet::numericTypes(Extent extent) {
-    return TypeSet(kNumericTypesMask, isSubset(extent) ? kNumericTypesMask : 0);
-}
-
-bool TypeSet::hasType(BSONType type) const {
-    return (_types & typeMask(type));
-}
-
-bool TypeSet::hasOnlyType(BSONType type) const {
-    return _types == typeMask(type);
-}
-
-bool TypeSet::isSingletonType() const {
-    return std::popcount(_types) == 1 && (_types & kSingletonTypesMask) != 0;
-}
-
-bool TypeSet::isNever() const {
-    return _types == 0;
-}
-
-Extent TypeSet::getExtent(BSONType type) const {
-    return (_subsetTypes & typeMask(type)) ? Extent::kSubset : Extent::kAll;
-}
-
-Extent TypeSet::getExtent() const {
-    return _subsetTypes ? Extent::kSubset : Extent::kAll;
-}
-
-std::string TypeSet::toDebugString() const {
-    if (*this == any()) {
-        return "any";
-    }
-    if (*this == never()) {
-        return "never";
-    }
-
-    // The complement of the union of the types that are not covered may be a shorter string.
-    // This will happen generally when more types are included than excluded.
-    // Since the four numeric types print as 'number' it is easier to produce this string and
-    // compare the length than to try to count how many types will be rendered.
-    const std::string negative = renderNegation(*this);
-
-    const std::string positive = renderUnion(*this);
-    return negative.size() < positive.size() ? negative : positive;
-}
-
-TypeMask TypeSet::extentAllTypes() const {
-    return _types & ~_subsetTypes;
-}
-
-TypeSet unionType(TypeSet lhs, TypeSet rhs) {
-    TypeMask types = lhs._types | rhs._types;
-    // A type covered in full on either side stays covered in full.
-    TypeMask all = lhs.extentAllTypes() | rhs.extentAllTypes();
-    // All other types as subsets.
-    TypeMask subset = (lhs._subsetTypes | rhs._subsetTypes) & ~all;
-    return TypeSet(types, subset);
-}
-
-TypeSet intersectType(TypeSet lhs, TypeSet rhs) {
-    TypeMask types = lhs._types & rhs._types;
-    // A type covered only in subset on either side remains subset,
-    // and types not covered on either side are dropped.
-    TypeMask subsets = (lhs._subsetTypes | rhs._subsetTypes) & types;
-    return TypeSet(types, subsets);
-}
-
-TypeSet complement(TypeSet typeSet) {
-    // The complement of a type covered as subset is also a subset of the same type.
-    // Types covered in full are cleared, and types not covered become covered in full.
-    TypeMask types = (typeSet._subsetTypes | ~typeSet._types) & kAllTypesMask;
-    return TypeSet(types, typeSet._subsetTypes);
-}
-
 Type::Type(BSONType type, Extent extent) : Type(TypeSet(type, extent)) {}
 
 // A default shape leaves every object covered, so there is no extent to narrow here.
@@ -440,7 +152,7 @@ Type::Type(TypeSet typeSet, detail::Shape shape) : _typeSet(typeSet), _shape(std
             "Type should include object when a shape is specified",
             _typeSet.hasType(BSONType::object));
     // If we have a shape, we only represent a subset of all objects.
-    _typeSet = intersectType(typeSet, complement(TypeSet(BSONType::object, Extent::kSubset)));
+    _typeSet = intersectionOf(typeSet, complementOf(TypeSet(BSONType::object, Extent::kSubset)));
 }
 
 Type Type::any() {
@@ -476,7 +188,19 @@ Type Type::someArray() {
 }
 
 Type Type::anyScalar() {
-    return complement(unionType(Type::anyObject(), Type::anyArray()));
+    return complementOf(unionOf(Type::anyObject(), Type::anyArray()));
+}
+
+Type Type::anyNumber() {
+    return numbers(Extent::kAll);
+}
+
+Type Type::someNumber() {
+    return numbers(Extent::kSubset);
+}
+
+Type Type::numbers(Extent extent) {
+    return Type(TypeSet::numbers(extent));
 }
 
 Type Type::fromValue(const Value& value) {
@@ -514,7 +238,7 @@ Type Type::object(const StringMap<Type>& fields, Open open) {
     return Type(TypeSet(BSONType::object, Extent::kSubset), std::move(shape));
 }
 
-TypeSet Type::getTypeSet() const {
+TypeSet Type::getTypeSet_forTest() const {
     return _typeSet;
 }
 
@@ -535,7 +259,7 @@ bool Type::isSingletonType() const {
 }
 
 bool Type::intersects(const Type& other) const {
-    return !intersectType(*this, other).isNever();
+    return !intersectionOf(*this, other).isNever();
 }
 
 bool Type::isNever() const {
@@ -581,8 +305,8 @@ Type Type::getField(std::string_view fieldName) const {
     return getFieldType(_shape, fieldName);
 }
 
-bool Type::canPathBeArray(PathView path) const {
-    Type current = *this;
+bool canPathBeArray(const Type& type, PathView path) {
+    Type current = type;
     for (std::string_view component : path.components()) {
         if (current.hasType(BSONType::array)) {
             return true;
@@ -606,7 +330,7 @@ Type getPathType(const Type& type, PathView path) {
         bool canBeScalar = current.intersects(Type::anyScalar());
         current = canBeObject ? current.getField(component) : Type::never();
         if (canBeScalar) {
-            current = unionType(std::move(current), Type::missing());
+            current = unionOf(std::move(current), Type::missing());
         }
     }
     return current.hasType(BSONType::array) ? Type::any() : current;
@@ -625,6 +349,10 @@ void Type::setField(std::string_view fieldName, Type fieldType) {
     *this = Type(_typeSet, std::move(_shape));
 }
 
+void Type::clearFields() {
+    *this = Type(_typeSet);
+}
+
 bool Type::operator==(const Type& other) const {
     return _typeSet == other._typeSet && _shape == other._shape;
 }
@@ -640,8 +368,8 @@ std::string Type::toDebugString() const {
     return negative.size() < positive.size() ? negative : positive;
 }
 
-Type unionType(Type lhs, Type rhs) {
-    auto typeSet = unionType(lhs._typeSet, rhs._typeSet);
+Type unionOf(Type lhs, Type rhs) {
+    auto typeSet = unionOf(lhs._typeSet, rhs._typeSet);
     const bool lhsHasObject = lhs._typeSet.hasType(BSONType::object);
     const bool rhsHasObject = rhs._typeSet.hasType(BSONType::object);
     if (!lhsHasObject && !rhsHasObject) {
@@ -670,13 +398,13 @@ Type unionType(Type lhs, Type rhs) {
                               std::move(rhs._shape),
                               open,
                               [](Type lhsField, Type rhsField) {
-                                  return unionType(std::move(lhsField), std::move(rhsField));
+                                  return unionOf(std::move(lhsField), std::move(rhsField));
                               });
     return Type(typeSet, std::move(merged));
 }
 
-Type intersectType(Type lhs, Type rhs) {
-    auto typeSet = intersectType(lhs._typeSet, rhs._typeSet);
+Type intersectionOf(Type lhs, Type rhs) {
+    auto typeSet = intersectionOf(lhs._typeSet, rhs._typeSet);
     if (!typeSet.hasType(BSONType::object)) {
         return Type(typeSet);
     }
@@ -699,74 +427,23 @@ Type intersectType(Type lhs, Type rhs) {
                               std::move(rhs._shape),
                               open,
                               [](Type lhsField, Type rhsField) {
-                                  return intersectType(std::move(lhsField), std::move(rhsField));
+                                  return intersectionOf(std::move(lhsField), std::move(rhsField));
                               });
     return Type(typeSet, std::move(merged));
 }
 
-Type complement(Type type) {
+Type complementOf(Type type) {
     // We cannot represent the complement of a shape. If we have a shape, the object type is already
     // 'kSubset', so the complement will also have object(S).
-    return Type(complement(type._typeSet));
+    return Type(complementOf(type._typeSet));
 }
 
-Type narrowField(Type input, std::string_view fieldName, Type fieldType) {
-    tassert(13459105,
-            "Type should include object to be able to modify a field",
-            input.hasType(BSONType::object));
-    // Handing the field over to the intersection, rather than reading a copy of it, is what lets an
-    // owned nested shape be narrowed without being copied.
-    bool hasNeverField = false;
-    input._shape.fields.update(fieldName, impliedType(input._shape.open), [&](Type current) {
-        Type narrowed = intersectType(std::move(current), std::move(fieldType));
-        hasNeverField = narrowed == Type::never();
-        return narrowed;
-    });
-    if (hasNeverField) {
-        clearShape(input._typeSet, input._shape);
-    }
-    return Type(input._typeSet, std::move(input._shape));
+Type equalityConstraintType(Type type) {
+    return Type(equalityConstraintType(type._typeSet));
 }
 
-TypeSet sameCanonicalClass(BSONType type) {
-    const auto canonical = canonicalizeBSONType(type);
-    const TypeMask types = kCanonicalClassMasks[canonical - kCanonicalTypeMin];
-    return TypeSet(types, types);
+Type orderingConstraintType(Type bound, bool less, bool inclusive) {
+    return Type(orderingConstraintType(bound._typeSet, less, inclusive));
 }
 
-TypeSet sameCanonicalClasses(TypeSet types) {
-    if (types == TypeSet::any()) {
-        return types;
-    }
-    TypeSet result = TypeSet::never();
-    for (BSONType type : kAllTypes) {
-        if (types.hasType(type)) {
-            result = unionType(std::move(result), sameCanonicalClass(type));
-        }
-    }
-    return result;
-}
-
-TypeSet orderedComparisonTypes(TypeSet bound, bool less, bool inclusive) {
-    TypeSet result = TypeSet::never();
-    for (BSONType type : kAllTypes) {
-        if (!bound.hasType(type)) {
-            continue;
-        }
-
-        const auto index = canonicalizeBSONType(type) - kCanonicalTypeMin;
-        const TypeMask classMask = kCanonicalClassMasks[index];
-        const TypeMask lowerMask = kLessCanonicalClassMasks[index];
-        const bool includeSingletons = less ? inclusive : !inclusive;
-        const TypeMask boundaryMask =
-            includeSingletons ? classMask : classMask & ~kSingletonTypesMask;
-        TypeSet lowerOrEqual(lowerMask | boundaryMask, boundaryMask);
-
-        // For number|string, a > bound can hold for numbers when bound is a number.
-        // Complement each bound separately: complementing their union would exclude those numbers.
-        result = unionType(std::move(result),
-                           less ? std::move(lowerOrEqual) : complement(std::move(lowerOrEqual)));
-    }
-    return result;
-}
 }  // namespace mongo::pipeline::type_system

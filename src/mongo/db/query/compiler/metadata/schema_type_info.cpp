@@ -21,7 +21,7 @@ void SchemaTypeInfo::populateFromValidator(const MatchExpression* validator) {
 }
 
 bool SchemaTypeInfo::canPathBeArray(PathView path) const {
-    return _rootType.canPathBeArray(path);
+    return pipeline::type_system::canPathBeArray(_rootType, path);
 }
 
 Type SchemaTypeInfo::getPathType(PathView path) const {

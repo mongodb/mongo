@@ -15,6 +15,13 @@ namespace mongo::pipeline::type_system {
  * A FieldPathExpression returns the type of the path, when evaluated on the document 'inputType'.
  * A CompareExpression of type $eq always evaluates to a boolean, regardless of the input.
  * A ExpressionConstant always evaluates to the type of its constant value.
+ *
+ * Examples:
+ * - getOutputType({a: int, ...}, '$a') -> int
+ * - getOutputType({a: int, ...}, '$a.b') -> missing
+ * - getOutputType(object, {$const: 5}) -> int(S)
+ * - getOutputType(object, {$const: null}) -> null
+ * - getOutputType(object, {$and: []}) -> bool(S)
  */
 Type getOutputType(const Type& inputType, const Expression* expr);
 
@@ -27,6 +34,14 @@ Type getOutputType(const Type& inputType, const Expression* expr);
  * is an object type too, or 'never' when the predicate cannot be satisfied by any document.
  * An expression like {$eq: ['$a', 1]} which is known to evaluate to 'assumeTrue' can narrow the
  * type of the field 'a' in the document 'inputType'.
+ *
+ * Examples:
+ * - narrowType(object, {$eq: ['$a.b', 1]}, true)
+ *      -> {a: {b: number(S), ...}, ...}
+ * - narrowType({a: string, ...}, {$eq: ['$a', 1]}, true)
+ *      -> never
+ * - narrowType(object, {$eq: ['$a.b', 1]}, false)
+ *      -> object
  */
 Type narrowType(Type inputType,
                 const Expression* expr,

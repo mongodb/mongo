@@ -32,7 +32,7 @@ Type closedObject(const StringMap<Type>& fields) {
 }
 
 Type numbers(Extent extent) {
-    return Type(TypeSet::numericTypes(extent));
+    return Type::numbers(extent);
 }
 
 std::vector<Value> scalarRepresentatives() {

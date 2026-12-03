@@ -205,7 +205,7 @@ TEST(ExpressionTypingTest, EqualityNarrowingUsesComparisonClasses) {
     assertFieldType("{$eq: ['$a', {$literal: 1}]}", numbers(Extent::kSubset));
     assertFieldType("{$eq: ['$a', {$const: {x: 1}}]}", Type(BSONType::object, Extent::kSubset));
     assertFieldType("{$eq: ['$a', {x: {y: 1}}]}", Type(BSONType::object, Extent::kSubset));
-    assertFieldType("{$eq: ['$a', 'str']}", Type(sameCanonicalClass(BSONType::string)));
+    assertFieldType("{$eq: ['$a', 'str']}", Type(detail::equalityConstraintType(BSONType::string)));
     assertFieldType("{$eq: ['$a', [1, 'str']]}", Type::someArray());
     assertFieldType("{$eq: ['$a', {$const: {}}]}", Type(BSONType::object, Extent::kSubset));
     assertFieldType("{$eq: ['$$CURRENT.a', 1]}", numbers(Extent::kSubset));
@@ -259,7 +259,7 @@ TEST(ExpressionTypingTest, EqualityNarrowingIntersectsWithExistingFieldType) {
 }
 
 TEST(ExpressionTypingTest, EqualityNarrowsBothFieldOperands) {
-    const Type nonArrayInput = openObject({{"a", complement(Type::anyArray())}});
+    const Type nonArrayInput = openObject({{"a", complementOf(Type::anyArray())}});
     for (const auto& spec : {"{$eq: ['$a', '$b']}", "{$eq: ['$b', '$a']}"}) {
         auto expCtx = make_intrusive<ExpressionContextForTest>();
         auto expr = parseExpr(fromjson(spec), *expCtx);
@@ -280,9 +280,8 @@ TEST(ExpressionTypingTest, EqualityNarrowsBothFieldOperands) {
         }
     }
 
-    const Type input =
-        openObject({{"a", complement(Type::anyArray())},
-                    {"b", unionType(Type::anyArray(), allValues(BSONType::string))}});
+    const Type input = openObject({{"a", complementOf(Type::anyArray())},
+                                   {"b", unionOf(Type::anyArray(), allValues(BSONType::string))}});
     for (const auto& [spec, assumeTrue] : {std::pair{"{$eq: ['$a', '$b']}", true},
                                            std::pair{"{$eq: ['$b', '$a']}", true},
                                            std::pair{"{$ne: ['$a', '$b']}", false},
@@ -296,8 +295,8 @@ TEST(ExpressionTypingTest, EqualityNarrowsBothFieldOperands) {
 
 TEST(ExpressionTypingTest, OrderedComparisonNarrowsBothFieldOperands) {
     const Type input =
-        openObject({{"a", unionType(allValues(BSONType::numberInt), allValues(BSONType::boolean))},
-                    {"b", unionType(Type::null(), allValues(BSONType::string))}});
+        openObject({{"a", unionOf(allValues(BSONType::numberInt), allValues(BSONType::boolean))},
+                    {"b", unionOf(Type::null(), allValues(BSONType::string))}});
     for (const auto& [spec, assumeTrue] : {std::pair{"{$lt: ['$a', '$b']}", true},
                                            std::pair{"{$gt: ['$b', '$a']}", true},
                                            std::pair{"{$gte: ['$a', '$b']}", false},
@@ -310,9 +309,9 @@ TEST(ExpressionTypingTest, OrderedComparisonNarrowsBothFieldOperands) {
 }
 
 TEST(ExpressionTypingTest, OrderedComparisonNarrowsBothFieldsForGreaterRelation) {
-    const Type input = openObject(
-        {{"a", unionType(Type::null(), allValues(BSONType::string))},
-         {"b", unionType(allValues(BSONType::numberInt), allValues(BSONType::boolean))}});
+    const Type input =
+        openObject({{"a", unionOf(Type::null(), allValues(BSONType::string))},
+                    {"b", unionOf(allValues(BSONType::numberInt), allValues(BSONType::boolean))}});
     for (const auto& [spec, assumeTrue] : {std::pair{"{$gt: ['$a', '$b']}", true},
                                            std::pair{"{$lt: ['$b', '$a']}", true},
                                            std::pair{"{$lte: ['$a', '$b']}", false},
@@ -322,8 +321,8 @@ TEST(ExpressionTypingTest, OrderedComparisonNarrowsBothFieldsForGreaterRelation)
 }
 
 TEST(ExpressionTypingTest, OrderedFieldComparisonsRespectSingletonBoundaries) {
-    const Type input = openObject({{"a", unionType(Type::null(), allValues(BSONType::boolean))},
-                                   {"b", unionType(Type::null(), allValues(BSONType::numberInt))}});
+    const Type input = openObject({{"a", unionOf(Type::null(), allValues(BSONType::boolean))},
+                                   {"b", unionOf(Type::null(), allValues(BSONType::numberInt))}});
     // BSON orders null < number < bool, so a < b can only hold for a=null and b=int.
     for (const auto& [spec, assumeTrue, expected] :
          {std::tuple{"{$lt: ['$a', '$b']}", true, "{a: null, b: int, ...}"},
@@ -357,7 +356,7 @@ TEST(ExpressionTypingTest, FieldComparisonsPreserveDottedPathEvaluationResults) 
                              "{$gte: ['$a.b', '$a']}"}) {
         auto expr = parseExpr(fromjson(spec), *expCtx);
         for (const auto& input :
-             {Type::anyObject(), openObject({{"a", complement(Type::anyArray())}})}) {
+             {Type::anyObject(), openObject({{"a", complementOf(Type::anyArray())}})}) {
             const auto narrowedTrue = narrowType(input, expr.get(), true);
             const auto narrowedFalse = narrowType(input, expr.get(), false);
             for (const auto& bson : corpus) {
@@ -377,7 +376,7 @@ TEST(ExpressionTypingTest, FieldComparisonsPreserveDottedPathEvaluationResults) 
 
 TEST(ExpressionTypingTest, FieldComparisonsPreserveDisjointDottedPathEvaluationResults) {
     auto expCtx = make_intrusive<ExpressionContextForTest>();
-    const Type input = openObject({{"c", complement(Type::anyArray())}});
+    const Type input = openObject({{"c", complementOf(Type::anyArray())}});
     const auto corpus = generateDocumentCorpus("a.b");
     const auto values = extendedRepresentatives();
     for (const auto& spec : {"{$eq: ['$a.b', '$c']}",
@@ -441,13 +440,13 @@ TEST(ExpressionTypingTest, InequalityNarrowingLeavesUntypedOperandsUnchanged) {
 TEST(ExpressionTypingTest, NegatedEqualityNarrowsOnlyForSingletonOperand) {
     auto input =
         openObject({{"a", allValues(BSONType::null)},
-                    {"b", unionType(allValues(BSONType::null), allValues(BSONType::numberInt))}});
+                    {"b", unionOf(allValues(BSONType::null), allValues(BSONType::numberInt))}});
     for (const auto& expr : {"{$eq: ['$a', '$b']}", "{$eq: ['$b', '$a']}"}) {
         ASSERT_EQ(narrowedDebugString(expr, input, false), "{a: null, b: int, ...}") << expr;
     }
     auto mixed =
-        openObject({{"a", unionType(allValues(BSONType::null), allValues(BSONType::numberInt))},
-                    {"b", unionType(allValues(BSONType::null), allValues(BSONType::numberInt))}});
+        openObject({{"a", unionOf(allValues(BSONType::null), allValues(BSONType::numberInt))},
+                    {"b", unionOf(allValues(BSONType::null), allValues(BSONType::numberInt))}});
     ASSERT_EQ(narrowedDebugString("{$eq: ['$a', '$b']}", mixed, false),
               "{a: null|int, b: null|int, ...}");
     ASSERT_EQ(narrowedDebugString("{$eq: ['$a', 5]}", Type::anyObject(), false), "object");
@@ -495,12 +494,12 @@ TEST(ExpressionTypingTest, OrderedComparisonNarrowingUsesCanonicalTypeOrder) {
     auto one = ExpressionConstant::create(expCtx.get(), Value(1));
 
     const Type beforeNumbers =
-        unionType(unionType(allValues(BSONType::minKey), Type::missing()),
-                  unionType(allValues(BSONType::undefined), allValues(BSONType::null)));
+        unionOf(unionOf(allValues(BSONType::minKey), Type::missing()),
+                unionOf(allValues(BSONType::undefined), allValues(BSONType::null)));
     const Type withinNumbers = numbers(Extent::kSubset);
-    const Type beforeOrWithinNumbers = unionType(beforeNumbers, withinNumbers);
+    const Type beforeOrWithinNumbers = unionOf(beforeNumbers, withinNumbers);
     const Type afterNumbers =
-        unionType(withinNumbers, complement(unionType(beforeNumbers, numbers())));
+        unionOf(withinNumbers, complementOf(unionOf(beforeNumbers, numbers())));
 
     for (auto op : {ExpressionCompare::LT, ExpressionCompare::LTE}) {
         for (bool reverse : {false, true}) {
@@ -525,11 +524,11 @@ TEST(ExpressionTypingTest, GreaterComparisonNarrowingUsesCanonicalTypeOrder) {
         ExpressionFieldPath::createPathFromString(expCtx.get(), "a", expCtx->variablesParseState);
     auto one = ExpressionConstant::create(expCtx.get(), Value(1));
     const Type beforeNumbers =
-        unionType(unionType(allValues(BSONType::minKey), Type::missing()),
-                  unionType(allValues(BSONType::undefined), allValues(BSONType::null)));
-    const Type beforeOrWithinNumbers = unionType(beforeNumbers, numbers(Extent::kSubset));
+        unionOf(unionOf(allValues(BSONType::minKey), Type::missing()),
+                unionOf(allValues(BSONType::undefined), allValues(BSONType::null)));
+    const Type beforeOrWithinNumbers = unionOf(beforeNumbers, numbers(Extent::kSubset));
     const Type afterOrWithinNumbers =
-        unionType(numbers(Extent::kSubset), complement(unionType(beforeNumbers, numbers())));
+        unionOf(numbers(Extent::kSubset), complementOf(unionOf(beforeNumbers, numbers())));
     for (auto op : {ExpressionCompare::GT, ExpressionCompare::GTE}) {
         for (bool reverse : {false, true}) {
             auto expr = reverse ? ExpressionCompare::create(expCtx.get(), op, one, path)
@@ -580,8 +579,8 @@ TEST(ExpressionTypingTest, GreaterComparisonNarrowingDottedPaths) {
 
 TEST(ExpressionTypingTest, OrderedComparisonNarrowingPreservesUnionOperandResults) {
     auto expCtx = make_intrusive<ExpressionContextForTest>();
-    const Type input = openObject(
-        {{"a", Type::any()}, {"b", unionType(Type::null(), allValues(BSONType::string))}});
+    const Type input =
+        openObject({{"a", Type::any()}, {"b", unionOf(Type::null(), allValues(BSONType::string))}});
     for (const auto& spec : {"{$lt: ['$a', '$b']}",
                              "{$lte: ['$a', '$b']}",
                              "{$lt: ['$b', '$a']}",
@@ -735,10 +734,10 @@ TEST(ExpressionTypingTest, OrderedComparisonNarrowingPreservesEvaluationResults)
 
 TEST(ExpressionTypingTest, OrderedComparisonNarrowingPreservesUnionBoundResults) {
     auto expCtx = make_intrusive<ExpressionContextForTest>();
-    const Type boundType = unionType(
-        Type::null(), unionType(allValues(BSONType::string), allValues(BSONType::boolean)));
+    const Type boundType =
+        unionOf(Type::null(), unionOf(allValues(BSONType::string), allValues(BSONType::boolean)));
     const Type input = openObject(
-        {{"a", unionType(unionType(numbers(), Type::anyArray()), boundType)}, {"b", boundType}});
+        {{"a", unionOf(unionOf(numbers(), Type::anyArray()), boundType)}, {"b", boundType}});
     const std::vector<Value> candidates{Value(BSONNULL),
                                         Value(false),
                                         Value(true),
@@ -781,7 +780,7 @@ TEST(ExpressionTypingTest, OrderedComparisonNarrowingPreservesUnionBoundResults)
 TEST(ExpressionTypingTest, OrderedComparisonNarrowingPreservesFalseUnionBoundResults) {
     auto expCtx = make_intrusive<ExpressionContextForTest>();
     const Type input =
-        openObject({{"a", numbers()}, {"b", unionType(Type::null(), allValues(BSONType::string))}});
+        openObject({{"a", numbers()}, {"b", unionOf(Type::null(), allValues(BSONType::string))}});
     const Document numberLessThanNull{{"a", Value(1)}, {"b", Value(BSONNULL)}};
     const Document stringGreaterThanNumber{{"a", Value(1)}, {"b", Value("x"sv)}};
 
@@ -823,7 +822,7 @@ TEST(ExpressionTypingTest, LessThanNarrowingHandlesBoundsAndTypedOperands) {
     ASSERT_EQ(narrowType(Type::anyObject(), maxLessThan.get(), false).toDebugString(), "object");
 
     const Type input = openObject(
-        {{"a", Type::anyObject()}, {"b", unionType(Type::null(), allValues(BSONType::string))}});
+        {{"a", Type::anyObject()}, {"b", unionOf(Type::null(), allValues(BSONType::string))}});
     ASSERT_EQ(narrowedDebugString("{$lt: ['$a', '$b']}", input), "never");
     ASSERT_EQ(narrowedDebugString("{$lt: ['$b', '$a']}", input, false), "never");
 }
@@ -912,13 +911,12 @@ TEST(ExpressionTypingTest, LogicalNarrowingCombinesChildrenAnd) {
     auto andExpr = parseExpr(fromjson("{$and: [{$eq: ['$a', 1]}, {$eq: ['x', '$b']}]}"), *expCtx);
     const auto andTrue = narrowType(anyObject, andExpr.get(), true);
     ASSERT_EQ(andTrue.getField("a").toDebugString(),
-              Type(sameCanonicalClass(BSONType::numberInt)).toDebugString());
+              Type(detail::equalityConstraintType(BSONType::numberInt)).toDebugString());
     ASSERT_EQ(andTrue.getField("b").toDebugString(),
-              Type(sameCanonicalClass(BSONType::string)).toDebugString());
-    ASSERT_EQ(
-        narrowType(anyObject, andExpr.get(), false).toDebugString(),
-        unionType(narrowType(anyObject, a.get(), false), narrowType(anyObject, b.get(), false))
-            .toDebugString());
+              Type(detail::equalityConstraintType(BSONType::string)).toDebugString());
+    ASSERT_EQ(narrowType(anyObject, andExpr.get(), false).toDebugString(),
+              unionOf(narrowType(anyObject, a.get(), false), narrowType(anyObject, b.get(), false))
+                  .toDebugString());
 
     auto incompatible =
         parseExpr(fromjson("{$and: [{$eq: ['$a', 1]}, {$eq: ['$a', 'x']}]}"), *expCtx);
@@ -933,15 +931,15 @@ TEST(ExpressionTypingTest, LogicalNarrowingCombinesChildrenOr) {
     auto orExpr = parseExpr(fromjson("{$or: [{$eq: ['$a', 1]}, {$eq: ['x', '$b']}]}"), *expCtx);
     const auto orTrue = narrowType(anyObject, orExpr.get(), true);
     ASSERT_EQ(orTrue.toDebugString(),
-              unionType(narrowType(anyObject, a.get(), true), narrowType(anyObject, b.get(), true))
+              unionOf(narrowType(anyObject, a.get(), true), narrowType(anyObject, b.get(), true))
                   .toDebugString());
     ASSERT_EQ(narrowType(anyObject, orExpr.get(), false).toDebugString(),
               narrowType(narrowType(anyObject, a.get(), false), b.get(), false).toDebugString());
 
     auto sameField = parseExpr(fromjson("{$or: [{$eq: ['$a', 1]}, {$eq: ['$a', 'x']}]}"), *expCtx);
     ASSERT_EQ(narrowType(anyObject, sameField.get(), true).getField("a").toDebugString(),
-              unionType(Type(sameCanonicalClass(BSONType::numberInt)),
-                        Type(sameCanonicalClass(BSONType::string)))
+              unionOf(Type(detail::equalityConstraintType(BSONType::numberInt)),
+                      Type(detail::equalityConstraintType(BSONType::string)))
                   .toDebugString());
 }
 
@@ -1128,7 +1126,7 @@ TEST(ExpressionTypingTest, InequalityNarrowingIntersectsWithExistingFieldType) {
              std::tuple{
                  "{$ne: [null, '$a']}",
                  openObject(
-                     {{"a", unionType(allValues(BSONType::null), allValues(BSONType::numberInt))}}),
+                     {{"a", unionOf(allValues(BSONType::null), allValues(BSONType::numberInt))}}),
                  "{a: int, ...}",
                  "{a: null, ...}"},
          }) {
@@ -1140,14 +1138,14 @@ TEST(ExpressionTypingTest, InequalityNarrowingIntersectsWithExistingFieldType) {
 TEST(ExpressionTypingTest, InequalityNarrowingUsesSingletonFieldOperand) {
     const auto input =
         openObject({{"a", allValues(BSONType::null)},
-                    {"b", unionType(allValues(BSONType::null), allValues(BSONType::numberInt))}});
+                    {"b", unionOf(allValues(BSONType::null), allValues(BSONType::numberInt))}});
     for (const auto& spec : {"{$ne: ['$a', '$b']}", "{$ne: ['$b', '$a']}"}) {
         ASSERT_EQ(narrowedDebugString(spec, input, true), "{a: null, b: int, ...}") << spec;
     }
 
     const auto mixed =
-        openObject({{"a", unionType(allValues(BSONType::null), allValues(BSONType::numberInt))},
-                    {"b", unionType(allValues(BSONType::null), allValues(BSONType::numberInt))}});
+        openObject({{"a", unionOf(allValues(BSONType::null), allValues(BSONType::numberInt))},
+                    {"b", unionOf(allValues(BSONType::null), allValues(BSONType::numberInt))}});
     for (const auto& spec : {"{$ne: ['$a', '$b']}", "{$ne: ['$b', '$a']}"}) {
         ASSERT_EQ(narrowedDebugString(spec, mixed, true), "{a: null|int, b: null|int, ...}")
             << spec;
@@ -1382,7 +1380,7 @@ TEST(ExpressionTypingTest, PathFilterNarrowsOnlyTheFilteredOperandOfFieldCompari
     auto expr = parseExpr(fromjson("{$eq: ['$x', '$y']}"), *expCtx);
     const Type input =
         openObject({{"x", allValues(BSONType::numberInt)},
-                    {"y", unionType(allValues(BSONType::numberInt), allValues(BSONType::string))}});
+                    {"y", unionOf(allValues(BSONType::numberInt), allValues(BSONType::string))}});
     ASSERT_EQ(narrowType(input, expr.get(), true).toDebugString(), "{x: int(S), y: int(S), ...}");
     ASSERT_EQ(narrowType(input, expr.get(), true, PathFilter{PathView("x")}).toDebugString(),
               "{x: int(S), y: int|string, ...}");
@@ -1479,8 +1477,8 @@ TEST(ExpressionTypingTest, TraversePathThroughNestedObject) {
 }
 
 TEST(ExpressionTypingTest, TraversePathThroughArrayIsArray) {
-    auto objectOrArray = unionType(closedObject({{"b", allValues(BSONType::numberInt)}}),
-                                   allValues(BSONType::array));
+    auto objectOrArray =
+        unionOf(closedObject({{"b", allValues(BSONType::numberInt)}}), allValues(BSONType::array));
     auto input = openObject({{"a", objectOrArray}});
     ASSERT_EQ(traversedDebugString(input, "a.b"), "int|array(S)");
     ASSERT_EQ(traversedDebugString(input, "a.b.c"), "missing|array(S)");
@@ -1494,7 +1492,7 @@ TEST(ExpressionTypingTest, TraversePathDoesNotTraverseLeafArray) {
 
 TEST(ExpressionTypingTest, TraversePathThroughMixedObjectAndScalarKeepsMissing) {
     auto objectOrNumber =
-        unionType(openObject({{"b", allValues(BSONType::string)}}), allValues(BSONType::numberInt));
+        unionOf(openObject({{"b", allValues(BSONType::string)}}), allValues(BSONType::numberInt));
     auto input = openObject({{"a", objectOrNumber}});
     ASSERT_EQ(traversedDebugString(input, "a.b"), "missing|string");
 }
@@ -1577,7 +1575,7 @@ TEST(ExpressionPathTypingTest, NarrowPathToSubsetKeepsSubset) {
 TEST(ExpressionPathTypingTest, NarrowPathDoesNotAddArraysHoldingMatch) {
     // Unlike a MatchExpression, '$a' does not traverse the array at 'a' (because it's the leaf
     // component).
-    auto input = openObject({{"a", unionType(allValues(BSONType::numberInt), Type::anyArray())}});
+    auto input = openObject({{"a", unionOf(allValues(BSONType::numberInt), Type::anyArray())}});
     ASSERT_EQ(narrowedPathDebugString(input, "a", allValues(BSONType::numberInt)), "{a: int, ...}");
 }
 
@@ -1596,8 +1594,9 @@ TEST(ExpressionPathTypingTest, NarrowDottedPathToMissingKeepsScalarsOnPrefix) {
 TEST(ExpressionPathTypingTest, NegatedNarrowDottedPath) {
     ASSERT_EQ(narrowedPathDebugString(Type::anyObject(), "a.b", Type::missing(), false),
               "{a: {b: ~missing, ...}|array, ...}");
-    ASSERT_EQ(narrowedPathDebugString(Type::anyObject(), "a.b", complement(Type::missing()), false),
-              "{a: ~(object|array)|{b: missing, ...}, ...}");
+    ASSERT_EQ(
+        narrowedPathDebugString(Type::anyObject(), "a.b", complementOf(Type::missing()), false),
+        "{a: ~(object|array)|{b: missing, ...}, ...}");
 }
 
 TEST(ExpressionPathTypingTest, NarrowDottedPathOnScalarPrefix) {
@@ -1616,8 +1615,8 @@ TEST(ExpressionPathTypingTest, NarrowDottedPathOnArrayPrefix) {
 }
 
 TEST(ExpressionPathTypingTest, NarrowDottedPathKeepsKnownFieldsOfPrefix) {
-    auto inner = unionType(
-        openObject({{"b", unionType(allValues(BSONType::numberInt), allValues(BSONType::string))},
+    auto inner = unionOf(
+        openObject({{"b", unionOf(allValues(BSONType::numberInt), allValues(BSONType::string))},
                     {"c", allValues(BSONType::string)}}),
         allValues(BSONType::string));
     auto input = openObject({{"a", inner}});
@@ -1648,7 +1647,7 @@ TEST(ExpressionPathTypingTest, NarrowPathOnNonObjectInput) {
 }
 
 TEST(ExpressionPathTypingTest, NarrowPathWithOtherSemanticsNarrowsNothing) {
-    auto input = openObject({{"a", unionType(allValues(BSONType::numberInt), Type::anyArray())}});
+    auto input = openObject({{"a", unionOf(allValues(BSONType::numberInt), Type::anyArray())}});
     for (const std::string path : {"a", "a.b"}) {
         ASSERT_EQ(narrowedPathDebugString(
                       input, path, allValues(BSONType::numberInt), true, PathSemantics::kOther),
@@ -1663,17 +1662,17 @@ TEST(ExpressionPathTypingTest, NarrowPathMatchesEvaluationOnCorpus) {
         allValues(BSONType::numberInt),
         allValues(BSONType::null),
         Type::missing(),
-        unionType(Type::missing(), allValues(BSONType::null)),
+        unionOf(Type::missing(), allValues(BSONType::null)),
         Type::anyArray(),
         Type::anyObject(),
-        unionType(allValues(BSONType::numberInt), Type::anyArray()),
-        complement(Type::missing()),
+        unionOf(allValues(BSONType::numberInt), Type::anyArray()),
+        complementOf(Type::missing()),
         numbers(),
         Type::any(),
         Type::never(),
         numbers(Extent::kSubset),
         Type::someArray(),
-        unionType(Type::missing(), Type::someArray()),
+        unionOf(Type::missing(), Type::someArray()),
         Type(BSONType::object, Extent::kSubset),
         openObject({{"y", allValues(BSONType::numberInt)}}),
     };
@@ -1685,7 +1684,7 @@ TEST(ExpressionPathTypingTest, NarrowPathMatchesEvaluationOnCorpus) {
             // document where the path may evaluate to a value of the constraint.
             const bool exact = isAll(constraint.getExtent());
             for (bool assumeTrue : {true, false}) {
-                const Type leaf = assumeTrue ? constraint : complement(constraint);
+                const Type leaf = assumeTrue ? constraint : complementOf(constraint);
                 const Type narrowed = narrowPath(Type::anyObject(),
                                                  FieldPath(path),
                                                  PathSemantics::kFieldPath,

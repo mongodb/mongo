@@ -21,18 +21,17 @@ Type getTransformedPrefixType(Type priorType, ModifiedPrefixPolicy policy) {
         kept = Type::someObject();
     }
     if (priorType.hasType(BSONType::array)) {
-        kept = unionType(std::move(kept), Type::someArray());
+        kept = unionOf(std::move(kept), Type::someArray());
     }
-    Type scalars = intersectType(std::move(priorType), Type::anyScalar());
+    Type scalars = intersectionOf(std::move(priorType), Type::anyScalar());
     switch (policy) {
         case ModifiedPrefixPolicy::kPreserveArraysAndScalars:
-            return unionType(std::move(kept), std::move(scalars));
+            return unionOf(std::move(kept), std::move(scalars));
         case ModifiedPrefixPolicy::kPreserveArraysAndOmitScalars:
-            return scalars.isNever() ? std::move(kept)
-                                     : unionType(std::move(kept), Type::missing());
+            return scalars.isNever() ? std::move(kept) : unionOf(std::move(kept), Type::missing());
         case ModifiedPrefixPolicy::kPreserveArraysAndCreateObjects:
             return scalars.isNever() ? std::move(kept)
-                                     : unionType(std::move(kept), Type::someObject());
+                                     : unionOf(std::move(kept), Type::someObject());
         default:
             MONGO_UNREACHABLE_TASSERT(13796301);
     }

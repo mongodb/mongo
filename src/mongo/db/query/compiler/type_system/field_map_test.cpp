@@ -264,71 +264,6 @@ TEST(FieldMapTest, CopiedMapIsShared) {
     ASSERT_TRUE(map.isShared());
 }
 
-TEST(FieldMapTest, UpdateTransformsValue) {
-    StringMap map;
-    map.set("x"sv, "number");
-    map.update("x"sv, "implied", [](std::string held) { return concat(held, "narrowed"); });
-    ASSERT_EQ(*map.find("x"sv), "number,narrowed");
-}
-
-TEST(FieldMapTest, UpdateUsesImpliedWhenThereIsNoValue) {
-    StringMap map;
-    map.set("x"sv, "number");
-    map.update("y"sv, "implied", [](std::string held) { return concat(held, "narrowed"); });
-    ASSERT_EQ(*map.find("y"sv), "implied,narrowed");
-}
-
-TEST(FieldMapTest, UpdateRemovesKeyWhenResultIsImplied) {
-    StringMap map;
-    map.set("x"sv, "number");
-    map.set("y"sv, "date");
-    map.update("x"sv, "implied", [](std::string) { return std::string{"implied"}; });
-    ASSERT_FALSE(map.find("x"sv));
-    ASSERT_EQ(*map.find("y"sv), "date");
-}
-
-TEST(FieldMapTest, UpdateDoesNotCloneWhenAbsentKeyStaysImplied) {
-    StringMap map;
-    map.set("x"sv, "number");
-    auto shared = map;
-    map.update("y"sv, "implied", [](std::string held) { return held; });
-    ASSERT_FALSE(map.find("y"sv));
-    ASSERT_TRUE(map.sameStorage(shared));
-}
-
-TEST(FieldMapTest, UpdateOnEmptyMapStaysEmptyWhenResultIsImplied) {
-    StringMap map;
-    map.update("x"sv, "implied", [](std::string held) { return held; });
-    ASSERT_TRUE(map.empty());
-    ASSERT_TRUE(map.sameStorage(StringMap{}));
-}
-
-TEST(FieldMapTest, UpdateOnSharedStorageClonesItAndLeavesOtherOwner) {
-    StringMap map;
-    map.set("x"sv, "number");
-    auto shared = map;
-    map.update("x"sv, "implied", [](std::string held) { return concat(held, "narrowed"); });
-    ASSERT_FALSE(map.sameStorage(shared));
-    ASSERT_EQ(*shared.find("x"sv), "number");
-    ASSERT_EQ(*map.find("x"sv), "number,narrowed");
-}
-
-TEST(FieldMapTest, UpdateOnOwnedStorageDoesNotCopy) {
-    StringMap map;
-    map.set("x"sv, "number");
-    const void* storage = map.getStorage_forTest();
-    map.update("x"sv, "implied", [](std::string held) { return concat(held, "narrowed"); });
-    ASSERT_EQ(map.getStorage_forTest(), storage);
-}
-
-TEST(FieldMapTest, UpdateRemovingLastValueReleasesStorage) {
-    StringMap map;
-    map.set("x"sv, "number");
-    map.update("x"sv, "implied", [](std::string) { return std::string{"implied"}; });
-    ASSERT_TRUE(map.empty());
-    ASSERT_TRUE(map.sameStorage(StringMap{}));
-}
-
 TEST(FieldMapTest, MergeCombinesValuesHeldByBothMaps) {
     StringMap lhs;
     lhs.set("x"sv, "number");
@@ -439,29 +374,6 @@ TEST(FieldMapTest, MergeWithSelfCombinesEachValueWithItself) {
         ASSERT_EQ(rhs, value);
         return value;
     });
-}
-
-TEST(FieldMapTest, UpdateOnOwnedStorageHandsOverHeldValueWithoutCopying) {
-    FieldMap<Copied> map;
-    map.set("x"sv, Copied{1});
-    int copies = -1;
-    map.update("x"sv, Copied{0}, [&](Copied held) {
-        copies = held.copies;
-        return Copied{2};
-    });
-    ASSERT_EQ(copies, 0);
-}
-
-TEST(FieldMapTest, UpdateOnSharedStorageCopiesHeldValueExactlyOnce) {
-    FieldMap<Copied> map;
-    map.set("x"sv, Copied{1});
-    auto shared = map;
-    int copies = -1;
-    map.update("x"sv, Copied{0}, [&](Copied held) {
-        copies = held.copies;
-        return Copied{2};
-    });
-    ASSERT_EQ(copies, 1);
 }
 
 TEST(FieldMapTest, MergeHandsOverHeldValueWithoutCopying) {

@@ -85,44 +85,6 @@ public:
     }
 
     /**
-     * Updates the value for 'key' by applying 'transform' to it. If there is no existing value,
-     * 'implied' is used. Removes 'key' if the new value is 'implied'.
-     * Hands the existing value over to 'transform', so that a value owning a nested map can be
-     * rewritten without copying it.
-     * Only basic exception safety: a throw from 'transform' leaves the map unspecified.
-     */
-    template <typename Transform>
-    void update(std::string_view key, const T& implied, Transform transform) {
-        if (_storage && !isShared()) {
-            // We own the storage, so the key only has to be looked up once.
-            auto& stored = _storage->entries;
-            auto it = stored.find(key);
-            T updated = it != stored.end() ? transform(std::move(it->second)) : transform(implied);
-            if (updated == implied) {
-                if (it != stored.end()) {
-                    stored.erase(it);
-                    resetIfEmpty();
-                }
-                return;
-            }
-            if (it != stored.end()) {
-                it->second = std::move(updated);
-                return;
-            }
-            stored.emplace(std::string{key}, std::move(updated));
-            return;
-        }
-        // Do not copy unless the value changes.
-        const T* held = find(key);
-        T updated = transform(held ? *held : implied);
-        if (updated == implied) {
-            erase(key);
-            return;
-        }
-        set(key, std::move(updated));
-    }
-
-    /**
      * Merges 'rhs' into this map.
      * The result holds every key that either map holds. Each value is what 'combine' returns for
      * the two values held for that key. When only one map holds the key, the missing side is

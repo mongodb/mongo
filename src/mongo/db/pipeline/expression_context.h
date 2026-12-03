@@ -1209,7 +1209,7 @@ public:
             }
         }
         auto rootType = getSchemaTypeForNss(nss);
-        if (!rootType.canPathBeArray(path)) {
+        if (!pipeline::type_system::canPathBeArray(rootType, path)) {
             // Only a proven "cannot be an array" result enables a rewrite, so mark the schema
             // used (making the query schema-dependent) only in that case. A conservative "can
             // be an array" answer drives no rewrite, so it creates no dependency to invalidate.

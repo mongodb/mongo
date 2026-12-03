@@ -6055,7 +6055,7 @@ TEST_F(GetPathTypeCorpusTest, CoversAllTraversalSemanticsUnderEachDocumentSchema
 TEST_F(GetPathTypeCorpusTest, CoversAllTraversalSemanticsUnderCorpusSchema) {
     Type corpusType = Type::never();
     for (const auto& doc : kCorpus) {
-        corpusType = unionType(std::move(corpusType), Type::fromValue(Value(doc)));
+        corpusType = unionOf(std::move(corpusType), Type::fromValue(Value(doc)));
     }
     assertPathTypesCoverCorpus(corpusType);
 }

@@ -13,7 +13,7 @@ namespace {
 using document_transformation::ModifiedPrefixPolicy;
 
 Type objectOrArray() {
-    return unionType(Type::anyObject(), Type::someArray());
+    return unionOf(Type::anyObject(), Type::someArray());
 }
 
 // The prefix 'a' of {$project: {'a.b': 1}}.
@@ -47,7 +47,7 @@ TEST(TransformedPrefixTypeTest, InclusionKeepsObjectsAndArraysWithoutTheirConten
 }
 
 TEST(TransformedPrefixTypeTest, InclusionOfMixedPrefixIsObjectOrArrayOrMissing) {
-    auto prefix = unionType(objectOrArray(), allValues(BSONType::numberInt));
+    auto prefix = unionOf(objectOrArray(), allValues(BSONType::numberInt));
     ASSERT_EQ(inclusionOverPrefix(prefix).toDebugString(), "missing|object(S)|array(S)");
 }
 
@@ -74,7 +74,7 @@ TEST(TransformedPrefixTypeTest, ComputationDoesNotTurnArraysIntoObjects) {
 }
 
 TEST(TransformedPrefixTypeTest, ComputationOfMixedPrefixIsObjectOrArray) {
-    auto prefix = unionType(Type::someArray(), allValues(BSONType::numberInt));
+    auto prefix = unionOf(Type::someArray(), allValues(BSONType::numberInt));
     ASSERT_EQ(computationOverPrefix(prefix).toDebugString(), "object(S)|array(S)");
 }
 
@@ -98,7 +98,7 @@ TEST(TransformedPrefixTypeTest, ComputationThenInclusionOfScalarPrefixKeepsTheCr
 }
 
 TEST(TransformedPrefixTypeTest, InclusionThenComputationOfMixedPrefixIsObjectOrArray) {
-    auto prefix = unionType(Type::someArray(), allValues(BSONType::numberInt));
+    auto prefix = unionOf(Type::someArray(), allValues(BSONType::numberInt));
     ASSERT_EQ(computationOverPrefix(inclusionOverPrefix(prefix)).toDebugString(),
               "object(S)|array(S)");
 }
@@ -106,21 +106,21 @@ TEST(TransformedPrefixTypeTest, InclusionThenComputationOfMixedPrefixIsObjectOrA
 // The modifications of a stage see the output of the previous modification of the same prefix, so
 // the result must not depend on whether they are applied in sequence or on the original type.
 TEST(TransformedPrefixTypeTest, ComputationThenInclusionOfMixedPrefixIsObjectOrArray) {
-    auto prefix = unionType(Type::someArray(), allValues(BSONType::numberInt));
+    auto prefix = unionOf(Type::someArray(), allValues(BSONType::numberInt));
     ASSERT_EQ(inclusionOverPrefix(computationOverPrefix(prefix)).toDebugString(),
               "object(S)|array(S)");
 }
 
 // {$set: {'a.b': '$b', 'a.c': '$c'}}: the second computation sees the object created by the first.
 TEST(TransformedPrefixTypeTest, RepeatedComputationIsIdempotent) {
-    auto prefix = unionType(Type::someArray(), allValues(BSONType::numberInt));
+    auto prefix = unionOf(Type::someArray(), allValues(BSONType::numberInt));
     auto once = computationOverPrefix(prefix);
     ASSERT_EQ(computationOverPrefix(once).toDebugString(), once.toDebugString());
 }
 
 // {$project: {'a.b': 1, 'a.c': 1}}: the second inclusion sees the output of the first.
 TEST(TransformedPrefixTypeTest, RepeatedInclusionIsIdempotent) {
-    auto prefix = unionType(Type::someArray(), allValues(BSONType::numberInt));
+    auto prefix = unionOf(Type::someArray(), allValues(BSONType::numberInt));
     auto once = inclusionOverPrefix(prefix);
     ASSERT_EQ(inclusionOverPrefix(once).toDebugString(), once.toDebugString());
 }
@@ -136,7 +136,7 @@ TEST(TransformedPrefixTypeTest, InclusionThenComputationOfArrayPrefixKeepsArray)
 }
 
 TEST(TransformedPrefixTypeTest, InclusionAloneOfMixedPrefixCanStillBeMissing) {
-    auto prefix = unionType(Type::someArray(), allValues(BSONType::numberInt));
+    auto prefix = unionOf(Type::someArray(), allValues(BSONType::numberInt));
     ASSERT_EQ(inclusionOverPrefix(prefix).toDebugString(), "missing|array(S)");
 }
 
