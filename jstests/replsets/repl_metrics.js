@@ -123,6 +123,8 @@ if (isPipelinedOplogApplierAvailable(primary)) {
         "queueDepthMin": 0,
         "queueDepthMax": 0,
         "lastAppliedAdvancements": 0,
+        "opsReceived": 0,
+        "receivedBytesApplied": 0,
         "batchPublishMicros": 0,
         "batcherWaitMicros": 0,
         "dispatchMicros": 0,
