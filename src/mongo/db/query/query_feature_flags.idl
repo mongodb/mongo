@@ -9,7 +9,7 @@ feature_flags:
     featureFlagSbeArraySetExpressions:
         description: "Use array-result SBE set expression builtins instead of ArraySet results."
         cpp_varname: gFeatureFlagSbeArraySetExpressions
-        default: false
+        default: true
         fcv_gated: false
 
     featureFlagBatchedIndexScanFetch:

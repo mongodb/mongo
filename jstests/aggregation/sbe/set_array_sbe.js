@@ -2,6 +2,7 @@
  * Tests the array-result set builtins through SBE lowering, including prepared constants.
  * @tags: [
  *   featureFlagSbeArraySetExpressions,
+ *   requires_fcv_91,
  *   assumes_unsharded_collection,
  *   do_not_wrap_aggregations_in_facets,
  * ]

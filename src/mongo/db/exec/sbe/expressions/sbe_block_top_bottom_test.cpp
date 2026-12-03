@@ -9,6 +9,7 @@
 #include "mongo/db/exec/sbe/values/block_interface.h"
 #include "mongo/db/exec/sbe/values/slot.h"
 #include "mongo/db/exec/sbe/values/value.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 
 namespace mongo::sbe {
@@ -902,6 +903,8 @@ TEST_F(SBEBlockTopBottomTest, TestArgMinMaxFastPath) {
 }
 
 TEST_F(SBEBlockTopBottomTest, TopBottomNOracleTest) {
+    // The oracle serializes the legacy ArraySet values returned by makeInterestingValues().
+    unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", false);
     std::vector<value::TagValueOwned> input;
     for (const auto& tv : makeInterestingValues()) {
         input.push_back(value::TagValueOwned::fromRaw(tv));

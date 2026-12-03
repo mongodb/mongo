@@ -878,17 +878,8 @@ TEST_F(GoldenGenExpressionTest, TestExprArraySet) {
     }
     {
         ExpressionSetDifference setDiffExpr(_expCtx.get(), {fieldArr2Expr, fieldArr3Expr});
-        sbe::value::TagValueOwned setDiffResult =
-            sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet());
-        sbe::value::getArraySetView(setDiffResult.value())
-            ->push_back_raw(sbe::value::makeValue(Value(2.5)));
-        sbe::value::getArraySetView(setDiffResult.value())
-            ->push_back_raw(sbe::value::makeValue(Value("str"sv)));
-        runTest(&setDiffExpr,
-                rootSlot,
-                setDiffResult.tag(),
-                setDiffResult.value(),
-                "ExpressionSetDifference"sv);
+        auto expected = BSON_ARRAY(2.5 << "str");
+        runTest(&setDiffExpr, rootSlot, Value(expected), "ExpressionSetDifference"sv);
     }
     {
         ExpressionSetEquals setEqExpr(_expCtx.get(), {fieldArr2Expr, fieldArr3Expr});
@@ -905,23 +896,8 @@ TEST_F(GoldenGenExpressionTest, TestExprArraySet) {
     }
     {
         ExpressionSetUnion setUnionExpr(_expCtx.get(), {fieldArr2Expr, fieldArr3Expr});
-        sbe::value::TagValueOwned setUnionResult =
-            sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet());
-        sbe::value::getArraySetView(setUnionResult.value())
-            ->push_back_raw(sbe::value::makeValue(Value(1)));
-        sbe::value::getArraySetView(setUnionResult.value())
-            ->push_back_raw(sbe::value::makeValue(Value(2.5)));
-        sbe::value::getArraySetView(setUnionResult.value())
-            ->push_back_raw(sbe::value::makeValue(Value("str"sv)));
-        sbe::value::getArraySetView(setUnionResult.value())
-            ->push_back_raw(sbe::value::makeValue(Value(5)));
-        sbe::value::getArraySetView(setUnionResult.value())
-            ->push_back_raw(sbe::value::makeValue(Value("str2"sv)));
-        runTest(&setUnionExpr,
-                rootSlot,
-                setUnionResult.tag(),
-                setUnionResult.value(),
-                "ExpressionSetUnion"sv);
+        auto expected = BSON_ARRAY(1 << 2.5 << "str" << 5 << "str2");
+        runTest(&setUnionExpr, rootSlot, Value(expected), "ExpressionSetUnion"sv);
     }
     {
         ExpressionReverseArray arrReverseExpr(_expCtx.get());

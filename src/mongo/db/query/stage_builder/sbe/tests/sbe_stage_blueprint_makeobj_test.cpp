@@ -19,6 +19,7 @@
 #include "mongo/db/query/stage_builder/sbe/sbexpr_helpers.h"
 #include "mongo/db/query/stage_builder/sbe/tests/sbe_builder_test_fixture.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/str.h"
 #include "mongo/util/uuid.h"
@@ -270,6 +271,8 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetAndAddedFields) {
 }
 
 TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetValues) {
+    // This test deliberately serializes legacy ArraySet values to compare the results.
+    unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", false);
     // makeObj() stores values unchanged, so a set stays a set.
     run({
         {"set-valued argument",
