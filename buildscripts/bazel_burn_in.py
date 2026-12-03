@@ -237,15 +237,15 @@ def create_burn_in_target(target_original: str, target_burn_in: str, test: str):
     buildozer.bd_set([target_burn_in], "resmoke_args", resmoke_args_str)
 
 
-def _test_matches_roots(test_path: str, roots: list[str]) -> bool:
-    """Check if a test file path matches any of the selector roots patterns."""
+def _test_matches_patterns(test_path: str, patterns: list[str]) -> bool:
+    """Check if a test file path matches any of the given selector paths or glob patterns."""
     from pathlib import PurePosixPath
 
-    for root in roots:
-        if root == test_path:
+    for pattern in patterns:
+        if pattern == test_path:
             return True
-        if "*" in root or "?" in root or "[" in root:
-            if PurePosixPath(test_path).match(root):
+        if "*" in pattern or "?" in pattern or "[" in pattern:
+            if PurePosixPath(test_path).full_match(pattern):
                 return True
     return False
 
@@ -288,10 +288,13 @@ def query_targets_to_burn_in(
         if test_label in exclusions["selector"].get(test_kind, {}).get("exclude_suites", []):
             continue
 
+        selector = config.get("selector") or {}
         for test in tests_changed:
             if test in exclusions["selector"].get(test_kind, {}).get("exclude_tests", []):
                 continue
-            if not _test_matches_roots(test, (config.get("selector") or {}).get("roots") or []):
+            if not _test_matches_patterns(test, selector.get("roots") or []):
+                continue
+            if _test_matches_patterns(test, selector.get("exclude_files") or []):
                 continue
 
             burn_in_target = (

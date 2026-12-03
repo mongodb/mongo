@@ -265,6 +265,66 @@ class TestCreateBurnInTarget(unittest.TestCase):
         mock_bd_set.assert_any_call([target_burn_in], "shard_count", "1")
 
 
+class TestTestMatchesPatterns(unittest.TestCase):
+    """Tests for _test_matches_patterns function."""
+
+    CORE_ROOTS = ["jstests/core/**/*.js"]
+
+    def test_file_directly_under_recursive_root(self):
+        self.assertTrue(under_test._test_matches_patterns("jstests/core/foo.js", self.CORE_ROOTS))
+
+    def test_file_one_level_under_recursive_root(self):
+        self.assertTrue(
+            under_test._test_matches_patterns("jstests/core/query/unwind.js", self.CORE_ROOTS)
+        )
+
+    def test_file_two_levels_under_recursive_root(self):
+        self.assertTrue(
+            under_test._test_matches_patterns("jstests/core/query/or/or1.js", self.CORE_ROOTS)
+        )
+
+    def test_file_outside_root(self):
+        self.assertFalse(
+            under_test._test_matches_patterns(
+                "jstests/core/foo.js", ["jstests/aggregation/**/*.js"]
+            )
+        )
+
+    def test_pattern_is_anchored_at_start_of_path(self):
+        self.assertFalse(
+            under_test._test_matches_patterns("other/jstests/core/foo.js", ["jstests/core/*.js"])
+        )
+
+    def test_literal_path(self):
+        self.assertTrue(
+            under_test._test_matches_patterns("jstests/core/foo.js", ["jstests/core/foo.js"])
+        )
+        self.assertFalse(
+            under_test._test_matches_patterns("jstests/core/bar.js", ["jstests/core/foo.js"])
+        )
+
+    def test_single_star_does_not_cross_directories(self):
+        roots = ["src/mongo/db/modules/*/jstests/**/*.js"]
+        self.assertTrue(
+            under_test._test_matches_patterns("src/mongo/db/modules/a/jstests/x.js", roots)
+        )
+        self.assertFalse(
+            under_test._test_matches_patterns("src/mongo/db/modules/a/b/jstests/x.js", roots)
+        )
+        self.assertFalse(
+            under_test._test_matches_patterns("jstests/core/query/x.js", ["jstests/core/*.js"])
+        )
+
+    def test_recursive_wildcard_with_literal_file_name(self):
+        roots = ["jstests/core/**/apitest_dbcollection.js"]
+        self.assertTrue(
+            under_test._test_matches_patterns("jstests/core/apitest_dbcollection.js", roots)
+        )
+        self.assertTrue(
+            under_test._test_matches_patterns("jstests/core/a/b/apitest_dbcollection.js", roots)
+        )
+
+
 class TestGetTargetsWithTag(unittest.TestCase):
     """Tests for get_targets_with_tag function."""
 
