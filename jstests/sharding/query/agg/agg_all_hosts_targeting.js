@@ -29,6 +29,7 @@ describe("kAllShardHosts followed by targeted-shard work", function () {
         assert.commandWorked(db.createCollection("additional"));
         // Additional contains documents which are equivalent under case-insensitive collation.
         assert.commandWorked(db.additional.insertMany([{a: "AA"}, {a: "Aa"}, {a: "aa"}]));
+        st.awaitReplicationOnShards();
     });
 
     after(function () {
