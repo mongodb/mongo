@@ -502,7 +502,12 @@ public:
         return ss;
     }
 
-    std::string summaryString() const;
+    /**
+     * Returns a one-line summary of the plan's leaves, e.g. "IXSCAN { a: 1 }, IXSCAN { b: 1 }" for
+     * the slow query log. Explain's 'planSummary' sets 'wrapInputs', which makes unions and
+     * intersections wrap their inputs, e.g. "OR(IXSCAN { a: 1 }, IXSCAN { b: 1 })".
+     */
+    std::string summaryString(bool wrapInputs = false) const;
 
     [[MONGO_MOD_NEEDS_REPLACEMENT]] const QuerySolutionNode* root() const {
         return _root.get();

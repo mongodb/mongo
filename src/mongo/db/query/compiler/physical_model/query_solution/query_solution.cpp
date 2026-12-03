@@ -186,10 +186,12 @@ void getAllSecondaryNamespacesHelper(const QuerySolutionNode* qsn,
 // A join node renders as:
 //    <JOIN>( <leftField> = ( <left operand> ), <rightField> = ( <right operand> ) )
 // with each operand's collections named, and each operand wrapped in parentheses so that it reads
-// as a single argument of the join. Non-join interior nodes contribute nothing to the summary
-// themselves and simply render their children in order.
+// as a single argument of the join. Other interior nodes render their children in order. If
+// 'wrapInputs' is set, unions and intersections wrap them in the node's stage type, e.g.
+// "OR(IXSCAN { a: 1 }, IXSCAN { b: 1 })".
 void summaryStringRecursive(const QuerySolutionNode* node,
                             StringBuilder& sb,
+                            bool wrapInputs,
                             bool includeNss = false) {
     if (auto joinNode = dynamic_cast<const BinaryJoinEmbeddingNode*>(node)) {
         // Join node!
@@ -198,12 +200,12 @@ void summaryStringRecursive(const QuerySolutionNode* node,
         sb << (joinNode->leftEmbeddingField ? joinNode->leftEmbeddingField->fullPath()
                                             : std::string{"_"})
            << " = ( ";
-        summaryStringRecursive(joinNode->children[0].get(), sb, /*includeNss=*/true);
+        summaryStringRecursive(joinNode->children[0].get(), sb, wrapInputs, /*includeNss=*/true);
         sb << " ), "
            << (joinNode->rightEmbeddingField ? joinNode->rightEmbeddingField->fullPath()
                                              : std::string{"_"})
            << " = ( ";
-        summaryStringRecursive(joinNode->children[1].get(), sb, /*includeNss=*/true);
+        summaryStringRecursive(joinNode->children[1].get(), sb, wrapInputs, /*includeNss=*/true);
         sb << " ) )";
         return;
     }
@@ -225,13 +227,20 @@ void summaryStringRecursive(const QuerySolutionNode* node,
     }
 
     // "Interior" node, e.g. OR.
+    const bool wrap = wrapInputs && isUnionOrIntersectionStageType(node->getType());
+    if (wrap) {
+        sb << nodeStageTypeToString(node, /*brief=*/true) << "(";
+    }
     bool comma = false;
     for (auto&& child : node->children) {
         if (comma) {
             sb << ", ";
         }
-        summaryStringRecursive(child.get(), sb, includeNss);
+        summaryStringRecursive(child.get(), sb, wrapInputs, includeNss);
         comma = true;
+    }
+    if (wrap) {
+        sb << ")";
     }
 }
 }  // namespace
@@ -325,10 +334,10 @@ std::pair<const QuerySolutionNode*, size_t> QuerySolutionNode::getFirstNodeByTyp
     return {result, count};
 }
 
-std::string QuerySolution::summaryString() const {
+std::string QuerySolution::summaryString(bool wrapInputs) const {
     tassert(5968205, "QuerySolutionNode cannot be null in this QuerySolution", _root);
     StringBuilder sb;
-    summaryStringRecursive(_root.get(), sb);
+    summaryStringRecursive(_root.get(), sb, wrapInputs);
     return sb.str();
 }
 

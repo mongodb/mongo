@@ -283,7 +283,17 @@ void generatePlannerInfo(PlanExecutor* exec,
         plannerPolicy = plannerPolicy.with(ExplainSettings::kBytecode);
     }
     auto&& [winningStats, _] = explainer.getWinningPlanStats(plannerPolicy);
-    plannerBob.append("winningPlan", winningStats);
+    // The summary shares the explain size threshold with the plan tree it summarizes.
+    auto planSummary = BSON("planSummary" << explainer.getExplainPlanSummary());
+    if (planSummary.objsize() + winningStats.objsize() >
+        internalQueryExplainSizeThresholdBytes.load()) {
+        planSummary = BSON("planSummary" << BSON_ARRAY("..."));
+    }
+    {
+        BSONObjBuilder winningBob(plannerBob.subobjStart("winningPlan"));
+        winningBob.appendElements(planSummary);
+        winningBob.appendElements(winningStats);
+    }
     appendParallelPlanner(exec, plannerBob);
 
     BSONArrayBuilder bab{plannerBob.subarrayStart("rejectedPlans")};

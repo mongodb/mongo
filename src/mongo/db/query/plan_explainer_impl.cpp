@@ -112,6 +112,38 @@ void flattenExecTree(const PlanStage* root, std::vector<const PlanStage*>* flatt
 }
 
 /**
+ * Adds a summary of the leaves of the winning plan under 'stage' to 'sb', e.g.
+ * "IXSCAN { a: 1 }, IXSCAN { b: 1 }". If 'wrapInputs' is set, unions and intersections wrap their
+ * inputs, e.g. "OR(IXSCAN { a: 1 }, IXSCAN { b: 1 })".
+ */
+void addPlanSummaryStr(const PlanStage* stage, StringBuilder& sb, bool wrapInputs) {
+    if (stage->stageType() == STAGE_MULTI_PLAN) {
+        auto mps = static_cast<const MultiPlanStage*>(stage);
+        auto bestPlanIdx = mps->bestPlanIdx();
+        tassert(13870600, "Trying to summarize MultiPlanStage without best plan", bestPlanIdx);
+        addPlanSummaryStr(mps->getChildren()[*bestPlanIdx].get(), sb, wrapInputs);
+        return;
+    }
+
+    const auto& children = stage->getChildren();
+    if (children.empty()) {
+        addStageSummaryStr(stage, sb);
+        return;
+    }
+    const bool wrap = wrapInputs && isUnionOrIntersectionStageType(stage->stageType());
+    if (wrap) {
+        sb << stage->getCommonStats()->stageTypeStr << "(";
+    }
+    for (size_t i = 0; i < children.size(); ++i) {
+        sb << (i ? ", " : "");
+        addPlanSummaryStr(children[i].get(), sb, wrapInputs);
+    }
+    if (wrap) {
+        sb << ")";
+    }
+}
+
+/**
  * Traverses the tree rooted at 'root', and call the callback for each node.
  * If there is a MultiPlanStage node, follows the subplan at 'planIdx'.
  */
@@ -1137,28 +1169,15 @@ bool PlanExplainerImpl::areThereRejectedPlansToExplain() const {
 }
 
 std::string PlanExplainerImpl::getPlanSummary() const {
-    std::vector<const PlanStage*> stages;
-    flattenExecTree(_root, &stages);
-
-    // Use this stream to build the plan summary string.
     StringBuilder sb;
-    bool seenLeaf = false;
-
-    for (const auto* stage : stages) {
-        if (stage->getChildren().empty()) {
-            tassert(3420006, "Unexpected MultiPlanStage", STAGE_MULTI_PLAN != stage->stageType());
-            // This is a leaf node. Add to the plan summary string accordingly. Unless
-            // this is the first leaf we've seen, add a delimiting string first.
-            if (seenLeaf) {
-                sb << ", ";
-            } else {
-                seenLeaf = true;
-            }
-            addStageSummaryStr(stage, sb);
-        }
-    }
-
+    addPlanSummaryStr(_root, sb, /*wrapInputs=*/false);
     return sb.str();
+}
+
+std::vector<std::string> PlanExplainerImpl::getExplainPlanSummary() const {
+    StringBuilder sb;
+    addPlanSummaryStr(_root, sb, /*wrapInputs=*/true);
+    return {sb.str()};
 }
 
 /**

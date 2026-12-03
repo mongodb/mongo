@@ -154,6 +154,19 @@ inline bool isSortStageType(StageType stageType) {
     }
 }
 
+inline bool isUnionOrIntersectionStageType(StageType stageType) {
+    switch (stageType) {
+        case STAGE_AND_HASH:
+        case STAGE_AND_SORTED:
+        case STAGE_OR:
+        case STAGE_SORT_MERGE:
+        case STAGE_TEXT_OR:
+            return true;
+        default:
+            return false;
+    }
+}
+
 struct QuerySolutionNode;
 
 std::string_view nodeStageTypeToString(const QuerySolutionNode* node, bool brief = false);

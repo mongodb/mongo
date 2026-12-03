@@ -507,6 +507,8 @@ export function normalizePlan(plan, flatten = true) {
         "multiPlanEstimateStats",
         "multiPlanFinalizeStats",
         "solutionHashUnstable",
+        // TODO SERVER-140444: Show 'planSummary' in golden output.
+        "planSummary",
     ];
 
     // Iterates over the plan while ignoring the `ignoreFields`, to create flattened stages whenever

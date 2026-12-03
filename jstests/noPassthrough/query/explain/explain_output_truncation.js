@@ -30,10 +30,11 @@ assert.neq(fetchStage, null, explain);
 let ixscanStage = getPlanStage(sortStage, "IXSCAN");
 assert.neq(ixscanStage, null, explain);
 
-// Calculate the size of explain output's winning plan without the index scan. If the explain size
+// Calculate the size of explain output's plan tree without the index scan. If the explain size
 // threshold is set near this amount, then the IXSCAN stage will need to be truncated.
 assert.neq(ixscanStage, null, explain);
-const newExplainSize = Object.bsonsize(winningPlan) - Object.bsonsize(ixscanStage) - 10;
+const {planSummary: _, ...planTree} = winningPlan;
+const newExplainSize = Object.bsonsize(planTree) - Object.bsonsize(ixscanStage) - 10;
 assert.gt(newExplainSize, 0);
 
 // Reduce the size at which we start truncating explain output. If we explain the same query again,
@@ -52,5 +53,7 @@ assert.eq(
     explain,
 );
 assert(!planHasStage(testDb, explain, "IXSCAN"), explain);
+// The plan tree uses up the threshold, which leaves no room for its summary.
+assert.eq(["..."], explain.queryPlanner.winningPlan.planSummary, explain);
 
 MongoRunner.stopMongod(conn);

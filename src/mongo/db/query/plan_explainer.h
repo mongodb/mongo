@@ -309,6 +309,17 @@ public:
     [[MONGO_MOD_NEEDS_REPLACEMENT]] virtual std::string getPlanSummary() const = 0;
 
     /**
+     * Returns the lines of explain's 'winningPlan.planSummary'. Unlike getPlanSummary(), index
+     * unions and intersections wrap their inputs. Single-collection plans fit on one line, but join
+     * plans are drawn as a tree with a line per join and collection access (SERVER-138707). The
+     * default suits explainers whose plans have no unions or intersections, where the two summaries
+     * are the same.
+     */
+    virtual std::vector<std::string> getExplainPlanSummary() const {
+        return {getPlanSummary()};
+    }
+
+    /**
      * Fills out 'statsOut' with summary stats collected during the execution of the underlying
      * plan. This is a lightweight alternative which is useful when operations want to request a
      * summary of the available debug information without generating complete explain output.

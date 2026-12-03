@@ -218,6 +218,7 @@ TEST_F(PlanExplainerTest, ClassicSingleSolutionPlanExplain) {
         explainer.getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
     ASSERT_STRING_CONTAINS(winningPlan.toString(), "COLLSCAN");
     ASSERT(!winningPlan.hasField("slotBasedPlan"));
+    ASSERT_EQ(std::vector<std::string>{"COLLSCAN"}, explainer.getExplainPlanSummary());
 }
 
 TEST_F(PlanExplainerTest, GetReportedVersionReflectsV3Verbosities) {
@@ -254,6 +255,7 @@ TEST_F(PlanExplainerTest, SBESingleSolutionPlanExplain) {
         explainer.getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
     ASSERT_STRING_CONTAINS(winningPlan.toString(), "COLLSCAN");
     ASSERT(winningPlan.hasField("slotBasedPlan"));
+    ASSERT_EQ(std::vector<std::string>{"COLLSCAN"}, explainer.getExplainPlanSummary());
 }
 
 TEST_F(PlanExplainerTest, ClassicSingleSolutionPlanExplainDiagnostics) {
@@ -296,6 +298,16 @@ TEST_F(PlanExplainerTest, ClassicMultiPlannerExplain) {
         explainer.getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
     ASSERT_STRING_CONTAINS(winningPlan.toString(), "IXSCAN");
     ASSERT(!winningPlan.hasField("slotBasedPlan"));
+    ASSERT_EQ(std::vector<std::string>{"IXSCAN { a: 1 }"}, explainer.getExplainPlanSummary());
+}
+
+TEST_F(PlanExplainerTest, ClassicPlanSummaryOfIndexUnion) {
+    auto exec = buildFindExecAndIter(fromjson("{$or: [{a: 1}, {b: 1}]}"));
+    auto& explainer = exec->getPlanExplainer();
+
+    ASSERT_EQ("IXSCAN { a: 1 }, IXSCAN { b: 1 }", explainer.getPlanSummary());
+    ASSERT_EQ(std::vector<std::string>{"OR(IXSCAN { a: 1 }, IXSCAN { b: 1 })"},
+              explainer.getExplainPlanSummary());
 }
 
 TEST_F(PlanExplainerTest, GetPlanEntriesSingleSolution) {
@@ -1086,6 +1098,7 @@ TEST_F(PlanExplainerTest, SBEMultiPlannerExplain) {
         explainer.getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
     ASSERT_STRING_CONTAINS(winningPlan.toString(), "IXSCAN");
     ASSERT(winningPlan.hasField("slotBasedPlan"));
+    ASSERT_EQ(std::vector<std::string>{"IXSCAN { a: 1 }"}, explainer.getExplainPlanSummary());
 }
 
 TEST_F(PlanExplainerTest, ClassicMultiPlannerExplainDiagnostics) {
@@ -1127,6 +1140,8 @@ TEST_F(PlanExplainerTest, ExpressPlanIdHackExplain) {
         explainer.getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
     ASSERT_STRING_CONTAINS(winningPlan.toString(), "EXPRESS_IXSCAN");
     ASSERT(!winningPlan.hasField("slotBasedPlan"));
+    ASSERT_EQ(std::vector<std::string>{"EXPRESS_IXSCAN { _id: 1 }"},
+              explainer.getExplainPlanSummary());
 }
 
 TEST_F(PlanExplainerTest, ExpressPlanSingleFieldEqExplain) {
@@ -1139,6 +1154,8 @@ TEST_F(PlanExplainerTest, ExpressPlanSingleFieldEqExplain) {
         explainer.getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
     ASSERT_STRING_CONTAINS(winningPlan.toString(), "EXPRESS_IXSCAN");
     ASSERT(!winningPlan.hasField("slotBasedPlan"));
+    ASSERT_EQ(std::vector<std::string>{"EXPRESS_IXSCAN { a: 1 }"},
+              explainer.getExplainPlanSummary());
 }
 
 TEST_F(PlanExplainerTest, ExpressPlanIdHackExplainDiagnostics) {

@@ -104,8 +104,12 @@ try {
                 fitsPlanSlotsStages(winningPlan),
         );
         // At very small thresholds, the error messages can cause the explain's BSON size to
-        // exceed the threshold. Give ourselves 32 bytes of leeway for the comparison here.
-        assert(Object.bsonsize(winningPlan) <= size + leeway);
+        // exceed the threshold. Give ourselves some leeway for the comparison here. The
+        // '["..."]' that replaces a 'planSummary' that does not fit adds to the overshoot.
+        const elidedSummarySize = friendlyEqual(winningPlan.planSummary, ["..."])
+            ? Object.bsonsize({planSummary: ["..."]})
+            : 0;
+        assert(Object.bsonsize(winningPlan) <= size + leeway + elidedSummarySize);
         if (fitsPlanSlotsStages(winningPlan)) {
             // Everything fits.
             break;

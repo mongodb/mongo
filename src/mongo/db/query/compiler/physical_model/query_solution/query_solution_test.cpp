@@ -2505,6 +2505,53 @@ TEST(QuerySolutionTest, SummaryStringForNonJoinPlan) {
         solution.summaryString());
 }
 
+TEST(QuerySolutionTest, SummaryStringWrapsInputsOfIndexUnionsAndIntersections) {
+    auto ixscan = [](BSONObj keyPattern) {
+        return std::make_unique<IndexScanNode>(kNssA, buildSimpleIndexEntry(keyPattern));
+    };
+    auto andSorted = std::make_unique<AndSortedNode>();
+    andSorted->children.push_back(ixscan(BSON("b" << 1)));
+    andSorted->children.push_back(ixscan(BSON("c" << 1)));
+    std::vector<std::unique_ptr<QuerySolutionNode>> orChildren;
+    orChildren.push_back(ixscan(BSON("a" << 1)));
+    orChildren.push_back(std::move(andSorted));
+    auto orNode = std::make_unique<OrNode>();
+    orNode->addChildren(std::move(orChildren));
+    auto fetch = std::make_unique<FetchNode>(kNssA);
+    fetch->children.push_back(std::move(orNode));
+
+    QuerySolution solution;
+    solution.setRoot(std::move(fetch));
+    ASSERT_STR_EQ_AUTO(  // NOLINT
+        "IXSCAN { a: 1 }, IXSCAN { b: 1 }, IXSCAN { c: 1 }",
+        solution.summaryString());
+    ASSERT_STR_EQ_AUTO(  // NOLINT
+        "OR(IXSCAN { a: 1 }, AND_SORTED(IXSCAN { b: 1 }, IXSCAN { c: 1 }))",
+        solution.summaryString(/*wrapInputs=*/true));
+}
+
+TEST(QuerySolutionTest, SummaryStringDoesNotWrapInputsOfLookups) {
+    // A $lookup pushed down to SBE has two inputs too, but it joins two collections rather than
+    // combining index scans of one, so only its leaves are listed like in the slow query log.
+    std::vector<std::unique_ptr<QuerySolutionNode>> children;
+    children.push_back(
+        std::make_unique<IndexScanNode>(kNssA, buildSimpleIndexEntry(BSON("a" << 1))));
+    children.push_back(std::make_unique<CollectionScanNode>(kNssB));
+    auto lookup = std::make_unique<EqLookupNode>(std::move(children),
+                                                 kNssB,
+                                                 "a",
+                                                 "b",
+                                                 "out",
+                                                 EqLookupNode::LookupStrategy::kNestedLoopJoin,
+                                                 /*shouldProduceBson=*/false);
+
+    QuerySolution solution;
+    solution.setRoot(std::move(lookup));
+    ASSERT_STR_EQ_AUTO(  // NOLINT
+        "IXSCAN { a: 1 }, COLLSCAN",
+        solution.summaryString(/*wrapInputs=*/true));
+}
+
 TEST(QuerySolutionTest, SummaryStringForHashJoinPlan) {
     auto ixscan = std::make_unique<IndexScanNode>(kNssA, buildSimpleIndexEntry(BSON("a" << 1)));
     auto collscan = std::make_unique<CollectionScanNode>(kNssB);

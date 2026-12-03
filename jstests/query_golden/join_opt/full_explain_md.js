@@ -132,6 +132,8 @@ const kNormalizedFields = [
 
 function normalizedExplain(verbosity, options = {}) {
     const output = shop.orders.explain(verbosity).aggregate(hintedPipeline, options);
+    // TODO SERVER-138707: Show 'planSummary' for join plans.
+    delete output.queryPlanner.winningPlan.planSummary;
     return normalizeRunVarying(output, kNormalizedFields);
 }
 

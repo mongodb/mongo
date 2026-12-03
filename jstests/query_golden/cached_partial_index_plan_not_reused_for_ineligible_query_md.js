@@ -62,7 +62,9 @@ const docs = [{_id: 1, a: 0}];
     subSection("Explain");
     // Assert that q1 uses the partial index
     const explain = coll.find(q1).explain();
-    code(tojson(getWinningPlanFromExplain(explain)));
+    // TODO SERVER-140444: Show 'planSummary' in golden output.
+    const {planSummary: _, ...winningPlan} = getWinningPlanFromExplain(explain);
+    code(tojson(winningPlan));
     subSection("Plan cache");
     line("Verifying that the plan cache contains an entry with the partial index");
     outputPlanCacheStats(coll);

@@ -214,7 +214,6 @@ PlanExplainer::PlanStatsDetails buildPlanStatsDetails(
     const sbe::PlanStageStats& stats,
     const sbe::PlanStage* sbePlanStageRoot,
     const stage_builder::PlanStageData* sbePlanStageData,
-    const boost::optional<std::string>& planSummary,
     const boost::optional<BSONObj>& queryParams,
     const boost::optional<BSONArray>& remotePlanInfo,
     const ExplainPolicy& explainPolicy,
@@ -257,10 +256,6 @@ PlanExplainer::PlanStatsDetails buildPlanStatsDetails(
     }
 
     BSONObjBuilder plan;
-    if (planSummary) {
-        plan.append("planSummary", *planSummary);
-    }
-
     plan.append("isCached", isCached);
     // Only include information about join optimization in explain output if the relevant knob is
     // enabled.
@@ -763,6 +758,16 @@ std::string PlanExplainerSBEBase::getPlanSummary() const {
     return _debugInfo->planSummary;
 }
 
+std::vector<std::string> PlanExplainerSBEBase::getExplainPlanSummary() const {
+    // Internal SBE plans, e.g. for $search metadata or CE sampling, are built without a
+    // QuerySolution. Fall back to the slow query log's summary for them.
+    if (!_solution) {
+        return PlanExplainer::getExplainPlanSummary();
+    }
+    // TODO SERVER-138707: Give join plans their own explain format instead of the slow query log's.
+    return {_solution->summaryString(/*wrapInputs=*/true)};
+}
+
 void PlanExplainerSBEBase::doGetSummaryStats(PlanSummaryStats* statsOut) const {
     tassert(6466201, "statsOut should be a valid pointer", statsOut);
 
@@ -831,7 +836,6 @@ std::vector<ExplainPlanEntry> PlanExplainerSBEBase::getPlanEntries(const Explain
                                                           *stats,
                                                           _root,
                                                           _rootData,
-                                                          /*planSummary=*/boost::none,
                                                           /*queryParams=*/boost::none,
                                                           buildRemotePlanInfo(),
                                                           policy,
@@ -988,7 +992,6 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::_getPlan
                                                                   *stats,
                                                                   soln.stage.get(),
                                                                   &soln.data,
-                                                                  /*planSummary=*/boost::none,
                                                                   /*queryParams=*/boost::none,
                                                                   /*remotePlanInfo=*/boost::none,
                                                                   policy,

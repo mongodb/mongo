@@ -245,7 +245,8 @@ export function outputShardedFindSummaryAndResults(queryObj) {
         let shardPlan = shard.winningPlan.queryPlan || shard.winningPlan;
         // Strip out fields which vary with and without feature flags for a consistent
         // golden output.
-        stripFields(shardPlan, ["isCached", "planNodeId"]);
+        // TODO SERVER-140444: Show 'planSummary' in golden output.
+        stripFields(shardPlan, ["isCached", "planNodeId", "planSummary"]);
         let current = tojsonMultiLineSortKeys(shardPlan);
         if (previous != current) {
             code(current);

@@ -73,6 +73,7 @@ public:
     }
     bool matchesCachedPlan() const;
     std::string getPlanSummary() const final;
+    std::vector<std::string> getExplainPlanSummary() const final;
     void doGetSummaryStats(PlanSummaryStats* statsOut) const final;
     boost::optional<PlanSelectionStrategy> getPlanSelectionStrategy() const final {
         return _planSelectionStrategy;
