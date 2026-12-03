@@ -159,15 +159,17 @@ auto& watermarksRecordedCounter = MetricsService::instance().createInt64Counter(
     MetricNames::kReplicatedFastCountWatermarksRecorded,
     "Total number of watermarks recorded by the replicated fast count checkpoint validator",
     MetricUnit::kEvents,
-    {.serverStatusOptions = ServerStatusOptions{
-         .dottedPath = "replicatedFastCount.watermarksRecorded", .role = ClusterRole::None}});
+    {.serverStatusOptions =
+         ServerStatusOptions{.dottedPath = "replicatedFastCount.validation.watermarksRecorded",
+                             .role = ClusterRole::None}});
 
 auto& watermarksEvictedCounter = MetricsService::instance().createInt64Counter(
     MetricNames::kReplicatedFastCountWatermarksEvicted,
     "Total number of watermarks evicted by the replicated fast count checkpoint validator",
     MetricUnit::kEvents,
-    {.serverStatusOptions = ServerStatusOptions{
-         .dottedPath = "replicatedFastCount.watermarksEvicted", .role = ClusterRole::None}});
+    {.serverStatusOptions =
+         ServerStatusOptions{.dottedPath = "replicatedFastCount.validation.watermarksEvicted",
+                             .role = ClusterRole::None}});
 
 // The number of checkpoints the validator processed without validating, because it had not yet
 // adopted a baseline. This includes the checkpoint that is adopted.
@@ -175,15 +177,16 @@ auto& checkpointsSkippedCounter = MetricsService::instance().createInt64Counter(
     MetricNames::kReplicatedFastCountCheckpointsSkipped,
     "Total number of checkpoints skipped by the replicated fast count checkpoint validator",
     MetricUnit::kEvents,
-    {.serverStatusOptions = ServerStatusOptions{
-         .dottedPath = "replicatedFastCount.checkpointsSkipped", .role = ClusterRole::None}});
+    {.serverStatusOptions =
+         ServerStatusOptions{.dottedPath = "replicatedFastCount.validation.checkpointsSkipped",
+                             .role = ClusterRole::None}});
 
 auto& validatorCallCountCounter = MetricsService::instance().createInt64Counter(
     MetricNames::kReplicatedFastCountValidatorCallCount,
     "Total number of mergeAndValidate() calls in the replicated metadata checkpoint validator",
     MetricUnit::kEvents,
     {.serverStatusOptions = ServerStatusOptions{
-         .dottedPath = "replicatedFastCount.validator.callCount", .role = ClusterRole::None}});
+         .dottedPath = "replicatedFastCount.validation.callCount", .role = ClusterRole::None}});
 
 auto& validatorTimeMsTotalCounter = MetricsService::instance().createInt64Counter(
     MetricNames::kReplicatedFastCountValidatorTimeMsTotal,
@@ -191,7 +194,7 @@ auto& validatorTimeMsTotalCounter = MetricsService::instance().createInt64Counte
     "calls",
     MetricUnit::kMilliseconds,
     {.serverStatusOptions =
-         ServerStatusOptions{.dottedPath = "replicatedFastCount.validator.validationTime.total",
+         ServerStatusOptions{.dottedPath = "replicatedFastCount.validation.validationTime.total",
                              .role = ClusterRole::None}});
 
 // Total time the flusher spent blocked waiting for the oplog tailer to cut a batch at a
