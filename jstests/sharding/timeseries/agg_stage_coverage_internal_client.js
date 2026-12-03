@@ -22,7 +22,9 @@ function makeInternalConn(conn) {
 
 const dbName = jsTestName();
 const st = new ShardingTest({shards: 2, mongos: 1});
-const internalConn = makeInternalConn(st.rs0.getPrimary());
+// Use a dedicated connection so the fixture-owned one (st.rs0.getPrimary()) stays a regular client:
+// internalClient marks a connection, and marked connections must specify an explicit readConcern.
+const internalConn = makeInternalConn(new Mongo(st.rs0.getPrimary().host));
 const internalDB = internalConn.getDB(dbName);
 const tsColl = internalDB["timeseries"];
 assertDropCollection(internalDB, tsColl.getName());

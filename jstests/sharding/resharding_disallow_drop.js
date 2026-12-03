@@ -16,7 +16,8 @@ let st = new ShardingTest({
     // under the disaggregated storage suite override, which defaults non-first members to
     // priority 0 and would otherwise leave the replica set with no primary.
     shards: {rs0: {nodes: [{}, {rsConfig: {priority: 1}}]}},
-    config: TestData.configShard ? 2 : 1,
+    // An explicit config server count would replace the per-node settings for the config shard.
+    ...(TestData.configShard ? {} : {config: 1}),
     mongos: 1,
     other: {
         configOptions: {
