@@ -868,5 +868,58 @@ TEST_F(AssignKeyRangeWithOneRangeFixture, RemoveWithPartialMaxPrefixShouldRemove
     ASSERT_EQUALS(ErrorCodes::NoMatchingDocument, findStatus);
 }
 
+TEST_F(AssignKeyRangeToZoneTestFixture, RemoveWithInvalidHashedRangeShouldFail) {
+    NamespaceString ns = NamespaceString::createNamespaceString_forTest("hashed.shard");
+    CollectionType shardedCollection(
+        ns, OID::gen(), Timestamp(1, 1), Date_t::now(), UUID::gen(), BSON("x" << "hashed"));
+
+    ASSERT_OK(insertToConfigCollection(operationContext(),
+                                       NamespaceString::kConfigsvrCollectionsNamespace,
+                                       shardedCollection.toBSON()));
+
+    const ChunkRange zoneRange(fromjson("{x: NumberLong(0)}"), fromjson("{x: NumberLong(10)}"));
+    ShardingCatalogManager::get(operationContext())
+        ->assignKeyRangeToZone(operationContext(), ns, zoneRange, zoneName());
+
+    // Non-NumberLong bounds matching no existing range must fail instead of reporting success
+    // while leaving the range in place.
+    ASSERT_THROWS_CODE(ShardingCatalogManager::get(operationContext())
+                           ->removeKeyRangeFromZone(
+                               operationContext(), ns, ChunkRange(BSON("x" << 0), BSON("x" << 25))),
+                       DBException,
+                       ErrorCodes::InvalidOptions);
+
+    assertOnlyZone(ns, zoneRange, zoneName());
+
+    // The range is still removable with valid bounds.
+    ShardingCatalogManager::get(operationContext())
+        ->removeKeyRangeFromZone(operationContext(), ns, zoneRange);
+    assertNoZoneDoc();
+}
+
+TEST_F(AssignKeyRangeToZoneTestFixture, RemoveWithInvalidHashedRangeThatExistsShouldSucceed) {
+    NamespaceString ns = NamespaceString::createNamespaceString_forTest("hashed.shard");
+    CollectionType shardedCollection(
+        ns, OID::gen(), Timestamp(1, 1), Date_t::now(), UUID::gen(), BSON("x" << "hashed"));
+
+    ASSERT_OK(insertToConfigCollection(operationContext(),
+                                       NamespaceString::kConfigsvrCollectionsNamespace,
+                                       shardedCollection.toBSON()));
+
+    // A range with non-NumberLong bounds can only be written directly to config.tags, e.g. by an
+    // older version. It must stay removable so the corrupt metadata can be cleaned up.
+    TagsType tagDoc;
+    tagDoc.setNS(ns);
+    tagDoc.setRange({fromjson("{x: 0}"), fromjson("{x: 10}")});
+    tagDoc.setTag(zoneName());
+    ASSERT_OK(insertToConfigCollection(operationContext(), TagsType::ConfigNS, tagDoc.toBSON()));
+
+    ShardingCatalogManager::get(operationContext())
+        ->removeKeyRangeFromZone(
+            operationContext(), ns, ChunkRange(BSON("x" << 0), BSON("x" << 10)));
+
+    assertNoZoneDoc();
+}
+
 }  // namespace
 }  // namespace mongo

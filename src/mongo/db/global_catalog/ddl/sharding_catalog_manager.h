@@ -181,10 +181,10 @@ public:
                               const std::string& zoneName);
 
     /**
-     * Removes a range from a zone.
-     *
-     * NOTE: unlike assignKeyRangeToZone, the given range will never be converted to include the
-     * full shard key.
+     * Removes a range from a zone. If the collection is sharded and the given range is a prefix of
+     * the shard key, it is converted into a new range with full shard key filled with MinKey
+     * values (MaxKey for a max bound whose fields are all MaxKey). No filling is applied if the
+     * collection is unsharded or does not exist.
      */
     void removeKeyRangeFromZone(OperationContext* opCtx,
                                 const NamespaceString& nss,

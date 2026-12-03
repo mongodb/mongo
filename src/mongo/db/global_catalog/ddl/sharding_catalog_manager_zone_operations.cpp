@@ -113,6 +113,28 @@ Status checkForOverlappingZonedKeyRange(OperationContext* opCtx,
 }
 
 /**
+ * Returns whether config.tags has a document for the given namespace and range.
+ */
+bool zoneRangeExists(OperationContext* opCtx,
+                     Shard* configServer,
+                     const NamespaceString& nss,
+                     const ChunkRange& range) {
+    auto findResult =
+        uassertStatusOK(configServer->exhaustiveFindOnConfig(
+                            opCtx,
+                            kConfigPrimarySelector,
+                            repl::ReadConcernArgs::kLocal,
+                            TagsType::ConfigNS,
+                            BSON(TagsType::ns(NamespaceStringUtil::serialize(
+                                     nss, SerializationContext::stateDefault()))
+                                 << TagsType::min(range.getMin()) << TagsType::max(range.getMax())),
+                            BSONObj(),
+                            1))
+            .docs;
+    return !findResult.empty();
+}
+
+/**
  * Extends the given zone bounds to the full shard key.
  *
  * A bound that is not a field-name prefix of the shard key is a user error. Checking it here keeps
@@ -421,6 +443,16 @@ void ShardingCatalogManager::removeKeyRangeFromZone(OperationContext* opCtx,
     } catch (const ExceptionFor<ErrorCodes::NamespaceNotSharded>&) {
         // range remains the same as 'givenRange'
         keyPattern = inferKeyPatternFromChunkRange(givenRange);
+    }
+
+    // An existing range stays removable even with bounds invalid for the shard key (SERVER-44865),
+    // so bad tags can be cleaned up. Otherwise a request matching no range fails instead of
+    // reporting success.
+    const auto status = checkHashedShardKeyRange(actualRange, keyPattern);
+    const auto invalidRangeRequested = !status.isOK();
+    if (invalidRangeRequested &&
+        !zoneRangeExists(opCtx, _localConfigShard.get(), nss, actualRange)) {
+        uassertStatusOK(status);
     }
 
     BSONObjBuilder removeBuilder;

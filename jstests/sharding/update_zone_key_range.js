@@ -170,4 +170,31 @@ compoundKeyTestCases.forEach(function (test) {
     testZoneOnShard("test.compound", test);
 });
 
+/**
+ * Integration test for updateZoneKeyRange on a collection with a hashed shard key ensuring we can
+ * successfully set zone boundaries min: {x: NumberLong(0)}, max: {x: NumberLong(10)}. Then goes
+ * through the following cases:
+ *
+ * Case 1:
+ *  Fails to remove a range whose hashed field is not a NumberLong, MinKey or MaxKey. The range
+ *  matches no existing zone, so the command must not report success
+ *  min: {x: 0}, max: {x: 25}
+ *
+ * Case 2:
+ *  Successfully removes the range it previously assigned
+ *  min: {x: NumberLong(0)}, max: {x: NumberLong(10)}
+ */
+
+assert.commandWorked(st.s.adminCommand({shardCollection: "test.hashed", key: {x: "hashed"}}));
+
+let hashedKeyTestCases = [
+    {"min": {x: NumberLong(0)}, "max": {x: NumberLong(10)}, "zone": "x", "errorCodes": []},
+    {"min": {x: 0}, "max": {x: 25}, "zone": null, "errorCodes": [ErrorCodes.InvalidOptions]},
+    {"min": {x: NumberLong(0)}, "max": {x: NumberLong(10)}, "zone": null, "errorCodes": []},
+];
+
+hashedKeyTestCases.forEach(function (test) {
+    testZoneOnShard("test.hashed", test);
+});
+
 st.stop();
