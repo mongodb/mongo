@@ -15,6 +15,7 @@ import {
     ChangeStreamWatchMode,
     isEndOfTransactionUsable,
     isInvalidated,
+    resumeTokensEqual,
 } from "jstests/libs/query/change_stream_util.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {DedupCommandEventTracker} from "jstests/libs/util/change_stream/change_stream_reader_dedup.js";
@@ -361,7 +362,7 @@ class ChangeStreamReader {
      *
      * @returns {boolean} Whether the event was recorded.
      */
-    static _processEvent(st, changeEvent, count, extraFields = {}) {
+    static _processEvent(st, changeEvent, count) {
         assert(changeEvent, `Expected change event at index ${count}, but got none`);
         assert(changeEvent._id, `Change event at index ${count} missing _id (resume token)`);
 
@@ -381,7 +382,6 @@ class ChangeStreamReader {
         Connector.writeChangeEvent(st.conn, st.cfg.instanceName, {
             changeEvent,
             cursorClosed: isInvalidated(changeEvent),
-            ...extraFields,
         });
         return true;
     }
@@ -582,7 +582,7 @@ class ChangeStreamReader {
     }
 
     /**
-     * Read events one at a time, closing and reopening the cursor after each event.
+     * Read events one at a time, re-creating the cursor when the resume point moves.
      * Uses resumeAfter with the previous event's token.
      * After an invalidate, uses startAfter to reopen the cursor.
      *
@@ -603,10 +603,7 @@ class ChangeStreamReader {
             `ChangeStreamReader Starting fetch-one-and-resume (resumeFromPbrt=${resumeFromPbrt})`,
             cfg,
         );
-        // null, "eventToken" or "pbrt": how the current cursor was opened.
-        let resumedFrom = null;
         const events = [];
-        const resumeStats = {pbrt: 0, eventToken: 0};
 
         let count = 0;
         // Consecutive PBRT iterations that recorded no event. Only a drain reader
@@ -620,23 +617,21 @@ class ChangeStreamReader {
         let emptyPolls = 0;
         assert.soon(
             () => {
+                // The point the live cursor is positioned at, before this poll.
+                const resumePoint = st.resumeToken;
                 const event = ChangeStreamReader._nextEvent(st, {blocking: !resumeFromPbrt});
                 if (event) {
-                    const didRecord = ChangeStreamReader._processEvent(st, event, count, {
-                        resumedFrom,
-                    });
+                    const didRecord = ChangeStreamReader._processEvent(st, event, count);
                     if (didRecord) {
                         count++;
                     }
                     emptyPolls = 0;
                     events.push(event);
                     st.useStartAfter = isInvalidated(event);
-                    resumedFrom = "eventToken";
                 } else {
                     // Empty batch (PBRT mode only): no event, but the stream advanced —
                     // adopt the batch's postBatchResumeToken as the next resume point.
                     st.resumeToken = st.cst.getResumeToken(st.cursor);
-                    resumedFrom = "pbrt";
                     if (isDrain && ++emptyPolls >= kMaxConsecutiveEmptyPolls) {
                         jsTest.log.info(
                             "ChangeStreamReader PBRT drain: stream idle, stopping early",
@@ -651,8 +646,13 @@ class ChangeStreamReader {
                     }
                 }
 
-                ChangeStreamReader._closeCursor(st);
-                resumeStats[resumedFrom]++;
+                // Re-create the cursor only when the resume point moved, or when the
+                // server closed it. A closed cursor is only replaced on an empty poll:
+                // the pending batch is empty then, so no event is dropped with it.
+                const cursorGone = !event && st.cursor && st.cursor.id == 0;
+                if (cursorGone || !resumeTokensEqual(st.resumeToken, resumePoint)) {
+                    ChangeStreamReader._closeCursor(st);
+                }
                 return count >= cfg.numberOfEventsToRead;
             },
             () =>
@@ -662,7 +662,6 @@ class ChangeStreamReader {
 
         jsTest.log.info("ChangeStreamReader Read events", {
             instanceName: cfg.instanceName,
-            resumeStats,
             readEvents: events,
         });
     }

@@ -159,6 +159,27 @@ export function isInvalidated(change) {
     return change.operationType === "invalidate";
 }
 
+/**
+ * Checks whether two resume tokens denote the same point.
+ *
+ * Tokens are compared by value, through their '_data' field (the field the server
+ * orders resume tokens by), and not by identity: the same token deserialized from
+ * two different responses is two distinct documents. A missing token (nothing to
+ * resume from yet) only equals another missing token.
+ *
+ * @param {Object|null} a - A resume token.
+ * @param {Object|null} b - A resume token.
+ * @returns {boolean} Whether both tokens denote the same point.
+ */
+export function resumeTokensEqual(a, b) {
+    if (!a || !b) {
+        return a === b;
+    }
+    assert(a.hasOwnProperty("_data"), "Resume token must have _data field", {token: a});
+    assert(b.hasOwnProperty("_data"), "Resume token must have _data field", {token: b});
+    return bsonWoCompare(a._data, b._data) === 0;
+}
+
 export function assertInvalidateOp({cursor, opType}) {
     if (
         !isChangeStreamPassthrough() ||
