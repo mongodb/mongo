@@ -68,8 +68,8 @@ SamplingEstimatorMap makeSamplingEstimators(
                     joinExpCtx,
                     SamplingSourceEnum::kPersistentSample);
 
-            // Generate a sample for the fields relevant to this join.
-            // TODO SERVER-112233: figure out based on join predicates which fields exactly we need.
+            // Sample whole documents. Projecting to the fields this join needs was measured as a
+            // net regression (see SERVER-112233).
             estimator->generateSample(ce::ProjectionParams{ce::NoProjection{}});
             ++metrics.numSamplingCalls;
             if (estimator->getSamplingMetadata().isPersisted) {
