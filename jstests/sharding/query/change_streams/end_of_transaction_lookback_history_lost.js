@@ -379,6 +379,14 @@ describe("endOfTransaction change stream lookback with a rolled-off commit floor
         return {events, error};
     }
 
+    // Returns the timestamp that follows 'field' in a ChangeStreamHistoryLost message, e.g.
+    // "scanStartTimestamp: Timestamp(123, 4)".
+    function messageTimestamp(message, field) {
+        const match = message.match(new RegExp(field + ": Timestamp\\((\\d+), (\\d+)\\)"));
+        assert(match, `expected '${field}' in the failure message`, {message});
+        return Timestamp(Number(match[1]), Number(match[2]));
+    }
+
     // Bounds the stream with a sentinel insert, then consumes until it, asserting that no
     // endOfTransaction event is seen. 'assert.soon' (not 'assert.soonNoExcept') is used so that an
     // observed endOfTransaction event fails the assertion immediately instead of being retried.
@@ -427,6 +435,23 @@ describe("endOfTransaction change stream lookback with a rolled-off commit floor
                         error.code,
                         "expected the change stream to fail with ChangeStreamHistoryLost",
                         {error},
+                    );
+
+                    // The failure must name the lookback floor as the scan start, not the
+                    // user-visible resume point (which is still in the oplog), and say that the scan
+                    // was a lookback. The floor is strictly below the resume point.
+                    assert(
+                        error.message.includes("lookback: true"),
+                        "expected the failure to identify the scan as a lookback",
+                        {error},
+                    );
+                    const scanStart = messageTimestamp(error.message, "scanStartTimestamp");
+                    const resumeTs = messageTimestamp(error.message, "resumeTimestamp");
+                    assert.lt(
+                        timestampCmp(scanStart, resumeTs),
+                        0,
+                        "expected the lookback floor to be reported as the scan start, below the resume point",
+                        {scanStart, resumeTs, error},
                     );
                 },
             );

@@ -12,6 +12,7 @@
  *   featureFlagChangeStreamEmitErrorEvents,
  *   assumes_against_mongod_not_mongos,
  *   assumes_read_preference_unchanged,
+ *   requires_fcv_91,
  *   requires_majority_read_concern,
  *   requires_replication,
  *   uses_change_streams,
@@ -149,6 +150,9 @@ describe("A change stream which shows errors as events", function () {
                         codeName: "ChangeStreamHistoryLost",
                         message: "resume point predates the earliest available oplog entry",
                         earliestOplogTimestamp: earliestOplogTimestamp,
+                        // An ordinary resume scans from the resume point and is not a lookback.
+                        scanStartTimestamp: positionEvent.clusterTime,
+                        lookback: false,
                         skippedClusterTimeRange: {
                             from: positionEvent.clusterTime,
                             to: earliestOplogTimestamp,

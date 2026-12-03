@@ -23,6 +23,7 @@
 #include "mongo/db/pipeline/process_interface/stub_mongo_process_interface.h"
 #include "mongo/db/pipeline/resume_token.h"
 #include "mongo/db/sharding_environment/shard_id.h"
+#include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/log_test.h"
 #include "mongo/unittest/tassert_guard.h"
@@ -97,6 +98,26 @@ protected:
         DocumentSourceChangeStreamSpec spec;
         spec.setShowErrorsAsEvents(showErrorsAsEvents);
         getExpCtx()->setChangeStreamSpec(spec);
+    }
+
+    // Marks the stream as rebuilt for an end-of-transaction lookback which scans from
+    // 'backfillingStart', preserving any option already set on the context's change stream spec.
+    void setBackfillingStartAtOperationTime(Timestamp backfillingStart) {
+        auto spec = getExpCtx()->getChangeStreamSpec().value_or(DocumentSourceChangeStreamSpec());
+        spec.setBackfillingStartAtOperationTime(backfillingStart);
+        getExpCtx()->setChangeStreamSpec(spec);
+    }
+
+    // Returns the message of the exception thrown by the stage's next getNext().
+    std::string getErrorMessage(
+        const intrusive_ptr<exec::agg::ChangeStreamCheckResumabilityStage>& stage) {
+        try {
+            stage->getNext();
+        } catch (const DBException& ex) {
+            return ex.what();
+        }
+        FAIL("Expected the stage to throw");
+        MONGO_UNREACHABLE;
     }
 
     ResumeTokenData makeToken(std::string_view id, int version = 0) const {
@@ -185,6 +206,34 @@ TEST_F(CheckResumabilityTranslationTest, TranslationMinTsMissingBeforeResumePoin
         _source->pushError({ErrorCodes::OplogQueryMinTsMissing, "fell off"});
         assertErrorCode(ErrorCodes::ChangeStreamHistoryLost, stage);
     }
+}
+
+TEST_F(CheckResumabilityTranslationTest, TranslationMinTsMissingOrdinaryResumeReportsResumePoint) {
+    setShowErrorsAsEvents(true);
+    auto stage = makeStage();
+    _source->pushError({ErrorCodes::OplogQueryMinTsMissing, "fell off"});
+
+    const auto message = getErrorMessage(stage);
+    const auto t0 = makeToken("2").clusterTime.toString();
+    ASSERT_NE(std::string::npos, message.find("scanStartTimestamp: " + t0));
+    ASSERT_NE(std::string::npos, message.find("resumeTimestamp: " + t0));
+    ASSERT_NE(std::string::npos, message.find("lookback: false"));
+}
+
+TEST_F(CheckResumabilityTranslationTest, TranslationMinTsMissingLookbackReportsFloor) {
+    setShowErrorsAsEvents(true);
+    const Timestamp lookbackFloor{50, 1};
+    setBackfillingStartAtOperationTime(lookbackFloor);
+    auto stage = makeStage();
+    _source->pushError({ErrorCodes::OplogQueryMinTsMissing, "fell off"});
+
+    const auto message = getErrorMessage(stage);
+    // The message names the lookback floor as the scan start, which is the timestamp that rolled
+    // off, while still reporting the resume point and that the scan was a lookback.
+    ASSERT_NE(std::string::npos, message.find("scanStartTimestamp: " + lookbackFloor.toString()));
+    ASSERT_NE(std::string::npos,
+              message.find("resumeTimestamp: " + makeToken("2").clusterTime.toString()));
+    ASSERT_NE(std::string::npos, message.find("lookback: true"));
 }
 
 TEST_F(CheckResumabilityTranslationTest, TranslationMinTsMissingAfterResumePointPropagates) {
@@ -279,9 +328,32 @@ TEST_F(CheckResumabilityGapBuildTest, GapBuildStashesGapAndSignals) {
     ASSERT_EQ(error["source"].getStringData(), "resume-gap"sv);
     ASSERT_EQ(error["code"].getInt(), ErrorCodes::ChangeStreamHistoryLost);
     ASSERT_EQ(error["earliestOplogTimestamp"].getTimestamp(), kFloor);
+    // An ordinary resume scans from the resume point and is not a lookback.
+    ASSERT_EQ(error["scanStartTimestamp"].getTimestamp(), makeToken("2").clusterTime);
+    ASSERT_FALSE(error["lookback"].getBool());
     ASSERT_EQ(error["skippedClusterTimeRange"]["from"].getTimestamp(), makeToken("2").clusterTime);
     ASSERT_EQ(error["skippedClusterTimeRange"]["to"].getTimestamp(), kFloor);
     ASSERT_TRUE(error["shardId"].missing());
+}
+
+TEST_F(CheckResumabilityGapBuildTest, GapBuildStashesLookbackFields) {
+    const Timestamp lookbackFloor{50, 1};
+    getExpCtx()->setChangeStreamOplogFloorAfterRollover(kFloor);
+    setBackfillingStartAtOperationTime(lookbackFloor);
+    auto stage = makeStage();
+    _source->push_back(makeEvent("1"));
+    _source->push_back(makeEvent("3"));
+
+    ASSERT_EQ(getSignalCode(stage), ErrorCodes::ChangeStreamHistoryLost);
+
+    const auto& gap = getExpCtx()->getPendingChangeStreamResumeGap();
+    ASSERT_TRUE(gap.has_value());
+    const auto error = (*gap)["error"].getDocument();
+    // A lookback scan starts at the floor, which is the timestamp that actually rolled off.
+    ASSERT_EQ(error["scanStartTimestamp"].getTimestamp(), lookbackFloor);
+    ASSERT_TRUE(error["lookback"].getBool());
+    ASSERT_EQ(error["earliestOplogTimestamp"].getTimestamp(), kFloor);
+    ASSERT_EQ(error["skippedClusterTimeRange"]["from"].getTimestamp(), makeToken("2").clusterTime);
 }
 
 TEST_F(CheckResumabilityGapBuildTest, GapBuildOneGapPerStream) {
@@ -860,6 +932,8 @@ protected:
     intrusive_ptr<HighWaterMarkSourceStage> _highWaterMarkSource;
 };
 
+using EnsureResumeTokenPresentTestDeathTest = EnsureResumeTokenPresentTest;
+
 TEST_F(EnsureResumeTokenPresentTest, SmokeTokenPresentReturnsNextEvent) {
     auto stage = makeEnsureStage();
     pushEvents({makeEvent("2"), makeEvent("3")});
@@ -1193,13 +1267,15 @@ TEST_F(EnsureResumeTokenPresentTest, HighWaterMarkTokenOptedInFirstEventIsOrdina
                        ResumeToken(makeTokenAt(Timestamp(150, 1), "3")).toDocument());
 }
 
-TEST_F(EnsureResumeTokenPresentTest, HighWaterMarkTokenNotOptedInIsRejectedAtCreation) {
+DEATH_TEST_REGEX_F(EnsureResumeTokenPresentTestDeathTest,
+                   HighWaterMarkTokenNotOptedInIsRejectedAtCreation,
+                   "Tripwire assertion.*5666902") {
     setShowErrorsAsEvents(false);
-    ASSERT_TASSERT_CODE(
-        makeEnsureStage(ResumeToken::makeHighWaterMarkToken(Timestamp(100, 1),
-                                                            ResumeTokenData::kDefaultTokenVersion)
-                            .getData()),
-        5666902);
+    ASSERT_THROWS_CODE(makeEnsureStage(ResumeToken::makeHighWaterMarkToken(
+                                           Timestamp(100, 1), ResumeTokenData::kDefaultTokenVersion)
+                                           .getData()),
+                       AssertionException,
+                       5666902);
 }
 
 TEST_F(EnsureResumeTokenPresentTest,

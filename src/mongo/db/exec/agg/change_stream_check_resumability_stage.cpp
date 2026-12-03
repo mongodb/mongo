@@ -66,6 +66,13 @@ bool ChangeStreamCheckResumabilityStage::isBackfillingScan(
     return spec && spec->getBackfillingStartAtOperationTime();
 }
 
+Timestamp ChangeStreamCheckResumabilityStage::_scanStartTimestamp() const {
+    if (isBackfillingScan(pExpCtx)) {
+        return *pExpCtx->getChangeStreamSpec()->getBackfillingStartAtOperationTime();
+    }
+    return _tokenFromClient.clusterTime;
+}
+
 bool ChangeStreamCheckResumabilityStage::isResumeGapForClientToken(
     const Document& doc, const ResumeTokenData& tokenFromClient) {
     if (!change_stream::isErrorEvent(doc)) {
@@ -99,14 +106,20 @@ GetNextResult ChangeStreamCheckResumabilityStage::_getNextRethrowingScanErrors()
         if (_resumeStatus == ResumeStatus::kSurpassedToken) {
             throw;
         }
+        const auto scanStart = _scanStartTimestamp();
+        const bool lookback = isBackfillingScan(pExpCtx);
         LOGV2_ERROR(6663107,
                     "Resume of change stream was not possible",
+                    "scanStartTimestamp"_attr = scanStart,
                     "resumeTimestamp"_attr = _tokenFromClient.clusterTime,
+                    "lookback"_attr = lookback,
                     "reason"_attr = ex.reason());
         uasserted(ErrorCodes::ChangeStreamHistoryLost,
-                  str::stream() << "Resume of change stream was not possible, as the resume point "
-                                   "may no longer be in the oplog (resumeTimestamp: "
-                                << _tokenFromClient.clusterTime << ")");
+                  str::stream() << "Resume of change stream was not possible, as the scan start "
+                                   "point may no longer be in the oplog (scanStartTimestamp: "
+                                << scanStart
+                                << ", resumeTimestamp: " << _tokenFromClient.clusterTime
+                                << ", lookback: " << (lookback ? "true" : "false") << ")");
     } catch (const ExceptionFor<ErrorCodes::CappedPositionLost>& ex) {
         if (!change_stream::changeStreamShowsErrorsAsEvents(pExpCtx)) {
             throw;
@@ -133,24 +146,31 @@ bool ChangeStreamCheckResumabilityStage::_hasUnreportedResumeGap() const {
 void ChangeStreamCheckResumabilityStage::_signalResumeGap(
     boost::optional<GetNextResult> displacedInput) {
     const auto floor = *pExpCtx->getChangeStreamOplogFloorAfterRollover();
+    const auto scanStart = _scanStartTimestamp();
+    const bool lookback = isBackfillingScan(pExpCtx);
     pExpCtx->setPendingChangeStreamResumeGap(change_stream::makeResumeGapEvent(
         _tokenFromClient,
         ErrorCodes::ChangeStreamHistoryLost,
         "resume point predates the earliest available oplog entry",
         floor /* skippedTo */,
         floor /* earliestOplogTimestamp */,
-        pExpCtx->getMongoProcessInterface()->getShardId(pExpCtx->getOperationContext())));
+        scanStart,
+        pExpCtx->getMongoProcessInterface()->getShardId(pExpCtx->getOperationContext()),
+        lookback));
     _resumePointAccountedFor = true;
     _inputDisplacedByGap = std::move(displacedInput);
     LOGV2_DEBUG(13732401,
                 3,
                 "Change stream resume gap built",
+                "scanStartTimestamp"_attr = scanStart,
                 "resumeTimestamp"_attr = _tokenFromClient.clusterTime,
-                "earliestOplogTimestamp"_attr = floor);
+                "earliestOplogTimestamp"_attr = floor,
+                "lookback"_attr = lookback);
     uasserted(ErrorCodes::ChangeStreamHistoryLost,
               str::stream() << "Resume point predates the earliest available oplog entry "
-                               "(resumeTimestamp: "
-                            << _tokenFromClient.clusterTime << ")");
+                               "(scanStartTimestamp: "
+                            << scanStart << ", resumeTimestamp: " << _tokenFromClient.clusterTime
+                            << ", lookback: " << (lookback ? "true" : "false") << ")");
 }
 
 GetNextResult ChangeStreamCheckResumabilityStage::_emitInputDisplacedByGap() {

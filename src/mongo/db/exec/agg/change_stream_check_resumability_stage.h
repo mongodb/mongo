@@ -106,6 +106,14 @@ private:
     GetNextResult _getNextRethrowingScanErrors();
 
     /**
+     * Returns the timestamp the oplog scan started from: the backfilling floor F when the stream
+     * was rebuilt for an end-of-transaction lookback, otherwise the client resume point T0. This is
+     * the timestamp whose roll-off causes a history-loss failure, so it is the one reported by the
+     * diagnostics.
+     */
+    Timestamp _scanStartTimestamp() const;
+
+    /**
      * Returns true if the oplog scan recorded that history was lost and the resulting gap has not
      * been reported yet: the stream is opted in, the scan recorded a floor, and the resume point is
      * not yet accounted for.

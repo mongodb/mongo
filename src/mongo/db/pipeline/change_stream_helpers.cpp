@@ -114,6 +114,8 @@ constexpr std::string_view kSkippedClusterTimeRange{"skippedClusterTimeRange"};
 constexpr std::string_view kEarliestOplogTimestamp{"earliestOplogTimestamp"};
 constexpr std::string_view kSkippedFrom{"from"};
 constexpr std::string_view kSkippedTo{"to"};
+constexpr std::string_view kScanStartTimestamp{"scanStartTimestamp"};
+constexpr std::string_view kLookback{"lookback"};
 }  // namespace
 
 bool showEndOfTransactionRequested(const DocumentSourceChangeStreamSpec& spec) {
@@ -273,7 +275,9 @@ Document makeResumeGapEvent(const ResumeTokenData& requested,
                             std::string_view message,
                             Timestamp skippedTo,
                             boost::optional<Timestamp> earliestOplogTimestamp,
-                            boost::optional<ShardId> shardId) {
+                            boost::optional<Timestamp> scanStartTimestamp,
+                            boost::optional<ShardId> shardId,
+                            boost::optional<bool> lookback) {
     const Value token(ResumeToken(requested).toDocument());
 
     MutableDocument errorDoc;
@@ -285,6 +289,12 @@ Document makeResumeGapEvent(const ResumeTokenData& requested,
     errorDoc[DocumentSourceChangeStream::kErrorMessageField] = Value(std::string(message));
     if (earliestOplogTimestamp) {
         errorDoc[kEarliestOplogTimestamp] = Value(*earliestOplogTimestamp);
+    }
+    if (scanStartTimestamp) {
+        errorDoc[kScanStartTimestamp] = Value(*scanStartTimestamp);
+    }
+    if (lookback) {
+        errorDoc[kLookback] = Value(*lookback);
     }
     errorDoc[kSkippedClusterTimeRange] =
         Value(Document{{kSkippedFrom, requested.clusterTime}, {kSkippedTo, skippedTo}});

@@ -150,13 +150,19 @@ bool isErrorEvent(const Document& doc);
  * 'requested', which it also uses as the sort key, so the gap is itself a valid resume point. The
  * event names the skipped span in 'error.skippedClusterTimeRange', from the token's clusterTime to
  * 'skippedTo'. 'earliestOplogTimestamp' and 'shardId' are recorded when set.
+ *
+ * 'scanStartTimestamp' is the timestamp the oplog scan started from (the lookback floor F for a
+ * rebuilt stream, otherwise the resume point) and 'lookback' says whether the scan was a lookback;
+ * both are recorded when set. The scan start is the timestamp that actually rolled off.
  */
 Document makeResumeGapEvent(const ResumeTokenData& requested,
                             ErrorCodes::Error code,
                             std::string_view message,
                             Timestamp skippedTo,
                             boost::optional<Timestamp> earliestOplogTimestamp = boost::none,
-                            boost::optional<ShardId> shardId = boost::none);
+                            boost::optional<Timestamp> scanStartTimestamp = boost::none,
+                            boost::optional<ShardId> shardId = boost::none,
+                            boost::optional<bool> lookback = boost::none);
 
 // Builds an operationType:"error" event for a recoverable failure, using the identity and error
 // source recorded on 'expCtx'. Returns boost::none when the stream is not opted in, no identity is
