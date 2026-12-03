@@ -1880,14 +1880,12 @@ DB.prototype.getDatabasePrimaryShardId = function () {
 DB.prototype.getServerBuildInfo = function () {
     let BuildInfo = function (buildInfo) {
         let _sanitizeMatch = function (flag) {
-            const sanitizeMatch = /-fsanitize=([^\s]+) /.exec(
-                buildInfo["buildEnvironment"]["ccflags"],
-            );
-            if (flag && sanitizeMatch && RegExp(flag).exec(sanitizeMatch[1])) {
-                return true;
-            } else {
+            if (!flag) {
                 return false;
             }
+            const sanitizeFlags =
+                buildInfo["buildEnvironment"]["ccflags"].match(/-fsanitize=\S+/g) || [];
+            return sanitizeFlags.some((sanitizeFlag) => RegExp(flag).exec(sanitizeFlag));
         };
 
         return {
