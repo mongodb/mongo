@@ -20,6 +20,16 @@
 
 namespace mongo {
 
+/**
+ * Properties of a resharding operation that are known when it starts.
+ */
+struct [[MONGO_MOD_NEEDS_REPLACEMENT]] ReshardingOperationProperties {
+    UUID reshardingUUID;
+    bool isSameKeyResharding = false;
+    bool hasExplicitZones = false;
+    bool hadPreExistingZones = false;
+};
+
 class [[MONGO_MOD_NEEDS_REPLACEMENT]] ReshardingCumulativeMetrics {
 public:
     using Role = ReshardingMetricsCommon::Role;
@@ -127,7 +137,7 @@ public:
     static boost::optional<std::string_view> fieldNameFor(AnyState state);
     void reportForServerStatus(BSONObjBuilder* bob) const;
 
-    void onStarted(bool isSameKeyResharding, const UUID& reshardingUUID);
+    void onStarted(const ReshardingOperationProperties& properties);
     void onSuccess(bool isSameKeyResharding, const UUID& reshardingUUID);
     void onFailure(bool isSameKeyResharding, const UUID& reshardingUUID);
     void onCanceled(bool isSameKeyResharding, const UUID& reshardingUUID);
@@ -221,6 +231,9 @@ private:
     Atomic<int64_t> _countSameKeyCancelled{0};
 
     Atomic<int64_t> _countSearchIndexAborts{0};
+
+    Atomic<int64_t> _countWithZonesDefined{0};
+    Atomic<int64_t> _countWithPreExistingZones{0};
 
     Atomic<int64_t> _countPreApplyVerificationSucceeded{0};
     Atomic<int64_t> _countPreApplyVerificationFailed{0};

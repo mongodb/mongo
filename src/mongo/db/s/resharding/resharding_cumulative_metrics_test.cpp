@@ -590,8 +590,9 @@ TEST_F(ReshardingCumulativeMetricsTest, ReportContainsRunCount) {
     auto uuidOne = UUID::gen();
     auto uuidTwo = UUID::gen();
 
-    _reshardingCumulativeMetrics->onStarted(/*isSameKeyResharding=*/false, uuidOne);
-    _reshardingCumulativeMetrics->onStarted(/*isSameKeyResharding=*/true, uuidTwo);
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = uuidOne});
+    _reshardingCumulativeMetrics->onStarted(
+        {.reshardingUUID = uuidTwo, .isSameKeyResharding = true});
 
     {
         BSONObjBuilder bob;
@@ -617,8 +618,9 @@ TEST_F(ReshardingCumulativeMetricsTest, ReportContainsSucceededCount) {
     auto uuidOne = UUID::gen();
     auto uuidTwo = UUID::gen();
 
-    _reshardingCumulativeMetrics->onStarted(false, uuidOne);
-    _reshardingCumulativeMetrics->onStarted(true, uuidTwo);
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = uuidOne});
+    _reshardingCumulativeMetrics->onStarted(
+        {.reshardingUUID = uuidTwo, .isSameKeyResharding = true});
 
     _reshardingCumulativeMetrics->onSuccess(/*isSameKeyResharding=*/false, uuidOne);
     _reshardingCumulativeMetrics->onSuccess(/*isSameKeyResharding=*/true, uuidTwo);
@@ -647,8 +649,9 @@ TEST_F(ReshardingCumulativeMetricsTest, ReportContainsFailedCount) {
     auto uuidOne = UUID::gen();
     auto uuidTwo = UUID::gen();
 
-    _reshardingCumulativeMetrics->onStarted(false, uuidOne);
-    _reshardingCumulativeMetrics->onStarted(true, uuidTwo);
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = uuidOne});
+    _reshardingCumulativeMetrics->onStarted(
+        {.reshardingUUID = uuidTwo, .isSameKeyResharding = true});
 
     _reshardingCumulativeMetrics->onFailure(/*isSameKeyResharding=*/false, uuidOne);
     _reshardingCumulativeMetrics->onFailure(/*isSameKeyResharding=*/true, uuidTwo);
@@ -677,8 +680,9 @@ TEST_F(ReshardingCumulativeMetricsTest, ReportContainsCanceledCount) {
     auto uuidOne = UUID::gen();
     auto uuidTwo = UUID::gen();
 
-    _reshardingCumulativeMetrics->onStarted(false, uuidOne);
-    _reshardingCumulativeMetrics->onStarted(true, uuidTwo);
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = uuidOne});
+    _reshardingCumulativeMetrics->onStarted(
+        {.reshardingUUID = uuidTwo, .isSameKeyResharding = true});
 
     _reshardingCumulativeMetrics->onCanceled(/*isSameKeyResharding=*/false, uuidOne);
     _reshardingCumulativeMetrics->onCanceled(/*isSameKeyResharding=*/true, uuidTwo);
@@ -705,8 +709,8 @@ TEST_F(ReshardingCumulativeMetricsTest, RepeatedCallsToOnStartedDoesNotIncrement
 
     auto uuid = UUID::gen();
 
-    _reshardingCumulativeMetrics->onStarted(/*isSameKeyResharding=*/true, uuid);
-    _reshardingCumulativeMetrics->onStarted(/*isSameKeyResharding=*/true, uuid);
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = uuid, .isSameKeyResharding = true});
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = uuid, .isSameKeyResharding = true});
 
     {
         BSONObjBuilder bob;
@@ -729,7 +733,7 @@ TEST_F(ReshardingCumulativeMetricsTest, RepeatedCallsToOnFailedDoesNotIncrementC
 
     auto uuid = UUID::gen();
 
-    _reshardingCumulativeMetrics->onStarted(true, uuid);
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = uuid, .isSameKeyResharding = true});
 
     _reshardingCumulativeMetrics->onFailure(/*isSameKeyResharding=*/true, uuid);
     _reshardingCumulativeMetrics->onFailure(/*isSameKeyResharding=*/true, uuid);
@@ -755,7 +759,7 @@ TEST_F(ReshardingCumulativeMetricsTest, RepeatedCallsToOnSuccessDoesNotIncrement
 
     auto uuid = UUID::gen();
 
-    _reshardingCumulativeMetrics->onStarted(true, uuid);
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = uuid, .isSameKeyResharding = true});
 
     _reshardingCumulativeMetrics->onSuccess(/*isSameKeyResharding=*/true, uuid);
     _reshardingCumulativeMetrics->onSuccess(/*isSameKeyResharding=*/true, uuid);
@@ -781,7 +785,7 @@ TEST_F(ReshardingCumulativeMetricsTest, RepeatedCallsToOnCanceledDoesNotIncremen
 
     auto uuid = UUID::gen();
 
-    _reshardingCumulativeMetrics->onStarted(true, uuid);
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = uuid, .isSameKeyResharding = true});
 
     _reshardingCumulativeMetrics->onCanceled(/*isSameKeyResharding=*/true, uuid);
     _reshardingCumulativeMetrics->onCanceled(/*isSameKeyResharding=*/true, uuid);
@@ -1057,7 +1061,7 @@ TEST_F(ReshardingCumulativeMetricsTest, OldestActiveContainsDiagnosticMetricsNoA
     // Deregister so no observers remain — but _shouldReportMetrics stays true.
     coordObs.reset();
 
-    _cumulativeMetrics->onStarted(false, UUID::gen());
+    _cumulativeMetrics->onStarted({.reshardingUUID = UUID::gen()});
 
     BSONObjBuilder bob;
     _cumulativeMetrics->reportForServerStatus(&bob);
@@ -1121,6 +1125,43 @@ TEST_F(ReshardingCumulativeMetricsTest, ReportContainsPreCommitVerificationCount
     ASSERT_EQ(after.getIntField("countPreCommitVerificationTimedOut"), 1);
     ASSERT_EQ(after.getIntField("countPreCommitDonorVerificationRetried"), 1);
     ASSERT_EQ(after.getIntField("countPreCommitRecipientVerificationRetried"), 1);
+}
+
+TEST_F(ReshardingCumulativeMetricsTest, ReportContainsZoneCounters) {
+    ObserverMock coordinator{Date_t::fromMillisSinceEpoch(200), 400, 300, Role::kCoordinator};
+    auto ignore = _reshardingCumulativeMetrics->registerInstanceMetrics(&coordinator);
+
+    // Asserts both counters against the current serverStatus report.
+    auto assertZoneCounters = [this](int expectedZonesDefined, int expectedPreExistingZones) {
+        BSONObjBuilder bob;
+        _reshardingCumulativeMetrics->reportForServerStatus(&bob);
+        auto resharding = bob.done().getObjectField(kResharding);
+        ASSERT_EQ(resharding.getIntField("countWithZonesDefined"), expectedZonesDefined);
+        ASSERT_EQ(resharding.getIntField("countWithPreExistingZones"), expectedPreExistingZones);
+    };
+
+    // Assert initial state with zero counters.
+    assertZoneCounters(0, 0);
+
+    _reshardingCumulativeMetrics->onStarted(
+        {.reshardingUUID = UUID::gen(), .hasExplicitZones = true});
+    assertZoneCounters(1, 0);
+
+    _reshardingCumulativeMetrics->onStarted(
+        {.reshardingUUID = UUID::gen(), .hadPreExistingZones = true});
+    assertZoneCounters(1, 1);
+
+    _reshardingCumulativeMetrics->onStarted({.reshardingUUID = UUID::gen()});
+    assertZoneCounters(1, 1);
+
+    const ReshardingOperationProperties zonedOnZoned{
+        .reshardingUUID = UUID::gen(), .hasExplicitZones = true, .hadPreExistingZones = true};
+    _reshardingCumulativeMetrics->onStarted(zonedOnZoned);
+    assertZoneCounters(2, 2);
+
+    // The same operation started again should not increment the zone counters.
+    _reshardingCumulativeMetrics->onStarted(zonedOnZoned);
+    assertZoneCounters(2, 2);
 }
 
 }  // namespace

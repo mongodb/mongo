@@ -184,3 +184,13 @@ structs:
             session:
                 type: CoordinatorSession
                 optional: true
+            hasExplicitZones:
+                type: bool
+                description: >-
+                    Whether the reshardCollection request supplied explicit zone definitions.
+                optional: true
+            hadPreExistingZones:
+                type: bool
+                description: >-
+                    Whether the source collection had pre-existing zone ranges when the operation started.
+                optional: true

@@ -2017,5 +2017,23 @@ TEST_F(ReshardingMetricsTest, OnSearchIndexAbortIncrementsCumulativeMetrics) {
         "countSearchIndexAborts");
 }
 
+TEST_F(ReshardingMetricsTest, SetZonesFlagsDoesNotCountUntilStarted) {
+    auto metrics = createInstanceMetrics(getClockSource(), UUID::gen(), Role::kCoordinator);
+
+    auto assertZoneCounters = [this](int expectedZonesDefined, int expectedPreExistingZones) {
+        BSONObjBuilder reportBuilder;
+        getCumulativeMetrics()->reportForServerStatus(&reportBuilder);
+        auto resharding = reportBuilder.done().getObjectField(kResharding);
+        ASSERT_EQ(resharding.getIntField("countWithZonesDefined"), expectedZonesDefined);
+        ASSERT_EQ(resharding.getIntField("countWithPreExistingZones"), expectedPreExistingZones);
+    };
+
+    metrics->setZonesFlags(/*hasExplicitZones=*/true, /*hadPreExistingZones=*/false);
+    assertZoneCounters(0, 0);
+
+    metrics->onStarted();
+    assertZoneCounters(1, 0);
+}
+
 }  // namespace
 }  // namespace mongo

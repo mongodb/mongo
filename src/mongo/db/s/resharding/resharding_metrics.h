@@ -356,6 +356,12 @@ public:
     void setIndexesBuilt(int64_t numIndexes);
 
     /**
+     * Records where the zone ranges for the operation came from. The cumulative zone counters are
+     * incremented by onStarted().
+     */
+    void setZonesFlags(bool hasExplicitZones, bool hadPreExistingZones);
+
+    /**
      * Records the pre-computed change stream monitor lag. The lag is the difference between the
      * majority-committed oplog timestamp and the change stream monitor's resume token timestamp,
      * computed in the donor/recipient service where ReplicationCoordinator is accessible.
@@ -546,6 +552,8 @@ private:
     Atomic<bool> _ableToEstimateRemainingRecipientTime;
 
     Atomic<bool> _isSameKeyResharding;
+    Atomic<bool> _hasExplicitZones;
+    Atomic<bool> _hadPreExistingZones;
     Atomic<int64_t> _indexesToBuild;
     Atomic<int64_t> _indexesBuilt;
 

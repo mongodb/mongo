@@ -134,8 +134,7 @@ public:
                         !collator);
             }
 
-            const auto& authoritativeTagsExist =
-                !uassertStatusOK(catalogClient->getTagsForCollection(opCtx, nss, 1)).empty();
+            const auto authoritativeTagsExist = resharding::sourceCollectionHasZones(opCtx, nss);
             if (authoritativeTagsExist && !request().getForceRedistribution()) {
                 uassert(ErrorCodes::BadValue,
                         "Must specify value for zones field",

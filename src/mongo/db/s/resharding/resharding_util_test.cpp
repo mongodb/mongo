@@ -1474,6 +1474,19 @@ TEST_F(ReshardingUtilTest, CoordinatorDocTempNssExcludesSourceNameWhenFlagDisabl
               constructLegacyTemporaryReshardingNss(nss(), collEntry.getUuid()));
 }
 
+TEST_F(ReshardingUtilTest, SourceCollectionHasZonesIsFalseWithoutTags) {
+    ASSERT_FALSE(resharding::sourceCollectionHasZones(operationContext(), nss()));
+}
+
+TEST_F(ReshardingUtilTest, SourceCollectionHasZonesIsTrueWithTags) {
+    TagsType existingTag(
+        nss(), "zoneA", ChunkRange(BSON(shardKey() << MINKEY), BSON(shardKey() << MAXKEY)));
+    DBDirectClient client(operationContext());
+    client.insert(TagsType::ConfigNS, existingTag.toBSON());
+
+    ASSERT_TRUE(resharding::sourceCollectionHasZones(operationContext(), nss()));
+}
+
 class ReshardingTxnCloningPipelineTest : public AggregationContextFixture {
 
 protected:

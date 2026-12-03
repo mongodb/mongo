@@ -196,6 +196,8 @@ ReshardingMetrics::ReshardingMetrics(UUID instanceId,
       _writesDuringCriticalSection{0},
       _ableToEstimateRemainingRecipientTime{!mustRestoreExternallyTrackedRecipientFields(state)},
       _isSameKeyResharding{false},
+      _hasExplicitZones{false},
+      _hadPreExistingZones{false},
       _scopedObserver(registerInstanceMetrics()),
       _provenance{provenance} {
     setState(state);
@@ -957,7 +959,11 @@ void ReshardingMetrics::updateRecipientCtx(RecipientShardContext& recipientCtx) 
 }
 
 void ReshardingMetrics::onStarted() {
-    getReshardingCumulativeMetrics()->onStarted(_isSameKeyResharding.load(), _instanceId);
+    getReshardingCumulativeMetrics()->onStarted(
+        {.reshardingUUID = _instanceId,
+         .isSameKeyResharding = _isSameKeyResharding.load(),
+         .hasExplicitZones = _hasExplicitZones.load(),
+         .hadPreExistingZones = _hadPreExistingZones.load()});
 }
 
 void ReshardingMetrics::onSuccess() {
@@ -982,6 +988,11 @@ void ReshardingMetrics::setIndexesToBuild(int64_t numIndexes) {
 
 void ReshardingMetrics::setIndexesBuilt(int64_t numIndexes) {
     _indexesBuilt.store(numIndexes);
+}
+
+void ReshardingMetrics::setZonesFlags(bool hasExplicitZones, bool hadPreExistingZones) {
+    _hasExplicitZones.store(hasExplicitZones);
+    _hadPreExistingZones.store(hadPreExistingZones);
 }
 
 void ReshardingMetrics::setChangeStreamMonitorLag(Milliseconds lag) {

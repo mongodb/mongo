@@ -1213,6 +1213,13 @@ void ReshardingCoordinator::_insertCoordDocAndChangeOrigCollEntry() {
             opCtx.get(), _ctHolder->getStepdownToken());
         ReshardingCoordinatorDocument updatedCoordinatorDoc = _coordinatorDoc;
         updatedCoordinatorDoc.setState(CoordinatorStateEnum::kInitializing);
+        // Record the zone provenance: whether the request supplied zones, and whether the source
+        // collection had pre-existing zone ranges.
+        updatedCoordinatorDoc.setHasExplicitZones(_coordinatorDoc.getZones() &&
+                                                  !_coordinatorDoc.getZones()->empty());
+        updatedCoordinatorDoc.setHadPreExistingZones(
+            resharding::sourceCollectionHasZones(opCtx.get(), _coordinatorDoc.getSourceNss()));
+
         _validatePreTransitionIfEnabled(_coordinatorDoc, updatedCoordinatorDoc);
         resharding::insertCoordDocAndChangeOrigCollEntry(
             opCtx.get(), _metrics.get(), updatedCoordinatorDoc);
@@ -1224,6 +1231,8 @@ void ReshardingCoordinator::_insertCoordDocAndChangeOrigCollEntry() {
     const bool isSameKeyResharding =
         _coordinatorDoc.getForceRedistribution() && *_coordinatorDoc.getForceRedistribution();
     _metrics->setIsSameKeyResharding(isSameKeyResharding);
+    _metrics->setZonesFlags(_coordinatorDoc.getHasExplicitZones().value_or(false),
+                            _coordinatorDoc.getHadPreExistingZones().value_or(false));
     _metrics->onStarted();
 
     pauseAfterInsertCoordinatorDoc.pauseWhileSet();
@@ -2629,6 +2638,9 @@ void ReshardingCoordinator::_logStatsOnCompletion(bool success) {
         statsBuilder.append("oldShardKey", _coordinatorDoc.getSourceKey()->toString());
     }
     statsBuilder.append("newShardKey", _coordinatorDoc.getReshardingKey().toString());
+    statsBuilder.append("hasExplicitZones", _coordinatorDoc.getHasExplicitZones().value_or(false));
+    statsBuilder.append("hadPreExistingZones",
+                        _coordinatorDoc.getHadPreExistingZones().value_or(false));
     if (_coordinatorDoc.getStartTime()) {
         auto startTime = *_coordinatorDoc.getStartTime();
         statsBuilder.append("startTime", startTime);

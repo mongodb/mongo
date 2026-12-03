@@ -52,6 +52,8 @@ constexpr auto kCountSameKeySucceeded = "countSameKeySucceeded";
 constexpr auto kCountSameKeyFailed = "countSameKeyFailed";
 constexpr auto kCountSameKeyCanceled = "countSameKeyCanceled";
 constexpr auto kCountSearchIndexAborts = "countSearchIndexAborts";
+constexpr auto kCountWithZonesDefined = "countWithZonesDefined";
+constexpr auto kCountWithPreExistingZones = "countWithPreExistingZones";
 
 constexpr auto kLastOpEndingChunkImbalance = "lastOpEndingChunkImbalance";
 constexpr auto kCoordinatorAllShardsLowestRemainingOperationTimeEstimatedMillis =

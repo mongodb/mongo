@@ -344,6 +344,11 @@ std::vector<ReshardingZoneType> getZonesFromExistingCollection(OperationContext*
                                                                const NamespaceString& sourceNss);
 
 /**
+ * Returns whether the source collection has pre-existing zone ranges (config.tags entries).
+ */
+bool sourceCollectionHasZones(OperationContext* opCtx, const NamespaceString& sourceNss);
+
+/**
  * Selects the zones to use when calculating participant shards and chunks for a resharding
  * operation: 'requestedZones' if the caller supplied any, the source collection's existing zones
  * if 'forceRedistribution' is set and no zones were supplied, or none otherwise. Throws if zones

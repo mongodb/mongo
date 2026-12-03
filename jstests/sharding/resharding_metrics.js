@@ -111,7 +111,8 @@ reshardingTest.withReshardingInBackground(
 );
 
 allNodes.forEach((hostName) => {
-    const serverStatus = getServerStatusSection(new Mongo(hostName));
+    const conn = new Mongo(hostName);
+    const serverStatus = getServerStatusSection(conn);
 
     let debugStr = () => {
         return "server: " + tojson(hostName) + ", serverStatusSection: " + tojson(serverStatus);
@@ -141,6 +142,12 @@ allNodes.forEach((hostName) => {
         ),
         debugStr(),
     );
+
+    const nodeVersion = conn.getDB("admin").version();
+    if (MongoRunner.compareBinVersions(nodeVersion, "9.1") >= 0) {
+        assert(serverStatus.hasOwnProperty("countWithZonesDefined"), debugStr());
+        assert(serverStatus.hasOwnProperty("countWithPreExistingZones"), debugStr());
+    }
 });
 
 reshardingTest.teardown();

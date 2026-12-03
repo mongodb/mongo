@@ -307,6 +307,13 @@ std::vector<ReshardingZoneType> getZonesFromExistingCollection(OperationContext*
     return zones;
 }
 
+bool sourceCollectionHasZones(OperationContext* opCtx, const NamespaceString& sourceNss) {
+    const auto tags = uassertStatusOK(
+        ShardingCatalogManager::get(opCtx)->localCatalogClient()->getTagsForCollection(
+            opCtx, sourceNss, 1));
+    return !tags.empty();
+}
+
 std::vector<ReshardingZoneType> selectZonesForParticipantShardsAndChunks(
     OperationContext* opCtx,
     const boost::optional<ReshardingProvenanceEnum>& provenance,

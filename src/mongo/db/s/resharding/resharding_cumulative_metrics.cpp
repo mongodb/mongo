@@ -239,6 +239,8 @@ void ReshardingCumulativeMetrics::reportForServerStatus(BSONObjBuilder* bob) con
     root.append(kCountCanceled, _countCancelled.load());
     root.append(kLastOpEndingChunkImbalance, _lastOpEndingChunkImbalance.load());
     root.append(kCountSearchIndexAborts, _countSearchIndexAborts.load());
+    root.append(kCountWithZonesDefined, _countWithZonesDefined.load());
+    root.append(kCountWithPreExistingZones, _countWithPreExistingZones.load());
     root.append(kCountPreApplyVerificationSucceeded, _countPreApplyVerificationSucceeded.load());
     root.append(kCountPreApplyVerificationFailed, _countPreApplyVerificationFailed.load());
     root.append(kCountPreApplyVerificationSkipped, _countPreApplyVerificationSkipped.load());
@@ -540,17 +542,23 @@ ReshardingCumulativeMetrics::ScopedObserver::~ScopedObserver() {
     _metrics->deregisterMetrics(_role, _observerIterator);
 }
 
-void ReshardingCumulativeMetrics::onStarted(bool isSameKeyResharding, const UUID& reshardingUUID) {
+void ReshardingCumulativeMetrics::onStarted(const ReshardingOperationProperties& properties) {
     {
         std::lock_guard<std::mutex> lk(_activeReshardingOperationsMutex);
-        if (_activeReshardingOperations.contains(reshardingUUID)) {
+        if (_activeReshardingOperations.contains(properties.reshardingUUID)) {
             return;
         }
-        _activeReshardingOperations.insert(reshardingUUID);
+        _activeReshardingOperations.insert(properties.reshardingUUID);
     }
 
-    if (_rootSectionName == kResharding && isSameKeyResharding) {
+    if (_rootSectionName == kResharding && properties.isSameKeyResharding) {
         _countSameKeyStarted.fetchAndAdd(1);
+    }
+    if (properties.hasExplicitZones) {
+        _countWithZonesDefined.fetchAndAdd(1);
+    }
+    if (properties.hadPreExistingZones) {
+        _countWithPreExistingZones.fetchAndAdd(1);
     }
     _countStarted.fetchAndAdd(1);
 }
