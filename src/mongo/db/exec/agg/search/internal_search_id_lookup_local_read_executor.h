@@ -17,12 +17,10 @@
 namespace mongo::exec::agg {
 
 /**
- * idLookup's original lookup strategy, now behind SingleDocumentLookupExecutor: resolves an _id via
- * a `$match`-on-_id sub-pipeline (optionally + the view pipeline) against the stage's stashed
- * acquisition. Always includes a shard filter, so that despite never being routed by a mongos, the
- * sub-pipeline lookup drops orphans physically present on the shard but no longer owned (e.g. left
- * behind by a chunk migration). Installed when the feature flag is off or a view is present; always
- * handles the lookup (never kNotHandled).
+ * Resolves an _id through a `$match` sub-pipeline, optionally followed by the view, using the
+ * stage's stashed acquisition. Always includes a shard filter to drop orphaned documents. Used
+ * alone when featureFlagSearchOptimizedIdLookup is off or the stage cannot apply the view;
+ * otherwise serves as the SBE executor's fallback. Never returns kNotHandled.
  */
 class InternalSearchIdLookUpLocalReadExecutor final : public SingleDocumentLookupExecutor {
 public:

@@ -30,9 +30,23 @@ import {
     createInternalDB,
     runAggWithMockMongotResults,
 } from "jstests/libs/query/internal_search_id_lookup_util.js";
+import {setParameterOnAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
 const testDB = db.getSiblingDB(jsTestName());
 const internalDB = createInternalDB(testDB.getMongo().uri, testDB.getName());
+
+// Sets each server parameter in 'values' on all non-config nodes, and returns the values it
+// replaced. Pass the returned object back to this function to restore them.
+function setParametersOnAllNonConfigNodes(values) {
+    const previous = {};
+    for (const [name, value] of Object.entries(values)) {
+        previous[name] = assert.commandWorked(testDB.adminCommand({getParameter: 1, [name]: 1}))[
+            name
+        ].value;
+        setParameterOnAllNonConfigNodes(testDB.getMongo(), name, value);
+    }
+    return previous;
+}
 
 function idLookupMetricsDelta(fn) {
     const delta = ServerStatusMetrics.withServerStatusMetrics(testDB, fn);
@@ -276,6 +290,64 @@ describe("$_internalSearchIdLookup with mixed scalar/compound _id in the same ba
         const aggregation = idLookup.aggregation || {};
         assert.eq(sbe.found, docs.length, {sbe, aggregation});
         assert.eq(sbe.notFound, 0, {sbe, aggregation});
+        assert.eq(sbe.notHandled, 0, {sbe, aggregation});
+        assert.eq(aggregation.found + aggregation.notFound, 0, {sbe, aggregation});
+    });
+});
+
+// Exercise view application after batched SBE lookup across enrich sub-batches and getMores.
+// The stage builds the view stages once per getMore and reuses them across that getMore's
+// sub-batches.
+describe("$_internalSearchIdLookup on a view across batches and getMores", function () {
+    const collName = jsTestName() + "_view";
+    const viewPipeline = [
+        {$addFields: {viewTag: "viewed"}},
+        {$match: {$expr: {$ne: ["$x", "doc4"]}}},
+    ];
+    const lookupIds = Array.from({length: numDocs}, (_, i) => (i + 1) * 2);
+    // Lookup finds even _ids from 2 through numDocs; the view drops _id 4.
+    const expectedDocs = Array.from({length: numDocs / 2}, (_, i) => (i + 1) * 2)
+        .filter((id) => id !== 4)
+        .map((id) => ({_id: id, x: "doc" + id, viewTag: "viewed"}));
+    let previousFlags;
+
+    before(function () {
+        const coll = assertDropAndRecreateCollection(testDB, collName);
+        assert.writeOK(
+            coll.insert(
+                Array.from({length: numDocs}, (_, i) => ({_id: i + 1, x: "doc" + (i + 1)})),
+            ),
+        );
+        // SBE lookup on views requires both flags.
+        previousFlags = setParametersOnAllNonConfigNodes({
+            featureFlagSearchOptimizedIdLookup: true,
+            featureFlagSearchOptimizedIdLookupOnViews: true,
+        });
+    });
+
+    after(function () {
+        setParametersOnAllNonConfigNodes(previousFlags);
+        assertDropCollection(testDB, collName);
+    });
+
+    it("returns the view's documents through SBE, one enrich batch per 10 results", function () {
+        let actual;
+        const idLookup = idLookupMetricsDelta(() => {
+            actual = runAggWithMockMongotResults(internalDB, collName, lookupIds, {
+                idLookupSpec: {viewPipeline},
+                queryKnobs: {searchIdLookupMaxBatchSize: 10},
+                // Use small getMore batches to force multiple getMores.
+                getMoreBatchSize: 4,
+            });
+        });
+        assert.eq(expectedDocs, actual);
+
+        assert.eq(Math.ceil(numDocs / 10), idLookup.enrichBatchesStarted, {idLookup});
+        const sbe = idLookup.sbe || {};
+        const aggregation = idLookup.aggregation || {};
+        // 'found' counts base documents, including _id 4, which the view's $match drops.
+        assert.eq(sbe.found, numDocs / 2, {sbe, aggregation});
+        assert.eq(sbe.notFound, numDocs / 2, {sbe, aggregation});
         assert.eq(sbe.notHandled, 0, {sbe, aggregation});
         assert.eq(aggregation.found + aggregation.notFound, 0, {sbe, aggregation});
     });

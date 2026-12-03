@@ -14,12 +14,14 @@
 #include "mongo/db/exec/agg/search/internal_search_id_lookup_stage.h"
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/exec/document_value/document_value_test_util.h"
+#include "mongo/db/exec/document_value/value_comparator.h"
 #include "mongo/db/exec/single_doc_lookup/express_single_document_lookup_executor.h"
 #include "mongo/db/exec/single_doc_lookup/sbe_single_document_lookup_executor.h"
 #include "mongo/db/exec/single_doc_lookup/single_document_lookup_executor.h"
 #include "mongo/db/global_catalog/chunk_manager.h"
 #include "mongo/db/global_catalog/shard_key_pattern.h"
 #include "mongo/db/global_catalog/type_chunk.h"
+#include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
 #include "mongo/db/pipeline/catalog_resource_handle.h"
 #include "mongo/db/pipeline/document_source_cursor.h"
@@ -34,7 +36,9 @@
 #include "mongo/db/pipeline/process_interface/stub_lookup_single_document_process_interface.h"
 #include "mongo/db/pipeline/search/lite_parsed_internal_search_id_lookup.h"
 #include "mongo/db/pipeline/stage_params_to_document_source_registry.h"
+#include "mongo/db/query/collation/collator_factory_interface.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
+#include "mongo/db/query/query_test_service_context.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
@@ -43,10 +47,14 @@
 #include "mongo/db/shard_role/shard_catalog/operation_sharding_state.h"
 #include "mongo/db/sharding_environment/shard_server_test_fixture.h"
 #include "mongo/db/versioning_protocol/shard_version_factory.h"
+#include "mongo/otel/metrics/metric_names.h"
+#include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/temp_dir.h"
 
+#include <deque>
+#include <string>
 #include <vector>
 
 #include <boost/intrusive_ptr.hpp>
@@ -60,6 +68,19 @@ using std::vector;
 
 const NamespaceString kTestNss =
     NamespaceString::createNamespaceString_forTest("unittests.pipeline_test");
+
+/**
+ * Returns the number of values recorded in search.idLookup.view.latencyMicros. Returns 0 if no
+ * value has been recorded yet, because the capturer reports no data for such a histogram.
+ */
+uint64_t readViewLatencyCount(otel::metrics::OtelMetricsCapturer& capturer) {
+    try {
+        return capturer.readInt64Histogram(otel::metrics::MetricNames::kSearchIdLookupViewLatency)
+            .count;
+    } catch (const ExceptionFor<ErrorCodes::KeyNotFound>&) {
+        return 0;
+    }
+}
 
 class InternalSearchIdLookupTest : public unittest::Test {};
 
@@ -164,10 +185,12 @@ struct BatchedIdLookupComponents {
 IdLookupTestComponents buildIdLookup(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,
     std::pair<boost::intrusive_ptr<ShardRoleTransactionResourcesStasherForPipeline>,
-              MultipleCollectionAccessor> catalogResources) {
+              MultipleCollectionAccessor> catalogResources,
+    boost::optional<std::vector<BSONObj>> viewPipeline = boost::none) {
     auto& [sharedStasher, collections] = catalogResources;
     DocumentSourceIdLookupSpec spec;
     spec.setLimit(0LL);
+    spec.setViewPipeline(std::move(viewPipeline));
     auto idLookup = make_intrusive<DocumentSourceInternalSearchIdLookUp>(std::move(spec), expCtx);
     idLookup->bindCatalogInfo(collections, sharedStasher);
     auto idLookupStage = exec::agg::buildStage(idLookup);
@@ -204,11 +227,11 @@ protected:
     std::pair<boost::intrusive_ptr<ShardRoleTransactionResourcesStasherForPipeline>,
               MultipleCollectionAccessor>
     createCatalogResources() {
-
         auto coll = acquireCollection(
             operationContext(),
-            CollectionAcquisitionRequest::fromOpCtx(
-                operationContext(), kTestNss, AcquisitionPrerequisites::OperationType::kRead),
+            CollectionAcquisitionRequest::fromOpCtx(operationContext(),
+                                                    expCtx->getNamespaceString(),
+                                                    AcquisitionPrerequisites::OperationType::kRead),
             MODE_IS);
         auto collections = MultipleCollectionAccessor(
             std::move(coll), {}, /*isAnySecondaryNamespaceAViewOrNotFullyLocal=*/false);
@@ -221,6 +244,10 @@ protected:
     }
     IdLookupTestComponents createIdLookup() {
         return buildIdLookup(expCtx, createCatalogResources());
+    }
+
+    IdLookupTestComponents createIdLookupWithView(std::vector<BSONObj> viewPipeline) {
+        return buildIdLookup(expCtx, createCatalogResources(), std::move(viewPipeline));
     }
 
     // Builds an idLookup stage with an explicit batch size, bypassing the factory's production
@@ -252,7 +279,7 @@ protected:
     }
 
     UUID collectionUUID() {
-        AutoGetCollection coll(operationContext(), kTestNss, MODE_IS);
+        AutoGetCollection coll(operationContext(), expCtx->getNamespaceString(), MODE_IS);
         return coll->uuid();
     }
 
@@ -807,6 +834,326 @@ TEST_F(InternalSearchIdLookupWithCatalogTest, BatchedLimitCapsUpstreamPullAcross
     collections.clear();
 }
 
+exec::agg::InternalSearchIdLookUpStage& asIdLookupStage(const exec::agg::StagePtr& stage) {
+    auto* idLookupStage = dynamic_cast<exec::agg::InternalSearchIdLookUpStage*>(stage.get());
+    ASSERT_TRUE(idLookupStage);
+    return *idLookupStage;
+}
+
+bool holdsSbeWithFallback(const exec::agg::InternalSearchIdLookUpStage& stage) {
+    auto* chain = dynamic_cast<const exec::agg::PrimaryWithFallbackSingleDocumentLookupExecutor*>(
+        stage.getLookupExecutor_forTest());
+    return chain &&
+        dynamic_cast<const exec::agg::SbeSingleDocumentLookupExecutor*>(chain->primary_forTest()) &&
+        dynamic_cast<const exec::agg::InternalSearchIdLookUpLocalReadExecutor*>(
+               chain->fallback_forTest());
+}
+
+bool holdsLocalReadOnly(const exec::agg::InternalSearchIdLookUpStage& stage) {
+    return dynamic_cast<const exec::agg::InternalSearchIdLookUpLocalReadExecutor*>(
+        stage.getLookupExecutor_forTest());
+}
+
+std::vector<Document> drainStage(const exec::agg::StagePtr& stage) {
+    std::vector<Document> results;
+    for (auto next = stage->getNext(); !next.isEOF(); next = stage->getNext()) {
+        ASSERT_TRUE(next.isAdvanced());
+        results.push_back(next.releaseDocument());
+    }
+    return results;
+}
+
+void assertDocumentsEq(const std::vector<Document>& actual, const std::vector<Document>& expected) {
+    ASSERT_EQ(actual.size(), expected.size());
+    for (size_t i = 0; i < actual.size(); ++i) {
+        ASSERT_DOCUMENT_EQ(actual[i], expected[i]);
+    }
+}
+
+const BSONObj kCaseInsensitiveCollation = BSON("locale" << "en" << "strength" << 2);
+
+// Treats spaces and punctuation as ignorable, so "" and " " compare equal.
+const BSONObj kIgnoreSpacesCollation = BSON("locale" << "en" << "alternate" << "shifted");
+
+const std::vector<BSONObj> kPerDocumentView{fromjson("{$addFields: {t: 'v'}}"),
+                                            fromjson("{$match: {$expr: {$gte: ['$x', 5]}}}")};
+
+class InternalSearchIdLookupOnViewTest : public InternalSearchIdLookupWithCatalogTest {
+protected:
+    // Expect SBE with the local-read fallback and the configured batch size, or local reads alone
+    // with batch size one. Also check whether the stage applies the view itself.
+    void assertLookupPath(const exec::agg::StagePtr& idLookupStage,
+                          bool expectSbe,
+                          bool expectViewApplier) {
+        const auto& stage = asIdLookupStage(idLookupStage);
+        if (expectSbe) {
+            ASSERT_TRUE(holdsSbeWithFallback(stage));
+            ASSERT_EQ(stage.getLimits_forTest().maxInputEvents,
+                      static_cast<size_t>(
+                          expCtx->getQueryKnobConfiguration().getSearchIdLookupMaxBatchSize()));
+        } else {
+            ASSERT_TRUE(holdsLocalReadOnly(stage));
+            ASSERT_EQ(stage.getLimits_forTest().maxInputEvents, 1u);
+        }
+        ASSERT_EQ(stage.getViewApplier_forTest() != nullptr, expectViewApplier);
+    }
+
+    // Check the factory's executor, batch size and view applier for the given flags and view.
+    void assertExecutorChoice(bool optimizedFlag,
+                              bool onViewsFlag,
+                              std::vector<BSONObj> viewPipeline,
+                              bool expectSbe,
+                              bool expectViewApplier) {
+        unittest::ServerParameterGuard flag{"featureFlagSearchOptimizedIdLookup", optimizedFlag};
+        unittest::ServerParameterGuard viewsFlag{"featureFlagSearchOptimizedIdLookupOnViews",
+                                                 onViewsFlag};
+        expCtx->setUUID(collectionUUID());
+        auto [idLookup, idLookupStage, collections] =
+            createIdLookupWithView(std::move(viewPipeline));
+        assertLookupPath(idLookupStage, expectSbe, expectViewApplier);
+
+        // Release collection acquisitions before destroying the stasher.
+        collections.clear();
+    }
+
+    // Check the lookup path, and that enabling view optimization preserves results and search
+    // scores for found, missing and filtered _ids.
+    void assertPerDocumentViewResults(bool onViewsFlag) {
+        unittest::ServerParameterGuard flag{"featureFlagSearchOptimizedIdLookup", true};
+        unittest::ServerParameterGuard viewsFlag{"featureFlagSearchOptimizedIdLookupOnViews",
+                                                 onViewsFlag};
+        std::vector<BSONObj> docs{BSON("_id" << 0 << "x" << 1),
+                                  BSON("_id" << 1 << "x" << 5),
+                                  BSON("_id" << 2 << "x" << 10)};
+        insertDocuments(kTestNss, docs);
+        expCtx->setUUID(collectionUUID());
+
+        auto [idLookup, idLookupStage, collections] = createIdLookupWithView(kPerDocumentView);
+        // With the views flag on, the stage uses SBE and applies the view. With it off, the
+        // local-read executor applies the view.
+        assertLookupPath(
+            idLookupStage, /*expectSbe=*/onViewsFlag, /*expectViewApplier=*/onViewsFlag);
+
+        // Each input has search score _id + 0.5.
+        std::deque<exec::agg::GetNextResult> inputs;
+        for (int id : {0, 1, 3, 2}) {
+            MutableDocument input(Document{{"_id", id}});
+            input.metadata().setSearchScore(id + 0.5);
+            inputs.emplace_back(input.freeze());
+        }
+        auto mockLocalStage = exec::agg::MockStage::createForTest(std::move(inputs), expCtx);
+        exec::agg::MockStage::setSource_forTest(idLookupStage, mockLocalStage.get());
+
+        otel::metrics::OtelMetricsCapturer capturer;
+        const bool canReadMetrics = capturer.canReadMetrics();
+        const auto viewAppliedBefore = canReadMetrics
+            ? capturer.readInt64Counter(otel::metrics::MetricNames::kSearchIdLookupViewApplied)
+            : 0;
+        const auto viewLatencyCountBefore = canReadMetrics ? readViewLatencyCount(capturer) : 0;
+
+        // _id 0 is dropped by the view's $match, and _id 3 does not exist.
+        auto results = drainStage(idLookupStage);
+        assertDocumentsEq(results,
+                          {Document{{"_id", 1}, {"x", 5}, {"t", "v"sv}},
+                           Document{{"_id", 2}, {"x", 10}, {"t", "v"sv}}});
+        ASSERT_EQ(results[0].metadata().getSearchScore(), 1.5);
+        ASSERT_EQ(results[1].metadata().getSearchScore(), 2.5);
+        auto metrics = idLookup->getSearchIdLookupMetrics();
+        ASSERT_EQ(4, metrics->getDocsSeenByIdLookup());
+        ASSERT_EQ(2, metrics->getDocsReturnedByIdLookup());
+
+        // The stage passes the three found documents (_id 0, 1 and 2) through the view. The
+        // local-read executor applies the view itself, so it does not change the counter.
+        if (canReadMetrics) {
+            ASSERT_EQ(
+                capturer.readInt64Counter(otel::metrics::MetricNames::kSearchIdLookupViewApplied),
+                viewAppliedBefore + (onViewsFlag ? 3 : 0));
+            // One latency value is recorded for each document passed through the view.
+            ASSERT_EQ(readViewLatencyCount(capturer),
+                      viewLatencyCountBefore + (onViewsFlag ? 3 : 0));
+        }
+
+        collections.clear();
+    }
+
+    // A stage built through the factory, with its mock source already attached.
+    struct ViewLookupSetup {
+        IdLookupTestComponents components;
+        boost::intrusive_ptr<exec::agg::MockStage> source;
+    };
+
+    ViewLookupSetup makeViewLookupSetup(std::vector<BSONObj> viewPipeline, Document input) {
+        auto components = createIdLookupWithView(std::move(viewPipeline));
+        auto source = exec::agg::MockStage::createForTest(std::move(input), expCtx);
+        exec::agg::MockStage::setSource_forTest(components.stage, source.get());
+        return {std::move(components), std::move(source)};
+    }
+
+    // Build a view lookup with separate collection and view collations; unset collations are
+    // simple. The expression context supplies the view's collation.
+    ViewLookupSetup setUpCollationCase(boost::optional<BSONObj> collectionCollation,
+                                       boost::optional<BSONObj> expCtxCollation,
+                                       std::vector<BSONObj> docs,
+                                       std::vector<BSONObj> viewPipeline,
+                                       Value mongotId) {
+        // The fixture's collection has the simple collation, so use a second collection.
+        const auto nss = NamespaceString::createNamespaceString_forTest("unittests.collation_coll");
+        CollectionOptions options;
+        if (collectionCollation) {
+            options.collation = *collectionCollation;
+        }
+        ASSERT_OK(storageInterface()->createCollection(operationContext(), nss, options));
+        insertDocuments(nss, docs);
+        expCtx->setNamespaceString(nss);
+        expCtx->setUUID(collectionUUID());
+        if (expCtxCollation) {
+            expCtx->setCollator(uassertStatusOK(CollatorFactoryInterface::get(getServiceContext())
+                                                    ->makeFromBSON(*expCtxCollation)));
+        }
+        return makeViewLookupSetup(std::move(viewPipeline), Document{{"_id", std::move(mongotId)}});
+    }
+};
+
+TEST_F(InternalSearchIdLookupOnViewTest, ViewWithSortKeepsLocalReadWhenBothFlagsOn) {
+    assertExecutorChoice(/*optimizedFlag=*/true,
+                         /*onViewsFlag=*/true,
+                         {fromjson("{$addFields: {t: 'v'}}"), fromjson("{$sort: {x: 1}}")},
+                         /*expectSbe=*/false,
+                         /*expectViewApplier=*/false);
+}
+
+TEST_F(InternalSearchIdLookupOnViewTest, MongotViewKeepsLocalReadWhenBothFlagsOn) {
+    assertExecutorChoice(/*optimizedFlag=*/true,
+                         /*onViewsFlag=*/true,
+                         {fromjson("{$search: {text: {query: 'x', path: 'y'}}}")},
+                         /*expectSbe=*/false,
+                         /*expectViewApplier=*/false);
+}
+
+TEST_F(InternalSearchIdLookupOnViewTest, EmptyViewUsesSbeWhenBothFlagsOn) {
+    assertExecutorChoice(/*optimizedFlag=*/true,
+                         /*onViewsFlag=*/true,
+                         {},
+                         /*expectSbe=*/true,
+                         /*expectViewApplier=*/false);
+}
+
+TEST_F(InternalSearchIdLookupOnViewTest, EmptyViewKeepsLocalReadWhenOnlyOptimizedFlagOn) {
+    assertExecutorChoice(/*optimizedFlag=*/true,
+                         /*onViewsFlag=*/false,
+                         {},
+                         /*expectSbe=*/false,
+                         /*expectViewApplier=*/false);
+}
+
+TEST_F(InternalSearchIdLookupOnViewTest, PerDocumentViewKeepsLocalReadWhenOptimizedFlagOff) {
+    assertExecutorChoice(/*optimizedFlag=*/false,
+                         /*onViewsFlag=*/true,
+                         kPerDocumentView,
+                         /*expectSbe=*/false,
+                         /*expectViewApplier=*/false);
+}
+
+// The stage-applied view must return the same documents and search scores as the local-read
+// executor with the view.
+TEST_F(InternalSearchIdLookupOnViewTest, PerDocumentViewResultsWithLocalReadPath) {
+    assertPerDocumentViewResults(/*onViewsFlag=*/false);
+}
+
+TEST_F(InternalSearchIdLookupOnViewTest, PerDocumentViewResultsWithViewApplier) {
+    assertPerDocumentViewResults(/*onViewsFlag=*/true);
+}
+
+// Different view and collection collations require local reads using the view's collation,
+// even with both flags enabled.
+
+// A simple view must not match stale mongot result "A" to a replacement document with _id "a",
+// even though the collection uses case-insensitive collation.
+TEST_F(InternalSearchIdLookupOnViewTest, CaseInsensitiveCollectionSimpleViewLocalReadPathDropsId) {
+    unittest::ServerParameterGuard flag{"featureFlagSearchOptimizedIdLookup", true};
+    unittest::ServerParameterGuard viewsFlag{"featureFlagSearchOptimizedIdLookupOnViews", true};
+    auto setup = setUpCollationCase(kCaseInsensitiveCollation,
+                                    /*expCtxCollation=*/boost::none,
+                                    {BSON("_id" << "a" << "c" << 1)},
+                                    {fromjson("{$addFields: {v: 1}}")},
+                                    Value("A"sv));
+    const auto& idLookupStage = setup.components.stage;
+    assertLookupPath(idLookupStage, /*expectSbe=*/false, /*expectViewApplier=*/false);
+
+    ASSERT_TRUE(drainStage(idLookupStage).empty());
+
+    setup.components.collections.clear();
+}
+
+// The view collation matches "" to both "" and " ", but $match drops " ". Checking for duplicates
+// after applying the view must avoid TooManyMatchingDocuments.
+TEST_F(InternalSearchIdLookupOnViewTest,
+       SimpleCollectionIgnoreSpacesViewLocalReadPathAppliesViewBeforeDuplicateCheck) {
+    unittest::ServerParameterGuard flag{"featureFlagSearchOptimizedIdLookup", true};
+    unittest::ServerParameterGuard viewsFlag{"featureFlagSearchOptimizedIdLookupOnViews", true};
+    auto setup =
+        setUpCollationCase(/*collectionCollation=*/boost::none,
+                           kIgnoreSpacesCollation,
+                           {fromjson("{_id: '', keep: true}"), fromjson("{_id: ' ', keep: false}")},
+                           {fromjson("{$match: {$expr: '$keep'}}")},
+                           Value(""sv));
+    const auto& idLookupStage = setup.components.stage;
+    assertLookupPath(idLookupStage, /*expectSbe=*/false, /*expectViewApplier=*/false);
+
+    assertDocumentsEq(drainStage(idLookupStage), {Document{fromjson("{_id: '', keep: true}")}});
+
+    setup.components.collections.clear();
+}
+
+// A shared case-insensitive collation lets SBE match "A" to "a" and the view match "ABC" to "abc".
+TEST_F(InternalSearchIdLookupOnViewTest, EqualCaseInsensitiveCollationsUseSbeAndViewApplier) {
+    unittest::ServerParameterGuard flag{"featureFlagSearchOptimizedIdLookup", true};
+    unittest::ServerParameterGuard viewsFlag{"featureFlagSearchOptimizedIdLookupOnViews", true};
+    auto setup = setUpCollationCase(kCaseInsensitiveCollation,
+                                    kCaseInsensitiveCollation,
+                                    {BSON("_id" << "a" << "x" << "ABC")},
+                                    {fromjson("{$match: {$expr: {$eq: ['$x', 'abc']}}}")},
+                                    Value("A"sv));
+    const auto& idLookupStage = setup.components.stage;
+    assertLookupPath(idLookupStage, /*expectSbe=*/true, /*expectViewApplier=*/true);
+
+    assertDocumentsEq(drainStage(idLookupStage), {Document{fromjson("{_id: 'a', x: 'ABC'}")}});
+
+    setup.components.collections.clear();
+}
+
+// After a view error, the view stages are destroyed and the stage can still detach and reattach.
+TEST_F(InternalSearchIdLookupOnViewTest, StageDetachesAndReattachesAfterViewThrows) {
+    unittest::ServerParameterGuard flag{"featureFlagSearchOptimizedIdLookup", true};
+    unittest::ServerParameterGuard viewsFlag{"featureFlagSearchOptimizedIdLookupOnViews", true};
+    std::vector<BSONObj> docs{BSON("_id" << 0 << "zero" << 0)};
+    insertDocuments(kTestNss, docs);
+    expCtx->setUUID(collectionUUID());
+
+    auto [idLookup, idLookupStage, collections] =
+        createIdLookupWithView({fromjson("{$addFields: {q: {$divide: [1, '$zero']}}}")});
+    ASSERT_TRUE(asIdLookupStage(idLookupStage).getViewApplier_forTest());
+    auto mockLocalStage = exec::agg::MockStage::createForTest({Document{{"_id", 0}}}, expCtx);
+    exec::agg::MockStage::setSource_forTest(idLookupStage, mockLocalStage.get());
+
+    // The view's $divide by zero throws inside apply(), after the view stages are built.
+    ASSERT_THROWS_CODE(idLookupStage->getNext(), AssertionException, ErrorCodes::BadValue);
+    const auto* applier = asIdLookupStage(idLookupStage).getViewApplier_forTest();
+    ASSERT_EQ(applier->executableStagesBuilt_forTest(), 1u);
+    // closeBatch() runs when enrich() throws, so it destroys the view stages.
+    ASSERT_FALSE(applier->hasExecutableStages_forTest());
+    idLookupStage->detachFromOperationContext();
+    idLookupStage->reattachToOperationContext(operationContext());
+
+    collections.clear();
+}
+
+// make() rejects an unsupported stage name before parsing. Parsing this $sort would throw.
+TEST_F(InternalSearchIdLookupOnViewTest, ViewApplierRejectsUnsupportedStageNameWithoutParsing) {
+    ASSERT_FALSE(exec::agg::InternalSearchIdLookUpViewApplier::make(
+        expCtx, {fromjson("{$addFields: {v: 1}}"), fromjson("{$sort: 1}")}));
+}
+
 class InternalSearchIdLookupOrphanFilteringTest : public ShardServerTestFixture {
 protected:
     void setUp() override {
@@ -1315,6 +1662,167 @@ TEST_F(InternalSearchIdLookupWithCatalogTest, SearchIntervalOpenedAtLimitBasedEO
     ASSERT_TRUE(tracker.hasIntervalStart);
 
     collections.clear();
+}
+
+// Looks up in-memory documents without catalog state, allowing tests to replace the
+// OperationContext between getNext() calls.
+class InMemoryLookupExecutor final : public exec::agg::SingleDocumentLookupExecutor {
+public:
+    explicit InMemoryLookupExecutor(std::vector<Document> docs) : _docs(std::move(docs)) {}
+
+    LookupResult performLookup(const boost::intrusive_ptr<ExpressionContext>&,
+                               const NamespaceString&,
+                               boost::optional<UUID>,
+                               const Document& documentKey,
+                               boost::optional<Timestamp>) override {
+        for (const auto& doc : _docs) {
+            if (ValueComparator::kInstance.evaluate(doc["_id"] == documentKey["_id"])) {
+                return {LookupResult::HandledStatus::kDocumentFound, doc};
+            }
+        }
+        return {LookupResult::HandledStatus::kDocumentNotFound, boost::none};
+    }
+
+private:
+    std::vector<Document> _docs;
+};
+
+int64_t operationTrackerPeakBytes(OperationContext* opCtx) {
+    auto tracker = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(opCtx);
+    ASSERT_TRUE(tracker);
+    const auto peak = tracker->peakTrackedMemoryBytes();
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(opCtx, std::move(tracker));
+    return peak;
+}
+
+int64_t operationTrackerInUseBytes(OperationContext* opCtx) {
+    auto tracker = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(opCtx);
+    ASSERT_TRUE(tracker);
+    const auto inUse = tracker->inUseTrackedMemoryBytes();
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(opCtx, std::move(tracker));
+    return inUse;
+}
+
+class InternalSearchIdLookupViewOpCtxSwapTest : public unittest::Test {
+protected:
+    /**
+     * Check that rebuilding view stages per sub-batch charges the current operation's memory
+     * tracker after a getMore swaps OperationContexts. View stage trackers retain raw pointers
+     * to the operation tracker used at construction; reattach does not update them.
+     *
+     * If 'transferOperationTracker' is true, move the tracker to the new OperationContext as
+     * ClientCursorPin does. Otherwise destroy it with the old context (SERVER-130899).
+     *
+     * Run under AddressSanitizer to detect writes through stale tracker pointers.
+     */
+    void runOpCtxSwap(bool transferOperationTracker) {
+        unittest::ServerParameterGuard queryMemoryTracking{"featureFlagQueryMemoryTracking", true};
+        unittest::ServerParameterGuard expressionMemoryTracking{
+            "featureFlagExpressionMemoryTracking", true};
+        QueryTestServiceContext serviceContext;
+
+        // Declared before the stage so that it outlives the stage.
+        ServiceContext::UniqueOperationContext opCtxB;
+
+        auto opCtxA = serviceContext.makeOperationContext();
+        auto expCtx = make_intrusive<ExpressionContextForTest>(opCtxA.get(), kTestNss);
+        expCtx->setUUID(UUID::gen());
+
+        const std::string pad(1024, 'p');
+        std::vector<Document> docs;
+        std::deque<exec::agg::GetNextResult> inputs;
+        for (int i = 0; i < 5; ++i) {
+            docs.push_back(Document{{"_id", i}, {"pad", pad}});
+            inputs.emplace_back(Document{{"_id", i}});
+        }
+
+        // Evaluating four 1 KB strings charges over 4 KB to the $match stage's tracker. Field paths
+        // prevent constant folding, and the array stays out of the output so the peak measures
+        // view evaluation.
+        auto viewApplier = exec::agg::InternalSearchIdLookUpViewApplier::make(
+            expCtx,
+            {fromjson("{$addFields: {v: 1}}"),
+             fromjson("{$match: {$expr: {$gt: [{$size: [['$pad', '$pad', '$pad', '$pad']]}, "
+                      "0]}}}")});
+        ASSERT_TRUE(viewApplier);
+
+        DocumentSourceIdLookupSpec spec;
+        spec.setLimit(0LL);
+        exec::agg::StagePtr stage = make_intrusive<exec::agg::InternalSearchIdLookUpStage>(
+            DocumentSourceInternalSearchIdLookUp::kStageName,
+            std::move(spec),
+            expCtx,
+            /*catalogResourceHandle=*/nullptr,
+            std::make_shared<exec::agg::InternalSearchIdLookUpStage::SearchIdLookupMetrics>(),
+            std::make_unique<InMemoryLookupExecutor>(docs),
+            exec::agg::BatchedEnrichmentStage::Limits{.maxInputEvents = 2,
+                                                      .maxInputBytes = 16 * 1024 * 1024,
+                                                      .maxOutputBytes = 16 * 1024 * 1024},
+            std::move(viewApplier));
+        auto source = exec::agg::MockStage::createForTest(std::move(inputs), expCtx);
+        exec::agg::MockStage::setSource_forTest(stage, source.get());
+
+        const int64_t kViewChargeBytes = 4 * 1024;
+
+        // One full sub-batch under the first OperationContext.
+        for (int expectedId : {0, 1}) {
+            auto next = stage->getNext();
+            ASSERT_TRUE(next.isAdvanced());
+            ASSERT_EQ(next.getDocument()["_id"].getInt(), expectedId);
+            ASSERT_EQ(next.getDocument()["v"].getInt(), 1);
+        }
+        ASSERT_GT(operationTrackerPeakBytes(opCtxA.get()), kViewChargeBytes);
+        // Closing the sub-batch destroyed the view stages, so none exist when the stage detaches.
+        const auto* applier = asIdLookupStage(stage).getViewApplier_forTest();
+        ASSERT_FALSE(applier->hasExecutableStages_forTest());
+        ASSERT_EQ(applier->executableStagesBuilt_forTest(), 1u);
+
+        // The getMore boundary: detach, then destroy the first OperationContext.
+        stage->detachFromOperationContext();
+        std::shared_ptr<OperationMemoryUsageTracker> transferredTracker;
+        if (transferOperationTracker) {
+            transferredTracker =
+                OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(opCtxA.get());
+            ASSERT_TRUE(transferredTracker);
+        }
+        opCtxA.reset();
+
+        opCtxB = serviceContext.makeOperationContext();
+        if (transferredTracker) {
+            OperationMemoryUsageTracker::attachToOpCtxIfAvailable(opCtxB.get(),
+                                                                  std::move(transferredTracker));
+        }
+        expCtx->setOperationContext(opCtxB.get());
+        stage->reattachToOperationContext(opCtxB.get());
+
+        // A full sub-batch and a partial final sub-batch under the second OperationContext.
+        for (int expectedId : {2, 3, 4}) {
+            auto next = stage->getNext();
+            ASSERT_TRUE(next.isAdvanced());
+            ASSERT_EQ(next.getDocument()["_id"].getInt(), expectedId);
+            ASSERT_EQ(next.getDocument()["v"].getInt(), 1);
+        }
+        ASSERT_TRUE(stage->getNext().isEOF());
+        // The view stages are built once per sub-batch: {0, 1}, {2, 3} and {4}.
+        ASSERT_FALSE(applier->hasExecutableStages_forTest());
+        ASSERT_EQ(applier->executableStagesBuilt_forTest(), 3u);
+
+        ASSERT_GT(operationTrackerPeakBytes(opCtxB.get()), kViewChargeBytes);
+        // The last sub-batch destroyed the view stages, so they leave no bytes charged. The
+        // enrichment buffers are empty.
+        ASSERT_EQ(asIdLookupStage(stage).bufferedMemoryBytes_forTest(), 0);
+        ASSERT_EQ(operationTrackerInUseBytes(opCtxB.get()), 0);
+    }
+};
+
+TEST_F(InternalSearchIdLookupViewOpCtxSwapTest,
+       ViewStagesChargeTheCurrentOperationAfterOriginalOpCtxIsDestroyed) {
+    runOpCtxSwap(/*transferOperationTracker=*/false);
+}
+
+TEST_F(InternalSearchIdLookupViewOpCtxSwapTest,
+       ViewStagesChargeTheTransferredOperationTrackerAfterOriginalOpCtxIsDestroyed) {
+    runOpCtxSwap(/*transferOperationTracker=*/true);
 }
 
 }  // namespace

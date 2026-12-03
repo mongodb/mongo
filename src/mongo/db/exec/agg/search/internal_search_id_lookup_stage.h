@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/exec/agg/batched_enrichment_stage.h"
+#include "mongo/db/exec/agg/search/internal_search_id_lookup_view_applier.h"
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/exec/plan_stats.h"
 #include "mongo/db/exec/single_doc_lookup/scoped_batched_lookup.h"
@@ -33,9 +34,10 @@ namespace mongo::exec::agg {
  *
  * Built on BatchedEnrichmentStage: results are buffered and resolved in batches inside a single
  * resource scope, so the lookup executor never holds catalog state across upstream getNext() calls.
- * The production batch size is governed by the factory (batch-of-one unless a caching executor
- * makes batching pay), so behaviour is byte-for-byte the previous per-result path; only the batch
- * size changes once an SBE executor is wired in (SERVER-130900).
+ * Uses 'searchIdLookupMaxBatchSize' for SBE lookups and a batch size of one for local reads.
+ *
+ * The view applier, if provided, applies the view to each found document. Otherwise the local-read
+ * executor applies it within each lookup.
  */
 class InternalSearchIdLookUpStage final : public BatchedEnrichmentStage {
 public:
@@ -50,6 +52,7 @@ public:
         const std::shared_ptr<SearchIdLookupMetrics>& searchIdLookupMetrics,
         std::unique_ptr<SingleDocumentLookupExecutor> lookupExecutor,
         Limits limits,
+        std::unique_ptr<InternalSearchIdLookUpViewApplier> viewApplier = nullptr,
         BatchedEnrichmentStatsRecorder batchStatsRecorder =
             BatchedEnrichmentStatsRecorder::makeSearchIdLookupRecorder());
 
@@ -68,11 +71,17 @@ public:
         return _lookupExecutor.get();
     }
 
+    /**
+     * Returns the view applier for tests, or nullptr if absent.
+     */
+    const InternalSearchIdLookUpViewApplier* getViewApplier_forTest() const {
+        return _viewApplier.get();
+    }
+
 private:
     /**
-     * Opens / closes the per-batch resource scope over the lookup executor. closeBatch() releases
-     * any attached catalog state (idempotent; a no-op for the executors used today, which cache
-     * nothing across lookups).
+     * beginBatch() opens the lookup scope. closeBatch() closes the lookup scope, which releases
+     * catalog state, and disposes the view applier's executable stages.
      */
     void beginBatch() override;
     void closeBatch() noexcept override;
@@ -125,13 +134,17 @@ private:
 
     // The active per-batch resource scope, present only while a batch is being enriched.
     boost::optional<ScopedBatchedLookup> _batch;
+
+    // Applies the view after lookup. Null if no applier is needed or local reads apply the view.
+    // Its executable stages reference the current operation, so closeBatch() destroys them at the
+    // end of each sub-batch, before the OperationContext can change.
+    std::unique_ptr<InternalSearchIdLookUpViewApplier> _viewApplier;
 };
 
 /**
- * Builds the executor InternalSearchIdLookUpStage drives for every _id. When the flag is on and
- * there is no view, returns SBE with a local-read fallback (SBE may decline some _id types).
- * Otherwise the local-read executor. The stage wires its explain stats sink through the executor
- * interface, so no separate handle is returned.
+ * Returns SBE with a local-read fallback when featureFlagSearchOptimizedIdLookup is on and
+ * 'viewPipeline' is unset. Otherwise returns the local-read executor, which also applies the view.
+ * The stage attaches its explain stats sink through the executor interface.
  */
 std::unique_ptr<SingleDocumentLookupExecutor> buildIdLookupExecutor(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,

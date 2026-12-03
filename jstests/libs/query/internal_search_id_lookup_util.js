@@ -72,14 +72,24 @@ export function runAggWithMockMongot(
     );
 }
 
-export function runAggWithMockMongotResults(internalDB, collectionName, mockIds, opts) {
+// Runs runAggWithMockMongot() and returns all result documents. 'getMoreBatchSize', if set, is the
+// batchSize of each getMore; a small value forces the results to span several getMores. All other
+// options are passed to runAggWithMockMongot().
+export function runAggWithMockMongotResults(
+    internalDB,
+    collectionName,
+    mockIds,
+    {getMoreBatchSize, ...opts} = {},
+) {
     const res = runAggWithMockMongot(internalDB, collectionName, mockIds, opts);
-    return new DBCommandCursor(internalDB, res).toArray();
+    return new DBCommandCursor(internalDB, res, getMoreBatchSize).toArray();
 }
 
 // Reads the search idLookup deltas out of a serverStatus metrics diff, keyed by engine, treating
 // any missing leaf as 0. The "aggregation" cell is the classic local-read executor (also used as
-// the fallback when SBE declines an _id shape it cannot encode).
+// the fallback when SBE declines an _id shape it cannot encode). 'viewApplied' is the number of
+// documents the stage passed through a view after looking them up. 'viewLatencyCount' is the number
+// of values recorded in the view latency histogram, one for each document in 'viewApplied'.
 export function readIdLookupDelta(delta) {
     const idl = (delta.search && delta.search.idLookup) || {};
     const leaf = (engine, field) => (idl[engine] && idl[engine][field]) || 0;
@@ -91,5 +101,7 @@ export function readIdLookupDelta(delta) {
             notHandled: leaf(engine, "notHandled"),
         };
     }
+    result.viewApplied = (idl.view && idl.view.applied) || 0;
+    result.viewLatencyCount = ((idl.view && idl.view.latencyMicros) || {}).totalCount || 0;
     return result;
 }

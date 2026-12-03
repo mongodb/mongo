@@ -11,6 +11,7 @@
 #include "mongo/db/pipeline/search/lite_parsed_internal_search_id_lookup.h"
 #include "mongo/db/pipeline/search/search_helper_bson_obj.h"
 #include "mongo/db/pipeline/skip_and_limit.h"
+#include "mongo/db/query/collation/collator_interface.h"
 
 #include <string_view>
 
@@ -101,8 +102,14 @@ void DocumentSourceInternalSearchIdLookUp::bindCatalogInfo(
     uassert(11140100,
             "$_internalSearchIdLookup must be run on a collection.",
             collections.hasMainCollection() || collections.hasNonExistentMainCollection());
-    _catalogResourceHandle = make_intrusive<DSInternalSearchIdLookUpCatalogResourceHandle>(
-        sharedStasher, collections.getMainCollectionAcquisition());
+    const auto& collection = collections.getMainCollectionAcquisition();
+    _catalogResourceHandle =
+        make_intrusive<DSInternalSearchIdLookUpCatalogResourceHandle>(sharedStasher, collection);
+    // Compare before the acquisition is stashed. One comparison per query is enough because the
+    // collection's default collation cannot change for a given UUID.
+    _expCtxCollatorMatchesCollection = collection.exists() &&
+        CollatorInterface::collatorsMatch(getExpCtx()->getCollator(),
+                                          collection.getCollectionPtr()->getDefaultCollator());
 }
 
 DocumentSourceContainer::iterator DocumentSourceInternalSearchIdLookUp::optimizeAt(

@@ -561,6 +561,18 @@ feature_flags:
         fcv_gated: false
         incremental_rollout_phase: release
 
+    featureFlagSearchOptimizedIdLookupOnViews:
+        description:
+            "Enables batched SBE _id lookups on views when featureFlagSearchOptimizedIdLookup is
+            also enabled. The stage applies the view after lookup. Requires matching view and
+            collection collations and a parsed, optimized pipeline containing only $match
+            (without $text) and single-document transformations, such as $addFields and $set.
+            Other views use per-document aggregation lookups."
+        cpp_varname: gFeatureFlagSearchOptimizedIdLookupOnViews
+        default: false
+        fcv_gated: false
+        incremental_rollout_phase: in_development
+
     featureFlagIncludeMetricsObjectOption:
         description: "Use includeMetrics.queryStats field instead of deprecated includeQueryStatsMetrics when forwarding to shards."
         cpp_varname: gFeatureFlagIncludeMetricsObjectOption

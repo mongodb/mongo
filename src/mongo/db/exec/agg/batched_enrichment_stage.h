@@ -87,6 +87,13 @@ public:
     }
 
     /**
+     * Returns the configured batch limits for tests.
+     */
+    const Limits& getLimits_forTest() const {
+        return _limits;
+    }
+
+    /**
      * Release / re-bind the memory tracker's operation-scoped base across getMore opCtx swaps. The
      * base lives on the OperationContext and is not carried across the $search results pipeline's
      * reattach, so it must be dropped on detach and re-bound on reattach to avoid a dangling

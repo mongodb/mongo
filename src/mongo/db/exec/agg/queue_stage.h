@@ -27,6 +27,10 @@ public:
         return _queue.emplace_back(std::forward<Args>(args)...);
     }
 
+    bool empty() const {
+        return _queue.empty();
+    }
+
 private:
     // Documents are always returned starting from the front.
     GetNextResult doGetNext() override;

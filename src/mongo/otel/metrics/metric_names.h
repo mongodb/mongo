@@ -360,6 +360,16 @@ public:
     static constexpr MetricName kSearchIdLookupEnrichBatchesStarted =
         MetricNameMaker::make("mongodb.serverStatus.metrics.search.idLookup.enrichBatchesStarted");
 
+    // Number of documents that $_internalSearchIdLookup passed through a view after looking them
+    // up. Does not include views that the local-read executor applies during the lookup.
+    static constexpr MetricName kSearchIdLookupViewApplied =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.search.idLookup.view.applied");
+    // Time, in microseconds, that $_internalSearchIdLookup spent passing one document through a
+    // view after looking it up. Recorded once for each document counted in
+    // kSearchIdLookupViewApplied.
+    static constexpr MetricName kSearchIdLookupViewLatency =
+        MetricNameMaker::make("mongodb.serverStatus.metrics.search.idLookup.view.latencyMicros");
+
     // Per-(consumer x engine) single-document lookup metrics for change stream updateLookup.
     static constexpr MetricName kChangeStreamUpdateLookupExpressFound = MetricNameMaker::make(
         "mongodb.serverStatus.metrics.changeStreams.updateLookup.express.found");

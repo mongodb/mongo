@@ -55,16 +55,33 @@ boost::intrusive_ptr<exec::agg::Stage> documentSourceInternalSearchIdLookupToSta
     const auto& ifrContext = expCtx->getIfrContext();
     const bool isOptimized = ifrContext &&
         ifrContext->getSavedFlagValue(feature_flags::gFeatureFlagSearchOptimizedIdLookup);
+    const bool isOptimizedOnViews = isOptimized &&
+        ifrContext->getSavedFlagValue(feature_flags::gFeatureFlagSearchOptimizedIdLookupOnViews);
 
-    auto viewPipeline = documentSource->_spec.getViewPipeline();
+    const auto& viewPipeline = documentSource->_spec.getViewPipeline();
 
-    // Batching pays behind the caching SBE executor, which serves the optimized, non-view path (see
-    // buildIdLookupExecutor). A view forces the per-lookup local-read executor, which gains nothing
-    // from a larger batch, so it runs batch-of-one.
-    const bool shouldBatch = isOptimized && !viewPipeline;
+    // SBE can serve a view when both flags are enabled and the stage can apply the view itself.
+    // SBE uses the collection's collation; local reads use the view's collation from 'expCtx'.
+    // These must match so both paths find the same document. The unique _id index then guarantees
+    // at most one match, so applying the view after lookup cannot change duplicate-match errors.
+    std::unique_ptr<exec::agg::InternalSearchIdLookUpViewApplier> viewApplier;
+    bool useSbeForView = false;
+    if (isOptimizedOnViews && viewPipeline && documentSource->_expCtxCollatorMatchesCollection) {
+        if (!viewPipeline->empty()) {
+            viewApplier = exec::agg::InternalSearchIdLookUpViewApplier::make(expCtx, *viewPipeline);
+        }
+        // Unsupported views stay with the local-read executor. Empty views need no applier.
+        useSbeForView = viewPipeline->empty() || viewApplier;
+    }
+
+    // The local-read executor applies the view only when SBE does not serve it.
+    auto executorViewPipeline = useSbeForView ? boost::none : viewPipeline;
+
+    // Only the caching SBE executor benefits from batching. Local reads use a batch size of one.
+    const bool shouldBatch = isOptimized && !executorViewPipeline;
 
     auto lookupExecutor = exec::agg::buildIdLookupExecutor(
-        expCtx, documentSource->_catalogResourceHandle, std::move(viewPipeline));
+        expCtx, documentSource->_catalogResourceHandle, std::move(executorViewPipeline));
 
     return make_intrusive<exec::agg::InternalSearchIdLookUpStage>(
         documentSource->kStageName,
@@ -73,7 +90,8 @@ boost::intrusive_ptr<exec::agg::Stage> documentSourceInternalSearchIdLookupToSta
         documentSource->_catalogResourceHandle,
         documentSource->_searchIdLookupMetrics,
         std::move(lookupExecutor),
-        buildIdLookupLimits(expCtx->getQueryKnobConfiguration(), shouldBatch));
+        buildIdLookupLimits(expCtx->getQueryKnobConfiguration(), shouldBatch),
+        std::move(viewApplier));
 }
 
 namespace exec::agg {
@@ -91,11 +109,13 @@ std::unique_ptr<SingleDocumentLookupExecutor> buildIdLookupExecutor(
     const bool optimizedLookupEnabled = ifrContext &&
         ifrContext->getSavedFlagValue(feature_flags::gFeatureFlagSearchOptimizedIdLookup);
 
-    // Optimized fast path (flag on, no view): SBE point-read, with the local-read executor as
-    // fallback when SBE returns kNotHandled (e.g. object _id that SlotBinder cannot encode).
-    // Search always runs local, so AlwaysLocalEligibility; a sharded collection's orphans are
-    // dropped by the SHARDING_FILTER SBE adds above the scan.
+    // Use SBE with a local-read fallback for _ids it cannot auto-parameterize (null, boolean or
+    // empty string). Search always reads locally; SBE's SHARDING_FILTER drops orphans.
+    // Any view handled by the stage is applied after lookup.
     if (optimizedLookupEnabled && !viewPipeline) {
+        tassert(13970800,
+                "$_internalSearchIdLookup requires a bound catalog resource handle",
+                catalogResourceHandle);
         auto sbe = std::make_unique<SbeSingleDocumentLookupExecutor>(
             std::make_unique<PreAcquiredCollectionAcquirer>(
                 catalogResourceHandle->getStasher(),
@@ -127,13 +147,15 @@ InternalSearchIdLookUpStage::InternalSearchIdLookUpStage(
     const std::shared_ptr<SearchIdLookupMetrics>& searchIdLookupMetrics,
     std::unique_ptr<SingleDocumentLookupExecutor> lookupExecutor,
     Limits limits,
+    std::unique_ptr<InternalSearchIdLookUpViewApplier> viewApplier,
     BatchedEnrichmentStatsRecorder batchStatsRecorder)
     : BatchedEnrichmentStage(stageName, expCtx, limits, std::move(batchStatsRecorder)),
       _stageName(stageName),
       _spec(std::move(spec)),
       _catalogResourceHandle(catalogResourceHandle),
       _searchIdLookupMetrics(searchIdLookupMetrics),
-      _lookupExecutor(std::move(lookupExecutor)) {
+      _lookupExecutor(std::move(lookupExecutor)),
+      _viewApplier(std::move(viewApplier)) {
     tassert(13006200, "expected a non-null id lookup executor", _lookupExecutor);
     // Point the installed executor's per-lookup stats at this stage's SpecificStats so explain
     // reports totalDocs/KeysExamined. Executors that don't surface stats no-op this.
@@ -185,6 +207,12 @@ void InternalSearchIdLookUpStage::registerMetricsOnOpDebug(OperationContext* opC
 
 void InternalSearchIdLookUpStage::closeBatch() noexcept {
     _batch.reset();
+    // Destroy the view stages at the end of each sub-batch. A sub-batch never spans a getMore, so
+    // the stages do not exist when the stage detaches from the operation, and their memory
+    // trackers cannot reference a destroyed operation. The next apply() builds them again.
+    if (_viewApplier) {
+        _viewApplier->dispose();
+    }
 }
 
 boost::optional<size_t> InternalSearchIdLookUpStage::remainingDocumentsToEmit() const {
@@ -236,9 +264,8 @@ boost::optional<Document> InternalSearchIdLookUpStage::enrich(Document event) {
             "Collection should exist when using $_internalSearchIdLookup",
             pExpCtx->getUUID().has_value());
 
-    // Resolve the _id. The installed executor (SBE + local-read fallback, or local-read alone)
-    // always handles a bare _id lookup, so the result is found or not-found (a miss -- deleted
-    // doc or orphan -- is dropped below), never kNotHandled.
+    // Both executor paths return found or not-found, never kNotHandled. Local reads also apply
+    // the view when the stage has no view applier. Drop missing documents and orphans below.
     using HandledStatus = SingleDocumentLookupExecutor::LookupResult::HandledStatus;
     auto lookupResult = _lookupExecutor->performLookup(pExpCtx,
                                                        pExpCtx->getNamespaceString(),
@@ -250,6 +277,16 @@ boost::optional<Document> InternalSearchIdLookUpStage::enrich(Document event) {
             lookupResult.status != HandledStatus::kNotHandled);
     if (lookupResult.status != HandledStatus::kDocumentFound) {
         return boost::none;
+    }
+
+    // Apply the view before copying search metadata, as on the local-read path.
+    if (_viewApplier) {
+        auto viewed = _viewApplier->apply(std::move(*lookupResult.document));
+        if (!viewed) {
+            // A view $match dropped the document.
+            return boost::none;
+        }
+        lookupResult.document = std::move(viewed);
     }
 
     // Transfer searchScore metadata from the input event to the resolved document.

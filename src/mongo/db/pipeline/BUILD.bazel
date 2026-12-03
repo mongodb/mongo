@@ -1117,6 +1117,7 @@ mongo_cc_library(
     srcs = [
         "//src/mongo/db/exec/agg/search:internal_search_id_lookup_local_read_executor.cpp",
         "//src/mongo/db/exec/agg/search:internal_search_id_lookup_stage.cpp",
+        "//src/mongo/db/exec/agg/search:internal_search_id_lookup_view_applier.cpp",
     ],
     deps = [
         ":pipeline",
@@ -1127,6 +1128,7 @@ mongo_cc_library(
         "//src/mongo/db/exec/single_doc_lookup:single_document_lookup_stats",
         "//src/mongo/db/query:query_knobs",
         "//src/mongo/db/query/query_knobs:query_knob_configuration",
+        "//src/mongo/otel/metrics:otel_metrics_service",
     ],
 )
 
@@ -1666,11 +1668,14 @@ mongo_cc_unit_test(
         "//src/mongo/db/extension/host:extension_loader",
         "//src/mongo/db/memory_tracking",
         "//src/mongo/db/pipeline/optimization:pipeline_optimization",
+        "//src/mongo/db/query:query_test_service_context",
+        "//src/mongo/db/query/collation:collator_factory_icu",
         "//src/mongo/db/query/query_knobs:query_knob_configuration",
         "//src/mongo/db/query/query_knobs:query_knob_configuration_test_util",
         "//src/mongo/db/shard_role/shard_catalog:catalog_test_fixture",
         "//src/mongo/db/sharding_environment:shard_server_test_fixture",
         "//src/mongo/db/sharding_environment:sharding_mongos_test_fixture",
+        "//src/mongo/otel/metrics:metrics_test_util",
         "//src/mongo/s/query/exec:router_exec_stage",
         "//src/mongo/transport:transport_layer_mock",
         "//src/mongo/unittest",

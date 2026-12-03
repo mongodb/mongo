@@ -116,6 +116,10 @@ private:
     // Handle to catalog state. Also contains the collection needed for execution.
     boost::intrusive_ptr<DSInternalSearchIdLookUpCatalogResourceHandle> _catalogResourceHandle;
 
+    // True if the collection exists and its default collation equals the collation of this stage's
+    // ExpressionContext. Set by bindCatalogInfo().
+    bool _expCtxCollatorMatchesCollection = false;
+
     std::shared_ptr<SearchIdLookupMetrics> _searchIdLookupMetrics =
         std::make_shared<SearchIdLookupMetrics>();
 };

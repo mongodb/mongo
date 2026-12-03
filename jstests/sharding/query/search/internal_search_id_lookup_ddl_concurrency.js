@@ -6,6 +6,7 @@
  */
 import {assertCreateCollection} from "jstests/libs/collection_drop_recreate.js";
 import {withFailPoint} from "jstests/libs/fail_point_util.js";
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {after, before, beforeEach, describe, it} from "jstests/libs/mochalite.js";
 import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util.js";
 import {assertCollDataDistribution} from "jstests/libs/query/change_stream_util.js";
@@ -551,6 +552,22 @@ describe("$_internalSearchIdLookup sharding/DDL concurrency", function () {
     // $_internalSearchIdLookup reapplies the view's defining pipeline after the raw
     // document is resolved.
     describe("view-backed lookups", function () {
+        // Returns the expected idLookup counts for one owned document and one orphan looked up
+        // through an $addFields view on shard0. When featureFlagSearchOptimizedIdLookup and
+        // featureFlagSearchOptimizedIdLookupOnViews are both enabled, SBE does the lookup and the
+        // stage applies the view afterwards. Otherwise the aggregation lookup applies the view.
+        function expectedAddFieldsViewCounts() {
+            const shard0DB = st.rs0.getPrimary().getDB("admin");
+            const usesSbe =
+                FeatureFlagUtil.isPresentAndEnabled(shard0DB, "SearchOptimizedIdLookup") &&
+                FeatureFlagUtil.isPresentAndEnabled(shard0DB, "SearchOptimizedIdLookupOnViews");
+            const zero = {found: 0, notFound: 0, notHandled: 0};
+            const ownedAndOrphan = {found: 1, notFound: 1, notHandled: 0};
+            return usesSbe
+                ? {sbe: ownedAndOrphan, aggregation: zero}
+                : {sbe: zero, aggregation: ownedAndOrphan};
+        }
+
         it("filters the orphan out on a _id-sharded collection", function () {
             const collName = "viewbacked";
             const coll = assertCreateCollection(mongosDB, collName);
@@ -601,12 +618,9 @@ describe("$_internalSearchIdLookup sharding/DDL concurrency", function () {
                 });
 
                 const byEngine = readIdLookupDelta(delta);
-                assert.eq(byEngine.sbe, {found: 0, notFound: 0, notHandled: 0}, {byEngine, delta});
-                assert.eq(
-                    byEngine.aggregation,
-                    {found: 1, notFound: 1, notHandled: 0},
-                    {byEngine, delta},
-                );
+                const expected = expectedAddFieldsViewCounts();
+                assert.eq(byEngine.sbe, expected.sbe, {byEngine, delta});
+                assert.eq(byEngine.aggregation, expected.aggregation, {byEngine, delta});
             });
         });
 
@@ -655,15 +669,12 @@ describe("$_internalSearchIdLookup sharding/DDL concurrency", function () {
                     assert.eq(results, [{...stayingDoc, viewTag: "viewed"}], {results});
                 });
 
-                // The view pipeline forces the aggregation engine: the owned doc found, the orphan
-                // filtered and reported notFound.
+                // The owned doc is found and the orphan is filtered and reported notFound, by
+                // whichever engine handles this view.
                 const byEngine = readIdLookupDelta(delta);
-                assert.eq(byEngine.sbe, {found: 0, notFound: 0, notHandled: 0}, {byEngine, delta});
-                assert.eq(
-                    byEngine.aggregation,
-                    {found: 1, notFound: 1, notHandled: 0},
-                    {byEngine, delta},
-                );
+                const expected = expectedAddFieldsViewCounts();
+                assert.eq(byEngine.sbe, expected.sbe, {byEngine, delta});
+                assert.eq(byEngine.aggregation, expected.aggregation, {byEngine, delta});
             });
         });
 
