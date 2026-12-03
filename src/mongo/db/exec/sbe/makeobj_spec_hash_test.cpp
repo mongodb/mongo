@@ -37,6 +37,17 @@ TEST(MakeObjSpecTest, GetArgIdxReturnsTheIndexOfAnyArgumentAction) {
     ASSERT_EQ((FieldAction{LambdaArg{3, false}}.getArgIdx()), 3u);
 }
 
+TEST(MakeObjSpecTest, DefaultActionDependsOnScope) {
+    ASSERT_TRUE(MakeObjSpec::getDefaultAction(FieldListScope::kOpen).isKeep());
+    ASSERT_TRUE(MakeObjSpec::getDefaultAction(FieldListScope::kClosed).isDrop());
+    MakeObjSpec open{FieldListScope::kOpen, {}};
+    MakeObjSpec closed{FieldListScope::kClosed, {}};
+    ASSERT_EQ(&open.getAction(MakeObjSpec::npos),
+              &MakeObjSpec::getDefaultAction(FieldListScope::kOpen));
+    ASSERT_EQ(&closed.getAction(MakeObjSpec::npos),
+              &MakeObjSpec::getDefaultAction(FieldListScope::kClosed));
+}
+
 TEST(MakeObjSpecTest, ValidateDefaultActions) {
     for (auto scope : {FieldListScope::kOpen, FieldListScope::kClosed}) {
         MakeObjSpec empty{scope, {}};

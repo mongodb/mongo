@@ -229,6 +229,11 @@ struct MakeObjSpec {
     const FieldAction& getAction(size_t pos) const;
 
     /**
+     * Returns Keep for an open scope and Drop for a closed scope.
+     */
+    static const FieldAction& getDefaultAction(FieldListScope scope);
+
+    /**
      * Checks this spec as the root of a call. Nested actions index the root's argument list.
      */
     bool validate() const;

@@ -7,6 +7,7 @@
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_rewrite.h"
 
 #include <memory>
+#include <span>
 #include <string_view>
 
 #include <boost/optional/optional.hpp>
@@ -29,4 +30,22 @@ namespace mongo::stage_builder {
 boost::optional<abt::ABT> readFieldThroughMakeObj(const abt::ABT& makeObj, std::string_view field);
 
 std::unique_ptr<SbBlueprintRewriteRule> makeReadFieldThroughMakeObjRule();
+
+/**
+ * Returns a single call equivalent to 'calls', in execution order, or none when exact fusion is
+ * not supported. At least two calls are required.
+ *
+ * Specs must be constant and flat (Keep, Drop, SetArg and AddArg), and arguments must be slots or
+ * constants. Every call before the last must be makeObj() with kNewObj behavior and traversal depth
+ * zero.
+ *
+ * For now, earlier makeBsonObj() calls are declined because their conversion can change ArraySet
+ * values (TODO SERVER-139018).
+ *
+ * We give up on Set(slot)/Add(slot) followed by Set, because the slot might hold Nothing. In that
+ * case the second Set appends the field instead of replacing it in place.
+ *
+ * Results are not guaranteed to be the same when duplicate input fields are present.
+ */
+boost::optional<abt::ABT> fuseMakeObjCalls(std::span<const abt::ABT* const> calls);
 }  // namespace mongo::stage_builder

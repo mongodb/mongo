@@ -10,12 +10,13 @@ MakeObjSpec::FieldAction MakeObjSpec::_singleKeepAction[1] = {
     MakeObjSpec::FieldAction{MakeObjSpec::Keep{}}};
 
 const MakeObjSpec::FieldAction& MakeObjSpec::getAction(size_t pos) const {
+    return pos != npos ? actions[pos] : getDefaultAction(fieldsScope);
+}
+
+const MakeObjSpec::FieldAction& MakeObjSpec::getDefaultAction(FieldListScope scope) {
     static const FieldAction kKeep{Keep{}};
     static const FieldAction kDrop{Drop{}};
-    if (pos != npos) {
-        return actions[pos];
-    }
-    return fieldsScopeIsOpen() ? kKeep : kDrop;
+    return scope == FieldListScope::kOpen ? kKeep : kDrop;
 }
 
 bool MakeObjSpec::validate() const {

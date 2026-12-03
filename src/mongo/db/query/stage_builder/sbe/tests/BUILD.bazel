@@ -72,6 +72,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/test_output/query/stage_builder/sbe/sbe_timeseries_test:test_data",
         "//src/mongo/db/test_output/query/stage_builder/sbe/search_sbe_stage_builder_test:test_data",
     ],
+    private_hdrs = ["makeobj_test_helpers.h"],
     tags = [
         "mongo_unittest_fourth_group",
     ],
@@ -92,6 +93,7 @@ mongo_cc_unit_test(
 mongo_cc_fuzztest(
     name = "sbe_makeobj_fuzz_test",
     srcs = ["sbe_makeobj_fuzz_test.cpp"],
+    private_hdrs = ["makeobj_test_helpers.h"],
     deps = [
         "//src/mongo/db/exec/sbe:query_sbe",
         "//src/mongo/db/exec/sbe:query_sbe_makeobj_spec",

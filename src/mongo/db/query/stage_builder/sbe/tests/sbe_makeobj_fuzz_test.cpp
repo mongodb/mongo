@@ -16,6 +16,7 @@
 #include "mongo/db/query/stage_builder/sbe/builder_data.h"
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_makeobj.h"
 #include "mongo/db/query/stage_builder/sbe/sbexpr.h"
+#include "mongo/db/query/stage_builder/sbe/tests/makeobj_test_helpers.h"
 #include "mongo/util/overloaded_visitor.h"
 #include "mongo/util/testing_proctor.h"
 
@@ -92,6 +93,7 @@ auto valueDomain() {
     auto document = fuzztest::VectorOf(sbe::nodeSpecDomain()).WithMaxSize(kMaxValueNodes);
     // ArraySets can change iteration order when copied, which becomes array order in BSON.
     // Exclude them until comparison can handle sets without ignoring array or object field order.
+    // TODO SERVER-139018: Revisit this restriction once ArraySets are eliminated.
     return fuzztest::VariantOf(sbe::scalarSpecDomain(),
                                fuzztest::StructOf<ObjectValue>(document,
                                                                fuzztest::Arbitrary<bool>(),
@@ -158,24 +160,14 @@ TEST(MakeObjValueTest, ArrayValuesPreserveOrderAndDuplicates) {
     EXPECT_TRUE(BSON("array" << BSON_ARRAY(2 << 1 << 2)).binaryEqual(builder.obj()));
 }
 
-abt::ABT nestCalls(const std::vector<abt::ABT>& calls) {
-    auto result = calls.front();
-    for (size_t i = 1; i < calls.size(); ++i) {
-        auto next = calls[i];
-        next.cast<abt::FunctionCall>()->nodes()[MakeObjSpec::kInputArgPos] = std::move(result);
-        result = std::move(next);
-    }
-    return result;
-}
-
-// System under test. For now, return the chain unchanged.
-abt::ABT test(const std::vector<abt::ABT>& calls) {
-    return nestCalls(calls);
+// System under test. Compose the chain into a single call when exact fusion is supported.
+boost::optional<abt::ABT> test(const std::vector<abt::ABT>& calls) {
+    return makeobj_test::fuse(calls);
 }
 
 // Reference implementation. Return the original chain without rewrites.
 abt::ABT oracle(const std::vector<abt::ABT>& calls) {
-    return nestCalls(calls);
+    return makeobj_test::nestCalls(calls);
 }
 
 // All slots and compiled expressions belong to one input and are released between iterations.
@@ -328,22 +320,28 @@ void MakeObjFieldReadsAgree(const ChainSpec& spec, int fieldIdx) {
 FUZZ_TEST(MakeObjFuzzTest, MakeObjFieldReadsAgree)
     .WithDomains(chainDomain(1, 1), fuzztest::InRange(0, kNumFieldNames));
 
-// This identity property exercises case generation and VM evaluation without a fusion dependency.
-// Lower calls produce objects at depth zero. The top call varies its BSON conversion, behavior,
-// and traversal depth. Field order, absent fields, and Nothing values are generated independently.
-void MakeObjChainIdentity(const ChainSpec& spec) {
+// Every accepted fusion must preserve BSON bytes, including array and object field order.
+// Constant-only chains must fuse so the property cannot pass by declining every input.
+// Chains with Set(slot)/Add(slot) followed by Set are declined, since the slot might hold Nothing.
+void MakeObjChainsAgree(const ChainSpec& spec) {
     MakeObjCase fixture;
     auto calls = fixture.makeCalls(spec);
     auto reference = oracle(calls);
     auto candidate = test(calls);
+    if (makeobj_test::mustFuse(calls)) {
+        ASSERT_TRUE(candidate.has_value()) << abt::ExplainGenerator::explainV2(reference);
+    }
+    if (!candidate) {
+        return;
+    }
     auto expected = fixture.evaluate(reference);
-    auto actual = fixture.evaluate(candidate);
+    auto actual = fixture.evaluate(*candidate);
     EXPECT_TRUE(expected.binaryEqual(actual))
         << "expected " << expected << ", got " << actual << "\n"
         << "oracle: " << abt::ExplainGenerator::explainV2(reference) << "\n"
-        << "test: " << abt::ExplainGenerator::explainV2(candidate);
+        << "test: " << abt::ExplainGenerator::explainV2(*candidate);
 }
 
-FUZZ_TEST(MakeObjFuzzTest, MakeObjChainIdentity).WithDomains(chainDomain());
+FUZZ_TEST(MakeObjFuzzTest, MakeObjChainsAgree).WithDomains(chainDomain());
 }  // namespace
 }  // namespace mongo::stage_builder

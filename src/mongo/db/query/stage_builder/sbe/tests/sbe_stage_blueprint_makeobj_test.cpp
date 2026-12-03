@@ -17,21 +17,30 @@
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_lowering.h"
 #include "mongo/db/query/stage_builder/sbe/sbexpr.h"
 #include "mongo/db/query/stage_builder/sbe/sbexpr_helpers.h"
+#include "mongo/db/query/stage_builder/sbe/tests/makeobj_test_helpers.h"
 #include "mongo/db/query/stage_builder/sbe/tests/sbe_builder_test_fixture.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/overloaded_visitor.h"
 #include "mongo/util/str.h"
 #include "mongo/util/uuid.h"
 
 #include <functional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace mongo::stage_builder {
 namespace {
+using makeobj_test::fuse;
 using sbe::MakeObjSpec;
+using AddArg = MakeObjSpec::AddArg;
+using Drop = MakeObjSpec::Drop;
 using FieldAction = MakeObjSpec::FieldAction;
+using Keep = MakeObjSpec::Keep;
+using LambdaArg = MakeObjSpec::LambdaArg;
+using SetArg = MakeObjSpec::SetArg;
 using Scope = MakeObjSpec::FieldListScope;
 using NonObj = MakeObjSpec::NonObjInputBehavior;
 using sbe::value::TypeTags;
@@ -52,6 +61,63 @@ std::unique_ptr<MakeObjSpec> makeSpec(Scope scope,
                                       boost::optional<int32_t> traversalDepth = 0) {
     return std::make_unique<MakeObjSpec>(
         scope, std::move(fields), std::move(actions), nonObj, traversalDepth);
+}
+
+// A SetArg or AddArg action and the expression it writes.
+struct WriteSpec {
+    enum class Mode { kSet, kAdd };
+    Mode mode;
+    abt::ABT arg;
+};
+
+WriteSpec setArg(abt::ABT arg) {
+    return {WriteSpec::Mode::kSet, std::move(arg)};
+}
+
+WriteSpec addArg(abt::ABT arg) {
+    return {WriteSpec::Mode::kAdd, std::move(arg)};
+}
+
+using ActionSpec = std::variant<Keep, Drop, WriteSpec>;
+
+struct FieldSpec {
+    std::string name;
+    ActionSpec action;
+};
+
+// Builds a call listing 'fields' in order.
+abt::ABT makeCall(Scope scope,
+                  const std::vector<FieldSpec>& fields,
+                  const abt::ABT& input,
+                  sbe::EFn fn = sbe::EFn::kMakeObj,
+                  NonObj nonObj = NonObj::kNewObj,
+                  boost::optional<int32_t> traversalDepth = 0) {
+    std::vector<std::string> names;
+    std::vector<FieldAction> actions;
+    abt::ABTVector args;
+    for (const auto& field : fields) {
+        names.push_back(field.name);
+        actions.push_back(std::visit(OverloadedVisitor{[](Keep keep) { return FieldAction{keep}; },
+                                                       [](Drop drop) { return FieldAction{drop}; },
+                                                       [&](const WriteSpec& write) {
+                                                           const size_t argIdx = args.size();
+                                                           args.push_back(write.arg);
+                                                           return write.mode ==
+                                                                   WriteSpec::Mode::kSet
+                                                               ? FieldAction{SetArg{argIdx}}
+                                                               : FieldAction{AddArg{argIdx}};
+                                                       }},
+                                     field.action));
+    }
+    auto spec = makeSpec(scope, std::move(names), std::move(actions), nonObj, traversalDepth);
+    auto nodes = abt::makeSeq(
+        abt::make<abt::Constant>(TypeTags::makeObjSpec,
+                                 sbe::value::bitcastFrom<MakeObjSpec*>(spec.release())),
+        input);
+    for (auto& arg : args) {
+        nodes.push_back(std::move(arg));
+    }
+    return abt::make<abt::FunctionCall>(fn, std::move(nodes));
 }
 
 bool isSlotVariable(const abt::ABT& expr) {
@@ -177,7 +243,7 @@ protected:
 
 TEST_F(SbBlueprintReadFieldThroughMakeObjTest, KeptAndDroppedFields) {
     auto keepA = [] {
-        return makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::Keep{}));
+        return makeSpec(Scope::kOpen, {"a"}, acts(Keep{}));
     };
     run({
         {"kept field", [&] { return makeObj(keepA(), slot(doc)); }, "a", Expect::kReads},
@@ -190,15 +256,11 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, KeptAndDroppedFields) {
          "z",
          Expect::kReads},
         {"dropped field",
-         [&] {
-             return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::Drop{})), slot(doc));
-         },
+         [&] { return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(Drop{})), slot(doc)); },
          "a",
          Expect::kReads},
         {"unlisted field of a closed spec",
-         [&] {
-             return makeObj(makeSpec(Scope::kClosed, {"a"}, acts(MakeObjSpec::Keep{})), slot(doc));
-         },
+         [&] { return makeObj(makeSpec(Scope::kClosed, {"a"}, acts(Keep{})), slot(doc)); },
          "b",
          Expect::kReads},
         // Reading the field from the input would evaluate the input again.
@@ -211,13 +273,13 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, KeptAndDroppedFields) {
 
 TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetAndAddedFields) {
     auto setC = [](NonObj nonObj = NonObj::kNewObj, boost::optional<int32_t> depth = 0) {
-        return makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::SetArg{0}), nonObj, depth);
+        return makeSpec(Scope::kOpen, {"c"}, acts(SetArg{0}), nonObj, depth);
     };
     run({
         {"set field", [&] { return makeObj(setC(), slot(doc), slot(7)); }, "c", Expect::kReads},
         {"added field",
          [&] {
-             return makeObj(makeSpec(Scope::kClosed, {"c"}, acts(MakeObjSpec::AddArg{0})),
+             return makeObj(makeSpec(Scope::kClosed, {"c"}, acts(AddArg{0})),
                             slot(doc),
                             b().makeInt32Constant(7));
          },
@@ -277,9 +339,8 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetValues) {
     run({
         {"set-valued argument",
          [&] {
-             return makeObj(makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::SetArg{0})),
-                            slot(doc),
-                            slot(arraySetOf(1)));
+             return makeObj(
+                 makeSpec(Scope::kOpen, {"c"}, acts(SetArg{0})), slot(doc), slot(arraySetOf(1)));
          },
          "c",
          Expect::kReads},
@@ -287,8 +348,7 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetValues) {
          [&] {
              auto obj = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewObject());
              sbe::value::getObjectView(obj.value())->push_back("a", arraySetOf(1));
-             return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::Keep{})),
-                            slot(std::move(obj)));
+             return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(Keep{})), slot(std::move(obj)));
          },
          "a",
          Expect::kReads},
@@ -304,18 +364,17 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, CallsThatAreNotRead) {
         // makeBsonObj() converts what it stores to BSON, which turns a set into an array.
         {"makeBsonObj() call",
          [&] {
-             return b().makeFunction(
-                 sbe::EFn::kMakeBsonObj,
-                 spec(makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::SetArg{0}))),
-                 slot(doc),
-                 slot(arraySetOf(1)));
+             return b().makeFunction(sbe::EFn::kMakeBsonObj,
+                                     spec(makeSpec(Scope::kOpen, {"c"}, acts(SetArg{0}))),
+                                     slot(doc),
+                                     slot(arraySetOf(1)));
          },
          "c",
          Expect::kDeclines},
         {"lambda field",
          [&] {
              auto frameId = _state->frameId();
-             return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::LambdaArg{0, false})),
+             return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(LambdaArg{0, false})),
                             slot(doc),
                             b().makeLocalLambda(frameId, b().makeVariable(SbVar{frameId, 0})));
          },
@@ -324,9 +383,7 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, CallsThatAreNotRead) {
         {"nested object field",
          [&] {
              return makeObj(
-                 makeSpec(Scope::kOpen,
-                          {"a"},
-                          acts(makeSpec(Scope::kClosed, {"b"}, acts(MakeObjSpec::Keep{})))),
+                 makeSpec(Scope::kOpen, {"a"}, acts(makeSpec(Scope::kClosed, {"b"}, acts(Keep{})))),
                  slot(doc));
          },
          "a",
@@ -489,9 +546,253 @@ using SbBlueprintReadFieldThroughMakeObjDeathTest = SbBlueprintReadFieldThroughM
 DEATH_TEST_F(SbBlueprintReadFieldThroughMakeObjDeathTest,
              CallMissingAnArgumentItsSpecRefersTo,
              "13888800") {
-    auto call = makeObj(makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::SetArg{0})), slot(doc))
-                    .extractABT();
+    auto call = makeObj(makeSpec(Scope::kOpen, {"c"}, acts(SetArg{0})), slot(doc)).extractABT();
     readFieldThroughMakeObj(call, "c");
 }
+
+// Reuse the existing slot registration and VM evaluation helpers.
+class SbBlueprintFuseMakeObjTest : public SbBlueprintReadFieldThroughMakeObjTest {
+protected:
+    abt::ABT call(std::unique_ptr<MakeObjSpec> s,
+                  SbExpr input,
+                  SbExpr::Vector args = {},
+                  sbe::EFn fn = sbe::EFn::kMakeObj) {
+        auto nodes = SbExpr::makeSeq(spec(std::move(s)), std::move(input));
+        for (auto& arg : args) {
+            nodes.push_back(std::move(arg));
+        }
+        return b().makeFunction(fn, std::move(nodes)).extractABT();
+    }
+
+    abt::ABT constant(int32_t value) {
+        return b().makeInt32Constant(value).extractABT();
+    }
+
+    template <typename T>
+    abt::ABT slotExpr(const T& value) {
+        return slot(value).extractABT();
+    }
+
+    void checkFuses(const std::vector<abt::ABT>& calls) {
+        auto fused = fuse(calls);
+        ASSERT_TRUE(fused);
+        const auto* fusedCall = fused->cast<abt::FunctionCall>();
+        ASSERT_TRUE(fusedCall);
+        ASSERT_EQ(fusedCall->fn(), calls.back().cast<abt::FunctionCall>()->fn());
+        ASSERT_TRUE(fusedCall->nodes()[MakeObjSpec::kInputArgPos] ==
+                    calls.front().cast<abt::FunctionCall>()->nodes()[MakeObjSpec::kInputArgPos]);
+        const auto [tag, val] = fusedCall->nodes()[0].cast<abt::Constant>()->get();
+        ASSERT_EQ(tag, TypeTags::makeObjSpec);
+        ASSERT_EQ(fusedCall->nodes().size(),
+                  MakeObjSpec::actionArgPos(sbe::value::getMakeObjSpecView(val)->totalNumArgs));
+
+        auto expected = toBson(evaluate(SbExpr{makeobj_test::nestCalls(calls)}));
+        auto actual = toBson(evaluate(SbExpr{std::move(*fused)}));
+        ASSERT_TRUE(expected.binaryEqual(actual)) << "expected " << expected << ", got " << actual;
+    }
+
+    void checkDeclines(const std::vector<abt::ABT>& calls) {
+        ASSERT_FALSE(fuse(calls));
+    }
+};
+
+TEST_F(SbBlueprintFuseMakeObjTest, ExhaustiveOneFieldPairs) {
+    // Each entry lists f with one action, or leaves it unlisted.
+    auto fieldLists = [&](int32_t value) {
+        return std::vector<std::vector<FieldSpec>>{{{"f", Keep{}}},
+                                                   {{"f", Drop{}}},
+                                                   {{"f", setArg(constant(value))}},
+                                                   {{"f", addArg(constant(value))}},
+                                                   {}};
+    };
+    for (auto beforeScope : {Scope::kOpen, Scope::kClosed}) {
+        for (auto afterScope : {Scope::kOpen, Scope::kClosed}) {
+            for (const auto& before : fieldLists(10)) {
+                for (const auto& after : fieldLists(20)) {
+                    for (const auto& doc : {BSON("before" << 1 << "f" << 2 << "after" << 3),
+                                            BSON("before" << 1 << "after" << 3)}) {
+                        auto input = slotExpr(doc);
+                        checkFuses({makeCall(beforeScope, before, input),
+                                    makeCall(afterScope, after, input, sbe::EFn::kMakeBsonObj)});
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(SbBlueprintFuseMakeObjTest, SurvivingWritesAreRenumbered) {
+    // a, b and c use permuted argument indexes. The closed projection drops b, so the fused call
+    // passes only the arguments for a and c, renumbered.
+    auto input = slot(BSONObj{});
+    std::vector<abt::ABT> calls;
+    calls.push_back(
+        call(makeSpec(Scope::kOpen, {"a", "b", "c"}, acts(SetArg{2}, SetArg{0}, AddArg{1})),
+             input.clone(),
+             SbExpr::makeSeq(slot(10), slot(20), slot(30))));
+    calls.push_back(call(makeSpec(Scope::kClosed, {"c", "a"}, acts(Keep{}, Keep{})),
+                         input.clone(),
+                         {},
+                         sbe::EFn::kMakeBsonObj));
+    checkFuses(calls);
+}
+
+TEST_F(SbBlueprintFuseMakeObjTest, SetKeepsPlaceAndAddMovesToEnd) {
+    auto writes = [&](int32_t value) {
+        return std::vector<ActionSpec>{setArg(constant(value)), addArg(constant(value))};
+    };
+    for (const auto& before : writes(10)) {
+        for (const auto& after : writes(30)) {
+            for (const auto& doc : {BSON("a" << 0 << "input" << 1), BSON("input" << 1)}) {
+                auto input = slotExpr(doc);
+                // Set retains a's earlier position before b. Add moves a after b, then c appends.
+                checkFuses(
+                    {makeCall(Scope::kOpen, {{"a", before}, {"b", setArg(constant(20))}}, input),
+                     makeCall(Scope::kOpen,
+                              {{"a", after}, {"c", setArg(constant(40))}},
+                              input,
+                              sbe::EFn::kMakeBsonObj)});
+            }
+        }
+    }
+}
+
+TEST_F(SbBlueprintFuseMakeObjTest, FusedCallWithDroppedWriteCanBeReadThrough) {
+    auto input = slotExpr(BSON("input" << 1));
+    auto fused = fuse({makeCall(Scope::kOpen,
+                                {{"dead", setArg(constant(10))}, {"kept", setArg(constant(20))}},
+                                input),
+                       makeCall(Scope::kOpen, {{"dead", Drop{}}}, input)});
+    ASSERT_TRUE(fused);
+    // Read-through requires exactly the argument count described by the fused spec.
+    auto read = readFieldThroughMakeObj(*fused, "kept");
+    ASSERT_TRUE(read);
+    ASSERT_EQ(read->cast<abt::Constant>()->getValueInt32(), 20);
+}
+
+TEST_F(SbBlueprintFuseMakeObjTest, SharedAndUnusedArgumentIndexes) {
+    // a and b share argument 0, and argument 1 is unused.
+    auto input = slot(BSONObj{});
+    std::vector<abt::ABT> calls;
+    calls.push_back(call(makeSpec(Scope::kOpen, {"a", "b"}, acts(SetArg{0}, AddArg{0})),
+                         input.clone(),
+                         SbExpr::makeSeq(b().makeInt32Constant(10), b().makeInt32Constant(999))));
+    calls.push_back(makeCall(Scope::kOpen, {}, input.extractABT()));
+    checkFuses(calls);
+}
+
+TEST_F(SbBlueprintFuseMakeObjTest, DefaultActionsAreNotListed) {
+    // Leaving out default actions only makes the fused spec easier to read.
+    // The closed call drops b, and Drop is the closed scope's default, so nothing is listed.
+    auto input = slotExpr(BSONObj{});
+    auto fused = fuse({makeCall(Scope::kOpen, {{"b", setArg(constant(1))}}, input),
+                       makeCall(Scope::kClosed, {}, input)});
+    ASSERT_TRUE(fused);
+    const auto [tag, val] = fused->cast<abt::FunctionCall>()
+                                ->nodes()[MakeObjSpec::kSpecArgPos]
+                                .cast<abt::Constant>()
+                                ->get();
+    ASSERT_EQ(sbe::value::getMakeObjSpecView(val)->fields.size(), 0u);
+}
+
+TEST_F(SbBlueprintFuseMakeObjTest, SetOrAddNothingBecomesDrop) {
+    auto input = slotExpr(BSON("f" << 1 << "after" << 2));
+    auto nothing = b().makeNothingConstant().extractABT();
+    for (const auto& write : {setArg(nothing), addArg(nothing)}) {
+        checkFuses(
+            {makeCall(Scope::kOpen, {{"f", write}}, input),
+             makeCall(Scope::kOpen, {{"f", setArg(slotExpr(7))}}, input, sbe::EFn::kMakeBsonObj)});
+    }
+}
+
+TEST_F(SbBlueprintFuseMakeObjTest, SetAfterSlotWriteIsDeclined) {
+    // If the slot held Nothing, the earlier write would remove f and the later Set would append it.
+    auto input = slotExpr(BSON("f" << 1 << "after" << 2));
+    auto value = slotExpr(3);
+    for (const auto& write : {setArg(value), addArg(value)}) {
+        checkDeclines({makeCall(Scope::kOpen, {{"f", write}}, input),
+                       makeCall(Scope::kOpen, {{"f", setArg(constant(7))}}, input)});
+    }
+}
+
+TEST_F(SbBlueprintFuseMakeObjTest, UnsupportedCallsAreDeclined) {
+    struct Unsupported {
+        std::string reason;
+        std::function<abt::ABT()> call;
+    };
+    std::vector<Unsupported> unsupported = {
+        {"an earlier call may return Nothing instead of an object",
+         [&] {
+             return makeCall(
+                 Scope::kOpen, {}, slotExpr(doc), sbe::EFn::kMakeObj, NonObj::kReturnNothing);
+         }},
+        {"an earlier call may pass through a non-object input",
+         [&] {
+             return makeCall(
+                 Scope::kOpen, {}, slotExpr(doc), sbe::EFn::kMakeObj, NonObj::kReturnInput);
+         }},
+        {"traversing an input array can produce an array rather than an object",
+         [&] {
+             return makeCall(
+                 Scope::kOpen, {}, slotExpr(doc), sbe::EFn::kMakeObj, NonObj::kNewObj, 1);
+         }},
+        {"unlimited traversal can produce an array rather than an object",
+         [&] {
+             return makeCall(
+                 Scope::kOpen, {}, slotExpr(doc), sbe::EFn::kMakeObj, NonObj::kNewObj, boost::none);
+         }},
+        {"removing an earlier BSON conversion can change the values stored in the result",
+         [&] {
+             return makeCall(Scope::kOpen, {}, slotExpr(doc), sbe::EFn::kMakeBsonObj);
+         }},
+        {"LambdaArg requires composing lambda evaluation",
+         [&] {
+             auto frame = _state->frameId();
+             return call(
+                 makeSpec(Scope::kOpen, {"f"}, acts(LambdaArg{0, false})),
+                 slot(doc),
+                 SbExpr::makeSeq(b().makeLocalLambda(frame, b().makeVariable(SbVar{frame, 0}))));
+         }},
+        {"nested MakeObj actions are not flat",
+         [&] {
+             return call(makeSpec(Scope::kOpen, {"f"}, acts(makeSpec(Scope::kClosed, {}, {}))),
+                         slot(doc));
+         }},
+        {"fusion would move the evaluation of an expression argument",
+         [&] {
+             return makeCall(Scope::kOpen,
+                             {{"f", setArg(getField(slot(doc), "a").extractABT())}},
+                             slotExpr(doc));
+         }},
+        {"a slot-valued spec cannot be composed at compile time",
+         [&] {
+             return b().makeFunction(sbe::EFn::kMakeObj, slot(1), slot(doc)).extractABT();
+         }},
+        {"a getField call is not an object-building call",
+         [&] {
+             return getField(slot(doc), "a").extractABT();
+         }},
+    };
+    for (const auto& c : unsupported) {
+        ASSERT_FALSE(fuse({c.call(), makeCall(Scope::kOpen, {}, slotExpr(doc))})) << c.reason;
+    }
+    ASSERT_FALSE(fuse({})) << "an empty chain has no call to fuse";
+    ASSERT_FALSE(fuse({makeCall(Scope::kOpen, {}, slotExpr(doc))}))
+        << "a single call has nothing to fuse";
+}
+
+using SbBlueprintFuseMakeObjDeathTest = SbBlueprintFuseMakeObjTest;
+
+DEATH_TEST_F(SbBlueprintFuseMakeObjDeathTest, MissingArgument, "13888801") {
+    fuse({call(makeSpec(Scope::kOpen, {"f"}, acts(SetArg{0})), slot(doc)),
+          makeCall(Scope::kOpen, {}, slotExpr(doc))});
+}
+
+#if defined(MONGO_CONFIG_DEBUG_BUILD)
+DEATH_TEST_F(SbBlueprintFuseMakeObjDeathTest, InvalidArgumentIndex, "spec->validate()") {
+    fuse({call(makeSpec(Scope::kOpen, {"f"}, acts(SetArg{1})), slot(doc), SbExpr::makeSeq(slot(1))),
+          makeCall(Scope::kOpen, {}, slotExpr(doc))});
+}
+#endif
 }  // namespace
 }  // namespace mongo::stage_builder
