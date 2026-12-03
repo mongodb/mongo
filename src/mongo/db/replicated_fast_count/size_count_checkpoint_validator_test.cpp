@@ -9,6 +9,8 @@
 #include "mongo/db/repl/apply_ops_command_info.h"
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/oplog_entry_test_helpers.h"
+#include "mongo/db/repl/replication_coordinator.h"
+#include "mongo/db/repl/replication_coordinator_mock.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
 #include "mongo/db/replicated_fast_count/size_count_checkpoint_flusher.h"
 #include "mongo/db/replicated_fast_count/size_count_store.h"
@@ -17,6 +19,7 @@
 #include "mongo/db/shard_role/shard_catalog/create_collection.h"
 #include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/storage/ident.h"
+#include "mongo/db/storage/storage_engine.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/otel/metrics/metric_names.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
@@ -1874,6 +1877,75 @@ TEST_F(SizeCountCheckpointValidatorTest, DeltasFromMultipleWorkerBuffersAreMerge
 
     expectValidatorMetrics(
         capturer, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 1, .failed = 0});
+}
+
+class SizeCountCheckpointValidatorRecoveryDeathTest
+    : public SizeCountCheckpointValidatorRecoveryTest {};
+
+// While on the initial storage checkpoint, a metadata checkpoint mismatch after adopting the
+// initial baseline logs an error without fasserting; once the storage engine advances to a second
+// storage checkpoint, a subsequent mismatch fasserts.
+DEATH_TEST_F(SizeCountCheckpointValidatorRecoveryDeathTest,
+             MismatchLogsDuringFirstStorageCheckpointThenFassertsAfterSecond,
+             "13626005") {
+    otel::metrics::OtelMetricsCapturer capturer;
+    auto* storageEngine = operationContext()->getServiceContext()->getStorageEngine();
+    static_cast<repl::ReplicationCoordinatorMock*>(
+        repl::ReplicationCoordinator::get(operationContext()))
+        ->setRecoveryTimestamp(kT0);
+    storageEngine->setInitialDataTimestamp(kT0);
+    storageEngine->setStableTimestamp(kT0, /*force=*/true);
+
+    const UUID uuid = UUID::gen();
+    test_helpers::insertSizeCountEntry(
+        operationContext(),
+        *sizeCountStore,
+        uuid,
+        SizeCountStore::Entry{.timestamp = kT1, .size = 10, .count = 1, .hash = 0b0011});
+    applyBatch(validator,
+               {makeWatermarkEntry(kT1),
+                makeCheckpointEntry(kT1,
+                                    {{uuid,
+                                      CollectionReplicatedMetadata{
+                                          .sizeCount = CollectionSizeCount{.size = 10, .count = 1},
+                                          .hash = 0b0011}}})},
+               {});
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
+
+    unittest::LogCaptureGuard logs;
+    applyBatch(validator,
+               {makeWatermarkEntry(kT3),
+                makeCheckpointEntry(kT3,
+                                    {{uuid,
+                                      CollectionReplicatedMetadata{
+                                          .sizeCount = CollectionSizeCount{.size = 30, .count = 2},
+                                          .hash = 0b0011 ^ 0b0101 ^ 1}}})},
+               {{.ts = kT2,
+                 .uuid = uuid,
+                 .delta = ReplicatedMetadataDelta{
+                     .metadata = {.sizeCount = CollectionSizeCount{.size = 20, .count = 1},
+                                  .hash = 0b0101}}}});
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13626005)), 1);
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 0, .failed = 1});
+
+    storageEngine->setStableTimestamp(kT3, /*force=*/true);
+    ASSERT_EQ(storageEngine->getLastStableRecoveryTimestamp(), kT3);
+
+    applyBatch(validator,
+               {makeWatermarkEntry(kEnd),
+                makeCheckpointEntry(kEnd,
+                                    {{uuid,
+                                      CollectionReplicatedMetadata{
+                                          .sizeCount = CollectionSizeCount{.size = 999, .count = 3},
+                                          .hash = 0b0011 ^ 0b0101 ^ 1 ^ 0b0010}}})},
+               {{.ts = kT4,
+                 .uuid = uuid,
+                 .delta = ReplicatedMetadataDelta{
+                     .metadata = {.sizeCount = CollectionSizeCount{.size = 5, .count = 1},
+                                  .hash = 0b0010}}}});
 }
 
 class SizeCountCheckpointValidatorDeathTest : public SizeCountCheckpointValidatorTest {};

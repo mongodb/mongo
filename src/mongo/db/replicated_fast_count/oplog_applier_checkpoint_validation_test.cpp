@@ -9,6 +9,8 @@
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/oplog_entry_test_helpers.h"
 #include "mongo/db/repl/repl_server_parameters_gen.h"
+#include "mongo/db/repl/replication_coordinator.h"
+#include "mongo/db/repl/replication_coordinator_mock.h"
 #include "mongo/db/repl/transaction_oplog_application.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_init.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_count_test_helpers.h"
@@ -16,6 +18,7 @@
 #include "mongo/db/session/logical_session_id_helpers.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/storage/ident.h"
+#include "mongo/db/storage/storage_engine.h"
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/unittest/death_test.h"
@@ -298,6 +301,67 @@ TEST_F(CheckpointHashValidationTest, CheckpointValidatesCrudHashes) {
     ASSERT_OK(runThroughApplyOplogBatch(std::move(oplog)));
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
+}
+
+// While on the initial storage checkpoint, the applier adopts the first metadata checkpoint and
+// validates subsequent metadata checkpoints in log-only mode; once the storage engine advances to a
+// second WiredTiger checkpoint, a subsequent metadata checkpoint mismatch fasserts.
+DEATH_TEST_F(CheckpointHashValidationDeathTest,
+             MismatchLogsDuringFirstWiredTigerCheckpointThenFassertsAfterSecond,
+             "13626005") {
+    otel::metrics::OtelMetricsCapturer capturer;
+    oplogApplier->resetCheckpointValidator();
+
+    const Timestamp wt1Ts = nextOpTime().getTimestamp();
+    static_cast<ReplicationCoordinatorMock*>(ReplicationCoordinator::get(_opCtx.get()))
+        ->setRecoveryTimestamp(wt1Ts);
+    auto* storageEngine = _opCtx->getServiceContext()->getStorageEngine();
+    storageEngine->setInitialDataTimestamp(wt1Ts);
+    storageEngine->setStableTimestamp(wt1Ts, /*force=*/true);
+    storageEngine->checkpoint();
+    ASSERT_TRUE(storageEngine->getLastStableRecoveryTimestamp());
+    ASSERT_EQ(*storageEngine->getLastStableRecoveryTimestamp(), wt1Ts);
+
+    std::vector<OplogEntry> firstBatch;
+    firstBatch.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), _nss, _uuid, kDoc1, RecordId(1), kDoc1Hash));
+    appendCheckpoint(
+        firstBatch,
+        {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize(), .count = 1}, .hash = kDoc1Hash});
+    ASSERT_OK(runThroughApplyOplogBatch(std::move(firstBatch)));
+    expectValidatorMetrics(
+        capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
+
+    std::vector<OplogEntry> secondBatch;
+    secondBatch.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), _nss, _uuid, kDoc2, RecordId(2), kDoc2Hash));
+    appendCheckpoint(
+        secondBatch,
+        {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + kDoc2.objsize(), .count = 2},
+         .hash = kDoc1Hash ^ kDoc2Hash ^ int64_t{1}});
+    unittest::LogCaptureGuard logs;
+    ASSERT_OK(runThroughApplyOplogBatch(std::move(secondBatch)));
+    logs.stop();
+    ASSERT_EQ(logs.countBSONContainingSubset(BSON("id" << 13626005)), 1);
+    expectValidatorMetrics(
+        capturer, {.recorded = 2, .evicted = 2, .skipped = 1, .succeeded = 0, .failed = 1});
+
+    const Timestamp wt2Ts = nextOpTime().getTimestamp();
+    storageEngine->setStableTimestamp(wt2Ts, /*force=*/true);
+    storageEngine->checkpoint();
+    ASSERT_EQ(*storageEngine->getLastStableRecoveryTimestamp(), wt2Ts);
+
+    const BSONObj kDoc3 = BSON("_id" << 3 << "x" << 3);
+    const int64_t kDoc3Hash = computeDocValidationHash(kDoc3);
+    std::vector<OplogEntry> thirdBatch;
+    thirdBatch.push_back(makeInsertOplogEntryWithRecordIdSizeMetadataAndHash(
+        nextOpTime(), _nss, _uuid, kDoc3, RecordId(3), kDoc3Hash));
+    appendCheckpoint(thirdBatch,
+                     {.sizeCount = CollectionSizeCount{.size = kDoc1.objsize() + kDoc2.objsize() +
+                                                           kDoc3.objsize(),
+                                                       .count = 3},
+                      .hash = kDoc1Hash ^ kDoc2Hash ^ kDoc3Hash ^ int64_t{1}});
+    ASSERT_OK(runThroughApplyOplogBatch(std::move(thirdBatch)));
 }
 
 TEST_F(SingleWorkerCheckpointHashValidationTest, CheckpointValidatesGroupedInsertHashes) {
