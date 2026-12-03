@@ -116,10 +116,12 @@ public:
     boost::optional<int64_t> approxNumLeafPages(RecoveryUnit&) const override;
 
     long long approximateDataSize() const override {
+        std::lock_guard<std::recursive_mutex> lock(_data->mutex);
         return _data->dataSize;
     }
 
     long long approximateNumRecords() const override {
+        std::lock_guard<std::recursive_mutex> lock(_data->mutex);
         return _data->records.size();
     }
 
