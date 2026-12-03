@@ -4,7 +4,7 @@
 #pragma once
 
 #include "mongo/db/exec/plan_stats.h"
-#include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
+#include "mongo/db/exec/sbe/stages/agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/compact_hash_agg_state.h"
 #include "mongo/db/exec/sbe/stages/hashagg_base.h"
 #include "mongo/db/exec/sbe/stages/plan_stats.h"
@@ -68,7 +68,7 @@ public:
     CompactHashAggStage(std::unique_ptr<PlanStage> input,
                         value::SlotVector gbs,
                         value::SlotVector gbsOut,
-                        std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators,
+                        std::vector<std::unique_ptr<AggAccumulator>> accumulators,
                         boost::optional<value::SlotId> collatorSlot,
                         PlanYieldPolicySBE* yieldPolicy,
                         PlanNodeId planNodeId,
@@ -145,7 +145,7 @@ private:
     // The slots that expose the group-by keys above this stage, parallel to '_gbs'.
     const value::SlotVector _gbsOut;
 
-    const std::vector<std::unique_ptr<CompactHashAggAccumulator>> _accumulators;
+    const std::vector<std::unique_ptr<AggAccumulator>> _accumulators;
 
     const CompactStateLayout _layout;
 

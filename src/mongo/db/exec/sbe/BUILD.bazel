@@ -155,6 +155,7 @@ mongo_cc_library(
 mongo_cc_library(
     name = "query_sbe_stages",
     srcs = [
+        "//src/mongo/db/exec/sbe/stages:agg_accumulator.cpp",
         "//src/mongo/db/exec/sbe/stages:agg_project.cpp",
         "//src/mongo/db/exec/sbe/stages:and_hash.cpp",
         "//src/mongo/db/exec/sbe/stages:block_hashagg.cpp",
@@ -163,7 +164,6 @@ mongo_cc_library(
         "//src/mongo/db/exec/sbe/stages:bson_scan.cpp",
         "//src/mongo/db/exec/sbe/stages:co_scan.cpp",
         "//src/mongo/db/exec/sbe/stages:compact_hash_agg.cpp",
-        "//src/mongo/db/exec/sbe/stages:compact_hash_agg_accumulator.cpp",
         "//src/mongo/db/exec/sbe/stages:compact_hash_agg_state.cpp",
         "//src/mongo/db/exec/sbe/stages:exchange_gather.cpp",
         "//src/mongo/db/exec/sbe/stages:exchange_worker_pool.cpp",
@@ -356,13 +356,13 @@ mongo_cc_unit_test(
 mongo_cc_unit_test(
     name = "db_sbe_test",
     srcs = [
+        "sbe_agg_accumulator_test.cpp",
         "sbe_agg_project_test.cpp",
         "sbe_and_hash_test.cpp",
         "sbe_batched_simple_ix_scan_test.cpp",
         "sbe_block_hashagg_test.cpp",
         "sbe_block_stages_test.cpp",
         "sbe_code_fragment_test.cpp",
-        "sbe_compact_hash_agg_accumulator_test.cpp",
         "sbe_compact_hash_agg_state_test.cpp",
         "sbe_compact_hash_agg_test.cpp",
         "sbe_exchange_gather_test.cpp",

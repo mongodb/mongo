@@ -4,8 +4,8 @@
 #include "mongo/db/exec/sbe/expressions/compile_ctx.h"
 #include "mongo/db/exec/sbe/expressions/expression.h"
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
+#include "mongo/db/exec/sbe/stages/agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/compact_hash_agg.h"
-#include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/hash_agg.h"
 #include "mongo/db/exec/sbe/stages/hash_agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/project.h"
@@ -52,7 +52,7 @@ void run(benchmark::State& state, bool compact) {
 
     std::unique_ptr<PlanStage> root;
     if (compact) {
-        std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators;
+        std::vector<std::unique_ptr<AggAccumulator>> accumulators;
         accumulators.push_back(
             std::make_unique<CompactSumHashAggAccumulatorTerminal>(out, makeE<EVariable>(b)));
         root = makeS<CompactHashAggStage>(std::move(input),

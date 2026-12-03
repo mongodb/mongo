@@ -11,8 +11,8 @@
 #include "mongo/bson/json.h"
 #include "mongo/db/exec/sbe/expressions/compile_ctx.h"
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
+#include "mongo/db/exec/sbe/stages/agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/compact_hash_agg.h"
-#include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/hash_agg.h"
 #include "mongo/db/exec/sbe/stages/hash_agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/plan_stats.h"
@@ -72,10 +72,10 @@ Groups jsonGroups(std::string_view json) {
     return groups;
 }
 
-std::vector<std::unique_ptr<CompactHashAggAccumulator>> sums(value::SlotId input,
-                                                             value::SlotId final,
-                                                             value::SlotId partial) {
-    std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators;
+std::vector<std::unique_ptr<AggAccumulator>> sums(value::SlotId input,
+                                                  value::SlotId final,
+                                                  value::SlotId partial) {
+    std::vector<std::unique_ptr<AggAccumulator>> accumulators;
     accumulators.push_back(
         std::make_unique<CompactSumHashAggAccumulatorTerminal>(final, makeVariable(input)));
     accumulators.push_back(
@@ -93,11 +93,11 @@ struct CountedState {
     inline static int live = 0;
 };
 
-class CountingAccumulator final : public TypedCompactHashAggAccumulator<CountedState> {
+class CountingAccumulator final : public TypedAggAccumulator<CountedState> {
 public:
-    using TypedCompactHashAggAccumulator::TypedCompactHashAggAccumulator;
+    using TypedAggAccumulator::TypedAggAccumulator;
 
-    std::unique_ptr<CompactHashAggAccumulator> clone() const final {
+    std::unique_ptr<AggAccumulator> clone() const final {
         return std::make_unique<CountingAccumulator>(_outSlot, _inputExpr->clone());
     }
 
@@ -214,7 +214,7 @@ public:
     std::unique_ptr<PlanStage> makeCountingStage(const BSONArray& keys, size_t count) {
         CountedState::live = 0;
         auto [scanSlot, scanStage] = generateVirtualScan(keys);
-        std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators;
+        std::vector<std::unique_ptr<AggAccumulator>> accumulators;
         for (size_t idx = 0; idx < count; ++idx) {
             accumulators.push_back(
                 std::make_unique<CountingAccumulator>(generateSlotId(), makeVariable(scanSlot)));
@@ -260,7 +260,7 @@ void CompactHashAggStageTest::performCompactHashAgg(
         makeS<CompactHashAggStage>(std::move(scanStage),
                                    makeSV(scanSlot),
                                    makeSV(groupByOutSlot),
-                                   std::vector<std::unique_ptr<CompactHashAggAccumulator>>{},
+                                   std::vector<std::unique_ptr<AggAccumulator>>{},
                                    boost::optional<value::SlotId>{shouldUseCollator, collatorSlot},
                                    /*yieldPolicy=*/nullptr,
                                    kEmptyPlanNodeId);
@@ -300,7 +300,7 @@ DEATH_TEST_REGEX_F(CompactHashAggStageDeathTest,
     makeS<CompactHashAggStage>(std::move(scanStage),
                                makeSV(scanSlot),
                                makeSV(),
-                               std::vector<std::unique_ptr<CompactHashAggAccumulator>>{},
+                               std::vector<std::unique_ptr<AggAccumulator>>{},
                                boost::none,
                                /*yieldPolicy=*/nullptr,
                                kEmptyPlanNodeId);
@@ -314,14 +314,13 @@ DEATH_TEST_REGEX_F(CompactHashAggStageDeathTest,
                                  value::TagValueOwned::fromRaw(stage_builder::makeValue(
                                      BSON_ARRAY(BSON_ARRAY(1 << 2) << BSON_ARRAY(3 << 4)))));
     auto outSlot = generateSlotId();
-    auto stage =
-        makeS<CompactHashAggStage>(std::move(scanStage),
-                                   scanSlots,
-                                   makeSV(outSlot, outSlot),
-                                   std::vector<std::unique_ptr<CompactHashAggAccumulator>>{},
-                                   boost::none,
-                                   /*yieldPolicy=*/nullptr,
-                                   kEmptyPlanNodeId);
+    auto stage = makeS<CompactHashAggStage>(std::move(scanStage),
+                                            scanSlots,
+                                            makeSV(outSlot, outSlot),
+                                            std::vector<std::unique_ptr<AggAccumulator>>{},
+                                            boost::none,
+                                            /*yieldPolicy=*/nullptr,
+                                            kEmptyPlanNodeId);
     auto ctx = makeCompileCtx();
     prepareTree(ctx.get(), stage.get(), outSlot);
 }
@@ -334,14 +333,13 @@ TEST_F(CompactHashAggStageTest, CompactHashAggBasicNoSpill) {
     auto [scanSlot, scanStage] = generateVirtualScan(jsonArray("[5, 6, 7, 5, 6, 7, 6, 7, 7]"));
 
     auto groupByOutSlot = generateSlotId();
-    auto stage =
-        makeS<CompactHashAggStage>(std::move(scanStage),
-                                   makeSV(scanSlot),
-                                   makeSV(groupByOutSlot),
-                                   std::vector<std::unique_ptr<CompactHashAggAccumulator>>{},
-                                   boost::none,
-                                   /*yieldPolicy=*/nullptr,
-                                   kEmptyPlanNodeId);
+    auto stage = makeS<CompactHashAggStage>(std::move(scanStage),
+                                            makeSV(scanSlot),
+                                            makeSV(groupByOutSlot),
+                                            std::vector<std::unique_ptr<AggAccumulator>>{},
+                                            boost::none,
+                                            /*yieldPolicy=*/nullptr,
+                                            kEmptyPlanNodeId);
     auto resultAccessor = prepareTree(ctx.get(), stage.get(), groupByOutSlot);
 
     // Check that the results match the expected: one group per distinct key.
@@ -367,14 +365,13 @@ TEST_F(CompactHashAggStageTest, CompactHashAggNoGroupByProducesSingleGroup) {
     auto [scanSlot, scanStage] = generateVirtualScan(jsonArray("[1.0, 2.0, 3.0, 4.0, 5.0]"));
 
     // Build a CompactHashAggStage with an empty group-by slot list.
-    auto stage =
-        makeS<CompactHashAggStage>(std::move(scanStage),
-                                   makeSV(),
-                                   makeSV(),
-                                   std::vector<std::unique_ptr<CompactHashAggAccumulator>>{},
-                                   boost::none,
-                                   /*yieldPolicy=*/nullptr,
-                                   kEmptyPlanNodeId);
+    auto stage = makeS<CompactHashAggStage>(std::move(scanStage),
+                                            makeSV(),
+                                            makeSV(),
+                                            std::vector<std::unique_ptr<AggAccumulator>>{},
+                                            boost::none,
+                                            /*yieldPolicy=*/nullptr,
+                                            kEmptyPlanNodeId);
 
     // There are no output slots, so prepare the tree without requesting any and count the
     // results by driving getNext() directly.
@@ -407,14 +404,13 @@ TEST_F(CompactHashAggStageTest, CompactHashAggCloneTest) {
     auto [scanSlot, scanStage] = generateVirtualScan(jsonArray("[5, 6, 7, 5, 6, 7, 6, 7, 7]"));
 
     auto groupByOutSlot = generateSlotId();
-    auto stage =
-        makeS<CompactHashAggStage>(std::move(scanStage),
-                                   makeSV(scanSlot),
-                                   makeSV(groupByOutSlot),
-                                   std::vector<std::unique_ptr<CompactHashAggAccumulator>>{},
-                                   boost::none,
-                                   /*yieldPolicy=*/nullptr,
-                                   kEmptyPlanNodeId);
+    auto stage = makeS<CompactHashAggStage>(std::move(scanStage),
+                                            makeSV(scanSlot),
+                                            makeSV(groupByOutSlot),
+                                            std::vector<std::unique_ptr<AggAccumulator>>{},
+                                            boost::none,
+                                            /*yieldPolicy=*/nullptr,
+                                            kEmptyPlanNodeId);
     auto resultAccessor = prepareTree(ctx.get(), stage.get(), groupByOutSlot);
     auto results = collectIntKeys(stage.get(), resultAccessor);
     stage->close();
@@ -448,14 +444,13 @@ TEST_F(CompactHashAggStageTest, CompactHashAggWithRecordIds) {
         generateVirtualScan(value::TagValueMaybeOwned::fromRaw(true, inputTag, inputVal));
 
     auto groupByOutSlot = generateSlotId();
-    auto stage =
-        makeS<CompactHashAggStage>(std::move(scanStage),
-                                   makeSV(scanSlot),
-                                   makeSV(groupByOutSlot),
-                                   std::vector<std::unique_ptr<CompactHashAggAccumulator>>{},
-                                   boost::none,
-                                   /*yieldPolicy=*/nullptr,
-                                   kEmptyPlanNodeId);
+    auto stage = makeS<CompactHashAggStage>(std::move(scanStage),
+                                            makeSV(scanSlot),
+                                            makeSV(groupByOutSlot),
+                                            std::vector<std::unique_ptr<AggAccumulator>>{},
+                                            boost::none,
+                                            /*yieldPolicy=*/nullptr,
+                                            kEmptyPlanNodeId);
     auto resultAccessor = prepareTree(ctx.get(), stage.get(), groupByOutSlot);
 
     // Read in all of the results.
@@ -493,14 +488,13 @@ TEST_F(CompactHashAggStageTest, CompactHashAggMemoryLimitNoDiskUse) {
     auto [scanSlot, scanStage] = generateVirtualScan(jsonArray("[5, 6, 7, 5, 6, 7, 6, 7, 7]"));
 
     auto groupByOutSlot = generateSlotId();
-    auto stage =
-        makeS<CompactHashAggStage>(std::move(scanStage),
-                                   makeSV(scanSlot),
-                                   makeSV(groupByOutSlot),
-                                   std::vector<std::unique_ptr<CompactHashAggAccumulator>>{},
-                                   boost::none,
-                                   /*yieldPolicy=*/nullptr,
-                                   kEmptyPlanNodeId);
+    auto stage = makeS<CompactHashAggStage>(std::move(scanStage),
+                                            makeSV(scanSlot),
+                                            makeSV(groupByOutSlot),
+                                            std::vector<std::unique_ptr<AggAccumulator>>{},
+                                            boost::none,
+                                            /*yieldPolicy=*/nullptr,
+                                            kEmptyPlanNodeId);
 
     // The stage must throw QueryExceededMemoryLimitNoDiskUseAllowed while building the hash
     // table, instead of spilling.
@@ -523,7 +517,7 @@ TEST_F(CompactHashAggStageTest, CompactHashAggPushMemoryLimitNoDiskUse) {
     }
     auto ctx = makeCompileCtx();
     auto [scanSlots, scanStage] = generateVirtualScanMulti(2, rows.arr());
-    std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators;
+    std::vector<std::unique_ptr<AggAccumulator>> accumulators;
     accumulators.push_back(std::make_unique<CompactPushHashAggAccumulator>(
         generateSlotId(), makeVariable(scanSlots[1]), std::numeric_limits<int32_t>::max()));
     auto stage = makeS<CompactHashAggStage>(std::move(scanStage),
@@ -543,7 +537,7 @@ TEST_F(CompactHashAggStageTest, CompactHashAggResetsOutputsOnClose) {
     auto ctx = makeCompileCtx();
     auto [scanSlots, scanStage] = generateVirtualScanMulti(2, jsonArray("[[1, 2], [2, 3]]"));
     auto out = generateSlotId();
-    std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators;
+    std::vector<std::unique_ptr<AggAccumulator>> accumulators;
     accumulators.push_back(std::make_unique<CompactPushHashAggAccumulator>(
         out, makeVariable(scanSlots[1]), std::numeric_limits<int32_t>::max()));
     auto stage = makeS<CompactHashAggStage>(std::move(scanStage),

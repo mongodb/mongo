@@ -1,7 +1,7 @@
 /**
  * Tests that a $group that SBE runs with CompactHashAggStage returns the same results as one that
  * runs with HashAggStage, and that the compact stage is chosen only when disk use is not allowed.
- * Numeric edge cases are covered separately by CompactHashAggAccumulatorTest.
+ * Numeric edge cases are covered separately by AggAccumulatorTest.
  *
  * @tags: [
  *   uses_explain,

@@ -29,14 +29,14 @@ namespace mongo::sbe {
  * accumulator implementations here use a more compact form, which saves on memory allocations
  * during query execution.
  */
-class CompactHashAggAccumulator {
+class AggAccumulator {
 public:
-    CompactHashAggAccumulator(value::SlotId outSlot, std::unique_ptr<EExpression> inputExpr)
+    AggAccumulator(value::SlotId outSlot, std::unique_ptr<EExpression> inputExpr)
         : _outSlot(outSlot), _inputExpr(std::move(inputExpr)) {}
 
-    virtual ~CompactHashAggAccumulator() = default;
+    virtual ~AggAccumulator() = default;
 
-    virtual std::unique_ptr<CompactHashAggAccumulator> clone() const = 0;
+    virtual std::unique_ptr<AggAccumulator> clone() const = 0;
 
     value::SlotId getOutSlot() const {
         return _outSlot;
@@ -71,17 +71,16 @@ private:
 };
 
 /** Builds a group state layout and binds each accumulator to its state within that layout. */
-CompactStateLayout buildLayout(
-    const std::vector<std::unique_ptr<CompactHashAggAccumulator>>& accumulators);
+CompactStateLayout buildLayout(const std::vector<std::unique_ptr<AggAccumulator>>& accumulators);
 
 /**
  * Base class for CRTP pattern. 'State' is the per-group state this accumulator constructs in each
  * group's buffer.
  */
 template <class State>
-class TypedCompactHashAggAccumulator : public CompactHashAggAccumulator {
+class TypedAggAccumulator : public AggAccumulator {
 public:
-    using CompactHashAggAccumulator::CompactHashAggAccumulator;
+    using AggAccumulator::AggAccumulator;
 
     void addState(CompactStateLayout& layout) final {
         _position = layout.add<State>();
@@ -108,10 +107,9 @@ private:
     CompactStatePosition<State> _position;
 };
 
-class CompactSumHashAggAccumulatorBase
-    : public TypedCompactHashAggAccumulator<value::DoubleDoubleSumState> {
+class CompactSumHashAggAccumulatorBase : public TypedAggAccumulator<value::DoubleDoubleSumState> {
 public:
-    using TypedCompactHashAggAccumulator::TypedCompactHashAggAccumulator;
+    using TypedAggAccumulator::TypedAggAccumulator;
 
     size_t estimateSize() const final {
         return estimateSizeWithInput(sizeof(*this));
@@ -129,7 +127,7 @@ class CompactSumHashAggAccumulatorTerminal final : public CompactSumHashAggAccum
 public:
     using CompactSumHashAggAccumulatorBase::CompactSumHashAggAccumulatorBase;
 
-    std::unique_ptr<CompactHashAggAccumulator> clone() const final {
+    std::unique_ptr<AggAccumulator> clone() const final {
         return std::make_unique<CompactSumHashAggAccumulatorTerminal>(_outSlot,
                                                                       _inputExpr->clone());
     }
@@ -146,7 +144,7 @@ class CompactSumHashAggAccumulatorPartial final : public CompactSumHashAggAccumu
 public:
     using CompactSumHashAggAccumulatorBase::CompactSumHashAggAccumulatorBase;
 
-    std::unique_ptr<CompactHashAggAccumulator> clone() const final {
+    std::unique_ptr<AggAccumulator> clone() const final {
         return std::make_unique<CompactSumHashAggAccumulatorPartial>(_outSlot, _inputExpr->clone());
     }
 
@@ -158,10 +156,10 @@ protected:
     }
 };
 
-class CompactCountHashAggAccumulatorBase : public TypedCompactHashAggAccumulator<uint64_t> {
+class CompactCountHashAggAccumulatorBase : public TypedAggAccumulator<uint64_t> {
 public:
     explicit CompactCountHashAggAccumulatorBase(value::SlotId outSlot)
-        : TypedCompactHashAggAccumulator(outSlot, nullptr) {}
+        : TypedAggAccumulator(outSlot, nullptr) {}
 
     size_t estimateSize() const final {
         return sizeof(*this);
@@ -181,7 +179,7 @@ class CompactCountHashAggAccumulatorTerminal final : public CompactCountHashAggA
 public:
     using CompactCountHashAggAccumulatorBase::CompactCountHashAggAccumulatorBase;
 
-    std::unique_ptr<CompactHashAggAccumulator> clone() const final {
+    std::unique_ptr<AggAccumulator> clone() const final {
         return std::make_unique<CompactCountHashAggAccumulatorTerminal>(_outSlot);
     }
 
@@ -197,7 +195,7 @@ class CompactCountHashAggAccumulatorPartial final : public CompactCountHashAggAc
 public:
     using CompactCountHashAggAccumulatorBase::CompactCountHashAggAccumulatorBase;
 
-    std::unique_ptr<CompactHashAggAccumulator> clone() const final {
+    std::unique_ptr<AggAccumulator> clone() const final {
         return std::make_unique<CompactCountHashAggAccumulatorPartial>(_outSlot);
     }
 
@@ -214,15 +212,14 @@ struct CompactPushState {
     int64_t valuesSize = 0;
 };
 
-class CompactPushHashAggAccumulator final
-    : public TypedCompactHashAggAccumulator<CompactPushState> {
+class CompactPushHashAggAccumulator final : public TypedAggAccumulator<CompactPushState> {
 public:
     CompactPushHashAggAccumulator(value::SlotId outSlot,
                                   std::unique_ptr<EExpression> inputExpr,
                                   int32_t sizeCap)
-        : TypedCompactHashAggAccumulator(outSlot, std::move(inputExpr)), _sizeCap(sizeCap) {}
+        : TypedAggAccumulator(outSlot, std::move(inputExpr)), _sizeCap(sizeCap) {}
 
-    std::unique_ptr<CompactHashAggAccumulator> clone() const final {
+    std::unique_ptr<AggAccumulator> clone() const final {
         return std::make_unique<CompactPushHashAggAccumulator>(
             _outSlot, _inputExpr->clone(), _sizeCap);
     }
@@ -247,7 +244,7 @@ private:
 };
 
 namespace size_estimator {
-inline size_t estimate(const std::unique_ptr<CompactHashAggAccumulator>& accumulator) {
+inline size_t estimate(const std::unique_ptr<AggAccumulator>& accumulator) {
     return accumulator->estimateSize();
 }
 }  // namespace size_estimator

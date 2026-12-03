@@ -3,7 +3,7 @@
 
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
-#include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
+#include "mongo/db/exec/sbe/stages/agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/project.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/exec/sbe/stages/streaming_agg.h"
@@ -27,7 +27,7 @@
 namespace mongo::sbe {
 namespace {
 
-using CompactAccumulators = std::vector<std::unique_ptr<CompactHashAggAccumulator>>;
+using CompactAccumulators = std::vector<std::unique_ptr<AggAccumulator>>;
 
 template <typename... Accumulators>
 CompactAccumulators makeCompactAccumulatorList(Accumulators&&... accumulators) {

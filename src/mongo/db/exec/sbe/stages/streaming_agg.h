@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "mongo/db/exec/sbe/stages/compact_hash_agg_accumulator.h"
+#include "mongo/db/exec/sbe/stages/agg_accumulator.h"
 #include "mongo/db/exec/sbe/stages/compact_hash_agg_state.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/exec/sbe/util/debug_print.h"
@@ -61,7 +61,7 @@ public:
                       value::SlotVector keyOutSlots,
                       value::SlotVector clusterKeySlots,
                       boost::optional<value::SlotId> collatorSlot,
-                      std::vector<std::unique_ptr<CompactHashAggAccumulator>> accumulators,
+                      std::vector<std::unique_ptr<AggAccumulator>> accumulators,
                       PlanNodeId planNodeId,
                       bool participateInTrialRunTracking = true);
 
@@ -139,7 +139,7 @@ private:
     // Read the emitted group's key directly from _groups through _emitGroup.
     std::vector<value::MaterializedRowKeyAccessor<GroupVector::iterator>> _outKeyAccessors;
 
-    const std::vector<std::unique_ptr<CompactHashAggAccumulator>> _accumulatorList;
+    const std::vector<std::unique_ptr<AggAccumulator>> _accumulatorList;
 
     // Vector storing the groups that are being accumulated for the current cluster.
     // While accumulating, _curGroup points to the most recently read group.
