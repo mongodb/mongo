@@ -8,7 +8,7 @@
 #
 # Environment:
 #   DISABLE_TRUNK_TEST_ANALYSIS  Set to "true" to skip the upload (opt-out)
-#   TRUNK_API_TOKEN      Trunk organization API token (skips if empty)
+#   TRUNK_API_V2_TOKEN   Trunk API token (skips if empty)
 #   TRUNK_ORG_URL_SLUG   Trunk organization URL slug
 #   TRUNK_TEST_COLLECTION_ID  Trunk test collection id
 #   TRUNK_DISPLAY_TASK_NAME, TRUNK_TASK_NAME
@@ -29,16 +29,15 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 
-readonly TRUNK_CLI_VERSION="0.16.0"
+readonly TRUNK_CLI_VERSION="1.0.2"
 readonly TRUNK_RELEASES_URL="https://trunk.io/releases/analytics-cli/prod"
-readonly TRUNK_VARIANT_MAX_LENGTH=64
 
 cli_sha256_for_platform() {
     case "$1" in
-    x86_64-unknown-linux) echo "2a578d6441ee56c70f7d3319af43c7475724f163e27f8c5057b7e6357a879027" ;;
-    aarch64-unknown-linux) echo "d919ad8edaef995976fbf08e2054f6b7c433e51630fda0be7892024499e22adb" ;;
-    x86_64-apple-darwin) echo "f96043d4715e72a7edee9bf0b36765c4d3d804b92c6b9d9e1fb2f9e254eb1bae" ;;
-    aarch64-apple-darwin) echo "694f78dc75c6f64cd1e69d3b9ed7de369f2f52ec58bd3360b718248be2571cb7" ;;
+    x86_64-unknown-linux) echo "792a3b21f498b9c502a44f6f76e56ee1c98083166f7de46cf0d630e3e1a4009a" ;;
+    aarch64-unknown-linux) echo "419705a4bb395d365a597e6dd20589ed1c24b237472945e1d4f1697cafef5ee5" ;;
+    x86_64-apple-darwin) echo "a7e693e833488756c42e745453e9426818d279b8b2862d82a87a2c162284f56f" ;;
+    aarch64-apple-darwin) echo "9a25b72fa5bbadb8b9ad988978c2adaa976fb8484de0e899900d450d4efa5f2a" ;;
     *) return 1 ;;
     esac
 }
@@ -125,7 +124,7 @@ prepare_cli() {
 
 upload() {
     local -r work_dir="$1"
-    local platform variant cli
+    local platform cli
     local -a variant_args=()
     [ -n "${TRUNK_JUNIT_PATHS:-}" ] || return 0
     platform="$(detect_platform)" || return 1
@@ -133,10 +132,9 @@ upload() {
         echo "Could not download or verify the Trunk CLI; skipping upload" >&2
         return 0
     fi
-    variant="$(echo "${build_variant:-}" | cut -c "1-${TRUNK_VARIANT_MAX_LENGTH}")"
-    [ -n "$variant" ] && variant_args=(--variant "$variant")
+    [ -n "${build_variant:-}" ] && variant_args=(--variant "$build_variant")
     local status=0
-    "$cli" upload \
+    TRUNK_API_TOKEN="$TRUNK_API_V2_TOKEN" "$cli" upload \
         --junit-paths "$TRUNK_JUNIT_PATHS" \
         --org-url-slug "$TRUNK_ORG_URL_SLUG" \
         --test-collection-id "$TRUNK_TEST_COLLECTION_ID" \
@@ -200,7 +198,7 @@ main() {
         return 0
     fi
     export_repo_info
-    if [ -z "${TRUNK_API_TOKEN:-}" ] || [ -z "${TRUNK_ORG_URL_SLUG:-}" ] ||
+    if [ -z "${TRUNK_API_V2_TOKEN:-}" ] || [ -z "${TRUNK_ORG_URL_SLUG:-}" ] ||
         [ -z "${TRUNK_TEST_COLLECTION_ID:-}" ]; then
         echo "Trunk token, org slug or collection id are not configured; skipping"
         return 0

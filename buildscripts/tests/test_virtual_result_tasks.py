@@ -406,7 +406,7 @@ class TestUploadToTrunk(_TmpDirTest):
         self.staged = self._staged(report_file=os.path.join(self.tmp, "staged", "report.json"))
         os.makedirs(self.staged.workdir)
         environ = {
-            "TRUNK_API_TOKEN": "token",
+            "TRUNK_API_V2_TOKEN": "token",
             "TRUNK_ORG_URL_SLUG": "mongodb",
             "TRUNK_DISPLAY_TASK_NAME": "runner_display",
             "TRUNK_TASK_NAME": "resmoke_tests",
@@ -436,7 +436,7 @@ class TestUploadToTrunk(_TmpDirTest):
         self.assertEqual(env["workdir"], self.staged.workdir)
         self.assertEqual(env["TRUNK_CLI_DIR"], os.path.join(self.ctx.staging_root, "trunk-cli"))
         # Inherited from the runner, which gets them from the "trunk_upload_env" expansions.
-        self.assertEqual(env["TRUNK_API_TOKEN"], "token")
+        self.assertEqual(env["TRUNK_API_V2_TOKEN"], "token")
         self.assertEqual(env["TRUNK_ORG_URL_SLUG"], "mongodb")
 
     def test_logs_to_the_staging(self):

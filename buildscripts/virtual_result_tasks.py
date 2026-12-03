@@ -524,7 +524,7 @@ def upload_to_trunk(ctx: RunnerContext, staged: StagedTarget) -> None:
             "TRUNK_REPORT_FILE": staged.report_file,
             "TRUNK_TASK_NAME": staged.label,
             # The runner's are of the runner task, not of the virtual task.
-            "JOB_NAME": f"{ctx.build_variant}/{staged.label}",
+            "JOB_NAME": f"{staged.label}",
             "JOB_URL": SPRUCE_TASK_URL.format(task_id=staged.task_id, execution=staged.execution),
             "TRUNK_CLI_DIR": os.path.join(ctx.staging_root, "trunk-cli"),
             "workdir": staged.workdir,
