@@ -23,7 +23,7 @@ const knownTopologyChangeRegex = new RegExp(
     `Topology Change.*${st.configRS.name}.*topologyType":.*ReplicaSetWithPrimary.*type":.*RSPrimary`,
 );
 const expeditedMonitoringAfterNetworkErrorRegex = new RegExp(
-    `RSM monitoring host in expedited mode until we detect a primary`,
+    `RSM temporarily going to refresh sooner`,
 );
 const droppingAllPooledConnections = new RegExp("Dropping all pooled connections");
 

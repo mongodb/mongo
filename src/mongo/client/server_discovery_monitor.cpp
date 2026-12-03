@@ -126,7 +126,7 @@ void SingleServerDiscoveryMonitor::requestImmediateCheck() {
         // save some log lines.
         LOGV2_DEBUG(4333227,
                     kLogLevel,
-                    "RSM monitoring host in expedited mode until we detect a primary",
+                    "RSM temporarily going to refresh sooner.",
                     "host"_attr = _host,
                     "replicaSet"_attr = _setUri.getSetName());
 
