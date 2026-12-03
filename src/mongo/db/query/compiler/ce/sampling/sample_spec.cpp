@@ -52,6 +52,21 @@ double getZScore(SamplingConfidenceIntervalEnum confidenceInterval) {
             MONGO_UNREACHABLE;
     }
 }
+
+/**
+ * The samples configuration of 'config', if any.
+ */
+boost::optional<PersistentStatsSamplesConfig> getSamplesConfig(
+    const boost::optional<PersistentStatsConfig>& config) {
+    return config ? config->getSamples() : boost::none;
+}
+
+/**
+ * The samples configuration of 'collection', if any.
+ */
+boost::optional<PersistentStatsSamplesConfig> getSamplesConfig(const CollectionPtr& collection) {
+    return collection ? getSamplesConfig(collection->getPersistentStatsConfig()) : boost::none;
+}
 }  // namespace
 
 SampleSpec makePersistentSampleRequestSpec(const NamespaceString& nss,
@@ -101,17 +116,32 @@ size_t calculateSampleSize(const QueryKnobConfiguration& qkc) {
 
 size_t calculatePersistentSampleSize(const boost::optional<PersistentStatsConfig>& config,
                                      const QueryKnobConfiguration& qkc) {
-    const auto& samples = config ? config->getSamples() : boost::none;
-
-    // TODO SERVER-139461: set up limits on sample size
-    const size_t cbrSampleSize = samples && samples->getSampleSize()
+    const auto samples = getSamplesConfig(config);
+    const size_t sampleSize = samples && samples->getSampleSize()
         ? static_cast<size_t>(*samples->getSampleSize())
         : calculateSampleSize(qkc);
     const size_t joinSampleSize = samples && samples->getJoinSampleSize()
         ? static_cast<size_t>(*samples->getJoinSampleSize())
         : static_cast<size_t>(qkc.getInternalJoinPlanSamplingSize());
 
-    return std::max(cbrSampleSize, joinSampleSize);
+    // TODO SERVER-139461: set up limits on sample size
+    return std::max(sampleSize, joinSampleSize);
+}
+
+size_t calculateSampleSize(const QueryKnobConfiguration& qkc, const CollectionPtr& collection) {
+    const auto samples = getSamplesConfig(collection);
+    if (samples && samples->getSampleSize()) {
+        return static_cast<size_t>(*samples->getSampleSize());
+    }
+    return calculateSampleSize(qkc);
+}
+
+size_t calculateJoinSampleSize(const QueryKnobConfiguration& qkc, const CollectionPtr& collection) {
+    const auto samples = getSamplesConfig(collection);
+    if (samples && samples->getJoinSampleSize()) {
+        return static_cast<size_t>(*samples->getJoinSampleSize());
+    }
+    return static_cast<size_t>(qkc.getInternalJoinPlanSamplingSize());
 }
 
 }  // namespace mongo::ce

@@ -7,6 +7,7 @@
 #include "mongo/db/query/compiler/ce/persistence/persistent_stats_config_gen.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/estimates.h"
 #include "mongo/db/query/query_optimization_knobs_gen.h"
+#include "mongo/db/shard_role/shard_catalog/collection.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/string_map.h"
@@ -87,6 +88,18 @@ size_t calculateSampleSize(const QueryKnobConfiguration& qkc);
  */
 size_t calculatePersistentSampleSize(const boost::optional<PersistentStatsConfig>& config,
                                      const QueryKnobConfiguration& qkc);
+
+/**
+ * The size of the sample the CBR should draw from 'collection': the 'sampleSize' configured on the
+ * collection when set, the knob-derived size otherwise.
+ */
+size_t calculateSampleSize(const QueryKnobConfiguration& qkc, const CollectionPtr& collection);
+
+/**
+ * The size of the sample the JOO should draw from 'collection': the 'joinSampleSize' configured on
+ * the collection when set, the knob value otherwise.
+ */
+size_t calculateJoinSampleSize(const QueryKnobConfiguration& qkc, const CollectionPtr& collection);
 
 }  // namespace ce
 }  // namespace mongo

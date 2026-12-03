@@ -118,6 +118,10 @@ selector:
     - jstests/core/query/doc_validation/bypass_doc_validation.js
     - jstests/core/query/command_let_variables_merge_only.js
 
+    # The override persists samples, so CBR reads a persisted sample (with sampleNumPages), while
+    # this test asserts that the sample is drawn on the fly at the configured size.
+    - jstests/core/query/persistent_stats_config_sample_size.js
+
     # w:0 writes are unacknowledged; the override misses them, leaving an unanalyzed non-empty
     # namespace.
     - jstests/core/query/batch_write/batch_write_command_w0.js

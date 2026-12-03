@@ -11,6 +11,7 @@
 #include "mongo/db/matcher/expression_tree.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/namespace_string_util.h"
+#include "mongo/db/query/compiler/ce/persistence/persistent_stats_config_gen.h"
 #include "mongo/db/query/compiler/ce/sampling/ce_index_keystring_support.h"
 #include "mongo/db/query/compiler/ce/sampling/persistent_sample_loader.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_spec.h"
@@ -25,11 +26,13 @@
 #include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/query_settings/query_settings_context_test_util.h"
 #include "mongo/db/query/random_utils.h"
+#include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 
+#include <cstdint>
 #include <string_view>
 
 namespace mongo::ce {
@@ -81,6 +84,29 @@ CollectionOrViewAcquisition acquireCollection(OperationContext* opCtx, const Nam
         opCtx,
         CollectionOrViewAcquisitionRequest::fromOpCtx(opCtx, nss, AcquisitionPrerequisites::kWrite),
         LockMode::MODE_IX);
+}
+
+void setPersistentStatsConfigForTest(OperationContext* opCtx,
+                                     const NamespaceString& nss,
+                                     PersistentStatsConfig config) {
+    auto acquisition = mongo::acquireCollection(
+        opCtx,
+        CollectionAcquisitionRequest::fromOpCtx(opCtx, nss, AcquisitionPrerequisites::kWrite),
+        LockMode::MODE_X);
+    CollectionWriter writer(opCtx, &acquisition);
+    WriteUnitOfWork wuow(opCtx);
+    writer.getWritableCollection(opCtx)->setPersistentStatsConfig(opCtx, config);
+    wuow.commit();
+}
+
+PersistentStatsConfig makePersistentStatsConfig(boost::optional<std::int32_t> sampleSize,
+                                                boost::optional<std::int32_t> joinSampleSize) {
+    PersistentStatsSamplesConfig samples;
+    samples.setSampleSize(sampleSize);
+    samples.setJoinSampleSize(joinSampleSize);
+    PersistentStatsConfig config;
+    config.setSamples(samples);
+    return config;
 }
 
 TEST_F(SamplingEstimatorTest, RandomSamplingProcess) {
@@ -636,6 +662,55 @@ TEST_F(SamplingEstimatorTest, CalculateSampleSizeRespectsQuerySettingsSampleSize
         PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
         colls);
     ASSERT_EQUALS(estimator->getSampleSize(), 77);
+}
+
+TEST_F(SamplingEstimatorTest, CalculateSampleSizePrefersCollectionConfigOverKnobs) {
+    const size_t card = 500;
+    insertDocuments(kTestNss, createDocuments(card));
+    setPersistentStatsConfigForTest(
+        operationContext(), kTestNss, makePersistentStatsConfig(/*sampleSize=*/123, boost::none));
+
+    auto coll = acquireCollection(operationContext(), kTestNss);
+    auto colls =
+        MultipleCollectionAccessor(coll, {}, /*isAnySecondaryNamespaceAViewOrNotFullyLocal=*/false);
+
+    QueryKnobGuardForTest samplingSizeOverrideGuard{
+        operationContext(), "internalSamplingSizeOverride", 100};
+
+    auto cq =
+        createCanonicalQueryFromMatchExpression(*this, std::make_unique<AndMatchExpression>());
+    auto estimator = SamplingEstimatorImpl::makeDefaultSamplingEstimator(
+        *cq,
+        SamplingEstimatorTest::makeCardinalityEstimate(card),
+        PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+        colls);
+    ASSERT_EQUALS(estimator->getSampleSize(), 123);
+}
+
+TEST_F(SamplingEstimatorTest, CalculateSampleSizeFallsBackToKnobsWithoutCollectionConfig) {
+    const size_t card = 500;
+    insertDocuments(kTestNss, createDocuments(card));
+
+    // A join sample size alone does not configure the sample size used by CBR.
+    setPersistentStatsConfigForTest(operationContext(),
+                                    kTestNss,
+                                    makePersistentStatsConfig(boost::none, /*joinSampleSize=*/123));
+
+    auto coll = acquireCollection(operationContext(), kTestNss);
+    auto colls =
+        MultipleCollectionAccessor(coll, {}, /*isAnySecondaryNamespaceAViewOrNotFullyLocal=*/false);
+
+    QueryKnobGuardForTest samplingSizeOverrideGuard{
+        operationContext(), "internalSamplingSizeOverride", 100};
+
+    auto cq =
+        createCanonicalQueryFromMatchExpression(*this, std::make_unique<AndMatchExpression>());
+    auto estimator = SamplingEstimatorImpl::makeDefaultSamplingEstimator(
+        *cq,
+        SamplingEstimatorTest::makeCardinalityEstimate(card),
+        PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
+        colls);
+    ASSERT_EQUALS(estimator->getSampleSize(), 100);
 }
 
 TEST_F(SamplingEstimatorTest, SampleSizeRespectsSampleSizeParamState) {

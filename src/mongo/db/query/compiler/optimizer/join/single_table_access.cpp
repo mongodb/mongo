@@ -48,8 +48,9 @@ SamplingEstimatorMap makeSamplingEstimators(
         const auto& node = graph.getNode(i);
         const auto& nss = node.accessPath->nss();
         if (samplingEstimators.find(nss) == samplingEstimators.end()) {
-            cost_based_ranker::CardinalityType numRecords{static_cast<double>(
-                collections.lookupCollection(nss)->getRecordStore()->approximateNumRecords())};
+            const auto& collection = collections.lookupCollection(nss);
+            cost_based_ranker::CardinalityType numRecords{
+                static_cast<double>(collection->getRecordStore()->approximateNumRecords())};
 
             const auto& cq = node.accessPath;
             const auto& qkc = cq->getExpCtx()->getQueryKnobConfiguration();
@@ -59,7 +60,7 @@ SamplingEstimatorMap makeSamplingEstimators(
                     collections,
                     cq->nss(),
                     yieldPolicy,
-                    qkc.getInternalJoinPlanSamplingSize(),
+                    ce::calculateJoinSampleSize(qkc, collection),
                     qkc.getInternalJoinOptimizationSamplingCEMethod(),
                     qkc.getNumChunksForChunkBasedSampling(),
                     ce::CardinalityEstimate{numRecords,

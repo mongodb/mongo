@@ -1135,7 +1135,7 @@ std::unique_ptr<SamplingEstimator> SamplingEstimatorImpl::makeDefaultSamplingEst
     const MultipleCollectionAccessor& collections,
     SamplingSourceEnum samplingSource) {
     const auto& qkc = cq.getExpCtx()->getQueryKnobConfiguration();
-    const size_t sampleSize = calculateSampleSize(qkc);
+    const size_t sampleSize = calculateSampleSize(qkc, collections.lookupCollection(cq.nss()));
     return std::unique_ptr<ce::SamplingEstimatorImpl>(
         new ce::SamplingEstimatorImpl(cq.getOpCtx(),
                                       collections,

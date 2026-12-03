@@ -141,6 +141,7 @@ mongo_cc_unit_test(
         "//src/mongo/db/query/compiler/ce/field_stats",
         "//src/mongo/db/query/compiler/ce/field_stats:field_stats_builder",
         "//src/mongo/db/query/compiler/ce/field_stats:field_stats_loader",
+        "//src/mongo/db/query/compiler/ce/persistence:persistent_stats_config",
         "//src/mongo/db/query/compiler/optimizer/cost_based_ranker:cbr_test_utils",
         "//src/mongo/db/query/compiler/stats",
         "//src/mongo/db/query/query_knobs:query_knob_configuration_test_util",

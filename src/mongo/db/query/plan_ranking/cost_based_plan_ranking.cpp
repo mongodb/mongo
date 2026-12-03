@@ -29,9 +29,10 @@ using namespace cost_based_ranker;
 
 // TODO SERVER-115642 Implement a complete cost model for sampling CE
 CostEstimate estimateCBRCost(const CanonicalQuery& query,
-                             const std::vector<std::unique_ptr<QuerySolution>>& solutions) {
+                             const std::vector<std::unique_ptr<QuerySolution>>& solutions,
+                             const MultipleCollectionAccessor& collections) {
     const auto& qkc = query.getExpCtx()->getQueryKnobConfiguration();
-    auto sampleSize = ce::calculateSampleSize(qkc);
+    auto sampleSize = ce::calculateSampleSize(qkc, collections.lookupCollection(query.nss()));
 
     const auto randomSampleInc = makeCostCoefficient(nsec(1400));
     const auto matchExprInc = makeCostCoefficient(nsec(160));
@@ -179,7 +180,7 @@ StatusWith<PlanRankingResult> CostBasedPlanRankingStrategy::rankPlans(PlannerDat
 
     // Estimate the cost of CBR to generate a sample and estimate all plans against that sample.
     // This is done before we move 'solutions' into the new MultiPlanner below.
-    const auto cbrCost = estimateCBRCost(query, solutions);
+    const auto cbrCost = estimateCBRCost(query, solutions, collections);
     tassert(11306808, "CBR cannot have 0 cost", approxGt(cbrCost, zeroCost));
 
     // This MultiPlanner runs the trials; whether MP or CBR ends up choosing the winner is decided
