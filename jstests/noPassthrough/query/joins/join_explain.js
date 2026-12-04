@@ -200,14 +200,16 @@ function runTest(pipeline, expectRejected) {
 
     const joinOptimizer = queryPlanner.joinOptimizer;
     assert(joinOptimizer, "joinOptimizer missing from queryPlanner", {queryPlanner});
-    for (const field of ["metrics", "collectionsWithoutPageCount"]) {
+    for (const field of ["metrics", "collectionsWithoutPageCount", "numRejectedPlans"]) {
         assert(
             !joinOptimizer.hasOwnProperty(field),
             field + " should be absent when internalEnableDetailedJoinExplain is off",
             {joinOptimizer},
         );
     }
-    const detailedQueryPlanner = getQueryPlanner(explainWithDetailedJoinExplain(coll1, pipeline));
+    assert.eq([], getRejectedPlans(explain), {explain});
+    const detailedExplain = explainWithDetailedJoinExplain(coll1, pipeline);
+    const detailedQueryPlanner = getQueryPlanner(detailedExplain);
     assertJoinOptimizerMetrics(detailedQueryPlanner);
     // All three collections are small enough that their b-trees never split, so the storage engine
     // reports no approximate leaf page count for any of them.
@@ -219,7 +221,7 @@ function runTest(pipeline, expectRejected) {
 
     jsTest.log.info("Explain output", {explain});
     const winningPlan = getWinningPlanFromExplain(explain);
-    const winningCost = winningPlan.costEstimate;
+    const winningCost = getWinningPlanFromExplain(detailedExplain).costEstimate;
     const stages = getAllPlanStages(winningPlan);
     assert(stages.some(plannerStageIsJoinOptNode), "Expecting a join stage", {explain});
 
@@ -241,7 +243,7 @@ function runTest(pipeline, expectRejected) {
         }
     }
 
-    const rejectedPlans = getRejectedPlans(explain);
+    const rejectedPlans = getRejectedPlans(detailedExplain);
     if (expectRejected) {
         assert.gt(rejectedPlans.length, 0);
     }
@@ -317,6 +319,7 @@ runTest(pipeline, true /* expectRejected */);
 // subset as rejected: the NLJ plan is the one rejected plan that explain reports as cached.
 {
     const twoWayPipeline = pipeline.slice(0, 3);
+    const options = {querySettings: {queryKnobs: {enableDetailedJoinExplain: true}}};
     assert.commandWorked(
         conn.adminCommand({
             setParameter: 1,
@@ -324,7 +327,7 @@ runTest(pipeline, true /* expectRejected */);
             internalEnableIndexedNestedLoopJoin: false,
         }),
     );
-    coll1.aggregate(twoWayPipeline).toArray();
+    coll1.aggregate(twoWayPipeline, options).toArray();
     assert.commandWorked(
         conn.adminCommand({
             setParameter: 1,
@@ -334,7 +337,7 @@ runTest(pipeline, true /* expectRejected */);
         }),
     );
 
-    const explain = coll1.explain().aggregate(twoWayPipeline);
+    const explain = coll1.explain().aggregate(twoWayPipeline, options);
     assert.eq(false, getQueryPlanner(explain).winningPlan.isCached, {explain});
     const cachedPlans = getRejectedPlans(explain).filter((plan) => plan.isCached);
     assert.eq(1, cachedPlans.length, {explain});
@@ -351,6 +354,25 @@ runTest(pipeline, true /* expectRejected */);
         conn.adminCommand({setParameter: 1, internalMinAllPlansEnumerationSubsetLevel: 64}),
     );
     assert.commandWorked(conn.adminCommand({clearJoinPlanCache: 1}));
+}
+
+// Explain lists only the 10 cheapest rejected plans, cheapest first, and reports how many there are.
+{
+    assert.commandWorked(
+        conn.adminCommand({setParameter: 1, internalMinAllPlansEnumerationSubsetLevel: 0}),
+    );
+    const explain = explainWithDetailedJoinExplain(coll1, pipeline);
+    assert.gt(getQueryPlanner(explain).joinOptimizer.numRejectedPlans, 10, {explain});
+    const costs = getRejectedPlans(explain).map((plan) => plan.queryPlan.costEstimate);
+    assert.eq(10, costs.length, {explain});
+    assert.eq(
+        [...costs].sort((l, r) => l - r),
+        costs,
+        {explain},
+    );
+    assert.commandWorked(
+        conn.adminCommand({setParameter: 1, internalMinAllPlansEnumerationSubsetLevel: 64}),
+    );
 }
 
 // Test joinCostComponents explain output (enableDetailedJoinExplain query knob).

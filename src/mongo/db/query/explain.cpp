@@ -138,6 +138,11 @@ void appendQueryPlannerCommonInfo(PlanExecutor* exec,
         }
 
         if (QueryKnobConfiguration::get(exec->getOpCtx()).getEnableDetailedJoinExplain()) {
+            if (const auto& pe = joinMetrics->planEnumerationMetrics;
+                pe && pe->numPlansEnumerated > 0) {
+                joinOptimizerBob.appendNumber("numRejectedPlans", pe->numPlansEnumerated - 1);
+            }
+
             BSONObjBuilder metricsBob(joinOptimizerBob.subobjStart("metrics"));
             metricsBob.appendNumber("joinModelingTimeMicros",
                                     static_cast<long long>(joinMetrics->joinModelingTimeMicros));

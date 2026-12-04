@@ -62,9 +62,8 @@ INLJ only, all plans
 	]
 }
 ```
-Num orders: 12
+Num orders: 12 (listing the cheapest 11)
 ```json
-(INLJ {bar.idC = idA} _ = (INLJ {bar.idC = idB} bar = COLLSCAN [test.hint_md_b], foo = FETCH [test.hint_md_a]), _ = FETCH [test.hint_md_c])
 (INLJ {bar.idC = idA} _ = (INLJ {foo.idB = idC} foo = COLLSCAN [test.hint_md_a], bar = FETCH [test.hint_md_b]), _ = FETCH [test.hint_md_c])
 (INLJ {bar.idC = idB} _ = (INLJ {bar.idC = idA} bar = COLLSCAN [test.hint_md_b], _ = FETCH [test.hint_md_c]), foo = FETCH [test.hint_md_a])
 (INLJ {bar.idC = idB} _ = (INLJ {idA = idC} _ = COLLSCAN [test.hint_md_c], bar = FETCH [test.hint_md_b]), foo = FETCH [test.hint_md_a])
@@ -92,7 +91,7 @@ HJ only, all plans
 	]
 }
 ```
-Num orders: 12
+Num orders: 12 (listing the cheapest 11)
 ```json
 (HJ _ = (HJ _ = COLLSCAN [test.hint_md_c], bar = COLLSCAN [test.hint_md_b]), foo = COLLSCAN [test.hint_md_a])
 (HJ _ = (HJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]), bar = COLLSCAN [test.hint_md_b])
@@ -100,7 +99,6 @@ Num orders: 12
 (HJ _ = (HJ bar = COLLSCAN [test.hint_md_b], foo = COLLSCAN [test.hint_md_a]), _ = COLLSCAN [test.hint_md_c])
 (HJ _ = (HJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]), bar = COLLSCAN [test.hint_md_b])
 (HJ _ = (HJ foo = COLLSCAN [test.hint_md_a], bar = COLLSCAN [test.hint_md_b]), _ = COLLSCAN [test.hint_md_c])
-(HJ _ = COLLSCAN [test.hint_md_c], _ = (HJ bar = COLLSCAN [test.hint_md_b], foo = COLLSCAN [test.hint_md_a]))
 (HJ _ = COLLSCAN [test.hint_md_c], _ = (HJ foo = COLLSCAN [test.hint_md_a], bar = COLLSCAN [test.hint_md_b]))
 (HJ bar = COLLSCAN [test.hint_md_b], _ = (HJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]))
 (HJ bar = COLLSCAN [test.hint_md_b], _ = (HJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]))
@@ -172,32 +170,19 @@ Syntactic join order, left-deep, all plans
 	]
 }
 ```
-Num orders: 24
+Num orders: 24 (listing the cheapest 11)
 ```json
 (HJ _ = (HJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]), bar = COLLSCAN [test.hint_md_b])
 (HJ _ = (HJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]), bar = COLLSCAN [test.hint_md_b])
 (HJ _ = (INLJ {foo.idB = idA} foo = COLLSCAN [test.hint_md_a], _ = FETCH [test.hint_md_c]), bar = COLLSCAN [test.hint_md_b])
 (HJ _ = (INLJ {idA = idB} _ = COLLSCAN [test.hint_md_c], foo = FETCH [test.hint_md_a]), bar = COLLSCAN [test.hint_md_b])
-(HJ _ = (NLJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]), bar = COLLSCAN [test.hint_md_b])
-(HJ _ = (NLJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]), bar = COLLSCAN [test.hint_md_b])
 (INLJ {foo.idB = idC} _ = (HJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]), bar = FETCH [test.hint_md_b])
 (INLJ {foo.idB = idC} _ = (HJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]), bar = FETCH [test.hint_md_b])
-(INLJ {foo.idB = idC} _ = (INLJ {foo.idB = idA} foo = COLLSCAN [test.hint_md_a], _ = FETCH [test.hint_md_c]), bar = FETCH [test.hint_md_b])
 (INLJ {foo.idB = idC} _ = (INLJ {idA = idB} _ = COLLSCAN [test.hint_md_c], foo = FETCH [test.hint_md_a]), bar = FETCH [test.hint_md_b])
-(INLJ {foo.idB = idC} _ = (NLJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]), bar = FETCH [test.hint_md_b])
-(INLJ {foo.idB = idC} _ = (NLJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]), bar = FETCH [test.hint_md_b])
 (INLJ {idA = idC} _ = (HJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]), bar = FETCH [test.hint_md_b])
 (INLJ {idA = idC} _ = (HJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]), bar = FETCH [test.hint_md_b])
 (INLJ {idA = idC} _ = (INLJ {foo.idB = idA} foo = COLLSCAN [test.hint_md_a], _ = FETCH [test.hint_md_c]), bar = FETCH [test.hint_md_b])
 (INLJ {idA = idC} _ = (INLJ {idA = idB} _ = COLLSCAN [test.hint_md_c], foo = FETCH [test.hint_md_a]), bar = FETCH [test.hint_md_b])
-(INLJ {idA = idC} _ = (NLJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]), bar = FETCH [test.hint_md_b])
-(INLJ {idA = idC} _ = (NLJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]), bar = FETCH [test.hint_md_b])
-(NLJ _ = (HJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]), bar = COLLSCAN [test.hint_md_b])
-(NLJ _ = (HJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]), bar = COLLSCAN [test.hint_md_b])
-(NLJ _ = (INLJ {foo.idB = idA} foo = COLLSCAN [test.hint_md_a], _ = FETCH [test.hint_md_c]), bar = COLLSCAN [test.hint_md_b])
-(NLJ _ = (INLJ {idA = idB} _ = COLLSCAN [test.hint_md_c], foo = FETCH [test.hint_md_a]), bar = COLLSCAN [test.hint_md_b])
-(NLJ _ = (NLJ _ = COLLSCAN [test.hint_md_c], foo = COLLSCAN [test.hint_md_a]), bar = COLLSCAN [test.hint_md_b])
-(NLJ _ = (NLJ foo = COLLSCAN [test.hint_md_a], _ = COLLSCAN [test.hint_md_c]), bar = COLLSCAN [test.hint_md_b])
 ```
 
 Syntactic join order, right-deep, all plans

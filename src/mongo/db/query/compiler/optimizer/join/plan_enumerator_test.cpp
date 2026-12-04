@@ -468,6 +468,35 @@ TEST_F(JoinPlanEnumeratorTest, InitialzeLargeSubsets) {
     testLargeSubset(nullptr /* No golden test here. */, PlanTreeShape::LEFT_DEEP, 10);
 }
 
+TEST_F(JoinPlanEnumeratorTest, RejectedFinalPlansAreTheCheapest) {
+    initGraph(4, /*withIndexes=*/true);
+    for (size_t i = 1; i < 4; ++i) {
+        for (size_t j = 0; j < i; ++j) {
+            ASSERT_TRUE(graph.addSimpleEqualityEdge((NodeId)j, (NodeId)i, j, i).has_value());
+        }
+    }
+    auto jCtx = makeContext();
+    auto ctx = makeEnumeratorContext(
+        jCtx,
+        EnumerationStrategy::make(PlanTreeShape::ZIG_ZAG, PlanEnumerationMode::ALL, {}, false));
+    ctx.enumerateJoinSubsets();
+    ASSERT_GT(ctx.getNumFinalSubsetPlans(), 11);
+
+    auto cost = [&](JoinPlanNodeId id) {
+        return ctx.registry().getCost(id).getTotalCost();
+    };
+    const auto rejected = ctx.getRejectedFinalPlans();
+    ASSERT_EQ(10, rejected.size());
+    for (size_t i = 1; i < rejected.size(); ++i) {
+        ASSERT_FALSE(cost_based_ranker::exactLt(cost(rejected[i]), cost(rejected[i - 1])));
+    }
+    for (auto&& plan : ctx.getSubsets(3).front().plans) {
+        if (plan != ctx.getBestFinalPlan() && std::ranges::find(rejected, plan) == rejected.end()) {
+            ASSERT_FALSE(cost_based_ranker::exactLt(cost(plan), cost(rejected.back())));
+        }
+    }
+}
+
 TEST_F(JoinPlanEnumeratorTest, DumpToBSON) {
     unittest::GoldenTestContext goldenCtx(&goldenTestConfig);
 

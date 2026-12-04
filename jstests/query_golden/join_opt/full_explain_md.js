@@ -157,9 +157,8 @@ joinTestWrapper(db, () => {
     code(tojson(queryPlannerExplain.queryPlanner));
 
     section("queryPlanner verbosity with enableDetailedJoinExplain");
-    const detailedExplain = normalizedExplain("queryPlanner", {
-        querySettings: {queryKnobs: {enableDetailedJoinExplain: true}},
-    });
+    const detailedOptions = {querySettings: {queryKnobs: {enableDetailedJoinExplain: true}}};
+    const detailedExplain = normalizedExplain("queryPlanner", detailedOptions);
     code(tojson(detailedExplain.queryPlanner));
 
     for (const verbosity of ["executionStats", "allPlansExecution"]) {
@@ -169,6 +168,8 @@ joinTestWrapper(db, () => {
             `'queryPlanner' differs between 'queryPlanner' and '${verbosity}' verbosities`,
         );
     }
+    const allPlansExplain = normalizedExplain("allPlansExecution", detailedOptions);
+    assert.eq([], allPlansExplain.executionStats.allPlansExecution, {allPlansExplain});
 });
 
 assert.commandWorked(shop.dropDatabase());

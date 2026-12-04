@@ -12,7 +12,7 @@ import {
     getJoinOrderOneLine,
     getWinningJoinOrderOneLine,
 } from "jstests/query_golden/libs/pretty_plan.js";
-import {getRejectedPlans} from "jstests/libs/query/analyze_plan.js";
+import {getQueryPlanner, getRejectedPlans} from "jstests/libs/query/analyze_plan.js";
 import {arrayEq, assertArrayEq} from "jstests/aggregation/extras/utils.js";
 import {joinTestWrapper, joinOptUsed} from "jstests/libs/query/join_utils.js";
 
@@ -30,8 +30,14 @@ for (const coll of [a, b, c]) {
     assert.commandWorked(coll.createIndexes([{idA: 1}, {idB: -1}, {idC: 1, idA: -1}]));
 }
 
-function getAllOrders(coll, pipeline) {
-    const explain = coll.explain().aggregate(pipeline);
+/**
+ * Returns the number of join orders in the final subset of join enumeration, and the orders that
+ * explain lists: the winning plan's and those of the cheapest rejected plans.
+ */
+function getOrders(coll, pipeline) {
+    const explain = coll
+        .explain()
+        .aggregate(pipeline, {querySettings: {queryKnobs: {enableDetailedJoinExplain: true}}});
     const joinOrder = getWinningJoinOrderOneLine(explain);
     let set = new Set();
     set.add(joinOrder);
@@ -44,7 +50,7 @@ function getAllOrders(coll, pipeline) {
         set.add(order);
     }
 
-    return set;
+    return {numOrders: getQueryPlanner(explain).joinOptimizer.numRejectedPlans + 1, orders: set};
 }
 
 function runTestForHints(coll, pipeline, hintTests) {
@@ -59,21 +65,21 @@ function runTestForHints(coll, pipeline, hintTests) {
     line(`Expected (${expected.length}):`);
     code(normalizeArray(expected));
 
-    // Repeat but get all join orders.
+    // Repeat but count all join orders.
     assert.commandWorked(
         db.adminCommand({
             setParameter: 1,
             internalEnableJoinOptimization: true,
         }),
     );
-    const allOrders = getAllOrders(
+    const {numOrders: numAllOrders} = getOrders(
         coll,
         [{$_internalJoinHint: {perSubsetLevelMode: [{level: NumberInt(0), mode: "ALL"}]}}].concat(
             pipeline,
         ),
         {perSubsetLevelMode: [{level: NumberInt(0), mode: "ALL"}]},
     );
-    subSection(`Total number of join orders: ${allOrders.size}`);
+    subSection(`Total number of join orders: ${numAllOrders}`);
 
     for (const hintTest of hintTests) {
         const {testCase, hint} = hintTest;
@@ -85,10 +91,10 @@ function runTestForHints(coll, pipeline, hintTests) {
         const actual = coll.aggregate(hintedPipeline).toArray();
         assertArrayEq({expected, actual});
 
-        const hintedOrders = getAllOrders(coll, hintedPipeline, hint);
-        hintedOrders.forEach((x) => assert(allOrders.has(x)));
-        line(`Num orders: ${hintedOrders.size}`);
-        code(Array.from(hintedOrders).sort().join("\n"));
+        const {numOrders, orders} = getOrders(coll, hintedPipeline, hint);
+        const listed = orders.size < numOrders ? ` (listing the cheapest ${orders.size})` : "";
+        line(`Num orders: ${numOrders}${listed}`);
+        code(Array.from(orders).sort().join("\n"));
         linebreak();
     }
 }

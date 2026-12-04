@@ -455,7 +455,7 @@ TEST_F(DetailedJoinExplainTest, NoExplainInformationWithoutExplain) {
 TEST_F(DetailedJoinExplainTest, DefaultExplainOmitsDetailedEstimates) {
     auto result = plan(JoinExplainMode::kDefault);
     ASSERT_FALSE(result.estimates.empty());
-    ASSERT_FALSE(result.rejectedSolns.empty());
+    ASSERT_TRUE(result.rejectedSolns.empty());
     for (const auto& [node, est] : result.estimates) {
         ASSERT_EQ(dynamic_cast<const JoinExtraEstimateInfo*>(est.get()), nullptr)
             << node->toString();
@@ -465,6 +465,7 @@ TEST_F(DetailedJoinExplainTest, DefaultExplainOmitsDetailedEstimates) {
 TEST_F(DetailedJoinExplainTest, DetailedExplainIncludesDetailedEstimates) {
     auto result = plan(JoinExplainMode::kDetailed);
     ASSERT_FALSE(result.estimates.empty());
+    ASSERT_FALSE(result.rejectedSolns.empty());
     for (const auto& [node, est] : result.estimates) {
         ASSERT_NE(dynamic_cast<const JoinExtraEstimateInfo*>(est.get()), nullptr)
             << node->toString();

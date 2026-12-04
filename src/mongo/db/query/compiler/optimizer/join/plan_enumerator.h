@@ -56,8 +56,8 @@ public:
     }
 
     /**
-     * Returns all plan node ids for plans enumerated in the last subset other than the best plan.
-     * Used for explain().
+     * Returns the plan node ids of the 10 cheapest plans enumerated in the last subset other than
+     * the best plan, sorted by increasing cost. Used for explain().
      */
     std::vector<JoinPlanNodeId> getRejectedFinalPlans() const;
 

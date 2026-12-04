@@ -391,8 +391,8 @@ ReorderedJoinSolution makeReorderedJoinSoln(
     ReorderedJoinSolution out{
         .soln = std::move(ret), .baseNode = baseNodeId, .estimates = std::move(estimates)};
 
-    // Also generate rejected plans if we're in explain mode.
-    if (ctx.isExplain()) {
+    // Also generate rejected plans if we're in detailed explain mode.
+    if (ctx.isDetailedExplain()) {
         auto rejectedPlans = peCtx.getRejectedFinalPlans();
         out.rejectedSolns.reserve(rejectedPlans.size());
 

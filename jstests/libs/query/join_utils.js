@@ -359,6 +359,7 @@ export function joinTestWrapper(db, testFun) {
             internalEnableHashJoin: 1,
             internalEnableNestedLoopJoin: 1,
             internalEnableIndexedNestedLoopJoin: 1,
+            internalEnableDetailedJoinExplain: 1,
         }),
     );
     delete params.ok;

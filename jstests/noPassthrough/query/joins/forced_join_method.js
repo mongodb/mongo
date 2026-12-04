@@ -188,8 +188,9 @@ for (const [knob, method] of [
         }),
     );
 
-    testWithKnobsAndWithSettings({[knob]: false}, (aggOptions) => {
+    testWithKnobsAndWithSettings({[knob]: false, enableDetailedJoinExplain: true}, (aggOptions) => {
         const explain = coll.explain().aggregate(twoJoinPipeline, aggOptions);
+        assert.gt(getRejectedPlans(explain).length, 0, {explain});
         assertMethodNotEnumerated(explain, method);
     });
 }

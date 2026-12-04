@@ -60,9 +60,16 @@ function shortenField(node, fieldName) {
 
 function printPlanNode(node) {
     // Place any fields with special formatting/ that we don't want in the default output here.
-    const bannedFieldNames = ["stage", "planNodeId", "nss", "joinPredicates"].concat(
-        kExplainChildFieldNames,
-    );
+    const bannedFieldNames = [
+        "stage",
+        "planNodeId",
+        "nss",
+        "joinPredicates",
+        // TODO SERVER-139875: Remove these detailed join explain fields once tests use planSummary.
+        "joinCostComponents",
+        "joinSelectivityEstimates",
+        "innerCardinalityBeforeJoinEstimate",
+    ].concat(kExplainChildFieldNames);
 
     // Omit empty filters.
     const entries = Object.entries(node).filter(

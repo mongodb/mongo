@@ -9,11 +9,14 @@
 #include "mongo/db/query/compiler/optimizer/join/plan_enumerator_helpers.h"
 #include "mongo/logv2/log.h"
 
+#include <algorithm>
+
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQueryJoin
 
 namespace mongo::join_ordering {
 namespace {
 static constexpr size_t kBaseLevel = 0;
+static constexpr size_t kMaxRejectedPlans = 10;
 }  // namespace
 
 const std::vector<JoinSubset>& PlanEnumeratorContext::getSubsets(int level) {
@@ -489,6 +492,16 @@ std::vector<JoinPlanNodeId> PlanEnumeratorContext::getRejectedFinalPlans() const
         }
         rejected.push_back(plan);
     }
+
+    // Ties are broken by id, i.e. enumeration order, to keep the order stable.
+    auto cheaper = [&](JoinPlanNodeId lhs, JoinPlanNodeId rhs) {
+        const auto cmp = cost_based_ranker::exactCompare(_registry.getCost(lhs).getTotalCost(),
+                                                         _registry.getCost(rhs).getTotalCost());
+        return cmp == 0 ? lhs < rhs : cmp < 0;
+    };
+    const auto numRejected = std::min(rejected.size(), kMaxRejectedPlans);
+    std::ranges::partial_sort(rejected, rejected.begin() + numRejected, cheaper);
+    rejected.resize(numRejected);
     return rejected;
 }
 

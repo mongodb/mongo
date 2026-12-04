@@ -9,7 +9,7 @@
 
 import {linebreak, section, subSection} from "jstests/libs/query/pretty_md.js";
 import {assertArrayEq} from "jstests/aggregation/extras/utils.js";
-import {getRejectedPlans} from "jstests/libs/query/analyze_plan.js";
+import {getQueryPlanner} from "jstests/libs/query/analyze_plan.js";
 import {
     prettyPrintWinningPlan,
     prettyPrintRejectedPlans,
@@ -49,7 +49,7 @@ function testAllPlans(desc, baseRes, minLevel, maxLevel) {
             internalMinAllPlansEnumerationSubsetLevel: minLevel,
             internalMaxAllPlansEnumerationSubsetLevel: maxLevel,
         },
-        {queryKnobs: {joinPlanTreeShape: "zigZag"}},
+        {queryKnobs: {joinPlanTreeShape: "zigZag", enableDetailedJoinExplain: true}},
     );
 
     assertArrayEq({expected: baseRes, actual});
@@ -64,7 +64,7 @@ function testAllPlans(desc, baseRes, minLevel, maxLevel) {
         assert.eq(getWinningJoinOrderOneLine(explain), expectedWinningOrder);
     }
 
-    const numRejected = getRejectedPlans(explain).length;
+    const numRejected = getQueryPlanner(explain).joinOptimizer.numRejectedPlans;
     subSection(`Rejected plans (total: ${numRejected})`);
     prettyPrintRejectedPlans(explain, 3);
 
