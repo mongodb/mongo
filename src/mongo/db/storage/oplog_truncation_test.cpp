@@ -34,6 +34,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -135,6 +136,26 @@ protected:
         EXPECT_EQ(4U, truncateMarkers->numMarkers());
 
         advanceStableTimestamp(Timestamp(1, 4));
+        auto mayTruncateUpTo =
+            RecordId(getServiceContext()->getStorageEngine()->getPinnedOplog().asULL());
+
+        return {rs, std::move(truncateMarkers), mayTruncateUpTo};
+    }
+
+    FourMarkerOplog setUpSpacedMarkers() {
+        auto opCtx = getOperationContext();
+        auto* rs = LocalOplogInfo::get(opCtx)->getRecordStore();
+        auto truncateMarkers = LocalOplogInfo::get(opCtx)->getTruncateMarkers();
+
+        uassertStatusOK(rs->oplog()->updateSize(50));
+        truncateMarkers->setMinBytesPerMarker(100);
+
+        insertOplog(10, 100);
+        insertOplog(20, 110);
+        insertOplog(30, 120);
+        insertOplog(40, 130);
+
+        advanceStableTimestamp(Timestamp(1, 30));
         auto mayTruncateUpTo =
             RecordId(getServiceContext()->getStorageEngine()->getPinnedOplog().asULL());
 
@@ -638,6 +659,58 @@ TEST_F(OplogTruncationTest, ReclaimTruncateMarkers) {
         EXPECT_EQ(90, oplogTruncateMarkers->currentBytes_forTest());
     }
 }
+
+struct MayTruncateUpToCase {
+    std::string name;
+    RecordId mayTruncateUpTo;
+    RecordId truncatedUpTo;
+    Timestamp earliestRemaining;
+    long long numRecordsRemaining;
+    size_t numMarkersRemaining;
+};
+
+class ReclaimOplogMayTruncateUpToTest : public OplogTruncationTest,
+                                        public testing::WithParamInterface<MayTruncateUpToCase> {};
+
+// reclaimOplog truncates a marker only if the record after it is at or below mayTruncateUpTo, an
+// exclusive upper bound, and the marker ends below the pinned oplog.
+TEST_P(ReclaimOplogMayTruncateUpToTest, TruncatesOnlyWhatTheBoundAndThePinAllow) {
+    const auto& c = GetParam();
+    auto opCtx = getOperationContext();
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
+    auto [rs, oplogTruncateMarkers, pinnedOplog] = setUpSpacedMarkers();
+
+    auto truncatedUpTo = oplog_truncation::reclaimOplog(opCtx, *rs, c.mayTruncateUpTo);
+
+    EXPECT_EQ(c.truncatedUpTo, truncatedUpTo);
+    EXPECT_EQ(c.earliestRemaining, rs->oplog()->getEarliestTimestamp(ru).getValue());
+    EXPECT_EQ(c.numRecordsRemaining, rs->approximateNumRecords());
+    EXPECT_EQ(c.numMarkersRemaining, oplogTruncateMarkers->numMarkers());
+}
+
+// clang-format off
+const MayTruncateUpToCase kMayTruncateUpToCases[] = {
+    {"BeforeFirstRecordWithZeroSeconds",   RecordId(0, 10), RecordId(),      Timestamp(1, 10), 4, 4},
+    {"BeforeFirstRecordWithZeroIncrement", RecordId(1, 0),  RecordId(),      Timestamp(1, 10), 4, 4},
+    {"BeforeFirstRecord",                  RecordId(1, 5),  RecordId(),      Timestamp(1, 10), 4, 4},
+    {"AtFirstRecord",                      RecordId(1, 10), RecordId(),      Timestamp(1, 10), 4, 4},
+    {"BetweenFirstAndSecondRecords",       RecordId(1, 15), RecordId(),      Timestamp(1, 10), 4, 4},
+    {"AtSecondRecord",                     RecordId(1, 20), RecordId(1, 10), Timestamp(1, 20), 3, 3},
+    {"BetweenSecondAndThirdRecords",       RecordId(1, 25), RecordId(1, 10), Timestamp(1, 20), 3, 3},
+    {"AtPinnedThirdRecord",                RecordId(1, 30), RecordId(1, 20), Timestamp(1, 30), 2, 2},
+    {"BetweenThirdAndFourthRecords",       RecordId(1, 35), RecordId(1, 20), Timestamp(1, 30), 2, 2},
+    {"AtFourthRecordAbovePin",             RecordId(1, 40), RecordId(1, 20), Timestamp(1, 30), 2, 2},
+    {"AfterLastRecordWithZeroIncrement",   RecordId(2, 0),  RecordId(1, 20), Timestamp(1, 30), 2, 2},
+    {"AfterLastRecord",                    RecordId(2, 1),  RecordId(1, 20), Timestamp(1, 30), 2, 2},
+};
+// clang-format on
+
+INSTANTIATE_TEST_SUITE_P(,
+                         ReclaimOplogMayTruncateUpToTest,
+                         testing::ValuesIn(kMayTruncateUpToCases),
+                         [](const testing::TestParamInfo<MayTruncateUpToCase>& info) {
+                             return info.param.name;
+                         });
 
 // The truncation statistics are updated once per individual marker truncated, so that an
 // observer polling them sees progress while a backlog of expired oplog is being truncated.
