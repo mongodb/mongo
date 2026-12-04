@@ -164,6 +164,7 @@ void SamplingStrategy::distributeUnaccountedRecordsAndBytes(
     const auto remainderBytes = unaccountedBytes % numNsUUIDs;
     const auto arbitraryNsUUID = *nsUUIDs.begin();
     auto arbitraryNsUUIDMarkers = markersMap.find(arbitraryNsUUID);
+    tassert(13868400, "Expecting truncate markers to exist for nsUUID", arbitraryNsUUIDMarkers);
     arbitraryNsUUIDMarkers->updateMarkers(remainderBytes, RecordId{}, Date_t{}, remainderRecords);
 }
 
