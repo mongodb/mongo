@@ -16,7 +16,9 @@ executor:
     shell_options:
       authenticationDatabase: admin
       authenticationMechanism: SCRAM-SHA-256
-      eval: jsTest.authenticate(db.getMongo())
+      eval:
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");;
+        jsTest.authenticate(db.getMongo())
       global_vars:
         TestData:
           auth: true

@@ -32,7 +32,9 @@ executor:
       - IntermediateInitialSync
   config:
     shell_options:
-      eval: "globalThis.testingReplication = true;"
+      eval: >-
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
+        globalThis.testingReplication = true;
       global_vars:
         TestData:
           isRunningInitialSync: true

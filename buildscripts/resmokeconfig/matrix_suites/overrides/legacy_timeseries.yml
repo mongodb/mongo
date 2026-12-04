@@ -13,6 +13,7 @@
       config:
         shell_options:
           eval: >-
+            await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
             await import("jstests/libs/override_methods/pin_fcv_to_last_continuous.js");
 - name: pin_fcv_to_last_continuous_and_retry_resharding
   value:

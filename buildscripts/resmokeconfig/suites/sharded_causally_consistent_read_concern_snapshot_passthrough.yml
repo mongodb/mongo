@@ -77,6 +77,7 @@ executor:
           defaultReadConcernLevel: snapshot
           disallowSnapshotDistinct: true
       eval: >-
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
         globalThis.testingReplication = true;
         await import('jstests/libs/override_methods/set_read_and_write_concerns.js');
         await import("jstests/libs/override_methods/enable_causal_consistency.js");

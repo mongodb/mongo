@@ -172,6 +172,7 @@ executor:
             retryWrites: true
 
       eval: >-
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
         await import("jstests/libs/override_methods/implicitly_retry_on_shard_transition_errors.js");
         await import("jstests/libs/override_methods/enable_sessions.js");
         await import('jstests/libs/override_methods/set_read_preference_secondary.js');

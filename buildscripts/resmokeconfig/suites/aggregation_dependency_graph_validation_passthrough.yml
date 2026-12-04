@@ -37,6 +37,9 @@ selector:
     - jstests/aggregation/exec/query_limits_test.js
 
 executor:
+  config:
+    shell_options:
+      eval: await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
   fixture:
     class: MongoDFixture
     mongod_options:

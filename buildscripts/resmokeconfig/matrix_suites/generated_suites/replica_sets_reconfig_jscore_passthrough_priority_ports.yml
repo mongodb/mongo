@@ -15,6 +15,7 @@ executor:
   config:
     shell_options:
       eval:
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
         globalThis.testingReplication = true; await import("jstests/libs/override_methods/network_error_and_txn_override.js");
         await import("jstests/libs/override_methods/enable_sessions.js");
       global_vars:

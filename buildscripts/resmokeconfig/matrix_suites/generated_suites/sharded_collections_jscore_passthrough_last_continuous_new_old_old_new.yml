@@ -14,7 +14,9 @@ executor:
       - ValidateCollections
   config:
     shell_options:
-      eval: await import("jstests/libs/override_methods/implicitly_shard_accessed_collections.js");
+      eval:
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
+        await import("jstests/libs/override_methods/implicitly_shard_accessed_collections.js");
       global_vars:
         TestData:
           enableOTELTracing: false

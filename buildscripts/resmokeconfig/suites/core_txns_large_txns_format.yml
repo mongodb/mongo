@@ -20,7 +20,9 @@ executor:
       - ValidateCollections
   config:
     shell_options:
-      eval: "globalThis.testingReplication = true;"
+      eval: >-
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
+        globalThis.testingReplication = true;
   hooks:
     # We don't execute dbHash or oplog consistency checks since there is only a single replica set
     # node.

@@ -61,7 +61,9 @@ executor:
       - ValidateCollections
   config:
     shell_options:
-      eval: await import("jstests/libs/override_methods/enable_causal_consistency.js")
+      eval: >-
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
+        await import("jstests/libs/override_methods/enable_causal_consistency.js")
   hooks:
     - class: CheckReplDBHash
     - class: CheckMetadataConsistencyInBackground

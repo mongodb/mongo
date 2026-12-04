@@ -36,6 +36,19 @@ py_test(
 )
 
 py_test(
+    name = "test_core_passthrough_suites_detect_spawning",
+    srcs = ["test_core_passthrough_suites_detect_spawning.py"],
+    data = [
+        "//buildscripts/modules/atlas:all_suite_configs",
+        "//buildscripts/resmokeconfig:all_files",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//buildscripts/resmokelib",
+    ],
+)
+
+py_test(
     name = "test_jstest_tags",
     srcs = ["test_jstest_tags.py"],
     visibility = ["//visibility:public"],

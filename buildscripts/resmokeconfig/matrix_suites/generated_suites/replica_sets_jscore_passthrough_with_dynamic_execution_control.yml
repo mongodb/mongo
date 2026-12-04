@@ -19,7 +19,9 @@ executor:
     test: true
   config:
     shell_options:
-      eval: globalThis.testingReplication = true;
+      eval:
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
+        globalThis.testingReplication = true;
   fixture:
     class: ReplicaSetFixture
     mongod_options:

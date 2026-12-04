@@ -43,7 +43,9 @@ executor:
           keyFile: *keyFile
           keyFileData: *keyFileData
           roleGraphInvalidationIsFatal: true
-      eval: jsTest.authenticate(db.getMongo())
+      eval: >-
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
+        jsTest.authenticate(db.getMongo())
       <<: *authOptions
   hooks:
     # ValidateCollections may issue direct system.buckets commands, so run CheckSystemBucketsMetrics first.

@@ -142,7 +142,9 @@ executor:
           shardsAddedRemoved: true
           hasRandomShardsAddedRemoved: true
           implicitlyTrackUnshardedCollectionOnCreation: true
-      eval: await import("jstests/libs/override_methods/implicitly_retry_on_shard_transition_errors.js");
+      eval: >-
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
+        await import("jstests/libs/override_methods/implicitly_retry_on_shard_transition_errors.js");
   hooks:
     - class: ContinuousAddRemoveShard
       transition_configsvr: true

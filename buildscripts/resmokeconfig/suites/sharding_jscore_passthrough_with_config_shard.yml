@@ -41,7 +41,9 @@ executor:
       - CheckReplDBHash
       - CheckMetadataConsistencyInBackground
       - ValidateCollections
-  config: {}
+  config:
+    shell_options:
+      eval: await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
   hooks:
     - class: CheckReplDBHash
     - class: CheckMetadataConsistencyInBackground

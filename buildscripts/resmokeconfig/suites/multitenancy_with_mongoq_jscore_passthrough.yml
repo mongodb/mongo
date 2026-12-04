@@ -86,6 +86,7 @@ executor:
   config:
     shell_options:
       eval: |
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
         globalThis.testingReplication = true;
         await import('jstests/libs/override_methods/simulate_mongoq.js');
       global_vars:

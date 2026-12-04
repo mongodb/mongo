@@ -18,6 +18,7 @@ executor:
       authenticationDatabase: admin
       authenticationMechanism: SCRAM-SHA-256
       eval:
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
         globalThis.testingReplication = true; await import('jstests/libs/override_methods/implicitly_shard_accessed_collections.js');
         await import('jstests/libs/override_methods/enable_sessions.js'); await import('jstests/libs/override_methods/txn_passthrough_cmd_massage.js');
         await import('jstests/libs/override_methods/network_error_and_txn_override.js');;

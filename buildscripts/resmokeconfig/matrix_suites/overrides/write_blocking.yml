@@ -40,8 +40,9 @@
       config:
         shell_options:
           # Remove the base suite's implicit-sharding eval so the mapping can add all
-          # initialization evals in the required order.
-          eval: null
+          # initialization evals in the required order. The detect_spawning_own_mongod import stays
+          # here because this override replaces the base suite's eval, which also loads it.
+          eval: await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
           global_vars:
             TestData: *testData
           <<: *authOptions

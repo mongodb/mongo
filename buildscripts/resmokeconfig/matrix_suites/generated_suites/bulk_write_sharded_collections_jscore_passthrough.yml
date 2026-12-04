@@ -15,6 +15,7 @@ executor:
   config:
     shell_options:
       eval:
+        await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
         await import("jstests/libs/override_methods/implicitly_shard_accessed_collections.js");;
         await import('jstests/libs/override_methods/query/single_crud_op_as_bulk_write.js');
   fixture:

@@ -18,7 +18,8 @@ executor:
       - ValidateCollections
       - RotateParallelQueryParams
   config:
-    shell_options: {}
+    shell_options:
+      eval: await import("jstests/libs/override_methods/detect_spawning_own_mongod.js");
   fixture:
     class: ShardedClusterFixture
     mongod_options:
