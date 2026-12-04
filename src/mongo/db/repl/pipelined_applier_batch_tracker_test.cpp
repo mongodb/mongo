@@ -22,6 +22,11 @@
 namespace mongo::repl {
 namespace {
 
+// Windows condition_variable_any converts a wall-clock deadline to a relative, steady-clock wait.
+// Allow a one-millisecond discrepancy when checking the millisecond-resolution wall clock, while
+// still requiring essentially all of the 100 ms capacity wait to elapse.
+constexpr auto kCapacityWaitDeadlineTolerance = Milliseconds(1);
+
 OpTimeAndWallTime batchTime(uint32_t timestamp) {
     return {OpTime(Timestamp(timestamp, 1), 1), Date_t::fromMillisSinceEpoch(timestamp * 1000)};
 }
@@ -390,7 +395,7 @@ TEST(PipelinedApplierBatchTrackerTest, CapacityWaitRequiresBothLimitsToClear) {
     // The op cap clears, but the byte cap must continue blocking admission.
     const auto deadline = Date_t::now() + Milliseconds(100);
     const auto reason = tracker.waitForCapacity(deadline);
-    ASSERT_GTE(Date_t::now(), deadline);
+    ASSERT_GTE(Date_t::now(), deadline - kCapacityWaitDeadlineTolerance);
     ASSERT_TRUE(reason);
     ASSERT_EQ(reason->opsOverThreshold, 0);
     ASSERT_EQ(reason->bytesOverThreshold, 1);
@@ -427,10 +432,16 @@ TEST(PipelinedApplierBatchTrackerTest, CapacityWaitTimesOutAndReloadsLimits) {
     ASSERT_FALSE(tracker.waitForCapacity(Date_t::max()));
     tracker.addBatch({.lastOpTime = batchTime(1), .batchBytes = 100, .batchOpCount = 1}, 1);
     const auto deadline = Date_t::now() + Milliseconds(100);
-    ASSERT_TRUE(tracker.waitForCapacity(deadline));
-    ASSERT_GTE(Date_t::now(), deadline);
+    auto reason = tracker.waitForCapacity(deadline);
+    ASSERT_GTE(Date_t::now(), deadline - kCapacityWaitDeadlineTolerance);
+    ASSERT_TRUE(reason);
+    ASSERT_EQ(reason->opLimit, 1);
+    ASSERT_EQ(reason->byteLimit, 100);
     pipelinedApplierMaxInflightOps.store(2);
-    ASSERT_TRUE(tracker.waitForCapacity(Date_t::now()));
+    reason = tracker.waitForCapacity(Date_t::now());
+    ASSERT_TRUE(reason);
+    ASSERT_EQ(reason->opLimit, 2);
+    ASSERT_EQ(reason->byteLimit, 100);
     pipelinedApplierMaxInflightBytes.store(101);
     ASSERT_FALSE(tracker.waitForCapacity(Date_t::max()));
 }
