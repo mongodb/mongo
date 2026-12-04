@@ -24,7 +24,7 @@ namespace {
 /**
  * Helper function to simplify creation of BinaryJoinEmbedding QSNs.
  */
-std::unique_ptr<QuerySolutionNode> makeBinaryJoinEmbeddingQSN(
+std::unique_ptr<BinaryJoinEmbeddingNode> makeBinaryJoinEmbeddingQSN(
     JoinMethod method,
     std::vector<QSNJoinPredicate>&& joinPreds,
     std::vector<QSNJoinPredicate>&& probePreds,
@@ -330,16 +330,17 @@ std::unique_ptr<QuerySolutionNode> buildQSNFromJoiningNode(
     const bool isLeftBaseNode = leftSubset.count() == 1;
     const bool isRightBaseNode = rightSubset.count() == 1;
 
+    boost::optional<NodeId> leftNodeId, rightNodeId;
     boost::optional<FieldPath> leftEmbedding, rightEmbedding;
     if (isLeftBaseNode) {
         // Node on the left may be embedded- we need to retrieve its embedding.
-        const auto& leftNode = findFirstNode(ctx.joinGraph, leftSubset);
-        leftEmbedding = leftNode.embedPath;
+        leftNodeId = *begin(leftSubset);
+        leftEmbedding = ctx.joinGraph.getNode(*leftNodeId).embedPath;
     }
     if (isRightBaseNode) {
         // Node on the right may be embedded- we need to retrieve its embedding.
-        const auto& rightNode = findFirstNode(ctx.joinGraph, rightSubset);
-        rightEmbedding = rightNode.embedPath;
+        rightNodeId = *begin(rightSubset);
+        rightEmbedding = ctx.joinGraph.getNode(*rightNodeId).embedPath;
     }
 
     auto edges = getEdges(ctx.joinGraph, leftSubset, rightSubset);
@@ -349,13 +350,18 @@ std::unique_ptr<QuerySolutionNode> buildQSNFromJoiningNode(
     bool expandRightPath = !isRightBaseNode;
     auto joinPreds = makeJoinPreds(ctx, edges, expandLeftPath, expandRightPath);
 
-    return makeBinaryJoinEmbeddingQSN(join.method,
-                                      std::move(joinPreds),
-                                      makeProbePredicates(join, registry, ctx, expandLeftPath),
-                                      std::move(leftChild),
-                                      leftEmbedding,
-                                      std::move(rightChild),
-                                      rightEmbedding);
+    auto qsn = makeBinaryJoinEmbeddingQSN(join.method,
+                                          std::move(joinPreds),
+                                          makeProbePredicates(join, registry, ctx, expandLeftPath),
+                                          std::move(leftChild),
+                                          leftEmbedding,
+                                          std::move(rightChild),
+                                          rightEmbedding);
+    if (ctx.isDetailedExplain()) {
+        qsn->leftJoinNodeId = leftNodeId;
+        qsn->rightJoinNodeId = rightNodeId;
+    }
+    return qsn;
 }
 
 ReorderedJoinSolution makeReorderedJoinSoln(

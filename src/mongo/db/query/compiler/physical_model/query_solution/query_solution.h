@@ -2348,6 +2348,11 @@ struct BinaryJoinEmbeddingNode : public QuerySolutionNode {
     // semantics of the $lookup "as" field.
     boost::optional<FieldPath> leftEmbeddingField;
     boost::optional<FieldPath> rightEmbeddingField;
+
+    // Join graph node IDs of the left/right children that are single collection access paths. Only
+    // set for detailed join explain.
+    boost::optional<size_t> leftJoinNodeId;
+    boost::optional<size_t> rightJoinNodeId;
 };
 
 /**

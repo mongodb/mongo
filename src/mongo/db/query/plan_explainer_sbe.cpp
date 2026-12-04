@@ -299,6 +299,8 @@ void appendDistribution(const DistributionDesc& distribution, BSONObjBuilder* bo
  * 'topLevelBob' is only read to size-guard against the overall explain object.
  *
  * 'embedAs' is the field under which a parent join embeds the documents of 'node', if any.
+ * 'joinNodeId' is the join graph node ID of the collection access path under a join that 'node' is
+ * part of, if any. Only set for detailed join explain.
  */
 void qsnToBson(const QuerySolutionNode* node,
                PlanStatsFormat format,
@@ -307,7 +309,8 @@ void qsnToBson(const QuerySolutionNode* node,
                BSONObjBuilder* bob,
                const BSONObjBuilder* topLevelBob,
                std::uint32_t currentDepth,
-               const boost::optional<FieldPath>& embedAs = boost::none) {
+               const boost::optional<FieldPath>& embedAs = boost::none,
+               boost::optional<size_t> joinNodeId = boost::none) {
     tassert(9378604, "encountered unexpected nullptr for BSONObjBuilder", bob);
     tassert(9378605, "encountered unexpected nullptr for BSONObjBuilder", topLevelBob);
 
@@ -330,6 +333,9 @@ void qsnToBson(const QuerySolutionNode* node,
 
     bob->append("stage", nodeStageTypeToString(node));
     bob->appendNumber("planNodeId", static_cast<long long>(node->nodeId()));
+    if (joinNodeId) {
+        bob->appendNumber("joinNodeId", static_cast<long long>(*joinNodeId));
+    }
     if (embedAs) {
         bob->append("embedAs", embedAs->fullPath());
     }
@@ -339,6 +345,9 @@ void qsnToBson(const QuerySolutionNode* node,
 
     // Set by a join to the fields under which it embeds its children.
     std::array<boost::optional<FieldPath>, 2> childEmbeddings;
+    // Set by a join to the join node IDs of its children. Any other stage passes its own down, so
+    // that every stage of a collection access path is labeled.
+    std::array<boost::optional<size_t>, 2> joinNodeIds{joinNodeId, joinNodeId};
 
     // Stage-specific stats. Structural fields stay flat on the node in both shapes.
     switch (node->getType()) {
@@ -572,6 +581,7 @@ void qsnToBson(const QuerySolutionNode* node,
             // These are all BinaryJoinEmbeddingNodes.
             auto bjen = static_cast<const BinaryJoinEmbeddingNode*>(node);
             childEmbeddings = {bjen->leftEmbeddingField, bjen->rightEmbeddingField};
+            joinNodeIds = {bjen->leftJoinNodeId, bjen->rightJoinNodeId};
             {
                 // Append join predicates, reporting the fields of an embedded child under its
                 // embedding.
@@ -668,7 +678,8 @@ void qsnToBson(const QuerySolutionNode* node,
                       childBob,
                       topLevelBob,
                       childDepth,
-                      childIdx < childEmbeddings.size() ? childEmbeddings[childIdx] : boost::none);
+                      childIdx < childEmbeddings.size() ? childEmbeddings[childIdx] : boost::none,
+                      childIdx < joinNodeIds.size() ? joinNodeIds[childIdx] : joinNodeId);
         };
 
     // V3 always emits 'inputStages' array even for a single child, while legacy format collapses a

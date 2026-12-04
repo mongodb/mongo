@@ -491,6 +491,7 @@ Explain values that change between runs or are covered by other tests are replac
 									{
 										"stage" : "FETCH",
 										"planNodeId" : 2,
+										"joinNodeId" : 1,
 										"embedAs" : "cust",
 										"nss" : "shop.customers",
 										"filter" : {
@@ -515,6 +516,7 @@ Explain values that change between runs or are covered by other tests are replac
 										"inputStage" : {
 											"stage" : "IXSCAN",
 											"planNodeId" : 1,
+											"joinNodeId" : 1,
 											"nss" : "shop.customers",
 											"keyPattern" : {
 												"tier" : 1
@@ -539,6 +541,7 @@ Explain values that change between runs or are covered by other tests are replac
 									{
 										"stage" : "PROJECTION_DEFAULT",
 										"planNodeId" : 5,
+										"joinNodeId" : 0,
 										"transformBy" : {
 											"customerId" : true,
 											"productId" : true,
@@ -548,6 +551,7 @@ Explain values that change between runs or are covered by other tests are replac
 										"inputStage" : {
 											"stage" : "FETCH",
 											"planNodeId" : 4,
+											"joinNodeId" : 0,
 											"nss" : "shop.orders",
 											"filter" : {
 												"$and" : [
@@ -566,6 +570,7 @@ Explain values that change between runs or are covered by other tests are replac
 											"inputStage" : {
 												"stage" : "INDEX_PROBE",
 												"planNodeId" : 3,
+												"joinNodeId" : 0,
 												"nss" : "shop.orders",
 												"keyPattern" : {
 													"customerId" : 1
@@ -584,6 +589,7 @@ Explain values that change between runs or are covered by other tests are replac
 							{
 								"stage" : "COLLSCAN",
 								"planNodeId" : 7,
+								"joinNodeId" : 2,
 								"embedAs" : "prod",
 								"nss" : "shop.products",
 								"direction" : "forward",
@@ -615,6 +621,7 @@ Explain values that change between runs or are covered by other tests are replac
 					{
 						"stage" : "COLLSCAN",
 						"planNodeId" : 9,
+						"joinNodeId" : 3,
 						"embedAs" : "supp",
 						"nss" : "shop.suppliers",
 						"direction" : "forward",
@@ -763,6 +770,7 @@ Explain values that change between runs or are covered by other tests are replac
 									{
 										"stage" : "PROJECTION_SIMPLE",
 										"planNodeId" : 2,
+										"joinNodeId" : 0,
 										"transformBy" : {
 											"customerId" : true,
 											"productId" : true,
@@ -786,6 +794,7 @@ Explain values that change between runs or are covered by other tests are replac
 										"inputStage" : {
 											"stage" : "COLLSCAN",
 											"planNodeId" : 1,
+											"joinNodeId" : 0,
 											"nss" : "shop.orders",
 											"direction" : "forward",
 											"filter" : {
@@ -807,6 +816,7 @@ Explain values that change between runs or are covered by other tests are replac
 									{
 										"stage" : "FETCH",
 										"planNodeId" : 4,
+										"joinNodeId" : 1,
 										"embedAs" : "cust",
 										"nss" : "shop.customers",
 										"filter" : {
@@ -826,6 +836,7 @@ Explain values that change between runs or are covered by other tests are replac
 										"inputStage" : {
 											"stage" : "INDEX_PROBE",
 											"planNodeId" : 3,
+											"joinNodeId" : 1,
 											"nss" : "shop.customers",
 											"keyPattern" : {
 												"_id" : 1
@@ -843,6 +854,7 @@ Explain values that change between runs or are covered by other tests are replac
 							{
 								"stage" : "COLLSCAN",
 								"planNodeId" : 6,
+								"joinNodeId" : 2,
 								"embedAs" : "prod",
 								"nss" : "shop.products",
 								"direction" : "forward",
@@ -874,6 +886,7 @@ Explain values that change between runs or are covered by other tests are replac
 					{
 						"stage" : "COLLSCAN",
 						"planNodeId" : 8,
+						"joinNodeId" : 3,
 						"embedAs" : "supp",
 						"nss" : "shop.suppliers",
 						"direction" : "forward",

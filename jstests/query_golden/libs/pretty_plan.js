@@ -69,6 +69,7 @@ function printPlanNode(node) {
         "joinCostComponents",
         "joinSelectivityEstimates",
         "innerCardinalityBeforeJoinEstimate",
+        "joinNodeId",
     ].concat(kExplainChildFieldNames);
 
     // Omit empty filters.

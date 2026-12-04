@@ -2393,6 +2393,8 @@ std::unique_ptr<QuerySolutionNode> HashJoinEmbeddingNode::clone() const {
                                                         leftEmbeddingField,
                                                         rightEmbeddingField);
     copy->physicalProps = physicalProps;
+    copy->leftJoinNodeId = leftJoinNodeId;
+    copy->rightJoinNodeId = rightJoinNodeId;
     return copy;
 }
 
@@ -2430,6 +2432,8 @@ std::unique_ptr<QuerySolutionNode> NestedLoopJoinEmbeddingNode::clone() const {
                                                               leftEmbeddingField,
                                                               rightEmbeddingField);
     copy->physicalProps = physicalProps;
+    copy->leftJoinNodeId = leftJoinNodeId;
+    copy->rightJoinNodeId = rightJoinNodeId;
     return copy;
 }
 
@@ -2467,6 +2471,8 @@ std::unique_ptr<QuerySolutionNode> IndexedNestedLoopJoinEmbeddingNode::clone() c
                                                                           leftEmbeddingField,
                                                                           rightEmbeddingField);
     cloneNode->physicalProps = physicalProps;
+    cloneNode->leftJoinNodeId = leftJoinNodeId;
+    cloneNode->rightJoinNodeId = rightJoinNodeId;
     return cloneNode;
 }
 

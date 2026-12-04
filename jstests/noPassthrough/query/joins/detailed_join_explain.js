@@ -103,6 +103,22 @@ describe("enableDetailedJoinExplain", function () {
                 });
             }
         }
+
+        assert.eq(joinStages.length, 1, "expected a single join", {explainOutput});
+        const children = joinStages[0].inputStages;
+        if (expectDetails) {
+            // The base collection is node 0, and the collection embedded as 'f' is node 1.
+            const joinNodeIds = Object.fromEntries(
+                children.map((child) => [child.embedAs ?? "base", child.joinNodeId]),
+            );
+            assert.eq(joinNodeIds, {base: 0, f: 1}, "unexpected 'joinNodeId'", {explainOutput});
+        } else {
+            assert(
+                children.every((child) => !child.hasOwnProperty("joinNodeId")),
+                "unexpected 'joinNodeId'",
+                {explainOutput},
+            );
+        }
     }
 
     it("is disabled by default", function () {

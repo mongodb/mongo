@@ -472,6 +472,29 @@ TEST_F(DetailedJoinExplainTest, DetailedExplainIncludesDetailedEstimates) {
     }
 }
 
+TEST_F(DetailedJoinExplainTest, DefaultExplainOmitsJoinNodeIds) {
+    auto result = plan(JoinExplainMode::kDefault);
+    auto* join = dynamic_cast<const BinaryJoinEmbeddingNode*>(result.soln->root());
+    ASSERT(join);
+    ASSERT_FALSE(join->leftJoinNodeId);
+    ASSERT_FALSE(join->rightJoinNodeId);
+}
+
+TEST_F(DetailedJoinExplainTest, DetailedExplainIncludesJoinNodeIds) {
+    auto result = plan(JoinExplainMode::kDetailed);
+    auto* join = dynamic_cast<const BinaryJoinEmbeddingNode*>(result.soln->root());
+    ASSERT(join);
+    // Each child scans the collection named by its join node ID, which is its index in
+    // 'namespaces'.
+    for (const auto& [child, id] : {std::pair{join->children[0].get(), join->leftJoinNodeId},
+                                    std::pair{join->children[1].get(), join->rightJoinNodeId}}) {
+        ASSERT(id) << join->toString();
+        auto* scan = dynamic_cast<const CollectionScanNode*>(child);
+        ASSERT(scan) << join->toString();
+        ASSERT_EQ(scan->nss, namespaces.at(*id)) << join->toString();
+    }
+}
+
 TEST(IndexSatisfiesJoinPredicates, SingleFieldIndex) {
     ASSERT_TRUE(indexSatisfiesJoinPredicates(fromjson("{a: 1}"),
                                              std::vector<IndexedJoinPredicate>{

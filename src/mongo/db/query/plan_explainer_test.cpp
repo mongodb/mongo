@@ -1719,6 +1719,85 @@ TEST_F(PlanExplainerTest, NestedJoinEmbeddingTest) {
         bob.obj());
 }
 
+TEST_F(PlanExplainerTest, JoinNodeIdTest) {
+    const auto eq = [](const char* left, const char* right) {
+        return QSNJoinPredicate{.op = QSNJoinPredicate::ComparisonOp::Eq,
+                                .leftField = FieldPath(left),
+                                .rightField = FieldPath(right)};
+    };
+    auto hjNode =
+        std::make_unique<HashJoinEmbeddingNode>(makeCollScanNode("testdb.base"),
+                                                makeCollScanNode("testdb.b"),
+                                                std::vector<QSNJoinPredicate>{eq("a", "b")},
+                                                /*leftFieldEmbedding=*/boost::none,
+                                                FieldPath("b"));
+    hjNode->leftJoinNodeId = 0;
+    hjNode->rightJoinNodeId = 2;
+    // The ID labels every stage of the collection access path.
+    auto fetchNode = std::make_unique<FetchNode>(
+        makeCollScanNode("testdb.c"), NamespaceString::createNamespaceString_forTest("testdb.c"));
+    auto nljNode =
+        std::make_unique<NestedLoopJoinEmbeddingNode>(std::move(hjNode),
+                                                      std::move(fetchNode),
+                                                      std::vector<QSNJoinPredicate>{eq("b.x", "y")},
+                                                      /*leftFieldEmbedding=*/boost::none,
+                                                      FieldPath("c"));
+    nljNode->rightJoinNodeId = 1;
+
+    BSONObjBuilder bob;
+    statsToBSON(nljNode.get(), &bob, &bob);
+
+    ASSERT_BSONOBJ_EQ_AUTO(
+        R"({
+            "stage": "NESTED_LOOP_JOIN",
+            "planNodeId": 0,
+            "joinPredicates": [
+                "b.x = c.y"
+            ],
+            "inputStages": [
+                {
+                    "stage": "HASH_JOIN",
+                    "planNodeId": 0,
+                    "joinPredicates": [
+                        "a = b.b"
+                    ],
+                    "inputStages": [
+                        {
+                            "stage": "COLLSCAN",
+                            "planNodeId": 0,
+                            "joinNodeId": 0,
+                            "nss": "testdb.base",
+                            "direction": "forward"
+                        },
+                        {
+                            "stage": "COLLSCAN",
+                            "planNodeId": 0,
+                            "joinNodeId": 2,
+                            "embedAs": "b",
+                            "nss": "testdb.b",
+                            "direction": "forward"
+                        }
+                    ]
+                },
+                {
+                    "stage": "FETCH",
+                    "planNodeId": 0,
+                    "joinNodeId": 1,
+                    "embedAs": "c",
+                    "nss": "testdb.c",
+                    "inputStage": {
+                        "stage": "COLLSCAN",
+                        "planNodeId": 0,
+                        "joinNodeId": 1,
+                        "nss": "testdb.c",
+                        "direction": "forward"
+                    }
+                }
+            ]
+        })",
+        bob.obj());
+}
+
 TEST_F(PlanExplainerTest, JoinPredicateDeeperThanMaxFieldPathTest) {
     const auto makePath = [](char component, size_t depth) {
         std::string path(1, component);
