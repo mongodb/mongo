@@ -657,6 +657,10 @@ class ShardedClusterFixture(interface.Fixture, interface._DockerComposeInterface
 
         return "mongodb://" + self.get_internal_connection_string()
 
+    def get_label(self) -> str | None:
+        """Return a short label identifying this fixture within a MultiClusterFixture, if any."""
+        return self.cluster_logging_prefix.removesuffix(":") or None
+
     def get_node_info(self):
         """Return a list of dicts of NodeInfo objects."""
         output = []

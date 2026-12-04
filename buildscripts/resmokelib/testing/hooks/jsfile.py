@@ -1,6 +1,7 @@
 """Interface for customizing the behavior of a test fixture by executing a JavaScript file."""
 
 from buildscripts.resmokelib import errors, logging
+from buildscripts.resmokelib.testing.fixtures.interface import Fixture
 from buildscripts.resmokelib.testing.hooks import interface
 from buildscripts.resmokelib.testing.testcases import jstest
 from buildscripts.resmokelib.utils import registry
@@ -55,6 +56,19 @@ class DataConsistencyHook(JSHook):
             raise errors.ServerFailure(err.args[0])
 
 
+def independent_clusters_with_name_suffixes(fixture) -> list[tuple[Fixture, str | None]]:
+    clusters = fixture.get_independent_clusters()
+    if len(clusters) == 1:
+        return [(clusters[0], None)]
+
+    # If every fixture object already has a label, use those to distinguish the clusters.
+    labels = [cluster.get_label() for cluster in clusters]
+    if all(labels) and len(set(labels)) == len(labels):
+        return list(zip(clusters, labels))
+    else:
+        return [(cluster, f"cluster{i}") for i, cluster in enumerate(clusters)]
+
+
 class PerClusterDataConsistencyHook(DataConsistencyHook):
     """
     A hook that runs on each independent cluster of the fixture.
@@ -66,7 +80,7 @@ class PerClusterDataConsistencyHook(DataConsistencyHook):
 
     def after_test(self, test, test_report):
         """After test execution."""
-        for cluster in self.fixture.get_independent_clusters():
+        for cluster, name_suffix in independent_clusters_with_name_suffixes(self.fixture):
             self.logger.info(
                 "Running jsfile '%s' on '%s' with driver URL '%s'",
                 self._js_filename,
@@ -74,7 +88,12 @@ class PerClusterDataConsistencyHook(DataConsistencyHook):
                 cluster.get_driver_connection_url(),
             )
             hook_test_case = DynamicJSTestCase.create_after_test(
-                test.logger, test, self, self._js_filename, self._shell_options
+                test.logger,
+                test,
+                self,
+                self._js_filename,
+                self._shell_options,
+                name_suffix=name_suffix,
             )
             hook_test_case.configure(cluster)
             hook_test_case.run_dynamic_test(test_report)

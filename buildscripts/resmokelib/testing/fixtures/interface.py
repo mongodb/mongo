@@ -312,6 +312,10 @@ class Fixture(object, metaclass=registry.make_registry_metaclass(_FIXTURES)):
         """Return a list of the clusters in this fixture that we want to run tests against."""
         return [self]
 
+    def get_label(self) -> str | None:
+        """Return a short label identifying this fixture within a MultiClusterFixture, if any."""
+        return None
+
 
 class DockerComposeException(Exception):
     """Exception to use when there is a failure in the docker compose interface."""

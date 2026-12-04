@@ -98,21 +98,26 @@ class DynamicTestCase(testcase.TestCase):
             test_report.stopTest(self)
 
     @classmethod
-    def create_before_test(cls, logger, base_test, hook, *args, **kwargs):
+    def create_before_test(
+        cls, logger, base_test, hook, *args, name_suffix: str | None = None, **kwargs
+    ):
         """Create a hook dynamic test to be run before an existing test."""
         base_test_name = base_test.short_name()
-        test_name = cls._make_test_name(base_test_name, hook)
+        test_name = cls._make_test_name(base_test_name, hook, name_suffix)
         description = "{} before running '{}'".format(hook.description, base_test_name)
         return cls(logger, test_name, description, base_test_name, hook, *args, **kwargs)
 
     @classmethod
-    def create_after_test(cls, logger, base_test, hook, *args, **kwargs):
+    def create_after_test(
+        cls, logger, base_test, hook, *args, name_suffix: str | None = None, **kwargs
+    ):
         """Create a hook dynamic test to be run after an existing test."""
         base_test_name = base_test.short_name()
-        test_name = cls._make_test_name(base_test_name, hook)
+        test_name = cls._make_test_name(base_test_name, hook, name_suffix)
         description = "{} after running '{}'".format(hook.description, base_test_name)
         return cls(logger, test_name, description, base_test_name, hook, *args, **kwargs)
 
     @staticmethod
-    def _make_test_name(base_test_name, hook):
-        return "{}:{}".format(base_test_name, hook.__class__.__name__)
+    def _make_test_name(base_test_name: str, hook: Hook, name_suffix: str | None = None) -> str:
+        test_name = f"{base_test_name}:{hook.__class__.__name__}"
+        return f"{test_name}:{name_suffix}" if name_suffix else test_name

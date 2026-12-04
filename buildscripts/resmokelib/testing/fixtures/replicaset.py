@@ -1405,6 +1405,10 @@ class ReplicaSetFixture(interface.ReplFixture, interface._DockerComposeInterface
             output.append(node.priority_port)
         return output
 
+    def get_label(self) -> str | None:
+        """Return a short label identifying this fixture within a MultiClusterFixture, if any."""
+        return self.replicaset_logging_prefix
+
     def get_uds_paths(self):
         """Return list of UDS paths for all replica set members."""
         return [node.get_uds_path() for node in self.nodes if node.get_uds_path()]

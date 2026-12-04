@@ -5,6 +5,7 @@ import logging
 import os.path
 import threading
 import time
+from pathlib import Path
 
 import pymongo
 import pymongo.errors
@@ -42,7 +43,7 @@ class ValidateCollections(jsfile.PerClusterDataConsistencyHook):
 
     def after_test(self, test, test_report):
         # Break the fixture down into its participant clusters if it is a MultiClusterFixture.
-        for cluster in self.fixture.get_independent_clusters():
+        for cluster, cluster_suffix in jsfile.independent_clusters_with_name_suffixes(self.fixture):
             self.logger.info(
                 f"Running ValidateCollections on '{cluster}' with driver URL '{cluster.get_driver_connection_url()}'"
             )
@@ -53,14 +54,22 @@ class ValidateCollections(jsfile.PerClusterDataConsistencyHook):
                 self._js_filename,
                 self.use_legacy_validate,
                 self._shell_options,
+                name_suffix=cluster_suffix,
             )
             hook_test_case.configure(cluster)
             hook_test_case.run_dynamic_test(test_report)
 
+            catalog_check_name = Path(self._catalog_check_js_filename).stem
+            catalog_check_suffix = ":".join(filter(None, (cluster_suffix, catalog_check_name)))
             hook_test_case_catalog_check = jsfile.DynamicJSTestCase.create_after_test(
-                test.logger, test, self, self._catalog_check_js_filename, self._shell_options
+                test.logger,
+                test,
+                self,
+                self._catalog_check_js_filename,
+                self._shell_options,
+                name_suffix=catalog_check_suffix,
             )
-            hook_test_case_catalog_check.configure(self.fixture)
+            hook_test_case_catalog_check.configure(cluster)
             hook_test_case_catalog_check.run_dynamic_test(test_report)
 
 
