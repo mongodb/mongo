@@ -4,11 +4,13 @@
 #pragma once
 
 #include "mongo/bson/bsonobj.h"
+#include "mongo/stdx/unordered_map.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/time_support.h"
 #include "mongo/util/uuid.h"
 
 #include <cstdint>
+#include <string>
 
 [[MONGO_MOD_PUBLIC]];
 
@@ -33,6 +35,9 @@ public:
     /**
      * Returns the existing metadata index, or allocates one, for normalized metadata within the
      * given collection and time partition.
+     *
+     * Indexes are allocated sequentially from zero within each (collection, time partition), so the
+     * same metadata can have different indexes in different time partitions.
      */
     uint32_t getMetadataIndex(const UUID& collectionUUID,
                               uint32_t timePartition,
@@ -59,6 +64,15 @@ public:
     PartitionedBucketId allocateBucketId(const UUID& collectionUUID,
                                          const Date_t& timestamp,
                                          const BSONObj& normalizedMetadata);
+
+private:
+    struct TimePartitionState {
+        // The bytes of the normalized metadata object to its assigned index.
+        stdx::unordered_map<std::string, uint32_t> indexByMetadata;
+        uint32_t nextMetadataIndex = 0;
+    };
+
+    stdx::unordered_map<UUID, stdx::unordered_map<uint32_t, TimePartitionState>> _metaIndexes;
 };
 
 }  // namespace mongo::timeseries::storage

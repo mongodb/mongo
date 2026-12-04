@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 mongo_cc_library(
     name = "partitioned_bucket_id_allocator",
+    srcs = ["partitioned_bucket_id_allocator.cpp"],
     hdrs = ["partitioned_bucket_id_allocator.h"],
     deps = ["//src/mongo:base"],
 )
@@ -27,6 +28,13 @@ mongo_cc_unit_test(
     srcs = ["partitioned_bucket_id_test.cpp"],
     tags = ["mongo_unittest_eighth_group"],
     deps = [":partitioned_bucket_id"],
+)
+
+mongo_cc_unit_test(
+    name = "partitioned_bucket_id_allocator_test",
+    srcs = ["partitioned_bucket_id_allocator_test.cpp"],
+    tags = ["mongo_unittest_seventh_group"],
+    deps = [":partitioned_bucket_id_allocator"],
 )
 
 mongo_cc_unit_test(
