@@ -10,9 +10,7 @@
  * at increasing timestamps.
  *
  * @tags: [requires_wiredtiger, requires_persistence, requires_replication,
- * requires_majority_read_concern, multiversion_incompatible,
- * # TODO(SERVER-139050): Enable this test under the pipelined oplog applier.
- * featureFlagPipelinedOplogApplier_incompatible]
+ * requires_majority_read_concern, multiversion_incompatible]
  */
 
 import {ReplSetTest} from "jstests/libs/replsettest.js";
