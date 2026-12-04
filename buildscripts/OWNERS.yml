@@ -29,7 +29,7 @@ filters:
   - "evergreen_resmoke_job_count.py":
     approvers:
       - 10gen/devprod-test-infrastructure
-  - "evergreen_report_to_junit.py":
+  - "evergreen_report_to_trunk_junit.py":
     approvers:
       - 10gen/devprod-test-infrastructure
   - "evergreen_task_timeout.py":

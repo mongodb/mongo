@@ -3,7 +3,7 @@
 #
 # Input (at least one; both may be given):
 #   TRUNK_REPORT_FILE    Evergreen report.json, converted to JUnit XML with
-#                        buildscripts/evergreen_report_to_junit.py first
+#                        buildscripts/evergreen_report_to_trunk_junit.py first
 #   TRUNK_JUNIT_PATHS    Comma-separated glob patterns of JUnit XML files
 #
 # Environment:
@@ -14,7 +14,7 @@
 #   TRUNK_DISPLAY_TASK_NAME, TRUNK_TASK_NAME
 #                        Suite name for TRUNK_REPORT_FILE (part of the Trunk test id): the display
 #                        task name if set, else the task name
-#   TRUNK_CONVERTER      Path to evergreen_report_to_junit.py
+#   TRUNK_CONVERTER      Path to evergreen_report_to_trunk_junit.py
 #   JOB_NAME, JOB_URL    Evergreen job name and Spruce task URL shown in Trunk
 #   TRUNK_CLI_DIR        Directory to cache the Trunk CLI in across calls, e.g. for each target a
 #                        resmoke_tests runner uploads on its virtual result tasks' behalf. Without it,
@@ -70,6 +70,19 @@ download_cli() {
     tar -xz -C "$destination" -f "$tarball"
 }
 
+suite_name() {
+    local name="${TRUNK_TASK_NAME:-}"
+    if [ -z "${TRUNK_DISPLAY_TASK_NAME:-}" ]; then
+        echo "$name"
+        return
+    fi
+    [ -n "${build_variant:-}" ] && name="${name%_"${build_variant}"}"
+    if [[ "$name" =~ ^(.+)_([0-9]+|misc)$ ]]; then
+        name="${BASH_REMATCH[1]}"
+    fi
+    echo "$name"
+}
+
 convert_report() {
     local -r junit_dir="$1"
     if [ ! -s "$TRUNK_REPORT_FILE" ]; then
@@ -80,14 +93,12 @@ convert_report() {
         echo "Report only holds the placeholder result; nothing to convert"
         return 0
     fi
-    # The suite is part of the Trunk test id: the display task name if the task is part of a
-    # display task, else the task name.
-    local -r suite="${TRUNK_DISPLAY_TASK_NAME:-${TRUNK_TASK_NAME:-}}"
+    local -r suite="$(suite_name)"
     if [ -z "$suite" ]; then
         echo "No task name known for '$TRUNK_REPORT_FILE'; skipping" >&2
         return 1
     fi
-    python3 "${TRUNK_CONVERTER:-${SCRIPT_DIR}/../buildscripts/evergreen_report_to_junit.py}" "$TRUNK_REPORT_FILE" \
+    python3 "${TRUNK_CONVERTER:-${SCRIPT_DIR}/../buildscripts/evergreen_report_to_trunk_junit.py}" "$TRUNK_REPORT_FILE" \
         --suite "$suite" \
         >"${junit_dir}/report.xml" || return 1
     if [ -n "${TRUNK_JUNIT_PATHS:-}" ]; then
