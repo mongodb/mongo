@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -903,12 +904,40 @@ private:
             scopedCsr->exitCriticalSection(opCtx, csReason);
         });
 
-        const auto fromKey = BSON("_id" << op.from);
-        const auto toKey = BSON("_id" << op.to);
-        auto mergedRange = ChunkRange{fromKey, toKey};
+        const auto requestedRange = ChunkRange{BSON("_id" << op.from), BSON("_id" << op.to)};
         auto hasMergedChunks =
             actualFixture->mockCatalogClient()->updateAtomically([&](auto& client, auto pass) {
+                // Tries to merge all chunks overlapping the requested range into a single chunk.
+                // All chunks must be owned by the same shard.
                 auto [collEntry, origChunks] = client.getCollectionMetadata(pass, op.nss);
+
+                auto overlappingItStart =
+                    std::partition(origChunks.begin(), origChunks.end(), [&](const auto& chunk) {
+                        return !chunk.getRange().overlaps(requestedRange);
+                    });
+                if (std::distance(overlappingItStart, origChunks.end()) < 2) {
+                    // Only a single chunk would be merged, this is a no-op.
+                    return false;
+                }
+
+                // Snap outward so arbitrary fuzz inputs can merge whole chunks without leaving
+                // gaps. If we required exact boundaries we'd virtually never merge.
+                auto mergedMin = overlappingItStart->getMin();
+                auto mergedMax = overlappingItStart->getMax();
+                const auto& ownerShard = overlappingItStart->getShard();
+                const auto& cmp = SimpleBSONObjComparator::kInstance;
+                for (auto it = std::next(overlappingItStart); it != origChunks.end(); ++it) {
+                    // Ensure that all the merged chunks are owned by the same shard.
+                    if (it->getShard() != ownerShard) {
+                        return false;
+                    }
+                    if (cmp.evaluate(it->getMin() < mergedMin)) {
+                        mergedMin = it->getMin();
+                    }
+                    if (cmp.evaluate(it->getMax() > mergedMax)) {
+                        mergedMax = it->getMax();
+                    }
+                }
 
                 auto newPlacementVersion =
                     std::max_element(origChunks.begin(),
@@ -918,30 +947,9 @@ private:
                                              std::partial_ordering::less;
                                      })
                         ->getVersion();
-                // Ensure that all the merged chunks are owned by the same shard and replace them
-                // with a single new entry.
-                auto overlappingItStart =
-                    std::remove_if(origChunks.begin(), origChunks.end(), [&](const auto& chunk) {
-                        return chunk.getRange().overlaps(mergedRange);
-                    });
-                const auto numChunksToMerge = std::distance(overlappingItStart, origChunks.end());
-                if (numChunksToMerge == 1) {
-                    // Only a single chunk would be merged, this is a no-op.
-                    return false;
-                }
-                invariant(numChunksToMerge > 0);
-                auto ownerShard = overlappingItStart->getShard();
-                auto allChunksOwnedBySameShard =
-                    std::all_of(overlappingItStart, origChunks.end(), [&](const auto& chunk) {
-                        return chunk.getShard() == ownerShard;
-                    });
-                if (!allChunksOwnedBySameShard) {
-                    return false;
-                }
-
 
                 auto mergedChunk = *overlappingItStart;
-                mergedChunk.setRange(mergedRange);
+                mergedChunk.setRange(ChunkRange{mergedMin, mergedMax});
                 newPlacementVersion.incMinor();
                 mergedChunk.setVersion(newPlacementVersion);
                 mergedChunk.setEstimatedSizeBytes(boost::none);
