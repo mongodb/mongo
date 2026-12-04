@@ -1,11 +1,13 @@
 /**
- * Verify the query shape that is outputted by $queryStats for $search and $searchMeta queries
- * with real mongot.
+ * Verify the query shape and metrics that are outputted by $queryStats for $search and $searchMeta
+ * queries with real mongot.
  *
- * Uses an empty collection so query stats are collected without needing actual search results.
+ * Shape tests use an empty collection so query stats are collected without needing actual search
+ * results. Metric tests use a populated collection with a search index.
  */
 
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
+import {createSearchIndex, dropSearchIndex} from "jstests/libs/query_integration_search/search.js";
 import {
     assertAggregatedMetricsSingleExec,
     getLatestQueryStatsEntry,
@@ -23,14 +25,33 @@ const searchQuery = {
     text: {query: "cakes", path: "title"},
 };
 
+const populatedColl = db.getCollection(jsTestName() + "_populated");
+const populatedCollName = populatedColl.getName();
+const populatedIndexName = jsTestName() + "_populated_index";
+// Matches 2 of the 3 documents in the populated collection.
+const populatedQuery = {index: populatedIndexName, text: {query: "cakes", path: "title"}};
+
 describe("$search query stats", function () {
     before(function () {
         coll.drop();
+        populatedColl.drop();
 
         // Create the collection so it has a UUID (required by real mongot). Insert and delete a
         // document to establish the collection.
         assert.commandWorked(coll.insertOne({_id: "temp"}));
         assert.commandWorked(coll.deleteOne({_id: "temp"}));
+
+        assert.commandWorked(
+            populatedColl.insertMany([
+                {_id: 1, title: "cakes"},
+                {_id: 2, title: "cookies and cakes"},
+                {_id: 3, title: "vegetables"},
+            ]),
+        );
+        createSearchIndex(populatedColl, {
+            name: populatedIndexName,
+            definition: {mappings: {dynamic: false, fields: {title: {type: "string"}}}},
+        });
 
         // Reset state to prevent failures in burn_in tests which repeatedly run this test and
         // expect the execCount to be 1.
@@ -40,6 +61,8 @@ describe("$search query stats", function () {
 
     after(function () {
         assert.commandWorked(db.adminCommand({setParameter: 1, internalQueryStatsSampleRate: 0}));
+        dropSearchIndex(populatedColl, {name: populatedIndexName});
+        populatedColl.drop();
         coll.drop();
     });
 
@@ -86,4 +109,22 @@ describe("$search query stats", function () {
             assert.eq(stats[0].metrics.execCount, numExecs, stats[0]);
         });
     }
+
+    it("should count the documents $search looks up", function () {
+        resetQueryStatsStore(db.getMongo(), "1MB");
+        assert.eq(populatedColl.aggregate([{$search: populatedQuery}]).itcount(), 2);
+
+        const stats = getLatestQueryStatsEntry(db.getMongo(), {collName: populatedCollName});
+        assert.eq(stats.key.queryShape.pipeline, [{$search: "?object"}], stats);
+        assertAggregatedMetricsSingleExec(stats, {docsExamined: 2, keysExamined: 2});
+    });
+
+    it("should not count documents for $searchMeta", function () {
+        resetQueryStatsStore(db.getMongo(), "1MB");
+        assert.eq(populatedColl.aggregate([{$searchMeta: populatedQuery}]).itcount(), 1);
+
+        const stats = getLatestQueryStatsEntry(db.getMongo(), {collName: populatedCollName});
+        assert.eq(stats.key.queryShape.pipeline, [{$searchMeta: "?object"}], stats);
+        assertAggregatedMetricsSingleExec(stats, {docsExamined: 0, keysExamined: 0});
+    });
 });

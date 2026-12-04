@@ -25,6 +25,9 @@ const searchQuery = {
     count: {type: "total"},
 };
 
+const nonSearchViewName = jsTestName() + "_non_search_view";
+const searchMetaViewName = jsTestName() + "_search_meta_view";
+
 let shardNames;
 
 function assertMetaTotal(doc, expectedTotal) {
@@ -45,9 +48,9 @@ function testMergeAtLocation(mergeType) {
         ])
         .toArray();
 
-    assert.eq(results.length, numDocs, `mergeType: ${tojson(mergeType)}`);
+    assert.eq(results.length, numDocs, "wrong number of results", {mergeType});
     const resultIds = results.map((doc) => doc._id).sort((a, b) => a - b);
-    assert.eq(resultIds, [1, 2, 3, 4, 11, 12, 13, 14], `mergeType: ${tojson(mergeType)}`);
+    assert.eq(resultIds, [1, 2, 3, 4, 11, 12, 13, 14], "wrong result ids", {mergeType});
     results.forEach((doc) => assertMetaTotal(doc, numDocs));
 }
 
@@ -60,8 +63,41 @@ function testMergeAtLocationSearchMeta(mergeType) {
         .aggregate([{$searchMeta: searchQuery}, {$_internalSplitPipeline: {mergeType}}])
         .toArray();
 
-    assert.eq(results.length, 1, `mergeType: ${tojson(mergeType)}`);
-    assert.eq(results[0].count, {total: NumberLong(numDocs)}, `mergeType: ${tojson(mergeType)}`);
+    assert.eq(results.length, 1, "wrong number of results", {mergeType});
+    assert.eq(results[0].count, {total: NumberLong(numDocs)}, "wrong merged count", {mergeType});
+}
+
+/**
+ * Runs a pipeline referencing $$SEARCH_META against a view with no search stage, with merging
+ * forced to the given location, and verifies the invalid use is detected.
+ */
+function testSearchMetaOnNonSearchViewFails(mergeType) {
+    assert.commandFailedWithCode(
+        testDb.runCommand({
+            aggregate: nonSearchViewName,
+            pipeline: [
+                {$_internalSplitPipeline: {mergeType}},
+                {$project: {_id: 1, meta: "$$SEARCH_META"}},
+            ],
+            cursor: {},
+        }),
+        6347902,
+        {mergeType},
+    );
+}
+
+/**
+ * Queries a view defined as $searchMeta with merging forced to the given location and verifies the
+ * merged metadata document.
+ */
+function testMergeAtLocationSearchMetaView(mergeType) {
+    const results = testDb
+        .getCollection(searchMetaViewName)
+        .aggregate([{$_internalSplitPipeline: {mergeType}}, {$project: {_id: 0}}])
+        .toArray();
+
+    assert.eq(results.length, 1, "wrong number of results", {mergeType});
+    assert.eq(results[0].count, {total: NumberLong(numDocs)}, "wrong merged count", {mergeType});
 }
 
 describe("$search with different merging locations", function () {
@@ -108,9 +144,18 @@ describe("$search with different merging locations", function () {
             name: indexName,
             definition: {mappings: {dynamic: false, fields: {year: {type: "number"}}}},
         });
+
+        assert.commandWorked(
+            testDb.createView(nonSearchViewName, collName, [{$match: {_id: {$gt: -1000}}}]),
+        );
+        assert.commandWorked(
+            testDb.createView(searchMetaViewName, collName, [{$searchMeta: searchQuery}]),
+        );
     });
 
     after(function () {
+        assert(testDb.getCollection(nonSearchViewName).drop());
+        assert(testDb.getCollection(searchMetaViewName).drop());
         dropSearchIndex(testColl, {name: indexName});
         testColl.drop();
     });
@@ -141,5 +186,33 @@ describe("$search with different merging locations", function () {
 
     it("merges $searchMeta on a specific shard", function () {
         testMergeAtLocationSearchMeta({specificShard: shardNames[0]});
+    });
+
+    it("rejects $$SEARCH_META on a non-search view merged on mongos", function () {
+        testSearchMetaOnNonSearchViewFails("mongos");
+    });
+
+    it("rejects $$SEARCH_META on a non-search view merged on anyShard", function () {
+        testSearchMetaOnNonSearchViewFails("anyShard");
+    });
+
+    it("rejects $$SEARCH_META on a non-search view merged on a specific shard", function () {
+        testSearchMetaOnNonSearchViewFails({specificShard: shardNames[0]});
+    });
+
+    it("rejects $$SEARCH_META on a non-search view merged with localOnly", function () {
+        testSearchMetaOnNonSearchViewFails("localOnly");
+    });
+
+    it("merges a $searchMeta view on mongos", function () {
+        testMergeAtLocationSearchMetaView("mongos");
+    });
+
+    it("merges a $searchMeta view on anyShard", function () {
+        testMergeAtLocationSearchMetaView("anyShard");
+    });
+
+    it("merges a $searchMeta view on a specific shard", function () {
+        testMergeAtLocationSearchMetaView({specificShard: shardNames[0]});
     });
 });

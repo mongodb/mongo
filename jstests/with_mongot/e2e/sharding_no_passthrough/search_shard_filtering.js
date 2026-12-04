@@ -102,6 +102,33 @@ describe("$search shard filtering", function () {
             shard0Conn.getDB(testDb.getName())[collName].insert({_id: 16, x: "no shard key"}),
         );
 
+        baseColl.drop();
+
+        assert.commandWorked(
+            baseColl.insertMany([
+                {_id: 100, x: "base one"},
+                {_id: 200, x: "base two"},
+            ]),
+        );
+
+        // Shard the base collection so that shard filtering is exercised within subpipelines that
+        // run on each shard.
+        assert.commandWorked(baseColl.createIndex({_id: 1}));
+        assert.commandWorked(
+            testDb.adminCommand({shardCollection: baseColl.getFullName(), key: {_id: 1}}),
+        );
+        assert.commandWorked(
+            testDb.adminCommand({split: baseColl.getFullName(), middle: {_id: 150}}),
+        );
+        assert.commandWorked(
+            testDb.adminCommand({
+                moveChunk: baseColl.getFullName(),
+                find: {_id: 200},
+                to: shardNames[1],
+                _waitForDelete: true,
+            }),
+        );
+
         createSearchIndex(testColl, {
             name: indexName,
             definition: {mappings: {dynamic: true}},
@@ -143,32 +170,6 @@ describe("$search shard filtering", function () {
     });
 
     it("filters orphans in $unionWith subpipeline", function () {
-        baseColl.drop();
-
-        assert.commandWorked(
-            baseColl.insertMany([
-                {_id: 100, x: "base one"},
-                {_id: 200, x: "base two"},
-            ]),
-        );
-
-        // Shard the base collection so that shard filtering is exercised within the subpipeline.
-        assert.commandWorked(baseColl.createIndex({_id: 1}));
-        assert.commandWorked(
-            testDb.adminCommand({shardCollection: baseColl.getFullName(), key: {_id: 1}}),
-        );
-        assert.commandWorked(
-            testDb.adminCommand({split: baseColl.getFullName(), middle: {_id: 150}}),
-        );
-        assert.commandWorked(
-            testDb.adminCommand({
-                moveChunk: baseColl.getFullName(),
-                find: {_id: 200},
-                to: shardNames[1],
-                _waitForDelete: true,
-            }),
-        );
-
         const results = baseColl
             .aggregate([
                 {$unionWith: {coll: collName, pipeline: [{$search: searchQuery}]}},
@@ -190,5 +191,34 @@ describe("$search shard filtering", function () {
 
         // Verify orphan still exists on shard0 (wasn't accidentally deleted).
         assert.eq(shard0Conn.getDB(testDb.getName())[collName].find({_id: 15}).itcount(), 1);
+    });
+
+    it("filters orphans in $lookup subpipeline", function () {
+        const results = baseColl
+            .aggregate([
+                {
+                    $lookup: {
+                        from: collName,
+                        pipeline: [{$search: searchQuery}, {$project: {_id: 1}}],
+                        as: "searchResults",
+                    },
+                },
+                {$sort: {_id: 1}},
+            ])
+            .toArray();
+
+        const expectedSearchIds = [1, 2, 3, 4, 11, 12, 13, 14, 16];
+        assert.eq(
+            results.map((doc) => doc._id),
+            [100, 200],
+            results,
+        );
+        for (const doc of results) {
+            assert.eq(
+                doc.searchResults.map((r) => r._id).sort((a, b) => a - b),
+                expectedSearchIds,
+                "Orphan should be filtered in $lookup",
+            );
+        }
     });
 });
