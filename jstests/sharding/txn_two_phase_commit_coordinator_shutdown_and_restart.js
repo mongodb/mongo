@@ -110,6 +110,7 @@ assert.commandWorked(sessionColl.insert({dummy: 2}, {writeConcern: {w: "majority
 assert.neq(session.getOperationTime(), null);
 assert.neq(session.getClusterTime(), null);
 jsTest.log("Successfully completed majority write on participant");
+participantReplSetTest.awaitReplication();
 
 // Confirm that a majority read on the secondary includes the dummy write. This would mean that
 // the stable timestamp also advanced on the secondary.
