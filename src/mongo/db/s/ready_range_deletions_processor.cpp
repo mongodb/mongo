@@ -80,6 +80,8 @@ makeRangeDeleterTicketStatsUpdater(ShardingStatistics& shardingStats) {
 ReadyRangeDeletionsProcessor::ReadyRangeDeletionsProcessor(
     OperationContext* opCtx, std::shared_ptr<executor::TaskExecutor> executor)
     : _service(opCtx->getServiceContext()),
+      _queue(rangeDeleterThreadsCount.load(),
+             [] { rangeDeleterWaitingForWorkerCapacity.shouldFail(); }),
       _workerPool(std::make_unique<ThreadPool>([this, service = opCtx->getService()] {
           ThreadPool::Options options;
           options.poolName = "RangeDeleterWorkerPool";
@@ -132,12 +134,6 @@ void ReadyRangeDeletionsProcessor::shutdown() {
     // adopted after this returns is left alive and will have to be marked killed manually.
     _opCtxGroup.interrupt(ErrorCodes::Interrupted);
     _workerPool->shutdown();
-
-    // Clear the count so a former primary does not keep reporting tasks that are no longer being
-    // processed. The queue itself stays until the processor is destroyed. Counting stays stopped
-    // because the state is already kStopped: emplaceRangeDeletion() does not increment, and the
-    // pop path does not decrement.
-    ShardingStatistics::get(_service).rangeDeleterReadyQueueSize.store(0);
 }
 
 bool ReadyRangeDeletionsProcessor::_stopRequested() const {
@@ -183,8 +179,11 @@ bool ReadyRangeDeletionsProcessor::_isStateTransitionValid(State oldState, State
 }
 
 void ReadyRangeDeletionsProcessor::updateWorkerThreadCount() {
-    std::unique_lock<std::mutex> lock(_mutex);
-    _condVar.notify_all();
+    _queue.setLimit(rangeDeleterThreadsCount.load());
+}
+
+long long ReadyRangeDeletionsProcessor::getReadyQueueSize() {
+    return _queue.size();
 }
 
 void ReadyRangeDeletionsProcessor::emplaceRangeDeletion(const RangeDeletionTask& rdt) {
@@ -193,37 +192,6 @@ void ReadyRangeDeletionsProcessor::emplaceRangeDeletion(const RangeDeletionTask&
         return;
     }
     _queue.push(rdt);
-    auto& shardingStats = ShardingStatistics::get(_service);
-    shardingStats.rangeDeleterReadyQueueSize.fetchAndAdd(1);
-    _condVar.notify_all();
-}
-
-void ReadyRangeDeletionsProcessor::_dropInFlightTask() {
-    std::unique_lock<std::mutex> lock(_mutex);
-    tassert(ErrorCodes::InternalError,
-            "Number of inflight tasks cannot be decremented with no task inflight.",
-            _inflightCounter > 0);
-    _inflightCounter--;
-    _condVar.notify_all();
-}
-
-RangeDeletionTask ReadyRangeDeletionsProcessor::_peekFrontAndAddToInFlight() {
-    std::unique_lock<std::mutex> lock(_mutex);
-    tassert(ErrorCodes::InternalError,
-            "Queue cannot be empty while peeking at front element",
-            !_queue.empty());
-    // Pop the task from the ready queue
-    RangeDeletionTask task = std::move(_queue.front());
-    _queue.pop();
-    // Once stopped, shutdown() has already reset the metric to 0. Decrementing here would make the
-    // metric negative.
-    if (_state != kStopped) {
-        auto& shardingStats = ShardingStatistics::get(_service);
-        shardingStats.rangeDeleterReadyQueueSize.fetchAndAdd(-1);
-    }
-
-    _inflightCounter++;
-    return task;
 }
 
 // TODO: SERVER-123812 refactor connection between range deleter and resharding
@@ -251,6 +219,15 @@ void ReadyRangeDeletionsProcessor::_rescheduleRangeDeletion(const RangeDeletionT
     });
 }
 
+void ReadyRangeDeletionsProcessor::_requeueAdmittedTask(Admitted admitted) {
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_state != kStopped) {
+            _queue.pushFront(std::move(admitted.task));
+        }
+    }
+}
+
 void ReadyRangeDeletionsProcessor::_dispatchRangeDeletions() {
     ThreadClient threadClient(kRangeDeletionThreadName, _service->getService());
     boost::optional<OperationContextGroup::Context> opCtxHolder;
@@ -269,26 +246,17 @@ void ReadyRangeDeletionsProcessor::_dispatchRangeDeletions() {
     bool classifiedBlockedMaxKeyTasks = false;
 
     while (!_stopRequested()) {
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            try {
-                opCtx->waitForConditionOrInterrupt(_condVar, lock, [&] {
-                    const bool hasQueuedWork = !_queue.empty();
-                    const bool hasAvailableWorker =
-                        _inflightCounter < static_cast<size_t>(rangeDeleterThreadsCount.load());
-                    if (hasQueuedWork && !hasAvailableWorker) {
-                        // Record that queued work is waiting for worker capacity.
-                        rangeDeleterWaitingForWorkerCapacity.shouldFail();
-                    }
-                    return hasQueuedWork && hasAvailableWorker;
-                });
-            } catch (const DBException& ex) {
-                dassert(!opCtx->checkForInterruptNoAssert().isOK(),
-                        str::stream() << "Range deleter thread failed with unexpected exception "
-                                      << ex.toStatus());
-                break;
-            }
+        auto maybeAdmitted = _queue.tryWaitForAdmittedTask(opCtx);
+        if (!maybeAdmitted.isOK()) {
+            dassert(!opCtx->checkForInterruptNoAssert().isOK(),
+                    str::stream() << "Range deleter thread failed with unexpected exception "
+                                  << maybeAdmitted.getStatus());
+            break;
         }
+        auto admitted = std::move(maybeAdmitted.getValue());
+
+        // Give the task back on every path out of this iteration except the hand-off below.
+        ScopeGuard requeueGuard([&] { _requeueAdmittedTask(std::move(admitted)); });
 
         if (RangeDeleterService::get(opCtx)->isDisabled()) {
             MONGO_IDLE_THREAD_BLOCK;
@@ -316,9 +284,10 @@ void ReadyRangeDeletionsProcessor::_dispatchRangeDeletions() {
             }
         }
 
-        const RangeDeletionTask task = _peekFrontAndAddToInFlight();
-
-        _workerPool->schedule([this, task = task](Status status) {
+        requeueGuard.dismiss();
+        _workerPool->schedule([this,
+                               task = std::move(admitted.task),
+                               slot = std::move(admitted.slot)](Status status) {
             if (!status.isOK()) {
                 return;
             }
@@ -330,11 +299,7 @@ void ReadyRangeDeletionsProcessor::_dispatchRangeDeletions() {
 void ReadyRangeDeletionsProcessor::_processRangeDeletion(RangeDeletionTask task) {
     auto& shardingStats = ShardingStatistics::get(_service);
     shardingStats.rangeDeleterRunningWorkers.fetchAndAdd(1);
-    ON_BLOCK_EXIT([&] {
-        shardingStats.rangeDeleterRunningWorkers.fetchAndAdd(-1);
-        // Decrease the inflight counter on any exit path.
-        _dropInFlightTask();
-    });
+    ON_BLOCK_EXIT([&] { shardingStats.rangeDeleterRunningWorkers.fetchAndAdd(-1); });
 
     const auto dbName = task.getNss().dbName();
     const auto collectionUuid = task.getCollectionUuid();

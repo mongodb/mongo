@@ -8,6 +8,7 @@
 #include "mongo/bson/oid.h"
 #include "mongo/bson/timestamp.h"
 #include "mongo/bson/unordered_fields_bsonobj_comparator.h"
+#include "mongo/db/commands/server_status/server_status.h"
 #include "mongo/db/dbdirectclient.h"
 #include "mongo/db/global_catalog/chunk_manager.h"
 #include "mongo/db/global_catalog/type_collection_common_types_gen.h"
@@ -52,6 +53,34 @@ void simulateStepup(OperationContext* opCtx, long long term) {
     RangeDeleterService::get(opCtx)->onStepUpBegin(opCtx, term);
     RangeDeleterService::get(opCtx)->onStepUpComplete(opCtx, term);
     RangeDeleterService::get(opCtx)->getServiceUpFuture().get(opCtx);
+}
+
+// Reads rangeDeleterReadyQueueSize the way serverStatus reports it, from the shard's
+// shardingStatistics section.
+long long getReadyQueueSizeFromServerStatus(OperationContext* opCtx) {
+    auto registry = ServerStatusSectionRegistry::instance();
+    const auto it = std::find_if(registry->begin(), registry->end(), [](const auto& entry) {
+        return entry.second->getSectionName() == "shardingStatistics";
+    });
+    ASSERT(it != registry->end());
+
+    const auto section = it->second->generateSection(opCtx, BSONElement{});
+    ASSERT(section.hasField("rangeDeleterReadyQueueSize")) << section;
+    return section["rangeDeleterReadyQueueSize"].safeNumberLong();
+}
+
+// Reads rangeDeleterMaxThreads the way serverStatus reports it, from the shard's
+// shardingStatistics section.
+long long getMaxThreadsFromServerStatus(OperationContext* opCtx) {
+    auto registry = ServerStatusSectionRegistry::instance();
+    const auto it = std::find_if(registry->begin(), registry->end(), [](const auto& entry) {
+        return entry.second->getSectionName() == "shardingStatistics";
+    });
+    ASSERT(it != registry->end());
+
+    const auto section = it->second->generateSection(opCtx, BSONElement{});
+    ASSERT(section.hasField("rangeDeleterMaxThreads")) << section;
+    return section["rangeDeleterMaxThreads"].safeNumberLong();
 }
 
 class RangeDeleterServiceTestWithMockClock : public RangeDeleterServiceTest {
@@ -147,11 +176,11 @@ TEST_F(RangeDeleterServiceTest, RegisterAndProcessSingleTask) {
         registerAndCreatePersistentTask(opCtx,
                                         taskWithOngoingQueries->getTask(),
                                         taskWithOngoingQueries->getOngoingQueriesFuture());
-    // The task can't be processed (hence completed) before ongoing queries drain
+    // The task can't be processed (hence completed) before ongoing queries drain.
     ASSERT(!completionFuture.isReady());
     ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Pretend ongoing queries have drained and check task is processed
+    // Pretend ongoing queries have drained and check task is processed.
     taskWithOngoingQueries->drainOngoingQueries();
     completionFuture.get(opCtx);
     ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
@@ -166,17 +195,18 @@ TEST_F(RangeDeleterServiceTest, RegisterDuplicateTaskForSameRangeReturnsOriginal
                                         taskWithOngoingQueries->getTask(),
                                         taskWithOngoingQueries->getOngoingQueriesFuture());
 
-    // Trying registering a duplicate task must return a future without throwing errors
+    // Trying registering a duplicate task must return a future without throwing errors.
     auto duplicateTaskCompletionFuture =
         rds->registerTask(taskWithOngoingQueries->getTask(), SemiFuture<void>::makeReady());
 
-    // Check that the state of the original task is not affected
+    // Check that the state of the original task is not affected.
     ASSERT(!originalTaskCompletionFuture.isReady());
 
-    // Check that no new task has been registered
+    // Check that no new task has been registered.
     ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Check that - upon range deletion completion - both original and "duplicate" futures are ready
+    // Check that - upon range deletion completion - both original and "duplicate" futures are
+    // ready.
     taskWithOngoingQueries->drainOngoingQueries();
     originalTaskCompletionFuture.get(opCtx);
     ASSERT(duplicateTaskCompletionFuture.isReady());
@@ -188,7 +218,7 @@ TEST_F(RangeDeleterServiceTest, RegisterAndProcessMoreTasksForSameCollection) {
     auto task0WithOngoingQueries = rangeDeletionTask0ForCollA;
     auto task1WithOngoingQueries = rangeDeletionTask1ForCollA;
 
-    // Register 2 tasks for the same collection
+    // Register 2 tasks for the same collection.
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx,
                                         task0WithOngoingQueries->getTask(),
@@ -198,17 +228,17 @@ TEST_F(RangeDeleterServiceTest, RegisterAndProcessMoreTasksForSameCollection) {
                                         task1WithOngoingQueries->getTask(),
                                         task1WithOngoingQueries->getOngoingQueriesFuture());
 
-    // The tasks can't be processed (hence completed) before ongoing queries drain
+    // The tasks can't be processed (hence completed) before ongoing queries drain.
     ASSERT(!completionFuture0.isReady());
     ASSERT(!completionFuture1.isReady());
     ASSERT_EQ(2, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Pretend ongoing queries have drained for task 1 and check it gets processed
+    // Pretend ongoing queries have drained for task 1 and check it gets processed.
     task1WithOngoingQueries->drainOngoingQueries();
     completionFuture1.get(opCtx);
     ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Pretend ongoing queries have drained for task 0 and check it gets processed
+    // Pretend ongoing queries have drained for task 0 and check it gets processed.
     task0WithOngoingQueries->drainOngoingQueries();
     completionFuture0.get(opCtx);
     ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
@@ -219,7 +249,7 @@ TEST_F(RangeDeleterServiceTest, RegisterAndProcessTasksForDifferentCollections) 
     auto taskWithOngoingQueriesCollA = rangeDeletionTask0ForCollA;
     auto taskWithOngoingQueriesCollB = rangeDeletionTask0ForCollB;
 
-    // Register 1 tasks for `collA` and 1 task for `collB`
+    // Register 1 tasks for `collA` and 1 task for `collB`.
     auto completionFutureCollA =
         registerAndCreatePersistentTask(opCtx,
                                         taskWithOngoingQueriesCollA->getTask(),
@@ -229,7 +259,7 @@ TEST_F(RangeDeleterServiceTest, RegisterAndProcessTasksForDifferentCollections) 
                                         taskWithOngoingQueriesCollB->getTask(),
                                         taskWithOngoingQueriesCollB->getOngoingQueriesFuture());
 
-    // The tasks can't be processed (hence completed) before ongoing queries drain
+    // The tasks can't be processed (hence completed) before ongoing queries drain.
     ASSERT(!completionFutureCollA.isReady());
     ASSERT(!completionFutureCollB.isReady());
     ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
@@ -237,13 +267,13 @@ TEST_F(RangeDeleterServiceTest, RegisterAndProcessTasksForDifferentCollections) 
 
     // Pretend ongoing queries have drained for task on coll B and check that:
     // - Task for `collB` gets processed
-    // - Task for `collA` is not affected
+    // - Task for `collA` is not affected.
     taskWithOngoingQueriesCollB->drainOngoingQueries();
     completionFutureCollB.get(opCtx);
     ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollB));
     ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Pretend ongoing queries have drained for task on coll A and check it gets processed
+    // Pretend ongoing queries have drained for task on coll A and check it gets processed.
     taskWithOngoingQueriesCollA->drainOngoingQueries();
     completionFutureCollA.get(opCtx);
     ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
@@ -253,7 +283,7 @@ TEST_F(RangeDeleterServiceTest, DelayForSecondaryQueriesIsHonored) {
     int defaultOrphanCleanupDelaySecs = orphanCleanupDelaySecs.load();
     ScopeGuard reset([=] { orphanCleanupDelaySecs.store(defaultOrphanCleanupDelaySecs); });
 
-    // Set delay for waiting secondary queries to 2 seconds
+    // Set delay for waiting secondary queries to 2 seconds.
     orphanCleanupDelaySecs.store(2);
 
     auto taskWithOngoingQueries = createRangeDeletionTaskWithOngoingQueries(
@@ -264,7 +294,7 @@ TEST_F(RangeDeleterServiceTest, DelayForSecondaryQueriesIsHonored) {
                                         taskWithOngoingQueries->getTask(),
                                         taskWithOngoingQueries->getOngoingQueriesFuture());
 
-    // Check that the task lasts at least 2 seconds from the moment ongoing queries drain
+    // Check that the task lasts at least 2 seconds from the moment ongoing queries drain.
     auto start = Date_t::now();
     taskWithOngoingQueries->drainOngoingQueries();
     completionFuture.get(opCtx);
@@ -279,7 +309,7 @@ TEST_F(RangeDeleterServiceTest, ScheduledTaskInvalidatedOnStepDown) {
 
     auto taskWithOngoingQueries = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10), CleanWhenEnum::kDelayed);
-    // Mark ongoing queries as completed
+    // Mark ongoing queries as completed.
     taskWithOngoingQueries->drainOngoingQueries();
 
     auto completionFuture =
@@ -287,19 +317,19 @@ TEST_F(RangeDeleterServiceTest, ScheduledTaskInvalidatedOnStepDown) {
                                         taskWithOngoingQueries->getTask(),
                                         taskWithOngoingQueries->getOngoingQueriesFuture());
 
-    // Manually trigger disabling of the service
+    // Manually trigger disabling of the service.
     rds->onStepDown();
     try {
         completionFuture.get(opCtx);
     } catch (const ExceptionFor<ErrorCategory::Interruption>&) {
-        // Expect an interruption error when the service gets disabled
+        // Expect an interruption error when the service gets disabled.
     }
 }
 
 TEST_F(RangeDeleterServiceTest, NoActionPossibleIfServiceIsDown) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Manually trigger disabling of the service
+    // Manually trigger disabling of the service.
     rds->onStepDown();
     auto taskWithOngoingQueries = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10), CleanWhenEnum::kDelayed);
@@ -325,12 +355,12 @@ TEST_F(RangeDeleterServiceTest, NoActionPossibleIfServiceIsDown) {
 TEST_F(RangeDeleterServiceTest, NoOverlappingRangeDeletionsFuture) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // No range deletion task registered
+    // No range deletion task registered.
     ChunkRange inputRange(BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(fut.isReady());
 
-    // Register a range deletion task
+    // Register a range deletion task.
     auto taskWithOngoingQueries = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture =
@@ -338,17 +368,17 @@ TEST_F(RangeDeleterServiceTest, NoOverlappingRangeDeletionsFuture) {
                                         taskWithOngoingQueries->getTask(),
                                         taskWithOngoingQueries->getOngoingQueriesFuture());
 
-    // Totally unrelated range
+    // Totally unrelated range.
     inputRange = ChunkRange(BSON(kShardKey << -10), BSON(kShardKey << -3));
     fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(fut.isReady());
 
-    // Range "touching" lower bound
+    // Range "touching" lower bound.
     inputRange = ChunkRange(BSON(kShardKey << -10), BSON(kShardKey << 0));
     fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(fut.isReady());
 
-    // Range "touching" upper bound
+    // Range "touching" upper bound.
     inputRange = ChunkRange(BSON(kShardKey << 10), BSON(kShardKey << 20));
     fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(fut.isReady());
@@ -366,49 +396,49 @@ TEST_F(RangeDeleterServiceTest, OneOverlappingRangeDeletionFuture) {
 
     std::vector<SharedSemiFuture<void>> waitForRangeToBeDeletedFutures;
 
-    // Exact match
+    // Exact match.
     ChunkRange inputRange(BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!fut.isReady());
     waitForRangeToBeDeletedFutures.push_back(fut);
 
-    // Super-range
+    // Super-range.
     inputRange = ChunkRange(BSON(kShardKey << -10), BSON(kShardKey << 20));
     fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!fut.isReady());
     waitForRangeToBeDeletedFutures.push_back(fut);
 
-    // Super range touching upper bound
+    // Super range touching upper bound.
     inputRange = ChunkRange(BSON(kShardKey << -10), BSON(kShardKey << 10));
     fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!fut.isReady());
     waitForRangeToBeDeletedFutures.push_back(fut);
 
-    // Super range touching lower bound
+    // Super range touching lower bound.
     inputRange = ChunkRange(BSON(kShardKey << 0), BSON(kShardKey << 20));
     fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!fut.isReady());
     waitForRangeToBeDeletedFutures.push_back(fut);
 
-    // Sub-range
+    // Sub-range.
     inputRange = ChunkRange(BSON(kShardKey << 3), BSON(kShardKey << 6));
     fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!fut.isReady());
     waitForRangeToBeDeletedFutures.push_back(fut);
 
-    // Sub-range touching upper bound
+    // Sub-range touching upper bound.
     inputRange = ChunkRange(BSON(kShardKey << 3), BSON(kShardKey << 10));
     fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!fut.isReady());
     waitForRangeToBeDeletedFutures.push_back(fut);
 
-    // Sub-range touching lower bound
+    // Sub-range touching lower bound.
     inputRange = ChunkRange(BSON(kShardKey << 0), BSON(kShardKey << 6));
     fut = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!fut.isReady());
     waitForRangeToBeDeletedFutures.push_back(fut);
 
-    // Drain ongoing queries to start the task and check futures get marked as ready
+    // Drain ongoing queries to start the task and check futures get marked as ready.
     taskWithOngoingQueries->drainOngoingQueries();
     for (const auto& future : waitForRangeToBeDeletedFutures) {
         future.get(opCtx);
@@ -418,7 +448,7 @@ TEST_F(RangeDeleterServiceTest, OneOverlappingRangeDeletionFuture) {
 TEST_F(RangeDeleterServiceTest, MultipleOverlappingRangeDeletionsFuture) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Register range deletion tasks [0, 10) - [10, 20) - [20, 30)
+    // Register range deletion tasks [0, 10) - [10, 20) - [20, 30).
     auto taskWithOngoingQueries0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
@@ -438,24 +468,24 @@ TEST_F(RangeDeleterServiceTest, MultipleOverlappingRangeDeletionsFuture) {
                                         taskWithOngoingQueries30->getTask(),
                                         taskWithOngoingQueries30->getOngoingQueriesFuture());
 
-    // Exact match with [0, 10)
+    // Exact match with [0, 10).
     ChunkRange inputRange(BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto futureReadyWhenTask0Ready = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!futureReadyWhenTask0Ready.isReady());
 
-    // Super-range spanning across [0, 10) and [10, 20)
+    // Super-range spanning across [0, 10) and [10, 20).
     inputRange = ChunkRange(BSON(kShardKey << -10), BSON(kShardKey << 20));
     auto futureReadyWhenTasks0And10Ready =
         rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!futureReadyWhenTasks0And10Ready.isReady());
 
-    // Super-range spanning across [0, 10), [10, 20) and [30, 40)
+    // Super-range spanning across [0, 10), [10, 20) and [30, 40).
     inputRange = ChunkRange(BSON(kShardKey << -10), BSON(kShardKey << 50));
     auto futureReadyWhenTasks0And10And30Ready =
         rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!futureReadyWhenTasks0And10And30Ready.isReady());
 
-    // Drain ongoing queries one task per time and check only expected futures get marked as ready
+    // Drain ongoing queries one task per time and check only expected futures get marked as ready.
     taskWithOngoingQueries0->drainOngoingQueries();
     futureReadyWhenTask0Ready.get(opCtx);
     ASSERT(!futureReadyWhenTasks0And10Ready.isReady());
@@ -472,7 +502,7 @@ TEST_F(RangeDeleterServiceTest, MultipleOverlappingRangeDeletionsFuture) {
 TEST_F(RangeDeleterServiceTest, GetOverlappingRangeDeletionsResilientToRefineShardKey) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Register range deletion tasks [0, 10) - [10, 20) - [20, 30)
+    // Register range deletion tasks [0, 10) - [10, 20) - [20, 30).
     auto taskWithOngoingQueries0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
@@ -492,7 +522,7 @@ TEST_F(RangeDeleterServiceTest, GetOverlappingRangeDeletionsResilientToRefineSha
                                         taskWithOngoingQueries30->getTask(),
                                         taskWithOngoingQueries30->getOngoingQueriesFuture());
 
-    // Exact match with [0, 10)
+    // Exact match with [0, 10).
     ChunkRange inputRange(BSON(kShardKey << 0 << "b"
                                          << "lol"),
                           BSON(kShardKey << 9 << "b"
@@ -500,7 +530,7 @@ TEST_F(RangeDeleterServiceTest, GetOverlappingRangeDeletionsResilientToRefineSha
     auto futureReadyWhenTask0Ready = rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!futureReadyWhenTask0Ready.isReady());
 
-    // Super-range spanning across [0, 10) and [10, 20)
+    // Super-range spanning across [0, 10) and [10, 20).
     inputRange = ChunkRange(BSON(kShardKey << -10 << "b"
                                            << "lol"),
                             BSON(kShardKey << 15 << "b"
@@ -509,7 +539,7 @@ TEST_F(RangeDeleterServiceTest, GetOverlappingRangeDeletionsResilientToRefineSha
         rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!futureReadyWhenTasks0And10Ready.isReady());
 
-    // Super-range spanning across [0, 10), [10, 20) and [30, 40)
+    // Super-range spanning across [0, 10), [10, 20) and [30, 40).
     inputRange = ChunkRange(BSON(kShardKey << -10 << "b"
                                            << "lol"),
                             BSON(kShardKey << 50 << "b"
@@ -518,7 +548,7 @@ TEST_F(RangeDeleterServiceTest, GetOverlappingRangeDeletionsResilientToRefineSha
         rds->getOverlappingRangeDeletionsFuture(uuidCollA, inputRange);
     ASSERT(!futureReadyWhenTasks0And10And30Ready.isReady());
 
-    // Drain ongoing queries one task per time and check only expected futures get marked as ready
+    // Drain ongoing queries one task per time and check only expected futures get marked as ready.
     taskWithOngoingQueries0->drainOngoingQueries();
     futureReadyWhenTask0Ready.get(opCtx);
     ASSERT(!futureReadyWhenTasks0And10Ready.isReady());
@@ -538,7 +568,7 @@ TEST_F(RangeDeleterServiceTest, DumpState) {
     auto task1WithOngoingQueriesCollA = rangeDeletionTask1ForCollA;
     auto taskWithOngoingQueriesCollB = rangeDeletionTask0ForCollB;
 
-    // Register 2 tasks for `collA` and 1 task for `collB`
+    // Register 2 tasks for `collA` and 1 task for `collB`.
     auto completionFuture0CollA =
         registerAndCreatePersistentTask(opCtx,
                                         task0WithOngoingQueriesCollA->getTask(),
@@ -552,7 +582,7 @@ TEST_F(RangeDeleterServiceTest, DumpState) {
                                         taskWithOngoingQueriesCollB->getTask(),
                                         taskWithOngoingQueriesCollB->getOngoingQueriesFuture());
 
-    // The tasks can't be processed (hence completed) before ongoing queries drain
+    // The tasks can't be processed (hence completed) before ongoing queries drain.
     ASSERT(!completionFuture0CollA.isReady());
     ASSERT(!completionFuture1CollA.isReady());
     ASSERT(!completionFutureCollB.isReady());
@@ -578,7 +608,7 @@ TEST_F(RangeDeleterServiceTest, TotalNumOfRegisteredTasks) {
     auto task1WithOngoingQueriesCollA = rangeDeletionTask1ForCollA;
     auto taskWithOngoingQueriesCollB = rangeDeletionTask0ForCollB;
 
-    // Register 2 tasks for `collA` and 1 task for `collB`
+    // Register 2 tasks for `collA` and 1 task for `collB`.
     auto completionFuture0CollA =
         registerAndCreatePersistentTask(opCtx,
                                         rangeDeletionTask0ForCollA->getTask(),
@@ -641,7 +671,7 @@ TEST_F(RangeDeleterServiceTest, RescheduleRangeDeletionTasksOnStepUp) {
     PseudoRandom random(SecureRandom().nextInt64());
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Trigger step-down
+    // Trigger step-down.
     rds->onStepDown();
 
     // Random number of range deletion documents to generate (minimum 1, maximum 20).
@@ -650,7 +680,7 @@ TEST_F(RangeDeleterServiceTest, RescheduleRangeDeletionTasksOnStepUp) {
     PersistentTaskStore<RangeDeletionTask> store(NamespaceString::kRangeDeletionNamespace);
 
     // Generate and persist range deleter tasks (some pending, some non-pending, some non-pending &&
-    // processing)
+    // processing).
     int nNonPending = 0, nNonPendingAndProcessing = 0;
     int minBound = 0;
     for (int i = 0; i < nRangeDeletionTasks; i++) {
@@ -662,14 +692,14 @@ TEST_F(RangeDeleterServiceTest, RescheduleRangeDeletionTasksOnStepUp) {
 
         auto rand = random.nextInt32() % 3;
         if (rand == 0) {
-            // Pending range deletion task
+            // Pending range deletion task.
             rangeDeletionTask.setPending(true);
         } else if (rand == 1) {
-            // Non-pending range deletion task
+            // Non-pending range deletion task.
             rangeDeletionTask.setPending(false);
             nNonPending++;
         } else if (rand == 2) {
-            // Non-pending and processing range deletion task
+            // Non-pending and processing range deletion task.
             rangeDeletionTask.setPending(false);
             rangeDeletionTask.setProcessing(true);
             nNonPendingAndProcessing++;
@@ -678,10 +708,10 @@ TEST_F(RangeDeleterServiceTest, RescheduleRangeDeletionTasksOnStepUp) {
         store.add(opCtx, rangeDeletionTask);
     }
 
-    // Trigger step-up
+    // Trigger step-up.
     simulateStepup(opCtx, kStartingTerm + 1);
 
-    // Check that all non-pending tasks are being rescheduled
+    // Check that all non-pending tasks are being rescheduled.
     ASSERT_EQ(nNonPending + nNonPendingAndProcessing,
               rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 }
@@ -700,13 +730,13 @@ TEST_F(RangeDeleterServiceTest, PerformActualRangeDeletion) {
                                         taskWithOngoingQueries->getTask(),
                                         taskWithOngoingQueries->getOngoingQueriesFuture());
 
-    // The task can't be processed (hence completed) before ongoing queries drain
+    // The task can't be processed (hence completed) before ongoing queries drain.
     ASSERT(!completionFuture.isReady());
     ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
     ASSERT_EQUALS(dbclient.count(NamespaceString::kRangeDeletionNamespace), 1);
     verifyRangeDeletionTasks(opCtx, uuidCollA, {taskWithOngoingQueries->getTask().getRange()});
 
-    // Pretend ongoing queries have drained and make sure the task completes
+    // Pretend ongoing queries have drained and make sure the task completes.
     taskWithOngoingQueries->drainOngoingQueries();
     completionFuture.get(opCtx);
     ASSERT_EQUALS(dbclient.count(nss), 0);
@@ -728,12 +758,12 @@ TEST_F(RangeDeleterServiceTest, OnlyRemoveDocumentsInRangeToDelete) {
         auto taskWithOngoingQueries2 = createRangeDeletionTaskWithOngoingQueries(
             uuidCollA, BSON(kShardKey << 10), BSON(kShardKey << 20));
 
-        // Insert docs within the range targeted by the deletion task
+        // Insert docs within the range targeted by the deletion task.
         int numDocsToDelete = insertDocsWithinRange(opCtx, nss, 0, 10, 10);
         numDocsToDelete += insertDocsWithinRange(opCtx, nss, 10, 20, 10);
         ASSERT_EQUALS(dbclient.count(nss), numDocsToDelete);
 
-        // Insert docs in a different range
+        // Insert docs in a different range.
         int numDocsToKeep = insertDocsWithinRange(opCtx, nss, 20, 25, 5);
         numDocsToKeep += insertDocsWithinRange(opCtx, nss, 100, 105, 5);
         ASSERT_EQUALS(dbclient.count(nss), numDocsToKeep + numDocsToDelete);
@@ -747,7 +777,7 @@ TEST_F(RangeDeleterServiceTest, OnlyRemoveDocumentsInRangeToDelete) {
             registerAndCreatePersistentTask(opCtx,
                                             taskWithOngoingQueries2->getTask(),
                                             taskWithOngoingQueries2->getOngoingQueriesFuture());
-        // The task can't be processed (hence completed) before ongoing queries drain
+        // The task can't be processed (hence completed) before ongoing queries drain.
         ASSERT(!completionFuture1.isReady());
         ASSERT(!completionFuture2.isReady());
 
@@ -758,7 +788,7 @@ TEST_F(RangeDeleterServiceTest, OnlyRemoveDocumentsInRangeToDelete) {
                                  {taskWithOngoingQueries1->getTask().getRange(),
                                   taskWithOngoingQueries2->getTask().getRange()});
 
-        // Pretend ongoing queries have drained and make sure only orphans were cleared up
+        // Pretend ongoing queries have drained and make sure only orphans were cleared up.
         taskWithOngoingQueries1->drainOngoingQueries();
         taskWithOngoingQueries2->drainOngoingQueries();
 
@@ -792,14 +822,14 @@ TEST_F(RangeDeleterServiceTest, RegisterAndProcessSingleTaskWithKeyPattern) {
                                         taskWithOngoingQueries->getTask(),
                                         taskWithOngoingQueries->getOngoingQueriesFuture());
 
-    // The task can't be processed (hence completed) before ongoing queries drain
+    // The task can't be processed (hence completed) before ongoing queries drain.
     ASSERT(!completionFuture.isReady());
     ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Make sure deletion can proceed even without filtering metadata
+    // Make sure deletion can proceed even without filtering metadata.
     _clearFilteringMetadataByUUID(opCtx, uuidCollA);
 
-    // Pretend ongoing queries have drained and check task is processed
+    // Pretend ongoing queries have drained and check task is processed.
     taskWithOngoingQueries->drainOngoingQueries();
     completionFuture.get(opCtx);
     ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
@@ -825,16 +855,16 @@ TEST_F(RangeDeleterServiceTest, PerformActualRangeDeletionWithKeyPattern) {
                                         taskWithOngoingQueries->getTask(),
                                         taskWithOngoingQueries->getOngoingQueriesFuture());
 
-    // The task can't be processed (hence completed) before ongoing queries drain
+    // The task can't be processed (hence completed) before ongoing queries drain.
     ASSERT(!completionFuture.isReady());
     ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
     ASSERT_EQUALS(dbclient.count(NamespaceString::kRangeDeletionNamespace), 1);
     verifyRangeDeletionTasks(opCtx, uuidCollA, {taskWithOngoingQueries->getTask().getRange()});
 
-    // Make sure deletion can proceed even without filtering metadata
+    // Make sure deletion can proceed even without filtering metadata.
     _clearFilteringMetadataByUUID(opCtx, uuidCollA);
 
-    // Pretend ongoing queries have drained and check task is processed
+    // Pretend ongoing queries have drained and check task is processed.
     taskWithOngoingQueries->drainOngoingQueries();
     completionFuture.get(opCtx);
     ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
@@ -882,7 +912,7 @@ TEST_F(RangeDeleterServiceTest, GetOverlappingRangeDeletionsWithNonContiguousTas
 }
 
 TEST_F(RangeDeleterServiceTest, RegisterPendingTaskAndMarkItNonPending) {
-    // Set delay for waiting secondary queries to 0
+    // Set delay for waiting secondary queries to 0.
     int defaultOrphanCleanupDelaySecs = orphanCleanupDelaySecs.load();
     ScopeGuard reset([=] { orphanCleanupDelaySecs.store(defaultOrphanCleanupDelaySecs); });
     orphanCleanupDelaySecs.store(0);
@@ -890,17 +920,18 @@ TEST_F(RangeDeleterServiceTest, RegisterPendingTaskAndMarkItNonPending) {
     auto rds = RangeDeleterService::get(opCtx);
     auto taskWithOngoingQueries = rangeDeletionTask0ForCollA;
 
-    // Drain queries since the beginning
+    // Drain queries since the beginning.
     taskWithOngoingQueries->drainOngoingQueries();
 
-    // Register task as pending (will not be processed until someone registers it again as !pending)
+    // Register task as pending (will not be processed until someone registers it again as
+    // !pending).
     auto completionFuture = rds->registerTask(taskWithOngoingQueries->getTask(),
                                               taskWithOngoingQueries->getOngoingQueriesFuture(),
                                               RangeDeleterService::TaskPending::kPending);
 
     ASSERT(!completionFuture.isReady());
 
-    // Re-registering the task as non-pending must unblock the range deletion
+    // Re-registering the task as non-pending must unblock the range deletion.
     registerAndCreatePersistentTask(
         opCtx, taskWithOngoingQueries->getTask(), taskWithOngoingQueries->getOngoingQueriesFuture())
         .get(opCtx);
@@ -918,12 +949,12 @@ TEST_F(RangeDeleterServiceTest, WaitForOngoingQueriesInvalidatedOnStepDown) {
     auto completionFuture = rds->registerTask(taskWithOngoingQueries->getTask(),
                                               taskWithOngoingQueries->getOngoingQueriesFuture());
 
-    // Manually trigger disabling of the service
+    // Manually trigger disabling of the service.
     rds->onStepDown();
     try {
         completionFuture.get(opCtx);
     } catch (const ExceptionFor<ErrorCategory::Interruption>&) {
-        // Future must have been set to an interruption error because the service was disabled
+        // Future must have been set to an interruption error because the service was disabled.
     }
 }
 
@@ -946,7 +977,7 @@ TEST_F(RangeDeleterServiceTest, ProcessingFlagIsSetWhenRangeDeletionExecutionSta
         // Add a failpoint to pause the range deletion execution after setting the `ongoing` flag.
         FailPointEnableBlock hangBeforeDoingDeletionFp("hangBeforeDoingDeletion");
 
-        // Mark ongoing queries as drained and check the `ongoing` flag is present
+        // Mark ongoing queries as drained and check the `ongoing` flag is present.
         taskWithOngoingQueries->drainOngoingQueries();
 
         hangBeforeDoingDeletionFp.wait();
@@ -956,7 +987,7 @@ TEST_F(RangeDeleterServiceTest, ProcessingFlagIsSetWhenRangeDeletionExecutionSta
                              /*processingExpected=*/true);
     }
 
-    // Complete the range deletion execution
+    // Complete the range deletion execution.
     completionFuture.get(opCtx);
     ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 }
@@ -1057,13 +1088,13 @@ TEST_F(RangeDeleterServiceTest, RangeDeleterThreadCountHonoredOnStepUp) {
     ASSERT_EQUALS(2, rangeDeleterThreadsCount.load());
 
     // Register non-overlapping tasks
-    // Task 0: [0, 10)
+    // Task 0: [0, 10).
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
 
-    // Task 1: [20, 30) - does NOT overlap with task0
+    // Task 1: [20, 30) - does NOT overlap with task0.
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 20), BSON(kShardKey << 30));
     auto completionFuture1 =
@@ -1071,7 +1102,7 @@ TEST_F(RangeDeleterServiceTest, RangeDeleterThreadCountHonoredOnStepUp) {
 
     ASSERT_EQ(2, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Check that 2 tasks run concurrently
+    // Check that 2 tasks run concurrently.
     {
         FailPointEnableBlock hangBeforeDoingDeletionFp("hangBeforeDoingDeletion");
         task0->drainOngoingQueries();
@@ -1095,7 +1126,7 @@ TEST_F(RangeDeleterServiceTest, RegisterOverlappingTaskWaitsForOlderTask) {
     for (const int workerCount : {1, 2}) {
         unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", workerCount};
 
-        // Register task [0, 10) - this will be the "older" task
+        // Register task [0, 10) - this will be the "older" task.
         auto task0 = createRangeDeletionTaskWithOngoingQueries(
             uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
         auto completionFuture0 = registerAndCreatePersistentTask(
@@ -1103,25 +1134,25 @@ TEST_F(RangeDeleterServiceTest, RegisterOverlappingTaskWaitsForOlderTask) {
         ASSERT_FALSE(completionFuture0.isReady());
         ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-        // Register overlapping task [5, 15) - this should be allowed and wait for task0
+        // Register overlapping task [5, 15) - this should be allowed and wait for task0.
         auto task1 = createRangeDeletionTaskWithOngoingQueries(
             uuidCollA, BSON(kShardKey << 5), BSON(kShardKey << 15));
         auto completionFuture1 = registerAndCreatePersistentTask(
             opCtx, task1->getTask(), task1->getOngoingQueriesFuture());
         ASSERT_FALSE(completionFuture1.isReady());
-        // Both tasks should be registered
+        // Both tasks should be registered.
         ASSERT_EQ(2, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
         // Drain ongoing queries for task1 first - it should NOT complete yet because it's waiting
-        // for the older overlapping task0 to complete
+        // for the older overlapping task0 to complete.
         task1->drainOngoingQueries();
         ASSERT_FALSE(completionFuture1.isReady());
 
-        // Now drain ongoing queries for task0 - this should allow task0 to complete
+        // Now drain ongoing queries for task0 - this should allow task0 to complete.
         task0->drainOngoingQueries();
         completionFuture0.get(opCtx);
 
-        // Now task1 should be able to complete (after task0 finished)
+        // Now task1 should be able to complete (after task0 finished).
         completionFuture1.get(opCtx);
         ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
     }
@@ -1175,19 +1206,19 @@ TEST_F(RangeDeleterServiceTest, RegisterOverlappingTasksNoDeadlock) {
     auto rds = RangeDeleterService::get(opCtx);
 
     // Register multiple overlapping tasks that could potentially deadlock
-    // Task 0: [0, 20)
+    // Task 0: [0, 20).
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 20));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
 
-    // Task 1: [10, 30) - overlaps with task0
+    // Task 1: [10, 30) - overlaps with task0.
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 10), BSON(kShardKey << 30));
     auto completionFuture1 =
         registerAndCreatePersistentTask(opCtx, task1->getTask(), task1->getOngoingQueriesFuture());
 
-    // Task 2: [5, 15) - overlaps with both task0 and task1
+    // Task 2: [5, 15) - overlaps with both task0 and task1.
     auto task2 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 5), BSON(kShardKey << 15));
     auto completionFuture2 =
@@ -1195,12 +1226,12 @@ TEST_F(RangeDeleterServiceTest, RegisterOverlappingTasksNoDeadlock) {
 
     ASSERT_EQ(3, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Drain all ongoing queries - if there's a deadlock this would hang
+    // Drain all ongoing queries - if there's a deadlock this would hang.
     task0->drainOngoingQueries();
     task1->drainOngoingQueries();
     task2->drainOngoingQueries();
 
-    // All tasks should complete without deadlock
+    // All tasks should complete without deadlock.
     completionFuture0.get(opCtx);
     completionFuture1.get(opCtx);
     completionFuture2.get(opCtx);
@@ -1212,13 +1243,13 @@ TEST_F(RangeDeleterServiceTest, NonOverlappingTasksRunConcurrently) {
     auto rds = RangeDeleterService::get(opCtx);
 
     // Register non-overlapping tasks
-    // Task 0: [0, 10)
+    // Task 0: [0, 10).
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
 
-    // Task 1: [20, 30) - does NOT overlap with task0
+    // Task 1: [20, 30) - does NOT overlap with task0.
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 20), BSON(kShardKey << 30));
     auto completionFuture1 =
@@ -1226,15 +1257,15 @@ TEST_F(RangeDeleterServiceTest, NonOverlappingTasksRunConcurrently) {
 
     ASSERT_EQ(2, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Drain task1 first - it should complete independently without waiting for task0
+    // Drain task1 first - it should complete independently without waiting for task0.
     task1->drainOngoingQueries();
     completionFuture1.get(opCtx);
     ASSERT_EQ(1, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Task0 should still be running
+    // Task0 should still be running.
     ASSERT_FALSE(completionFuture0.isReady());
 
-    // Now drain task0
+    // Now drain task0.
     task0->drainOngoingQueries();
     completionFuture0.get(opCtx);
     ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
@@ -1243,13 +1274,13 @@ TEST_F(RangeDeleterServiceTest, NonOverlappingTasksRunConcurrently) {
 TEST_F(RangeDeleterServiceTest, RecoveryWithOverlappingTasksNoDeadlock) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Trigger step-down
+    // Trigger step-down.
     rds->onStepDown();
 
     PersistentTaskStore<RangeDeletionTask> store(NamespaceString::kRangeDeletionNamespace);
 
     // Persist overlapping range deletion tasks to disk
-    // Task 0: [0, 20) with earlier timestamp
+    // Task 0: [0, 20) with earlier timestamp.
     auto task0 = createRangeDeletionTask(uuidCollA,
                                          BSON(kShardKey << 0),
                                          BSON(kShardKey << 20),
@@ -1258,7 +1289,7 @@ TEST_F(RangeDeleterServiceTest, RecoveryWithOverlappingTasksNoDeadlock) {
     task0.setTimestamp(Timestamp(100, 1));
     store.add(opCtx, task0);
 
-    // Task 1: [10, 30) with later timestamp - overlaps with task0
+    // Task 1: [10, 30) with later timestamp - overlaps with task0.
     auto task1 = createRangeDeletionTask(uuidCollA,
                                          BSON(kShardKey << 10),
                                          BSON(kShardKey << 30),
@@ -1267,7 +1298,7 @@ TEST_F(RangeDeleterServiceTest, RecoveryWithOverlappingTasksNoDeadlock) {
     task1.setTimestamp(Timestamp(200, 1));
     store.add(opCtx, task1);
 
-    // Task 2: [5, 15) with latest timestamp - overlaps with both
+    // Task 2: [5, 15) with latest timestamp - overlaps with both.
     auto task2 = createRangeDeletionTask(uuidCollA,
                                          BSON(kShardKey << 5),
                                          BSON(kShardKey << 15),
@@ -1279,10 +1310,10 @@ TEST_F(RangeDeleterServiceTest, RecoveryWithOverlappingTasksNoDeadlock) {
     // Verify tasks were persisted before step-up.
     ASSERT_EQ(3, store.count(opCtx, BSONObj{}));
 
-    // Trigger step-up - this should recover all tasks and they should complete without deadlock
+    // Trigger step-up - this should recover all tasks and they should complete without deadlock.
     simulateStepup(opCtx, kStartingTerm + 1);
 
-    // Wait for all tasks to complete - if there's a deadlock this would hang
+    // Wait for all tasks to complete - if there's a deadlock this would hang.
     auto overlappingFuture = rds->getOverlappingRangeDeletionsFuture(
         uuidCollA, ChunkRange(BSON(kShardKey << 0), BSON(kShardKey << 30)));
     overlappingFuture.get(opCtx);
@@ -1294,12 +1325,12 @@ TEST_F(RangeDeleterServiceTest, RecoveryWithOverlappingTasksNoDeadlock) {
 TEST_F(RangeDeleterServiceTest, OverlappingTasksRegisteredDuringRecoveryWaitForStepUpComplete) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Trigger step-down
+    // Trigger step-down.
     rds->onStepDown();
 
     PersistentTaskStore<RangeDeletionTask> store(NamespaceString::kRangeDeletionNamespace);
 
-    // Persist overlapping tasks to disk - they will be registered during recovery
+    // Persist overlapping tasks to disk - they will be registered during recovery.
     auto task0 = createRangeDeletionTask(uuidCollA,
                                          BSON(kShardKey << 0),
                                          BSON(kShardKey << 10),
@@ -1320,11 +1351,11 @@ TEST_F(RangeDeleterServiceTest, OverlappingTasksRegisteredDuringRecoveryWaitForS
     ASSERT_EQ(2, store.count(opCtx, BSONObj{}));
 
     // Trigger step-up - both tasks should be recovered and wait for step-up to complete
-    // before checking for overlaps
+    // before checking for overlaps.
     simulateStepup(opCtx, kStartingTerm + 1);
 
     // Both tasks should complete without deadlock - step-up completion ensures
-    // all recovery tasks are registered before overlap checks begin
+    // all recovery tasks are registered before overlap checks begin.
     auto overlappingFuture = rds->getOverlappingRangeDeletionsFuture(
         uuidCollA, ChunkRange(BSON(kShardKey << 0), BSON(kShardKey << 15)));
     overlappingFuture.get(opCtx);
@@ -1336,7 +1367,7 @@ TEST_F(RangeDeleterServiceTest, OverlappingTasksRegisteredDuringRecoveryWaitForS
 TEST_F(RangeDeleterServiceTest, OverlappingTasksWithSameTimestampOneWaitsForOther) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Create two overlapping tasks with the SAME timestamp
+    // Create two overlapping tasks with the SAME timestamp.
     auto sameTimestamp = Timestamp(100, 1);
 
     auto rdt0 = createRangeDeletionTask(uuidCollA,
@@ -1399,17 +1430,17 @@ TEST_F(RangeDeleterServiceTest, OverlappingTasksWithSameTimestampOneWaitsForOthe
 TEST_F(RangeDeleterServiceTest, OverlappingTaskWithNoTimestampGetsCurrentTime) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Register task0 first - it will get an auto-generated timestamp
+    // Register task0 first - it will get an auto-generated timestamp.
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
     ASSERT_FALSE(completionFuture0.isReady());
 
-    // Small delay to ensure task1 gets a later timestamp
+    // Small delay to ensure task1 gets a later timestamp.
     sleepmillis(10);
 
-    // Register task1 - it should also get an auto-generated timestamp (later than task0)
+    // Register task1 - it should also get an auto-generated timestamp (later than task0).
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 5), BSON(kShardKey << 15));
     auto completionFuture1 =
@@ -1418,11 +1449,11 @@ TEST_F(RangeDeleterServiceTest, OverlappingTaskWithNoTimestampGetsCurrentTime) {
 
     ASSERT_EQ(2, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 
-    // Drain task1 first - it should wait for task0 since task0 is older
+    // Drain task1 first - it should wait for task0 since task0 is older.
     task1->drainOngoingQueries();
     ASSERT_FALSE(completionFuture1.isReady());
 
-    // Drain task0 - now both can complete
+    // Drain task0 - now both can complete.
     task0->drainOngoingQueries();
     completionFuture0.get(opCtx);
     completionFuture1.get(opCtx);
@@ -1434,13 +1465,13 @@ TEST_F(RangeDeleterServiceTest, MultipleWorkersWorkOnNonOverlappingTasksOnTheSam
     auto rds = RangeDeleterService::get(opCtx);
 
     // Register non-overlapping tasks
-    // Task 0: [0, 10)
+    // Task 0: [0, 10).
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
 
-    // Task 1: [20, 30) - does NOT overlap with task0
+    // Task 1: [20, 30) - does NOT overlap with task0.
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 20), BSON(kShardKey << 30));
     auto completionFuture1 =
@@ -1455,7 +1486,7 @@ TEST_F(RangeDeleterServiceTest, MultipleWorkersWorkOnNonOverlappingTasksOnTheSam
 
         task1->drainOngoingQueries();
 
-        // Change the number of worker threads to 2
+        // Change the number of worker threads to 2.
         unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 2};
 
         hangBeforeDoingDeletionFp.wait(4);
@@ -1475,13 +1506,13 @@ TEST_F(RangeDeleterServiceTest, MultipleWorkersWorkOnNonOverlappingTasksOnDiffer
     auto rds = RangeDeleterService::get(opCtx);
 
     // Register non-overlapping tasks
-    // Task 0: [0, 10)
+    // Task 0: [0, 10).
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
 
-    // Task 1: [20, 30) - does NOT overlap with task0
+    // Task 1: [20, 30) - does NOT overlap with task0.
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollB, BSON(kShardKey << 20), BSON(kShardKey << 30));
     auto completionFuture1 =
@@ -1497,7 +1528,7 @@ TEST_F(RangeDeleterServiceTest, MultipleWorkersWorkOnNonOverlappingTasksOnDiffer
 
         task1->drainOngoingQueries();
 
-        // Change the number of worker threads to 2
+        // Change the number of worker threads to 2.
         unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 2};
 
         hangBeforeDoingDeletionFp.wait(4);
@@ -1517,23 +1548,23 @@ TEST_F(RangeDeleterServiceTest, MultipleWorkersWorkOnNonOverlappingTasksOnDiffer
 TEST_F(RangeDeleterServiceTest, RangeDeletionConcurrencyDoesNotExceedConfiguredLimit) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Set the number of worker threads to 2
+    // Set the number of worker threads to 2.
     unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 2};
 
     // Register non-overlapping tasks
-    // Task 0: [0, 10)
+    // Task 0: [0, 10).
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
 
-    // Task 1: [20, 30) - does NOT overlap with task0
+    // Task 1: [20, 30) - does NOT overlap with task0.
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 20), BSON(kShardKey << 30));
     auto completionFuture1 =
         registerAndCreatePersistentTask(opCtx, task1->getTask(), task1->getOngoingQueriesFuture());
 
-    // Task 2: [40, 50) - does NOT overlap with any other task
+    // Task 2: [40, 50) - does NOT overlap with any other task.
     auto task2 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 40), BSON(kShardKey << 50));
     auto completionFuture2 =
@@ -1543,7 +1574,7 @@ TEST_F(RangeDeleterServiceTest, RangeDeletionConcurrencyDoesNotExceedConfiguredL
 
     {
         FailPointEnableBlock hangBeforeDoingDeletionFp("hangBeforeDoingDeletion");
-        // Drain the 2 tasks and hang before deletion
+        // Drain the 2 tasks and hang before deletion.
         task0->drainOngoingQueries();
         task1->drainOngoingQueries();
 
@@ -1554,9 +1585,9 @@ TEST_F(RangeDeleterServiceTest, RangeDeletionConcurrencyDoesNotExceedConfiguredL
 
         FailPointEnableBlock rangeDeleterWaitingForWorkerCapacityFp(
             "rangeDeleterWaitingForWorkerCapacity");
-        // Drain the third task
+        // Drain the third task.
         task2->drainOngoingQueries();
-        // Check that the dispatcher is waiting for worker to be available
+        // Check that the dispatcher is waiting for worker to be available.
         rangeDeleterWaitingForWorkerCapacityFp.wait();
         verifyProcessingFlag(opCtx, uuidCollA, task2->getTask().getRange(), false);
     }
@@ -1568,27 +1599,82 @@ TEST_F(RangeDeleterServiceTest, RangeDeletionConcurrencyDoesNotExceedConfiguredL
     ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
 }
 
-TEST_F(RangeDeleterServiceTest,
-       IncreasingTheRangeDeleterThreadCountCorrectlyAdjustsConcurrencyCap) {
+TEST_F(RangeDeleterServiceTest, ReadyQueueSizeCountsAllTasksWaitingForWorkerCapacity) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Set the number of worker threads to 2
-    unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 2};
+    // With a single worker, only one task can be processed at a time.
+    unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 1};
 
-    // Register non-overlapping tasks
-    // Task 0: [0, 10)
+    // Register non-overlapping tasks.
+    // Task 0: [0, 10).
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
 
-    // Task 1: [20, 30) - does NOT overlap with task0
+    // Task 1: [20, 30) - does NOT overlap with task0.
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 20), BSON(kShardKey << 30));
     auto completionFuture1 =
         registerAndCreatePersistentTask(opCtx, task1->getTask(), task1->getOngoingQueriesFuture());
 
-    // Task 2: [40, 50) - does NOT overlap with any other task
+    // Task 2: [40, 50) - does NOT overlap with any other task.
+    auto task2 = createRangeDeletionTaskWithOngoingQueries(
+        uuidCollA, BSON(kShardKey << 40), BSON(kShardKey << 50));
+    auto completionFuture2 =
+        registerAndCreatePersistentTask(opCtx, task2->getTask(), task2->getOngoingQueriesFuture());
+
+    ASSERT_EQ(3, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
+    // No task has drained its ongoing queries yet, so none is ready.
+    ASSERT_EQ(0, getReadyQueueSizeFromServerStatus(opCtx));
+
+    {
+        FailPointEnableBlock hangBeforeDoingDeletionFp("hangBeforeDoingDeletion");
+        // The only worker takes task 0 and hangs before deleting.
+        task0->drainOngoingQueries();
+        hangBeforeDoingDeletionFp.wait(2);
+        ASSERT_EQ(0, getReadyQueueSizeFromServerStatus(opCtx));
+
+        // Tasks 1 and 2 become ready while the only worker is busy, so both stay queued.
+        task1->drainOngoingQueries();
+        task2->drainOngoingQueries();
+
+        const auto deadline = Date_t::now() + Seconds(30);
+        while (getReadyQueueSizeFromServerStatus(opCtx) != 2 && Date_t::now() < deadline) {
+            sleepmillis(10);
+        }
+        ASSERT_EQ(2, getReadyQueueSizeFromServerStatus(opCtx));
+    }
+
+    completionFuture0.get(opCtx);
+    completionFuture1.get(opCtx);
+    completionFuture2.get(opCtx);
+
+    ASSERT_EQ(0, rds->getNumRangeDeletionTasksForCollection(uuidCollA));
+    ASSERT_EQ(0, getReadyQueueSizeFromServerStatus(opCtx));
+}
+
+TEST_F(RangeDeleterServiceTest,
+       IncreasingTheRangeDeleterThreadCountCorrectlyAdjustsConcurrencyCap) {
+    auto rds = RangeDeleterService::get(opCtx);
+
+    // Set the number of worker threads to 2.
+    unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 2};
+
+    // Register non-overlapping tasks.
+    // Task 0: [0, 10).
+    auto task0 = createRangeDeletionTaskWithOngoingQueries(
+        uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
+    auto completionFuture0 =
+        registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
+
+    // Task 1: [20, 30) - does NOT overlap with task0.
+    auto task1 = createRangeDeletionTaskWithOngoingQueries(
+        uuidCollA, BSON(kShardKey << 20), BSON(kShardKey << 30));
+    auto completionFuture1 =
+        registerAndCreatePersistentTask(opCtx, task1->getTask(), task1->getOngoingQueriesFuture());
+
+    // Task 2: [40, 50) - does NOT overlap with any other task.
     auto task2 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 40), BSON(kShardKey << 50));
     auto completionFuture2 =
@@ -1598,7 +1684,7 @@ TEST_F(RangeDeleterServiceTest,
 
     {
         FailPointEnableBlock hangBeforeDoingDeletionFp("hangBeforeDoingDeletion");
-        // Drain the 2 tasks and hang before deletion
+        // Drain the 2 tasks and hang before deletion.
         task0->drainOngoingQueries();
         task1->drainOngoingQueries();
 
@@ -1609,13 +1695,13 @@ TEST_F(RangeDeleterServiceTest,
 
         FailPointEnableBlock rangeDeleterWaitingForWorkerCapacityFp(
             "rangeDeleterWaitingForWorkerCapacity");
-        // Drain the third task
+        // Drain the third task.
         task2->drainOngoingQueries();
-        // Check that the dispatcher is waiting for worker to be available
+        // Check that the dispatcher is waiting for worker to be available.
         rangeDeleterWaitingForWorkerCapacityFp.wait();
         verifyProcessingFlag(opCtx, uuidCollA, task2->getTask().getRange(), false);
 
-        // Change the number of worker threads to 3
+        // Change the number of worker threads to 3.
         unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 3};
 
         hangBeforeDoingDeletionFp.wait(6);
@@ -1633,17 +1719,17 @@ TEST_F(RangeDeleterServiceTest,
        DecreasingTheRangeDeleterThreadCountCorrectlyAdjustsConcurrencyCap) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Set the number of worker threads to 2
+    // Set the number of worker threads to 2.
     unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 2};
 
-    // Register non-overlapping tasks
-    // Task 0: [0, 10)
+    // Register non-overlapping tasks.
+    // Task 0: [0, 10).
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
 
-    // Task 1: [20, 30) - does NOT overlap with task0
+    // Task 1: [20, 30) - does NOT overlap with task0.
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 20), BSON(kShardKey << 30));
     auto completionFuture1 =
@@ -1653,20 +1739,21 @@ TEST_F(RangeDeleterServiceTest,
 
     {
         FailPointEnableBlock hangBeforeDoingDeletionFp("hangBeforeDoingDeletion");
-        // Drain the one of the tasks and hang before deletion
+        // Drain the one of the tasks and hang before deletion.
         task0->drainOngoingQueries();
 
         hangBeforeDoingDeletionFp.wait(2);
 
         verifyProcessingFlag(opCtx, uuidCollA, task0->getTask().getRange(), true);
 
-        // Change the number of worker threads to 1
+        // Change the number of worker threads to 1.
         unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 1};
+        ASSERT_EQ(1, getMaxThreadsFromServerStatus(opCtx));
 
         FailPointEnableBlock rangeDeleterWaitingForWorkerCapacityFp(
             "rangeDeleterWaitingForWorkerCapacity");
         task1->drainOngoingQueries();
-        // Check that the dispatcher is waiting for worker to be available
+        // Check that the dispatcher is waiting for worker to be available.
         rangeDeleterWaitingForWorkerCapacityFp.wait();
         verifyProcessingFlag(opCtx, uuidCollA, task1->getTask().getRange(), false);
     }
@@ -1680,17 +1767,17 @@ TEST_F(RangeDeleterServiceTest,
 TEST_F(RangeDeleterServiceTest, StepDownKillsAllWorkers) {
     auto rds = RangeDeleterService::get(opCtx);
 
-    // Set the number of worker threads to 2
+    // Set the number of worker threads to 2.
     unittest::ServerParameterGuard threadCount{"rangeDeleterThreadsCount", 2};
 
-    // Register non-overlapping tasks
-    // Task 0: [0, 10)
+    // Register non-overlapping tasks.
+    // Task 0: [0, 10).
     auto task0 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 0), BSON(kShardKey << 10));
     auto completionFuture0 =
         registerAndCreatePersistentTask(opCtx, task0->getTask(), task0->getOngoingQueriesFuture());
 
-    // Task 1: [20, 30) - does NOT overlap with task0
+    // Task 1: [20, 30) - does NOT overlap with task0.
     auto task1 = createRangeDeletionTaskWithOngoingQueries(
         uuidCollA, BSON(kShardKey << 20), BSON(kShardKey << 30));
     auto completionFuture1 =

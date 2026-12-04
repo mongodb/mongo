@@ -3,15 +3,18 @@
 
 #pragma once
 
+#include "mongo/base/status_with.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/operation_context_group.h"
+#include "mongo/db/s/concurrency_limited_queue.h"
 #include "mongo/db/s/range_deletion_task_gen.h"
 #include "mongo/executor/task_executor.h"
 #include "mongo/util/concurrency/thread_pool.h"
 #include "mongo/util/modules.h"
 
-#include <queue>
 #include <string_view>
+
+#include <boost/optional/optional.hpp>
 
 namespace mongo {
 
@@ -43,8 +46,20 @@ public:
      */
     void updateWorkerThreadCount();
 
+    /**
+     * Return the size of the ready queue.
+     */
+    long long getReadyQueueSize();
+
 private:
     enum State { kInitializing, kRunning, kStopped };
+
+    using Admitted = ConcurrencyLimitedQueue<RangeDeletionTask>::Admitted;
+
+    /*
+     * Pushes an admitted task back to the front of the ready queue and releases its slot.
+     */
+    void _requeueAdmittedTask(Admitted admitted);
 
     /*
      * Return true if this processor have been shutted down
@@ -56,20 +71,9 @@ private:
     bool _isStateTransitionValid(State oldState, State newState) const;
 
     /*
-     * Releases one in-flight slot and wakes the dispatcher. Called when
-     * _processRangeDeletion returns, including completion, reschedule, stepdown, and throws.
-     */
-    void _dropInFlightTask();
-
-    /*
      * Code executed by the dispatcher thread
      */
     void _dispatchRangeDeletions();
-
-    /*
-     * Pops the front of the ready queue and counts the task as in flight.
-     */
-    RangeDeletionTask _peekFrontAndAddToInFlight();
 
     /*
      * Code executed by the worker threads.
@@ -93,25 +97,12 @@ private:
 
     State _state{kInitializing};
 
-    /*
-     * Condition variable notified when:
-     * - A new range deletion is scheduled (the queue size has increased by one)
-     * - An inflight task has been dropped
-     * - The rangeDeleterThreadsCount server parameter has been changed
-     */
-    stdx::condition_variable _condVar;
-
-    /* Queue containing scheduled range deletions */
-    std::queue<RangeDeletionTask> _queue;
-
+    ConcurrencyLimitedQueue<RangeDeletionTask> _queue;
     /*
      * Operation contexts of the dispatcher and the workers, so shutdown can interrupt them
      * together.
      */
     OperationContextGroup _opCtxGroup;
-
-    /* Counter that keeps track of how many tasks are currently in-flight*/
-    size_t _inflightCounter{0};
 
     SharedPromise<void> _beginProcessingSignal;
 

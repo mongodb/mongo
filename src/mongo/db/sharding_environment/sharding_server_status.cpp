@@ -151,6 +151,17 @@ public:
             }();
             result.appendNumber("rangeDeleterTasks", nRangeDeletions);
 
+            result.appendNumber("rangeDeleterMaxThreads", rangeDeleterThreadsCount.load());
+
+            auto nReadyTasks = [&]() {
+                try {
+                    return RangeDeleterService::get(opCtx)->getReadyQueueSize();
+                } catch (const ExceptionFor<ErrorCodes::NotYetInitialized>&) {
+                    return 0LL;
+                }
+            }();
+            result.appendNumber("rangeDeleterReadyQueueSize", nReadyTasks);
+
             auto configServerInShardCache = grid->shardRegistry()->cachedClusterHasConfigShard();
             result.appendBool("configServerInShardCache", configServerInShardCache.value_or(false));
         }

@@ -597,6 +597,7 @@ data_movement:
     - src/mongo/s/request_types/migration_secondary_throttle*
     - src/mongo/s/request_types/cleanup_orphaned.idl
     - src/mongo/s/migration_blocking_operation/migration_blocking_operation*
+    - src/mongo/db/s/*concurrency_limited_queue*
 
     # jumbo flag
     # TODO SERVER-105531: consider restructuring the sharding catalog manager

@@ -1356,6 +1356,13 @@ mongo_cc_library(
 )
 
 mongo_cc_unit_test(
+    name = "concurrency_limited_queue_test",
+    srcs = ["concurrency_limited_queue_test.cpp"],
+    tags = ["mongo_unittest_eighth_group"],
+    deps = ["//src/mongo/db:service_context_test_fixture"],
+)
+
+mongo_cc_unit_test(
     name = "end_of_transaction_metadata_bm_util_test",
     srcs = ["end_of_transaction_metadata_bm_util_test.cpp"],
     tags = ["mongo_unittest_second_group"],

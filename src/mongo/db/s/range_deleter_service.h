@@ -181,6 +181,8 @@ public:
      */
     [[MONGO_MOD_NEEDS_REPLACEMENT]] long long totalNumOfRegisteredTasks();
 
+    long long getReadyQueueSize();
+
     /* Returns a future which is fulfilled when the service is initialized for the current term. */
     SemiFuture<void> getTermInitializationFuture();
 

@@ -84,16 +84,6 @@ void ensureSet(WithLock, boost::optional<SharedPromise<void>>& promise) {
 
 }  // namespace
 
-void RangeDeleterService::updateWorkerThreadCount(int numThreads) {
-    auto lock = _acquireMutexUnconditionally();
-    ShardingStatistics::get(getGlobalServiceContext()).rangeDeleterMaxThreads.store(numThreads);
-
-    if (_state == kDown) {
-        return;
-    }
-    _readyRangeDeletionsProcessorPtr->updateWorkerThreadCount();
-}
-
 const ReplicaSetAwareServiceRegistry::Registerer<RangeDeleterService>
     rangeDeleterServiceRegistryRegisterer("RangeDeleterService",
                                           {"ShardingInitializationMongoDRegistry"});
@@ -119,9 +109,6 @@ void RangeDeleterService::onStartup(OperationContext* opCtx) {
             updateWorkerThreadCount(numThreads);
             return Status::OK();
         });
-
-    ShardingStatistics::get(opCtx->getServiceContext())
-        .rangeDeleterMaxThreads.store(rangeDeleterThreadsCount.load());
 }
 
 void RangeDeleterService::onStepUpBegin(OperationContext* opCtx, long long term) {
@@ -349,6 +336,20 @@ BSONObj RangeDeleterService::dumpState() {
 long long RangeDeleterService::totalNumOfRegisteredTasks() {
     auto lock = _acquireMutexFailIfServiceNotUp();
     return _rangeDeletionTasks.getTaskCount();
+}
+
+void RangeDeleterService::updateWorkerThreadCount(int numThreads) {
+    auto lock = _acquireMutexUnconditionally();
+
+    if (_state == kDown) {
+        return;
+    }
+    _readyRangeDeletionsProcessorPtr->updateWorkerThreadCount();
+}
+
+long long RangeDeleterService::getReadyQueueSize() {
+    auto lock = _acquireMutexFailIfServiceNotUp();
+    return _readyRangeDeletionsProcessorPtr->getReadyQueueSize();
 }
 
 SemiFuture<void> RangeDeleterService::getTermInitializationFuture() {
