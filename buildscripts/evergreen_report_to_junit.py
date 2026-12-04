@@ -8,8 +8,18 @@ USAGE
 import argparse
 import datetime
 import json
+import re
 import sys
 from xml.sax.saxutils import quoteattr
+
+# Resmoke reports fixture setup, teardown and abort as tests named
+# "{job_name}_fixture_{phase}". These will be duplicates across execution tasks for
+# the same resmoke suite, and are not quarantinable.
+_FIXTURE_TEST_RE = re.compile(r"^job\d+_fixture_(setup|teardown|abort)(_\d+)?$")
+
+
+def is_fixture_result(row: dict) -> bool:
+    return bool(_FIXTURE_TEST_RE.match(row.get("test_file") or ""))
 
 
 def iso(ts):
@@ -28,7 +38,7 @@ def convert(report, suite):
 
 
 def convert_suite(rows, suite):
-    indexed = enumerate(rows)
+    indexed = ((i, r) for i, r in enumerate(rows) if not is_fixture_result(r))
     results = [r for _, r in sorted(indexed, key=lambda p: (p[1].get("start") or 0, p[0]))]
     cases = []
     for r in results:
