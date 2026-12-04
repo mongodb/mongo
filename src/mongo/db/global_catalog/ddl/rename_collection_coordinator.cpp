@@ -671,8 +671,6 @@ ExecutorFuture<void> RenameCollectionCoordinator::_runImpl(
 
                     const auto optTargetCollType =
                         sharding_ddl_util::getCollectionFromConfigServer(opCtx, toNss);
-                    _doc.setTargetUUID(getCollectionUUID(
-                        opCtx, toNss, optTargetCollType, /*throwOnNotFound=*/false));
 
                     checkDatabaseRestrictions(opCtx, fromNss, optSourceCollType, toNss);
 
@@ -705,8 +703,9 @@ ExecutorFuture<void> RenameCollectionCoordinator::_runImpl(
                             criticalSectionReason,
                             ShardingCatalogClient::writeConcernLocalHavingUpstreamWaiter());
 
-                        if (CollectionCatalog::get(opCtx)->lookupCollectionByNamespace(opCtx,
-                                                                                       toNss)) {
+                        _doc.setTargetUUID(getCollectionUUID(
+                            opCtx, toNss, optTargetCollType, /*throwOnNotFound=*/false));
+                        if (_doc.getTargetUUID()) {
                             // Release the critical section because the untracked target collection
                             // already exists, hence no risk of concurrent `createCollection`
                             criticalSection->releaseRecoverableCriticalSection(
@@ -716,6 +715,8 @@ ExecutorFuture<void> RenameCollectionCoordinator::_runImpl(
                                 ShardingCatalogClient::writeConcernLocalHavingUpstreamWaiter(),
                                 ShardingRecoveryService::NoCustomAction());
                         }
+                    } else {
+                        _doc.setTargetUUID(optTargetCollType->getUuid());
                     }
                     const auto isSourceUnsharded =
                         !optSourceCollType || optSourceCollType->getUnsplittable();
