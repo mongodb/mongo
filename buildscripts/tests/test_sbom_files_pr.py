@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for buildscripts/sbom/sbom_files_pr.py."""
 
+import json
 import unittest
 from unittest import mock
 
@@ -137,56 +138,90 @@ class TestRequestSsdlcReview(unittest.TestCase):
 
 
 class TestNormalizeForDiff(unittest.TestCase):
-    """normalize_for_diff() must treat CycloneDX's run-to-run nondeterminism (array order,
-    Endor Labs tool version bumps, metadata.timestamp) as equivalent, while still detecting
-    real content changes.
+    """normalize_for_diff() must only register changes that matter: component additions and
+    removals, and changes to version, purl, cpe, scope, or internal:team_responsible. Anything
+    else in the SBOM JSON is noise.
     """
 
+    @staticmethod
+    def _sbom(**component_fields):
+        component = {"bom-ref": "pkg:a@1.0", "name": "a", "version": "1.0"}
+        component.update(component_fields)
+        return json.dumps({"components": [component]})
+
+    def _norm(self, content):
+        return sbom_files_pr.normalize_for_diff("sbom.json", content)
+
     def test_reordered_arrays_are_equivalent(self):
-        # evidence.occurrences (and any other array) carries no order meaning per the
-        # CycloneDX spec, so a pure reorder must not register as a change.
-        original = """{"components": [{"bom-ref": "pkg:a", "evidence": {"occurrences": [
-            {"location": "src/mongo/shell/linenoise.h"},
-            {"location": "src/mongo/shell/linenoise.cpp"}
-        ]}}]}"""
-        reordered = """{"components": [{"bom-ref": "pkg:a", "evidence": {"occurrences": [
-            {"location": "src/mongo/shell/linenoise.cpp"},
-            {"location": "src/mongo/shell/linenoise.h"}
-        ]}}]}"""
-        self.assertEqual(
-            sbom_files_pr.normalize_for_diff("sbom.json", original),
-            sbom_files_pr.normalize_for_diff("sbom.json", reordered),
-        )
+        a = {
+            "bom-ref": "pkg:a",
+            "properties": [
+                {"name": "internal:team_responsible", "value": "X"},
+                {"name": "other", "value": "1"},
+            ],
+        }
+        b = {"bom-ref": "pkg:b"}
+        original = json.dumps({"components": [a, b]})
+        reordered = json.dumps({"components": [b, {**a, "properties": a["properties"][::-1]}]})
+        self.assertEqual(self._norm(original), self._norm(reordered))
 
-    def test_endor_tool_version_bump_is_equivalent(self):
-        original = '{"metadata": {"tools": [{"name": "Endor Labs Inc", "version": "v1.7.1177"}]}}'
-        bumped = '{"metadata": {"tools": [{"name": "Endor Labs Inc", "version": "v1.7.1184"}]}}'
-        self.assertEqual(
-            sbom_files_pr.normalize_for_diff("sbom.json", original),
-            sbom_files_pr.normalize_for_diff("sbom.json", bumped),
-        )
+    def test_metadata_changes_are_ignored(self):
+        original = '{"metadata": {"timestamp": "2026-09-11", "tools": [{"version": "1"}]}}'
+        bumped = '{"metadata": {"timestamp": "2026-09-14", "tools": [{"version": "2"}]}}'
+        self.assertEqual(self._norm(original), self._norm(bumped))
 
-    def test_timestamp_bump_is_equivalent(self):
-        original = '{"metadata": {"timestamp": "2026-09-11T08:00:00Z"}}'
-        bumped = '{"metadata": {"timestamp": "2026-09-14T08:00:00Z"}}'
-        self.assertEqual(
-            sbom_files_pr.normalize_for_diff("sbom.json", original),
-            sbom_files_pr.normalize_for_diff("sbom.json", bumped),
+    def test_irrelevant_component_fields_are_ignored(self):
+        original = self._sbom(
+            licenses=[{"license": {"id": "MIT"}}],
+            evidence={"occurrences": [{"location": "x"}]},
+            properties=[{"name": "internal:other", "value": "1"}],
         )
+        changed = self._sbom(
+            licenses=[{"license": {"id": "Apache-2.0"}}],
+            evidence={"occurrences": [{"location": "y"}]},
+            properties=[{"name": "internal:other", "value": "2"}],
+            description="new",
+        )
+        self.assertEqual(self._norm(original), self._norm(changed))
 
-    def test_real_component_change_is_detected(self):
-        original = '{"components": [{"bom-ref": "pkg:a", "version": "1.0"}]}'
-        changed = '{"components": [{"bom-ref": "pkg:a", "version": "2.0"}]}'
+    def test_dependencies_changes_are_ignored(self):
+        original = '{"components": [], "dependencies": [{"ref": "a"}]}'
+        changed = '{"components": [], "dependencies": [{"ref": "b"}]}'
+        self.assertEqual(self._norm(original), self._norm(changed))
+
+    def test_relevant_component_field_changes_are_detected(self):
+        base = self._sbom(purl="pkg:a@1.0", cpe="cpe:a", scope="required")
+        for field, value in [
+            ("version", "2.0"),
+            ("purl", "pkg:a@2.0"),
+            ("cpe", "cpe:b"),
+            ("scope", "optional"),
+        ]:
+            with self.subTest(field=field):
+                changed = self._sbom(purl="pkg:a@1.0", cpe="cpe:a", scope="required")
+                changed = json.loads(changed)
+                changed["components"][0][field] = value
+                self.assertNotEqual(self._norm(base), self._norm(json.dumps(changed)))
+
+    def test_team_responsible_change_is_detected(self):
+        prop = lambda v: [{"name": "internal:team_responsible", "value": v}]  # noqa: E731
         self.assertNotEqual(
-            sbom_files_pr.normalize_for_diff("sbom.json", original),
-            sbom_files_pr.normalize_for_diff("sbom.json", changed),
+            self._norm(self._sbom(properties=prop("Team A"))),
+            self._norm(self._sbom(properties=prop("Team B"))),
         )
+        self.assertNotEqual(
+            self._norm(self._sbom()),
+            self._norm(self._sbom(properties=prop("Team A"))),
+        )
+
+    def test_component_added_or_removed_is_detected(self):
+        one = '{"components": [{"bom-ref": "pkg:a"}]}'
+        two = '{"components": [{"bom-ref": "pkg:a"}, {"bom-ref": "pkg:b"}]}'
+        self.assertNotEqual(self._norm(one), self._norm(two))
+        self.assertNotEqual(self._norm(two), self._norm(one))
 
     def test_new_file_placeholder_differs_from_real_content(self):
-        self.assertNotEqual(
-            sbom_files_pr.normalize_for_diff("sbom.json", ""),
-            sbom_files_pr.normalize_for_diff("sbom.json", '{"components": []}'),
-        )
+        self.assertNotEqual(self._norm(""), self._norm('{"components": []}'))
 
     def test_non_json_file_falls_back_to_whitespace_insensitive_text_compare(self):
         self.assertEqual(
@@ -200,10 +235,7 @@ class TestNormalizeForDiff(unittest.TestCase):
 
     def test_invalid_json_falls_back_to_text_compare(self):
         # Shouldn't happen for real SBOM files, but must not raise.
-        self.assertEqual(
-            sbom_files_pr.normalize_for_diff("sbom.json", "not json"),
-            sbom_files_pr.normalize_for_diff("sbom.json", "not json"),
-        )
+        self.assertEqual(self._norm("not json"), self._norm("not json"))
 
 
 if __name__ == "__main__":
