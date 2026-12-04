@@ -2405,6 +2405,19 @@ DbResponse receivedCommands(HandleRequest::ExecutionContext& execContext) {
         appendClusterAndOperationTime(
             opCtx, &extraFieldsBuilder, &metadataBob, LogicalTime::kUninitialized);
 
+#ifdef MONGO_CONFIG_STREAMS
+        if (auto&& cmd = execContext.getCommand())
+            appendErrorLabelsAndTopologyVersion(opCtx,
+                                                &extraFieldsBuilder,
+                                                {},
+                                                cmd->getName(),
+                                                status.code(),
+                                                {},
+                                                execContext.isInternalClient(),
+                                                {},
+                                                {});
+#endif
+
         auto replyBuilder = execContext.getReplyBuilder();
         generateErrorResponse(
             opCtx, replyBuilder, status, metadataBob.obj(), extraFieldsBuilder.obj());
