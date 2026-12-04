@@ -817,6 +817,9 @@ void ReplicationCoordinatorImpl::_startInitialSync(
 
 void ReplicationCoordinatorImpl::_initialSyncerCompletionFunction(
     const StatusWith<OpTimeAndWallTime>& opTimeStatus) {
+    const bool shouldFallbackToLogical = opTimeStatus == ErrorCodes::InvalidSyncSource ||
+        // FCBIS could not open a backup cursor on the sync source.
+        opTimeStatus.getStatus().code() == 5973001;
     {
         LockGuard lock(_mutex);
         if (opTimeStatus == ErrorCodes::CallbackCanceled) {
@@ -829,7 +832,7 @@ void ReplicationCoordinatorImpl::_initialSyncerCompletionFunction(
                       "Initial Sync failed during shutdown",
                       "error"_attr = opTimeStatus.getStatus());
                 return;
-            } else if (opTimeStatus == ErrorCodes::InvalidSyncSource &&
+            } else if (shouldFallbackToLogical &&
                        _initialSyncer->getInitialSyncMethod() != "logical") {
                 LOGV2(5780600,
                       "Falling back to logical initial sync",
