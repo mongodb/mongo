@@ -177,13 +177,6 @@ protected:
         return b().makeVariable(_env->registerSlot(tag, val, /*owned=*/true, &_slotIdGenerator));
     }
 
-    static sbe::value::TagValueOwned arraySetOf(int32_t n) {
-        auto set = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet());
-        sbe::value::getArraySetView(set.value())
-            ->push_back(sbe::value::TagValueOwned::numberInt32(n));
-        return set;
-    }
-
     SbExpr slot(const BSONObj& obj) {
         return slot(sbe::value::TagValueOwned::fromRaw(makeValue(obj)));
     }
@@ -212,33 +205,39 @@ protected:
         return vm.run(&code);
     }
 
-    void run(std::vector<Case> cases) {
-        for (auto& c : cases) {
-            auto call = c.call().extractABT();
-            auto read = readFieldThroughMakeObj(call, c.field);
-            ASSERT_EQ(read.has_value(), c.expect == Expect::kReads) << c.name;
-            if (!read) {
+    void run(std::vector<Case> cases, bool legacySets = false) {
+        for (auto fn : {sbe::EFn::kMakeObj, sbe::EFn::kMakeBsonObj}) {
+            if (legacySets && fn == sbe::EFn::kMakeBsonObj) {
                 continue;
             }
-            ASSERT_TRUE(isExprCheapToRepeat(*read)) << c.name;
+            _makeObjFn = fn;
+            for (auto& c : cases) {
+                auto call = c.call().extractABT();
+                auto read = readFieldThroughMakeObj(call, c.field);
+                ASSERT_EQ(read.has_value(), c.expect == Expect::kReads) << c.name;
+                if (!read) {
+                    continue;
+                }
+                ASSERT_TRUE(isExprCheapToRepeat(*read)) << c.name;
 
-            auto expected = toBson(evaluate(getField(SbExpr{abt::ABT{call}}, c.field)));
-            auto actual = toBson(evaluate(SbExpr{std::move(*read)}));
-            ASSERT_TRUE(expected.binaryEqual(actual))
-                << c.name << ": expected " << expected << ", got " << actual;
+                auto expected = toBson(evaluate(getField(SbExpr{abt::ABT{call}}, c.field)));
+                auto actual = toBson(evaluate(SbExpr{std::move(*read)}));
+                ASSERT_TRUE(expected.binaryEqual(actual))
+                    << c.name << ": expected " << expected << ", got " << actual;
+            }
         }
     }
 
     SbExpr makeObj(std::unique_ptr<MakeObjSpec> s, SbExpr input) {
-        return b().makeFunction(sbe::EFn::kMakeObj, spec(std::move(s)), std::move(input));
+        return b().makeFunction(_makeObjFn, spec(std::move(s)), std::move(input));
     }
 
     SbExpr makeObj(std::unique_ptr<MakeObjSpec> s, SbExpr input, SbExpr arg) {
-        return b().makeFunction(
-            sbe::EFn::kMakeObj, spec(std::move(s)), std::move(input), std::move(arg));
+        return b().makeFunction(_makeObjFn, spec(std::move(s)), std::move(input), std::move(arg));
     }
 
     const BSONObj doc = BSON("a" << 1 << "b" << BSON_ARRAY(1 << 2));
+    sbe::EFn _makeObjFn = sbe::EFn::kMakeObj;
 };
 
 TEST_F(SbBlueprintReadFieldThroughMakeObjTest, KeptAndDroppedFields) {
@@ -332,45 +331,69 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetAndAddedFields) {
     });
 }
 
-TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetValues) {
-    // This test deliberately serializes legacy ArraySet values to compare the results.
-    unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", false);
-    // makeObj() stores values unchanged, so a set stays a set.
+TEST_F(SbBlueprintReadFieldThroughMakeObjTest, ArrayValues) {
     run({
-        {"set-valued argument",
+        {"array-valued argument",
          [&] {
-             return makeObj(
-                 makeSpec(Scope::kOpen, {"c"}, acts(SetArg{0})), slot(doc), slot(arraySetOf(1)));
+             return makeObj(makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::SetArg{0})),
+                            slot(doc),
+                            slot(BSON_ARRAY(1 << BSON("a" << 2))));
          },
          "c",
          Expect::kReads},
-        {"kept set field of an SBE object",
+        {"kept array field of an SBE object",
          [&] {
+             auto array = sbe::value::TagValueOwned::array();
+             sbe::value::getArrayView(array.value())
+                 ->push_back(sbe::value::TagValueOwned::numberInt32(1));
              auto obj = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewObject());
-             sbe::value::getObjectView(obj.value())->push_back("a", arraySetOf(1));
-             return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(Keep{})), slot(std::move(obj)));
+             sbe::value::getObjectView(obj.value())->push_back("a", std::move(array));
+             return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::Keep{})),
+                            slot(std::move(obj)));
          },
          "a",
          Expect::kReads},
     });
 }
 
+TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetValues) {
+    // Legacy makeObj() preserves ArraySet values. makeBsonObj() cannot be rewritten in this mode.
+    unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", false);
+    auto arraySetOf = [](int32_t n) {
+        auto set = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet());
+        sbe::value::getArraySetView(set.value())
+            ->push_back(sbe::value::TagValueOwned::numberInt32(n));
+        return set;
+    };
+    run(
+        {
+            {"set-valued argument",
+             [&] {
+                 return makeObj(makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::SetArg{0})),
+                                slot(doc),
+                                slot(arraySetOf(1)));
+             },
+             "c",
+             Expect::kReads},
+            {"kept set field of an SBE object",
+             [&] {
+                 auto obj = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewObject());
+                 sbe::value::getObjectView(obj.value())->push_back("a", arraySetOf(1));
+                 return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(MakeObjSpec::Keep{})),
+                                slot(std::move(obj)));
+             },
+             "a",
+             Expect::kReads},
+        },
+        true);
+}
+
 // The helper gives up on anything it would have to evaluate or interpret itself to read the field:
 // LambdaArg actions, which run a lambda over the input's field; nested MakeObj actions, which build
-// a sub-object from it; makeBsonObj() calls, which convert what they store to BSON; and calls that
-// aren't makeObj() at all. A rewrite then leaves getField() of the call as it is.
+// a sub-object from it; and calls that aren't object builders at all.
+// A rewrite then leaves getField() of the call as it is.
 TEST_F(SbBlueprintReadFieldThroughMakeObjTest, CallsThatAreNotRead) {
     run({
-        // makeBsonObj() converts what it stores to BSON, which turns a set into an array.
-        {"makeBsonObj() call",
-         [&] {
-             return b().makeFunction(sbe::EFn::kMakeBsonObj,
-                                     spec(makeSpec(Scope::kOpen, {"c"}, acts(SetArg{0}))),
-                                     slot(doc),
-                                     slot(arraySetOf(1)));
-         },
-         "c",
-         Expect::kDeclines},
         {"lambda field",
          [&] {
              auto frameId = _state->frameId();
@@ -394,6 +417,15 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, CallsThatAreNotRead) {
          "a",
          Expect::kDeclines},
     });
+}
+
+TEST_F(SbBlueprintReadFieldThroughMakeObjTest, DeclinesBsonWithoutArraySetExpressions) {
+    unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", false);
+    _makeObjFn = sbe::EFn::kMakeBsonObj;
+    auto call =
+        makeObj(makeSpec(Scope::kOpen, {"c"}, acts(MakeObjSpec::SetArg{0})), slot(doc), slot(1))
+            .extractABT();
+    ASSERT_FALSE(readFieldThroughMakeObj(call, "c"));
 }
 
 class SbBlueprintMakeObjRewriteTest : public SbBlueprintReadFieldThroughMakeObjTest {

@@ -91,9 +91,7 @@ struct ChainSpec {
 
 auto valueDomain() {
     auto document = fuzztest::VectorOf(sbe::nodeSpecDomain()).WithMaxSize(kMaxValueNodes);
-    // ArraySets can change iteration order when copied, which becomes array order in BSON.
-    // Exclude them until comparison can handle sets without ignoring array or object field order.
-    // TODO SERVER-139018: Revisit this restriction once ArraySets are eliminated.
+    // Exclude ArraySets: they cannot appear in a serialized output.
     return fuzztest::VariantOf(sbe::scalarSpecDomain(),
                                fuzztest::StructOf<ObjectValue>(document,
                                                                fuzztest::Arbitrary<bool>(),
@@ -300,7 +298,7 @@ void MakeObjFieldReadsAgree(const ChainSpec& spec, int fieldIdx) {
         std::holds_alternative<WriteSpec>(*actions[fieldIdx]);
     const bool alwaysProducesObject =
         spec.topBehavior == MakeObjSpec::NonObjInputBehavior::kNewObj && spec.topDepth == 0;
-    const bool shouldRewrite = !spec.bsonTop && (!writesField || alwaysProducesObject);
+    const bool shouldRewrite = !writesField || alwaysProducesObject;
     ASSERT_EQ(replacement.has_value(), shouldRewrite)
         << "field: " << field << "\nmakeObj: " << abt::ExplainGenerator::explainV2(makeObj);
     if (!replacement) {

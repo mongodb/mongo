@@ -17,13 +17,14 @@ namespace mongo::stage_builder {
  * Returns an expression equal to getField(<makeObj>, field) that doesn't build the object, or none
  * if there isn't a cheap one.
  *
- * - 'makeObj' must be a makeObj() call with a constant spec.
+ * - 'makeObj' must be a makeObj() call with a constant spec, or a makeBsonObj() call when there
+ *   are guaranteed to be no ArraySets serialized to BSON.
  * - The result is a slot, a constant or a field of a slot, so reading it costs no more than the
  *   getField() it replaces.
  * - A set or added field is only read when the spec uses NewObj at traversal depth zero.
  * - LambdaArg and MakeObj actions are not handled.
- * - makeBsonObj() calls are not handled, because they convert ArraySets to arrays.
- *   TODO SERVER-139018: Handle makeBsonObj() calls once sets never reach them.
+ * - makeBsonObj() converts values to BSON. Reading an argument directly preserves its MQL value
+ *   and eventual BSON output, though its representation may differ.
  *
  * Results are not guaranteed to be the same when duplicate fields are present.
  */

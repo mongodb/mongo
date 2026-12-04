@@ -194,3 +194,68 @@ SBE stages:
                 [3] project [s13 = []]
                 [3] coscan 1
 ```
+
+## 3. A field and the whole BSON projection result are read
+### Pipeline
+```json
+[
+	{
+		"$project" : {
+			"key" : 1,
+			"kept" : 1
+		}
+	},
+	{
+		"$replaceWith" : {
+			"kept" : "$kept",
+			"doc" : "$$ROOT"
+		}
+	}
+]
+```
+### Options
+```json
+{ "allowDiskUse" : false }
+```
+### Without blueprint rewrites
+Results:
+```text
+{ "doc" : { "_id" : 0, "kept" : "present", "key" : 1 }, "kept" : "present" }
+{ "doc" : { "_id" : 1, "kept" : null, "key" : 2 }, "kept" : null }
+{ "doc" : { "_id" : 2, "key" : 3 } }
+```
+SBE stages:
+```text
+[3] project [s4 =
+    let [
+        l2.0 = (newObj("kept", getField(s3, "kept"), "doc", s3) ?: null)
+    ]
+    in
+        if isObject(l2.0)
+        then makeOwn(move(l2.0))
+        else fail(8105800, "Expression in $replaceRoot/$replaceWith must evaluate to an object")
+]
+[2] project [s3 = makeBsonObj(MakeObjSpec([_id, key, kept], Closed, RetNothing, 0), s1)]
+[1] scan generic [s1 = record, s2 = recordId] @"UUID"
+```
+### With blueprint rewrites
+Results:
+```text
+{ "doc" : { "_id" : 0, "kept" : "present", "key" : 1 }, "kept" : "present" }
+{ "doc" : { "_id" : 1, "kept" : null, "key" : 2 }, "kept" : null }
+{ "doc" : { "_id" : 2, "key" : 3 } }
+```
+SBE stages:
+```text
+[3] project [s4 =
+    let [
+        l2.0 = (newObj("kept", getField(s1, "kept"), "doc", s3) ?: null)
+    ]
+    in
+        if isObject(l2.0)
+        then makeOwn(move(l2.0))
+        else fail(8105800, "Expression in $replaceRoot/$replaceWith must evaluate to an object")
+]
+[2] project [s3 = makeBsonObj(MakeObjSpec([_id, key, kept], Closed, RetNothing, 0), s1)]
+[1] scan generic [s1 = record, s2 = recordId] @"UUID"
+```

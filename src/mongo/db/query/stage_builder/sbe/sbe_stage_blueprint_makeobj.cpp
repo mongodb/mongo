@@ -6,6 +6,7 @@
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
 #include "mongo/db/exec/sbe/makeobj_spec.h"
 #include "mongo/db/query/algebra/operator.h"
+#include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/query/stage_builder/sbe/abt/reference_tracker.h"
 #include "mongo/db/query/stage_builder/sbe/abt/syntax/expr.h"
 #include "mongo/db/query/stage_builder/sbe/sbexpr.h"
@@ -329,9 +330,15 @@ MakeObjFusion::FieldAction MakeObjFusion::buildAction(const AccumulatedAction& a
     }
 }
 
+bool canRewriteBson() {
+    return feature_flags::gFeatureFlagSbeArraySetExpressions.isEnabled();
+}
+
 const abt::FunctionCall* getMakeObjCall(const abt::ABT& expr) {
     const auto* call = expr.cast<abt::FunctionCall>();
-    if (!call || call->fn() != sbe::EFn::kMakeObj ||
+    if (!call ||
+        (call->fn() != sbe::EFn::kMakeObj &&
+         (call->fn() != sbe::EFn::kMakeBsonObj || !canRewriteBson())) ||
         call->nodes().size() <= MakeObjSpec::kInputArgPos) {
         return nullptr;
     }
