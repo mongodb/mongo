@@ -151,6 +151,13 @@ void addDelta(ReplicatedMetadataDelta& entry, const ReplicatedMetadataDelta& del
             MONGO_UNREACHABLE;
     }
 }
+void refreshIntervalGauges(const std::deque<ValidatorInterval>& intervals) {
+    const int64_t lagSecs = intervals.size() < 2
+        ? 0
+        : int64_t(intervals.back().cutoff.getSecs()) - int64_t(intervals.front().cutoff.getSecs());
+    setValidationPendingIntervals(intervals.size());
+    setValidationIntervalLagSecs(lagSecs);
+}
 
 }  // namespace
 
@@ -382,6 +389,7 @@ void SizeCountCheckpointValidator::recordWatermark(Timestamp watermarkTs) {
     _intervals.push_back(ValidatorInterval{.cutoff = watermarkTs, .data = std::move(_ongoing)});
     _ongoing = {};
     incrementWatermarksRecordedCount();
+    refreshIntervalGauges(_intervals);
 }
 
 void SizeCountCheckpointValidator::recordCheckpoint(ParsedCheckpoint checkpoint) {
@@ -523,6 +531,7 @@ void SizeCountCheckpointValidator::mergeAndValidate(OperationContext* opCtx,
             _intervals.pop_front();
             incrementWatermarksEvictedCount(1);
         }
+        refreshIntervalGauges(_intervals);
 
         LOGV2(13380115,
               "Checkpoint validator validated checkpoint",
@@ -543,6 +552,7 @@ void SizeCountCheckpointValidator::reset() {
     _intervals.clear();
     _ongoing = {};
     _checkpoints.clear();
+    refreshIntervalGauges(_intervals);
 }
 
 bool SizeCountCheckpointValidator::hasBaseline() const {
@@ -631,6 +641,7 @@ void SizeCountCheckpointValidator::adoptCheckpoint(OperationContext* opCtx,
             _intervals.pop_front();
             incrementWatermarksEvictedCount(1);
         }
+        refreshIntervalGauges(_intervals);
         LOGV2(13629501, "Checkpoint validator adopted checkpoint", "validAsOf"_attr = validAsOf);
     }
 

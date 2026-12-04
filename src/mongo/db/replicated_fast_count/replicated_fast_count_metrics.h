@@ -48,6 +48,9 @@ void incrementHashesValidatedCount(int64_t count);
 void incrementWatermarksRecordedCount();
 void incrementWatermarksEvictedCount(int64_t count);
 void incrementCheckpointsSkippedCount(int64_t count);
+void setValidationPendingIntervals(int64_t count);
+void setValidationIntervalLagSecs(int64_t lagSecs);
+
 /**
  * Accumulates the time the flusher spent blocked in
  * `SizeCountCheckpointBuffer::awaitCheckoutForFlush()` waiting for the oplog tailer to cut a

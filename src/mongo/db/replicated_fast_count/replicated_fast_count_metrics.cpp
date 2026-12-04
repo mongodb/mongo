@@ -208,6 +208,23 @@ auto& watermarkAwaitTimeMsTotalCounter = MetricsService::instance().createInt64C
          ServerStatusOptions{.dottedPath = "replicatedFastCount.flush.watermarkAwaitTime.total",
                              .role = ClusterRole::None}});
 
+auto& validationPendingIntervalsGauge = MetricsService::instance().createInt64Gauge(
+    MetricNames::kReplicatedFastCountValidationPendingIntervals,
+    "Number of replicated metadata checkpoint intervals pending validation",
+    MetricUnit::kCount,
+    {.serverStatusOptions =
+         ServerStatusOptions{.dottedPath = "replicatedFastCount.validation.pendingIntervals",
+                             .role = ClusterRole::None}});
+
+auto& validationIntervalLagSecsGauge = MetricsService::instance().createInt64Gauge(
+    MetricNames::kReplicatedFastCountValidationIntervalLagSecs,
+    "Seconds by which the oldest replicated metadata checkpoint interval pending validation lags "
+    "the newest recorded watermark; 0 when fewer than two intervals are pending",
+    MetricUnit::kSeconds,
+    {.serverStatusOptions =
+         ServerStatusOptions{.dottedPath = "replicatedFastCount.validation.intervalLagSecs",
+                             .role = ClusterRole::None}});
+
 // Gauge for the number of seconds between the most recently applied oplog entry and the most
 // recently persisted fastcount checkpoint. A large value indicates the fastcount checkpoint is
 // falling behind replication.
@@ -300,6 +317,14 @@ void incrementWatermarksEvictedCount(int64_t count) {
 
 void incrementCheckpointsSkippedCount(int64_t count) {
     checkpointsSkippedCounter.add(count);
+}
+
+void setValidationPendingIntervals(int64_t count) {
+    validationPendingIntervalsGauge.set(count);
+}
+
+void setValidationIntervalLagSecs(int64_t lagSecs) {
+    validationIntervalLagSecsGauge.set(lagSecs);
 }
 
 void recordWatermarkAwaitTime(Milliseconds waitTime) {

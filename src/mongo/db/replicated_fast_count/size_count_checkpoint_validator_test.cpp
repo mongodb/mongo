@@ -1300,18 +1300,50 @@ TEST_F(SizeCountCheckpointValidatorTest, FutureCheckpointWaitsForAppliedThroughT
         operationContext(), {{makeDelta(kT0, uuid, {10, 1})}}, oplogUuid, kT0);
     expectValidatorMetrics(
         metrics, {.recorded = 2, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
+    if (metrics.canReadMetrics()) {
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  2);
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  100);
+    }
 
     // Equality at a watermark permits validation, while the next checkpoint remains pending.
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT1);
     expectValidatorMetrics(
         metrics, {.recorded = 2, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
+    if (metrics.canReadMetrics()) {
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  1);
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  0);
+    }
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT2);
     expectValidatorMetrics(
         metrics, {.recorded = 2, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
+    if (metrics.canReadMetrics()) {
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  1);
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  0);
+    }
     validator.mergeAndValidate(
         operationContext(), {{makeDelta(kT2, uuid, {5, 1})}}, oplogUuid, kT3);
     expectValidatorMetrics(
         metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
+    if (metrics.canReadMetrics()) {
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  0);
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  0);
+    }
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kEnd);
     expectValidatorMetrics(
         metrics, {.recorded = 2, .evicted = 2, .skipped = 0, .succeeded = 2, .failed = 0});
@@ -1326,14 +1358,31 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, AdoptionWaitsForCheckpointEntry
         uuid,
         SizeCountStore::Entry{.timestamp = kT1, .size = 10, .count = 1});
     validator.preprocessOplogEntry(makeWatermarkEntry(kT1));
+    validator.preprocessOplogEntry(makeWatermarkEntry(kT2));
     validator.preprocessOplogEntry(
         makeCheckpointEntry({.validAsOf = kT1, .ts = kT3}, {{uuid, makeSizeCount({10, 1})}}));
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT1);
     expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
+        metrics, {.recorded = 2, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
+    if (metrics.canReadMetrics()) {
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  2);
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  50);
+    }
     validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT3);
     expectValidatorMetrics(
-        metrics, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
+        metrics, {.recorded = 2, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
+    if (metrics.canReadMetrics()) {
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  1);
+        EXPECT_EQ(metrics.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  0);
+    }
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, WatermarkThenCheckpointAcrossBatches) {
@@ -1350,6 +1399,14 @@ TEST_F(SizeCountCheckpointValidatorTest, WatermarkThenCheckpointAcrossBatches) {
     // The watermark survives the batch boundary until its checkpoint arrives.
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
+    if (capturer.canReadMetrics()) {
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  1);
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  0);
+    }
     applyBatch(
         validator,
         {makeCheckpointEntry(kT1,
@@ -1359,6 +1416,14 @@ TEST_F(SizeCountCheckpointValidatorTest, WatermarkThenCheckpointAcrossBatches) {
         {});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 1, .failed = 0});
+    if (capturer.canReadMetrics()) {
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  0);
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  0);
+    }
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, TwoWatermarksTwoCheckpoints) {
@@ -1423,6 +1488,11 @@ TEST_F(SizeCountCheckpointValidatorTest, TwoWatermarksCheckpointForSecondOnly) {
     // The checkpoint evicts kT1 and kT3 but not the newer kT4 watermark.
     expectValidatorMetrics(
         capturer, {.recorded = 3, .evicted = 2, .skipped = 0, .succeeded = 1, .failed = 0});
+    if (capturer.canReadMetrics()) {
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  1);
+    }
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, CreatedAndDroppedInBatchExcluded) {
@@ -1737,6 +1807,14 @@ TEST_F(SizeCountCheckpointValidatorTest, WatermarksWithoutCheckpointsAreNotEvict
     // retaining in memory.
     expectValidatorMetrics(
         capturer, {.recorded = 3, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
+    if (capturer.canReadMetrics()) {
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  3);
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  100);
+    }
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, ResetWithPendingIntervalsIncrementsWatermarksEvicted) {
@@ -1745,11 +1823,27 @@ TEST_F(SizeCountCheckpointValidatorTest, ResetWithPendingIntervalsIncrementsWate
     applyBatch(validator, {makeWatermarkEntry(kT3)}, {});
     expectValidatorMetrics(
         capturer, {.recorded = 3, .evicted = 0, .skipped = 0, .succeeded = 0, .failed = 0});
+    if (capturer.canReadMetrics()) {
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  3);
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  100);
+    }
 
     validator.reset();
 
     expectValidatorMetrics(
         capturer, {.recorded = 3, .evicted = 3, .skipped = 0, .succeeded = 0, .failed = 0});
+    if (capturer.canReadMetrics()) {
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationPendingIntervals),
+                  0);
+        EXPECT_EQ(capturer.readInt64Gauge(
+                      otel::metrics::MetricNames::kReplicatedFastCountValidationIntervalLagSecs),
+                  0);
+    }
 }
 
 TEST_F(SizeCountCheckpointValidatorTest, ResetBetweenSecondaryTermsAdoptsFreshHashBaseline) {

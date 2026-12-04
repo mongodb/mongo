@@ -697,6 +697,12 @@ public:
     static constexpr MetricName kReplicatedFastCountValidationHashesValidated =
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.replicatedFastCount.validation.hashesValidated");
+    static constexpr MetricName kReplicatedFastCountValidationPendingIntervals =
+        MetricNameMaker::make(
+            "mongodb.serverStatus.metrics.replicatedFastCount.validation.pendingIntervals");
+    static constexpr MetricName kReplicatedFastCountValidationIntervalLagSecs =
+        MetricNameMaker::make(
+            "mongodb.serverStatus.metrics.replicatedFastCount.validation.intervalLagSecs");
     static constexpr MetricName kReplicatedFastCountOplogLagSecs =
         MetricNameMaker::make("mongodb.serverStatus.metrics.replicatedFastCount.oplogLagSecs");
     static constexpr MetricName kReplicatedFastCountTailerIsRunning =

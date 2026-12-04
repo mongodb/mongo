@@ -40,6 +40,8 @@ TEST(ReplicatedFastCountMetricsTest, MetricsInitialization) {
              MetricNames::kReplicatedFastCountOplogLagSecs,
              MetricNames::kReplicatedFastCountTailerIsRunning,
              MetricNames::kReplicatedFastCountFlusherIsRunning,
+             MetricNames::kReplicatedFastCountValidationPendingIntervals,
+             MetricNames::kReplicatedFastCountValidationIntervalLagSecs,
          }) {
         EXPECT_EQ(capturer.readInt64Gauge(gaugeName), 0);
     }
