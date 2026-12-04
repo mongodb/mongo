@@ -427,12 +427,14 @@ generateMetadataForUnsplittableCollectionCreation(OperationContext* opCtx,
 
 /**
  *  Commits a collMod operation to the shard catalog by sending the command
- * `_shardsvrCommitCollModCollectionMetadata` to all given shards.
+ * `_shardsvrCommitCollModCollectionMetadata` to all given shards. 'primaryShardOwnsNoChunks' tells
+ * the DB primary shard that it owns no chunks of the collection.
  */
 [[MONGO_MOD_PRIVATE]] void commitCollModCollectionMetadataToShardCatalog(
     OperationContext* opCtx,
     const NamespaceString& nss,
     const std::vector<ShardId>& shardIds,
+    bool primaryShardOwnsNoChunks,
     const OperationSessionInfo& osi,
     const std::shared_ptr<executor::ScopedTaskExecutor>& executor,
     const CancellationToken& token);

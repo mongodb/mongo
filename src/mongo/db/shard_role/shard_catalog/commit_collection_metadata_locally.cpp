@@ -56,27 +56,39 @@ CollectionType fetchCollection(OperationContext* opCtx, const NamespaceString& n
     return coll;
 }
 
+std::vector<ChunkType> fetchChunks(OperationContext* opCtx,
+                                   const NamespaceString& nss,
+                                   const CollectionType& coll,
+                                   const boost::optional<ShardId>& shardId,
+                                   const boost::optional<int>& limit = boost::none) {
+    auto catalogClient = Grid::get(opCtx)->catalogClient();
+
+    BSONObjBuilder filter;
+    filter << ChunkType::collectionUUID() << coll.getUuid();
+    if (shardId) {
+        filter.append("$or",
+                      BSON_ARRAY(BSON(ChunkType::shard(shardId->toString()))
+                                 << BSON("history.shard" << shardId->toString())));
+    }
+
+    auto chunksStatus = catalogClient->getChunks(opCtx,
+                                                 filter.obj(),
+                                                 /*sort=*/BSON(ChunkType::min() << 1),
+                                                 limit,
+                                                 nullptr,
+                                                 coll.getEpoch(),
+                                                 coll.getTimestamp(),
+                                                 repl::ReadConcernArgs::kSnapshot);
+    uassertStatusOK(chunksStatus.getStatus());
+
+    return chunksStatus.getValue();
+}
+
 std::vector<ChunkType> fetchOwnedChunks(OperationContext* opCtx,
                                         const NamespaceString& nss,
                                         const CollectionType& coll,
                                         const boost::optional<int>& limit = boost::none) {
-    auto shardId = ShardingState::get(opCtx)->shardId();
-    auto catalogClient = Grid::get(opCtx)->catalogClient();
-    auto chunksStatus = catalogClient->getChunks(
-        opCtx,
-        BSON(ChunkType::collectionUUID()
-             << coll.getUuid() << "$or"
-             << BSON_ARRAY(BSON(ChunkType::shard(shardId.toString()))
-                           << BSON("history.shard" << shardId.toString()))),
-        /*sort=*/BSON(ChunkType::min() << 1),
-        limit,
-        nullptr,
-        coll.getEpoch(),
-        coll.getTimestamp(),
-        repl::ReadConcernArgs::kSnapshot);
-    uassertStatusOK(chunksStatus.getStatus());
-
-    return chunksStatus.getValue();
+    return fetchChunks(opCtx, nss, coll, ShardingState::get(opCtx)->shardId(), limit);
 }
 
 bool doesShardOwnChunks(OperationContext* opCtx,
@@ -857,7 +869,12 @@ void cloneCollectionMetadataLocally(OperationContext* opCtx,
     // execution control deprioritization.
 
     auto coll = fetchCollection(opCtx, nss);
-    const auto ownedChunks = fetchOwnedChunks(opCtx, nss, coll);
+    // The clone does not bump the shard version, so routers can reach any gap left by chunks whose
+    // history no longer includes this shard (the CSRS trims history on migrations and resets it on
+    // merges). Fetch every chunk, so that the local routing table has no gaps and a PIT read before
+    // a chunk's oldest history entry fails with StaleChunkHistory instead of treating the range as
+    // not owned.
+    const auto chunks = fetchChunks(opCtx, nss, coll, /*shardId=*/boost::none);
     // The clone does not change placement, so a node whose CSR is already up to date (or unknown)
     // needs no attention: reinstalling the metadata or unconditionally invalidating would only
     // trigger a redundant and expensive refresh.
@@ -868,7 +885,7 @@ void cloneCollectionMetadataLocally(OperationContext* opCtx,
         opCtx,
         nss,
         coll,
-        ownedChunks,
+        chunks,
         isDbPrimaryShard,
         /*commitAllowChunkOperations=*/false,
         {.notifyMode = CommitCollectionMetadataOptions::NotifyMode::kInvalidateIfStale});

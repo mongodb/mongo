@@ -147,6 +147,8 @@ last-patch:
       ticket: SERVER-136722
     - test_file: jstests/sharding/migration_coordinator_basic.js
       ticket: SERVER-137052
+    - test_file: jstests/sharding/pit_read_chunk_gap_after_timeseries_collmod.js
+      ticket: SERVER-137613
     - test_file: jstests/sharding/query/agg/agg_all_hosts_targeting.js
       ticket: SERVER-136520
     - test_file: jstests/sharding/query/bulk_write_repeated_ns_collection_uuid.js
@@ -579,6 +581,8 @@ last-lts:
       ticket: SERVER-136722
     - test_file: jstests/sharding/migration_coordinator_basic.js
       ticket: SERVER-137052
+    - test_file: jstests/sharding/pit_read_chunk_gap_after_timeseries_collmod.js
+      ticket: SERVER-137613
     - test_file: jstests/sharding/query/agg/agg_all_hosts_targeting.js
       ticket: SERVER-136520
     - test_file: jstests/sharding/query/bulk_write_repeated_ns_collection_uuid.js

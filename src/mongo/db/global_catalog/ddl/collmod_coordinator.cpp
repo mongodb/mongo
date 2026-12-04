@@ -124,6 +124,7 @@ void commitToShardCatalog(OperationContext* opCtx,
                           const NamespaceString& nss,
                           const std::vector<ShardId>& participantsOwningChunks,
                           const ShardId& primaryShard,
+                          bool isPrimaryOwningChunks,
                           GetSessionFn&& getSession,
                           const std::shared_ptr<executor::ScopedTaskExecutor>& executor,
                           const CancellationToken& token) {
@@ -138,7 +139,7 @@ void commitToShardCatalog(OperationContext* opCtx,
 
     const auto session = getSession();
     sharding_ddl_util::commitCollModCollectionMetadataToShardCatalog(
-        opCtx, nss, shardIds, session, executor, token);
+        opCtx, nss, shardIds, !isPrimaryOwningChunks, session, executor, token);
 }
 
 }  // namespace
@@ -403,6 +404,7 @@ ExecutorFuture<void> CollModCoordinator::_runImpl(
                         _collInfo->nsForTargeting,
                         _shardingInfo->participantsOwningChunks,
                         _shardingInfo->primaryShard,
+                        _shardingInfo->isPrimaryOwningChunks,
                         [&] { return getNewSession(opCtx); },
                         executor,
                         token);

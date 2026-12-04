@@ -245,3 +245,6 @@ filters:
   - "persistent_stats_config_sharded_collections.js":
     approvers:
       - 10gen/query-optimization-persistent-stats
+  - "pit_read_chunk_gap_after_timeseries_collmod.js":
+    approvers:
+      - 10gen/server-catalog-and-routing-ddl

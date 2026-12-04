@@ -2073,7 +2073,7 @@ TEST_F(MetadataConsistencyShardCatalogTest,
 }
 
 TEST_F(MetadataConsistencyShardCatalogTest,
-       ValidateCollectionMetadata_NotOwnedChunksDisallowed_DurableAuthoritativeShardCatalogChunks) {
+       ValidateCollectionMetadata_NeverOwnedChunksAllowed_DurableAuthoritativeShardCatalogChunks) {
     const auto localUuid = setUpLocalCollection();
     auto globalCatalogColl = generateCollectionType(_nss, localUuid, _keyPattern);
 
@@ -2085,15 +2085,20 @@ TEST_F(MetadataConsistencyShardCatalogTest,
     _catalogClient->setChunksToReturn({chunk});
     insertDurableShardCatalogCollection(globalCatalogColl);
 
+    // The setFCV clone persists every chunk of the collection, even those the shard never owned, so
+    // a chunk with no history entry for this shard is not an inconsistency.
     auto foreignChunk =
         generateChunk(localUuid, kShard1, BSON("x" << 10), BSON("x" << 20), kShard1History, epoch);
     insertDurableShardCatalogChunks({chunk, foreignChunk});
 
     const auto inconsistencies = checkConsistency(globalCatalogColl);
 
-    ASSERT_EQ(1,
+    ASSERT_EQ(0,
               countInconsistenciesWithDetailFieldAndSource(
-                  inconsistencies, "chunkHistory"sv, "durableShardCatalog"sv));
+                  inconsistencies, "chunks"sv, "durableShardCatalog"sv));
+    ASSERT_EQ(0,
+              countInconsistenciesWithDetailFieldAndSource(
+                  inconsistencies, "chunksDomain"sv, "durableShardCatalog"sv));
 }
 
 TEST_F(MetadataConsistencyShardCatalogTest,
@@ -2502,9 +2507,6 @@ TEST_F(MetadataConsistencyShardCatalogTest, DurablePath_PreviouslyOwnedChunkIgno
     ASSERT_EQ(0,
               countInconsistenciesWithDetailFieldAndSource(
                   inconsistencies, "chunksDomain"sv, "durableShardCatalog"sv));
-    ASSERT_EQ(0,
-              countInconsistenciesWithDetailFieldAndSource(
-                  inconsistencies, "chunkHistory"sv, "durableShardCatalog"sv));
 }
 
 TEST_F(MetadataConsistencyShardCatalogTest, DurablePath_MissingCollectionInDurableCatalog) {

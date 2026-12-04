@@ -1021,11 +1021,13 @@ void commitCollModCollectionMetadataToShardCatalog(
     OperationContext* opCtx,
     const NamespaceString& nss,
     const std::vector<ShardId>& shardIds,
+    bool primaryShardOwnsNoChunks,
     const OperationSessionInfo& osi,
     const std::shared_ptr<executor::ScopedTaskExecutor>& executor,
     const CancellationToken& token) {
     ShardsvrCommitCollModCollectionMetadata request(nss, ShardingState::get(opCtx)->shardId());
     request.setDbName(DatabaseName::kAdmin);
+    request.setPrimaryShardOwnsNoChunks(primaryShardOwnsNoChunks);
 
     generic_argument_util::setMajorityWriteConcern(request);
     generic_argument_util::setOperationSessionInfo(request, osi);

@@ -2523,10 +2523,11 @@ bool MigrationDestinationManager::migrationWouldDropPITHistory(OperationContext*
     // The two queries below only return chunks that overlap 'enclosingChunk', so overlap need not
     // be rechecked here.
     //
-    // The local shard catalog only holds chunks where this shard is the current owner or a past
-    // owner recorded in history (see fetchOwnedChunks()); a chunk not currently owned by the
-    // recipient therefore records it as a past owner, and onCurrentShardSince (the newest ownership
-    // transition) bounds the reachability of that past ownership, so history need not be scanned.
+    // A chunk not currently owned by the recipient may record it as a past owner or, after the
+    // setFCV clone (which persists every chunk), may not mention it at all. Its history cannot be
+    // trusted to tell the two apart, since the CSRS trims and resets it. Either way,
+    // onCurrentShardSince (the newest ownership transition) bounds the reachability of any past
+    // ownership by this shard, so history need not be scanned.
     const auto isConflict = [&](const ChunkType& chunk) {
         if (chunk.getShard() == recipientShardId) {
             return false;

@@ -71,8 +71,16 @@ public:
 
                 bool isPrimaryDbShard =
                     ShardingState::get(newOpCtx.get())->shardId() == request().getPrimaryShardId();
-                shard_catalog_commit::commitCollectionMetadataLocally(
-                    newOpCtx.get(), ns(), isPrimaryDbShard);
+                if (isPrimaryDbShard && request().getPrimaryShardOwnsNoChunks()) {
+                    // Primary shards with no owned chunks don't need to fetch any chunks. This is
+                    // not only an optimization, but also prevents fetching chunk history holes from
+                    // the CSRS, since collMod doesn't bump the shard version of a non-owning shard.
+                    shard_catalog_commit::commitChunklessCollectionMetadataLocally(newOpCtx.get(),
+                                                                                   ns());
+                } else {
+                    shard_catalog_commit::commitCollectionMetadataLocally(
+                        newOpCtx.get(), ns(), isPrimaryDbShard);
+                }
             }
 
             LOGV2_INFO(12591501,

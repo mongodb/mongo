@@ -1144,6 +1144,11 @@ commands:
                 type: shard_id
                 description: Primary shard identifier, used to determine whether the shard needs to durably persist collection metadata or not.
                 optional: false
+            primaryShardOwnsNoChunks:
+                type: optionalBool
+                description: >-
+                    Whether the primary shard owns no chunks of the collection. If so, the primary
+                    shard only persists the collection entry, without refetching its chunks.
         reply_type: OkReply
 
     _shardsvrCommitDropCollectionMetadata:

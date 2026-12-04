@@ -585,27 +585,6 @@ std::vector<ChunkType> filterCurrentlyOwnedChunks(const std::vector<ChunkType>& 
     return owned;
 }
 
-boost::optional<BSONObj> validateAllShardChunksOwned(
-    const std::vector<ChunkType>& shardCatalogChunks, const ShardId& shardId) {
-    for (const auto& chunk : shardCatalogChunks) {
-        const auto& history = chunk.getHistory();
-
-        bool everOwnedByShardId = (chunk.getShard() == shardId) ||
-            std::any_of(history.begin(), history.end(), [&](const auto& h) {
-                                      return h.getShard() == shardId;
-                                  });
-
-        if (!everOwnedByShardId) {
-            return BSON("reason" << "notOwnedChunkInShardCatalog"
-                                 << "chunkRangeMin" << chunk.getMin() << "chunkRangeMax"
-                                 << chunk.getMax() << "chunkCurrentShardId"
-                                 << chunk.getShard().toString() << "shardId" << shardId.toString());
-        }
-    }
-
-    return boost::none;
-}
-
 boost::optional<BSONObj> validateChunksDomainCoverage(
     const std::vector<ChunkType>& shardCatalogChunks,
     const std::vector<ChunkType>& globalCatalogChunks) {
@@ -837,19 +816,16 @@ void checkCollectionEntriesConsistent(ShardCatalogCollectionTypeBase shardCatalo
  *
  * The following checks are performed:
  *  - Consistency of the shard catalog entry and the global catalog entry
- *  - No chunks in the shard catalog that are neither currently owned by the shard
- *    nor have ever been owned by it in the past (shard id absent from the history)
  *  - Consistency of chunk metadata between the global and shard catalogs for chunks
  *    currently owned by the shard. When the CSR is authoritative, chunks must match
  *    on all per-chunk fields except those in kStrictChunkValidationIgnoredFields (e.g.
  *    estimatedDataSizeBytes). Otherwise only domain coverage is checked, tolerating
  *    different split boundaries during legacy refresh.
  *
- * The "all shard chunks ever owned" check accepts any chunk in the shard catalog whose
- * current owner is this shard or whose history records past ownership by this shard. For
- * the durable catalog this guards against an authoritative shard catalog retaining chunks
- * the shard never owned; for the in-memory catalog it tolerates chunks that the shard owned
- * in the past in non-authoritative scenarios.
+ * The shard catalog may hold chunks this shard does not currently own, including chunks it never
+ * owned: the setFCV clone persists every chunk of the collection, so that a PIT read on a range
+ * whose history was trimmed or reset on the CSRS fails with StaleChunkHistory instead of treating
+ * the range as not owned. Such chunks are not validated.
  *
  * The chunk range coverage check is restricted to chunks currently owned by the shard in
  * both catalogs, regardless of which catalog (durable or in-memory) is being validated.
@@ -867,14 +843,6 @@ void validateShardCatalogEntries(ShardCatalogCollectionTypeBase shardCatalogColl
                                  std::vector<MetadataInconsistencyItem>& inconsistencies) {
     checkCollectionEntriesConsistent(
         shardCatalogCollection, globalCatalogCollection, sourceName, rsMode, inconsistencies);
-
-    if (auto mismatchDetail = validateAllShardChunksOwned(shardCatalogChunks, shardId)) {
-        inconsistencies.emplace_back(makeInconsistentShardCatalogCollectionMetadata(
-            globalCatalogCollection.getNss(),
-            globalCatalogCollection.getUuid(),
-            BSON("field" << "chunkHistory"
-                         << "source" << sourceName << "mismatch" << *mismatchDetail)));
-    }
 
     const auto shardOwnedChunks = filterCurrentlyOwnedChunks(shardCatalogChunks, shardId);
     const auto globalOwnedChunks = filterCurrentlyOwnedChunks(globalCatalogChunks, shardId);
