@@ -149,6 +149,8 @@ auto& kEotSynthesisTransactionsEvicted =
 auto& kEotSynthesisPbrtBumps = change_stream::endOfTransactionSynthesisPbrtBumps();
 auto& kEotSynthesisTransactionsTracked =
     change_stream::endOfTransactionSynthesisTransactionsTracked();
+auto& kEotSynthesisTransactionsTrackedBytes =
+    change_stream::endOfTransactionSynthesisTransactionsTrackedBytes();
 auto& kEotCompletedWithRemovedShards = change_stream::endOfTransactionCompletedWithRemovedShards();
 auto& kEotLookbackDistanceExceeded = change_stream::endOfTransactionLookbackDistanceExceeded();
 auto& kEotRequiredMissingMetadata = change_stream::endOfTransactionRequiredMissingMetadata();

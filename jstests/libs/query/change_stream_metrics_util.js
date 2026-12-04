@@ -128,6 +128,16 @@ export class ServerStatusMetrics {
     }
 
     /**
+     * Reads the router-side end-of-transaction tracked-bytes gauge from this node's serverStatus;
+     * undefined when absent (older binaries in multiversion runs predate the metric).
+     */
+    static getEndOfTransactionTrackedBytes(db) {
+        const endOfTransaction = this.getCsMetrics(db).endOfTransaction || {};
+        const transactions = (endOfTransaction.synthesis || {}).transactions || {};
+        return transactions.trackedBytes;
+    }
+
+    /**
      * Reads end-of-transaction metric deltas out of a serverStatus metrics diff, treating missing
      * leaves as 0.
      */
@@ -141,6 +151,9 @@ export class ServerStatusMetrics {
             pbrtBumps: ((cs.endOfTransaction || {}).synthesis || {}).pbrtBumps || 0,
             tracked:
                 (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).tracked || 0,
+            trackedBytes:
+                (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).trackedBytes ||
+                0,
             requiredMissingMetadata: (cs.endOfTransaction || {}).requiredMissingMetadata || 0,
             lookbackDistanceExceeded: (cs.endOfTransaction || {}).lookbackDistanceExceeded || 0,
         };

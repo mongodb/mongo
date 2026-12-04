@@ -605,6 +605,24 @@ inline otel::metrics::UpDownCounter<int64_t>& endOfTransactionSynthesisTransacti
     return counter;
 }
 
+inline otel::metrics::UpDownCounter<int64_t>& endOfTransactionSynthesisTransactionsTrackedBytes() {
+    static auto& counter = []() -> otel::metrics::UpDownCounter<int64_t>& {
+        otel::metrics::UpDownCounterOptions opts{};
+        opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
+            .dottedPath = "changeStreams.endOfTransaction.synthesis.transactions.trackedBytes",
+            .role = ::mongo::ClusterRole{::mongo::ClusterRole::RouterServer},
+        };
+        return otel::metrics::MetricsService::instance().createInt64UpDownCounter(
+            otel::metrics::MetricNames::
+                kChangeStreamEndOfTransactionSynthesisTransactionsTrackedBytes,
+            "Current estimated memory usage in bytes of transaction state entries held by "
+            "router-side end-of-transaction aggregators, summed across all open change streams.",
+            otel::metrics::MetricUnit::kBytes,
+            opts);
+    }();
+    return counter;
+}
+
 inline otel::metrics::Counter<int64_t>& endOfTransactionCompletedWithRemovedShards() {
     static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
         otel::metrics::CounterOptions opts{};

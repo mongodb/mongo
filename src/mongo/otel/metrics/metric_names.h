@@ -607,6 +607,10 @@ public:
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.changeStreams.endOfTransaction."
             "synthesis.transactions.tracked");
+    static constexpr MetricName kChangeStreamEndOfTransactionSynthesisTransactionsTrackedBytes =
+        MetricNameMaker::make(
+            "mongodb.serverStatus.metrics.changeStreams.endOfTransaction."
+            "synthesis.transactions.trackedBytes");
     static constexpr MetricName kChangeStreamEndOfTransactionCompletedWithRemovedShards =
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.changeStreams.endOfTransaction."

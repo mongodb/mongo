@@ -7,6 +7,7 @@
 #include "mongo/db/change_stream_metrics_util.h"
 #include "mongo/db/exec/agg/change_stream_handle_topology_change_v2_stage.h"
 #include "mongo/db/exec/agg/document_source_to_stage_registry.h"
+#include "mongo/db/exec/container_size_helper.h"
 #include "mongo/db/exec/document_value/value.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/pipeline/change_stream.h"
@@ -152,6 +153,13 @@ EndOfTransactionAggregator::~EndOfTransactionAggregator() {
     if (!_entries.empty()) {
         change_stream::endOfTransactionSynthesisTransactionsTracked().add(
             -static_cast<int64_t>(_entries.size()));
+        int64_t bytes = 0;
+        for (const auto& entry : _entries) {
+            bytes += static_cast<int64_t>(entry.second.approxSizeBytes);
+        }
+        if (bytes != 0) {
+            change_stream::endOfTransactionSynthesisTransactionsTrackedBytes().add(-bytes);
+        }
     }
 }
 
@@ -309,10 +317,12 @@ boost::optional<CompletedEndOfTransaction> EndOfTransactionAggregator::tryComple
             entry.ageIndexPosition = _byMaxTs.emplace(age, key);
         }
     }
-    // Both containers are now in sync; only then update the metric.
+    // Both containers are now in sync; only then update the metrics. The tracked-bytes metric is
+    // adjusted by the delta, so this covers both a fresh insert and a mutation of a tracked entry.
     if (inserted) {
         change_stream::endOfTransactionSynthesisTransactionsTracked().add(1);
     }
+    _updateEntrySizeMetric(entry, _estimateEntrySizeInBytes(entry));
 
     // The transaction is complete for the watched scope once every expected participant has been
     // observed. Membership is set-based, so a re-observed record for the same shard is idempotent.
@@ -327,8 +337,56 @@ boost::optional<CompletedEndOfTransaction> EndOfTransactionAggregator::tryComple
     return result;
 }
 
+size_t EndOfTransactionAggregator::_estimateEntrySizeInBytes(const PendingTransaction& entry) {
+    // A coarse best-effort estimate. Shallow struct sizes come from 'sizeof'; the string payloads
+    // owned by the shard ids and the participant-map keys are added explicitly because 'ShardId'
+    // and 'std::string' do not include their heap storage in 'sizeof'.
+    size_t bytes = sizeof(PendingTransaction);
+
+    auto addShardSet = [&bytes](const std::set<ShardId>& shards) {
+        bytes += container_size_helper::estimateObjectSizeInBytes(shards);
+        for (const auto& shard : shards) {
+            bytes += shard.toString().size();
+        }
+    };
+
+    auto addParticipantMap = [&bytes](const std::map<std::string, std::set<ShardId>>& map) {
+        bytes += container_size_helper::estimateObjectSizeInBytes(map);
+        for (const auto& [name, shards] : map) {
+            bytes += name.size();
+            bytes += container_size_helper::estimateObjectSizeInBytes(shards);
+            for (const auto& shard : shards) {
+                bytes += shard.toString().size();
+            }
+        }
+    };
+
+    addShardSet(entry.expected);
+    addShardSet(entry.seen);
+
+    const auto& scopes = entry.completingRecord.scopes;
+    addParticipantMap(scopes.collectionParticipants);
+    addParticipantMap(scopes.databaseParticipants);
+    addShardSet(scopes.clusterParticipants);
+
+    bytes += entry.completingSortKey.getApproximateSize();
+    return bytes;
+}
+
+void EndOfTransactionAggregator::_updateEntrySizeMetric(PendingTransaction& entry,
+                                                        size_t newSizeBytes) {
+    const int64_t delta =
+        static_cast<int64_t>(newSizeBytes) - static_cast<int64_t>(entry.approxSizeBytes);
+    if (delta != 0) {
+        change_stream::endOfTransactionSynthesisTransactionsTrackedBytes().add(delta);
+    }
+    entry.approxSizeBytes = newSizeBytes;
+}
+
 void EndOfTransactionAggregator::_eraseEntry(EntryMap::iterator it) {
     _byMaxTs.erase(it->second.ageIndexPosition);
+    change_stream::endOfTransactionSynthesisTransactionsTrackedBytes().add(
+        -static_cast<int64_t>(it->second.approxSizeBytes));
     _entries.erase(it);
     change_stream::endOfTransactionSynthesisTransactionsTracked().add(-1);
 }

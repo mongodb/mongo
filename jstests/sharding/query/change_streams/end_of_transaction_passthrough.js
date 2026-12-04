@@ -232,6 +232,7 @@ describe("endOfTransaction for a shard-local stream", function () {
                         assert.eq(routerEot.emitted, 0, {routerEot});
                         assert.eq(routerEot.pbrtBumps, 0, {routerEot});
                         assert.eq(routerEot.tracked, 0, {routerEot});
+                        assert.eq(routerEot.trackedBytes, 0, {routerEot});
                     });
                 },
             );
@@ -286,6 +287,7 @@ describe("endOfTransaction for a shard-local stream", function () {
                         assert.eq(routerEot.emitted, 0, {routerEot});
                         assert.eq(routerEot.pbrtBumps, 0, {routerEot});
                         assert.eq(routerEot.tracked, 0, {routerEot});
+                        assert.eq(routerEot.trackedBytes, 0, {routerEot});
                     });
                 },
             );

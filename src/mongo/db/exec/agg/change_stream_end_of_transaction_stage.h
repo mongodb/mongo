@@ -219,6 +219,9 @@ private:
         std::multimap<Timestamp, EndOfTransactionTxnId>::iterator ageIndexPosition;
         // The sort key (resume token) that 'completingRecord' arrived with.
         Value completingSortKey;
+        // Estimated bytes held by this entry; kept in sync with the tracked-bytes metric so every
+        // erase subtracts exactly what the insert (and any later mutation) added.
+        size_t approxSizeBytes = 0;
     };
 
     using EntryMap =
@@ -227,6 +230,13 @@ private:
     // Removes an entry from both containers and updates the tracked gauge. Every removal path
     // must go through here so that '_entries' and '_byMaxTs' never diverge.
     void _eraseEntry(EntryMap::iterator it);
+
+    // Returns the estimated number of bytes held by 'entry'.
+    static size_t _estimateEntrySizeInBytes(const PendingTransaction& entry);
+
+    // Applies the difference between 'newSizeBytes' and the entry's stored estimate to the
+    // process-global tracked-bytes metric, then records 'newSizeBytes' on the entry.
+    static void _updateEntrySizeMetric(PendingTransaction& entry, size_t newSizeBytes);
 
     // Returns the participant shards that the watched scope expects, from the accounting metadata.
     std::set<ShardId> _expectedShardsForWatchedScope(const EndOfTransactionScopes& scopes) const;

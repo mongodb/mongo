@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/bson/dotted_path/dotted_path_support.h"
 #include "mongo/bson/timestamp.h"
 #include "mongo/config.h"
 #include "mongo/db/commands/server_status/server_status_metric.h"
@@ -151,6 +152,40 @@ Document makeAccountingControlEventWithCommitTimestamp(const BSONObj& lsid,
                    << "wallTime" << Date_t() << "lsid" << lsid << "txnNumber" << txnNumber
                    << "commitTimestamp" << commitTimestamp << "endOfTransactionScopes" << scopes);
     return makeControlEvent(Document(event),
+                            DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
+                            Value(Document(BSON("_data" << "resume-token"))));
+}
+
+// Builds an accounting control event whose watched collection is written by every shard in
+// 'clusterParticipants', reported by 'shardId'. Used to grow a tracked entry without completing it.
+Document makeAccountingControlEventForShards(const BSONObj& lsid,
+                                             std::string_view shardId,
+                                             Timestamp ts,
+                                             const std::vector<std::string>& clusterParticipants) {
+    BSONArrayBuilder indexBuilder;
+    for (size_t i = 0; i < clusterParticipants.size(); ++i) {
+        indexBuilder.append(static_cast<int>(i));
+    }
+    const BSONArray indexes = indexBuilder.arr();
+    BSONArrayBuilder clusterBuilder;
+    for (const auto& participant : clusterParticipants) {
+        clusterBuilder.append(participant);
+    }
+    const BSONArray cluster = clusterBuilder.arr();
+    const BSONObj scopes =
+        BSON("shardId" << shardId << "collectionParticipants"
+                       << BSON("unittests.change_stream" << indexes) << "databaseParticipants"
+                       << BSON("unittests" << indexes) << "clusterParticipants" << cluster);
+    BSONObjBuilder event;
+    event.append("_id", BSON("_data" << "resume-token"));
+    event.append("operationType", DocumentSourceChangeStream::kEndOfTransactionOpType);
+    event.append("clusterTime", ts);
+    event.append("wallTime", Date_t());
+    event.append("commitTimestamp", ts);
+    event.append("lsid", lsid);
+    event.append("txnNumber", 7LL);
+    event.append("endOfTransactionScopes", scopes);
+    return makeControlEvent(Document(event.obj()),
                             DocumentMetadataFields::ChangeStreamControlEventType::kAccounting,
                             Value(Document(BSON("_data" << "resume-token"))));
 }
@@ -2268,25 +2303,99 @@ TEST_F(EndOfTransactionStageMetricsTest, TrackedTransactionsFollowAggregatorEntr
         trackedBefore);
 }
 
-// Reads the tracked gauge from the rendered RouterServer metric tree. The OTEL capturer cannot
-// read metrics on every platform (canReadMetrics() is false on macOS), but tree rendering works
-// locally. The gauge is process-global, so callers must compare relative deltas.
-long long readTrackedGaugeFromMetricTree() {
+// Reads the int64 gauge at 'path' from the rendered RouterServer metric tree. The OTEL capturer
+// cannot read metrics on every platform (canReadMetrics() is false on macOS), but tree rendering
+// works locally. The gauges are process-global, so callers must compare relative deltas.
+long long readGaugeFromMetricTree(std::string_view path) {
     BSONObjBuilder bob;
     globalMetricTreeSet()[ClusterRole::RouterServer].appendTo(bob);
+    // 'obj()' is destructive and hands the buffer to the returned BSONObj, so it must outlive the
+    // BSONElement that points into it.
     BSONObj root = bob.obj();
-    ASSERT(!root["metrics"].eoo());
-    auto metrics = root["metrics"].embeddedObject();
-    ASSERT(!metrics["changeStreams"].eoo());
-    auto changeStreams = metrics["changeStreams"].embeddedObject();
-    ASSERT(!changeStreams["endOfTransaction"].eoo());
-    auto endOfTransaction = changeStreams["endOfTransaction"].embeddedObject();
-    ASSERT(!endOfTransaction["synthesis"].eoo());
-    auto synthesis = endOfTransaction["synthesis"].embeddedObject();
-    ASSERT(!synthesis["transactions"].eoo());
-    auto transactions = synthesis["transactions"].embeddedObject();
-    ASSERT(!transactions["tracked"].eoo());
-    return transactions["tracked"].numberLong();
+    auto element = bson::extractElementAtDottedPath(root, path);
+    ASSERT(!element.eoo());
+    return element.numberLong();
+}
+
+long long readTrackedGaugeFromMetricTree() {
+    return readGaugeFromMetricTree(
+        "metrics.changeStreams.endOfTransaction.synthesis.transactions.tracked");
+}
+
+long long readTrackedBytesFromMetricTree() {
+    return readGaugeFromMetricTree(
+        "metrics.changeStreams.endOfTransaction.synthesis.transactions.trackedBytes");
+}
+
+// The tracked-bytes gauge rises when an entry is buffered, tracks the entry's growth, and returns
+// to its baseline once the entry is removed.
+TEST_F(EndOfTransactionStageMetricsTest, TrackedBytesFollowAggregatorEntries) {
+    auto stage = makeStage(getExpCtx());
+    disablePbrtAdvancer(stage);
+
+    const BSONObj lsid = testLsid().toBSON();
+    const auto bytesBefore = readTrackedBytesFromMetricTree();
+
+    // One of three participants: the entry is created but the transaction is not complete.
+    std::deque<GetNextResult> first;
+    first.push_back(GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventForShards(
+        lsid, "shardA", Timestamp(100, 1), {"shardA", "shardB", "shardC"})));
+    {
+        auto mock = setSource(std::move(first), getExpCtx(), stage);
+        ASSERT(stage->getNext().isEOF());
+        ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+    }
+    const auto bytesAfterInsert = readTrackedBytesFromMetricTree();
+    ASSERT_GT(bytesAfterInsert, bytesBefore);
+
+    // A second participant grows the tracked entry's 'seen' set without completing it; the gauge
+    // must track the growth.
+    std::deque<GetNextResult> second;
+    second.push_back(GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventForShards(
+        lsid, "shardB", Timestamp(100, 2), {"shardA", "shardB", "shardC"})));
+    {
+        auto mock = setSource(std::move(second), getExpCtx(), stage);
+        ASSERT(stage->getNext().isEOF());
+        ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+    }
+    const auto bytesAfterGrowth = readTrackedBytesFromMetricTree();
+    ASSERT_GT(bytesAfterGrowth, bytesAfterInsert);
+
+    // The third participant completes the transaction and erases the entry; the gauge drains back.
+    std::deque<GetNextResult> completing;
+    completing.push_back(
+        GetNextResult::makeAdvancedControlDocument(makeAccountingControlEventForShards(
+            lsid, "shardC", Timestamp(100, 3), {"shardA", "shardB", "shardC"})));
+    completing.push_back(GetNextResult::makeEOF());
+    {
+        auto mock = setSource(std::move(completing), getExpCtx(), stage);
+        ASSERT(!stage->getNext().isEOF());
+    }
+    ASSERT_EQ(readTrackedBytesFromMetricTree(), bytesBefore);
+}
+
+// Entries still pending when the aggregator is destroyed must drain the tracked-bytes gauge,
+// exactly as set-based completion does.
+TEST_F(EndOfTransactionStageMetricsTest, TrackedBytesDrainOnStageDestruction) {
+    auto stage = makeStage(getExpCtx());
+    disablePbrtAdvancer(stage);
+
+    const BSONObj lsid = testLsid().toBSON();
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(GetNextResult::makeAdvancedControlDocument(
+        makeAccountingControlEvent(lsid, "shardA", Timestamp(100, 1))));
+
+    const auto bytesBefore = readTrackedBytesFromMetricTree();
+    {
+        auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+        ASSERT(stage->getNext().isEOF());
+        ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+        ASSERT_GT(readTrackedBytesFromMetricTree(), bytesBefore);
+        // Destroy the stage (and with it the aggregator holding the pending entry) while the mock
+        // source is still alive. The gauge must return to its before-value without a completion.
+        stage.reset();
+    }
+    ASSERT_EQ(readTrackedBytesFromMetricTree(), bytesBefore);
 }
 
 // Entries still pending when the aggregator is destroyed (cursor kill, pipeline teardown) are
@@ -2520,6 +2629,29 @@ TEST_F(EndOfTransactionStageEvictionTest, WhenAvailableDropsOverdueEntryAndStrea
     mergePosition = Timestamp(701, 0);
     ASSERT_TRUE(stage->getNext().isEOF());
     ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+}
+
+// Evicting an overdue entry must release the bytes it reported, exactly as completion does.
+TEST_F(EndOfTransactionStageEvictionTest, EvictionDrainsTheTrackedBytesGauge) {
+    Timestamp mergePosition(100, 0);
+    auto stage = makeEvictionStage(ShowEndOfTransactionModeEnum::kWhenAvailable, &mergePosition);
+
+    std::deque<GetNextResult> inputs;
+    inputs.push_back(partialRecord(7, Timestamp(100, 1)));
+    inputs.push_back(GetNextResult::makeEOF());
+    auto mock = setSource(std::move(inputs), getExpCtx(), stage);
+
+    const auto bytesBefore = readTrackedBytesFromMetricTree();
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 1UL);
+    ASSERT_GT(readTrackedBytesFromMetricTree(), bytesBefore);
+
+    // Advance the merge position past the delay: the sweep evicts the entry and must release its
+    // bytes.
+    mergePosition = Timestamp(701, 0);
+    ASSERT_TRUE(stage->getNext().isEOF());
+    ASSERT_EQ(stage->numTrackedTransactions_forTest(), 0UL);
+    ASSERT_EQ(readTrackedBytesFromMetricTree(), bytesBefore);
 }
 
 TEST_F(EndOfTransactionStageEvictionTest, EntryJustInsideTheDelayIsKept) {

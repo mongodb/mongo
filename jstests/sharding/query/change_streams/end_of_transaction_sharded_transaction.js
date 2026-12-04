@@ -314,6 +314,8 @@ describe("endOfTransaction for a sharded transaction", function () {
                 assert.gte(eot.emitted, 1, {eot});
                 assert.gte(eot.pbrtBumps, 1, {eot});
                 assert.eq(eot.tracked, 0, {eot});
+                // The buffered state is released once the completing event is emitted.
+                assert.eq(eot.trackedBytes, 0, {eot});
             });
         },
     );
