@@ -256,6 +256,21 @@ void appendParallelPlanner(PlanExecutor* exec, BSONObjBuilder& plannerBob) {
 }
 
 /**
+ * Appends 'planSummary' followed by the fields of 'planStats' to 'out'. The summary shares the
+ * explain size threshold with the plan tree it summarizes.
+ */
+void appendPlanWithSummary(const std::vector<std::string>& planSummary,
+                           const BSONObj& planStats,
+                           BSONObjBuilder& out) {
+    auto summary = BSON("planSummary" << planSummary);
+    if (summary.objsize() + planStats.objsize() > internalQueryExplainSizeThresholdBytes.load()) {
+        summary = BSON("planSummary" << BSON_ARRAY("..."));
+    }
+    out.appendElements(summary);
+    out.appendElements(planStats);
+}
+
+/**
  * Adds the 'queryPlanner' explain section to the BSON object being built by 'out'.
  *
  * This is a helper for generating explain BSON. It is used by explainStages(...).
@@ -288,23 +303,16 @@ void generatePlannerInfo(PlanExecutor* exec,
         plannerPolicy = plannerPolicy.with(ExplainSettings::kBytecode);
     }
     auto&& [winningStats, _] = explainer.getWinningPlanStats(plannerPolicy);
-    // The summary shares the explain size threshold with the plan tree it summarizes.
-    auto planSummary = BSON("planSummary" << explainer.getExplainPlanSummary());
-    if (planSummary.objsize() + winningStats.objsize() >
-        internalQueryExplainSizeThresholdBytes.load()) {
-        planSummary = BSON("planSummary" << BSON_ARRAY("..."));
-    }
     {
         BSONObjBuilder winningBob(plannerBob.subobjStart("winningPlan"));
-        winningBob.appendElements(planSummary);
-        winningBob.appendElements(winningStats);
+        appendPlanWithSummary(explainer.getExplainPlanSummary(), winningStats, winningBob);
     }
     appendParallelPlanner(exec, plannerBob);
 
     BSONArrayBuilder bab{plannerBob.subarrayStart("rejectedPlans")};
-    for (auto&& [rejectedStats, _] :
-         explainer.getRejectedPlansStats(ExplainOptions::Verbosity::kQueryPlanner)) {
-        bab.append(rejectedStats);
+    for (auto&& rejected : explainer.getRejectedPlans(ExplainOptions::Verbosity::kQueryPlanner)) {
+        BSONObjBuilder rejectedBob(bab.subobjStart());
+        appendPlanWithSummary(rejected.planSummary, rejected.planStatsTree, rejectedBob);
     }
     bab.doneFast();
     plannerBob.doneFast();
@@ -434,10 +442,12 @@ void generateExecutionInfo(PlanExecutor* exec,
                 *winningPlanTrialStats, boost::none, &planBob, /*isTrialPeriodInfo=*/true);
             planBob.doneFast();
 
-            for (auto&& stats : explainer.getRejectedPlansStats(verbosity)) {
+            for (auto&& rejected : explainer.getRejectedPlans(verbosity)) {
                 BSONObjBuilder planBob(allPlansBob.subobjStart());
-                generateSinglePlanExecutionInfo(
-                    stats, boost::none, &planBob, /*isTrialPeriodInfo=*/true);
+                generateSinglePlanExecutionInfo({rejected.planStatsTree, rejected.summary},
+                                                boost::none,
+                                                &planBob,
+                                                /*isTrialPeriodInfo=*/true);
                 planBob.doneFast();
             }
         }

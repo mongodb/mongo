@@ -1008,6 +1008,7 @@ std::vector<ExplainPlanEntry> PlanExplainerClassicRuntimePlannerForSBE::_getPlan
                                                                   _estimates);
             entry.planStatsTree = std::move(planStatsTree);
             entry.summary = std::move(summary);
+            entry.planSummary = soln.soln->explainPlanSummary();
             entries.push_back(std::move(entry));
         }
         return entries;

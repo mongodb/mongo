@@ -143,6 +143,12 @@ void addPlanSummaryStr(const PlanStage* stage, StringBuilder& sb, bool wrapInput
     }
 }
 
+std::vector<std::string> explainPlanSummary(const PlanStage* root) {
+    StringBuilder sb;
+    addPlanSummaryStr(root, sb, /*wrapInputs=*/true);
+    return {sb.str()};
+}
+
 /**
  * Traverses the tree rooted at 'root', and call the callback for each node.
  * If there is a MultiPlanStage node, follows the subplan at 'planIdx'.
@@ -1175,9 +1181,7 @@ std::string PlanExplainerImpl::getPlanSummary() const {
 }
 
 std::vector<std::string> PlanExplainerImpl::getExplainPlanSummary() const {
-    StringBuilder sb;
-    addPlanSummaryStr(_root, sb, /*wrapInputs=*/true);
-    return {sb.str()};
+    return explainPlanSummary(_root);
 }
 
 /**
@@ -1478,12 +1482,14 @@ std::vector<ExplainPlanEntry> PlanExplainerImpl::_getPlanEntriesLegacy(
     // Then the remaining candidates, in the order produced by the rejected-plan enumeration -
     // exactly the legacy accessors' semantics. The doc-rule ordering (by the deciding ranker's
     // metric) is a kV3-format behavior; see _getPlanEntriesV3().
-    auto pushRejectedEntry = [&](const PlanStageStats* stats,
+    auto pushRejectedEntry = [&](const PlanStage* plan,
+                                 const PlanStageStats* stats,
                                  boost::optional<size_t> planIdx,
                                  boost::optional<double> score,
                                  boost::optional<size_t> rejectedSolutionHash) {
         auto details = _formatPlanStats(stats, policy, planIdx, score, rejectedSolutionHash);
-        entries.push_back(ExplainPlanEntry{std::move(details.first), std::move(details.second)});
+        entries.push_back(ExplainPlanEntry{
+            std::move(details.first), std::move(details.second), explainPlanSummary(plan)});
     };
     // TODO SERVER-117119. Delete to make plan explainer multiplanner unaware. Leverage
     // _explainsData's contents.
@@ -1503,7 +1509,8 @@ std::vector<ExplainPlanEntry> PlanExplainerImpl::_getPlanEntriesLegacy(
                     score = mps->getCandidateScore(i);
                 }
                 auto stats = _root->getStats();
-                pushRejectedEntry(stats.get(), i, score, candidate.solution->hash());
+                pushRejectedEntry(
+                    candidate.root, stats.get(), i, score, candidate.solution->hash());
             }
         }
     }
@@ -1516,7 +1523,7 @@ std::vector<ExplainPlanEntry> PlanExplainerImpl::_getPlanEntriesLegacy(
             score = rejectedSoln->score;
         }
         auto stats = rejectedPlan->getStats();
-        pushRejectedEntry(stats.get(), i, score, rejectedSoln->hash());
+        pushRejectedEntry(rejectedPlan.get(), stats.get(), i, score, rejectedSoln->hash());
     }
 
     return entries;

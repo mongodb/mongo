@@ -187,6 +187,9 @@ struct ExplainPlanEntry {
     BSONObj planStatsTree;
     // Present when the explain policy requests execution stats; mirrors PlanStatsDetails::second.
     boost::optional<PlanSummaryStats> summary;
+    // The lines of explain's 'planSummary' (not to be confused with 'summary'). Empty for the
+    // winning plan, whose summary comes from PlanExplainer::getExplainPlanSummary().
+    std::vector<std::string> planSummary;
     // True when this plan ran a multi-planning trial: its stats tree carries trial counters and
     // 'summary' holds the plan-level trial totals. This is the output-side contract the V3
     // queryPlanner assembler consumes to emit the plan-level "multiPlanEstimateStats" /
@@ -405,25 +408,21 @@ public:
     virtual PlanStatsDetails getWinningPlanTrialStats() const = 0;
 
     /**
-     * Returns statistics that detail candidate plans rejected by the multi-planner. If no
-     * multi-planning has been performed, an empty vector is returned.
+     * Returns the plan entries of the candidate plans rejected by the multi-planner, i.e.
+     * getPlanEntries() without the winning plan. If no multi-planning has been performed, an empty
+     * vector is returned.
      */
-    std::vector<PlanStatsDetails> getRejectedPlansStats(const ExplainPolicy& policy) const {
+    std::vector<ExplainPlanEntry> getRejectedPlans(const ExplainPolicy& policy) const {
         auto entries =
             getPlanEntries(policy, PlanStatsFormat::kLegacy, PlanSelectionStrategy::kSinglePlan);
-        std::vector<PlanStatsDetails> res;
-        if (entries.empty()) {
-            return res;
+        if (!entries.empty()) {
+            entries.erase(entries.begin());
         }
-        res.reserve(entries.size() - 1);
-        for (size_t i = 1; i < entries.size(); ++i) {
-            res.push_back({std::move(entries[i].planStatsTree), std::move(entries[i].summary)});
-        }
-        return res;
+        return entries;
     }
 
-    std::vector<PlanStatsDetails> getRejectedPlansStats(ExplainOptions::Verbosity verbosity) const {
-        return getRejectedPlansStats(explainPolicyFor(verbosity));
+    std::vector<ExplainPlanEntry> getRejectedPlans(ExplainOptions::Verbosity verbosity) const {
+        return getRejectedPlans(explainPolicyFor(verbosity));
     }
 
     /**

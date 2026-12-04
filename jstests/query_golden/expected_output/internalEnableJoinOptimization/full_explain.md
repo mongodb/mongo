@@ -645,6 +645,15 @@ Explain values that change between runs or are covered by other tests are replac
 	},
 	"rejectedPlans" : [
 		{
+			"planSummary" : [
+				"NESTED_LOOP_JOIN [prod.supplierCode = supp.code]",
+				"+-- HASH_JOIN [productId = prod._id]",
+				"|   +-- BUILD: INDEXED_NESTED_LOOP_JOIN [customerId = cust._id]",
+				"|   |   +-- COLLSCAN orders",
+				"|   |   +-- IXPROBE cust { _id: 1 }",
+				"|   +-- PROBE: COLLSCAN prod",
+				"+-- COLLSCAN supp"
+			],
 			"isCached" : false,
 			"usedJoinOptimization" : true,
 			"queryPlan" : {

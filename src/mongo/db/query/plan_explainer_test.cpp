@@ -343,6 +343,7 @@ TEST_F(PlanExplainerTest, GetPlanEntriesMultiPlanner) {
     auto&& [winningPlan, _] =
         explainer.getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
     ASSERT_BSONOBJ_EQ(entries[0].planStatsTree, winningPlan);
+    ASSERT_EQ(std::vector<std::string>{"IXSCAN { b: 1 }"}, entries[1].planSummary);
 }
 
 TEST_F(PlanExplainerTest, GetPlanEntriesMultiPlannerExecStats) {
@@ -968,6 +969,9 @@ TEST_F(PlanExplainerTest, GetPlanEntriesLegacyVerbosities) {
                 // The 'statistics' grouping is a kV3 behavior and must not appear here.
                 assertNoStatistics(entry.planStatsTree);
 
+                // Only the rejected plans carry their summary.
+                ASSERT_EQ(entry.planSummary.empty(), i == 0) << verbosityName << " entry " << i;
+
                 // A summary is collected exactly when the policy asks for execution statistics.
                 ASSERT_EQ(entry.summary.has_value(), policy.hasExecStats())
                     << verbosityName << " entry " << i;
@@ -1038,6 +1042,7 @@ TEST_F(PlanExplainerTest, SBEGetPlanEntriesLegacyMultiPlanner) {
         ASSERT_FALSE(entries[i].planStatsTree.hasField("slotBasedPlan"))
             << entries[i].planStatsTree;
         ASSERT_BSONOBJ_NE(entries[i].planStatsTree, entries[0].planStatsTree);
+        ASSERT_EQ(std::vector<std::string>{"IXSCAN { b: 1 }"}, entries[i].planSummary);
     }
 }
 

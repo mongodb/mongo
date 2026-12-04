@@ -223,6 +223,7 @@ db.coll.explain(<verbosity>).find({a: 1, b: 1})
     },
     rejectedPlans: [
       {
+        planSummary: [ 'IXSCAN { b: 1 }' ],
         isCached: false,
         stage: 'FETCH',
         filter: { a: { '$eq': 1 } },
@@ -241,6 +242,7 @@ db.coll.explain(<verbosity>).find({a: 1, b: 1})
         }
       },
       {
+        planSummary: [ 'IXSCAN { a: 1 }' ],
         isCached: false,
         stage: 'FETCH',
         filter: { b: { '$eq': 1 } },
@@ -267,7 +269,7 @@ This returns information in the `queryPlanner` section about the winning plan an
 describes their data access patterns as well as details about the indexes under consideration. There
 is metadata about overall optimizer stats, such as the total time spent in query optimization
 (heuristic rewrites, plan enumeration, and plan selection) (`optimizationTimeMillis`), whether we
-hit the limit for an optimizer knob, and whether a particular plan was cached. The winning plan's
+hit the limit for an optimizer knob, and whether a particular plan was cached. Each plan's
 `planSummary` is a compact rendering of its plan tree. It is close to the slow query log's
 `planSummary`, which only lists the leaves of the plan, e.g. `IXSCAN { a: 1 }, IXSCAN { b: 1 }`.
 Explain also shows the index unions and intersections that combine them, e.g.
