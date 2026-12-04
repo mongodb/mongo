@@ -448,6 +448,22 @@ public:
      */
     static std::string extendCursorTypeConfig(std::string_view existing, std::string_view otelType);
 
+    /**
+     * Decodes a buffer containing a long record id encoded in WiredTiger's struct packing format.
+     */
+    static int64_t decodePackedRecordId(std::span<const char> buf);
+
+    /**
+     * The maximum number of bytes required to encode a record id with encodePackedRecordId().
+     */
+    static constexpr size_t kMaxPackedRecordIdSize = 9;
+
+    /**
+     * Encodes a long record id into 'buf' using WiredTiger's struct packing format. Returns the
+     * number of bytes written. Throws if 'rid' is negative or 'buf' is too small.
+     */
+    static size_t encodePackedRecordId(int64_t rid, std::span<char> buf);
+
 private:
     /**
      * Casts unsigned 64-bit statistics value to T.

@@ -110,19 +110,15 @@ std::size_t computeRecordIdSize(const RecordId& id) {
     return id.isStr() ? id.getStr().size() : 0;
 }
 
-RecordId decodeRecordIdBuffer(WT_SESSION* session, KeyFormat keyFormat, std::span<const char> key) {
-    if (keyFormat == KeyFormat::String) {
-        return RecordId(key);
-    }
-    int64_t id = 0;
-    invariantWTOK(wiredtiger_struct_unpack(session, key.data(), key.size(), "q", &id), session);
-    return RecordId(id);
+RecordId decodeRecordIdBuffer(KeyFormat keyFormat, std::span<const char> key) {
+    return keyFormat == KeyFormat::String ? RecordId(key)
+                                          : RecordId(WiredTigerUtil::decodePackedRecordId(key));
 }
 
 RecordId getKey(WT_CURSOR* cursor, KeyFormat keyFormat) {
     WiredTigerItem item;
     invariantWTOK(cursor->get_raw_key_value(cursor, item.get(), nullptr), cursor->session);
-    return decodeRecordIdBuffer(cursor->session, keyFormat, item);
+    return decodeRecordIdBuffer(keyFormat, item);
 }
 
 RecordData toRecordData(std::span<const char> value) {
@@ -139,7 +135,7 @@ Record getRecord(WiredTigerCursor& cursor, KeyFormat keyFormat) {
     auto c = cursor.get();
     WiredTigerItem key, value;
     invariantWTOK(c->get_raw_key_value(c, key.get(), value.get()), *cursor.getSession());
-    return Record{decodeRecordIdBuffer(c->session, keyFormat, key), toRecordData(value)};
+    return Record{decodeRecordIdBuffer(keyFormat, key), toRecordData(value)};
 }
 
 void setKey(WT_CURSOR* cursor, const RecordId& rid, KeyFormat format) {
@@ -1812,9 +1808,8 @@ void WiredTigerRecordStoreCursorBase::init() {
 
 Record WiredTigerRecordStoreCursorBase::_getFromBatch() {
     invariant(_getNextRecordFromBatch);
-    WT_CURSOR* c = _cursor->get();
     const auto [key, value] = _batch.nextFromBatch();
-    return Record{decodeRecordIdBuffer(c->session, _keyFormat, key), toRecordData(value)};
+    return Record{decodeRecordIdBuffer(_keyFormat, key), toRecordData(value)};
 }
 
 boost::optional<Record> WiredTigerRecordStoreCursorBase::nextCommon() {

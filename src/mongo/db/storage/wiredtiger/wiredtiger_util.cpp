@@ -24,7 +24,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <functional>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -1745,6 +1747,88 @@ Status WiredTigerUtil::createTable(WiredTigerRecoveryUnit& ru,
     }
 
     return status;
+}
+
+namespace {
+// Extract bits <start> to <end> from a value (counting from LSB == 0).
+constexpr uint64_t getBits(uint64_t x, int start, int end) {
+    return (x & ((1U << start) - 1U)) >> end;
+}
+
+// See intpack_inline.h in WiredTiger for documentation of this format. Note that despite using
+// int64_t these do not support negative numbers as RecordIds are always greater than zero.
+constexpr uint8_t k1ByteMarker = 0b10000000;
+constexpr uint8_t k2ByteMarker = 0b11000000;
+constexpr uint8_t kMultiByteMarker = 0b11100000;
+
+constexpr int64_t k1ByteMax = (1 << 6) - 1;
+constexpr int64_t k2ByteMax = (1 << 13) + k1ByteMax;
+}  // namespace
+
+int64_t WiredTigerUtil::decodePackedRecordId(std::span<const char> buf) {
+    massert(ErrorCodes::BadValue, "buffer too short for record id", buf.size() > 0);
+    auto p = reinterpret_cast<const uint8_t*>(buf.data());
+
+    // One-byte format: 10 followed by a 6-bit number
+    if ((*p & 0b11000000) == k1ByteMarker) {
+        return getBits(*p, 6, 0);
+    }
+
+    // Two-byte format: 110 followed by a 13-bit number. The number is biased so that all-zeroes is
+    // one greater than the maximum possible one-byte format.
+    if ((*p & 0b11100000) == k2ByteMarker) {
+        massert(ErrorCodes::BadValue, "buffer too short for record id", buf.size() >= 2);
+        return (getBits(p[0], 5, 0) << 8) + p[1] + k1ByteMax + 1;
+    }
+
+    // Multi-byte format: 1110 followed by four size bits. As with the two-byte format, the payload
+    // value is biased so that all-zeroes is one greater than the maximum possible two-byte format.
+    if ((*p & 0b11110000) == kMultiByteMarker) {
+        uint8_t len = *p++ & 0xf;
+        massert(ErrorCodes::BadValue, "buffer too short for record id", len < buf.size());
+        massert(ErrorCodes::BadValue,
+                "encoded value too large for record id",
+                len < kMaxPackedRecordIdSize);
+
+        uint64_t x = 0;
+        for (; len != 0; --len)
+            x = (x << 8) | *p++;
+        massert(ErrorCodes::BadValue,
+                "encoded value too large for record id",
+                x < std::numeric_limits<int64_t>::max() - k2ByteMax);
+        return x + k2ByteMax + 1;
+    }
+
+    masserted(ErrorCodes::BadValue, "invalid leading byte of record id");
+}
+
+size_t WiredTigerUtil::encodePackedRecordId(int64_t rid, std::span<char> buf) {
+    massert(ErrorCodes::BadValue, "cannot encode negative record id", rid >= 0);
+    massert(ErrorCodes::BadValue, "buffer too short for record id", buf.size() > 0);
+    auto p = reinterpret_cast<uint8_t*>(buf.data());
+
+    if (rid <= k1ByteMax) {
+        p[0] = k1ByteMarker | static_cast<uint8_t>(rid);
+        return 1;
+    }
+
+    if (rid <= k2ByteMax) {
+        massert(ErrorCodes::BadValue, "buffer too short for record id", buf.size() >= 2);
+        uint64_t x = rid - (k1ByteMax + 1);
+        p[0] = k2ByteMarker | static_cast<uint8_t>(x >> 8);
+        p[1] = static_cast<uint8_t>(x);
+        return 2;
+    }
+
+    uint64_t x = rid - (k2ByteMax + 1);
+    // ((1 << 6) + (1 << 13)) could legally encode as E0, but WiredTiger instead
+    // chooses E100 to avoid ever having the encoded length decrease.
+    size_t len = x == 0 ? 1 : sizeof(x) - std::countl_zero(x) / 8;
+    massert(ErrorCodes::BadValue, "buffer too short for record id", len < buf.size());
+    p[0] = kMultiByteMarker | static_cast<uint8_t>(len);
+    for (size_t i = len; i != 0; --i)
+        p[i] = static_cast<uint8_t>(x >> (8 * (len - i)));
+    return len + 1;
 }
 
 }  // namespace mongo

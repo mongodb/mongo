@@ -20,6 +20,7 @@
 #include "mongo/unittest/log_test.h"
 #include "mongo/unittest/temp_dir.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/assert_util.h"
 #include "mongo/util/clock_source.h"
 #include "mongo/util/processinfo.h"
 #include "mongo/util/system_clock_source.h"
@@ -1610,6 +1611,138 @@ TEST(WiredTigerUtilTableLoggingTest, RecordIdsGroupIdDoesNotUseTableLogging) {
                                         NamespaceString::createNamespaceString_forTest("test.coll"),
                                         /*isReplSet=*/true,
                                         /*shouldRecoverFromOplogAsStandalone=*/false));
+}
+
+void wtPackInt(WiredTigerSession& session, std::span<char> buffer, int64_t v) {
+    invariantWTOK(session.with([&](auto& s) {
+        return wiredtiger_struct_pack(s, buffer.data(), buffer.size(), "q", v);
+    }),
+                  session);
+}
+
+TEST(SimpleWiredTigerUtilTest, DecodePackedRecordIdRoundTrips) {
+    WiredTigerUtilHarnessHelper harnessHelper("");
+    WiredTigerSession wtSession = harnessHelper.openSession();
+
+    char buffer[WiredTigerUtil::kMaxPackedRecordIdSize];
+    char ourBuffer[WiredTigerUtil::kMaxPackedRecordIdSize];
+    auto check = [&](int64_t value) {
+        wtPackInt(wtSession, buffer, value);
+        EXPECT_EQ(WiredTigerUtil::decodePackedRecordId(buffer), value);
+
+        size_t len = WiredTigerUtil::encodePackedRecordId(value, ourBuffer);
+        ASSERT_LTE(len, sizeof(ourBuffer));
+        EXPECT_EQ(std::string_view(ourBuffer, len), std::string_view(buffer, len));
+        EXPECT_EQ(WiredTigerUtil::decodePackedRecordId(std::span{ourBuffer, len}), value);
+    };
+
+    // Test every int which uses the one or two byte formats plus the early multi-byte values
+    for (int64_t i = 0; i < (1 << 15); ++i) {
+        check(i);
+    }
+
+    // Test with each leading bit set to cover the full range of possible sizes
+    for (int64_t i = 1; i > 0; i <<= 1) {
+        check(i);
+        check(i - 1);
+        check(i + 1);
+    }
+
+    check(std::numeric_limits<int64_t>::max());
+    EXPECT_EQ(WiredTigerUtil::encodePackedRecordId(std::numeric_limits<int64_t>::max(), ourBuffer),
+              WiredTigerUtil::kMaxPackedRecordIdSize);
+}
+
+TEST(SimpleWiredTigerUtilTest, DecodePackedRecordIdErrorChecking) {
+    WiredTigerUtilHarnessHelper harnessHelper("");
+    WiredTigerSession wtSession = harnessHelper.openSession();
+
+    char buffer[10];
+    ASSERT_THROWS(WiredTigerUtil::decodePackedRecordId(std::span{buffer, 0}), AssertionException);
+
+    // Minimum value which needs two bytes
+    wtPackInt(wtSession, buffer, (1 << 6) - 1);
+    ASSERT_NO_THROW(WiredTigerUtil::decodePackedRecordId(std::span{buffer, 1}));
+    wtPackInt(wtSession, buffer, 1 << 6);
+    ASSERT_THROWS(WiredTigerUtil::decodePackedRecordId(std::span{buffer, 1}), AssertionException);
+
+    // Minimum value which needs three bytes. This threshold is somewhat tricky: ((1 << 6) + (1 <<
+    // 13) - 1) is the maximum which fits in the two-byte format. One greater than that is the
+    // minimum value for the multibyte format, but that value only needs one byte (although it's
+    // padded to two to give the correct sort order). Values after that are biased down by
+    // ((1 << 6) + (1 << 13)), so 255 greater than the minimum fits in one payload byte and 256
+    // greater needs two payload bytes, i.e. three bytes total.
+    wtPackInt(wtSession, buffer, (1 << 6) + (1 << 13) + 255);
+    ASSERT_NO_THROW(WiredTigerUtil::decodePackedRecordId(std::span{buffer, 2}));
+    wtPackInt(wtSession, buffer, (1 << 6) + (1 << 13) + 256);
+    ASSERT_THROWS(WiredTigerUtil::decodePackedRecordId(std::span{buffer, 2}), AssertionException);
+
+    // Negative numbers are unsupported. Cover the one, two, and multi-byte negative formats.
+    for (int64_t value : {int64_t{-1},
+                          int64_t{-(1 << 6)},
+                          int64_t{-(1 << 6) - 1},
+                          int64_t{-(1 << 6) - (1 << 13)},
+                          int64_t{-(1 << 6) - (1 << 13) - 1},
+                          std::numeric_limits<int64_t>::min()}) {
+        wtPackInt(wtSession, buffer, value);
+        ASSERT_THROWS(WiredTigerUtil::decodePackedRecordId(buffer), AssertionException) << value;
+    }
+
+    // The largest valid value has an eight byte payload. Incrementing that payload overflows.
+    wtPackInt(wtSession, buffer, std::numeric_limits<int64_t>::max());
+    ASSERT_EQ(WiredTigerUtil::decodePackedRecordId(std::span{buffer, 9}),
+              std::numeric_limits<int64_t>::max());
+    ASSERT_THROWS(WiredTigerUtil::decodePackedRecordId(std::span{buffer, 8}), AssertionException);
+    ++buffer[8];
+    ASSERT_THROWS(WiredTigerUtil::decodePackedRecordId(buffer), AssertionException);
+
+    // An all-ones eight byte payload would wrap to a negative value
+    buffer[0] = static_cast<char>(0xE8);
+    std::fill(buffer + 1, buffer + 9, static_cast<char>(0xFF));
+    ASSERT_THROWS(WiredTigerUtil::decodePackedRecordId(buffer), AssertionException);
+}
+
+TEST(SimpleWiredTigerUtilTest, DecodePackedRecordIdLeadingBytes) {
+    // Payload bytes of zero are always in range, so only the leading byte determines validity.
+    // 0x00-0x0F and 0xF0-0xFF are unused by WiredTiger, 0x10-0x7F are negative values, and
+    // 0xE9-0xEF have payloads too long for an int64.
+    char buffer[16] = {};
+    for (int b = 0; b <= 0xFF; ++b) {
+        buffer[0] = static_cast<char>(b);
+        if (b >= 0x80 && b <= 0xE8) {
+            ASSERT_NO_THROW(WiredTigerUtil::decodePackedRecordId(buffer)) << b;
+        } else {
+            ASSERT_THROWS(WiredTigerUtil::decodePackedRecordId(buffer), AssertionException) << b;
+        }
+    }
+}
+
+TEST(SimpleWiredTigerUtilTest, EncodePackedRecordIdErrorChecking) {
+    char buffer[WiredTigerUtil::kMaxPackedRecordIdSize];
+    auto encode = [&](int64_t value, size_t size) {
+        return WiredTigerUtil::encodePackedRecordId(value, std::span{buffer, size});
+    };
+
+    ASSERT_THROWS(encode(0, 0), AssertionException);
+
+    // Minimum value which needs two bytes
+    ASSERT_EQ(encode((1 << 6) - 1, 1), 1);
+    ASSERT_THROWS(encode(1 << 6, 1), AssertionException);
+    ASSERT_EQ(encode(1 << 6, 2), 2);
+
+    // Minimum value which needs three bytes (see above)
+    ASSERT_EQ(encode((1 << 6) + (1 << 13) + 255, 2), 2);
+    ASSERT_THROWS(encode((1 << 6) + (1 << 13) + 256, 2), AssertionException);
+    ASSERT_EQ(encode((1 << 6) + (1 << 13) + 256, 3), 3);
+
+    // Maximum value needs the maximum size
+    ASSERT_THROWS(encode(std::numeric_limits<int64_t>::max(), sizeof(buffer) - 1),
+                  AssertionException);
+    ASSERT_EQ(encode(std::numeric_limits<int64_t>::max(), sizeof(buffer)), sizeof(buffer));
+
+    // Negative numbers are unsupported
+    ASSERT_THROWS(encode(-1, sizeof(buffer)), AssertionException);
+    ASSERT_THROWS(encode(std::numeric_limits<int64_t>::min(), sizeof(buffer)), AssertionException);
 }
 
 }  // namespace
