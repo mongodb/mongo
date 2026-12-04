@@ -409,6 +409,44 @@ describe("join optimization serverStatus metrics", function () {
         );
     });
 
+    it("does not count numApproxLeafPagesUnavailable when single-table access planning fails", function () {
+        assert.commandWorked(
+            this.db.adminCommand({
+                configureFailPoint: "failSingleTableAccessPlansForJoinOptimization",
+                mode: "alwaysOn",
+            }),
+        );
+        try {
+            const before = this.metrics();
+            assert.eq(
+                this.orders.aggregate(this.pipeline, {cursor: {batchSize: 100000}}).itcount(),
+                1000,
+            );
+            const after = this.metrics();
+
+            const attr = {before, after};
+            assert.eq(
+                counterDelta(before, after, "numApproxLeafPagesUnavailable"),
+                0,
+                "metric must not be recorded when single-table access planning fails",
+                attr,
+            );
+            assert.docEq(
+                {failedToGetSingleTableAccessViaCBR: 1},
+                fallbackReasonDelta(before, after),
+                "only fallback reason 'failedToGetSingleTableAccessViaCBR' should have been recorded",
+                attr,
+            );
+        } finally {
+            assert.commandWorked(
+                this.db.adminCommand({
+                    configureFailPoint: "failSingleTableAccessPlansForJoinOptimization",
+                    mode: "off",
+                }),
+            );
+        }
+    });
+
     it("skips enumeration on a join plan cache hit", function () {
         // A cache hit still builds the join model and lowers to SBE, but skips enumeration
         // entirely.

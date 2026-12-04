@@ -626,8 +626,9 @@ std::unique_ptr<PlanExecutor, PlanExecutor::Deleter> buildExecutorFromCachedPlan
  * One planning attempt: single-table access planning and join enumeration. 'ctx' is reused between
  * retries, and each attempt overwrites 'ctx.singleTableAccess' and 'ctx.perCollIdxs' (via
  * 'enumerationIdxs'). If 'ignoreQuerySettings' is set, the attempt ignores index hints, the join
- * hint, and the join method knobs, and enumerates with the default strategy. On failure, records a
- * fallback reason and returns the error status.
+ * hint, and the join method knobs, and enumerates with the default strategy.
+ * 'numCollectionsWithoutPageCount' is recorded as a metric once single-table access succeeds. On
+ * failure, records a fallback reason and returns the error status.
  */
 StatusWith<ReorderedJoinSolution> planJoin(
     OperationContext* opCtx,
@@ -639,6 +640,7 @@ StatusWith<ReorderedJoinSolution> planJoin(
     const boost::optional<EnumerationStrategy>& originalHintedStrat,
     const boost::optional<JoinPlanCacheMiss>& cacheMiss,
     OpDebug::JoinOptimizationMetrics& metrics,
+    size_t numCollectionsWithoutPageCount,
     bool ignoreQuerySettings) {
     const auto& qkc = expCtx->getQueryKnobConfiguration();
     auto& peMetrics = *metrics.planEnumerationMetrics;
@@ -655,6 +657,8 @@ StatusWith<ReorderedJoinSolution> planJoin(
     }
 
     ctx.singleTableAccess = std::move(swAccessPlans.getValue());
+
+    peMetrics.numApproxLeafPagesUnavailable = static_cast<int>(numCollectionsWithoutPageCount);
 
     const bool cacheWinningPlan = cacheMiss && canCacheAccessPlans(ctx.singleTableAccess);
 
@@ -757,7 +761,8 @@ StatusWith<ReorderedJoinSolution> planJoinWithRetry(
     const AvailableIndexes& eligibleIdxs,
     const boost::optional<EnumerationStrategy>& hintedStrat,
     const boost::optional<JoinPlanCacheMiss>& cacheMiss,
-    OpDebug::JoinOptimizationMetrics& metrics) {
+    OpDebug::JoinOptimizationMetrics& metrics,
+    size_t numCollectionsWithoutPageCount) {
     // Save so a successful retry doesn't store a stale fallback from before the retry; see below.
     const auto priorFallbackReason = metrics.fallbackReason;
 
@@ -770,6 +775,7 @@ StatusWith<ReorderedJoinSolution> planJoinWithRetry(
                                 hintedStrat,
                                 cacheMiss,
                                 metrics,
+                                numCollectionsWithoutPageCount,
                                 /*ignoreQuerySettings=*/false);
 
     if (shouldRetryWithoutSettings(swReordered.getStatus().code(), expCtx, hintedStrat)) {
@@ -796,6 +802,7 @@ StatusWith<ReorderedJoinSolution> planJoinWithRetry(
                                hintedStrat,
                                cacheMiss,
                                metrics,
+                               numCollectionsWithoutPageCount,
                                /*ignoreQuerySettings=*/true);
     }
 
@@ -984,7 +991,6 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
             collectionsWithoutPageCount.push_back(nss);
         }
     }
-    peMetrics.numApproxLeafPagesUnavailable = static_cast<int>(collectionsWithoutPageCount.size());
 
     // Inject delay for testing purposes (allows tests to verify optimizationTimeMillis is
     // measured).
@@ -1001,7 +1007,8 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
                                          inljEligibleIdxs,
                                          hintedStrat,
                                          cacheMiss,
-                                         metrics);
+                                         metrics,
+                                         collectionsWithoutPageCount.size());
 
     if (!swReordered.isOK()) {
         // Bail out of join optimization if the retry fails.
