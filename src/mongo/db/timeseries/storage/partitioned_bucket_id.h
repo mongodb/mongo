@@ -3,10 +3,15 @@
 
 #pragma once
 
+#include "mongo/base/status_with.h"
+#include "mongo/bson/bsonelement.h"
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/util/modules.h"
 
+#include <compare>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 [[MONGO_MOD_PUBLIC]];
 namespace mongo::timeseries::storage {
@@ -19,6 +24,11 @@ namespace mongo::timeseries::storage {
  */
 class PartitionedBucketId {
 public:
+    /**
+     * Decodes a PartitionedBucketId from a BSON element.
+     */
+    static StatusWith<PartitionedBucketId> parse(const BSONElement& elem);
+
     PartitionedBucketId(uint16_t timePartition, uint32_t metaIdx, uint8_t timeIdx, uint8_t inc)
         : _bucketId((static_cast<uint64_t>(timePartition)
                      << (kCounterBits + kTimeIndexBits + kMetaIndexBits)) |
@@ -47,10 +57,30 @@ public:
         return _bucketId;
     }
 
+    bool operator==(const PartitionedBucketId&) const = default;
+    auto operator<=>(const PartitionedBucketId&) const = default;
+
+    /**
+     * Appends this bucket ID to builder under fieldName in an order-preserving BSON representation.
+     */
+    void appendToBuilder(BSONObjBuilder* builder, std::string_view fieldName) const;
+
+    /**
+     * Supports use of PartitionedBucketId with the BSON macro and builder stream syntax:
+     *     BSON("_id" << bucketId)
+     */
+    friend void appendToBson(BSONObjBuilder& builder,
+                             std::string_view fieldName,
+                             const PartitionedBucketId& value) {
+        value.appendToBuilder(&builder, fieldName);
+    }
+
     // Formats the four components for diagnostics.
     std::string toString() const;
 
 private:
+    explicit constexpr PartitionedBucketId(uint64_t value) : _bucketId(value) {}
+
     static constexpr unsigned kTimePartitionBits = 16;
     static constexpr unsigned kMetaIndexBits = 32;
     static constexpr unsigned kTimeIndexBits = 8;

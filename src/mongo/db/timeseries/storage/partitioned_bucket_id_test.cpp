@@ -3,10 +3,17 @@
 
 #include "mongo/db/timeseries/storage/partitioned_bucket_id.h"
 
+#include "mongo/base/error_codes.h"
+#include "mongo/bson/bsonobj.h"
+#include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/bson/bsontypes.h"
+#include "mongo/bson/oid.h"
 #include "mongo/unittest/unittest.h"
 
+#include <array>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 namespace mongo::timeseries::storage {
 namespace {
@@ -93,6 +100,103 @@ TEST(PartitionedBucketIdTest, PackedValuePreservesComponentOrder) {
               PartitionedBucketId(0, 1, 0, 0).getValue());
     ASSERT_LT(PartitionedBucketId(0x7FFF, 0xFFFFFFFF, 0xFF, 0xFF).getValue(),
               PartitionedBucketId(0x8000, 0, 0, 0).getValue());
+}
+
+TEST(PartitionedBucketIdTest, BSONRoundTrip) {
+    const std::vector<PartitionedBucketId> testIds = {
+        PartitionedBucketId(0, 0, 0, 0),
+        PartitionedBucketId(0, 0, 0, 1),
+        PartitionedBucketId(0x1234, 0x89ABCDEF, 0x56, 0x78),
+        PartitionedBucketId(0x7FFF, 0xFFFFFFFF, 0xFF, 0xFF),  // maps to -1
+        PartitionedBucketId(0x8000, 0, 0, 0),                 // maps to 0
+        PartitionedBucketId(0x8000, 0, 0, 1),                 // maps to 1
+        PartitionedBucketId(std::numeric_limits<uint16_t>::max(),
+                            std::numeric_limits<uint32_t>::max(),
+                            std::numeric_limits<uint8_t>::max(),
+                            std::numeric_limits<uint8_t>::max()),
+    };
+
+    for (const auto& id : testIds) {
+        BSONObjBuilder bob;
+        id.appendToBuilder(&bob, "_id");
+        const BSONObj docFromBuilder = bob.obj();
+        const BSONObj docFromMacro = BSON("_id" << id);
+
+        ASSERT_BSONOBJ_EQ(docFromBuilder, docFromMacro);
+
+        const BSONElement elem = docFromBuilder["_id"];
+        ASSERT_EQ(elem.type(), BSONType::numberLong);
+
+        const auto parsed = PartitionedBucketId::parse(elem);
+        ASSERT_OK(parsed);
+        ASSERT_EQ(parsed.getValue(), id);
+        ASSERT_EQ(parsed.getValue().getValue(), id.getValue());
+    }
+}
+
+TEST(PartitionedBucketIdTest, BSONEncodingPreservesOrder) {
+    const std::vector<PartitionedBucketId> orderedIds = {
+        PartitionedBucketId(0, 0, 0, 0),
+        PartitionedBucketId(0, 0, 0, 1),
+        PartitionedBucketId(0, 0, 0, 0xFF),
+        PartitionedBucketId(0, 0, 1, 0),
+        PartitionedBucketId(0, 0, 0xFF, 0xFF),
+        PartitionedBucketId(0, 1, 0, 0),
+        PartitionedBucketId(0x1234, 0x89ABCDEF, 0x56, 0x78),
+        PartitionedBucketId(0x7FFF, 0xFFFFFFFF, 0xFF, 0xFF),
+        PartitionedBucketId(0x8000, 0, 0, 0),
+        PartitionedBucketId(0x8000, 0, 0, 1),
+        PartitionedBucketId(0xFFFF, 0xFFFFFFFF, 0xFF, 0xFE),
+        PartitionedBucketId(0xFFFF, 0xFFFFFFFF, 0xFF, 0xFF),
+    };
+
+    std::vector<BSONObj> docs;
+    docs.reserve(orderedIds.size());
+    for (const auto& id : orderedIds) {
+        docs.push_back(BSON("_id" << id));
+    }
+
+    for (size_t i = 0; i < orderedIds.size(); ++i) {
+        for (size_t j = 0; j < orderedIds.size(); ++j) {
+            const int elemCmp = docs[i]["_id"].woCompare(docs[j]["_id"]);
+            const int docCmp = docs[i].woCompare(docs[j]);
+            if (i < j) {
+                ASSERT_LT(orderedIds[i], orderedIds[j]);
+                ASSERT_LT(elemCmp, 0);
+                ASSERT_LT(docCmp, 0);
+            } else if (i == j) {
+                ASSERT_EQ(orderedIds[i], orderedIds[j]);
+                ASSERT_EQ(elemCmp, 0);
+                ASSERT_EQ(docCmp, 0);
+            } else {
+                ASSERT_GT(orderedIds[i], orderedIds[j]);
+                ASSERT_GT(elemCmp, 0);
+                ASSERT_GT(docCmp, 0);
+            }
+        }
+    }
+}
+
+TEST(PartitionedBucketIdTest, BSONParseRejectsInvalidTypes) {
+    ASSERT_EQ(PartitionedBucketId::parse(BSONElement{}).getStatus().code(),
+              ErrorCodes::TypeMismatch);
+
+    const std::array<uint8_t, 8> rawBytes{};
+    const std::vector<BSONObj> invalidDocs = {
+        BSONObj{},
+        BSON("_id" << 0),
+        BSON("_id" << 1.5),
+        BSON("_id" << OID::gen()),
+        BSON("_id" << "not-a-bucket-id"),
+        BSON("_id" << BSONBinData(rawBytes.data(), rawBytes.size(), BinDataType::BinDataGeneral)),
+        BSON("_id" << BSONNULL),
+        BSON("_id" << BSON("nested" << 1LL)),
+    };
+
+    for (const auto& doc : invalidDocs) {
+        const auto status = PartitionedBucketId::parse(doc["_id"]).getStatus();
+        ASSERT_EQ(status.code(), ErrorCodes::TypeMismatch);
+    }
 }
 
 }  // namespace
