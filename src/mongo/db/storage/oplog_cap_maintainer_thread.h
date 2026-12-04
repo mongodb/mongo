@@ -10,9 +10,14 @@
 #include "mongo/util/modules.h"
 
 namespace [[MONGO_MOD_PUBLIC]] mongo {
+class OplogCapMaintainerThread;
+
 void startOplogCapMaintainerThread(ServiceContext* serviceContext,
                                    bool isReplSet,
                                    bool shouldSkipOplogSampling);
+
+void startOplogCapMaintainerThread(ServiceContext* serviceContext,
+                                   std::unique_ptr<OplogCapMaintainerThread> thread);
 
 void stopOplogCapMaintainerThread(ServiceContext* serviceContext, const Status& reason);
 

@@ -26,6 +26,8 @@
 #include "mongo/db/storage/wiredtiger/wiredtiger_record_store.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/logv2/log.h"
+#include "mongo/platform/atomic.h"
+#include "mongo/stdx/thread.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
@@ -408,9 +410,7 @@ TEST_F(AsyncOplogTruncationTest, AwaitHasExpiredOplogAbandonsSnapshot) {
 
 // Waits until the currently-installed maintainer thread has produced its initial markers and
 // reached the hangOplogCapMaintainerThread failpoint.
-void waitUntilMaintainerThreadRunning(OperationContext* opCtx,
-                                      FailPoint* hangFp,
-                                      FailPoint::EntryCountT timesEnteredBefore) {
+void waitUntilMaintainerThreadRunning(OperationContext* opCtx, const FailPointEnableBlock& hangFp) {
     std::shared_ptr<OplogTruncateMarkers> installedMarkers;
     for (int i = 0; i < 200 && !installedMarkers; ++i) {  // up to ~20s
         installedMarkers = LocalOplogInfo::get(opCtx)->getTruncateMarkers();
@@ -419,7 +419,7 @@ void waitUntilMaintainerThreadRunning(OperationContext* opCtx,
         }
     }
     ASSERT(installedMarkers) << "Thread did not install truncate markers within timeout";
-    hangFp->waitForTimesEntered(timesEnteredBefore + 1);
+    hangFp.wait();
 }
 
 TEST_F(AsyncOplogTruncationTest, StartReplacesStillRunningMaintainerThread) {
@@ -428,34 +428,78 @@ TEST_F(AsyncOplogTruncationTest, StartReplacesStillRunningMaintainerThread) {
 
     insertOplog(1, 100);
 
-    // Pin whichever thread is running inside its main loop so it is running.
-    auto* hangFp = globalFailPointRegistry().find("hangOplogCapMaintainerThread");
-    ASSERT(hangFp);
-    auto timesEnteredBefore = hangFp->setMode(FailPoint::alwaysOn);
+    {
+        // Pin whichever thread is running inside its main loop so it is running.
+        FailPointEnableBlock hangFp("hangOplogCapMaintainerThread");
 
-    // First start via the public lifecycle API.
-    startOplogCapMaintainerThread(
-        getServiceContext(), /*isReplSet=*/true, /*shouldSkipOplogSampling=*/false);
-    auto* first = OplogCapMaintainerThread::get(getServiceContext());
-    ASSERT(first) << "startOplogCapMaintainerThread did not install a thread";
-    waitUntilMaintainerThreadRunning(getOperationContext(), hangFp, timesEnteredBefore);
-    ASSERT_TRUE(first->running());
+        // First start via the public lifecycle API.
+        startOplogCapMaintainerThread(
+            getServiceContext(), /*isReplSet=*/true, /*shouldSkipOplogSampling=*/false);
+        auto* first = OplogCapMaintainerThread::get(getServiceContext());
+        ASSERT(first) << "startOplogCapMaintainerThread did not install a thread";
+        waitUntilMaintainerThreadRunning(getOperationContext(), hangFp);
+        ASSERT_TRUE(first->running());
 
-    // Second start while the first is still running, make sure we don't crash.
-    startOplogCapMaintainerThread(getServiceContext(), true, false);
+        // Second start while the first is still running, make sure we don't crash.
+        startOplogCapMaintainerThread(
+            getServiceContext(), /*isReplSet=*/true, /*shouldSkipOplogSampling=*/false);
 
-    // Verify the second thread starts and gets to a running state.
-    hangFp->waitForTimesEntered(timesEnteredBefore + 2);
+        // Verify the second thread starts and gets to a running state.
+        hangFp.wait(2);
 
-    auto* second = OplogCapMaintainerThread::get(getServiceContext());
-    ASSERT(second) << "second start did not install a thread";
-    ASSERT_TRUE(second->running());
+        auto* second = OplogCapMaintainerThread::get(getServiceContext());
+        ASSERT(second) << "second start did not install a thread";
+        ASSERT_TRUE(second->running());
+    }
 
     // Clean up.
-    hangFp->setMode(FailPoint::off);
     stopOplogCapMaintainerThread(getServiceContext(),
                                  Status(ErrorCodes::ShutdownInProgress, "test cleanup"));
     ASSERT_FALSE(OplogCapMaintainerThread::get(getServiceContext())->running());
+}
+
+TEST_F(AsyncOplogTruncationTest, StopWaitsForConcurrentStart) {
+    unittest::ServerParameterGuard oplogSamplingAsyncEnabledController("oplogSamplingAsyncEnabled",
+                                                                       true);
+
+    insertOplog(1, 100);
+
+    auto hangStart =
+        std::make_unique<FailPointEnableBlock>("hangBeforeStartingOplogCapMaintainerThread");
+    Atomic<bool> stopReturned{false};
+    stdx::thread starter([&] {
+        startOplogCapMaintainerThread(
+            getServiceContext(), /*isReplSet=*/true, /*shouldSkipOplogSampling=*/false);
+    });
+    stdx::thread stopper;
+    ON_BLOCK_EXIT([&] {
+        hangStart.reset();
+        if (starter.joinable()) {
+            starter.join();
+        }
+        if (stopper.joinable()) {
+            stopper.join();
+        }
+    });
+
+    hangStart->wait();
+
+    stopper = stdx::thread([&] {
+        stopOplogCapMaintainerThread(getServiceContext(),
+                                     Status(ErrorCodes::ShutdownInProgress, "concurrent stop"));
+        stopReturned.store(true);
+    });
+
+    sleepmillis(200);
+    ASSERT_FALSE(stopReturned.load()) << "stop did not wait for the in-progress start";
+
+    hangStart.reset();
+    starter.join();
+    stopper.join();
+
+    auto* thread = OplogCapMaintainerThread::get(getServiceContext());
+    ASSERT(thread) << "start did not install a thread";
+    ASSERT_FALSE(thread->running()) << "stop did not shut down the thread installed by start";
 }
 
 class AsyncOplogTruncationDeathTest : public AsyncOplogTruncationTest {};
@@ -470,15 +514,13 @@ DEATH_TEST_F(AsyncOplogTruncationDeathTest,
 
     insertOplog(1, 100);
 
-    auto* hangFp = globalFailPointRegistry().find("hangOplogCapMaintainerThread");
-    ASSERT(hangFp);
-    auto timesEnteredBefore = hangFp->setMode(FailPoint::alwaysOn);
+    FailPointEnableBlock hangFp("hangOplogCapMaintainerThread");
 
     auto first = std::make_unique<OplogCapMaintainerThread>();
     auto* firstRaw = first.get();
     OplogCapMaintainerThread::set(getServiceContext(), std::move(first));
     firstRaw->go();
-    waitUntilMaintainerThreadRunning(getOperationContext(), hangFp, timesEnteredBefore);
+    waitUntilMaintainerThreadRunning(getOperationContext(), hangFp);
     ASSERT_TRUE(firstRaw->running());
 
     // Direct set() while a thread is running trips invariant(!maintainerThread->running()).
@@ -498,9 +540,7 @@ DEATH_TEST_F(AsyncOplogTruncationDeathTest,
 
     insertOplog(1, 100);
 
-    auto* hangFp = globalFailPointRegistry().find("hangOplogCapMaintainerThread");
-    ASSERT(hangFp);
-    auto timesEnteredBefore = hangFp->setMode(FailPoint::alwaysOn);
+    FailPointEnableBlock hangFp("hangOplogCapMaintainerThread");
 
     // A first, properly registered thread, pinned running so the per-ServiceContext active count
     // is 1.
@@ -508,7 +548,7 @@ DEATH_TEST_F(AsyncOplogTruncationDeathTest,
     auto* firstRaw = first.get();
     OplogCapMaintainerThread::set(getServiceContext(), std::move(first));
     firstRaw->go();
-    waitUntilMaintainerThreadRunning(getOperationContext(), hangFp, timesEnteredBefore);
+    waitUntilMaintainerThreadRunning(getOperationContext(), hangFp);
 
     // A second thread started directly, without set(). Its run() sees the active count already at 1
     // and trips the dassert. wait() blocks until that thread aborts the process.

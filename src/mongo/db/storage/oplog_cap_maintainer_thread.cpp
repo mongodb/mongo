@@ -27,6 +27,7 @@
 #include "mongo/util/background.h"
 #include "mongo/util/concurrency/idle_thread_block.h"
 #include "mongo/util/fail_point.h"
+#include "mongo/util/synchronized_value.h"
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kStorage
 
@@ -35,21 +36,35 @@ namespace mongo {
 
 namespace {
 
-const auto getMaintainerThread =
-    ServiceContext::declareDecoration<std::unique_ptr<OplogCapMaintainerThread>>();
+struct OplogCapMaintainerThreadState {
+    synchronized_value<std::unique_ptr<OplogCapMaintainerThread>> thread;
 
-// Serializes start/stop transitions so two callers can never interleave.
-const auto getMaintainerThreadMutex = ServiceContext::declareDecoration<std::mutex>();
+    // Number of OplogCapMaintainerThreads currently executing run(). Used to confirm we only ever
+    // have one running thread per ServiceContext.
+    Atomic<int> activeThreadCount;
+};
 
-// Number of OplogCapMaintainerThreads currently executing run() for a given ServiceContext. Used
-// to confirm we only ever have one running thread per ServiceContext.
-const auto getActiveThreadCount = ServiceContext::declareDecoration<Atomic<int>>();
+const auto getMaintainerThreadState =
+    ServiceContext::declareDecoration<OplogCapMaintainerThreadState>();
+
+void installThread(std::unique_ptr<OplogCapMaintainerThread>& slot,
+                   std::unique_ptr<OplogCapMaintainerThread> newThread) {
+    if (slot) {
+        invariant(!slot->running(),
+                  "Tried to reset the OplogCapMaintainerThread without shutting down the original "
+                  "instance.");
+    }
+
+    invariant(newThread);
+    slot = std::move(newThread);
+}
 
 // Cumulative number of times the thread has been interrupted
 Atomic<int64_t> interruptCount;
 
 MONGO_FAIL_POINT_DEFINE(hangOplogCapMaintainerThread);
 MONGO_FAIL_POINT_DEFINE(hangBeforeOplogSampling);
+MONGO_FAIL_POINT_DEFINE(hangBeforeStartingOplogCapMaintainerThread);
 
 class OplogTruncateMarkersServerStatusSection : public ServerStatusSection {
 public:
@@ -148,40 +163,44 @@ void startOplogCapMaintainerThread(ServiceContext* serviceContext,
         return;
     }
 
+    startOplogCapMaintainerThread(serviceContext, std::make_unique<OplogCapMaintainerThread>());
+}
+
+void startOplogCapMaintainerThread(ServiceContext* serviceContext,
+                                   std::unique_ptr<OplogCapMaintainerThread> thread) {
     // Serialize against a concurrent start/stop so we can't race on the decoration slot.
-    std::lock_guard<std::mutex> lk(getMaintainerThreadMutex(serviceContext));
+    auto guard = getMaintainerThreadState(serviceContext).thread.synchronize();
+    auto& slot = *guard;
 
     // Overlapping storage-lifecycle events can each reach start without a matching stop of the
     // currently running instance. Tear it down here if it is running.
-    if (auto* existing = OplogCapMaintainerThread::get(serviceContext);
-        existing && existing->running()) {
+    if (slot && slot->running()) {
         LOGV2_WARNING(
             13139400,
             "Found a running OplogCapMaintainerThread when starting a new one; shutting "
             "the existing one down before restarting. This is unexpected and may indicate "
             "an unbalanced start/stop of the oplog cap maintainer thread.");
-        existing->shutdown(Status(ErrorCodes::InterruptedDueToStorageChange,
-                                  "Restarting the OplogCapMaintainerThread"));
+        slot->shutdown(Status(ErrorCodes::InterruptedDueToStorageChange,
+                              "Restarting the OplogCapMaintainerThread"));
     }
 
-    OplogCapMaintainerThread::set(serviceContext, std::make_unique<OplogCapMaintainerThread>());
-    OplogCapMaintainerThread::get(serviceContext)->go();
+    if (MONGO_unlikely(hangBeforeStartingOplogCapMaintainerThread.shouldFail())) {
+        hangBeforeStartingOplogCapMaintainerThread.pauseWhileSet();
+    }
+
+    installThread(slot, std::move(thread));
+    slot->go();
 }
 
 void stopOplogCapMaintainerThread(ServiceContext* serviceContext, const Status& reason) {
-    std::lock_guard<std::mutex> lk(getMaintainerThreadMutex(serviceContext));
-    if (OplogCapMaintainerThread* maintainerThread = OplogCapMaintainerThread::get(serviceContext);
-        maintainerThread) {
-        maintainerThread->shutdown(reason);
+    auto guard = getMaintainerThreadState(serviceContext).thread.synchronize();
+    if (auto& slot = *guard) {
+        slot->shutdown(reason);
     }
 }
 
 OplogCapMaintainerThread* OplogCapMaintainerThread::get(ServiceContext* serviceCtx) {
-    auto& maintainerThread = getMaintainerThread(serviceCtx);
-    if (maintainerThread) {
-        return maintainerThread.get();
-    }
-    return nullptr;
+    return getMaintainerThreadState(serviceCtx).thread->get();
 }
 
 OplogCapMaintainerThread* OplogCapMaintainerThread::get(OperationContext* opCtx) {
@@ -191,15 +210,8 @@ OplogCapMaintainerThread* OplogCapMaintainerThread::get(OperationContext* opCtx)
 void OplogCapMaintainerThread::set(
     ServiceContext* serviceCtx,
     std::unique_ptr<OplogCapMaintainerThread> oplogCapMaintainerThread) {
-    auto& maintainerThread = getMaintainerThread(serviceCtx);
-    if (maintainerThread) {
-        invariant(!maintainerThread->running(),
-                  "Tried to reset the OplogCapMaintainerThread without shutting down the original "
-                  "instance.");
-    }
-
-    invariant(oplogCapMaintainerThread);
-    maintainerThread = std::move(oplogCapMaintainerThread);
+    auto guard = getMaintainerThreadState(serviceCtx).thread.synchronize();
+    installThread(*guard, std::move(oplogCapMaintainerThread));
 }
 
 Lock::GlobalLockOptions OplogCapMaintainerThread::_getOplogTruncationLockOptions() {
@@ -288,10 +300,10 @@ void OplogCapMaintainerThread::run() {
     // There must only ever be one maintainer thread running per ServiceContext. This guard catches
     // a thread that was started without being registered. dassert so it fails loudly in debug
     // builds without adding a production crash path.
-    auto& activeThreadCount = getActiveThreadCount(getGlobalServiceContext());
-    dassert(activeThreadCount.fetchAndAdd(1) == 0,
-            "More than one OplogCapMaintainerThread is running");
+    auto& activeThreadCount = getMaintainerThreadState(getGlobalServiceContext()).activeThreadCount;
+    const auto previouslyActive = activeThreadCount.fetchAndAdd(1);
     ON_BLOCK_EXIT([&] { activeThreadCount.fetchAndSubtract(1); });
+    dassert(previouslyActive == 0, "More than one OplogCapMaintainerThread is running");
 
     ThreadClient tc(name(),
                     getGlobalServiceContext()->getService(),
