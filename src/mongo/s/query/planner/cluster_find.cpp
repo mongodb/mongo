@@ -1143,6 +1143,11 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
                                                          "waitWithPinnedCursorDuringGetMoreBatch");
     }
 
+    // Tracks the in-flight end-of-transaction rebuild, if any, while its replacement cursor's
+    // oplog re-scan runs on the next read. The rebuild's latency and success are recorded then, so
+    // the latency includes the re-scan; see the tracker's documentation.
+    EndOfTransactionBackfillRebuildTracker rebuildTracker;
+
     // Outer loop: an end-of-transaction lookback kickback triggers an in-place rebuild under the
     // same cursor id and restarts the batch.
     while (true) {
@@ -1164,12 +1169,14 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
                 // This exception is thrown when a $changeStream stage encounters an event
                 // that invalidates the cursor. We should close the cursor and return without
                 // error.
+                rebuildTracker.resolve(true);
                 cursorState = ClusterCursorManager::CursorState::Exhausted;
                 break;
             } catch (const ExceptionFor<ErrorCodes::ChangeStreamInvalidated>& ex) {
                 // This exception is thrown when a change-stream cursor is invalidated. Set the PBRT
                 // to the resume token of the invalidating event, and mark the cursor response as
                 // invalidated. We always expect to have ExtraInfo for this error code.
+                rebuildTracker.resolve(true);
                 const auto extraInfo = ex.extraInfo<ChangeStreamInvalidationInfo>();
                 tassert(5493707, "Missing ChangeStreamInvalidationInfo on exception", extraInfo);
 
@@ -1180,7 +1187,10 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
             } catch (
                 const ExceptionFor<ErrorCodes::ChangeStreamEndOfTransactionBackfillRequired>& ex) {
                 // The synthesis stage needs to look back before the client's resume position to
-                // reconstruct its accounting state; capture the floor and rebuild below.
+                // reconstruct its accounting state; capture the floor and rebuild below. A further
+                // kickback is raised by a record at or after the resume point, so a pending
+                // rebuild's re-scan has resumed and its replacement is a success.
+                rebuildTracker.resolve(true);
                 const auto info = ex.extraInfo<ChangeStreamEndOfTransactionBackfillRequiredInfo>();
                 tassert(13878207,
                         "end-of-transaction backfill kickback is missing its extra info",
@@ -1190,7 +1200,16 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
                 break;
             }
 
-            if (!next.isOK()) {
+            const bool nextIsOK = next.isOK();
+
+            // The replacement cursor returned, so a pending rebuild's re-scan has resumed at the
+            // consumer's resume position or caught up to the end of the oplog; either counts as a
+            // success, unless this read failed. An end-of-stream returned while the re-scan is
+            // still running (the getMore's awaitData deadline expired) also lands here, so the
+            // latency can be short by one getMore's worth of re-scan.
+            rebuildTracker.resolve(nextIsOK);
+
+            if (!nextIsOK) {
                 if (next.getStatus() == ErrorCodes::MaxTimeMSExpired &&
                     cursor->partialResultsReturned()) {
                     // Break to return partial results rather than return a MaxTimeMSExpired error
@@ -1255,6 +1274,12 @@ StatusWith<CursorResponse> ClusterFind::runGetMore(OperationContext* opCtx,
             postBatchResumeToken = std::move(outcome.postBatchResumeToken);
             rebuiltStreamRegisteredCursor = false;
             break;
+        }
+
+        if (outcome.rebuildPendingResume) {
+            // The replacement has been registered but not yet read, so its oplog re-scan has not
+            // run. Record the attempt once the replacement resumes (or when this getMore fails).
+            rebuildTracker.startRebuild(outcome.rebuildElapsedMicros);
         }
     }
 

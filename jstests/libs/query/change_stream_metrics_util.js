@@ -144,18 +144,19 @@ export class ServerStatusMetrics {
     static extractEndOfTransactionDelta(delta) {
         const cs = delta.changeStreams || {};
         const eventEot = (cs.event || {}).endOfTransaction || {};
+        const eot = cs.endOfTransaction || {};
         return {
             transformed: eventEot.transformed || 0,
             emitted: eventEot.emitted || 0,
             control: eventEot.control || 0,
-            pbrtBumps: ((cs.endOfTransaction || {}).synthesis || {}).pbrtBumps || 0,
-            tracked:
-                (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).tracked || 0,
-            trackedBytes:
-                (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).trackedBytes ||
-                0,
-            requiredMissingMetadata: (cs.endOfTransaction || {}).requiredMissingMetadata || 0,
-            lookbackDistanceExceeded: (cs.endOfTransaction || {}).lookbackDistanceExceeded || 0,
+            lookbackDistanceExceeded: eot.lookbackDistanceExceeded || 0,
+            pbrtBumps: (eot.synthesis || {}).pbrtBumps || 0,
+            tracked: ((eot.synthesis || {}).transactions || {}).tracked || 0,
+            trackedBytes: ((eot.synthesis || {}).transactions || {}).trackedBytes || 0,
+            requiredMissingMetadata: eot.requiredMissingMetadata || 0,
+            rebuildsSucceeded: (eot.rebuilds || {}).succeeded || 0,
+            rebuildsFailed: (eot.rebuilds || {}).failed || 0,
+            rebuildTimeMicrosCount: (eot.rebuildTimeMicros || {}).totalCount || 0,
         };
     }
 

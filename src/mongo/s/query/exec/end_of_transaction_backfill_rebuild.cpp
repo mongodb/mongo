@@ -8,6 +8,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/auth/authorization_session.h"
 #include "mongo/db/auth/privilege.h"
+#include "mongo/db/change_stream_metrics_util.h"
 #include "mongo/db/cursor_in_use_info.h"
 #include "mongo/db/pipeline/aggregation_request_helper.h"
 #include "mongo/db/pipeline/change_stream_helpers.h"
@@ -25,6 +26,7 @@
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 #include "mongo/util/time_support.h"
+#include "mongo/util/timer.h"
 
 #include <string_view>
 #include <utility>
@@ -51,6 +53,17 @@ MONGO_FAIL_POINT_DEFINE(hangAfterEndOfTransactionBackfillRebuildRegister);
 // Forces the nested rebuild to return an empty, already-closed result, as when the rebuilt
 // namespace or shard is gone.
 MONGO_FAIL_POINT_DEFINE(failEndOfTransactionBackfillRebuildEmptyResult);
+
+// Forces the oplog re-scan that a getMore's transparent end-of-transaction rebuild performs on its
+// replacement cursor to fail, so the deferred recording of a rebuild whose re-scan fails can be
+// tested.
+MONGO_FAIL_POINT_DEFINE(failEndOfTransactionBackfillRebuildResume);
+
+// Pauses a getMore after the rebuilt stream's replacement cursor is pinned but before the caller's
+// next read performs its oplog re-scan, for the configured number of 'seconds'. A short awaitData
+// deadline then expires during the re-scan, so the read returns an empty batch and the re-scan
+// resumes on a later getMore.
+MONGO_FAIL_POINT_DEFINE(delayEndOfTransactionBackfillRescan);
 
 /**
  * Throws when the 'failEndOfTransactionBackfillRebuild' fail point is configured for 'phase'. An
@@ -117,6 +130,33 @@ StatusWith<ClusterCursorManager::PinnedCursor> checkOutCursorWithRetries(
     MONGO_UNREACHABLE_TASSERT(10546600);
 }
 
+EndOfTransactionBackfillRebuildTracker::~EndOfTransactionBackfillRebuildTracker() {
+    resolve(/*succeeded=*/false);
+}
+
+void EndOfTransactionBackfillRebuildTracker::startRebuild(int64_t rebuildElapsedMicros) {
+    tassert(14036400, "an end-of-transaction rebuild attempt is already in flight", !_pending);
+    _pending = PendingRebuild{rebuildElapsedMicros, Timer{}};
+
+    // Force the re-scan to fail, to exercise recording a rebuild whose re-scan fails.
+    if (MONGO_unlikely(failEndOfTransactionBackfillRebuildResume.shouldFail())) {
+        uasserted(ErrorCodes::ChangeStreamFatalError,
+                  "Hit the 'failEndOfTransactionBackfillRebuildResume' fail point");
+    }
+}
+
+void EndOfTransactionBackfillRebuildTracker::resolve(bool succeeded) {
+    if (!_pending) {
+        return;
+    }
+    change_stream::recordEndOfTransactionRebuildLatency(_pending->rebuildElapsedMicros +
+                                                        _pending->rescanTimer.micros());
+    if (succeeded) {
+        change_stream::recordEndOfTransactionRebuildSucceeded();
+    }
+    _pending.reset();
+}
+
 EndOfTransactionBackfillRebuildOutcome performEndOfTransactionBackfillRebuild(
     OperationContext* opCtx,
     const GetMoreCommandRequest& cmd,
@@ -129,21 +169,30 @@ EndOfTransactionBackfillRebuildOutcome performEndOfTransactionBackfillRebuild(
     // Tracks the current cursor: the old one now, the replacement once the rebuild pins it.
     auto& cursor = pinnedCursor.getValue();
 
-    // Capture what the rebuild needs before the old cursor is deregistered. Use the unredacted
-    // command, since the diagnostic copy may have had its pipeline stripped and cannot be re-run.
-    const BSONObj originatingCommand = cursor->getChangeStreamState().originatingCommand;
-    const PrivilegeVector privileges = cursor->getOriginatingPrivileges();
     const int rebuildsSoFar = cursor->getChangeStreamState().rebuildCount;
 
     // Bound kickback-driven rebuilds over the stream's lifetime; once exhausted, fail rather
     // than loop.
     const int maxRebuilds =
         QueryKnobConfiguration::get(opCtx).getChangeStreamEndOfTransactionMaxRebuilds();
+    if (rebuildsSoFar >= maxRebuilds) {
+        change_stream::recordEndOfTransactionRebuildFailed();
+    }
     uassert(ErrorCodes::ChangeStreamFatalError,
             str::stream() << "The change stream exceeded the maximum number of end-of-transaction "
                              "backfill rebuilds ('changeStreamEndOfTransactionMaxRebuilds' = "
                           << maxRebuilds << ")",
             rebuildsSoFar < maxRebuilds);
+
+    // Measures the rebuild from catching the lookback kickback (this getMore is already past the
+    // catch when it calls here) to the rebuilt stream resuming at the consumer's resume position.
+    // Recorded for every attempt that gets past the rebuild cap, successful or not.
+    Timer rebuildTimer;
+
+    // Capture what the rebuild needs before the old cursor is deregistered. Use the unredacted
+    // command, since the diagnostic copy may have had its pipeline stripped and cannot be re-run.
+    const BSONObj originatingCommand = cursor->getChangeStreamState().originatingCommand;
+    const PrivilegeVector privileges = cursor->getOriginatingPrivileges();
 
     // The batch is discarded and re-fetched below, so drop its delivered-document accounting
     // first to avoid double counting.
@@ -164,6 +213,35 @@ EndOfTransactionBackfillRebuildOutcome performEndOfTransactionBackfillRebuild(
     bool replacementAdopted = false;
 
     EndOfTransactionBackfillRebuildOutcome outcome;
+
+    // A rebuild that closed cleanly has no replacement to re-scan, so its latency and success are
+    // recorded here. A rebuild that registered a replacement is not recorded until the caller has
+    // read the replacement to the consumer's resume position, so that the latency includes the
+    // oplog re-scan; see 'EndOfTransactionBackfillRebuildOutcome::rebuildPendingResume'. The
+    // latency is sampled on scope exit for every attempt that got past the cap, whether it
+    // succeeded or failed partway; only a success bumps the success counter.
+    bool rebuildSucceeded = false;
+    bool deferRebuildOutcome = false;
+    ScopeGuard recordRebuildOutcome([&] {
+        if (deferRebuildOutcome) {
+            return;
+        }
+        change_stream::recordEndOfTransactionRebuildLatency(rebuildTimer.micros());
+        if (rebuildSucceeded) {
+            change_stream::recordEndOfTransactionRebuildSucceeded();
+        }
+    });
+
+    // Clean up after a failed rebuild: remove the placeholder it left registered and, when no
+    // replacement adopted the moved accounting, record that accounting directly so the stream's
+    // lifespan and read counters are not lost. An adopted replacement records the lifespan itself,
+    // so recording here would add a second, shortened sample.
+    auto cleanUpFailedRebuild = [&] {
+        Grid::get(opCtx)->getCursorManager()->removeDetachedPlaceholder(opCtx, cursorId);
+        if (!replacementAdopted) {
+            ClusterClientCursorImpl::recordOrphanedLifetimeMetrics(opCtx, lifetimeMetrics);
+        }
+    };
 
     // If the rebuild leaves no adopted replacement, record the metrics moved off the old cursor
     // so the stream's lifespan and read counters are not lost.
@@ -197,6 +275,7 @@ EndOfTransactionBackfillRebuildOutcome performEndOfTransactionBackfillRebuild(
             // position but closed without doing so; returning the batch would hand the consumer
             // events after the reported resume token, causing duplicates. Drop it.
             batch.clear();
+            rebuildSucceeded = true;
             return outcome;
         }
 
@@ -228,15 +307,15 @@ EndOfTransactionBackfillRebuildOutcome performEndOfTransactionBackfillRebuild(
             cursor.returnCursor(ClusterCursorManager::CursorState::Exhausted);
             uasserted(ErrorCodes::CursorKilled, "cursor was killed while being rebuilt");
         }
+    } catch (DBException& ex) {
+        cleanUpFailedRebuild();
+        // Mark the failure as having happened during a rebuild attempt, then rethrow it so the
+        // caller still sees the original code and error, augmented with this context.
+        ex.addContext("During an end-of-transaction change stream backfill rebuild");
+        throw;
     } catch (...) {
-        // Remove the placeholder the failed rebuild left registered. Record the moved accounting
-        // only when no replacement adopted it: an adopted one records the lifespan itself, so
-        // recording here would add a second, shortened sample.
-        Grid::get(opCtx)->getCursorManager()->removeDetachedPlaceholder(opCtx, cursorId);
-        if (!replacementAdopted) {
-            ClusterClientCursorImpl::recordOrphanedLifetimeMetrics(opCtx, lifetimeMetrics);
-        }
-        // Unconditionally rethrow the original exception after the cleanup.
+        // A non-DBException cannot carry context, so only clean up before rethrowing it.
+        cleanUpFailedRebuild();
         throw;
     }
 
@@ -259,6 +338,18 @@ EndOfTransactionBackfillRebuildOutcome performEndOfTransactionBackfillRebuild(
         awaitDataState(opCtx).shouldWaitForInserts = true;
     }
 
+    // Test-only: delay the caller's next read, which performs the replacement's oplog re-scan, so a
+    // short awaitData deadline can expire during the re-scan.
+    delayEndOfTransactionBackfillRescan.execute(
+        [](const BSONObj& data) { sleepmillis(data["seconds"].safeNumberLong() * 1000); });
+
+    // The replacement's oplog re-scan has not run yet: it happens on the caller's next read of the
+    // replacement cursor. Hand the attempt off so the caller records its latency and success once
+    // the replacement has resumed at the consumer's resume position, rather than recording them
+    // here, before the re-scan. A replacement that fails that re-scan must not be a success.
+    outcome.rebuildPendingResume = true;
+    outcome.rebuildElapsedMicros = rebuildTimer.micros();
+    deferRebuildOutcome = true;
     return outcome;
 }
 

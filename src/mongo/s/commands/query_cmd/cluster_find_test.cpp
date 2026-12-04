@@ -17,6 +17,8 @@
 #include "mongo/db/sharding_environment/cluster_command_test_fixture.h"
 #include "mongo/db/sharding_environment/grid.h"
 #include "mongo/executor/remote_command_request.h"
+#include "mongo/otel/metrics/metric_names.h"
+#include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/s/query/exec/cluster_client_cursor_mock.h"
 #include "mongo/s/query/exec/cluster_cursor_manager.h"
 #include "mongo/unittest/server_parameter_guard.h"
@@ -101,6 +103,13 @@ TEST_F(ClusterFindTest, IncludeQueryStatsMetrics) {
 // 'changeStreamEndOfTransactionMaxRebuilds', counted on the cursor. A getMore must read that count
 // and fail once the budget is reached rather than restarting it per getMore.
 TEST_F(ClusterFindTest, GetMoreEnforcesEndOfTransactionRebuildBudgetFromCursorLifetimeCount) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    const bool canReadMetrics = capturer.canReadMetrics();
+    const int64_t rebuildsFailedBefore = canReadMetrics
+        ? capturer.readInt64Counter(
+              otel::metrics::MetricNames::kChangeStreamEndOfTransactionRebuildsFailed)
+        : 0;
+
     const int budget = 25;
     unittest::ServerParameterGuard maxRebuilds("internalChangeStreamEndOfTransactionMaxRebuilds",
                                                budget);
@@ -141,12 +150,22 @@ TEST_F(ClusterFindTest, GetMoreEnforcesEndOfTransactionRebuildBudgetFromCursorLi
     ASSERT_EQ(ErrorCodes::ChangeStreamFatalError, failure.code()) << failure;
     ASSERT_STRING_CONTAINS(failure.reason(),
                            "changeStreamEndOfTransactionMaxRebuilds' = " + std::to_string(budget));
+
+    // Reaching the cap must count exactly one failed rebuild.
+    if (canReadMetrics) {
+        ASSERT_EQ(rebuildsFailedBefore + 1,
+                  capturer.readInt64Counter(
+                      otel::metrics::MetricNames::kChangeStreamEndOfTransactionRebuildsFailed));
+    }
 }
 
 // A getMore that rebuilds must count it towards the per-stream lifetime budget: the count it
 // records on the operation context is what 'establishMergingMongosCursor' seeds the replacement
 // cursor from.
 TEST_F(ClusterFindTest, GetMoreCountsTheRebuildTowardsTheStreamLifetimeBudget) {
+    otel::metrics::OtelMetricsCapturer capturer;
+    const bool canReadMetrics = capturer.canReadMetrics();
+
     unittest::ServerParameterGuard maxRebuilds("internalChangeStreamEndOfTransactionMaxRebuilds",
                                                10);
 
@@ -184,6 +203,21 @@ TEST_F(ClusterFindTest, GetMoreCountsTheRebuildTowardsTheStreamLifetimeBudget) {
     ASSERT_NOT_OK(failure);
     ASSERT_NE(ErrorCodes::ChangeStreamFatalError, failure.code()) << failure;
     ASSERT_EQ(1, change_stream::kEndOfTransactionRebuildState(opCtx.get()).rebuildCount);
+
+    // The rebuild's catch block marks the error as having happened during a rebuild attempt.
+    ASSERT_STRING_CONTAINS(failure.reason(),
+                           "During an end-of-transaction change stream backfill rebuild")
+        << failure;
+
+    // The attempt started but failed, so it is not a success, yet its latency is still sampled.
+    if (canReadMetrics) {
+        ASSERT_EQ(0,
+                  capturer.readInt64Counter(
+                      otel::metrics::MetricNames::kChangeStreamEndOfTransactionRebuildsSucceeded));
+        const auto histogram = capturer.readInt64Histogram(
+            otel::metrics::MetricNames::kChangeStreamEndOfTransactionRebuildTimeMicros);
+        ASSERT_EQ(uint64_t{1}, histogram.count);
+    }
 }
 
 }  // namespace

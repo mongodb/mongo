@@ -11,9 +11,14 @@
  * writes made with retryable writes also carry an lsid and a txnNumber.
  */
 import {withTxnAndAutoRetryOnMongos} from "jstests/libs/auto_retry_transaction_in_sharding.js";
+import {Thread} from "jstests/libs/parallelTester.js";
+import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {
+    advanceClusterTime,
     assertNoEventsAfterEndOfTransaction,
     collectUntilSentinel,
+    withChangeStreamTest,
+    withSession,
 } from "jstests/libs/query/change_stream_util.js";
 
 /**
@@ -268,4 +273,244 @@ export function assertTxnEvents(
         "endOfTransaction operationDescription does not identify the transaction",
         msg,
     );
+}
+
+/**
+ * Starts a background thread that runs a coordinated multi-shard transaction writing one document
+ * with '_id: id' into 'coll' on each of 'dbA' and 'dbB' (one per shard), and hangs its commit on
+ * 'shardToHangHost' until the 'hangBeforeCommitingTxn' fail point is turned off. The thread targets
+ * the fail point at its own session, so exactly its transaction hangs. Returns the started thread;
+ * join it to wait for the commit to complete.
+ */
+export function startHungShardedTransaction({mongos, dbA, dbB, coll, id, shardToHangHost}) {
+    const txnThread = new Thread(
+        function (mongosHost, dbA, dbB, coll, shardHost, id, withSession) {
+            const conn = new Mongo(mongosHost);
+            withSession(
+                conn,
+                (session) => {
+                    assert.commandWorked(
+                        new Mongo(shardHost).getDB("admin").runCommand({
+                            configureFailPoint: "hangBeforeCommitingTxn",
+                            mode: "alwaysOn",
+                            data: {uuid: session.getSessionId().id},
+                        }),
+                    );
+                    session.startTransaction({
+                        readConcern: {level: "snapshot"},
+                        writeConcern: {w: "majority"},
+                    });
+                    for (const dbName of [dbA, dbB]) {
+                        assert.commandWorked(
+                            session.getDatabase(dbName).getCollection(coll).insertOne({_id: id}),
+                        );
+                    }
+                    // Hangs on the target shard until the fail point is turned off.
+                    assert.commandWorked(session.commitTransaction_forTesting());
+                },
+                {causalConsistency: false},
+            );
+        },
+        mongos.host,
+        dbA,
+        dbB,
+        coll,
+        shardToHangHost,
+        id,
+        withSession,
+    );
+    txnThread.start();
+    return txnThread;
+}
+
+// Waits until 'shard' has entered the 'hangBeforeCommitingTxn' fail point once.
+export function waitForHungCommit(shard) {
+    assert.commandWorked(
+        shard.getDB("admin").runCommand({
+            waitForFailPoint: "hangBeforeCommitingTxn",
+            timesEntered: 1,
+            maxTimeMS: 60 * 1000,
+        }),
+    );
+}
+
+// Releases the hung commit on 'shard'.
+export function releaseHungCommit(shard) {
+    assert.commandWorked(
+        shard.getDB("admin").runCommand({
+            configureFailPoint: "hangBeforeCommitingTxn",
+            mode: "off",
+        }),
+    );
+}
+
+/**
+ * Returns the most recently written 'commitTransaction' oplog entry on 'shard' whose accounting
+ * metadata references 'collKey' (a 'db.coll' string). While a transaction's commit is hung on
+ * another shard, its commit entry on this shard is already written, so it can be read before the
+ * hung commit is released. Its 'ts' is the point the entry was written and its 'o.commitTimestamp'
+ * is the transaction's commit floor.
+ */
+export function latestCapCommitEntry(shard, collKey) {
+    let entry = null;
+    assert.soon(() => {
+        const entries = shard
+            .getDB("local")
+            .oplog.rs.find({
+                "o.commitTransaction": 1,
+                "o.endOfTransactionScopes": {$exists: true},
+            })
+            .sort({$natural: -1})
+            .limit(20)
+            .toArray();
+        for (const candidate of entries) {
+            const participants = candidate.o.endOfTransactionScopes.collectionParticipants || {};
+            if (participants[collKey]) {
+                entry = candidate;
+                return true;
+            }
+        }
+        return false;
+    }, "timed out waiting for the commit entry");
+    return entry;
+}
+
+/**
+ * Runs two coordinated transactions that each straddle the cluster stream's start point, so the
+ * stream must perform backfill rebuilds. One transaction's commit is hung on shard0 and the other's
+ * on shard1; each then has one commit entry written before the stream's start point (on the other
+ * shard) and one written after it (on the hung shard). 'cap' bounds the number of rebuilds. 'fn' is
+ * invoked with the open cluster stream, the getMore collection, and a 'release' callback that
+ * releases the transactions in a deterministic order (higher commit floor first).
+ *
+ * 'openOpKey', if given, labels the opening aggregate so the rebuilt cursor's operation key can be
+ * checked. 'showEndOfTransaction' selects the stream's end-of-transaction mode and defaults to
+ * 'whenAvailable'.
+ */
+export function withTwoStraddlingTransactions(
+    cap,
+    coll,
+    fn,
+    {mongos, st, dbA, dbB, openOpKey, showEndOfTransaction = "whenAvailable"},
+) {
+    let threadA = null;
+    let threadB = null;
+    let joinedA = false;
+    let joinedB = false;
+    try {
+        runWithParamsAllNonConfigNodes(
+            mongos.getDB("admin"),
+            {
+                allowEndOfTransaction: true,
+                internalChangeStreamEndOfTransactionMaxRebuilds: cap,
+            },
+            () => {
+                threadB = startHungShardedTransaction({
+                    mongos,
+                    dbA,
+                    dbB,
+                    coll,
+                    id: "B",
+                    shardToHangHost: st.shard0.host,
+                });
+                waitForHungCommit(st.shard0);
+
+                // The two transactions must end up with distinct commit floors: the stream releases
+                // the higher-floor transaction first and relies on the lower-floor record still
+                // requiring a lookback after the first rebuild. Both transactions are prepared
+                // before either commits, so the coordinator can otherwise assign them the same
+                // commit floor (the maximum prepare timestamp), which collapses the two straddles
+                // into one and leaves the stream below the rebuild cap. Advance the cluster time so
+                // A's prepare timestamps are strictly greater than B's, which was already assigned
+                // before B hung.
+                advanceClusterTime(mongos.getDB("admin"));
+
+                threadA = startHungShardedTransaction({
+                    mongos,
+                    dbA,
+                    dbB,
+                    coll,
+                    id: "A",
+                    shardToHangHost: st.shard1.host,
+                });
+                waitForHungCommit(st.shard1);
+
+                // The non-hung commit entry of each transaction is already written (A's on shard0,
+                // B's on shard1). Start the stream just above both of their timestamps, so those
+                // entries are below the stream's start point and only the hung commit entries (which
+                // are written later) are live.
+                const collKey = dbA + "." + coll;
+                const entryA = latestCapCommitEntry(st.shard0, collKey);
+                const entryB = latestCapCommitEntry(st.shard1, collKey);
+                const floorA = entryA.o.commitTimestamp;
+                const floorB = entryB.o.commitTimestamp;
+                assert.neq(
+                    timestampCmp(floorA, floorB),
+                    0,
+                    "the two transactions must have distinct commit floors",
+                    {floorA, floorB},
+                );
+                const maxTs = timestampCmp(entryA.ts, entryB.ts) >= 0 ? entryA.ts : entryB.ts;
+                const t0 = Timestamp(maxTs.getTime(), maxTs.getInc() + 1);
+
+                withChangeStreamTest(mongos.getDB("admin"), (cst) => {
+                    const aggregateOptions = {cursor: {batchSize: 1}};
+                    if (openOpKey) {
+                        aggregateOptions.clientOperationKey = openOpKey;
+                    }
+                    const cursor = cst.startWatchingAllChangesForCluster(aggregateOptions, {
+                        showEndOfTransaction,
+                        startAtOperationTime: t0,
+                    });
+                    const getMoreColl = cursor.ns.substring(cursor.ns.indexOf(".") + 1);
+
+                    const release = () => {
+                        const higherIsA = timestampCmp(floorA, floorB) >= 0;
+                        const higherShard = higherIsA ? st.shard1 : st.shard0;
+                        const higherThread = higherIsA ? threadA : threadB;
+                        const lowerShard = higherIsA ? st.shard0 : st.shard1;
+                        const lowerThread = higherIsA ? threadB : threadA;
+
+                        // Release the higher-floor transaction first, so its record is observed
+                        // first and the lower-floor transaction then triggers a second lookback.
+                        releaseHungCommit(higherShard);
+                        higherThread.join();
+                        if (higherIsA) {
+                            joinedA = true;
+                        } else {
+                            joinedB = true;
+                        }
+
+                        // The two live records are on different shards, so each takes its timestamp
+                        // from its own shard's cluster time. Released back to back, they can get the
+                        // same timestamp and the cross-shard merge order is not deterministic, so
+                        // waiting forces the second shard's cluster time to advance and the
+                        // lower-floor record to be unambiguously ordered after the higher-floor one.
+                        sleep(1200);
+
+                        releaseHungCommit(lowerShard);
+                        lowerThread.join();
+                        if (higherIsA) {
+                            joinedB = true;
+                        } else {
+                            joinedA = true;
+                        }
+                    };
+
+                    fn(cst, cursor, getMoreColl, release);
+                });
+            },
+        );
+    } finally {
+        // Release any commit still hung, then join the threads that have not been joined yet (a
+        // Thread may only be joined once).
+        releaseHungCommit(st.shard0);
+        releaseHungCommit(st.shard1);
+        if (threadA && !joinedA) {
+            threadA.join();
+        }
+        if (threadB && !joinedB) {
+            threadB.join();
+        }
+    }
 }

@@ -26,6 +26,7 @@ import {configureFailPoint, withFailPoint} from "jstests/libs/fail_point_util.js
 import {after, before, describe} from "jstests/libs/mochalite.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util.js";
+import {latestCapCommitEntry} from "jstests/libs/query/change_stream_end_of_transaction_util.js";
 import {
     isShowEndOfTransactionChangeStreamOptionAvailable,
     itWhenEndOfTransactionIsUsable,
@@ -34,6 +35,11 @@ import {
 } from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
+
+// Expected error message part of a backfill error.
+const kErrorMessagePart = "During an end-of-transaction change stream backfill rebuild";
+
+const kAssertErrorMessage = "the failed rebuild error must say it happened during a rebuild";
 
 // Skip before starting the cluster in configurations that cannot run this test: implicit v1 change
 // streams (the 'showEndOfTransaction' option needs the v2 reader) and multiversion suites (the
@@ -89,35 +95,6 @@ describe("endOfTransaction backfill rebuild failure metrics", function () {
     after(function () {
         st.stop();
     });
-
-    // Returns the most recently written 'commitTransaction' oplog entry on 'shard' whose accounting
-    // metadata references 'collKey' (a 'db.coll' string). While a transaction's commit is hung on
-    // another shard, its commit entry on this shard is already written, so it can be read before the
-    // hung commit is released. Its 'o.commitTimestamp' is the transaction's commit floor.
-    function latestCapCommitEntry(shard, collKey) {
-        let entry = null;
-        assert.soon(() => {
-            const entries = shard
-                .getDB("local")
-                .oplog.rs.find({
-                    "o.commitTransaction": 1,
-                    "o.endOfTransactionScopes": {$exists: true},
-                })
-                .sort({$natural: -1})
-                .limit(20)
-                .toArray();
-            for (const candidate of entries) {
-                const participants =
-                    candidate.o.endOfTransactionScopes.collectionParticipants || {};
-                if (participants[collKey]) {
-                    entry = candidate;
-                    return true;
-                }
-            }
-            return false;
-        }, "timed out waiting for the commit entry");
-        return entry;
-    }
 
     itWhenEndOfTransactionIsUsable(
         () => mongos.getDB(dbA),
@@ -196,12 +173,17 @@ describe("endOfTransaction backfill rebuild failure metrics", function () {
                             );
 
                             // Force the transparent rebuild that the next getMore performs to fail;
-                            // the failure must surface to the client.
+                            // the failure must surface to the client, marked as a rebuild failure.
                             withFailPoint(mongos, "failEndOfTransactionBackfillRebuild", () => {
-                                assert.throws(
+                                const err = assert.throws(
                                     () => cst.getNextChanges(cursor, 3),
                                     [],
                                     "the getMore that triggers a failed rebuild must fail",
+                                );
+                                assert(
+                                    err.message.includes(kErrorMessagePart),
+                                    kAssertErrorMessage,
+                                    {err},
                                 );
                             });
                         } finally {
@@ -222,6 +204,19 @@ describe("endOfTransaction backfill rebuild failure metrics", function () {
                         1,
                         "a failed end-of-transaction rebuild must still record the stream's lifespan",
                         {cursorMetrics},
+                    );
+
+                    // A rebuild that fails for a reason other than the rebuild cap is not counted by
+                    // the rebuild success or failure counters, but its latency is still sampled
+                    // because the attempt started before it failed.
+                    const eot = ServerStatusMetrics.extractEndOfTransactionDelta(delta);
+                    assert.eq(eot.rebuildsSucceeded, 0, {eot});
+                    assert.eq(eot.rebuildsFailed, 0, {eot});
+                    assert.gte(
+                        eot.rebuildTimeMicrosCount,
+                        1,
+                        "a failed rebuild attempt must still record its latency",
+                        {eot},
                     );
 
                     // Exactly one logical stream was opened, and the open gauge is balanced.
@@ -303,16 +298,21 @@ describe("endOfTransaction backfill rebuild failure metrics", function () {
 
                             // Force the transparent rebuild to register its replacement cursor but
                             // fail before that cursor is pinned. The failure must surface to the
-                            // client.
+                            // client, marked as a rebuild failure.
                             withFailPoint(
                                 mongos,
                                 "failEndOfTransactionBackfillRebuild",
                                 () => {
-                                    assert.throws(
+                                    const err = assert.throws(
                                         () => cst.getNextChanges(cursor, 3),
                                         [],
                                         "the getMore must fail after the rebuild registered a " +
                                             "replacement cursor",
+                                    );
+                                    assert(
+                                        err.message.includes(kErrorMessagePart),
+                                        kAssertErrorMessage,
+                                        {err},
                                     );
                                 },
                                 {data: {phase: "afterRegister"}},
@@ -352,6 +352,114 @@ describe("endOfTransaction backfill rebuild failure metrics", function () {
                         0,
                         "the failed stream must not leave an open cursor behind",
                         {cursorMetrics},
+                    );
+
+                    // The rebuild registered a replacement cursor and then failed at the checkout,
+                    // so the attempt is not a success, but its latency is still sampled.
+                    const eot = ServerStatusMetrics.extractEndOfTransactionDelta(delta);
+                    assert.eq(eot.rebuildsSucceeded, 0, {eot});
+                    assert.eq(eot.rebuildsFailed, 0, {eot});
+                    assert.gte(eot.rebuildTimeMicrosCount, 1, {eot});
+                },
+            );
+        },
+    );
+
+    itWhenEndOfTransactionIsUsable(
+        () => mongos.getDB(dbA),
+        "does not count a rebuild as successful when the replacement's re-scan fails",
+        function () {
+            runWithParamsAllNonConfigNodes(
+                mongos.getDB("admin"),
+                {allowEndOfTransaction: true},
+                () => {
+                    let txnThread = null;
+                    const metricsDb = mongos.getDB(dbA);
+
+                    const runCase = (cst) => {
+                        let cursor;
+                        try {
+                            withFailPoint(st.shard0, "hangBeforeCommitingTxn", (hangFp) => {
+                                txnThread = startCommitSpanTransaction(
+                                    mongos.host,
+                                    dbA,
+                                    dbB,
+                                    collName,
+                                    {txnId: 48},
+                                );
+                                hangFp.wait();
+
+                                const collKey = dbA + "." + collName;
+                                const entry = latestCapCommitEntry(st.shard1, collKey);
+                                const t0 = Timestamp(entry.ts.getTime(), entry.ts.getInc() + 1);
+                                cursor = cst.startWatchingChanges({
+                                    pipeline: [
+                                        {
+                                            $changeStream: {
+                                                showEndOfTransaction: "whenAvailable",
+                                                startAtOperationTime: t0,
+                                            },
+                                        },
+                                    ],
+                                    collection: collName,
+                                });
+
+                                // Let the cluster time advance so the watched shard's commit entry
+                                // is unambiguously written after the stream's start point once the
+                                // hang is released (see the first test case for details).
+                                sleep(1200);
+                            });
+
+                            assert.eq(
+                                cursor.firstBatch.length,
+                                0,
+                                "the aggregate must not rebuild before the commit entry is written",
+                                {firstBatch: cursor.firstBatch},
+                            );
+
+                            const committingThread = txnThread;
+                            txnThread = null;
+                            committingThread.join();
+                            assert.commandWorked(
+                                metricsDb.getCollection(collName).insertOne({_id: "sentinel7"}),
+                            );
+
+                            // Force the rebuild to register its replacement cursor, then fail the
+                            // oplog re-scan that the next read of the replacement performs. The
+                            // rebuild's outcome is recorded only after that read, so the failed
+                            // re-scan must not be counted as a success.
+                            withFailPoint(
+                                mongos,
+                                "failEndOfTransactionBackfillRebuildResume",
+                                () => {
+                                    assert.throws(
+                                        () => cst.getNextChanges(cursor, 3),
+                                        [],
+                                        "the getMore must fail when the rebuild's re-scan fails",
+                                    );
+                                },
+                            );
+                        } finally {
+                            if (txnThread) {
+                                txnThread.join();
+                            }
+                        }
+                    };
+                    const delta = ServerStatusMetrics.withServerStatusMetrics(metricsDb, () =>
+                        withChangeStreamTest(metricsDb, runCase),
+                    );
+
+                    // The replacement was registered but its re-scan failed, so the attempt is not
+                    // a success, and it is not a rebuild-cap failure either. Its latency is still
+                    // sampled because the attempt started before the re-scan failed.
+                    const eot = ServerStatusMetrics.extractEndOfTransactionDelta(delta);
+                    assert.eq(eot.rebuildsSucceeded, 0, {eot});
+                    assert.eq(eot.rebuildsFailed, 0, {eot});
+                    assert.gte(
+                        eot.rebuildTimeMicrosCount,
+                        1,
+                        "a rebuild whose re-scan failed must still record its latency",
+                        {eot},
                     );
                 },
             );
@@ -473,6 +581,13 @@ describe("endOfTransaction backfill rebuild failure metrics", function () {
                         "the closed stream must not leave an open cursor behind",
                         {cursorMetrics},
                     );
+
+                    // A rebuild that closes the logical stream cleanly still completed, so it is
+                    // counted as a success and its latency is sampled.
+                    const eot = ServerStatusMetrics.extractEndOfTransactionDelta(delta);
+                    assert.gte(eot.rebuildsSucceeded, 1, {eot});
+                    assert.gte(eot.rebuildTimeMicrosCount, 1, {eot});
+                    assert.eq(eot.rebuildsFailed, 0, {eot});
                 },
             );
         },

@@ -494,9 +494,7 @@ inline otel::metrics::UpDownCounter<int64_t>& createShardTargetingDegradedGauge(
 //
 // All accessors use function-local statics; the eager-registration block in
 // 'document_source_change_stream.cpp' touches them at static-init time so they are visible in
-// serverStatus at zero. A successful rebuild must bump 'endOfTransactionRebuildsSucceeded()' and
-// record its latency into 'endOfTransactionRebuildTimeMicros()' together; a failed rebuild records
-// neither.
+// serverStatus at zero. Use the 'recordEndOfTransactionRebuild*' helpers below.
 
 inline otel::metrics::Counter<int64_t>& endOfTransactionRebuildsSucceeded() {
     static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
@@ -539,18 +537,39 @@ inline otel::metrics::Histogram<int64_t>& endOfTransactionRebuildTimeMicros() {
             .dottedPath = "changeStreams.endOfTransaction.rebuildTimeMicros",
             .role = ::mongo::ClusterRole{::mongo::ClusterRole::RouterServer},
         };
-        // Successful rebuilds only: from catching the lookback kickback to the rebuilt stream
-        // having resumed at the consumer's resume position. Spans a cheap kickback to a slow
-        // oplog re-scan. Kept under the 10-bucket cap requested by MaaS.
+        // Every rebuild attempt that gets past the rebuild cap: from catching the lookback
+        // kickback to the rebuilt stream having resumed at the consumer's resume position, or to
+        // the point at which a failed attempt gave up. Spans a cheap kickback to a slow oplog
+        // re-scan. Kept under the 10-bucket cap requested by MaaS.
         opts.serializationFormat = otel::metrics::HistogramSerializationFormat::kBucketCounts;
         opts.explicitBucketBoundaries = std::vector<double>({1e3, 1e4, 1e5, 1e6, 1e7, 1e8});
         return otel::metrics::MetricsService::instance().createInt64Histogram(
             otel::metrics::MetricNames::kChangeStreamEndOfTransactionRebuildTimeMicros,
-            "Latency of successful end-of-transaction rebuilds in microseconds.",
+            "Latency of end-of-transaction rebuild attempts, successful or failed, in "
+            "microseconds.",
             otel::metrics::MetricUnit::kMicroseconds,
             opts);
     }();
     return histogram;
+}
+
+// Records a successful end-of-transaction rebuild, once per successful rebuild.
+inline void recordEndOfTransactionRebuildSucceeded() {
+    endOfTransactionRebuildsSucceeded().add(1);
+}
+
+// Records the latency of an end-of-transaction rebuild attempt. Recorded for successful rebuilds
+// and for attempts that started but failed partway, so a failed partial rebuild is not invisible.
+// 'latencyMicros' spans from catching the lookback kickback to the rebuilt stream resuming at the
+// consumer's resume position, or to the point at which the attempt gave up.
+inline void recordEndOfTransactionRebuildLatency(int64_t latencyMicros) {
+    endOfTransactionRebuildTimeMicros().record(latencyMicros);
+}
+
+// Records an end-of-transaction rebuild that reached the configured rebuild cap and failed the
+// stream. Rebuilds that fail for any other reason are not counted here.
+inline void recordEndOfTransactionRebuildFailed() {
+    endOfTransactionRebuildsFailed().add(1);
 }
 
 inline otel::metrics::Counter<int64_t>& endOfTransactionSynthesisTransactionsEvicted() {

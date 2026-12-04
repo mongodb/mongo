@@ -32,8 +32,12 @@ import {configureFailPoint, withFailPoint} from "jstests/libs/fail_point_util.js
 import {after, before, describe} from "jstests/libs/mochalite.js";
 import {Thread} from "jstests/libs/parallelTester.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
+import {ServerStatusMetrics} from "jstests/libs/query/change_stream_metrics_util.js";
 import {
-    advanceClusterTime,
+    releaseHungCommit,
+    withTwoStraddlingTransactions,
+} from "jstests/libs/query/change_stream_end_of_transaction_util.js";
+import {
     assertChangeStreamEventEq,
     collectUntilSentinel,
     isShowEndOfTransactionChangeStreamOptionAvailable,
@@ -92,101 +96,6 @@ describe("endOfTransaction backfill kickback", function () {
     }
 
     /**
-     * Starts a background thread that runs a coordinated multi-shard transaction writing one
-     * document with '_id: id' into 'coll' on each shard, and hangs its commit on 'shardToHangHost'
-     * until the 'hangBeforeCommitingTxn' fail point is turned off. The thread targets the fail point
-     * at its own session, so exactly its transaction hangs.
-     */
-    function startHungShardedTransaction(coll, id, shardToHangHost) {
-        const txnThread = new Thread(
-            function (mongosHost, dbA, dbB, coll, shardHost, id) {
-                const conn = new Mongo(mongosHost);
-                const session = conn.startSession({causalConsistency: false});
-                assert.commandWorked(
-                    new Mongo(shardHost).getDB("admin").runCommand({
-                        configureFailPoint: "hangBeforeCommitingTxn",
-                        mode: "alwaysOn",
-                        data: {uuid: session.getSessionId().id},
-                    }),
-                );
-                session.startTransaction({
-                    readConcern: {level: "snapshot"},
-                    writeConcern: {w: "majority"},
-                });
-                for (const dbName of [dbA, dbB]) {
-                    assert.commandWorked(
-                        session.getDatabase(dbName).getCollection(coll).insertOne({_id: id}),
-                    );
-                }
-                // Hangs on the target shard until the fail point is turned off.
-                assert.commandWorked(session.commitTransaction_forTesting());
-                session.endSession();
-            },
-            mongos.host,
-            dbA,
-            dbB,
-            coll,
-            shardToHangHost,
-            id,
-        );
-        txnThread.start();
-        return txnThread;
-    }
-
-    // Waits until 'shard' has entered the 'hangBeforeCommitingTxn' fail point once.
-    function waitForHungCommit(shard) {
-        assert.commandWorked(
-            shard.getDB("admin").runCommand({
-                waitForFailPoint: "hangBeforeCommitingTxn",
-                timesEntered: 1,
-                maxTimeMS: 60 * 1000,
-            }),
-        );
-    }
-
-    // Releases the hung commit on 'shard'.
-    function releaseHungCommit(shard) {
-        assert.commandWorked(
-            shard.getDB("admin").runCommand({
-                configureFailPoint: "hangBeforeCommitingTxn",
-                mode: "off",
-            }),
-        );
-    }
-
-    /**
-     * Returns the most recently written 'commitTransaction' oplog entry on 'shard' whose accounting
-     * metadata references 'collKey' (a 'db.coll' string). While a transaction's commit is hung on
-     * another shard, its commit entry on this shard is already written, so it can be read before the
-     * hung commit is released. Its 'ts' is the point the entry was written and its
-     * 'o.commitTimestamp' is the transaction's commit floor.
-     */
-    function latestCapCommitEntry(shard, collKey) {
-        let entry = null;
-        assert.soon(() => {
-            const entries = shard
-                .getDB("local")
-                .oplog.rs.find({
-                    "o.commitTransaction": 1,
-                    "o.endOfTransactionScopes": {$exists: true},
-                })
-                .sort({$natural: -1})
-                .limit(20)
-                .toArray();
-            for (const candidate of entries) {
-                const participants =
-                    candidate.o.endOfTransactionScopes.collectionParticipants || {};
-                if (participants[collKey]) {
-                    entry = candidate;
-                    return true;
-                }
-            }
-            return false;
-        }, "timed out waiting for the commit entry");
-        return entry;
-    }
-
-    /**
      * Opens a collection-scoped change stream on 'dbA.coll' that requests endOfTransaction events,
      * optionally resuming after the given token.
      */
@@ -199,125 +108,6 @@ describe("endOfTransaction backfill kickback", function () {
             pipeline: [{$changeStream: changeStreamStage}],
             collection: coll,
         });
-    }
-
-    /**
-     * Runs two coordinated transactions that each straddle the cluster stream's start point, so the
-     * stream must perform two backfill rebuilds. One transaction's commit is hung on shard0 and the
-     * other's on shard1; each then has one commit entry written before the stream's start point (on
-     * the other shard) and one written after it (on the hung shard). 'cap' bounds the number of
-     * rebuilds. 'fn' is invoked with the open cluster stream and a 'release' callback that releases
-     * the transactions in a deterministic order (higher commit floor first). 'openOpKey', if given,
-     * labels the opening aggregate so the rebuilt cursor's operation key can be checked.
-     */
-    function withTwoStraddlingTransactions(cap, coll, fn, openOpKey) {
-        let threadA = null;
-        let threadB = null;
-        let joinedA = false;
-        let joinedB = false;
-        try {
-            runWithParamsAllNonConfigNodes(
-                mongos.getDB("admin"),
-                {
-                    allowEndOfTransaction: true,
-                    internalChangeStreamEndOfTransactionMaxRebuilds: cap,
-                },
-                () => {
-                    threadB = startHungShardedTransaction(coll, "B", st.shard0.host);
-                    waitForHungCommit(st.shard0);
-
-                    // The two transactions must end up with distinct commit floors: the stream
-                    // releases the higher-floor transaction first and relies on the lower-floor
-                    // record still requiring a lookback after the first rebuild. Both transactions
-                    // are prepared before either commits, so the coordinator can otherwise assign
-                    // them the same commit floor (the maximum prepare timestamp), which collapses
-                    // the two straddles into one and leaves the stream below the rebuild cap.
-                    // Advance the cluster time so A's prepare timestamps are strictly greater than
-                    // B's, which was already assigned before B hung.
-                    advanceClusterTime(mongos.getDB("admin"));
-
-                    threadA = startHungShardedTransaction(coll, "A", st.shard1.host);
-                    waitForHungCommit(st.shard1);
-
-                    // The non-hung commit entry of each transaction is already written (A's on
-                    // shard0, B's on shard1). Start the stream just above both of their timestamps,
-                    // so those entries are below the stream's start point and only the hung commit
-                    // entries (which are written later) are live.
-                    const collKey = dbA + "." + coll;
-                    const entryA = latestCapCommitEntry(st.shard0, collKey);
-                    const entryB = latestCapCommitEntry(st.shard1, collKey);
-                    const floorA = entryA.o.commitTimestamp;
-                    const floorB = entryB.o.commitTimestamp;
-                    assert.neq(
-                        timestampCmp(floorA, floorB),
-                        0,
-                        "the two transactions must have distinct commit floors",
-                        {floorA, floorB},
-                    );
-                    const maxTs = timestampCmp(entryA.ts, entryB.ts) >= 0 ? entryA.ts : entryB.ts;
-                    const t0 = Timestamp(maxTs.getTime(), maxTs.getInc() + 1);
-
-                    withChangeStreamTest(mongos.getDB("admin"), (cst) => {
-                        const aggregateOptions = {cursor: {batchSize: 1}};
-                        if (openOpKey) {
-                            aggregateOptions.clientOperationKey = openOpKey;
-                        }
-                        const cursor = cst.startWatchingAllChangesForCluster(aggregateOptions, {
-                            showEndOfTransaction: "whenAvailable",
-                            startAtOperationTime: t0,
-                        });
-                        const getMoreColl = cursor.ns.substring(cursor.ns.indexOf(".") + 1);
-
-                        const release = () => {
-                            const higherIsA = timestampCmp(floorA, floorB) >= 0;
-                            const higherShard = higherIsA ? st.shard1 : st.shard0;
-                            const higherThread = higherIsA ? threadA : threadB;
-                            const lowerShard = higherIsA ? st.shard0 : st.shard1;
-                            const lowerThread = higherIsA ? threadB : threadA;
-
-                            // Release the higher-floor transaction first, so its record is observed
-                            // first and the lower-floor transaction then triggers a second lookback.
-                            releaseHungCommit(higherShard);
-                            higherThread.join();
-                            if (higherIsA) {
-                                joinedA = true;
-                            } else {
-                                joinedB = true;
-                            }
-
-                            // The two live records are on different shards, so each takes its
-                            // timestamp from its own shard's cluster time. Released back to back,
-                            // they can get the same timestamp and the cross-shard merge order is not
-                            // deterministic, so waiting forces the second shard's cluster time to
-                            // advance and the lower-floor record to be unambiguously ordered after
-                            // the higher-floor one.
-                            sleep(1200);
-
-                            releaseHungCommit(lowerShard);
-                            lowerThread.join();
-                            if (higherIsA) {
-                                joinedB = true;
-                            } else {
-                                joinedA = true;
-                            }
-                        };
-
-                        fn(cst, cursor, getMoreColl, release);
-                    });
-                },
-            );
-        } finally {
-            // Release any commit still hung, then join the threads that have not been joined yet (a
-            // Thread may only be joined once).
-            releaseHungCommit(st.shard0);
-            releaseHungCommit(st.shard1);
-            if (threadA && !joinedA) {
-                threadA.join();
-            }
-            if (threadB && !joinedB) {
-                threadB.join();
-            }
-        }
     }
 
     before(function () {
@@ -554,7 +344,7 @@ describe("endOfTransaction backfill kickback", function () {
                     }
                     assert.eq(getMoreRes.code, ErrorCodes.CursorNotFound, {getMoreRes});
                 },
-                UUID(opKeyStr),
+                {mongos, st, dbA, dbB, openOpKey: UUID(opKeyStr)},
             );
         },
     );
@@ -587,6 +377,7 @@ describe("endOfTransaction backfill kickback", function () {
                         return observed >= 2;
                     }, "the rebuilt stream must deliver the backfilled events");
                 },
+                {mongos, st, dbA, dbB},
             );
         },
     );
@@ -1011,38 +802,57 @@ describe("endOfTransaction backfill kickback", function () {
         "bounds the number of backfill rebuilds by changeStreamEndOfTransactionMaxRebuilds",
         function () {
             // Allow at most one kickback-driven rebuild over the stream's lifetime.
-            withTwoStraddlingTransactions(1, collNameCap, (cst, cursor, getMoreColl, release) => {
-                release();
+            withTwoStraddlingTransactions(
+                1,
+                collNameCap,
+                (cst, cursor, getMoreColl, release) => {
+                    release();
 
-                // With the cap at one, the first lookback fits the budget; the second exceeds it and
-                // fails the stream with a fatal, non-resumable error that names the cap. Drive
-                // getMores until the stream fails. 'assert.soon' propagates an unexpected failure
-                // instead of retrying it.
-                assert.soon(() => {
-                    const res = mongos.getDB("admin").runCommand({
-                        getMore: cursor.id,
-                        collection: getMoreColl,
-                        batchSize: 1,
-                    });
-                    if (res.ok === 0) {
-                        assert.eq(
-                            res.code,
-                            ErrorCodes.ChangeStreamFatalError,
-                            "unexpected getMore failure",
-                            {res},
-                        );
-                        // The failure must name the rebuild cap, proving the stream failed
-                        // because it exceeded the budget rather than for another reason.
-                        assert(
-                            res.errmsg.includes("changeStreamEndOfTransactionMaxRebuilds"),
-                            "the failure must name the rebuild cap",
-                            {res},
-                        );
-                        return true;
-                    }
-                    return false;
-                }, "the stream did not fail after exceeding the rebuild cap");
-            });
+                    // With the cap at one, the first lookback fits the budget; the second exceeds it and
+                    // fails the stream with a fatal, non-resumable error that names the cap. Drive
+                    // getMores until the stream fails. 'assert.soon' propagates an unexpected failure
+                    // instead of retrying it.
+                    const metricDelta = ServerStatusMetrics.withServerStatusMetrics(
+                        mongos.getDB(dbA),
+                        () => {
+                            assert.soon(() => {
+                                const res = mongos.getDB("admin").runCommand({
+                                    getMore: cursor.id,
+                                    collection: getMoreColl,
+                                    batchSize: 1,
+                                });
+                                if (res.ok === 0) {
+                                    assert.eq(
+                                        res.code,
+                                        ErrorCodes.ChangeStreamFatalError,
+                                        "unexpected getMore failure",
+                                        {res},
+                                    );
+                                    // The failure must name the rebuild cap, proving the stream failed
+                                    // because it exceeded the budget rather than for another reason.
+                                    assert(
+                                        res.errmsg.includes(
+                                            "changeStreamEndOfTransactionMaxRebuilds",
+                                        ),
+                                        "the failure must name the rebuild cap",
+                                        {res},
+                                    );
+                                    return true;
+                                }
+                                return false;
+                            }, "the stream did not fail after exceeding the rebuild cap");
+                        },
+                    );
+
+                    // The rebuild that fit the budget is counted as a success; the one that exceeded
+                    // the cap is counted as a failure.
+                    const eot = ServerStatusMetrics.extractEndOfTransactionDelta(metricDelta);
+                    assert.gte(eot.rebuildsSucceeded, 1, {eot});
+                    assert.gte(eot.rebuildsFailed, 1, {eot});
+                    assert.gte(eot.rebuildTimeMicrosCount, 1, {eot});
+                },
+                {mongos, st, dbA, dbB},
+            );
         },
     );
 
@@ -1170,6 +980,7 @@ describe("endOfTransaction backfill kickback", function () {
                         seenTokens.add(key);
                     }
                 },
+                {mongos, st, dbA, dbB},
             );
         },
     );
