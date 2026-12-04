@@ -13,6 +13,7 @@
 
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <boost/optional.hpp>
 
@@ -26,6 +27,40 @@ namespace mongo {
 inline Status transitionViolation(std::string reason) {
     return {ErrorCodes::InternalError, std::move(reason)};
 }
+
+/**
+ * Collects every violation of a rule, so a failure reports all offending entries at once instead
+ * of only the first.
+ */
+class ViolationList {
+public:
+    void add(std::string reason) {
+        _reasons.push_back(std::move(reason));
+    }
+
+    void add(const Status& status) {
+        if (!status.isOK()) {
+            _reasons.push_back(status.reason());
+        }
+    }
+
+    Status toStatus() const {
+        if (_reasons.empty()) {
+            return Status::OK();
+        }
+        std::string joined;
+        for (const auto& reason : _reasons) {
+            if (!joined.empty()) {
+                joined += "; ";
+            }
+            joined += reason;
+        }
+        return transitionViolation(std::move(joined));
+    }
+
+private:
+    std::vector<std::string> _reasons;
+};
 
 template <typename T>
 std::string describeOptionalValue(const boost::optional<T>& value) {

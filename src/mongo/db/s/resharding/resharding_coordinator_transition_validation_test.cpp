@@ -8,11 +8,14 @@
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/s/resharding/resharding_util.h"
+#include "mongo/db/session/logical_session_id.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/str.h"
 #include "mongo/util/uuid.h"
 
+#include <algorithm>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,13 +33,30 @@ const NamespaceString kSourceNss = NamespaceString::createNamespaceString_forTes
 const NamespaceString kOtherNss = NamespaceString::createNamespaceString_forTest("db.other");
 const NamespaceString kTempNss =
     resharding::constructTemporaryReshardingNss(kSourceNss, kSourceUUID);
+const KeyPattern kOldKey{BSON("oldKey" << 1)};
 const KeyPattern kNewKey{BSON("newKey" << 1)};
 const BSONObj kAbortReason = BSON("code" << ErrorCodes::InternalError << "errmsg" << "test");
 const Date_t kCriticalSectionExpiresAt = Date_t::fromMillisSinceEpoch(1000000);
 const Date_t kQuiescePeriodEnd = Date_t::fromMillisSinceEpoch(2000000);
+constexpr int64_t kTempZoneCount = 2;
+
+const std::vector<CoordinatorStateEnum> kAllStates{
+    kUnused,
+    kInitializing,
+    kPreparingToDonate,
+    kCloning,
+    kApplying,
+    kBlockingWrites,
+    kAborting,
+    kCommitting,
+    kQuiesced,
+    kDone,
+};
 
 CoordinatorTransitionFacts factsFor(CoordinatorStateEnum to) {
-    return {.canEnterCritical = to == kBlockingWrites};
+    return {.canEnterCritical = to == kBlockingWrites,
+            .expectedTempZoneCount =
+                to == kPreparingToDonate ? boost::optional<int64_t>(kTempZoneCount) : boost::none};
 }
 
 DonorShardContext makeDonorContext(DonorStateEnum state) {
@@ -57,6 +77,7 @@ ReshardingCoordinatorDocument makeDoc(CoordinatorStateEnum state,
     ReshardingCoordinatorDocument doc(state, std::move(donors), std::move(recipients));
     doc.setCommonReshardingMetadata(
         CommonReshardingMetadata(kReshardingUUID, kSourceNss, kSourceUUID, kTempNss, kNewKey));
+    doc.setSourceKey(kOldKey.toBSON());
     return doc;
 }
 
@@ -143,6 +164,59 @@ ConstraintResult validate(const ReshardingCoordinatorDocument& before,
         {.before = before, .proposed = proposed, .facts = facts});
 }
 
+CollectionType makeCollection(const NamespaceString& nss,
+                              const UUID& uuid,
+                              const KeyPattern& keyPattern) {
+    return CollectionType(nss, OID::gen(), Timestamp(1, 1), Date_t::now(), uuid, keyPattern);
+}
+
+/**
+ * A config snapshot that satisfies every post rule for the given edge.
+ */
+CoordinatorCatalogSnapshot catalogFor(const ReshardingCoordinatorDocument& before,
+                                      const ReshardingCoordinatorDocument& proposed,
+                                      const CoordinatorTransitionFacts& facts = {}) {
+    CoordinatorCatalogSnapshot catalog;
+    if (proposed.getState() != kDone) {
+        catalog.durableDoc = proposed;
+    }
+
+    const auto& metadata = proposed.getCommonReshardingMetadata();
+    const auto& from = before.getState();
+    const auto& to = proposed.getState();
+
+    if (to == kPreparingToDonate) {
+        catalog.tempColl = makeCollection(metadata.getTempReshardingNss(),
+                                          metadata.getReshardingUUID(),
+                                          metadata.getReshardingKey());
+        catalog.tempChunksExist = true;
+        catalog.tempTagsCount = facts.expectedTempZoneCount.value_or(0);
+    }
+    if (from == kCommitting || to == kCommitting) {
+        catalog.originalColl = makeCollection(
+            metadata.getSourceNss(), metadata.getReshardingUUID(), metadata.getReshardingKey());
+    }
+    if ((from == kInitializing || from == kAborting) && (to == kQuiesced || to == kDone)) {
+        catalog.originalColl =
+            makeCollection(metadata.getSourceNss(), metadata.getSourceUUID(), kOldKey);
+    }
+    return catalog;
+}
+
+ConstraintResult validatePost(const ReshardingCoordinatorDocument& before,
+                              const ReshardingCoordinatorDocument& proposed,
+                              const CoordinatorCatalogSnapshot& catalog,
+                              CoordinatorTransitionFacts facts = {}) {
+    return validateCoordinatorPostTransition(
+        {.before = before, .proposed = proposed, .catalog = catalog, .facts = facts});
+}
+
+ConstraintResult validatePost(const ReshardingCoordinatorDocument& before,
+                              const ReshardingCoordinatorDocument& proposed,
+                              CoordinatorTransitionFacts facts = {}) {
+    return validatePost(before, proposed, catalogFor(before, proposed, facts), facts);
+}
+
 using DocPair = std::pair<ReshardingCoordinatorDocument, ReshardingCoordinatorDocument>;
 
 /**
@@ -219,11 +293,40 @@ std::vector<DocPair> validEdges() {
     return edges;
 }
 
+/**
+ * Every (from, to) pair of states that is not in validEdges(), including self-edges.
+ */
+std::vector<std::pair<CoordinatorStateEnum, CoordinatorStateEnum>> disallowedEdges() {
+    std::set<std::pair<CoordinatorStateEnum, CoordinatorStateEnum>> allowed;
+    for (const auto& [before, proposed] : validEdges()) {
+        allowed.emplace(before.getState(), proposed.getState());
+    }
+
+    std::vector<std::pair<CoordinatorStateEnum, CoordinatorStateEnum>> edges;
+    for (auto from : kAllStates) {
+        for (auto to : kAllStates) {
+            if (!allowed.contains({from, to})) {
+                edges.emplace_back(from, to);
+            }
+        }
+    }
+    return edges;
+}
+
 void assertViolated(const std::vector<std::string>& expected,
                     const ConstraintResult& result,
                     ErrorCodes::Error expectedCode = ErrorCodes::ReshardingPreconditionFailure) {
     ASSERT_EQ(result.status.code(), expectedCode);
     ASSERT_EQ(result.failed, expected);
+}
+
+void assertPostViolated(const std::vector<std::string>& expected, const ConstraintResult& result) {
+    assertViolated(expected, result, ErrorCodes::ReshardingPostconditionFailure);
+}
+
+bool reportsDisallowedEdge(const ConstraintResult& result) {
+    return std::find(result.failed.begin(), result.failed.end(), "isAllowedEdge") !=
+        result.failed.end();
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, AcceptsEveryAllowedEdge) {
@@ -234,39 +337,7 @@ TEST(ReshardingCoordinatorTransitionValidationTest, AcceptsEveryAllowedEdge) {
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, RejectsDisallowedEdges) {
-    const std::vector<CoordinatorStateEnum> states{
-        kUnused,
-        kInitializing,
-        kPreparingToDonate,
-        kCloning,
-        kApplying,
-        kBlockingWrites,
-        kAborting,
-        kCommitting,
-        kQuiesced,
-        kDone,
-    };
-
-    // Self-edges.
-    for (auto state : states) {
-        assertViolated({"isAllowedEdge"}, validate(docAt(state), docAt(state)));
-    }
-
-    const std::vector<std::pair<CoordinatorStateEnum, CoordinatorStateEnum>> edges{
-        // Skipping a state.
-        {kInitializing, kCloning},
-        {kUnused, kPreparingToDonate},
-        // Going back.
-        {kApplying, kCloning},
-        // Aborting is not reachable from committing or initializing.
-        {kCommitting, kAborting},
-        {kInitializing, kAborting},
-        // Committing is not reachable from aborting.
-        {kAborting, kCommitting},
-        // Done is terminal.
-        {kDone, kQuiesced},
-    };
-    for (const auto& [from, to] : edges) {
+    for (const auto& [from, to] : disallowedEdges()) {
         assertViolated({"isAllowedEdge"}, validate(docAt(from), docAt(to)));
     }
 }
@@ -682,6 +753,256 @@ TEST(ReshardingCoordinatorTransitionValidationTest, ReportsOffendingValues) {
     const auto negative = validate(docAt(kPreparingToDonate), negativeBytes);
     ASSERT_EQ(negative.status.code(), ErrorCodes::ReshardingPreconditionFailure);
     ASSERT_STRING_CONTAINS(negative.status.reason(), "approxBytesToCopy is negative: -1");
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostAcceptsEveryAllowedEdge) {
+    for (const auto& [before, proposed] : validEdges()) {
+        const auto facts = factsFor(proposed.getState());
+        ASSERT_OK(validatePost(before, proposed, facts).status)
+            << idl::serialize(before.getState()) << " -> " << idl::serialize(proposed.getState());
+    }
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsDisallowedEdges) {
+    for (const auto& [from, to] : disallowedEdges()) {
+        assertPostViolated({"isAllowedEdge"}, validatePost(docAt(from), docAt(to)));
+    }
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PreAndPostAllowTheSameEdges) {
+    for (auto from : kAllStates) {
+        for (auto to : kAllStates) {
+            const auto before = docAt(from);
+            const auto proposed = docAt(to);
+            const auto facts = factsFor(to);
+            ASSERT_EQ(reportsDisallowedEdge(validate(before, proposed, facts)),
+                      reportsDisallowedEdge(validatePost(before, proposed, facts)))
+                << idl::serialize(from) << " -> " << idl::serialize(to);
+        }
+    }
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsDurableDocAfterDone) {
+    const auto [before, proposed] = successExitPair(kDone);
+    auto catalog = catalogFor(before, proposed);
+    catalog.durableDoc = proposed;
+
+    assertPostViolated({"durableDocState"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsMissingDurableDoc) {
+    const auto before = docAt(kCloning);
+    const auto proposed = docAt(kApplying);
+    auto catalog = catalogFor(before, proposed);
+    catalog.durableDoc = boost::none;
+
+    assertPostViolated({"durableDocState"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsDurableDivergence) {
+    const auto before = docAt(kCloning);
+    const auto proposed = docAt(kApplying);
+    auto catalog = catalogFor(before, proposed);
+    catalog.durableDoc->setApproxBytesToCopy(proposed.getApproxBytesToCopy().value_or(0) + 1);
+
+    assertPostViolated({"durableMatchesProposed"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsTempKeyPatternMismatch) {
+    const auto before = docAt(kInitializing);
+    const auto proposed = docAt(kPreparingToDonate);
+    const auto facts = factsFor(proposed.getState());
+    auto catalog = catalogFor(before, proposed, facts);
+
+    const auto& metadata = proposed.getCommonReshardingMetadata();
+    catalog.tempColl = makeCollection(metadata.getTempReshardingNss(),
+                                      metadata.getReshardingUUID(),
+                                      KeyPattern(BSON("other" << 1)));
+
+    assertPostViolated({"tempCollectionCreated"}, validatePost(before, proposed, catalog, facts));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsMissingTempChunks) {
+    const auto before = docAt(kInitializing);
+    const auto proposed = docAt(kPreparingToDonate);
+    const auto facts = factsFor(proposed.getState());
+    auto catalog = catalogFor(before, proposed, facts);
+    catalog.tempChunksExist = false;
+
+    assertPostViolated({"tempChunksCreated"}, validatePost(before, proposed, catalog, facts));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRequiresExpectedTempZoneCount) {
+    const auto before = docAt(kInitializing);
+    const auto proposed = docAt(kPreparingToDonate);
+    auto facts = factsFor(proposed.getState());
+    auto catalog = catalogFor(before, proposed, facts);
+    facts.expectedTempZoneCount = boost::none;
+
+    assertPostViolated({"tempZonesCreated"}, validatePost(before, proposed, catalog, facts));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsTempZoneCountMismatch) {
+    const auto before = docAt(kInitializing);
+    const auto proposed = docAt(kPreparingToDonate);
+    const auto facts = factsFor(proposed.getState());
+    auto catalog = catalogFor(before, proposed, facts);
+    catalog.tempTagsCount = kTempZoneCount + 1;
+
+    assertPostViolated({"tempZonesCreated"}, validatePost(before, proposed, catalog, facts));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsTempZonesAfterCommit) {
+    const auto before = docAt(kBlockingWrites);
+    const auto proposed = docAt(kCommitting);
+    auto catalog = catalogFor(before, proposed);
+    catalog.tempTagsCount = 1;
+
+    assertPostViolated({"tempZonesRemoved"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsUnreshardedOriginalAfterCommit) {
+    const auto before = docAt(kBlockingWrites);
+    const auto proposed = docAt(kCommitting);
+    auto catalog = catalogFor(before, proposed);
+
+    const auto& metadata = proposed.getCommonReshardingMetadata();
+    catalog.originalColl = makeCollection(
+        metadata.getSourceNss(), metadata.getSourceUUID(), metadata.getReshardingKey());
+
+    assertPostViolated({"originalCollectionReplaced"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsReplacedOriginalAfterAbortExit) {
+    const auto [before, proposed] = abortExitPair(kAborting, kDone);
+    auto catalog = catalogFor(before, proposed);
+
+    const auto& metadata = proposed.getCommonReshardingMetadata();
+    catalog.originalColl = makeCollection(
+        metadata.getSourceNss(), metadata.getReshardingUUID(), metadata.getReshardingKey());
+
+    assertPostViolated({"originalCollectionUnchanged"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsChangedOriginalKeyAfterAbortExit) {
+    const auto [before, proposed] = abortExitPair(kAborting, kQuiesced);
+    auto catalog = catalogFor(before, proposed);
+
+    const auto& metadata = proposed.getCommonReshardingMetadata();
+    catalog.originalColl = makeCollection(
+        metadata.getSourceNss(), metadata.getSourceUUID(), metadata.getReshardingKey());
+
+    assertPostViolated({"originalCollectionUnchanged"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRequiresSourceKeyAfterAbortExit) {
+    auto [before, proposed] = abortExitPair(kAborting, kDone);
+    before.setSourceKey(boost::none);
+    proposed.setSourceKey(boost::none);
+
+    assertPostViolated({"originalCollectionUnchanged"}, validatePost(before, proposed));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsMissingOriginalAfterAbortExit) {
+    const auto [before, proposed] = abortExitPair(kInitializing, kQuiesced);
+    auto catalog = catalogFor(before, proposed);
+    catalog.originalColl = boost::none;
+
+    assertPostViolated({"originalCollectionUnchanged"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsTempCollectionAfterCommit) {
+    const auto before = docAt(kBlockingWrites);
+    const auto proposed = docAt(kCommitting);
+    auto catalog = catalogFor(before, proposed);
+
+    const auto& metadata = proposed.getCommonReshardingMetadata();
+    catalog.tempColl = makeCollection(
+        metadata.getTempReshardingNss(), metadata.getReshardingUUID(), metadata.getReshardingKey());
+
+    assertPostViolated({"tempCollectionRemoved"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsTempCollectionAfterAbortExit) {
+    const auto [before, proposed] = abortExitPair(kAborting, kQuiesced);
+    auto catalog = catalogFor(before, proposed);
+
+    const auto& metadata = proposed.getCommonReshardingMetadata();
+    catalog.tempColl = makeCollection(
+        metadata.getTempReshardingNss(), metadata.getReshardingUUID(), metadata.getReshardingKey());
+
+    assertPostViolated({"tempCollectionRemoved"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsTempChunksAfterAbortExit) {
+    const auto [before, proposed] = abortExitPair(kAborting, kDone);
+    auto catalog = catalogFor(before, proposed);
+    catalog.tempChunksExist = true;
+
+    assertPostViolated({"tempChunksRemoved"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsSourceChunksAfterSuccessExit) {
+    const auto [before, proposed] = successExitPair(kDone);
+    auto catalog = catalogFor(before, proposed);
+    catalog.sourceChunksExist = true;
+
+    assertPostViolated({"sourceChunksRemoved"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsSessionAfterSuccessExit) {
+    const auto [before, proposed] = successExitPair(kQuiesced);
+    auto catalog = catalogFor(before, proposed);
+
+    CoordinatorSession session;
+    session.setLsid(LogicalSessionId(UUID::gen(), SHA256Block()));
+    session.setTxnNumber(1);
+    catalog.durableDoc->setSession(session);
+
+    assertPostViolated({"sessionReleased"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, PostRejectsSessionAfterAbortExit) {
+    const auto [before, proposed] = abortExitPair(kAborting, kQuiesced);
+    auto catalog = catalogFor(before, proposed);
+
+    CoordinatorSession session;
+    session.setLsid(LogicalSessionId(UUID::gen(), SHA256Block()));
+    session.setTxnNumber(1);
+    catalog.durableDoc->setSession(session);
+
+    assertPostViolated({"sessionReleased"}, validatePost(before, proposed, catalog));
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, ProjectionIgnoresNonTransitionWrites) {
+    const auto before = docAt(kCloning);
+    const auto proposed = docAt(kApplying);
+    auto catalog = catalogFor(before, proposed);
+
+    auto durable = proposed;
+    auto donors = durable.getDonorShards();
+    donors[0].getMutableState().setState(DonorStateEnum::kError);
+    donors[0].setDocumentsToCopy(5);
+    donors[0].setDocumentsFinal(7);
+    durable.setDonorShards(std::move(donors));
+    durable.setMetrics(ReshardingCoordinatorMetrics{});
+
+    CoordinatorSession session;
+    session.setLsid(LogicalSessionId(UUID::gen(), SHA256Block()));
+    session.setTxnNumber(1);
+    durable.setSession(session);
+
+    catalog.durableDoc = durable;
+    ASSERT_OK(validatePost(before, proposed, catalog).status);
+}
+
+TEST(ReshardingCoordinatorTransitionValidationTest, LeavingQuiescedRequiresDocumentRemoved) {
+    const auto before = docAt(kQuiesced);
+    const auto proposed = withState(before, kDone);
+    auto catalog = catalogFor(before, proposed);
+    catalog.durableDoc = proposed;
+
+    assertPostViolated({"durableDocState"}, validatePost(before, proposed, catalog));
 }
 
 TEST(ReshardingCoordinatorTransitionValidationTest, MetadataRoundTripsStably) {
