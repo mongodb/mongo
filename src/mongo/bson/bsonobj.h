@@ -709,7 +709,9 @@ public:
     }
 
     std::string_view firstElementFieldNameStringData() const {
-        return std::string_view(firstElementFieldName());
+        auto const elementBegin = objdata() + 4;
+        auto fieldNameSize = BSONElement::fieldNameSizeFromBuffer(std::span{elementBegin, _end()});
+        return std::string_view(elementBegin + 1, fieldNameSize == 0 ? 0 : fieldNameSize - 1);
     }
 
     BSONType firstElementType() const {

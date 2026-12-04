@@ -178,7 +178,6 @@ public:
      * includes the null terminator.
      */
     MONGO_COMPILER_ALWAYS_INLINE static int fieldNameSizeFromBuffer(std::span<const char> buffer) {
-        bson_details::assertBSONOverread(buffer.size() >= 1);
         const auto begin = buffer.data();
         const auto bound = begin + buffer.size();
         auto ptr = begin;
