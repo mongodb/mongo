@@ -2656,6 +2656,45 @@ TEST_F(CollectionHashComparisonTest, MatchesWhenThePersistedHashAgrees) {
     EXPECT_TRUE(results.isValid());
 }
 
+TEST_F(CollectionHashComparisonTest, LogsTheExpectedAndAccumulatedHashWhenTheyMatch) {
+    createFastCountContainers();
+    const std::vector<BSONObj> docs = {BSON("_id" << 1), BSON("_id" << 2)};
+    insertDocs(docs);
+    const auto hash = static_cast<int64_t>(xxh3Of(docs));
+    seedPersistedHash(collectionUuid(), hash);
+
+    unittest::LogCaptureGuard logs;
+    const auto results = hashValidate();
+    logs.stop();
+
+    ASSERT_TRUE(results.getHashComparison().has_value());
+    EXPECT_EQ(toString(*results.getHashComparison()), "matched");
+    EXPECT_EQ(logs.countBSONContainingSubset(
+                  BSON("id" << 14087300 << "attr"
+                            << BSON("expectedHash" << std::to_string(hash) << "accumulatedHash"
+                                                   << std::to_string(hash)))),
+              1);
+}
+
+TEST_F(CollectionHashComparisonTest, LogsMissingWhenThereIsNoPersistedHash) {
+    createFastCountContainers();
+    const std::vector<BSONObj> docs = {BSON("_id" << 1), BSON("_id" << 2)};
+    insertDocs(docs);
+
+    unittest::LogCaptureGuard logs;
+    const auto results = hashValidate();
+    logs.stop();
+
+    ASSERT_TRUE(results.getHashComparison().has_value());
+    EXPECT_EQ(toString(*results.getHashComparison()), "noPersistedEntry");
+    EXPECT_EQ(
+        logs.countBSONContainingSubset(BSON(
+            "id" << 14087300 << "attr"
+                 << BSON("expectedHash" << "missing" << "accumulatedHash"
+                                        << std::to_string(static_cast<int64_t>(xxh3Of(docs)))))),
+        1);
+}
+
 TEST_F(CollectionHashComparisonTest, FoldsInOplogEntriesWrittenSinceTheHashWasPersisted) {
     createFastCountContainers();
 

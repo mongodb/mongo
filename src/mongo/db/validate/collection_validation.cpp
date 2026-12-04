@@ -496,6 +496,17 @@ void _compareCollectionHash(OperationContext* opCtx,
                             ValidateResults& results) try {
     auto [comparison, expected] =
         _expectedCollectionHash(opCtx, validateState.nss(), validateState.uuid());
+
+    const auto accumulated = results.getXxh3CollectionHash();
+    const auto hashToString = [](const auto& hash) {
+        return hash ? std::to_string(static_cast<long long>(*hash)) : std::string{"missing"};
+    };
+    LOGV2_INFO_OPTIONS(14087300,
+                       logv2::LogOptions{LogComponent::kStorage},
+                       "Collection hash computed",
+                       logAttrs(validateState.uuid()),
+                       "expectedHash"_attr = hashToString(expected),
+                       "accumulatedHash"_attr = hashToString(accumulated));
     if (!expected) {
         results.setHashComparison(comparison);
         // Collections written to by a prepared transaction, or written to while the per-document
@@ -523,7 +534,6 @@ void _compareCollectionHash(OperationContext* opCtx,
         return;
     }
 
-    const auto accumulated = results.getXxh3CollectionHash();
     invariant(accumulated.has_value());
     if (!results.recordHashComparison(*accumulated, *expected)) {
         LOGV2_IMPL(13397000,
