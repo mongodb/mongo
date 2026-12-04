@@ -1050,6 +1050,7 @@ SlotBasedStageBuilder::PlanType SlotBasedStageBuilder::build(const QuerySolution
 
     checkSlotsDefined(stage.idx(), rootUses);
 
+    boost::optional<SbBlueprintRewriteStats> rewriteStats;
     if (_state.ifrContext.getSavedFlagValue(feature_flags::gFeatureFlagSbeBlueprintRewrites)) {
         auto usage = SbBlueprintSlotUsage::build(_state.blueprint(), stage.idx(), rootUses);
         SbBlueprintRewriteRules rules;
@@ -1064,12 +1065,15 @@ SlotBasedStageBuilder::PlanType SlotBasedStageBuilder::build(const QuerySolution
             _state.expCtx->getQueryKnobConfiguration().getSbeBlueprintRewriteMaxFirings());
         checkBlueprintRewrite(rewrite, usage, rootUses);
         stage = SbStage{rewrite.root};
+        rewriteStats = std::move(rewrite.stats);
     }
 
     // The whole blueprint tree has been built; lower it to sbe::PlanStages.
     auto loweredRoot = lowerSbeBlueprint(_state.blueprint(), stage.release(), _state);
 
-    return {std::move(loweredRoot), PlanStageData(std::move(_env), std::move(_data))};
+    PlanStageData data{std::move(_env), std::move(_data)};
+    data.rewriteStats = std::move(rewriteStats);
+    return {std::move(loweredRoot), std::move(data)};
 }
 
 std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildCollScan(

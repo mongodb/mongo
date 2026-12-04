@@ -430,17 +430,95 @@ TEST_F(SbBlueprintRewriteTest, InPlaceRuleFiresUntilItStops) {
     ASSERT_EQ(result.firings, 8);
     ASSERT_TRUE(result.converged);
     ASSERT_EQ(static_cast<FireNTimesRule&>(*rules[0]).left(), 0);
+    ASSERT_EQ(result.stats.rules.size(), 1U);
+    // Eight firings and a final unsuccessful attempt on the coscan, then one on the limit.
+    ASSERT_EQ(result.stats.rules.at("fireNTimes").attempts, 10U);
+    ASSERT_EQ(result.stats.rules.at("fireNTimes").firings, result.firings);
 }
 
 TEST_F(SbBlueprintRewriteTest, StoppingAtTheFiringBudgetDoesNotConverge) {
+    constexpr size_t budget = 5;
     auto root = limitOne(coscan());
     SbBlueprintRewriteRules rules;
     rules.push_back(std::make_unique<FireNTimesRule>(8));
 
-    auto result = runSbeBlueprintRewrites(_state->opCtx, &blueprint(), nullptr, root, rules, 5);
-    ASSERT_EQ(result.firings, 5);
+    auto result =
+        runSbeBlueprintRewrites(_state->opCtx, &blueprint(), nullptr, root, rules, budget);
+    ASSERT_EQ(result.firings, budget);
     ASSERT_FALSE(result.converged);
+    ASSERT_EQ(result.stats.rules.size(), 1U);
+    ASSERT_EQ(result.stats.rules.at("fireNTimes").attempts, budget);
+    ASSERT_EQ(result.stats.rules.at("fireNTimes").firings, budget);
     lowerSbeBlueprint(blueprint(), result.root, *_state);
+}
+
+TEST_F(SbBlueprintRewriteTest, UnsuccessfulAttemptsAreCounted) {
+    SbBlueprintRewriteRules rules;
+    rules.push_back(std::make_unique<DropFiltersRule>());
+    auto result =
+        runSbeBlueprintRewrites(_state->opCtx, &blueprint(), nullptr, coscan(), rules, 100);
+    ASSERT_EQ(result.firings, 0U);
+    ASSERT_TRUE(result.converged);
+    ASSERT_EQ(result.stats.rules.size(), 1U);
+    ASSERT_EQ(result.stats.rules.at("dropFilters").attempts, 1U);
+    ASSERT_EQ(result.stats.rules.at("dropFilters").firings, 0U);
+}
+
+TEST_F(SbBlueprintRewriteTest, CountsFollowRuleOrderAndShortCircuiting) {
+    auto result = [&] {
+        SbBlueprintRewriteRules rules;
+        rules.push_back(std::make_unique<FireNTimesRule>(1));
+        rules.push_back(std::make_unique<DropFiltersRule>());
+        return runSbeBlueprintRewrites(_state->opCtx, &blueprint(), nullptr, coscan(), rules, 100);
+    }();
+    // The rule objects have been destroyed, but the result owns their names.
+    ASSERT_EQ(result.stats.rules.size(), 2U);
+    ASSERT_EQ(result.stats.rules.at("fireNTimes").attempts, 2U);
+    ASSERT_EQ(result.stats.rules.at("fireNTimes").firings, 1U);
+    ASSERT_EQ(result.stats.rules.at("dropFilters").attempts, 1U);
+    ASSERT_EQ(result.stats.rules.at("dropFilters").firings, 0U);
+    ASSERT_EQ(result.firings, 1U);
+    ASSERT_TRUE(result.converged);
+}
+
+TEST_F(SbBlueprintRewriteTest, ZeroBudgetPreservesZeroCountsForRegisteredRules) {
+    SbBlueprintRewriteRules rules;
+    rules.push_back(std::make_unique<DropFiltersRule>());
+    auto result = runSbeBlueprintRewrites(_state->opCtx, &blueprint(), nullptr, coscan(), rules, 0);
+    ASSERT_EQ(result.firings, 0U);
+    ASSERT_FALSE(result.converged);
+    ASSERT_EQ(result.stats.rules.size(), 1U);
+    ASSERT_EQ(result.stats.rules.at("dropFilters").attempts, 0U);
+    ASSERT_EQ(result.stats.rules.at("dropFilters").firings, 0U);
+}
+
+TEST_F(SbBlueprintRewriteTest, NoRulesProduceNoRuleCounts) {
+    SbBlueprintRewriteRules rules;
+    auto result =
+        runSbeBlueprintRewrites(_state->opCtx, &blueprint(), nullptr, coscan(), rules, 100);
+    ASSERT_EQ(result.firings, 0U);
+    ASSERT_TRUE(result.converged);
+    ASSERT_TRUE(result.stats.rules.empty());
+}
+
+TEST_F(SbBlueprintRewriteTest, OrdinaryRewritesCollectStats) {
+    constexpr size_t numFirings = 8;
+    for (size_t budget : {5U, 100U}) {
+        const bool shouldConverge = budget > numFirings;
+        auto root = limitOne(coscan());
+        SbBlueprintRewriteRules rules;
+        rules.push_back(std::make_unique<FireNTimesRule>(numFirings));
+        auto result =
+            runSbeBlueprintRewrites(_state->opCtx, &blueprint(), nullptr, root, rules, budget);
+        ASSERT_EQ(result.root, root);
+        ASSERT_EQ(result.firings, shouldConverge ? numFirings : budget);
+        ASSERT_EQ(result.converged, shouldConverge);
+        // Convergence requires one unsuccessful attempt on each of the two nodes.
+        ASSERT_EQ(result.stats.rules.at("fireNTimes").attempts,
+                  shouldConverge ? numFirings + 2 : budget);
+        ASSERT_EQ(result.stats.rules.at("fireNTimes").firings, result.firings);
+        lowerSbeBlueprint(blueprint(), result.root, *_state);
+    }
 }
 
 // At a filter over a LimitSkip, marks the LimitSkip and queues it to be rewritten again. The
@@ -698,6 +776,13 @@ public:
 };
 
 using SbBlueprintRewriteDeathTest = SbBlueprintRewriteTest;
+
+DEATH_TEST_F(SbBlueprintRewriteDeathTest, DuplicateRuleNamesAreRejected, "14041500") {
+    SbBlueprintRewriteRules rules;
+    rules.push_back(std::make_unique<FireNTimesRule>(1));
+    rules.push_back(std::make_unique<FireNTimesRule>(1));
+    runSbeBlueprintRewrites(_state->opCtx, &blueprint(), nullptr, coscan(), rules, 100);
+}
 
 // The coscan that the rule added is still queued, but its parent link no longer points at it.
 DEATH_TEST_F(SbBlueprintRewriteDeathTest, SharedChildFailsTheParentLinkCheck, "13627021") {

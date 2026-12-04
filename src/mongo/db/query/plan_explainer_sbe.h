@@ -7,7 +7,6 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
-#include "mongo/db/exec/sbe/util/debug_print.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/estimates_storage.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
@@ -93,30 +92,7 @@ public:
     static BSONObj buildExecPlanDebugInfo(const sbe::PlanStage* root,
                                           const stage_builder::PlanStageData* data,
                                           size_t lengthCap,
-                                          bool printBytecode) {
-        tassert(10111200, "encountered unexpected missing sbe plan stage root", root);
-        tassert(10111201, "encountered unexpected missing sbe plan stage data", data);
-        BSONObjBuilder bob;
-        std::string slots = data->debugString(lengthCap);
-        if (static_cast<size_t>(bob.len()) + slots.size() > lengthCap) {
-            bob.append("warning", "exceeded explain BSON size cap");
-            return bob.obj();
-        }
-        bob.append("slots", slots);
-        if (static_cast<size_t>(bob.len()) >= lengthCap) {
-            bob.append("warning", "exceeded explain BSON size cap");
-            return bob.obj();
-        }
-        // TODO can put lengthCap on debugPrintInfo as well.
-        sbe::DebugPrintInfo debugPrintInfo = {.printBytecode = printBytecode};
-        std::string stages = sbe::DebugPrinter().print(*root, debugPrintInfo);
-        if (static_cast<size_t>(bob.len()) + stages.size() > lengthCap) {
-            bob.append("warning", "exceeded explain BSON size cap");
-            return bob.obj();
-        }
-        bob.append("stages", stages);
-        return bob.obj();
-    }
+                                          bool printBytecode);
 
 protected:
     /**

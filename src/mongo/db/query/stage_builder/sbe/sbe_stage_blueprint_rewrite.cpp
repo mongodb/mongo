@@ -7,9 +7,11 @@
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/debug_util.h"
+#include "mongo/util/string_map.h"
 
 #include <algorithm>
 #include <deque>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -193,6 +195,10 @@ private:
     const size_t _maxFirings;
     size_t _firings{0};
 
+    SbBlueprintRewriteStats _stats;
+    // Pointers into '_stats.rules' in registration order, avoiding a lookup on each attempt.
+    std::vector<SbBlueprintRewriteRuleStats*> _statsForRules;
+
     // Each node's parent, by node index. The root's parent is the root holder. A node that is out
     // of the tree has none.
     absl::flat_hash_map<SbBlueprintNodeIdx, ParentLink> _parentLinks;
@@ -214,6 +220,14 @@ SbBlueprintRewriter::SbBlueprintRewriter(SbBlueprint* blueprint,
       _rules(rules),
       _maxDepth(maxDepth(rules)),
       _maxFirings(maxFirings) {
+    // Reserve before collecting pointers so inserting rule names cannot invalidate them.
+    _stats.rules.reserve(rules.size());
+    _statsForRules.reserve(rules.size());
+    for (const auto& rule : rules) {
+        auto [it, inserted] = _stats.rules.try_emplace(std::string{rule->name()});
+        tassert(14041500, "SBE blueprint rewrite rule names must be unique", inserted);
+        _statsForRules.push_back(&it->second);
+    }
     // Record each node's parent, and queue the nodes children before parents. The root holder
     // records the root's parent but is not queued.
     std::vector<SbBlueprintNodeIdx> order;
@@ -252,7 +266,8 @@ SbBlueprintRewriteResult SbBlueprintRewriter::run(OperationContext* opCtx) {
     // The root holder is not part of the plan, and lowering requires every node to be lowered.
     auto root = *childField(node(_rootHolder), 0);
     node(_rootHolder) = SbBlueprintLowered{};
-    return {root, _firings, converged};
+    _stats.converged = converged;
+    return {root, _firings, converged, std::move(_stats)};
 }
 
 SbDetachedNode SbBlueprintRewriter::add(SbBlueprintNode node, std::span<SbDetachedNode> children) {
@@ -294,9 +309,13 @@ void SbBlueprintRewriter::applyRules(OperationContext* opCtx, SbBlueprintNodeIdx
         auto detached = takeChild(link.parent, link.childIdx);
 
         boost::optional<SbDetachedNode> result;
-        for (const auto& rule : _rules) {
+        for (size_t ruleIdx = 0; ruleIdx < _rules.size(); ++ruleIdx) {
+            const auto& rule = _rules[ruleIdx];
+            auto& stats = *_statsForRules[ruleIdx];
+            ++stats.attempts;
             result = rule->apply(detached, ctx);
             if (result) {
+                ++stats.firings;
                 LOGV2_DEBUG(13627018,
                             5,
                             "Applied SBE blueprint rewrite rule",

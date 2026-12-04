@@ -8,6 +8,7 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/sbe/stages/plan_stats.h"
+#include "mongo/db/exec/sbe/util/debug_print.h"
 #include "mongo/db/fts/fts_query_impl.h"
 #include "mongo/db/index/multikey_paths.h"
 #include "mongo/db/matcher/expression.h"
@@ -40,7 +41,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <set>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include <boost/none.hpp>
 #include <boost/optional/optional.hpp>
@@ -201,9 +204,9 @@ boost::optional<BSONObj> buildSbeDebugInfoWithinBudget(const sbe::PlanStage* roo
     }
     BSONObj debugInfo = PlanExplainerSBEBase::buildExecPlanDebugInfo(
         root, data, static_cast<size_t>(lengthCap), printBytecode);
-    // buildExecPlanDebugInfo() caps the pieces it appends, but the object it returns can still
-    // exceed the budget, in which case there is no room for it at all.
-    if (debugInfo.objsize() > lengthCap) {
+    // Metadata and a warning alone are not a partial SBE plan. If even the slot bindings do not
+    // fit, use the plan-level warning instead. The completed object must also fit the budget.
+    if (!debugInfo.hasField("slots") || debugInfo.objsize() > lengthCap) {
         return boost::none;
     }
     return debugInfo;
@@ -698,6 +701,58 @@ void qsnToBson(const QuerySolutionNode* node,
     childrenBob.doneFast();
 }
 }  // namespace
+
+BSONObj PlanExplainerSBEBase::buildExecPlanDebugInfo(const sbe::PlanStage* root,
+                                                     const stage_builder::PlanStageData* data,
+                                                     size_t lengthCap,
+                                                     bool printBytecode) {
+    tassert(10111200, "encountered unexpected missing sbe plan stage root", root);
+    tassert(10111201, "encountered unexpected missing sbe plan stage data", data);
+    BSONObjBuilder bob;
+    if (const auto& stats = data->rewriteStats) {
+        size_t attempts = 0;
+        size_t firings = 0;
+        std::vector<std::string_view> names;
+        names.reserve(stats->rules.size());
+        for (const auto& [name, rule] : stats->rules) {
+            names.push_back(name);
+            attempts += rule.attempts;
+            firings += rule.firings;
+        }
+        // StringMap iteration order is not stable. Keep explain output deterministic.
+        std::sort(names.begin(), names.end());
+        BSONObjBuilder statsBob{bob.subobjStart("rewriteStats")};
+        statsBob.append("attempts", static_cast<long long>(attempts));
+        statsBob.append("firings", static_cast<long long>(firings));
+        statsBob.append("converged", stats->converged);
+        BSONObjBuilder rulesBob{statsBob.subobjStart("rules")};
+        for (auto name : names) {
+            const auto& rule = stats->rules.at(name);
+            BSONObjBuilder ruleBob{rulesBob.subobjStart(name)};
+            ruleBob.append("attempts", static_cast<long long>(rule.attempts));
+            ruleBob.append("firings", static_cast<long long>(rule.firings));
+        }
+    }
+    std::string slots = data->debugString(lengthCap);
+    if (static_cast<size_t>(bob.len()) + slots.size() > lengthCap) {
+        bob.append("warning", "exceeded explain BSON size cap");
+        return bob.obj();
+    }
+    bob.append("slots", slots);
+    if (static_cast<size_t>(bob.len()) >= lengthCap) {
+        bob.append("warning", "exceeded explain BSON size cap");
+        return bob.obj();
+    }
+    // TODO can put lengthCap on debugPrintInfo as well.
+    sbe::DebugPrintInfo debugPrintInfo = {.printBytecode = printBytecode};
+    std::string stages = sbe::DebugPrinter().print(*root, debugPrintInfo);
+    if (static_cast<size_t>(bob.len()) + stages.size() > lengthCap) {
+        bob.append("warning", "exceeded explain BSON size cap");
+        return bob.obj();
+    }
+    bob.append("stages", stages);
+    return bob.obj();
+}
 
 void statsToBSON(const sbe::PlanStageStats* stats,
                  BSONObjBuilder* bob,

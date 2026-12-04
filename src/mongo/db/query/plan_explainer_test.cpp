@@ -258,6 +258,54 @@ TEST_F(PlanExplainerTest, SBESingleSolutionPlanExplain) {
     ASSERT_EQ(std::vector<std::string>{"COLLSCAN"}, explainer.getExplainPlanSummary());
 }
 
+TEST_F(PlanExplainerTest, SBEBlueprintRewriteCountsAreIncludedInExplain) {
+    auto framework = useSbe();
+    unittest::ServerParameterGuard rewrites{"featureFlagSbeBlueprintRewrites", true};
+    expCtx->setExplain(ExplainOptions::Verbosity::kQueryPlanner);
+    auto exec = buildFindExecAndIter(fromjson("{c: {$eq: 1}}"));
+    auto&& [winningPlan, _] =
+        exec->getPlanExplainer().getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
+    ASSERT_TRUE(exec->getPlanExplainer().isSbeExplainer());
+    auto stats = winningPlan["slotBasedPlan"].Obj()["rewriteStats"].Obj();
+    ASSERT_GT(stats["attempts"].safeNumberLong(), 0);
+    ASSERT_LTE(stats["firings"].safeNumberLong(), stats["attempts"].safeNumberLong());
+    ASSERT_TRUE(stats["converged"].Bool());
+    auto rule = stats["rules"].Obj()["deadSlotElimination"].Obj();
+    ASSERT_GT(rule["attempts"].safeNumberLong(), 0);
+    long long attempts = 0;
+    long long firings = 0;
+    for (const auto& entry : stats["rules"].Obj()) {
+        auto ruleStats = entry.Obj();
+        attempts += ruleStats["attempts"].safeNumberLong();
+        firings += ruleStats["firings"].safeNumberLong();
+    }
+    ASSERT_EQ(attempts, stats["attempts"].safeNumberLong());
+    ASSERT_EQ(firings, stats["firings"].safeNumberLong());
+}
+
+TEST_F(PlanExplainerTest, SBEBlueprintRewriteCountsAreOmittedWhenDisabled) {
+    auto framework = useSbe();
+    unittest::ServerParameterGuard rewrites{"featureFlagSbeBlueprintRewrites", false};
+    expCtx->setExplain(ExplainOptions::Verbosity::kQueryPlanner);
+    auto exec = buildFindExecAndIter(fromjson("{c: {$eq: 1}}"));
+    auto&& [winningPlan, _] =
+        exec->getPlanExplainer().getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
+    ASSERT_TRUE(exec->getPlanExplainer().isSbeExplainer());
+    ASSERT_FALSE(winningPlan["slotBasedPlan"].Obj().hasField("rewriteStats"));
+}
+
+TEST_F(PlanExplainerTest, SBEBlueprintRewriteCountsAreAvailableOutsideExplain) {
+    auto framework = useSbe();
+    unittest::ServerParameterGuard rewrites{"featureFlagSbeBlueprintRewrites", true};
+    ASSERT_FALSE(expCtx->getExplain());
+    auto exec = buildFindExecAndIter(fromjson("{c: {$eq: 1}}"));
+    auto&& [winningPlan, _] =
+        exec->getPlanExplainer().getWinningPlanStats(ExplainOptions::Verbosity::kQueryPlanner);
+    ASSERT_TRUE(winningPlan["slotBasedPlan"].Obj().hasField("rewriteStats"));
+    auto stats = winningPlan["slotBasedPlan"].Obj()["rewriteStats"].Obj();
+    ASSERT_GT(stats["attempts"].safeNumberLong(), 0);
+}
+
 TEST_F(PlanExplainerTest, ClassicSingleSolutionPlanExplainDiagnostics) {
     // The ExplainDiagnosticPrinter includes the query planner and execution stats info for the
     // query above.

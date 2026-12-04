@@ -14,6 +14,7 @@
 #include "mongo/db/query/compiler/metadata/index_entry.h"
 #include "mongo/db/query/compiler/optimizer/index_bounds_builder/interval_evaluation_tree.h"
 #include "mongo/db/query/plan_cache/plan_cache_debug_info.h"
+#include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_rewrite_stats.h"
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/util/modules.h"
 
@@ -242,6 +243,7 @@ struct PlanStageData {
         if (this != &other) {
             env = other.env.makeCopy();
             staticData = other.staticData;
+            rewriteStats.reset();
             replanReason = other.replanReason;
             savedStatsOnEarlyExit = std::unique_ptr<sbe::PlanStageStats>{
                 other.savedStatsOnEarlyExit ? other.savedStatsOnEarlyExit->clone() : nullptr};
@@ -257,6 +259,10 @@ struct PlanStageData {
 
     // This field holds all of the immutable data that needs to accompany an SBE PlanStage tree.
     std::shared_ptr<const PlanStageStaticData> staticData;
+
+    // Rewrite statistics for the current execution tree, collected regardless of explain mode.
+    // They are deliberately not copied when cloning plan data. Absent for disabled rewrites.
+    boost::optional<SbBlueprintRewriteStats> rewriteStats;
 
     // If this execution tree was built as a result of replanning of the cached plan, this string
     // will include the reason for replanning.

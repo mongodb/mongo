@@ -5,6 +5,7 @@
 
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint.h"
+#include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_rewrite_stats.h"
 #include "mongo/db/query/stage_builder/sbe/sbe_stage_blueprint_slot_usage.h"
 #include "mongo/util/assert_util.h"
 
@@ -184,6 +185,9 @@ struct SbBlueprintRewriteResult {
     // False if the rewrite stopped at the firing budget, when more rules may have fired. The tree
     // is still valid and can be lowered.
     bool converged;
+
+    // Attempts and firings for this rewrite run, including ordinary executions.
+    SbBlueprintRewriteStats stats{};
 };
 
 /**
