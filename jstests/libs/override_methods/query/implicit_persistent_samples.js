@@ -153,6 +153,11 @@ export function runCommandOverride(conn, dbName, cmdName, cmdObj, clientFunction
         const explainResult = OverrideHelpers.withPreOverrideRunCommand(() =>
             conn.getDB(dbName).runCommand({explain: cmdObj, verbosity: "queryPlanner"}),
         );
+        // A non-upserting findAndModify succeeds on a missing database, but its explain requires
+        // the database to exist. Preserve the successful result; there is no sample to check.
+        if (isFindAndModify && explainResult.code === ErrorCodes.NamespaceNotFound) {
+            return result;
+        }
         assert.commandWorked(explainResult);
         checkSamplingMetadata(conn, dbName, explainResult, `${dbName}.${cmdObj[cmdName]}`);
     }
