@@ -445,6 +445,13 @@ TEST_F(ParallelPlannerTest, RecordsWhenNaturalOrderIsRequested) {
                      Reason::kRequestedNaturalOrder);
 }
 
+TEST_F(ParallelPlannerTest, RecordsWhenSingleBatchIsRequested) {
+    auto enabled = defaultPQConfig();
+    assertSerialPlan(
+        *addParallelPlan(collScanSolution(), [](auto& find) { find.setSingleBatch(true); }),
+        Reason::kSingleBatch);
+}
+
 TEST_F(ParallelPlannerTest, RecordsWhenTheCollectionIsCapped) {
     // A capped collection returns documents in insertion order without a sort, which a parallel
     // plan would not preserve.

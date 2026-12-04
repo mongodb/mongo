@@ -432,6 +432,8 @@ struct QuerySolutionNodeWithSortSet : public QuerySolutionNode {
  *     sort, which a parallel plan would not preserve. Query settings index hints may do so too, so
  *     any applied query settings report this reason as well, as do capped collections, which
  *     return documents in insertion order without a sort.
+ *   - kSingleBatch: the find command has singleBatch set, so only the first batch is returned and
+ *     the cost of starting parallel workers is not worth paying for it.
  *   - kPassedHeuristicGates: every gate passed, so the parallel plan was built.
  */
 #define PARALLEL_PLAN_REASON_TABLE(X)                  \
@@ -439,6 +441,7 @@ struct QuerySolutionNodeWithSortSet : public QuerySolutionNode {
     X(kCollectionSize, "collectionSize")               \
     X(kUnsupportedNode, "unsupportedNode")             \
     X(kRequestedNaturalOrder, "requestedNaturalOrder") \
+    X(kSingleBatch, "singleBatch")                     \
     X(kPassedHeuristicGates, "passedHeuristicGates")
 
 QUERY_UTIL_NAMED_ENUM_DEFINE(ParallelPlanReason, PARALLEL_PLAN_REASON_TABLE)

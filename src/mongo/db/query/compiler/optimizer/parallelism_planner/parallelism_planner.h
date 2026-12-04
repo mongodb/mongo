@@ -22,6 +22,7 @@ namespace mongo::parallelism_planner {
  *   - the query asks for no particular scan order with a $natural hint or sort, and no query
  *     settings index hints were applied. (TODO SERVER-139355 Consider allowing certain query
  * settings)
+ *   - the find command does not set singleBatch,
  *   - every node of 'solution' reports isParallelEligible(), and
  *   - the main collection holds at least internalQueryParallelQueryMinCollectionSizeBytes of data.
  *

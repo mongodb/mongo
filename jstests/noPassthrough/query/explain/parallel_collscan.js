@@ -162,6 +162,10 @@ describe("gating of parallel collection scans", function () {
     });
 
     describe("when there is no viable parallel plan", function () {
+        it("reports singleBatch", function () {
+            assertSerialPlan(db, {...kFindCmd, singleBatch: true}, "singleBatch");
+        });
+
         it("reports a forward $natural hint", function () {
             assertSerialPlan(db, {...kFindCmd, hint: {$natural: 1}}, "requestedNaturalOrder");
         });

@@ -64,6 +64,11 @@ ParallelPlanReason shouldParallelize(const CanonicalQuery& cq,
         return ParallelPlanReason::kRequestedNaturalOrder;
     }
 
+    // A singleBatch query returns at most one batch, so it does not benefit from parallel workers.
+    if (cq.getFindCommandRequest().getSingleBatch()) {
+        return ParallelPlanReason::kSingleBatch;
+    }
+
     // The catalog gate: only parallelize if the main collection exists and its data size exceeds
     // the minimum threshold.
     const auto& mainCollection = collections.getMainCollection();
