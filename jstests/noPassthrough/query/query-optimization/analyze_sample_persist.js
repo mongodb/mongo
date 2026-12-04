@@ -258,7 +258,7 @@ insertDocs(20);
 cleanup();
 insertDocs(20);
 {
-    const analyzeCmd = {analyze: collName, mode: "sample"};
+    const analyzeCmd = {analyze: collName, statType: "sample"};
     assert.commandWorked(PersistentSamplesUtils.runAnalyzeSampleWithKnobs(db, collName));
     const writeConflictsBefore = getWriteConflictCounts();
     const deleteWriteConflictsBefore = getWriteConflictCounts("deleteWriteConflicts");
@@ -321,7 +321,7 @@ insertDocs(20);
 cleanup();
 insertDocs(20);
 {
-    const analyzeCmd = {analyze: collName, mode: "sample"};
+    const analyzeCmd = {analyze: collName, statType: "sample"};
     assert.commandWorked(PersistentSamplesUtils.runAnalyzeSampleWithKnobs(db, collName));
     const writeConflictsBefore = getWriteConflictCounts();
     const deleteWriteConflictsBefore = getWriteConflictCounts("deleteWriteConflicts");
@@ -383,7 +383,7 @@ cleanup();
             ),
         ),
     );
-    const analyzeCmd = {analyze: collName, mode: "sample"};
+    const analyzeCmd = {analyze: collName, statType: "sample"};
     assert.commandWorked(db.runCommand(analyzeCmd));
 
     const uuid = PersistentSamplesUtils.getCollUUID(db, collName);
