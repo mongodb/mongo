@@ -204,7 +204,13 @@ export const BackupRestoreTest = function (options) {
             nodes: numNodes,
             nodeOptions: {
                 dbpath: dbpathFormat,
-                setParameter: {logComponentVerbosity: tojsononeline({storage: {recovery: 2}})},
+                setParameter: {
+                    logComponentVerbosity: tojsononeline({storage: {recovery: 2}}),
+                    // TODO(SERVER-117511): The background FSM workload can downgrade FCV, allowing
+                    // oplog truncation past the persisted fast-count resume point before a
+                    // subsequent upgrade restarts the tailer.
+                    "failpoint.disableReplicatedFastCount": tojson({mode: "alwaysOn"}),
+                },
             },
             oplogSize: 2048,
         });
@@ -402,7 +408,15 @@ export const BackupRestoreTest = function (options) {
         let nodesBeforeAddingHiddenMember = rst.nodes.slice();
         // ReplSetTest.add() will use default values for --oplogSize and --replSet consistent with
         // existing nodes.
-        let hiddenCfg = {noCleanData: true, dbpath: hiddenDbpath};
+        let hiddenCfg = {
+            noCleanData: true,
+            dbpath: hiddenDbpath,
+            setParameter: {
+                // TODO(SERVER-117511): Match the initial nodes' failpoint setting since
+                // ReplSetTest.add() does not inherit nodeOptions.
+                "failpoint.disableReplicatedFastCount": tojson({mode: "alwaysOn"}),
+            },
+        };
         let hiddenNode = rst.add(hiddenCfg);
         let hiddenHost = hiddenNode.host;
 
