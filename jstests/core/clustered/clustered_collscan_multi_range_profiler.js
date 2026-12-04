@@ -34,9 +34,10 @@ assert.commandWorked(
 assert.commandWorked(testDB.setProfilingLevel(2, {slowms: -1}));
 
 try {
-    // Run a query that produces a multi-range clustered collscan.
+    // Run a query that produces a multi-range clustered collscan. The explicit batch size keeps a
+    // small fuzzed 'internalQueryFindCommandBatchSize' from leaving the cursor open before EOF.
     const filter = {_id: {$in: [0, 2]}};
-    assert.eq(coll.find(filter).toArray().length, 2);
+    assert.eq(coll.find(filter).batchSize(10).toArray().length, 2);
 } finally {
     // Disable profiling before reading the profile collection.
     assert.commandWorked(testDB.setProfilingLevel(0));
