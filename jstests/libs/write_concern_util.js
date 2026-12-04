@@ -11,7 +11,7 @@ import {ReplSetTest} from "jstests/libs/replsettest.js";
 export const kReplicationStallOverride = Symbol("replicationStallOverrideHandler");
 export const replicationStallExtensionPoint = {};
 
-function _toggleReplicationStall(conn, enabled) {
+function _toggleReplicationStall(conn, enabled, opts) {
     if (Array.isArray(conn) && conn.length === 0) {
         return;
     }
@@ -21,13 +21,13 @@ function _toggleReplicationStall(conn, enabled) {
     const override = replicationStallExtensionPoint[kReplicationStallOverride];
     if (override) {
         const node = Array.isArray(conn) ? conn[0] : conn;
-        if (override(node, enabled)) {
+        if (override(node, enabled, opts)) {
             return;
         }
     }
 
     if (Array.isArray(conn)) {
-        conn.forEach((n) => _toggleReplicationStall(n, enabled));
+        conn.forEach((n) => _toggleReplicationStall(n, enabled, opts));
         return;
     }
 
@@ -104,8 +104,8 @@ export function stopReplicationOnSecondariesOfAllShards(st) {
 }
 
 // Restarts replication on the given server(s).
-export function restartServerReplication(conn) {
-    _toggleReplicationStall(conn, false);
+export function restartServerReplication(conn, opts) {
+    _toggleReplicationStall(conn, false, opts);
 }
 
 // Restarts replication at all nodes in a replicaset.

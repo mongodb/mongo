@@ -368,6 +368,7 @@ const failureModes = {
         cleanUp: (expectTwoPhaseCommit) => {
             restartServerReplication(
                 expectTwoPhaseCommit ? st.rs1.getSecondaries() : st.rs0.getSecondaries(),
+                {awaitCommitPointOnRestart: true},
             );
         },
     },
@@ -416,6 +417,7 @@ const failureModes = {
         cleanUp: (expectTwoPhaseCommit) => {
             restartServerReplication(
                 expectTwoPhaseCommit ? st.rs1.getSecondaries() : st.rs0.getSecondaries(),
+                {awaitCommitPointOnRestart: true},
             );
         },
     },
