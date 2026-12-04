@@ -594,6 +594,36 @@ TEST_F(ReshardingUtilTest, ValidatePerformVerification) {
     }
 }
 
+TEST_F(ReshardingUtilTest, IsTransitionValidationEnabled) {
+    VersionContext::ScopedSetDecoration scopedVersionContext(
+        operationContext(),
+        VersionContext{serverGlobalParams.featureCompatibility.acquireFCVSnapshot()});
+    const auto fom = ForwardableOperationMetadata{operationContext()};
+
+    const auto isEnabledWith = [&](bool featureFlag, bool serverParameter) {
+        unittest::ServerParameterGuard featureFlagController(
+            "featureFlagReshardingPrePostConditionsValidations", featureFlag);
+        unittest::ServerParameterGuard serverParamController(
+            "reshardingPerformPrePostConditionValidations", serverParameter);
+        return isTransitionValidationEnabled(fom);
+    };
+
+    ASSERT_TRUE(isEnabledWith(true, true));
+    ASSERT_FALSE(isEnabledWith(true, false));
+    ASSERT_FALSE(isEnabledWith(false, true));
+    ASSERT_FALSE(isEnabledWith(false, false));
+}
+
+TEST_F(ReshardingUtilTest, IsTransitionValidationDisabledWithoutPinnedVersionContext) {
+    unittest::ServerParameterGuard featureFlagController(
+        "featureFlagReshardingPrePostConditionsValidations", true);
+    unittest::ServerParameterGuard serverParamController(
+        "reshardingPerformPrePostConditionValidations", true);
+
+    ASSERT_FALSE(isTransitionValidationEnabled(boost::none));
+    ASSERT_FALSE(isTransitionValidationEnabled(ForwardableOperationMetadata{operationContext()}));
+}
+
 class ReshardingUtilTunablesTest : public ReshardingUtilTest {
 protected:
     struct RequestTunableInputs {

@@ -253,6 +253,10 @@ structs:
                 type: bool
                 optional: true
                 description: "See the reshardingDocumentVerification server parameter."
+            performPrePostConditionValidations:
+                type: bool
+                optional: true
+                description: "See the reshardingPerformPrePostConditionValidations server parameter."
             documentValidationMaxCollectionSizeBytes:
                 type: long
                 optional: true

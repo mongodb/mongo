@@ -511,8 +511,10 @@ private:
         "reshardingVerificationChangeStreamsEventsBatchSizeLimit", 1};
 
     // Run every donor state transition with validation enabled.
-    unittest::ServerParameterGuard _validations{"featureFlagReshardingPrePostConditionsValidations",
-                                                true};
+    unittest::ServerParameterGuard _validationsFeatureFlag{
+        "featureFlagReshardingPrePostConditionsValidations", true};
+    unittest::ServerParameterGuard _validationsServerParameter{
+        "reshardingPerformPrePostConditionValidations", true};
 
 protected:
     // The clone timestamp is set per test case after creating the source collection.

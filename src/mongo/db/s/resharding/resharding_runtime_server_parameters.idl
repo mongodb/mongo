@@ -556,3 +556,13 @@ server_parameters:
         validator:
             gt: 0
         redact: false
+
+    reshardingPerformPrePostConditionValidations:
+        description: >-
+            Controls whether pre and post state machine transition validation checks are performed
+            during resharding.
+        set_at: [startup, runtime]
+        cpp_vartype: Atomic<bool>
+        cpp_varname: gReshardingPerformPrePostConditionValidations
+        default: true
+        redact: false

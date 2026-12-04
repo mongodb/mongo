@@ -1100,8 +1100,9 @@ bool isEnabledWithPinnedVersion(const boost::optional<ForwardableOperationMetada
 
 bool isTransitionValidationEnabled(const boost::optional<ForwardableOperationMetadata>& fom) {
     return fom && fom->getVersionContext() &&
-        isEnabledWithPinnedVersion(fom,
-                                   resharding::gFeatureFlagReshardingPrePostConditionsValidations);
+        isEnabledWithPinnedVersion(
+               fom, resharding::gFeatureFlagReshardingPrePostConditionsValidations) &&
+        gReshardingPerformPrePostConditionValidations.load();
 }
 
 // Each resharding coordinator blocks at least 3 coordinator pool threads, and 1 thread is reserved.

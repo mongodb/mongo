@@ -77,6 +77,8 @@ void fillDefaults(ReshardingTunables& tunables) {
     FILL_IF_UNSET(CoordinatorQuiescePeriodMillis, gReshardingCoordinatorQuiescePeriodMillis);
     FILL_IF_UNSET(FetchDocumentsToCopyTimeoutSecs, gReshardingFetchDocumentsToCopyTimeoutSecs);
     FILL_IF_UNSET(DocumentVerification, gReshardingDocumentVerification);
+    FILL_IF_UNSET(PerformPrePostConditionValidations,
+                  gReshardingPerformPrePostConditionValidations);
     FILL_IF_UNSET(DocumentValidationMaxCollectionSizeBytes,
                   gReshardingDocumentValidationMaxCollectionSizeBytes);
     FILL_IF_UNSET(CollectionSizeEstimationTimeoutMS, gReshardingCollectionSizeEstimationTimeoutMS);

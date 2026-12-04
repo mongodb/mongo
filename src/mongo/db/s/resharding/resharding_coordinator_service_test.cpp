@@ -763,8 +763,10 @@ protected:
     };
 
 private:
-    unittest::ServerParameterGuard _validations{"featureFlagReshardingPrePostConditionsValidations",
-                                                true};
+    unittest::ServerParameterGuard _validationsFeatureFlag{
+        "featureFlagReshardingPrePostConditionsValidations", true};
+    unittest::ServerParameterGuard _validationsServerParameter{
+        "reshardingPerformPrePostConditionValidations", true};
 };
 
 class ReshardingCoordinatorServiceTest : public ReshardingCoordinatorServiceTestBase {
