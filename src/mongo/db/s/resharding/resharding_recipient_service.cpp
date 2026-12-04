@@ -134,17 +134,6 @@ const WriteConcernOptions kNoWaitWriteConcern{1, WriteConcernOptions::SyncMode::
 namespace span_names = otel::traces::span_names;
 using resharding::ensureFulfilledPromise;
 
-/**
- * Returns whether it is possible for the recipient to be in 'state' when resharding will
- * indefinitely abort.
- */
-bool inPotentialAbortScenario(const RecipientStateEnum& state) {
-    // Regardless of whether resharding will abort or commit, the recipient will eventually reach
-    // state kDone. Additionally, if the recipient is in state kError, it is guaranteed that the
-    // coordinator will eventually begin the abort process.
-    return state == RecipientStateEnum::kError || state == RecipientStateEnum::kDone;
-}
-
 auto makeCancelState(const RecipientShardContext& recipientCtx) {
     primary_only_service_helpers::CancelState cancelState;
     if (recipientCtx.getState() == RecipientStateEnum::kDone && recipientCtx.getAbortReason()) {
@@ -862,10 +851,10 @@ ExecutorFuture<void> ReshardingRecipientService::RecipientStateMachine::
         const std::shared_ptr<executor::ScopedTaskExecutor>& executor,
         std::shared_ptr<HierarchicalCancelableOperationContextFactory> factory) {
     if (_recipientCtx.getState() > RecipientStateEnum::kAwaitingFetchTimestamp) {
-        if (!inPotentialAbortScenario(_recipientCtx.getState())) {
-            // This invariant won't hold if an unrecoverable error is encountered before the
-            // recipient makes enough progress to transition to kAwaitingFetchTimestamp and then
-            // a failover occurs.
+        // The invariant doesn't hold in kError or kDone, because an unrecoverable error can occur
+        // before the recipient makes enough progress to transition to kAwaitingFetchTimestamp, and
+        // a failover then leaves it without a clone timestamp.
+        if (resharding::ableToEnterErrorFlow(_recipientCtx.getState())) {
             invariant(_cloneTimestamp);
         }
         return ExecutorFuture(**executor);
@@ -1008,7 +997,8 @@ void ReshardingRecipientService::RecipientStateMachine::_createAndStartChangeStr
     std::shared_ptr<HierarchicalCancelableOperationContextFactory> factory) {
     // coverity[missing_lock]
     if (!_metadata.getPerformVerification() || _skipCloningAndApplying ||
-        inPotentialAbortScenario(_recipientCtx.getState()) ||
+        // A recipient in kError or kDone no longer needs the monitor.
+        !resharding::ableToEnterErrorFlow(_recipientCtx.getState()) ||
         _changeStreamsMonitorStarted.getFuture().isReady() ||
         _changeStreamsMonitorCompleted.getFuture().isReady()) {
         return;
@@ -1705,10 +1695,9 @@ void ReshardingRecipientService::RecipientStateMachine::_verifyIndexesBuilt(
 
 boost::optional<RecipientTransitionSnapshot>
 ReshardingRecipientService::RecipientStateMachine::_readDurableSnapshot(
-    OperationContext* opCtx) const {
+    OperationContext* opCtx, repl::ReadConcernLevel level) const {
     // DBDirectClient rejects a read concern on the find request and uses the one on the opCtx.
-    ScopedReadConcern majority(opCtx,
-                               repl::ReadConcernArgs(repl::ReadConcernLevel::kMajorityReadConcern));
+    ScopedReadConcern readConcern(opCtx, repl::ReadConcernArgs(level));
     boost::optional<RecipientTransitionSnapshot> durable;
     PersistentTaskStore<ReshardingRecipientDocument> store(
         NamespaceString::kRecipientReshardingOperationsNamespace);
@@ -1720,6 +1709,22 @@ ReshardingRecipientService::RecipientStateMachine::_readDurableSnapshot(
                       return false;
                   });
     return durable;
+}
+
+void ReshardingRecipientService::RecipientStateMachine::_validatePreTransition(
+    const RecipientTransitionSnapshot& before, const RecipientTransitionSnapshot& proposed) const {
+    // _recipientCtx is only updated by the single state machine chain, so reading it here needs no
+    // lock.
+    const auto result = validateRecipientPreTransition(
+        {.before = before, .proposed = proposed, .outgoingPhase = _recipientCtx.getState()});
+
+    // A violation throws so the recipient moves to kError. Entering kError or kDone only fires the
+    // tripwire, so the recipient can still record its failure or finish.
+    if (resharding::ableToEnterErrorFlow(proposed.ctx.getState())) {
+        tassert(result.status);
+    } else {
+        tassertNoThrow(result.status);
+    }
 }
 
 void ReshardingRecipientService::RecipientStateMachine::_transitionState(
@@ -1764,8 +1769,14 @@ void ReshardingRecipientService::RecipientStateMachine::_transitionState(
     // expect it to ever transition from kError except to kDone.
     invariant(oldState != RecipientStateEnum::kError || newState == RecipientStateEnum::kDone);
 
-    _updateRecipientDocument(
-        std::move(newRecipientCtx), std::move(cloneDetails), std::move(configStartTime), factory);
+    const bool validateTransition =
+        resharding::isTransitionValidationEnabled(_forwardableOpMetadata);
+
+    _updateRecipientDocument(std::move(newRecipientCtx),
+                             std::move(cloneDetails),
+                             std::move(configStartTime),
+                             validateTransition,
+                             factory);
 
     _metrics->onStateTransition(oldState, newState);
 
@@ -1955,12 +1966,39 @@ void ReshardingRecipientService::RecipientStateMachine::_updateRecipientDocument
     RecipientShardContext&& newRecipientCtx,
     boost::optional<ReshardingRecipientService::RecipientStateMachine::CloneDetails>&& cloneDetails,
     boost::optional<mongo::Date_t> configStartTime,
+    bool validateTransition,
     std::shared_ptr<HierarchicalCancelableOperationContextFactory> factory) {
     auto opCtx = _makeOperationContext(factory);
     PersistentTaskStore<ReshardingRecipientDocument> store(
         NamespaceString::kRecipientReshardingOperationsNamespace);
     Date_t timestamp = resharding::getCurrentTime();
     boost::optional<ChangeStreamsMonitorContext> newChangeStreamsCtx;
+    if (_metadata.getPerformVerification() && !_skipCloningAndApplying &&
+        newRecipientCtx.getState() == RecipientStateEnum::kApplying) {
+        auto replClient = repl::ReplClientInfo::forClient(opCtx->getClient());
+        replClient.setLastOpToSystemLastOpTime(opCtx.get());
+
+        newChangeStreamsCtx = ChangeStreamsMonitorContext{replClient.getLastOp().getTimestamp() + 1,
+                                                          0 /* DocumentsDelta */};
+    }
+
+    if (validateTransition) {
+        // Read at local, because a majority read can miss our last write if the wait for majority
+        // after it was interrupted, for example by an abort.
+        const auto before =
+            _readDurableSnapshot(opCtx.get(), repl::ReadConcernLevel::kLocalReadConcern);
+        tassert(ErrorCodes::ReshardingPreconditionFailure,
+                "Recipient document not found when validating its transition",
+                before.has_value());
+
+        _validatePreTransition(
+            *before,
+            resharding::makeProposedSnapshot(*before,
+                                             {.ctx = newRecipientCtx,
+                                              .cloneDetails = cloneDetails,
+                                              .configStartTime = configStartTime,
+                                              .changeStreamsMonitor = newChangeStreamsCtx}));
+    }
 
     // Keep in sync with resharding::makeProposedSnapshot().
     BSONObjBuilder updateBuilder;
@@ -1995,14 +2033,7 @@ void ReshardingRecipientService::RecipientStateMachine::_updateRecipientDocument
                               *configStartTime);
         }
 
-        if (_metadata.getPerformVerification() && !_skipCloningAndApplying &&
-            newRecipientCtx.getState() == RecipientStateEnum::kApplying) {
-
-            auto replClient = repl::ReplClientInfo::forClient(opCtx->getClient());
-            replClient.setLastOpToSystemLastOpTime(opCtx.get());
-
-            newChangeStreamsCtx = ChangeStreamsMonitorContext{
-                replClient.getLastOp().getTimestamp() + 1, 0 /* DocumentsDelta */};
+        if (newChangeStreamsCtx) {
             setBuilder.append(ReshardingRecipientDocument::kChangeStreamsMonitorFieldName,
                               newChangeStreamsCtx->toBSON());
         }

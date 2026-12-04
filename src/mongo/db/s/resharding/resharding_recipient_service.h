@@ -13,6 +13,7 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/pipeline/process_interface/mongo_process_interface.h"
 #include "mongo/db/repl/primary_only_service.h"
+#include "mongo/db/repl/read_concern_level.h"
 #include "mongo/db/s/forwardable_operation_metadata.h"
 #include "mongo/db/s/primary_only_service_helpers/cancel_state.h"
 #include "mongo/db/s/resharding/recipient_document_gen.h"
@@ -247,7 +248,7 @@ public:
 
     boost::optional<RecipientTransitionSnapshot> readDurableSnapshotForTest(
         OperationContext* opCtx) const {
-        return _readDurableSnapshot(opCtx);
+        return _readDurableSnapshot(opCtx, repl::ReadConcernLevel::kMajorityReadConcern);
     }
 
     ReshardingMetrics& getMetricsForTest() const {
@@ -399,11 +400,13 @@ private:
         std::shared_ptr<HierarchicalCancelableOperationContextFactory> factory);
 
     // Updates the mutable portion of the on-disk and in-memory recipient document with
-    // 'newRecipientCtx', 'fetchTimestamp and 'donorShards'.
+    // 'newRecipientCtx', 'cloneDetails' and 'configStartTime'. When 'validateTransition' is set,
+    // first checks the transition against the persisted document (_validatePreTransition).
     void _updateRecipientDocument(
         RecipientShardContext&& newRecipientCtx,
         boost::optional<CloneDetails>&& cloneDetails,
         boost::optional<mongo::Date_t> configStartTime,
+        bool validateTransition,
         std::shared_ptr<HierarchicalCancelableOperationContextFactory> factory);
 
     void _updateRecipientDocument(
@@ -457,11 +460,18 @@ private:
 
     /**
      * Returns the snapshot of this operation's recipient document, or boost::none if it does not
-     * exist. Reads at majority, so a write is visible only once the caller has waited for it to be
-     * majority-committed. Read errors propagate.
+     * exist. Read errors propagate.
      */
     boost::optional<RecipientTransitionSnapshot> _readDurableSnapshot(
-        OperationContext* opCtx) const;
+        OperationContext* opCtx, repl::ReadConcernLevel level) const;
+
+    /**
+     * Checks the transition from 'before' (the persisted document) to 'proposed' before it is
+     * written. A violation throws, except when entering kError or kDone, where only the tripwire
+     * fires so the recipient can still record its failure or finish.
+     */
+    void _validatePreTransition(const RecipientTransitionSnapshot& before,
+                                const RecipientTransitionSnapshot& proposed) const;
 
     /**
      * Creates a new span with the resharding UUID set as an attribute.

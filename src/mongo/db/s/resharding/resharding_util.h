@@ -716,6 +716,15 @@ size_t getMaxConcurrentReshardings();
 bool isTransitionValidationEnabled(const boost::optional<ForwardableOperationMetadata>& fom);
 
 /**
+ * Returns whether a participant in 'state' can still enter the error flow. It cannot in
+ * kError, where the abort is already underway, or in kDone, where it has already finished.
+ */
+template <typename StateEnum>
+bool ableToEnterErrorFlow(const StateEnum& state) {
+    return state != StateEnum::kError && state != StateEnum::kDone;
+}
+
+/**
  * Returns true if 'fcv' matches the FCV snapshotted in 'metadata' when the resharding operation
  * started. Coordinator documents written before the startingFCV field existed are treated as
  * matching kLastLTS and kLastContinuous, since they can only have been created on an older binary.

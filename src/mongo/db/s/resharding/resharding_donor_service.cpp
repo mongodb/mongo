@@ -174,17 +174,6 @@ Timestamp generateMinFetchTimestamp(OperationContext* opCtx, const NamespaceStri
     return generatedOpTime.getTimestamp();
 }
 
-/**
- * Returns whether the donor is able to enter the error flow. False in kError, where the abort is
- * already ongoing, and in kDone, where the donor has already finished.
- */
-bool ableToEnterErrorFlow(const DonorStateEnum& state) {
-    // Regardless of whether resharding will abort or commit, the donor will eventually reach state
-    // kDone. Additionally, if the donor is in state kError, it is guaranteed that the coordinator
-    // will eventually begin the abort process.
-    return state != DonorStateEnum::kError && state != DonorStateEnum::kDone;
-}
-
 class ExternalStateImpl : public ReshardingDonorService::DonorStateMachineExternalState {
 public:
     ShardId myShardId(ServiceContext* serviceContext) const override {
@@ -777,7 +766,7 @@ void ReshardingDonorService::DonorStateMachine::
         std::shared_ptr<HierarchicalCancelableOperationContextFactory> factory) {
     const auto donorCtx = _donorCtx.get();
     if (donorCtx.getState() > DonorStateEnum::kPreparingToDonate) {
-        if (ableToEnterErrorFlow(donorCtx.getState())) {
+        if (resharding::ableToEnterErrorFlow(donorCtx.getState())) {
             // The invariants won't hold if an unrecoverable error is encountered before the donor
             // makes enough progress to transition to kDonatingInitialData and then a failover
             // occurs.
@@ -1344,7 +1333,7 @@ DonorTransitionFacts ReshardingDonorService::DonorStateMachine::_gatherTransitio
 
 void ReshardingDonorService::DonorStateMachine::_validatePreTransition(
     OperationContext* opCtx, const DonorShardContext& before, const DonorShardContext& proposed) {
-    const bool canEnterErrorFlow = ableToEnterErrorFlow(proposed.getState());
+    const bool canEnterErrorFlow = resharding::ableToEnterErrorFlow(proposed.getState());
     // Read errors are handled like errors from the donor document write that follows.
     const auto result = validateDonorPreTransition(
         {.before = before,

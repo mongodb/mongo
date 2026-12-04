@@ -30,6 +30,7 @@
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/oplog_entry_gen.h"
 #include "mongo/db/repl/primary_only_service_test_fixture.h"
+#include "mongo/db/repl/repl_client_info.h"
 #include "mongo/db/repl/replication_coordinator_mock.h"
 #include "mongo/db/repl/storage_interface.h"
 #include "mongo/db/repl/storage_interface_mock.h"
@@ -59,7 +60,9 @@
 #include "mongo/platform/atomic.h"
 #include "mongo/platform/random.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/log_capture.h"
 #include "mongo/unittest/server_parameter_guard.h"
+#include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/clock_source.h"
@@ -397,6 +400,12 @@ public:
         _errorFunction = std::make_tuple(phase, func);
     }
 
+    // Runs 'hook' on the recipient's thread right before the error set by throwUnrecoverableErrorIn
+    // is thrown, which is before the recipient moves to kError.
+    void runBeforeSimulatedError(unique_function<void(OperationContext*)> hook) {
+        _beforeSimulatedError = std::move(hook);
+    }
+
     void notifyNewInstanceStarted() {
         std::lock_guard guard(_instanceStateMutex);
         _instanceSpecificState = std::make_unique<InstanceSpecificState>();
@@ -430,6 +439,7 @@ private:
     const ShardId _someDonorId{"myDonorId"};
 
     boost::optional<std::tuple<RecipientStateEnum, ExternalFunction>> _errorFunction = boost::none;
+    unique_function<void(OperationContext*)> _beforeSimulatedError;
     boost::optional<bool> _shouldSkipCloning = boost::none;
     std::shared_ptr<CleanupExecutorDependentState> _cleanupExecutorDependentState;
 
@@ -442,6 +452,9 @@ private:
             auto [expectedPhase, expectedFunction] = *_errorFunction;
 
             if (getRecipientPhaseOnDisk(opCtx) == expectedPhase && func == expectedFunction) {
+                if (_beforeSimulatedError) {
+                    _beforeSimulatedError(opCtx);
+                }
                 uasserted(ErrorCodes::InternalError, "Simulating unrecoverable error for testing");
             }
         }
@@ -850,7 +863,7 @@ public:
 
     ReshardingRecipientDocument makeRecipientDocument(const TestOptions& testOptions) {
         RecipientShardContext recipientCtx;
-        recipientCtx.setState(RecipientStateEnum::kUnused);
+        recipientCtx.setState(_initialRecipientState);
 
         ReshardingRecipientDocument doc(std::move(recipientCtx));
         doc.setDonorShards({DonorShardFetchTimestamp(ShardId{"donor1"}),
@@ -1020,6 +1033,9 @@ public:
     }
 
 protected:
+    // The state that makeRecipientDocument() creates documents in.
+    RecipientStateEnum _initialRecipientState = RecipientStateEnum::kUnused;
+
     void setNoChunksToCopy(const TestOptions& testOptions) {
         _noChunksToCopy = testOptions.noChunksToCopy;
     }
@@ -3639,6 +3655,292 @@ TEST_F(ReshardingRecipientServiceSingleThreadTest,
     ASSERT_EQ(recipient->getCompletionFuture().getNoThrow(),
               ErrorCodes::InterruptedDueToReplStateChange);
     ASSERT_FALSE(state->joinedWithCleanupWorkPending.getFuture().get());
+}
+
+// Returns how many of the captured tripwires report a violation of 'rule'.
+size_t countTripwiresReporting(const unittest::LogCaptureGuard& logs, const std::string& rule) {
+    constexpr int kTripwireAssertionId = 4457000;
+    size_t count = 0;
+    for (const auto& line : logs.getBSON()) {
+        if (line.getIntField("id") != kTripwireAssertionId) {
+            continue;
+        }
+
+        const std::string_view errmsg =
+            line.getObjectField("attr").getObjectField("error").getStringField("errmsg");
+        if (errmsg.find(rule) != std::string::npos) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+// Runs the recipient with transition validation enabled. Every transition is checked against the
+// persisted document before it is written.
+class ReshardingRecipientServiceValidationTest : public ReshardingRecipientServiceTest {
+public:
+    ReshardingRecipientServiceValidationTest() {
+        // Production creates recipient documents in kAwaitingFetchTimestamp, and the table of legal
+        // transitions has no edge out of kUnused.
+        _initialRecipientState = RecipientStateEnum::kAwaitingFetchTimestamp;
+    }
+
+    struct StartedRecipient {
+        ReshardingRecipientDocument doc;
+        ServiceContext::UniqueOperationContext opCtx;
+        std::shared_ptr<RecipientStateMachine> recipient;
+    };
+
+    // Creates a recipient document for 'testOptions', inserts it, and starts a recipient on it.
+    StartedRecipient startRecipient(const TestOptions& testOptions) {
+        auto doc = makeRecipientDocument(testOptions);
+        auto opCtx = makeOperationContext();
+        RecipientStateMachine::insertStateDocument(opCtx.get(), doc);
+        auto recipient = RecipientStateMachine::getOrCreate(opCtx.get(), _service, doc.toBSON());
+        return {std::move(doc), std::move(opCtx), std::move(recipient)};
+    }
+
+    // Edits the persisted recipient document directly, bypassing the state machine.
+    void updatePersistedRecipientDocument(OperationContext* opCtx, const BSONObj& update) {
+        DBDirectClient client(opCtx);
+        client.update(NamespaceString::kRecipientReshardingOperationsNamespace, BSONObj{}, update);
+    }
+
+    // Removes the clone timestamp from the persisted document, so transition checks violate the
+    // hasCloneTimestamp rule.
+    void dropPersistedCloneTimestamp(OperationContext* opCtx,
+                                     const ReshardingRecipientDocument& recipientDoc) {
+        updatePersistedRecipientDocument(
+            opCtx,
+            BSON("$unset" << BSON(ReshardingRecipientDocument::kCloneTimestampFieldName << "")));
+        ASSERT_FALSE(getPersistedRecipientDocument(opCtx, recipientDoc.getReshardingUUID())
+                         .getCloneTimestamp());
+    }
+
+    // Checks that the recipient is in kError because the pre-check failed on 'violatedRule'.
+    void assertAbortedByPreCheck(OperationContext* opCtx,
+                                 const ReshardingRecipientDocument& recipientDoc,
+                                 const std::string& violatedRule) {
+        auto persisted = getPersistedRecipientDocument(opCtx, recipientDoc.getReshardingUUID());
+        ASSERT_EQ(persisted.getMutableState().getState(), RecipientStateEnum::kError);
+        auto abortReason = persisted.getMutableState().getAbortReason();
+        ASSERT(abortReason);
+        ASSERT_EQ(abortReason->getIntField("code"), ErrorCodes::ReshardingPreconditionFailure);
+        ASSERT_STRING_CONTAINS(std::string{abortReason->getStringField("errmsg")}, violatedRule);
+    }
+
+    // Drives the recipient through cloning, applying and strict consistency, then sends the commit
+    // notification. Does not wait for the recipient to finish.
+    void driveToCommitting(OperationContext* opCtx,
+                           RecipientStateMachine& recipient,
+                           const ReshardingRecipientDocument& recipientDoc) {
+        notifyToStartCloning(opCtx, recipient, recipientDoc);
+        awaitChangeStreamsMonitorStarted(opCtx, recipient, recipientDoc);
+        notifyCriticalSectionStarted(opCtx, recipient, recipientDoc);
+
+        ASSERT_OK(recipient.awaitInStrictConsistencyOrError().getNoThrow());
+        awaitChangeStreamsMonitorCompleted(opCtx, recipient, recipientDoc);
+        notifyReshardingCommitting(opCtx, recipient, recipientDoc);
+    }
+
+    void abortAndCheckCleanup(OperationContext* opCtx, RecipientStateMachine& recipient) {
+        recipient.abort(false);
+        ASSERT_OK(recipient.getCompletionFuture().getNoThrow());
+        checkRecipientDocumentRemoved(opCtx);
+    }
+
+private:
+    unittest::ServerParameterGuard _validations{"featureFlagReshardingPrePostConditionsValidations",
+                                                true};
+};
+
+TEST_F(ReshardingRecipientServiceValidationTest, TransitionsAreNotCheckedWhileTheFeatureFlagIsOff) {
+    unittest::ServerParameterGuard validationsOff{
+        "featureFlagReshardingPrePostConditionsValidations", false};
+    auto pause = globalFailPointRegistry().find("reshardingPauseRecipientBeforeCloning");
+    auto timesEntered = pause->setMode(FailPoint::alwaysOn);
+    auto [doc, opCtx, recipient] = startRecipient(makeBasicTestOptions().front());
+    notifyToStartCloning(opCtx.get(), *recipient, doc);
+
+    // With checks on, losing the clone timestamp would abort the recipient at its next transition.
+    pause->waitForTimesEntered(timesEntered + 1);
+    dropPersistedCloneTimestamp(opCtx.get(), doc);
+    pause->setMode(FailPoint::off);
+
+    driveToCommitting(opCtx.get(), *recipient, doc);
+    ASSERT_OK(recipient->getCompletionFuture().getNoThrow());
+}
+
+TEST_F(ReshardingRecipientServiceValidationTest,
+       TransitionsOfAnOperationWithoutAVersionContextAreNotChecked) {
+    // The feature flag can't be evaluated without VersionContext, so transitions should go
+    // unchecked instead of failing. Skip building indexes because that step requires it too.
+    auto testOptions = makeBasicTestOptions().front();
+    testOptions.skipBuildingIndexes = true;
+    auto doc = makeRecipientDocument(testOptions);
+
+    // Remove the operation's VersionContext.
+    auto metadata = doc.getCommonReshardingMetadata();
+    metadata.setForwardableOpMetadata(ForwardableOperationMetadata{});
+    doc.setCommonReshardingMetadata(std::move(metadata));
+
+    auto pause = globalFailPointRegistry().find("reshardingPauseRecipientBeforeCloning");
+    auto timesEntered = pause->setMode(FailPoint::alwaysOn);
+
+    auto opCtx = makeOperationContext();
+    RecipientStateMachine::insertStateDocument(opCtx.get(), doc);
+    auto recipient = RecipientStateMachine::getOrCreate(opCtx.get(), _service, doc.toBSON());
+    notifyToStartCloning(opCtx.get(), *recipient, doc);
+
+    // With checks on, losing the clone timestamp would abort the recipient at its next transition.
+    pause->waitForTimesEntered(timesEntered + 1);
+    dropPersistedCloneTimestamp(opCtx.get(), doc);
+    pause->setMode(FailPoint::off);
+
+    driveToCommitting(opCtx.get(), *recipient, doc);
+    ASSERT_OK(recipient->getCompletionFuture().getNoThrow());
+}
+
+TEST_F(ReshardingRecipientServiceValidationTest,
+       PreCheckViolationEnteringCreatingCollectionAbortsThroughError) {
+    unittest::TassertGuard expectOneTripwire(1);
+    auto [doc, opCtx, recipient] = startRecipient(makeBasicTestOptions().front());
+
+    // Give the recipient a clone timestamp that is lower than the donors' highest
+    // minFetchTimestamp.
+    auto donorShards = doc.getDonorShards();
+    for (unsigned i = 0; i < donorShards.size(); ++i) {
+        donorShards[i].setMinFetchTimestamp(Timestamp{10 + i, i});
+    }
+    recipient->onCoordinatorStateAdvanced(
+        CoordinatorStateEnum::kCloning,
+        RecipientStateMachine::CloneDetails{
+            Timestamp{10, 0}, approxDocumentsToCopy, approxBytesToCopy, donorShards});
+
+    ASSERT_OK(recipient->awaitInStrictConsistencyOrError().getNoThrow());
+    assertAbortedByPreCheck(opCtx.get(), doc, "cloneTimestampIsHighestMinFetchTimestamp");
+    abortAndCheckCleanup(opCtx.get(), *recipient);
+}
+
+TEST_F(ReshardingRecipientServiceValidationTest,
+       PreCheckViolationEnteringApplyingAbortsThroughError) {
+    unittest::TassertGuard expectOneTripwire(1);
+    auto pause = globalFailPointRegistry().find("reshardingPauseRecipientBeforeBuildingIndex");
+    auto timesEntered = pause->setMode(FailPoint::alwaysOn);
+
+    auto testOptions = makeBasicTestOptions().front();
+    testOptions.performVerification = true;
+    auto [doc, opCtx, recipient] = startRecipient(testOptions);
+    notifyToStartCloning(opCtx.get(), *recipient, doc);
+
+    pause->waitForTimesEntered(timesEntered + 1);
+    // Insert a monitor into the document before the recipient enters kApplying to simulate a
+    // pre-existing change streams monitor.
+    const ChangeStreamsMonitorContext strayMonitor{Timestamp(5, 1), 0};
+    updatePersistedRecipientDocument(
+        opCtx.get(),
+        BSON("$set" << BSON(ReshardingRecipientDocument::kChangeStreamsMonitorFieldName
+                            << strayMonitor.toBSON())));
+    pause->setMode(FailPoint::off);
+
+    ASSERT_OK(recipient->awaitInStrictConsistencyOrError().getNoThrow());
+    assertAbortedByPreCheck(opCtx.get(), doc, "noChangeStreamsMonitorYet");
+    abortAndCheckCleanup(opCtx.get(), *recipient);
+}
+
+TEST_F(ReshardingRecipientServiceValidationTest,
+       PreCheckViolationEnteringStrictConsistencyAbortsThroughError) {
+    unittest::TassertGuard expectOneTripwire(1);
+    auto pause =
+        globalFailPointRegistry().find("reshardingPauseRecipientBeforeEnteringStrictConsistency");
+    auto timesEntered = pause->setMode(FailPoint::alwaysOn);
+
+    auto [doc, opCtx, recipient] = startRecipient(makeBasicTestOptions().front());
+    notifyToStartCloning(opCtx.get(), *recipient, doc);
+
+    // Break the document right before the transition into kStrictConsistency.
+    pause->waitForTimesEntered(timesEntered + 1);
+    dropPersistedCloneTimestamp(opCtx.get(), doc);
+    pause->setMode(FailPoint::off);
+
+    ASSERT_OK(recipient->awaitInStrictConsistencyOrError().getNoThrow());
+    assertAbortedByPreCheck(opCtx.get(), doc, "hasCloneTimestamp");
+    abortAndCheckCleanup(opCtx.get(), *recipient);
+}
+
+TEST_F(ReshardingRecipientServiceValidationTest, PreCheckReadsAtLocalReadConcern) {
+    // Fires when a read opens a transaction on the majority committed snapshot.
+    FailPointEnableBlock majorityReads("hangBeforeMajorityReadTransactionStarted");
+
+    auto [doc, opCtx, recipient] = startRecipient(makeBasicTestOptions().front());
+    driveToCommitting(opCtx.get(), *recipient, doc);
+
+    ASSERT_OK(recipient->getCompletionFuture().getNoThrow());
+    ASSERT_EQ(majorityReads.wait(0), 0);
+}
+
+TEST_F(ReshardingRecipientServiceValidationTest,
+       PreCheckViolationEnteringErrorOnlyFiresTheTripwire) {
+    unittest::TassertGuard expectOneTripwire(1);
+    unittest::LogCaptureGuard logs;
+
+    // Fail the recipient in kCloning. Just before it moves to kError, make the persisted state
+    // disagree with the in-memory state so the check on that transition fails.
+    externalState()->runBeforeSimulatedError([this](OperationContext* opCtx) {
+        updatePersistedRecipientDocument(
+            opCtx,
+            BSON("$set" << BSON("mutableState.state"
+                                << idl::serialize(RecipientStateEnum::kCreatingCollection))));
+    });
+    runUnrecoverableErrorTest(
+        makeBasicTestOptions().front(), RecipientStateEnum::kCloning, kMakeDataReplication);
+
+    ASSERT_EQ(countTripwiresReporting(logs, "persistedStateMatchesInMemory"), 1U);
+}
+
+TEST_F(ReshardingRecipientServiceValidationTest,
+       PreCheckViolationEnteringDoneOnlyFiresTheTripwire) {
+    unittest::TassertGuard expectOneTripwire(1);
+    unittest::LogCaptureGuard logs;
+
+    auto pause = globalFailPointRegistry().find("reshardingPauseRecipientBeforeCleanup");
+    auto timesEntered = pause->setMode(FailPoint::alwaysOn);
+
+    auto [doc, opCtx, recipient] = startRecipient(makeBasicTestOptions().front());
+    driveToCommitting(opCtx.get(), *recipient, doc);
+
+    pause->waitForTimesEntered(timesEntered + 1);
+    // Make the persisted state differ from the recipient's in-memory state.
+    updatePersistedRecipientDocument(opCtx.get(),
+                                     BSON("$set" << BSON("mutableState.state" << idl::serialize(
+                                                             RecipientStateEnum::kApplying))));
+    pause->setMode(FailPoint::off);
+
+    // The recipient should finish regardless.
+    ASSERT_OK(recipient->getCompletionFuture().getNoThrow());
+    checkRecipientDocumentRemoved(opCtx.get());
+
+    ASSERT_EQ(countTripwiresReporting(logs, "persistedStateMatchesInMemory"), 1U);
+}
+
+using ReshardingRecipientServiceValidationDeathTest = ReshardingRecipientServiceValidationTest;
+DEATH_TEST_REGEX_F(ReshardingRecipientServiceValidationDeathTest,
+                   PreCheckFailsWhenRecipientDocumentIsMissing,
+                   "Tripwire assertion.*Recipient document not found when validating its "
+                   "transition") {
+    auto pause = globalFailPointRegistry().find("reshardingPauseRecipientBeforeCloning");
+    auto timesEntered = pause->setMode(FailPoint::alwaysOn);
+
+    auto [doc, opCtx, recipient] = startRecipient(makeBasicTestOptions().front());
+    notifyToStartCloning(opCtx.get(), *recipient, doc);
+
+    // Remove the document before the recipient's next transition.
+    pause->waitForTimesEntered(timesEntered + 1);
+    DBDirectClient client(opCtx.get());
+    client.remove(NamespaceString::kRecipientReshardingOperationsNamespace, BSONObj{});
+    pause->setMode(FailPoint::off);
+
+    ASSERT_OK(recipient->awaitInStrictConsistencyOrError().getNoThrow());
 }
 
 }  // namespace
