@@ -13,12 +13,21 @@ BucketId::BucketId(const UUID& u, const OID& o, BucketKey::Signature k)
 BucketKey::BucketKey(const UUID& u, BucketMetadata m)
     : collectionUUID(u), metadata(std::move(m)), hash(absl::Hash<BucketKey>{}(*this)) {}
 
+PartitionedId::PartitionedId(const UUID& u,
+                             const storage::PartitionedBucketId& i,
+                             BucketKey::Signature k)
+    : collectionUUID{u}, id{i}, keySignature{k}, hash{absl::Hash<PartitionedId>{}(*this)} {}
+
 std::size_t BucketHasher::operator()(const BucketKey& key) const {
     return key.hash;
 }
 
 std::size_t BucketHasher::operator()(const BucketId& bucketId) const {
     return bucketId.hash;
+}
+
+std::size_t BucketHasher::operator()(const PartitionedId& partitionedId) const {
+    return partitionedId.hash;
 }
 
 std::size_t BucketHasher::operator()(const BucketKey::Hash& key) const {

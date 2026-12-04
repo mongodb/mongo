@@ -5,6 +5,7 @@
 
 #include "mongo/bson/oid.h"
 #include "mongo/db/timeseries/bucket_catalog/bucket_metadata.h"
+#include "mongo/db/timeseries/storage/partitioned_bucket_id.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/uuid.h"
 
@@ -84,11 +85,42 @@ struct BucketId {
 };
 
 /**
- * Hasher to support pre-computed hash lookup for BucketKey.
+ * Collection-scoped identifier for a meta-sorted bucket, with pre-computed hash.
+ */
+struct PartitionedId {
+    using Hash = std::size_t;
+
+    PartitionedId() = delete;
+    PartitionedId(const UUID& collectionUUID,
+                  const storage::PartitionedBucketId& id,
+                  BucketKey::Signature keySignature);
+
+    UUID collectionUUID;
+    storage::PartitionedBucketId id;
+    BucketKey::Signature keySignature;
+    Hash hash;
+
+    bool operator==(const PartitionedId& other) const {
+        return id == other.id && keySignature == other.keySignature &&
+            collectionUUID == other.collectionUUID;
+    }
+
+    template <typename H>
+    friend H AbslHashValue(H h, const PartitionedId& partitionedId) {
+        return H::combine(std::move(h),
+                          partitionedId.id,
+                          partitionedId.keySignature,
+                          partitionedId.collectionUUID);
+    }
+};
+
+/**
+ * Hasher to support pre-computed hash lookup for bucket keys and identifiers.
  */
 struct BucketHasher {
     std::size_t operator()(const BucketKey& key) const;
     std::size_t operator()(const BucketId& bucketId) const;
+    std::size_t operator()(const PartitionedId& partitionedId) const;
     std::size_t operator()(const BucketKey::Hash& key) const;
 };
 

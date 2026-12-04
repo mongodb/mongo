@@ -152,6 +152,26 @@ public:
 };
 
 /**
+ * The in-memory representation of a meta-sorted time-series bucket identified by a PartitionedId.
+ */
+struct MetaSortedBucket final : public Bucket {
+    MetaSortedBucket(TrackingContexts&,
+                     const PartitionedId& partitionedId,
+                     BucketKey bucketKey,
+                     std::string_view timeField,
+                     Date_t minTime,
+                     BucketStateRegistry& bucketStateRegistry);
+
+    MetaSortedBucket(const MetaSortedBucket&) = delete;
+    MetaSortedBucket(MetaSortedBucket&&) = delete;
+    MetaSortedBucket& operator=(const MetaSortedBucket&) = delete;
+    MetaSortedBucket& operator=(MetaSortedBucket&&) = delete;
+
+    // The partitioned bucket ID for the underlying document.
+    const PartitionedId partitionedId;
+};
+
+/**
  * Returns whether all measurements have been committed.
  */
 bool allCommitted(const Bucket&);
@@ -191,5 +211,9 @@ std::shared_ptr<WriteBatch> activeBatch(TrackingContexts& trackingContexts,
                                         Bucket& bucket,
                                         OperationId opId,
                                         ExecutionStatsController& stats);
+std::shared_ptr<MetaSortedWriteBatch> activeBatch(TrackingContexts& trackingContexts,
+                                                  MetaSortedBucket& bucket,
+                                                  OperationId opId,
+                                                  ExecutionStatsController& stats);
 
 }  // namespace mongo::timeseries::bucket_catalog

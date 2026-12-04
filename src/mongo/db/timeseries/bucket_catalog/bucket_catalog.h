@@ -16,6 +16,7 @@
 #include "mongo/db/timeseries/bucket_catalog/rollover.h"
 #include "mongo/db/timeseries/bucket_catalog/tracking_contexts.h"
 #include "mongo/db/timeseries/bucket_catalog/write_batch.h"
+#include "mongo/db/timeseries/storage/partitioned_bucket_id_allocator.h"
 #include "mongo/db/timeseries/timeseries_gen.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
@@ -101,6 +102,16 @@ struct Stripe {
     tracking::unordered_map<BucketKey, tracking::flat_hash_set<Bucket*>, BucketHasher>
         openBucketsByKey;
 
+    // All meta-sorted buckets currently open in the catalog, including buckets which are full or
+    // pending closure but not yet committed, indexed by PartitionedId. Owning pointers.
+    tracking::unordered_map<PartitionedId, tracking::unique_ptr<MetaSortedBucket>, BucketHasher>
+        openMetaSortedBucketsById;
+
+    // All meta-sorted buckets currently open in the catalog, including buckets which are full or
+    // pending closure but not yet committed, indexed by BucketKey. Non-owning pointers.
+    tracking::unordered_map<BucketKey, tracking::flat_hash_set<MetaSortedBucket*>, BucketHasher>
+        openMetaSortedBucketsByKey;
+
     // Open buckets that do not have any outstanding writes.
     using IdleList = tracking::list<Bucket*>;
     IdleList idleBuckets;
@@ -146,6 +157,9 @@ public:
 
     // Stores state information about all buckets managed by the catalog, across stripes.
     BucketStateRegistry bucketStateRegistry;
+
+    // Allocates partitioned bucket IDs for meta-sorted time-series collections.
+    storage::PartitionedBucketIdAllocator partitionedBucketIdAllocator;
 
     // The actual buckets in the catalog are distributed across a number of 'Stripe's. Each can be
     // independently locked and operated on in parallel. The size of the stripe vector should not be

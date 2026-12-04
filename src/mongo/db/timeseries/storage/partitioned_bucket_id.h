@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 [[MONGO_MOD_PUBLIC]];
 namespace mongo::timeseries::storage {
@@ -59,6 +60,11 @@ public:
 
     bool operator==(const PartitionedBucketId&) const = default;
     auto operator<=>(const PartitionedBucketId&) const = default;
+
+    template <typename H>
+    friend H AbslHashValue(H h, const PartitionedBucketId& id) {
+        return H::combine(std::move(h), id._bucketId);
+    }
 
     /**
      * Appends this bucket ID to builder under fieldName in an order-preserving BSON representation.

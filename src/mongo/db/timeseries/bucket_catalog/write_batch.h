@@ -129,6 +129,21 @@ struct WriteBatch {
     const BucketKey bucketKey;
 };
 
+/**
+ * The basic unit of work for a meta-sorted bucket identified by a PartitionedId.
+ */
+struct MetaSortedWriteBatch final : public WriteBatch {
+    MetaSortedWriteBatch() = delete;
+    MetaSortedWriteBatch(TrackingContexts& trackingContexts,
+                         const PartitionedId& partitionedId,
+                         BucketKey bucketKey,
+                         OperationId opId,
+                         ExecutionStatsController& stats,
+                         std::string_view timeField);
+
+    const PartitionedId partitionedId;
+};
+
 const BSONObj& getUncompressedBucketDoc(const WriteBatch& batch);
 void setUncompressedBucketDoc(WriteBatch& batch, BSONObj uncompressedBucketDoc);
 

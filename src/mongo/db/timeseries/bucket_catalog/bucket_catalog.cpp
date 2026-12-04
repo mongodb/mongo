@@ -120,6 +120,15 @@ Stripe::Stripe(TrackingContexts& trackingContexts)
       openBucketsByKey(
           tracking::make_unordered_map<BucketKey, tracking::flat_hash_set<Bucket*>, BucketHasher>(
               getTrackingContext(trackingContexts, TrackingScope::kOpenBucketsByKey))),
+      openMetaSortedBucketsById(tracking::make_unordered_map<PartitionedId,
+                                                             tracking::unique_ptr<MetaSortedBucket>,
+                                                             BucketHasher>(
+          getTrackingContext(trackingContexts, TrackingScope::kOpenBucketsById))),
+      openMetaSortedBucketsByKey(
+          tracking::make_unordered_map<BucketKey,
+                                       tracking::flat_hash_set<MetaSortedBucket*>,
+                                       BucketHasher>(
+              getTrackingContext(trackingContexts, TrackingScope::kOpenBucketsByKey))),
       idleBuckets(tracking::make_list<Bucket*>(
           getTrackingContext(trackingContexts, TrackingScope::kIdleBuckets))),
       archivedBuckets(

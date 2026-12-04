@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsonmisc.h"
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/bson/oid.h"
 
 #include <set>
 #include <string>
@@ -32,6 +33,20 @@ WriteBatch::WriteBatch(TrackingContexts& tcs,
       bucketId(b),
       measurementMap(getTrackingContext(tcs, TrackingScope::kColumnBuilders)),
       bucketKey(std::move(k)) {}
+
+MetaSortedWriteBatch::MetaSortedWriteBatch(TrackingContexts& tcs,
+                                           const PartitionedId& pId,
+                                           BucketKey k,
+                                           OperationId o,
+                                           ExecutionStatsController& s,
+                                           std::string_view timeField)
+    : WriteBatch(tcs,
+                 BucketId{pId.collectionUUID, OID{}, pId.keySignature},
+                 std::move(k),
+                 o,
+                 s,
+                 timeField),
+      partitionedId(pId) {}
 
 BSONObj WriteBatch::toBSON() const {
     auto toFieldName = [](const auto& nameHashPair) {

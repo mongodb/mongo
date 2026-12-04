@@ -13,7 +13,11 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <unordered_set>
 #include <vector>
+
+#include <absl/hash/hash.h>
+
 
 namespace mongo::timeseries::storage {
 namespace {
@@ -197,6 +201,38 @@ TEST(PartitionedBucketIdTest, BSONParseRejectsInvalidTypes) {
         const auto status = PartitionedBucketId::parse(doc["_id"]).getStatus();
         ASSERT_EQ(status.code(), ErrorCodes::TypeMismatch);
     }
+}
+
+TEST(PartitionedBucketIdTest, EqualityComparesAllComponents) {
+    const PartitionedBucketId id(1, 2, 3, 4);
+
+    EXPECT_EQ(id, PartitionedBucketId(1, 2, 3, 4));
+    EXPECT_NE(id, PartitionedBucketId(0, 2, 3, 4));
+    EXPECT_NE(id, PartitionedBucketId(1, 0, 3, 4));
+    EXPECT_NE(id, PartitionedBucketId(1, 2, 0, 4));
+    EXPECT_NE(id, PartitionedBucketId(1, 2, 3, 0));
+}
+
+TEST(PartitionedBucketIdTest, HashingSupportsLookupAndDeduplication) {
+    const PartitionedBucketId id(1, 2, 3, 4);
+    EXPECT_EQ(absl::Hash<PartitionedBucketId>{}(id),
+              absl::Hash<PartitionedBucketId>{}(PartitionedBucketId(1, 2, 3, 4)));
+
+    const std::unordered_set<PartitionedBucketId, absl::Hash<PartitionedBucketId>> ids{
+        id,
+        PartitionedBucketId(1, 2, 3, 4),
+        PartitionedBucketId(0, 2, 3, 4),
+        PartitionedBucketId(1, 0, 3, 4),
+        PartitionedBucketId(1, 2, 0, 4),
+        PartitionedBucketId(1, 2, 3, 0)};
+
+    EXPECT_EQ(ids.size(), 5u);
+    EXPECT_TRUE(ids.contains(PartitionedBucketId(1, 2, 3, 4)));
+    EXPECT_TRUE(ids.contains(PartitionedBucketId(0, 2, 3, 4)));
+    EXPECT_TRUE(ids.contains(PartitionedBucketId(1, 0, 3, 4)));
+    EXPECT_TRUE(ids.contains(PartitionedBucketId(1, 2, 0, 4)));
+    EXPECT_TRUE(ids.contains(PartitionedBucketId(1, 2, 3, 0)));
+    EXPECT_FALSE(ids.contains(PartitionedBucketId(0, 0, 0, 0)));
 }
 
 }  // namespace

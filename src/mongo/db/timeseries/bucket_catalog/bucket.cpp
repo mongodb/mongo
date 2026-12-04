@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsonelement.h"
 #include "mongo/bson/bsonmisc.h"
+#include "mongo/bson/oid.h"
 #include "mongo/db/storage/storage_parameters_gen.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/db/timeseries/timeseries_gen.h"
@@ -60,6 +61,20 @@ Bucket::Bucket(TrackingContexts& trackingContexts,
 Bucket::~Bucket() {
     decrementBucketCountForEra(bucketStateRegistry, lastChecked);
 }
+
+MetaSortedBucket::MetaSortedBucket(TrackingContexts& trackingContexts,
+                                   const PartitionedId& pId,
+                                   BucketKey k,
+                                   std::string_view tf,
+                                   Date_t mt,
+                                   BucketStateRegistry& bsr)
+    : Bucket(trackingContexts,
+             BucketId{pId.collectionUUID, OID{}, pId.keySignature},
+             std::move(k),
+             tf,
+             mt,
+             bsr),
+      partitionedId(pId) {}
 
 bool allCommitted(const Bucket& bucket) {
     return bucket.batches.empty() && !bucket.preparedBatch;
@@ -160,6 +175,25 @@ std::shared_ptr<WriteBatch> activeBatch(TrackingContexts& trackingContexts,
                  .first;
     }
     return it->second;
+}
+
+std::shared_ptr<MetaSortedWriteBatch> activeBatch(TrackingContexts& trackingContexts,
+                                                  MetaSortedBucket& bucket,
+                                                  OperationId opId,
+                                                  ExecutionStatsController& stats) {
+    auto it = bucket.batches.find(opId);
+    if (it == bucket.batches.end()) {
+        auto batch = std::make_shared<MetaSortedWriteBatch>(
+            trackingContexts,
+            bucket.partitionedId,
+            bucket.key,
+            opId,
+            stats,
+            std::string_view{bucket.timeField.data(), bucket.timeField.size()});
+        bucket.batches.try_emplace(opId, batch);
+        return batch;
+    }
+    return std::static_pointer_cast<MetaSortedWriteBatch>(it->second);
 }
 
 }  // namespace mongo::timeseries::bucket_catalog
