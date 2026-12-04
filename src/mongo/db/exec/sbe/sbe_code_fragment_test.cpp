@@ -652,6 +652,32 @@ TEST_F(SBECodeFragmentTest, MakeOwnOnOwnedFrameVarDoesNotLeaveDanglingAlias) {
     ASSERT_EQ(value::getStringView(res.tag(), res.value()), str);
 }
 
+// On the last use of a frame variable (moveFrom == true), makeOwn must take ownership of the owned
+// value instead of copying it, and must leave the frame slot invalidated.
+TEST_F(SBECodeFragmentTest, MakeOwnOnOwnedFrameVarMovesOnLastUse) {
+    const std::string str = "one not too short string, so that it is heap allocated";
+    auto strValue = value::makeBigString(str);
+    value::TagValueOwned strOwned = value::TagValueOwned::fromRaw(strValue);
+    FrameId frameId = 10;
+
+    vm::CodeFragment code;
+    code.declareFrame(frameId);
+    // Slot 0 of the frame holds an owned heap value.
+    code.appendConstVal(strValue.first, strValue.second);
+    code.appendMakeOwn({});
+
+    // Last use of the variable: the value is moved out of the frame slot.
+    code.appendMakeOwn({0, true, frameId});
+    code.removeFrame(frameId);
+    code.appendSwapAndPop(1);
+
+    auto res = runTest(code);
+
+    ASSERT_TRUE(value::isString(res.tag()));
+    ASSERT_TRUE(res.owned());
+    ASSERT_EQ(value::getStringView(res.tag(), res.value()), str);
+}
+
 TEST_F(SBECodeFragmentTest, DeclareFrameNotEmptyStack) {
     auto value = makeInt32(10);
     FrameId frameId = 10;

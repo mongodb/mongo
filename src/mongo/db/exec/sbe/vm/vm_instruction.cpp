@@ -490,8 +490,24 @@ void ByteCode::runInternal(const CodeFragment* code,
         auto [popParam, moveFromParam, offsetParam] =
             Instruction::Parameter::decodeParam(pcPointer);
 
-        auto [tag, val] =
-            getMaybeOwnedFromStack(offsetParam, popParam).moveToOwned().releaseToRaw();
+        auto maybeOwned = [&]() {
+            if (popParam) {
+                // The entry is removed from the stack, so ownership (if any) is transferred.
+                return getMaybeOwnedFromStack(offsetParam, true);
+            }
+            if (moveFromParam) {
+                // Last use of the variable: take ownership from the slot and invalidate it to
+                // avoid the error "swapping stack entries containing the same value".
+                auto moved = moveMaybeOwnedFromStack(offsetParam);
+                setTagToNothing(offsetParam);
+                return moved;
+            }
+            // The variable may be read again later: leave the slot untouched, so that an owned
+            // value is copied rather than stolen (SERVER-140026).
+            return getMaybeOwnedFromStack(offsetParam, false);
+        }();
+
+        auto [tag, val] = maybeOwned.moveToOwned().releaseToRaw();
 
         pushStack(true, tag, val);
     }
