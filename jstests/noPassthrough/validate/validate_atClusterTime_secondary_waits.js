@@ -3,8 +3,6 @@
  * attempting to read at that timestamp.
  *
  * @tags: [
- *   # TODO(SERVER-140340): Adapt the pauseOplogApplication wait for the pipelined oplog applier.
- *   incompatible_with_pipelined_oplog_applier,
  *   requires_replication,
  * ]
  */
@@ -33,14 +31,13 @@ describe("validate atClusterTime on secondary waits for oplog application", func
     });
 
     it("blocks until secondary applies entries at atClusterTime", function () {
-        // Pause the secondary's oplog applier at the top of its main loop, before it processes
-        // any new batch. Using fp.wait() ensures the secondary is truly frozen before we insert
-        // on the primary — so atClusterTime will always be ahead of the secondary's appliedOpTime.
-        const pauseFp = configureFailPoint(secondary, "pauseOplogApplication");
-        pauseFp.wait();
+        const pauseFp = configureFailPoint(secondary, "rsSyncApplyStop");
 
         try {
-            // Insert with w:1. The secondary is frozen so w:2 would block indefinitely.
+            // Wait before creating the target write so no in-flight batch can contain it.
+            pauseFp.wait();
+
+            // Insert with w:1. Replication is stalled so w:2 would block indefinitely.
             const insertResult = assert.commandWorked(
                 primary.getDB("test").runCommand({
                     insert: "coll",
@@ -63,8 +60,8 @@ describe("validate atClusterTime on secondary waits for oplog application", func
             );
 
             // Validate blocks inside waitUntilOpTimeForRead() until the secondary's
-            // appliedOpTime reaches atClusterTime. Since the secondary cannot make progress while
-            // the failpoint is active, maxTimeMS causes MaxTimeMSExpired to be returned.
+            // appliedOpTime reaches atClusterTime. Since the secondary cannot receive the target
+            // write while the failpoint is active, maxTimeMS causes MaxTimeMSExpired to be returned.
             secondary.getDB("test").setSecondaryOk();
             const validateResult = secondary.getDB("test").runCommand({
                 validate: "coll",
@@ -83,7 +80,7 @@ describe("validate atClusterTime on secondary waits for oplog application", func
             pauseFp.off();
         }
 
-        // After oplog application resumes and the secondary catches up, validate should succeed.
+        // After replication resumes and the secondary catches up, validate should succeed.
         rst.awaitReplication();
 
         const insertResult2 = assert.commandWorked(
