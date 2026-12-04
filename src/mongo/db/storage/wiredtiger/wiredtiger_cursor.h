@@ -42,6 +42,14 @@ public:
         // When 'true', opens the cursor with `blind_remove`, so a remove will succeed whether or
         // not the key exists.
         bool blindRemove{false};
+        // When 'true', the cursor is opened with prefetching enabled. Prefetching cursors are
+        // cached separately from regular cursors.
+        bool prefetch{false};
+
+        // Whether any option other than 'allowOverwrite' is set.
+        bool hasUnusualOptions() const {
+            return prefetch || readOnce || random || sizeStats || blindRemove;
+        }
     };
 
     /**

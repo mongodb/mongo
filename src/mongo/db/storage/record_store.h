@@ -202,6 +202,13 @@ public:
     virtual boost::optional<Record> seekExact(const RecordId& id) = 0;
 
     /**
+     * Enables or disables storage engine prefetching for this cursor. May be called at any time,
+     * but is cheapest before the first call to next() or a seek, because an engine may need to
+     * reopen its underlying cursor and reposition it. Engines without prefetch support ignore it.
+     */
+    virtual void setPrefetchingEnabled(bool enabled) {}
+
+    /**
      * Prepares for state changes in underlying data without necessarily saving the current
      * state.
      *

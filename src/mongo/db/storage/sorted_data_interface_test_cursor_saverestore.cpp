@@ -815,5 +815,94 @@ TEST_F(SortedDataInterfaceTest, SaveRestoreLexWithEndPosition) {
     ASSERT_EQ(boost::none, entry);
 }
 
+class SortedDataInterfacePrefetchTest : public SortedDataInterfaceTest {
+protected:
+    static constexpr int kNumKeys = 10;
+
+    std::unique_ptr<SortedDataInterface> newPopulatedIndex() {
+        auto sorted =
+            harnessHelper()->newSortedDataInterface(opCtx(), /*unique=*/false, /*partial=*/false);
+        for (int i = 0; i < kNumKeys; i++) {
+            StorageWriteTransaction txn(recoveryUnit());
+            ASSERT_SDI_INSERT_OK(
+                sorted->insert(opCtx(),
+                               recoveryUnit(),
+                               makeKeyString(sorted.get(), BSON("" << i), entryId(i)),
+                               true));
+            txn.commit();
+        }
+        return sorted;
+    }
+
+    static RecordId entryId(int i) {
+        return RecordId(42, i * 2);
+    }
+
+    // Asserts that the cursor returns exactly the entries [first, kNumKeys) from here on.
+    void assertRemainingEntries(SortedDataInterface::Cursor& cursor, int first) {
+        int i = first;
+        for (auto entry = cursor.next(recoveryUnit()); entry; entry = cursor.next(recoveryUnit())) {
+            ASSERT_LT(i, kNumKeys);
+            ASSERT_EQ(entry, IndexKeyEntry(BSON("" << i), entryId(i)));
+            ++i;
+        }
+        ASSERT_EQ(i, kNumKeys);
+    }
+};
+
+TEST_F(SortedDataInterfacePrefetchTest, SetPrefetchingEnabledBeforeFirstNextKeepsResults) {
+    auto sorted = newPopulatedIndex();
+    auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    cursor->setPrefetchingEnabled(true);
+    assertRemainingEntries(*cursor, 0);
+}
+
+TEST_F(SortedDataInterfacePrefetchTest, SetPrefetchingEnabledMidScanKeepsResults) {
+    auto sorted = newPopulatedIndex();
+    auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    for (int i = 0; i < 3; i++) {
+        ASSERT_EQ(cursor->next(recoveryUnit()), IndexKeyEntry(BSON("" << i), entryId(i)));
+    }
+    cursor->setPrefetchingEnabled(true);
+    assertRemainingEntries(*cursor, 3);
+}
+
+TEST_F(SortedDataInterfacePrefetchTest, SetPrefetchingEnabledAfterSeekKeepsResults) {
+    auto sorted = newPopulatedIndex();
+    auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    auto entry = cursor->seek(
+        recoveryUnit(),
+        makeKeyStringForSeek(sorted.get(), BSON("" << 4), true, true).finishAndGetBuffer());
+    ASSERT_EQ(entry, IndexKeyEntry(BSON("" << 4), entryId(4)));
+    cursor->setPrefetchingEnabled(true);
+    assertRemainingEntries(*cursor, 5);
+}
+
+TEST_F(SortedDataInterfacePrefetchTest, SetPrefetchingEnabledOnThenOffMidScanKeepsResults) {
+    auto sorted = newPopulatedIndex();
+    auto cursor = sorted->newCursor(opCtx(), recoveryUnit());
+    ASSERT_EQ(cursor->next(recoveryUnit()), IndexKeyEntry(BSON("" << 0), entryId(0)));
+    cursor->setPrefetchingEnabled(true);
+    ASSERT_EQ(cursor->next(recoveryUnit()), IndexKeyEntry(BSON("" << 1), entryId(1)));
+    cursor->setPrefetchingEnabled(false);
+    assertRemainingEntries(*cursor, 2);
+}
+
+TEST_F(SortedDataInterfacePrefetchTest, SetPrefetchingEnabledMidScanKeepsResultsReversed) {
+    auto sorted = newPopulatedIndex();
+    auto cursor = sorted->newCursor(opCtx(), recoveryUnit(), /*isForward=*/false);
+    for (int i = kNumKeys - 1; i >= kNumKeys - 3; i--) {
+        ASSERT_EQ(cursor->next(recoveryUnit()), IndexKeyEntry(BSON("" << i), entryId(i)));
+    }
+    cursor->setPrefetchingEnabled(true);
+    int i = kNumKeys - 4;
+    for (auto entry = cursor->next(recoveryUnit()); entry; entry = cursor->next(recoveryUnit())) {
+        ASSERT_GTE(i, 0);
+        ASSERT_EQ(entry, IndexKeyEntry(BSON("" << i), entryId(i)));
+        --i;
+    }
+    ASSERT_EQ(i, -1);
+}
+
 }  // namespace
 }  // namespace mongo

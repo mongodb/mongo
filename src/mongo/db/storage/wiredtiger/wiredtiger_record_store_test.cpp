@@ -1586,5 +1586,120 @@ TEST(WiredTigerRecordStoreTest, NumRecordsAndDataSizeUseAccurateValuesWhenNoSize
     EXPECT_EQ(rs->approximateDataSize(), 60);
 }
 
+class WiredTigerRecordStorePrefetchTest : public unittest::Test {
+protected:
+    void setUp() override {
+        _harnessHelper = newRecordStoreHarnessHelper();
+        _rs = _harnessHelper->newRecordStore();
+        _opCtx = _harnessHelper->newOperationContext();
+
+        auto& ru = recoveryUnit();
+        for (int i = 0; i < 3; ++i) {
+            StorageWriteTransaction txn(ru);
+            ASSERT_OK(_rs->insertRecord(_opCtx.get(), ru, "abc", 4, Timestamp()).getStatus());
+            txn.commit();
+        }
+        session()->closeAllCursors(wtRs()->getURI());
+    }
+
+    void tearDown() override {
+        _opCtx.reset();
+        _rs.reset();
+        _harnessHelper.reset();
+    }
+
+    RecoveryUnit& recoveryUnit() {
+        return *shard_role_details::getRecoveryUnit(_opCtx.get());
+    }
+
+    WiredTigerRecoveryUnit& wtRu() {
+        return WiredTigerRecoveryUnit::get(recoveryUnit());
+    }
+
+    WiredTigerRecordStore* wtRs() {
+        return checked_cast<WiredTigerRecordStore*>(_rs.get());
+    }
+
+    WiredTigerSession* session() {
+        return wtRu().getSession();
+    }
+
+    WiredTigerCursor::Params normalParams() {
+        return getWiredTigerCursorParams(wtRu(), wtRs()->tableId(), /*allowOverwrite=*/true);
+    }
+
+    WiredTigerCursor::Params prefetchParams() {
+        auto params = normalParams();
+        params.prefetch = true;
+        return params;
+    }
+
+    std::unique_ptr<RecordStoreHarnessHelper> _harnessHelper;
+    std::unique_ptr<RecordStore> _rs;
+    ServiceContext::UniqueOperationContext _opCtx;
+};
+
+// Reopening the storage cursor releases the old one into the session's cache, which is observable
+// as a change in cachedCursors(). Setting the value the cursor already has must not reopen it.
+TEST_F(WiredTigerRecordStorePrefetchTest, SetPrefetchingEnabledReopensCursorOnlyWhenValueChanges) {
+    auto cursor = _rs->getCursor(_opCtx.get(), recoveryUnit());
+    const int cachedAtStart = session()->cachedCursors();
+
+    cursor->setPrefetchingEnabled(false);
+    ASSERT_EQ(session()->cachedCursors(), cachedAtStart);
+
+    cursor->setPrefetchingEnabled(true);
+    ASSERT_EQ(session()->cachedCursors(), cachedAtStart + 1);
+
+    cursor->setPrefetchingEnabled(true);
+    ASSERT_EQ(session()->cachedCursors(), cachedAtStart + 1);
+}
+
+TEST_F(WiredTigerRecordStorePrefetchTest, PrefetchSettingSurvivesDetachAndRestore) {
+    auto cursor = _rs->getCursor(_opCtx.get(), recoveryUnit());
+    ASSERT(cursor->next());
+    cursor->setPrefetchingEnabled(true);
+
+    // Take the normal cursor released by the setter out of the cache and hold it, so that a restore
+    // which wrongly reopens with the normal config cannot be satisfied from the cache.
+    boost::optional<WiredTigerCursor> heldNormalCursor;
+    heldNormalCursor.emplace(normalParams(), wtRs()->getURI(), *session());
+
+    cursor->save();
+    cursor->detachFromOperationContext();
+    const int cachedAfterDetach = session()->cachedCursors();
+    {
+        // The detached cursor was released into the cache with the prefetch config.
+        WiredTigerCursor probe(prefetchParams(), wtRs()->getURI(), *session());
+        ASSERT_EQ(session()->cachedCursors(), cachedAfterDetach - 1);
+    }
+    ASSERT_EQ(session()->cachedCursors(), cachedAfterDetach);
+
+    cursor->reattachToOperationContext(_opCtx.get());
+    ASSERT(cursor->restore(recoveryUnit()));
+    ASSERT_EQ(session()->cachedCursors(), cachedAfterDetach - 1) << "restore() missed the cache";
+
+    cursor->save();
+    cursor->detachFromOperationContext();
+    ASSERT_EQ(session()->cachedCursors(), cachedAfterDetach)
+        << "restore() reopened the cursor without the prefetch config";
+}
+
+TEST_F(WiredTigerRecordStorePrefetchTest, SetPrefetchingEnabledMidScanReopensAndKeepsPosition) {
+    auto cursor = _rs->getCursor(_opCtx.get(), recoveryUnit());
+    auto first = cursor->next();
+    ASSERT(first);
+    const int cachedBefore = session()->cachedCursors();
+
+    cursor->setPrefetchingEnabled(true);
+    ASSERT_EQ(session()->cachedCursors(), cachedBefore + 1);
+
+    auto second = cursor->next();
+    ASSERT(second);
+    ASSERT_NE(second->id, first->id);
+    ASSERT(cursor->next());
+    ASSERT_FALSE(cursor->next());
+}
+
 }  // namespace
 }  // namespace mongo

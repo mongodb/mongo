@@ -113,8 +113,12 @@ void BM_RecordStoreMultiSeekExact(benchmark::State& state, Direction direction) 
     state.SetItemsProcessed(fix.itemsProcessed);
 };
 
-void BM_RecordStoreAdvance(benchmark::State& state, Direction direction, size_t maxBatch) {
+void BM_RecordStoreAdvance(benchmark::State& state,
+                           Direction direction,
+                           size_t maxBatch,
+                           bool prefetch = false) {
     Fixture fix(direction, 100'000);
+    fix.cursor->setPrefetchingEnabled(prefetch);
     int start;
     if (direction == kBackward) {
         start = fix.nToInsert;
@@ -132,7 +136,7 @@ void BM_RecordStoreAdvance(benchmark::State& state, Direction direction, size_t 
 };
 
 void BM_RecordStoreAdvanceForwardBatchSweep(benchmark::State& state) {
-    BM_RecordStoreAdvance(state, kForward, state.range(0));
+    BM_RecordStoreAdvance(state, kForward, state.range(0), state.range(1));
 }
 
 void BM_RecordStoreSaveRestore(benchmark::State& state) {
@@ -161,9 +165,9 @@ BENCHMARK_CAPTURE(BM_RecordStoreSeekExact, SeekExactBackward, kBackward);
 BENCHMARK_CAPTURE(BM_RecordStoreAdvance, AdvanceForward, kForward, 0);
 BENCHMARK_CAPTURE(BM_RecordStoreAdvance, AdvanceBackward, kBackward, 0);
 BENCHMARK(BM_RecordStoreAdvanceForwardBatchSweep)
-    ->ArgName("maxBatch")
+    ->ArgNames({"maxBatch", "prefetch"})
     ->RangeMultiplier(2)
-    ->Range(2, 1000);
+    ->Ranges({{2, 1000}, {0, 1}});
 
 BENCHMARK(BM_RecordStoreSaveRestore);
 

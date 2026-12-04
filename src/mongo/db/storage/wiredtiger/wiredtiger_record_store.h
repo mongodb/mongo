@@ -527,11 +527,18 @@ public:
         _saveStorageCursorOnDetachFromOperationContext = saveCursor;
     }
 
+    void setPrefetchingEnabled(bool enabled) override;
+
 protected:
     /**
      * Resets the cursor.
      */
     void resetCursor();
+
+    /**
+     * Opens the underlying WiredTiger cursor with this cursor's cached parameters.
+     */
+    void openCursor(RecoveryUnit& ru);
 
     /**
      * For next() implementations, ensures that keys are returned in-order. Should be called before
@@ -577,6 +584,7 @@ protected:
     bool _eof = false;
     bool _hasRestored = true;
     bool _boundSet = false;
+    bool _prefetch = false;
     // Whether or not the underlying WT cursor is positioned on a record.
     bool _positioned = false;
     const bool _assertOutOfOrderForTest = false;

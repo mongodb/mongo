@@ -1801,9 +1801,38 @@ WiredTigerRecordStoreCursorBase::WiredTigerRecordStoreCursorBase(OperationContex
       _assertOutOfOrderForTest(MONGO_unlikely(WTRecordStoreUassertOutOfOrder.shouldFail())) {}
 
 void WiredTigerRecordStoreCursorBase::init() {
-    auto& wtRu = WiredTigerRecoveryUnit::get(*_ru);
+    openCursor(*_ru);
+}
+
+void WiredTigerRecordStoreCursorBase::openCursor(RecoveryUnit& ru) {
+    auto& wtRu = WiredTigerRecoveryUnit::get(ru);
     auto cursorParams = getWiredTigerCursorParams(wtRu, _tableId, /*allowOverwrite=*/true);
+    cursorParams.prefetch = _prefetch;
     _cursor.emplace(std::move(cursorParams), _uri, *wtRu.getSession());
+}
+
+void WiredTigerRecordStoreCursorBase::setPrefetchingEnabled(bool enabled) {
+    // Already set, no-op
+    if (_prefetch == enabled) {
+        return;
+    }
+    _prefetch = enabled;
+
+    // Early exit if no active cursor or recovery unit
+    if (!_cursor) {
+        return;
+    }
+    if (!_ru) {
+        _cursor = boost::none;
+        return;
+    }
+
+    // Otherwise, the underlying cursor is now invalidated, save and restore it with prefetching set
+    // accordingly
+    auto* ru = _ru;
+    save();
+    _cursor = boost::none;
+    restore(*ru);
 }
 
 Record WiredTigerRecordStoreCursorBase::_getFromBatch() {
@@ -2044,9 +2073,7 @@ bool WiredTigerRecordStoreCursorBase::restore(RecoveryUnit& ru, bool tolerateCap
     _ru = &ru;
 
     if (!_cursor) {
-        auto& wtRu = WiredTigerRecoveryUnit::get(*_ru);
-        auto cursorParams = getWiredTigerCursorParams(wtRu, _tableId, /*allowOverwrite=*/true);
-        _cursor.emplace(std::move(cursorParams), _uri, *wtRu.getSession());
+        openCursor(*_ru);
     }
 
     // This will ensure an active session exists, so any restored cursors will bind to it
@@ -2149,9 +2176,7 @@ bool WiredTigerCappedCursorBase::restore(RecoveryUnit& ru, bool tolerateCappedRe
     _ru = &ru;
 
     if (!_cursor) {
-        auto& wtRu = WiredTigerRecoveryUnit::get(*_ru);
-        auto cursorParams = getWiredTigerCursorParams(wtRu, _tableId, /*allowOverwrite=*/true);
-        _cursor.emplace(std::move(cursorParams), _uri, *wtRu.getSession());
+        openCursor(*_ru);
     }
 
     initVisibility();

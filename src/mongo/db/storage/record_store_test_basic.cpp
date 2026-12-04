@@ -27,6 +27,7 @@
 
 #include <boost/move/utility_core.hpp>
 #include <boost/optional/optional.hpp>
+#include <gmock/gmock.h>
 
 namespace mongo {
 namespace {
@@ -917,6 +918,124 @@ DEATH_TEST_REGEX(RecordStoreTestDeathTest,
         // Calling next() should fail the invariant(_hasRestored)
         cursor->next();
     }
+}
+
+std::vector<RecordId> insertRecordsForPrefetchTest(RecordStoreHarnessHelper* harnessHelper,
+                                                   RecordStore* rs,
+                                                   int nToInsert) {
+    std::vector<RecordId> ids;
+    ServiceContext::UniqueOperationContext opCtx(harnessHelper->newOperationContext());
+    auto& ru = *shard_role_details::getRecoveryUnit(opCtx.get());
+    for (int i = 0; i < nToInsert; ++i) {
+        StorageWriteTransaction txn(ru);
+        StatusWith<RecordId> res = rs->insertRecord(opCtx.get(), ru, "abc", 4, Timestamp());
+        ASSERT_OK(res.getStatus());
+        ids.push_back(res.getValue());
+        txn.commit();
+    }
+    return ids;
+}
+
+// Toggling prefetching on a cursor must never change which records it returns, no matter where in
+// the scan the toggle happens. Engines without prefetch support treat the setter as a no-op. Each
+// test advances the cursor and records in 'consumed' how many records it has read; tearDown()
+// checks that the rest of the scan returns exactly the remaining records.
+class RecordStorePrefetchTest : public unittest::Test {
+protected:
+    void setUp() override {
+        _harnessHelper = newRecordStoreHarnessHelper();
+        _rs = _harnessHelper->newRecordStore(recordStoreOptions());
+        _ids = insertRecordsForPrefetchTest(_harnessHelper.get(), _rs.get(), 10);
+
+        _opCtx = _harnessHelper->newOperationContext();
+        _cursor = _rs->getCursor(_opCtx.get(), *shard_role_details::getRecoveryUnit(_opCtx.get()));
+    }
+
+    void assertRemainingRecords() {
+        const std::vector<RecordId> expected(_ids.begin() + _consumed, _ids.end());
+
+        std::vector<RecordId> ids;
+        while (auto record = _cursor->next()) {
+            ids.push_back(record->id);
+        }
+
+        EXPECT_THAT(ids, testing::ContainerEq(expected));
+    }
+
+    void tearDown() override {
+        _cursor.reset();
+        _opCtx.reset();
+        _rs.reset();
+        _harnessHelper.reset();
+    }
+
+    virtual RecordStore::Options recordStoreOptions() const {
+        return RecordStore::Options{};
+    }
+
+    std::unique_ptr<RecordStoreHarnessHelper> _harnessHelper;
+    std::unique_ptr<RecordStore> _rs;
+    ServiceContext::UniqueOperationContext _opCtx;
+    std::unique_ptr<SeekableRecordCursor> _cursor;
+    std::vector<RecordId> _ids;
+    size_t _consumed = 0;
+};
+
+class CappedRecordStorePrefetchTest : public RecordStorePrefetchTest {
+protected:
+    RecordStore::Options recordStoreOptions() const override {
+        RecordStore::Options options;
+        options.isCapped = true;
+        return options;
+    }
+};
+
+TEST_F(RecordStorePrefetchTest, SetPrefetchingEnabledBeforeFirstNextKeepsResults) {
+    _cursor->setPrefetchingEnabled(true);
+    assertRemainingRecords();
+}
+
+TEST_F(RecordStorePrefetchTest, SetPrefetchingEnabledMidScanKeepsResults) {
+    for (; _consumed < 3; ++_consumed) {
+        ASSERT_EQ(_cursor->next()->id, _ids[_consumed]);
+    }
+    _cursor->setPrefetchingEnabled(true);
+    assertRemainingRecords();
+}
+
+TEST_F(RecordStorePrefetchTest, SetPrefetchingEnabledAfterSeekExactKeepsResults) {
+    auto record = _cursor->seekExact(_ids[4]);
+    ASSERT(record);
+    ASSERT_EQ(record->id, _ids[4]);
+    _consumed = 5;
+    _cursor->setPrefetchingEnabled(true);
+    assertRemainingRecords();
+}
+
+TEST_F(RecordStorePrefetchTest, SetPrefetchingEnabledOnThenOffMidScanKeepsResults) {
+    ASSERT_EQ(_cursor->next()->id, _ids[0]);
+    _cursor->setPrefetchingEnabled(true);
+    ASSERT_EQ(_cursor->next()->id, _ids[1]);
+    _cursor->setPrefetchingEnabled(false);
+    _consumed = 2;
+    assertRemainingRecords();
+}
+
+TEST_F(CappedRecordStorePrefetchTest, SetPrefetchingEnabledMidScanKeepsResults) {
+    for (; _consumed < 3; ++_consumed) {
+        ASSERT_EQ(_cursor->next()->id, _ids[_consumed]);
+    }
+    _cursor->setPrefetchingEnabled(true);
+    assertRemainingRecords();
+}
+
+TEST_F(CappedRecordStorePrefetchTest, SetPrefetchingEnabledAfterSeekExactKeepsResults) {
+    auto record = _cursor->seekExact(_ids[4]);
+    ASSERT_TRUE(record);
+    ASSERT_EQ(record->id, _ids[4]);
+    _consumed = 5;
+    _cursor->setPrefetchingEnabled(true);
+    assertRemainingRecords();
 }
 
 }  // namespace

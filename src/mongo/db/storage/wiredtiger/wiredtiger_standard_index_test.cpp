@@ -1,6 +1,7 @@
 // Copyright (c) MongoDB, Inc.
 // SPDX-License-Identifier: SSPL-1.0
 
+#include "mongo/base/checked_cast.h"
 #include "mongo/base/init.h"  // IWYU pragma: keep
 #include "mongo/bson/bsonmisc.h"
 #include "mongo/bson/bsonobj.h"
@@ -9,7 +10,11 @@
 #include "mongo/db/rss/stub_persistence_provider.h"
 #include "mongo/db/storage/sorted_data_interface_test_assert.h"
 #include "mongo/db/storage/sorted_data_interface_test_harness.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_cursor.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_global_options_gen.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_index.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_recovery_unit.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_session.h"
 #include "mongo/unittest/unittest.h"
 
 #include <boost/move/utility_core.hpp>
@@ -281,6 +286,94 @@ TEST_F(WiredTigerIdIndexBlindWriteTest, StandbyOverwrites) {
     auto ks2 = makeKeyString(sdi.get(), BSON("" << 1), RecordId(2));
     ASSERT_SDI_INSERT_OK(sdi->insert(opCtx(), recoveryUnit(), ks2, /*dupsAllowed=*/false));
     txn.commit();
+}
+
+class WiredTigerIndexPrefetchTest : public SortedDataInterfaceTest {
+protected:
+    void setUp() override {
+        SortedDataInterfaceTest::setUp();
+        _sdi =
+            harnessHelper()->newSortedDataInterface(opCtx(), /*unique=*/false, /*partial=*/false);
+        for (int i = 1; i <= 3; ++i) {
+            StorageWriteTransaction txn(recoveryUnit());
+            auto ks = makeKeyString(_sdi.get(), BSON("" << i), RecordId(i));
+            ASSERT_SDI_INSERT_OK(_sdi->insert(opCtx(), recoveryUnit(), ks, true));
+            txn.commit();
+        }
+        session()->closeAllCursors(wtIndex()->uri());
+    }
+
+    void tearDown() override {
+        _sdi.reset();
+        SortedDataInterfaceTest::tearDown();
+    }
+
+    WiredTigerIndex* wtIndex() {
+        return checked_cast<WiredTigerIndex*>(_sdi.get());
+    }
+
+    WiredTigerRecoveryUnit& wtRu() {
+        return WiredTigerRecoveryUnit::get(recoveryUnit());
+    }
+
+    WiredTigerSession* session() {
+        return wtRu().getSession();
+    }
+
+    WiredTigerCursor::Params normalParams() {
+        return getWiredTigerCursorParams(wtRu(), wtIndex()->tableId(), /*allowOverwrite=*/true);
+    }
+
+    WiredTigerCursor::Params prefetchParams() {
+        auto params = normalParams();
+        params.prefetch = true;
+        return params;
+    }
+
+    std::unique_ptr<SortedDataInterface> _sdi;
+};
+
+TEST_F(WiredTigerIndexPrefetchTest, SetPrefetchingEnabledReopensCursorOnlyWhenValueChanges) {
+    auto cursor = _sdi->newCursor(opCtx(), recoveryUnit());
+    const int cachedAtStart = session()->cachedCursors();
+
+    cursor->setPrefetchingEnabled(false);
+    ASSERT_EQ(session()->cachedCursors(), cachedAtStart);
+
+    cursor->setPrefetchingEnabled(true);
+    ASSERT_EQ(session()->cachedCursors(), cachedAtStart + 1);
+
+    cursor->setPrefetchingEnabled(true);
+    ASSERT_EQ(session()->cachedCursors(), cachedAtStart + 1);
+}
+
+TEST_F(WiredTigerIndexPrefetchTest, PrefetchSettingSurvivesDetachAndRestore) {
+    auto cursor = _sdi->newCursor(opCtx(), recoveryUnit());
+    ASSERT(cursor->next(recoveryUnit()));
+    cursor->setPrefetchingEnabled(true);
+
+    // Hold the normal cursor released by the setter so a restore that wrongly reopens with the
+    // normal config cannot be satisfied from the cache.
+    boost::optional<WiredTigerCursor> heldNormalCursor;
+    heldNormalCursor.emplace(normalParams(), wtIndex()->uri(), *session());
+
+    cursor->save();
+    cursor->detachFromOperationContext();
+    const int cachedAfterDetach = session()->cachedCursors();
+    {
+        WiredTigerCursor probe(prefetchParams(), wtIndex()->uri(), *session());
+        ASSERT_EQ(session()->cachedCursors(), cachedAfterDetach - 1);
+    }
+    ASSERT_EQ(session()->cachedCursors(), cachedAfterDetach);
+
+    cursor->reattachToOperationContext(opCtx());
+    cursor->restore(recoveryUnit());
+    ASSERT_EQ(session()->cachedCursors(), cachedAfterDetach - 1) << "restore() missed the cache";
+
+    cursor->save();
+    cursor->detachFromOperationContext();
+    ASSERT_EQ(session()->cachedCursors(), cachedAfterDetach)
+        << "restore() reopened the cursor without the prefetch config";
 }
 
 }  // namespace

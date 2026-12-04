@@ -16,10 +16,15 @@
 #include "mongo/util/overloaded_visitor.h"
 #include "mongo/util/str.h"
 
-#include <cstring>
+#include <array>
 #include <string_view>
+#include <utility>
 
 #include <wiredtiger.h>
+
+#include <boost/container/static_vector.hpp>
+#include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kStorage
 
@@ -28,7 +33,12 @@ namespace mongo {
 
 namespace {
 using namespace std::literals::string_view_literals;
-static constexpr std::string_view kOverwriteFalse = "overwrite=false"sv;
+static constexpr const char* kPrefetch = "prefetch=(enabled=true)";
+static constexpr const char* kReadOnce = "read_once=true";
+static constexpr const char* kNextRandom = "next_random";
+static constexpr const char* kSizeStats = "debug=(size_stats=true)";
+static constexpr const char* kBlindRemove = "blind_remove=true";
+static constexpr const char* kOverwriteFalse = "overwrite=false";
 
 void setKeyOnCursor(WT_CURSOR* c, const std::variant<std::span<const char>, int64_t>& key) {
     std::visit(OverloadedVisitor{
@@ -56,39 +66,30 @@ WiredTigerCursor::WiredTigerCursor(Params params,
     // Passing nullptr is significantly faster for WiredTiger than passing an empty string.
     const char* configStr = nullptr;
 
-    // If we have uncommon cursor options, use a costlier string builder.
-    if (params.readOnce || params.random || params.sizeStats || params.blindRemove) {
-        str::stream builder;
-        if (params.readOnce) {
-            builder << "read_once=true,";
+    if (params.hasUnusualOptions()) {
+        // Uncommon cursor options, use the costlier string building.
+        const auto candidates = std::to_array<std::pair<bool, const char*>>({
+            {params.prefetch, kPrefetch},
+            {params.readOnce, kReadOnce},
+            {params.random, kNextRandom},
+            {params.sizeStats, kSizeStats},
+            {params.blindRemove, kBlindRemove},
+            {!params.allowOverwrite, kOverwriteFalse},
+        });
+        boost::container::static_vector<const char*, candidates.size()> options;
+        for (const auto& [enabled, option] : candidates) {
+            if (enabled) {
+                options.push_back(option);
+            }
         }
 
-        if (params.random) {
-            builder << "next_random,";
-        }
-
-        if (params.sizeStats) {
-            builder << "debug=(size_stats=true),";
-        }
-
-        if (params.blindRemove) {
-            builder << "blind_remove=true,";
-        }
-
-        // Add this option last as the string does not have a trailing comma.
-        if (!params.allowOverwrite) {
-            builder << kOverwriteFalse;
-        }
-
-        _config = builder;
+        _config = fmt::format("{}", fmt::join(options, ","));
         configStr = _config.c_str();
-    } else {
-        // Add this option without a trailing comma. This enables an optimization in WiredTiger to
-        // skip parsing the config string if this is the only option. See SERVER-43232 for details.
-        if (!params.allowOverwrite) {
-            _config = std::string{kOverwriteFalse};
-            configStr = kOverwriteFalse.data();
-        }
+    } else if (!params.allowOverwrite) {
+        // This option has no trailing comma, which enables an optimization in WiredTiger to skip
+        // parsing the config string if this is the only option. See SERVER-43232 for details.
+        _config = std::string{kOverwriteFalse};
+        configStr = kOverwriteFalse;
     }
 
     // A size_stats cursor initializes its size-summary counters on open, bypass the cache.

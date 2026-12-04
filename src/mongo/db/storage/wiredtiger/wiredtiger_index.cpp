@@ -840,10 +840,7 @@ public:
           _indexName(idx.indexName()),
           _collectionUUID(idx.getCollectionUUID()),
           _key(idx.getKeyStringVersion()) {
-        auto& wtRu = WiredTigerRecoveryUnit::get(ru);
-        // Allow overwrite because it's faster and this is a read-only cursor.
-        auto cursorParams = getWiredTigerCursorParams(wtRu, _tableId, /*allowOverwrite=*/true);
-        _cursor.emplace(std::move(cursorParams), _uri, *wtRu.getSession());
+        openCursor(WiredTigerRecoveryUnit::get(ru));
     }
 
     boost::optional<IndexKeyEntry> next(RecoveryUnit& ru, KeyInclusion keyInclusion) override {
@@ -973,13 +970,27 @@ public:
         }
     }
 
+    void setPrefetchingEnabled(bool enabled) override {
+        if (_prefetch == enabled) {
+            return;
+        }
+        _prefetch = enabled;
+        if (!_cursor) {
+            return;
+        }
+        auto* session = _cursor->getSession();
+        save();
+        _cursorParams.prefetch = _prefetch;
+        _cursor = boost::none;
+        _cursor.emplace(_cursorParams, _uri, *session);
+        _repositionBeforeNext = true;
+    }
+
     void restore(RecoveryUnit& ru) override {
         _repositionBeforeNext = false;
         auto& wtRu = WiredTigerRecoveryUnit::get(ru);
         if (!_cursor) {
-            // Allow overwrite because it's faster and this is a read-only cursor.
-            auto cursorParams = getWiredTigerCursorParams(wtRu, _tableId, /*allowOverwrite=*/true);
-            _cursor.emplace(std::move(cursorParams), _uri, *wtRu.getSession());
+            openCursor(wtRu);
         }
 
         // Ensure an active session exists, so any restored cursors will bind to it
@@ -1310,6 +1321,17 @@ protected:
     size_t _maxBatch{1};
     bool _getNextFromBatch{false};
     bool _repositionBeforeNext{false};
+
+private:
+    void openCursor(WiredTigerRecoveryUnit& wtRu) {
+        // Allow overwrite because it's faster and this is a read-only cursor.
+        _cursorParams = getWiredTigerCursorParams(wtRu, _tableId, /*allowOverwrite=*/true);
+        _cursorParams.prefetch = _prefetch;
+        _cursor.emplace(_cursorParams, _uri, *wtRu.getSession());
+    }
+
+    WiredTigerCursor::Params _cursorParams;
+    bool _prefetch{false};
 };
 }  // namespace
 

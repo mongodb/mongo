@@ -3,8 +3,11 @@
 
 #include "mongo/db/storage/wiredtiger/wiredtiger_session.h"
 
+#include "mongo/db/storage/wiredtiger/wiredtiger_cursor.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_record_store.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_record_store_test_harness.h"
+#include "mongo/db/storage/wiredtiger/wiredtiger_recovery_unit.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 
 #include <memory>
@@ -150,6 +153,51 @@ TEST(WiredTigerSessionTest, CursorNotCachedAfterCleanShutdown) {
     WT_CURSOR* checkCursor = session->getCachedCursor(555555, "");
     ASSERT_FALSE(checkCursor)
         << "Cursor should not be cached after clean-shutdown engine epoch bump";
+}
+
+// The cursor cache is keyed on (table id, exact config string), so a cursor opened with prefetching
+// enabled must never be handed to a caller that did not ask for it, and vice versa.
+TEST(WiredTigerSessionTest, PrefetchCursorIsNotMixedWithNormalCursorInCache) {
+    // Pin the cache size so hybrid-cache eviction in releaseCursor can't interfere with the counts.
+    unittest::ServerParameterGuard cacheSize{"wiredTigerCursorCacheSize", -100};
+
+    WiredTigerHarnessHelper helper;
+    std::unique_ptr<RecoveryUnit> ru = helper.newRecoveryUnit();
+    std::unique_ptr<RecordStore> rs = helper.newRecordStore();
+    auto* wtRu = static_cast<WiredTigerRecoveryUnit*>(ru.get());
+    auto* wtRs = static_cast<WiredTigerRecordStore*>(rs.get());
+    const auto uri = wtRs->getURI();
+
+    auto* session = wtRu->getSession();
+    session->closeAllCursors(uri);
+    ASSERT_EQ(session->cachedCursors(), 0);
+
+    const auto normalParams = getWiredTigerCursorParams(*wtRu, wtRs->tableId(), true);
+    auto prefetchParams = normalParams;
+    prefetchParams.prefetch = true;
+
+    WT_CURSOR* prefetchCursor = nullptr;
+    {
+        WiredTigerCursor cursor(prefetchParams, uri, *session);
+        prefetchCursor = cursor.get();
+    }
+    ASSERT_EQ(session->cachedCursors(), 1);
+
+    {
+        // A normal cursor must miss the cached prefetching cursor.
+        WiredTigerCursor cursor(normalParams, uri, *session);
+        ASSERT_NE(cursor.get(), prefetchCursor);
+        ASSERT_EQ(session->cachedCursors(), 1);
+    }
+    ASSERT_EQ(session->cachedCursors(), 2);
+
+    {
+        // Positive control: the prefetching cursor is cached and is reused for a matching request.
+        WiredTigerCursor cursor(prefetchParams, uri, *session);
+        ASSERT_EQ(cursor.get(), prefetchCursor);
+        ASSERT_EQ(session->cachedCursors(), 1);
+    }
+    ASSERT_EQ(session->cachedCursors(), 2);
 }
 
 }  // namespace mongo

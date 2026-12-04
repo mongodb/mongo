@@ -194,9 +194,11 @@ void BM_SDIAdvance(benchmark::State& state,
 void BM_SDIAdvanceKeyValueView(benchmark::State& state,
                                Direction direction,
                                Uniqueness uniqueness,
-                               size_t maxBatch) {
+                               size_t maxBatch,
+                               bool prefetch = false) {
 
     Fixture fix(uniqueness, direction, 100'000, KeyFormat::Long);
+    fix.cursor->setPrefetchingEnabled(prefetch);
 
     auto& ru = *shard_role_details::getRecoveryUnit(fix.opCtx.get());
     for (auto _ : state) {
@@ -210,11 +212,11 @@ void BM_SDIAdvanceKeyValueView(benchmark::State& state,
 };
 
 void BM_SDIAdvanceKeyValueViewForwardBatchSweep(benchmark::State& state) {
-    BM_SDIAdvanceKeyValueView(state, kForward, kNonUnique, state.range(0));
+    BM_SDIAdvanceKeyValueView(state, kForward, kNonUnique, state.range(0), state.range(1));
 }
 
 void BM_SDIAdvanceKeyValueViewForwardUniqueBatchSweep(benchmark::State& state) {
-    BM_SDIAdvanceKeyValueView(state, kForward, kUnique, state.range(0));
+    BM_SDIAdvanceKeyValueView(state, kForward, kUnique, state.range(0), state.range(1));
 }
 
 void BM_SDISeek(benchmark::State& state,
@@ -291,9 +293,9 @@ BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceForwardBatch1, kForward, kNo
 BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceForwardUniqueBatch1, kForward, kUnique, 1);
 BENCHMARK_CAPTURE(BM_SDIAdvanceKeyValueView, AdvanceBackwardBatch1, kBackward, kNonUnique, 1);
 BENCHMARK(BM_SDIAdvanceKeyValueViewForwardBatchSweep)
-    ->ArgName("maxBatch")
+    ->ArgNames({"maxBatch", "prefetch"})
     ->RangeMultiplier(2)
-    ->Range(2, 1000);
+    ->Ranges({{2, 1000}, {0, 1}});
 
 BENCHMARK_CAPTURE(BM_SDISeek, SeekForwardKey, kForward, kRecordId, kNonUnique);
 BENCHMARK_CAPTURE(BM_SDISeek, SeekForwardKeyAndLoc, kForward, kRecordIdAndKey, kNonUnique);

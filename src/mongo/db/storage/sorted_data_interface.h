@@ -505,6 +505,14 @@ public:
         virtual void setSaveStorageCursorOnDetachFromOperationContext(bool) = 0;
 
         /**
+         * Enables or disables storage engine prefetching for this cursor. May be called at any
+         * time, but is cheapest before the first call to next() or a seek, because an engine may
+         * need to reopen its underlying cursor and reposition it. Engines without prefetch support
+         * ignore it.
+         */
+        virtual void setPrefetchingEnabled(bool enabled) {}
+
+        /**
          * Returns true if the record id can be extracted from the unique index key string.
          *
          * Unique indexes created prior to 4.2 may contain key strings that do not have
