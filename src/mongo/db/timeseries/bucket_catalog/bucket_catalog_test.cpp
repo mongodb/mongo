@@ -16,6 +16,8 @@
 #include "mongo/db/timeseries/bucket_catalog/bucket_metadata.h"
 #include "mongo/db/timeseries/bucket_catalog/execution_stats.h"
 #include "mongo/db/timeseries/bucket_compression.h"
+#include "mongo/db/timeseries/storage/partitioned_bucket_id.h"
+#include "mongo/db/timeseries/storage/time_partition.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/db/timeseries/timeseries_test_fixture.h"
 #include "mongo/stdx/thread.h"
@@ -5351,6 +5353,246 @@ TEST_F(
 
     // Reset _storageCacheSizeBytes back to a representative value.
     _storageCacheSizeBytes = kDefaultStorageCacheSizeBytes;
+}
+
+TEST_F(BucketCatalogTest, StageInsertBatchIntoEligibleMetaSortedBucketSameWindow) {
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    const std::vector<BSONObj> measurements{
+        BSON(_timeField << windowStart << _metaField << _metaValue << "v" << 1),
+        BSON(_timeField << (windowStart + Minutes{10}) << _metaField << _metaValue << "v" << 2),
+        BSON(_timeField << (windowStart + Minutes{59}) << _metaField << _metaValue << "v" << 3),
+    };
+
+    std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+    auto batchedInsertContexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                                            _uuid1,
+                                                            tsOptions,
+                                                            measurements,
+                                                            /*startIndex=*/0,
+                                                            measurements.size(),
+                                                            /*indices=*/{},
+                                                            errorsAndIndices);
+    ASSERT_TRUE(errorsAndIndices.empty());
+    ASSERT_EQ(batchedInsertContexts.size(), 1U);
+
+    auto& batch = batchedInsertContexts[0];
+    const auto [timePartition, timeIndex] = storage::getTimePartitionAndIndex(windowStart);
+    const PartitionedId partitionedId(
+        _uuid1,
+        storage::PartitionedBucketId(timePartition, batch.key.signature(), timeIndex, 0),
+        batch.key.signature());
+    MetaSortedBucket bucket(_bucketCatalog->trackingContexts,
+                            partitionedId,
+                            batch.key,
+                            tsOptions.getTimeField(),
+                            windowStart,
+                            _bucketCatalog->bucketStateRegistry);
+
+    size_t curPosition = 0;
+    auto writeBatch = internal::stageInsertBatchIntoEligibleBucket(*_bucketCatalog,
+                                                                   _opCtx->getOpID(),
+                                                                   _getCollator(_ns1),
+                                                                   batch,
+                                                                   WithLock::withoutLock(),
+                                                                   _storageCacheSizeBytes,
+                                                                   bucket,
+                                                                   curPosition);
+
+    ASSERT_TRUE(writeBatch);
+    EXPECT_EQ(writeBatch->partitionedId, partitionedId);
+    EXPECT_EQ(curPosition, measurements.size());
+    EXPECT_EQ(bucket.numMeasurements, measurements.size());
+    EXPECT_EQ(writeBatch->measurements.size(), measurements.size());
+    EXPECT_EQ(bucket.rolloverReason, RolloverReason::kNone);
+}
+
+TEST_F(BucketCatalogTest, StageInsertBatchIntoEligibleMetaSortedBucketFixedWindowRollover) {
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    const Date_t window10Start = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    // 10:59 and 11:00 are only 1 minute apart, but cross the fixed 1-hour window boundary.
+    const Date_t beforeBoundary = window10Start + Minutes{59};
+    const Date_t afterBoundary = window10Start + Hours{1};
+    const std::vector<BSONObj> forwardMeasurements{
+        BSON(_timeField << beforeBoundary << _metaField << _metaValue << "v" << 1),
+        BSON(_timeField << afterBoundary << _metaField << _metaValue << "v" << 2),
+    };
+
+    std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+    auto forwardContexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                                      _uuid1,
+                                                      tsOptions,
+                                                      forwardMeasurements,
+                                                      /*startIndex=*/0,
+                                                      forwardMeasurements.size(),
+                                                      /*indices=*/{},
+                                                      errorsAndIndices);
+    ASSERT_TRUE(errorsAndIndices.empty());
+    ASSERT_EQ(forwardContexts.size(), 1U);
+
+    auto& forwardBatch = forwardContexts[0];
+    const auto [timePartition, timeIndex] = storage::getTimePartitionAndIndex(beforeBoundary);
+    const PartitionedId partitionedId(
+        _uuid1,
+        storage::PartitionedBucketId(timePartition, forwardBatch.key.signature(), timeIndex, 0),
+        forwardBatch.key.signature());
+    MetaSortedBucket bucket(_bucketCatalog->trackingContexts,
+                            partitionedId,
+                            forwardBatch.key,
+                            tsOptions.getTimeField(),
+                            window10Start,
+                            _bucketCatalog->bucketStateRegistry);
+
+    size_t curPosition = 0;
+    auto writeBatch = internal::stageInsertBatchIntoEligibleBucket(*_bucketCatalog,
+                                                                   _opCtx->getOpID(),
+                                                                   _getCollator(_ns1),
+                                                                   forwardBatch,
+                                                                   WithLock::withoutLock(),
+                                                                   _storageCacheSizeBytes,
+                                                                   bucket,
+                                                                   curPosition);
+
+    ASSERT_TRUE(writeBatch);
+    EXPECT_EQ(curPosition, 1U);
+    EXPECT_EQ(bucket.numMeasurements, 1U);
+    EXPECT_EQ(writeBatch->measurements.size(), 1U);
+    EXPECT_EQ(bucket.rolloverReason, RolloverReason::kTimeForward);
+
+    // A measurement in an earlier window should trigger kTimeBackward without staging anything.
+    bucket.rolloverReason = RolloverReason::kNone;
+    const Date_t earlierWindow = window10Start - Minutes{1};
+    const std::vector<BSONObj> backwardMeasurements{
+        BSON(_timeField << earlierWindow << _metaField << _metaValue << "v" << 3),
+    };
+    auto backwardContexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                                       _uuid1,
+                                                       tsOptions,
+                                                       backwardMeasurements,
+                                                       /*startIndex=*/0,
+                                                       backwardMeasurements.size(),
+                                                       /*indices=*/{},
+                                                       errorsAndIndices);
+    ASSERT_TRUE(errorsAndIndices.empty());
+    ASSERT_EQ(backwardContexts.size(), 1U);
+
+    size_t backwardPosition = 0;
+    auto backwardWriteBatch = internal::stageInsertBatchIntoEligibleBucket(*_bucketCatalog,
+                                                                           _opCtx->getOpID(),
+                                                                           _getCollator(_ns1),
+                                                                           backwardContexts[0],
+                                                                           WithLock::withoutLock(),
+                                                                           _storageCacheSizeBytes,
+                                                                           bucket,
+                                                                           backwardPosition);
+
+    EXPECT_FALSE(backwardWriteBatch);
+    EXPECT_EQ(backwardPosition, 0U);
+    EXPECT_EQ(bucket.numMeasurements, 1U);
+    EXPECT_EQ(bucket.rolloverReason, RolloverReason::kTimeBackward);
+}
+
+TEST_F(BucketCatalogTest, StageInsertBatchIntoEligibleMetaSortedBucketNonTimeRollover) {
+    const auto tsOptions = _getTimeseriesOptions(_ns1);
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    const auto [timePartition, timeIndex] = storage::getTimePartitionAndIndex(windowStart);
+
+    // Schema change within the same window triggers kSchemaChange.
+    {
+        const std::vector<BSONObj> measurements{
+            BSON(_timeField << windowStart << _metaField << _metaValue << "v" << 1),
+            BSON(_timeField << windowStart << _metaField << _metaValue << "v" << 2),
+            BSON(_timeField << windowStart << _metaField << _metaValue << "v" << "str"),
+        };
+        std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+        auto contexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                                   _uuid1,
+                                                   tsOptions,
+                                                   measurements,
+                                                   /*startIndex=*/0,
+                                                   measurements.size(),
+                                                   /*indices=*/{},
+                                                   errorsAndIndices);
+        ASSERT_TRUE(errorsAndIndices.empty());
+        ASSERT_EQ(contexts.size(), 1U);
+
+        auto& batch = contexts[0];
+        const PartitionedId partitionedId(
+            _uuid1,
+            storage::PartitionedBucketId(timePartition, batch.key.signature(), timeIndex, 0),
+            batch.key.signature());
+        MetaSortedBucket bucket(_bucketCatalog->trackingContexts,
+                                partitionedId,
+                                batch.key,
+                                tsOptions.getTimeField(),
+                                windowStart,
+                                _bucketCatalog->bucketStateRegistry);
+
+        size_t curPosition = 0;
+        auto writeBatch = internal::stageInsertBatchIntoEligibleBucket(*_bucketCatalog,
+                                                                       _opCtx->getOpID(),
+                                                                       _getCollator(_ns1),
+                                                                       batch,
+                                                                       WithLock::withoutLock(),
+                                                                       _storageCacheSizeBytes,
+                                                                       bucket,
+                                                                       curPosition);
+
+        ASSERT_TRUE(writeBatch);
+        EXPECT_EQ(curPosition, 2U);
+        EXPECT_EQ(bucket.numMeasurements, 2U);
+        EXPECT_EQ(bucket.rolloverReason, RolloverReason::kSchemaChange);
+    }
+
+    // Exceeding gTimeseriesBucketMaxCount within the same window triggers kCount.
+    {
+        const size_t maxCount = static_cast<size_t>(gTimeseriesBucketMaxCount);
+        std::vector<BSONObj> measurements;
+        measurements.reserve(maxCount + 1);
+        for (size_t i = 0; i < maxCount + 1; ++i) {
+            measurements.push_back(
+                BSON(_timeField << windowStart << _metaField << _metaValue << "v" << 1));
+        }
+
+        std::vector<WriteStageErrorAndIndex> errorsAndIndices;
+        auto contexts = buildBatchedInsertContexts(*_bucketCatalog,
+                                                   _uuid1,
+                                                   tsOptions,
+                                                   measurements,
+                                                   /*startIndex=*/0,
+                                                   measurements.size(),
+                                                   /*indices=*/{},
+                                                   errorsAndIndices);
+        ASSERT_TRUE(errorsAndIndices.empty());
+        ASSERT_EQ(contexts.size(), 1U);
+
+        auto& batch = contexts[0];
+        const PartitionedId partitionedId(
+            _uuid1,
+            storage::PartitionedBucketId(timePartition, batch.key.signature(), timeIndex, 1),
+            batch.key.signature());
+        MetaSortedBucket bucket(_bucketCatalog->trackingContexts,
+                                partitionedId,
+                                batch.key,
+                                tsOptions.getTimeField(),
+                                windowStart,
+                                _bucketCatalog->bucketStateRegistry);
+
+        size_t curPosition = 0;
+        auto writeBatch = internal::stageInsertBatchIntoEligibleBucket(*_bucketCatalog,
+                                                                       _opCtx->getOpID(),
+                                                                       _getCollator(_ns1),
+                                                                       batch,
+                                                                       WithLock::withoutLock(),
+                                                                       _storageCacheSizeBytes,
+                                                                       bucket,
+                                                                       curPosition);
+
+        ASSERT_TRUE(writeBatch);
+        EXPECT_EQ(curPosition, maxCount);
+        EXPECT_EQ(bucket.numMeasurements, maxCount);
+        EXPECT_EQ(bucket.rolloverReason, RolloverReason::kCount);
+    }
 }
 
 TEST_F(BucketCatalogTest, PrepareInsertsToBucketsSimpleOneFullBucket) {

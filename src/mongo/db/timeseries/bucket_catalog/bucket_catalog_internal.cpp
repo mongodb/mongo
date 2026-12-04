@@ -19,6 +19,7 @@
 #include "mongo/db/timeseries/bucket_catalog/flat_bson.h"
 #include "mongo/db/timeseries/bucket_catalog/rollover.h"
 #include "mongo/db/timeseries/bucket_compression_failure.h"
+#include "mongo/db/timeseries/storage/time_partition.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/db/timeseries/timeseries_index_schema_conversion_functions.h"
 #include "mongo/db/timeseries/timeseries_options.h"
@@ -1204,6 +1205,87 @@ RolloverReason determineRolloverReason(const BSONObj& doc,
     return RolloverReason::kNone;
 }
 
+RolloverReason determineRolloverReason(const BSONObj& doc,
+                                       const TimeseriesOptions& timeseriesOptions,
+                                       const int64_t numberOfActiveBuckets,
+                                       const Sizes& sizesToBeAdded,
+                                       const Date_t& time,
+                                       const uint64_t storageCacheSizeBytes,
+                                       const StringDataComparator* comparator,
+                                       MetaSortedBucket& bucket,
+                                       ExecutionStatsController& stats) {
+    // Note: These are a series of sequential checks that determine whether we need to rollover,
+    // it is important that checks only return if they determine that a rollover is necessary.
+    // If a check cannot determine that a rollover is necessary it must fall through to the next
+    // without returning RolloverReason::kNone until the end of the function.  This was the cause
+    // of a previous issue where skipping size-based rollover due to large bucket measurements
+    // would also bypass all remaining checks, causing mixed schema data to erroneously be
+    // added to buckets.
+
+    // Check rollover based on fixed time-partition window
+    const auto [timePartition, timeIndex] = storage::getTimePartitionAndIndex(time);
+    const std::pair<uint32_t, uint32_t> measurementWindow{timePartition, timeIndex};
+    const std::pair<uint32_t, uint32_t> bucketWindow{bucket.partitionedId.id.getTimePartition(),
+                                                     bucket.partitionedId.id.getTimeIndex()};
+    if (measurementWindow > bucketWindow) {
+        return RolloverReason::kTimeForward;
+    }
+    if (measurementWindow < bucketWindow) {
+        return RolloverReason::kTimeBackward;
+    }
+
+    // Check rollover based on measurement count
+    if (bucket.numMeasurements == static_cast<std::uint64_t>(gTimeseriesBucketMaxCount)) {
+        return RolloverReason::kCount;
+    }
+
+    // In scenarios where we have a high cardinality workload and face increased cache pressure
+    // we will decrease the size of buckets before we close them.
+    auto [effectiveMaxSize, cacheDerivedBucketMaxSize] =
+        getCacheDerivedBucketMaxSize(storageCacheSizeBytes, numberOfActiveBuckets);
+
+    // We restrict the ceiling of the bucket max size under cache pressure.
+    // This is based on server parameters 'timeSeriesBucketMaxSize' and 'timeSeriesBucketMinCount'.
+    int32_t absoluteMaxSize =
+        std::min(Bucket::kLargeMeasurementsMaxBucketSize, cacheDerivedBucketMaxSize);
+    if (bucket.size + sizesToBeAdded.total() > effectiveMaxSize) {
+        bool keepBucketOpenForLargeMeasurements =
+            bucket.numMeasurements < static_cast<std::uint64_t>(gTimeseriesBucketMinCount);
+        if (keepBucketOpenForLargeMeasurements) {
+            if (bucket.size + sizesToBeAdded.total() > absoluteMaxSize) {
+                if (absoluteMaxSize != Bucket::kLargeMeasurementsMaxBucketSize) {
+                    return RolloverReason::kCachePressure;
+                }
+                return RolloverReason::kSize;
+            }
+
+            // There's enough space to add this measurement and we're still below the large
+            // measurement threshold.
+            if (!bucket.keptOpenDueToLargeMeasurements) {
+                // Only increment this metric once per bucket.
+                bucket.keptOpenDueToLargeMeasurements = true;
+                stats.incNumBucketsKeptOpenDueToLargeMeasurements();
+            }
+
+            // Fall through to remaining checks
+        } else {
+            if (effectiveMaxSize == gTimeseriesBucketMaxSize) {
+                return RolloverReason::kSize;
+            }
+            return RolloverReason::kCachePressure;
+        }
+    }
+
+    // If we are inserting data of a different type, we need to rollover to prevent
+    // creating a bucket with mixed schema data.
+    if (schemaIncompatible(bucket, doc, timeseriesOptions.getMetaField(), comparator)) {
+        return RolloverReason::kSchemaChange;
+    }
+
+    // No rollover
+    return RolloverReason::kNone;
+}
+
 ExecutionStatsController getOrInitializeExecutionStats(BucketCatalog& catalog,
                                                        const UUID& collectionUUID) {
     std::lock_guard catalogLock{catalog.mutex};
@@ -1366,7 +1448,76 @@ std::shared_ptr<WriteBatch> stageInsertBatchIntoEligibleBucket(
                                        isNewlyOpenedBucket,
                                        newFieldNamesToBeInserted,
                                        bucket,
-                                       writeBatch);
+                                       *writeBatch);
+    }
+
+    return writeBatch;
+}
+
+std::shared_ptr<MetaSortedWriteBatch> stageInsertBatchIntoEligibleBucket(
+    BucketCatalog& catalog,
+    const OperationId opId,
+    const StringDataComparator* comparator,
+    BatchedInsertContext& batch,
+    WithLock stripeLock,
+    const uint64_t storageCacheSizeBytes,
+    MetaSortedBucket& bucket,
+    size_t& currentPosition) {
+    const bool forceRollover = timeseriesForceStagingRecheckRollover.shouldFail();
+    std::shared_ptr<MetaSortedWriteBatch> writeBatch;
+    invariant(currentPosition < batch.measurementsTimesAndIndices.size());
+    for (; currentPosition < batch.measurementsTimesAndIndices.size(); ++currentPosition) {
+        auto& [measurement, date, index] = batch.measurementsTimesAndIndices[currentPosition];
+
+        bool isNewlyOpenedBucket = (bucket.size == 0);
+        Bucket::NewFieldNames newFieldNamesToBeInserted;
+        Sizes sizesToBeAdded;
+        calculateBucketFieldsAndSizeChange(catalog.trackingContexts,
+                                           bucket,
+                                           measurement,
+                                           batch.options.getMetaField(),
+                                           newFieldNamesToBeInserted,
+                                           sizesToBeAdded);
+
+        if (!isNewlyOpenedBucket) {
+            auto reason =
+                determineRolloverReason(measurement,
+                                        batch.options,
+                                        catalog.globalExecutionStats.numActiveBuckets.loadRelaxed(),
+                                        sizesToBeAdded,
+                                        date,
+                                        storageCacheSizeBytes,
+                                        comparator,
+                                        bucket,
+                                        batch.stats);
+            if (reason != RolloverReason::kNone) {
+                // We cannot insert this measurement without rolling over the bucket.
+                // Mark the bucket's RolloverAction so this bucket won't be eligible for staging the
+                // next measurement.
+                bucket.rolloverReason = reason;
+                return writeBatch;
+            }
+            if (MONGO_unlikely(forceRollover)) {
+                bucket.rolloverReason = RolloverReason::kCount;
+                return writeBatch;
+            }
+        }
+
+        if (!writeBatch) {
+            writeBatch = activeBatch(catalog.trackingContexts, bucket, opId, batch.stats);
+        }
+        addMeasurementToBatchAndBucket(catalog,
+                                       measurement,
+                                       index,
+                                       opId,
+                                       batch.options,
+                                       batch.stripeNumber,
+                                       comparator,
+                                       sizesToBeAdded,
+                                       isNewlyOpenedBucket,
+                                       newFieldNamesToBeInserted,
+                                       bucket,
+                                       *writeBatch);
     }
 
     return writeBatch;
@@ -1383,11 +1534,11 @@ void addMeasurementToBatchAndBucket(BucketCatalog& catalog,
                                     const bool isNewlyOpenedBucket,
                                     const Bucket::NewFieldNames& newFieldNamesToBeInserted,
                                     Bucket& bucket,
-                                    std::shared_ptr<WriteBatch>& writeBatch) {
-    writeBatch->measurements.push_back(measurement);
-    writeBatch->userBatchIndices.push_back(index);
+                                    WriteBatch& writeBatch) {
+    writeBatch.measurements.push_back(measurement);
+    writeBatch.userBatchIndices.push_back(index);
     for (auto&& field : newFieldNamesToBeInserted) {
-        writeBatch->newFieldNamesToBeInserted[field] = field.hash();
+        writeBatch.newFieldNamesToBeInserted[field] = field.hash();
         bucket.uncommittedFieldNames.emplace(tracking::StringMapHashedKey{
             getTrackingContext(catalog.trackingContexts, TrackingScope::kOpenBucketsById),
             field.key(),
@@ -1395,7 +1546,7 @@ void addMeasurementToBatchAndBucket(BucketCatalog& catalog,
     }
 
     bucket.numMeasurements++;
-    writeBatch->sizes.uncommittedMeasurementEstimate +=
+    writeBatch.sizes.uncommittedMeasurementEstimate +=
         sizesToBeAdded.uncommittedMeasurementEstimate;
     bucket.size +=
         sizesToBeAdded.uncommittedVerifiedSize + sizesToBeAdded.uncommittedMeasurementEstimate;

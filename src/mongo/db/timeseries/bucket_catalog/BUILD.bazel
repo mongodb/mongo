@@ -43,6 +43,7 @@ mongo_cc_library(
         "//src/mongo/db/timeseries:timeseries_options",
         "//src/mongo/db/timeseries/storage:partitioned_bucket_id",
         "//src/mongo/db/timeseries/storage:partitioned_bucket_id_allocator",
+        "//src/mongo/db/timeseries/storage:time_partition",
     ],
 )
 
@@ -83,6 +84,8 @@ mongo_cc_unit_test(
         "//src/mongo/db/timeseries:timeseries_metadata",
         "//src/mongo/db/timeseries:timeseries_options",
         "//src/mongo/db/timeseries:timeseries_test_fixture",
+        "//src/mongo/db/timeseries/storage:partitioned_bucket_id",
+        "//src/mongo/db/timeseries/storage:time_partition",
         "//src/mongo/s:common_s",
     ],
 )

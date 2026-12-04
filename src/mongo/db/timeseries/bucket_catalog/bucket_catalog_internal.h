@@ -345,6 +345,21 @@ RolloverReason determineRolloverReason(const BSONObj& doc,
                                        ExecutionStatsController& stats);
 
 /**
+ * Determines if and why meta-sorted 'bucket' needs to be rolled over to accommodate 'doc'.
+ * Currently this is using fixed time-partition windows derived from the measurement timestamp.
+ */
+[[MONGO_MOD_PARENT_PRIVATE]]
+RolloverReason determineRolloverReason(const BSONObj& doc,
+                                       const TimeseriesOptions& timeseriesOptions,
+                                       int64_t numberOfActiveBuckets,
+                                       const Sizes& sizesToBeAdded,
+                                       const Date_t& time,
+                                       uint64_t storageCacheSizeBytes,
+                                       const StringDataComparator* comparator,
+                                       MetaSortedBucket& bucket,
+                                       ExecutionStatsController& stats);
+
+/**
  * Updates the stats based on the RolloverReason.
  */
 void updateRolloverStats(ExecutionStatsController& stats, RolloverReason reason);
@@ -411,6 +426,16 @@ std::shared_ptr<WriteBatch> stageInsertBatchIntoEligibleBucket(
     uint64_t storageCacheSizeBytes,
     Bucket& eligibleBucket,
     size_t& currentPosition);
+[[MONGO_MOD_PARENT_PRIVATE]]
+std::shared_ptr<MetaSortedWriteBatch> stageInsertBatchIntoEligibleBucket(
+    BucketCatalog& catalog,
+    OperationId opId,
+    const StringDataComparator* comparator,
+    BatchedInsertContext& batch,
+    WithLock stripeLock,
+    uint64_t storageCacheSizeBytes,
+    MetaSortedBucket& eligibleBucket,
+    size_t& currentPosition);
 
 /**
  * Given a bucket 'bucket', a measurement 'doc', and the 'writeBatch', updates the 'writeBatch'
@@ -430,5 +455,5 @@ void addMeasurementToBatchAndBucket(BucketCatalog& catalog,
                                     bool isNewlyOpenedBucket,
                                     const Bucket::NewFieldNames& newFieldNamesToBeInserted,
                                     Bucket& bucket,
-                                    std::shared_ptr<WriteBatch>& writeBatch);
+                                    WriteBatch& writeBatch);
 }  // namespace mongo::timeseries::bucket_catalog::internal
