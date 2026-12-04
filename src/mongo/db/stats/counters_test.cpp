@@ -565,5 +565,17 @@ TEST(FastPathQueryCountersServerStatusTest, CountersAreExportedToServerStatus) {
     EXPECT_EQ(expressBase + 1, readServerStatusMetric("query.planning.fastPath.express"));
 }
 
+TEST(AuthCounterTest, ClusterIpSourceAllowlistRejectionsAreCounted) {
+    const auto getRejections = [] {
+        BSONObjBuilder bob;
+        authCounter.append(&bob);
+        return bob.obj()["clusterIpSourceAllowlistRejections"].numberLong();
+    };
+
+    const auto before = getRejections();
+    authCounter.incClusterIpSourceAllowlistRejection();
+    EXPECT_EQ(before + 1, getRejections());
+}
+
 }  // namespace
 }  // namespace mongo

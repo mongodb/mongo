@@ -31,6 +31,7 @@
 #include "mongo/db/service_context.h"
 #include "mongo/db/session/logical_session_id.h"
 #include "mongo/db/shard_role/ddl/list_collections_gen.h"
+#include "mongo/db/stats/counters.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/logv2/log.h"
@@ -257,6 +258,11 @@ Status AuthorizationSessionImpl::addAndAuthorizeUser(OperationContext* opCtx,
 
     auto restrictionStatus = user->validateRestrictions(opCtx);
     if (!restrictionStatus.isOK()) {
+        // Only __system carries the clusterIpSourceAllowlist restriction; other users' are not
+        // counted.
+        if (userName == internalSecurity.getUser()->get()->getName()) {
+            authCounter.incClusterIpSourceAllowlistRejection();
+        }
         LOGV2(20240,
               "Failed to acquire user because of unmet authentication restrictions",
               "user"_attr = userName,

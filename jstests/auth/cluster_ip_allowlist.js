@@ -31,6 +31,11 @@ function emitWarningAuthErrorIsExpected(authResult) {
     }
 }
 
+function getAllowlistRejections(db) {
+    return assert.commandWorked(db.runCommand({serverStatus: 1})).security.authentication
+        .clusterIpSourceAllowlistRejections;
+}
+
 function testIpAllowlistStartup(description, allowlistString, authResult) {
     print("Startup: " + description);
 
@@ -66,6 +71,8 @@ function testIpAllowlistRuntime(description, allowlistString, authResult) {
 
     assert(local.auth("__system", "foopdedoop"));
 
+    const rejectionsBefore = getAllowlistRejections(admin);
+
     print("Testing whether __system can login after set to: " + allowlistString);
     assert.commandWorked(
         admin.runCommand({setParameter: 1, "clusterIpSourceAllowlist": allowlistString.split(",")}),
@@ -85,6 +92,17 @@ function testIpAllowlistRuntime(description, allowlistString, authResult) {
         print("Authenticating with admin user since __system is barred");
         assert(admin.auth("admin", "admin"));
         authDB = admin;
+        assert.eq(
+            rejectionsBefore + 1,
+            getAllowlistRejections(admin),
+            "expected exactly one cluster allowlist rejection to be counted",
+        );
+    } else {
+        assert.eq(
+            rejectionsBefore,
+            getAllowlistRejections(admin),
+            "an accepted __system login must not be counted as a rejection",
+        );
     }
 
     print("Testing that __system can login after reset to null");
@@ -170,5 +188,42 @@ testIpAllowlist(
     "192.0.2.0/24",
     false,
 );
+
+function testNonSystemRestrictionsAreNotCounted() {
+    print("Testing that rejections of users with authenticationRestrictions are not counted");
+
+    const conn = MongoRunner.runMongod({auth: null, keyFile: "jstests/libs/key1"});
+    const admin = conn.getDB("admin");
+    assert.eq(true, conn.getDB("local").auth("__system", "foopdedoop"));
+
+    assert.commandWorked(
+        admin.runCommand({
+            createUser: "restrictedUser",
+            pwd: "pwd",
+            roles: [],
+            authenticationRestrictions: [{clientSource: ["192.0.2.1"]}],
+        }),
+    );
+
+    const rejectionsBefore = getAllowlistRejections(admin);
+
+    // A separate connection is required, as a connection may only authenticate once.
+    const restrictedConn = new Mongo(conn.host);
+    assert.eq(false, restrictedConn.getDB("admin").auth("restrictedUser", "pwd"));
+    restrictedConn.close();
+
+    // Confirm the login failed at restriction validation, not for an unrelated reason.
+    checkLog.containsJson(admin, 20240, {user: {user: "restrictedUser", db: "admin"}});
+
+    assert.eq(
+        rejectionsBefore,
+        getAllowlistRejections(admin),
+        "rejections of users with authenticationRestrictions must not be counted",
+    );
+
+    MongoRunner.stopMongod(conn);
+}
+
+testNonSystemRestrictionsAreNotCounted();
 
 testIpAllowlistRuntimeGarbage();

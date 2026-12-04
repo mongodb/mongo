@@ -373,6 +373,10 @@ void AuthCounter::incSaslSupportedMechanismsReceived() {
     _saslSupportedMechanismsReceived.fetchAndAddRelaxed(1);
 }
 
+void AuthCounter::incClusterIpSourceAllowlistRejection() {
+    _clusterIpSourceAllowlistRejections.fetchAndAddRelaxed(1);
+}
+
 void AuthCounter::incIngressAuthenticationCumulativeTime(long long micros) {
     _ingressAuthenticationCumulativeMicros.fetchAndAddRelaxed(micros);
 }
@@ -457,6 +461,8 @@ void AuthCounter::SuccessCounter::appendAsSubobj(BSONObjBuilder& bob,
 
 /**
  * authentication: {
+ *   "saslSupportedMechsReceived": ###,
+ *   "clusterIpSourceAllowlistRejections": ###,
  *   "mechanisms": {
  *     "SCRAM-SHA-256": {
  *       "ingress": {
@@ -476,6 +482,8 @@ void AuthCounter::SuccessCounter::appendAsSubobj(BSONObjBuilder& bob,
 void AuthCounter::append(BSONObjBuilder* b) {
     const auto ssmReceived = _saslSupportedMechanismsReceived.load();
     b->append("saslSupportedMechsReceived", ssmReceived);
+    const auto clusterIpSourceAllowlistRejections = _clusterIpSourceAllowlistRejections.load();
+    b->append("clusterIpSourceAllowlistRejections", clusterIpSourceAllowlistRejections);
 
     BSONObjBuilder mechsBuilder(b->subobjStart("mechanisms"));
 

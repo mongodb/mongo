@@ -199,6 +199,11 @@ public:
 
     void incSaslSupportedMechanismsReceived();
 
+    // Logins rejected by the clusterIpSourceAllowlist restriction, which applies only to the
+    // internal __system user. Counted after the credentials were accepted, so it measures
+    // "valid identity, disallowed source address".
+    void incClusterIpSourceAllowlistRejection();
+
     void incIngressAuthenticationCumulativeTime(long long micros);
 
     void incEgressAuthenticationCumulativeTime(long long micros);
@@ -228,6 +233,7 @@ private:
     using MechanismMap = std::map<std::string, MechanismData, std::less<>>;
 
     Atomic<long long> _saslSupportedMechanismsReceived;
+    Atomic<long long> _clusterIpSourceAllowlistRejections;
     Atomic<long long> _ingressAuthenticationCumulativeMicros;
     Atomic<long long> _egressAuthenticationCumulativeMicros;
     // Mechanism maps are initialized at startup to contain all possible mechanisms. Mechanisms not
