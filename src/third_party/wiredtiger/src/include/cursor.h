@@ -170,11 +170,14 @@ struct __wt_cursor_btree {
     WT_ITEM *row_key, _row_key;
 
     /*
-     * A set of keys returned by a batch read that can't reference on-page memory, e.g. keys that
-     * are prefix compressed. The count is measured in bytes rather than item count.
+     * Keys and values returned by a batch read that can't reference on-page memory, e.g. keys that
+     * are prefix compressed. The counts are the size of the WT_ITEM structures, measured in bytes
+     * rather than item count.
      */
     WT_ITEM *batch_keys;
     size_t batch_keys_allocated;
+    WT_ITEM *batch_values;
+    size_t batch_values_allocated;
 
     /*
      * It's relatively expensive to calculate the last record on a variable- length column-store

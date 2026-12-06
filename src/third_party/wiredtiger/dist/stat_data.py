@@ -587,7 +587,7 @@ conn_stats = [
     CursorStat('cursor_cache', 'cursor close calls that result in cache'),
     CursorStat('cursor_cached_count', 'cached cursor count', 'no_clear,no_scale'),
     CursorStat('cursor_create', 'cursor create calls'),
-    CursorStat('cursor_insert', 'cursor insert calls', '', 'otel_counter'),
+    CursorStat('cursor_insert', 'insert calls', '', 'otel_counter'),
     CursorStat('cursor_insert_bulk', 'cursor bulk loaded cursor insert calls'),
     CursorStat('cursor_insert_bytes', 'cursor insert key and value bytes', 'size'),
     CursorStat('cursor_modify', 'cursor modify calls'),
@@ -1514,8 +1514,8 @@ conn_dsrc_stats = [
     ##########################################
     # Layered table statistics
     ##########################################
-    LayeredStat('layered_curs_blind_remove_follower', 'Layered table cursor blind remove operations on a follower', otel_type='otel_counter'),
-    LayeredStat('layered_curs_blind_remove_ingest_deleted', 'Layered table cursor blind remove operations on a key already removed locally', otel_type='otel_counter'),
+    LayeredStat('layered_curs_blind_remove_follower', 'cursor blind remove operations on a follower', otel_type='otel_counter'),
+    LayeredStat('layered_curs_blind_remove_ingest_deleted', 'cursor blind remove operations on a key already removed locally', otel_type='otel_counter'),
     LayeredStat('layered_curs_insert', 'Layered table cursor insert operations'),
     LayeredStat('layered_curs_modify', 'Layered table cursor modify operations'),
     LayeredStat('layered_curs_next', 'Layered table cursor next operations'),

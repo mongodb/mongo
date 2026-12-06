@@ -50,17 +50,18 @@ class test_eviction13(wttest.WiredTigerTestCase):
         self.conn.reconfigure("cache_size=10GB")
         self.verifyUntilSuccess()
 
-        refill = self.get_stat(stat.conn.eviction_server_refill_time)
+        self.assertStatGreaterSoon(stat.conn.eviction_server_refill_time, 0)
+        self.assertStatGreaterSoon(stat.conn.eviction_server_refill_tree_walk_time, 0)
+
         tree_walk = self.get_stat(stat.conn.eviction_server_refill_tree_walk_time)
+        refill = self.get_stat(stat.conn.eviction_server_refill_time)
         handle_lock = self.get_stat(stat.conn.eviction_server_refill_handle_lock_time)
+        self.assertLessEqual(tree_walk + handle_lock, refill)
+
         slept = self.get_stat(stat.conn.eviction_server_slept_time)
         oldest_id = self.get_stat(stat.conn.eviction_server_oldest_id_time)
         # Idle passes keep adding pass time, so read it last.
         pass_time = self.get_stat(stat.conn.eviction_server_pass_time)
-
-        self.assertGreater(refill, 0)
-        self.assertGreater(tree_walk, 0)
-        self.assertLessEqual(tree_walk + handle_lock, refill)
         self.assertLessEqual(refill + slept + oldest_id, pass_time)
 
 

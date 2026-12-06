@@ -1,0 +1,36 @@
+cache: pages currently held in the cache
+perf: file system read latency histogram (bucket 6) - 100-249ms
+perf: file system read latency histogram (bucket 3) - 5-9ms
+perf: file system read latency histogram (bucket 2) - 2-4ms
+perf: file system read latency histogram (bucket 9) - 1000ms+
+perf: file system read latency histogram total (msecs)
+perf: file system read latency histogram (bucket 7) - 250-499ms
+perf: file system read latency histogram (bucket 8) - 500-999ms
+perf: file system read latency histogram (bucket 4) - 10-49ms
+perf: file system read latency histogram (bucket 1) - 0-1ms
+perf: file system read latency histogram (bucket 5) - 50-99ms
+cursor: insert calls
+disagg: step up ingest table drain keys with orphan removes skipped
+data-handle: connection data handles currently active
+cache: pages requested from the cache
+cache: evict page failures by eviction worker threads
+cache: pages read into cache
+disagg: oldest schema operation currently awaiting publish, age (secs)
+cache: evict page attempts by eviction worker threads
+layered: cursor blind remove operations on a follower
+cache: page evict failures by application threads
+disagg: schema operations currently awaiting publish
+disagg: oldest schema operation currently awaiting a checkpoint, age since publish (secs)
+cache: bytes written from cache
+cache: eviction calls to get a page found queue empty
+cache: bytes read into cache
+cache: eviction worker thread stable number
+cache: eviction empty score
+cache: tracked dirty bytes in the cache
+layered: cursor blind remove operations on a key already removed locally
+cache: bytes currently in the cache
+cache: eviction worker thread active
+cache: page evict attempts by application threads
+checkpoint: most recent time (msecs)
+cache: maximum bytes configured
+disagg: schema operations currently awaiting a checkpoint

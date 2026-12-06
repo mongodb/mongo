@@ -2170,6 +2170,23 @@ __wt_btcur_open(WT_CURSOR_BTREE *cbt)
 }
 
 /*
+ * __cursor_batch_items_free --
+ *     Free an array of batch items, and the buffers they own.
+ */
+static void
+__cursor_batch_items_free(WT_SESSION_IMPL *session, WT_ITEM **itemsp, size_t *allocatedp)
+{
+    if (*itemsp != NULL) {
+        WT_ASSERT(session, *allocatedp > 0);
+        for (size_t i = 0; i < *allocatedp / sizeof(WT_ITEM); i++)
+            __wt_buf_free(session, &(*itemsp)[i]);
+        __wt_free(session, *itemsp);
+        *allocatedp = 0;
+    } else
+        WT_ASSERT(session, *allocatedp == 0);
+}
+
+/*
  * __wt_btcur_free_cached_memory --
  *     Discard internal buffers held by this cursor.
  */
@@ -2183,15 +2200,8 @@ __wt_btcur_free_cached_memory(WT_CURSOR_BTREE *cbt)
     __wt_buf_free(session, &cbt->_modify_update.buf);
     __wt_buf_free(session, &cbt->_upd_value.buf);
 
-    if (cbt->batch_keys != NULL) {
-        WT_ASSERT(session, cbt->batch_keys_allocated > 0);
-        size_t nkeys = cbt->batch_keys_allocated / sizeof(WT_ITEM);
-        for (size_t i = 0; i < nkeys; i++)
-            __wt_buf_free(session, &cbt->batch_keys[i]);
-        __wt_free(session, cbt->batch_keys);
-        cbt->batch_keys_allocated = 0;
-    } else
-        WT_ASSERT(session, cbt->batch_keys_allocated == 0);
+    __cursor_batch_items_free(session, &cbt->batch_keys, &cbt->batch_keys_allocated);
+    __cursor_batch_items_free(session, &cbt->batch_values, &cbt->batch_values_allocated);
 }
 
 /*

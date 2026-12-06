@@ -5,11 +5,11 @@ This program provides an CLI interface to check and generate Evergreen configura
 """
 
 import argparse
-import glob
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 
 TEST_TYPES = ('make_check', 'csuite')
@@ -127,22 +127,15 @@ def get_make_check_dirs():
     # Make sure we are under the repo top level directory
     os.chdir(run('git rev-parse --show-toplevel'))
 
-    # Find all build folders. They can be identified by the presence of the `CMakeFiles` file.
-    ignore_build_folders = ""
-    for cmake_file in glob.glob('./**/CMakeFiles'):
-        ignore_build_folders += f" -not -path '{os.path.dirname(cmake_file)}/*'"
-
-    # Search keyword in CMakeLists.txt to identify directories that involve test configuration.
-    # Need to use subprocess 'shell=True' to get the expected shell command output.
-    # `{{}}`` is used here to print `{}` when using python f-strings.
-    cmd = f"find . -not -path './releases/*' {ignore_build_folders} -name CMakeLists.txt -exec grep -H -e '\\(add_test\\|define_c_test|define_test_variants\\)' {{}} \\; | cut -d: -f1 | cut -c3- | uniq"
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, shell=True)
-    mkfiles_with_tests = p.stdout.readlines()
-
-    # Need some string manipulation work here against the subprocess output.
-    # Cast elements to string, and strip the ending from the string to get directory names.
-    ending = '/CMakeLists.txt\n'
-    dirs_with_tests = [d.decode('utf-8')[:-len(ending)] for d in mkfiles_with_tests]
+    files = subprocess.check_output(['git', 'ls-tree', '-r', '-z', '--name-only', 'HEAD'])
+    test_pattern = re.compile(rb'add_test|define_c_test|define_test_variants')
+    dirs_with_tests = []
+    for filename in files.split(b'\0'):
+        path = Path(os.fsdecode(filename))
+        if path.name == 'CMakeLists.txt':
+            contents = path.read_bytes()
+            if test_pattern.search(contents):
+                dirs_with_tests.append(path.parent.as_posix())
     debug("dirs_with_tests: %s" % dirs_with_tests)
 
     # Remove directories in the skip list
