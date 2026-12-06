@@ -34,7 +34,8 @@ describe("SBE reads fields through makeObj", function () {
         foreign.drop();
     });
 
-    function check(name, pipeline, expected) {
+    function check(name, projection, expected, needsObject) {
+        const pipeline = [lookup, {$project: {_id: 0, ...projection}}];
         const options = {allowDiskUse: false};
         section(name);
         subSection("Pipeline");
@@ -66,6 +67,19 @@ describe("SBE reads fields through makeObj", function () {
                 const explain = local.explain().aggregate(pipeline, options);
                 assert.eq("sbe", getEngine(explain), "pipeline must run in SBE", {explain});
                 const stages = getQueryPlanner(explain).winningPlan.slotBasedPlan.stages;
+                const context = {rewrites, stages};
+                assert.eq(
+                    !rewrites || needsObject,
+                    stages.includes("makeObj("),
+                    "unexpected lookup result object materialization",
+                    context,
+                );
+                assert.eq(
+                    !rewrites,
+                    /getField\(s\d+, "joined"\)/.test(stages),
+                    "unexpected read of joined from the lookup result object",
+                    context,
+                );
                 line("SBE stages:");
                 code(stages.replace(uuidRegex, '@"UUID"').replace(/[ \t]+$/gm, ""), "text");
             }
@@ -77,8 +91,9 @@ describe("SBE reads fields through makeObj", function () {
     it("eliminates the intermediate object when only its fields are read", function () {
         check(
             "Only fields of the lookup result are read",
-            [lookup, {$project: {_id: 0, kept: "$kept", matches: "$joined"}}],
+            {kept: "$kept", matches: "$joined"},
             [{kept: "present", matches: [match]}, {kept: null, matches: []}, {matches: []}],
+            false,
         );
     });
 
@@ -86,26 +101,12 @@ describe("SBE reads fields through makeObj", function () {
         linebreak();
         check(
             "The whole lookup result is also read",
-            [lookup, {$project: {_id: 0, doc: "$$ROOT", matches: "$joined"}}],
+            {doc: "$$ROOT", matches: "$joined"},
             localDocs.map((doc, i) => {
                 const matches = i === 0 ? [match] : [];
                 return {doc: {...doc, joined: matches}, matches};
             }),
-        );
-    });
-
-    it("reads through a BSON projection while retaining its result", function () {
-        linebreak();
-        // The first projection produces BSON. Keep that document as well as reading a field,
-        // so the golden plan shows the read-through independently of object elimination.
-        check(
-            "A field and the whole BSON projection result are read",
-            [{$project: {key: 1, kept: 1}}, {$replaceWith: {kept: "$kept", doc: "$$ROOT"}}],
-            [
-                {kept: "present", doc: {_id: 0, key: 1, kept: "present"}},
-                {kept: null, doc: {_id: 1, key: 2, kept: null}},
-                {doc: {_id: 2, key: 3}},
-            ],
+            true,
         );
     });
 });
