@@ -36,6 +36,7 @@ groups:
         stability: development
         requirement_level: required
         brief: The UUID of the resharding operation.
+        examples: ["123e4567-e89b-42d3-a456-426614174000"]
 
   - id: reshard_collection_cmd.invocation.typed_run
     type: span

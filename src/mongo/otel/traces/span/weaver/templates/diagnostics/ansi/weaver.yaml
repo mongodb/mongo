@@ -1,0 +1,19 @@
+templates:
+  - template: errors.txt.j2
+    # Weaver's v1 schema warns when a span has neither attributes nor a parent.
+    # These spans intentionally have no attributes. Keep the exception scoped to
+    # this diagnostic and these registry entries until we move to a stable v2 schema.
+    filter: >-
+      map(select(
+        .diagnostic.severity != "Warning" or
+        ((try .error.FailToResolveDefinition.InvalidGroupMissingExtendsOrAttributes.group_id catch null) as $id
+         | [
+             "mongorpc",
+             "reshard_collection_cmd.invocation.typed_run",
+             "test_only.span1",
+             "test_only.span2",
+             "test_only.span3",
+             "test_only.span4"
+           ] | index($id) == null)
+      ))
+    application_mode: single

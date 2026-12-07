@@ -1,0 +1,6 @@
+{%- if ctx %}
+{{ "Diagnostic report" | ansi_bold | ansi_red }}:
+{% for item in ctx %}
+{{ item.diagnostic.ansi_message }}
+{%- endfor %}
+{%- endif %}

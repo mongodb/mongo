@@ -51,6 +51,8 @@ def main():
                 registry,
                 "--templates",
                 templates,
+                "--diagnostic-template",
+                os.path.join(templates, "diagnostics"),
                 args.out,
             ],
             check=False,
