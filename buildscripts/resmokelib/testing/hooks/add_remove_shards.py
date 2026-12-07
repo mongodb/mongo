@@ -240,6 +240,7 @@ class _AddRemoveShardThread(threading.Thread):
         self._prev_sharded_coll_state = None
         self._sharded_colls_unchanged_rounds = 0
 
+        self._thread_state = lifecycle_interface.HookThreadState()
         # Event set when the thread has been stopped using the 'stop()' method.
         self._is_stopped_evt = threading.Event()
         # Event set when the thread is not performing stepdowns.
@@ -304,6 +305,7 @@ class _AddRemoveShardThread(threading.Thread):
     def run(self):
         try:
             while True:
+                self._thread_state.mark_idle("waiting_for_action_permitted")
                 self._is_idle_evt.set()
 
                 permitted = self.__lifecycle.wait_for_action_permitted()
@@ -311,6 +313,7 @@ class _AddRemoveShardThread(threading.Thread):
                     break
 
                 self._is_idle_evt.clear()
+                self._thread_state.mark_running("add_remove_shard_cycle")
 
                 # Pick the shard to add/remove this round
                 shard_id, shard_host = self._pick_shard_to_add_remove()
@@ -367,11 +370,17 @@ class _AddRemoveShardThread(threading.Thread):
                 if self.__lifecycle.poll_for_idle_request():
                     self.__lifecycle.send_idle_acknowledgement()
 
-        except Exception:
+        except Exception as err:
             # Proactively log the exception when it happens so it will be
             # flushed immediately.
             self.logger.exception("Add/Remove Shard Thread threw exception")
-            # The event should be signaled whenever the thread is not performing stepdowns.
+            self._thread_state.mark_failed(err, "run_loop")
+            # The FSM runner may request idleness only after the worker has exited.
+            self.__lifecycle.send_idle_acknowledgement()
+        finally:
+            state, _phase = self._thread_state.describe()
+            if state != "failed":
+                self._thread_state.mark_stopped("run_loop_exited")
             self._is_idle_evt.set()
 
     def stop(self):
@@ -381,6 +390,7 @@ class _AddRemoveShardThread(threading.Thread):
         # Unpause to allow the thread to finish.
         self.resume()
         self.join()
+        self._thread_state.assert_healthy(self.is_alive(), "add/remove shard", allow_stopped=True)
 
     def pause(self):
         """Pause the thread."""
@@ -423,10 +433,7 @@ class _AddRemoveShardThread(threading.Thread):
             self.logger.exception("Hang analyzer failed during transition timeout.")
 
     def _check_thread(self):
-        if not self.is_alive():
-            msg = "The add/remove shard thread is not running."
-            self.logger.error(msg)
-            raise errors.ServerFailure(msg)
+        self._thread_state.assert_healthy(self.is_alive(), "add/remove shard")
 
     def _is_common_expected_move_error_code(self, code):
         """Errors common to moveCollection, moveRange, and movePrimary during shard draining."""

@@ -1,8 +1,10 @@
-"""Unit tests for the stall detection and index-inconsistency recovery logic in
+"""Unit tests for worker failures, stall detection, and index-inconsistency recovery in
 buildscripts/resmokelib/testing/hooks/add_remove_shards.py."""
 
 import logging
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -11,6 +13,7 @@ from pymongo import MongoClient
 from pymongo.collection import Collection
 from pymongo.database import Database
 
+from buildscripts.resmokelib import errors
 from buildscripts.resmokelib.testing.hooks import add_remove_shards
 from buildscripts.resmokelib.testing.hooks import lifecycle as lifecycle_interface
 
@@ -202,6 +205,61 @@ class TestIdleRequestReceivedMidDraining(unittest.TestCase):
             self.thread._transition_to_dedicated_or_remove_shard("shard-rs0")
 
         self.lifecycle.send_idle_acknowledgement.assert_called_once()
+
+
+class TestAddRemoveShardThreadFailure(unittest.TestCase):
+    def test_failure_is_reported_before_thread_exits(self):
+        lifecycle = mock.MagicMock(spec=lifecycle_interface.FlagBasedThreadLifecycle)
+        thread, _ = _make_thread(life_cycle=lifecycle)
+        failure = RuntimeError("shard transition failed")
+        thread._pick_shard_to_add_remove = mock.Mock(side_effect=failure)
+        thread.logger = mock.Mock()
+
+        thread.run()
+
+        # Acknowledging idleness can unblock the test before the worker has fully exited.
+        with mock.patch.object(thread, "is_alive", return_value=True):
+            with self.assertRaisesRegex(errors.ServerFailure, "shard transition failed") as raised:
+                thread.pause()
+        self.assertIs(raised.exception.__cause__, failure)
+
+    def test_failure_acknowledges_file_lifecycle_before_idle_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            action_files = lifecycle_interface.ActionFiles(
+                *(str(Path(directory) / name) for name in ("permitted", "idle_request", "idle_ack"))
+            )
+            lifecycle = lifecycle_interface.FileBasedThreadLifecycle(action_files)
+            thread, _ = _make_thread(life_cycle=lifecycle)
+            thread._pick_shard_to_add_remove = mock.Mock(side_effect=RuntimeError("worker failed"))
+            thread.logger = mock.Mock()
+            Path(action_files.permitted).touch()
+
+            thread.run()
+
+            Path(action_files.idle_request).touch()
+            self.assertTrue(Path(action_files.idle_ack).is_file())
+            self.assertFalse(Path(action_files.permitted).exists())
+            with self.assertRaisesRegex(errors.ServerFailure, "worker failed"):
+                thread.pause()
+
+    def test_stop_reports_worker_failure(self):
+        lifecycle = lifecycle_interface.FlagBasedThreadLifecycle()
+        thread, _ = _make_thread(life_cycle=lifecycle)
+        thread._pick_shard_to_add_remove = mock.Mock(side_effect=RuntimeError("worker failed"))
+        thread.logger = mock.Mock()
+        lifecycle.mark_test_started()
+        thread.start()
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+
+        with self.assertRaisesRegex(errors.ServerFailure, "worker failed"):
+            thread.stop()
+
+    def test_normal_stop_succeeds(self):
+        thread, _ = _make_thread()
+        thread.start()
+        thread.stop()
+        self.assertFalse(thread.is_alive())
 
 
 class TestCheckAndReshardIfIndexInconsistent(unittest.TestCase):
