@@ -254,6 +254,36 @@ private:
     int32_t _sizeCap;
 };
 
+struct CompactFirstState {
+    value::TagValueOwned value = value::TagValueOwned::nothing();
+};
+
+class CompactFirstHashAggAccumulator final : public TypedAggAccumulator<CompactFirstState> {
+public:
+    using TypedAggAccumulator::TypedAggAccumulator;
+
+    std::unique_ptr<AggAccumulator> clone() const final {
+        return std::make_unique<CompactFirstHashAggAccumulator>(_outSlot, _inputExpr->clone());
+    }
+
+    size_t estimateSize() const final {
+        return estimateSizeWithInput(sizeof(*this));
+    }
+
+protected:
+    void accumulateState(vm::ByteCode& bytecode,
+                         CompactFirstState& state,
+                         Interruptible* interruptible) const final;
+
+    value::TagValueMaybeOwned finalizeState(CompactFirstState& state) const final;
+
+    size_t stateHeapMemUsage(const CompactFirstState& state) const final;
+
+    std::string getDebugName() const final {
+        return "_compactFirst";
+    }
+};
+
 namespace size_estimator {
 inline size_t estimate(const std::unique_ptr<AggAccumulator>& accumulator) {
     return accumulator->estimateSize();

@@ -122,6 +122,27 @@ describe("Compact streaming aggregation", function () {
         compareWithHash({_id: "$a", ...accumulators});
     });
 
+    it("takes the first value of each cluster, including a missing one", function () {
+        const docs = [];
+        for (let a = 0; a < 8; ++a) {
+            for (let row = 0; row < 8; ++row) {
+                const doc = {a, b: 0, c: 0, d: row, v: row};
+                // Even clusters start without a payload, so their first value is null.
+                if (a % 2 === 1 || row > 0) {
+                    doc.payload = `cluster-${a}-row-${row}-owned-value`;
+                }
+                docs.push(doc);
+            }
+        }
+        assert.commandWorked(coll.insertMany(docs));
+        compareWithHash({
+            _id: "$a",
+            first: {$first: "$payload"},
+            missing: {$first: "$nope"},
+            total: {$sum: "$v"},
+        });
+    });
+
     it("falls back for a mix of supported and unsupported accumulators", function () {
         assert.commandWorked(
             coll.insertMany([

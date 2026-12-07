@@ -4,6 +4,7 @@
 #include "mongo/db/exec/sbe/stages/agg_accumulator.h"
 
 #include "mongo/db/exec/sbe/size_estimator.h"
+#include "mongo/db/exec/sbe/values/value_size.h"
 
 #include <cstdint>
 #include <memory>
@@ -89,6 +90,32 @@ value::TagValueMaybeOwned CompactCountHashAggAccumulatorPartial::finalizeState(
     uint64_t& count) const {
     auto [tag, val] = countResult(count);
     return vm::ByteCode::builtinDoubleDoublePartialSumFinalizeImpl(tag, val);
+}
+
+void CompactFirstHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
+                                                     CompactFirstState& state,
+                                                     Interruptible* interruptible) const {
+    if (state.value.tag() != value::TypeTags::Nothing) {
+        return;
+    }
+    auto input = runInput(bytecode, interruptible);
+    if (input.tag() == value::TypeTags::Nothing) {
+        state.value = value::TagValueOwned::null();
+        return;
+    }
+    state.value = input.moveToOwned();
+}
+
+value::TagValueMaybeOwned CompactFirstHashAggAccumulator::finalizeState(
+    CompactFirstState& state) const {
+    return value::TagValueMaybeOwned{std::move(state.value)};
+}
+
+size_t CompactFirstHashAggAccumulator::stateHeapMemUsage(const CompactFirstState& state) const {
+    constexpr size_t kInlineSize = sizeof(value::TypeTags) + sizeof(value::Value);
+    // The inline (tag, value) pair is already part of the group's buffer. Remove to only count
+    // the out of line payload.
+    return value::getApproximateSize(state.value.tag(), state.value.value()) - kInlineSize;
 }
 
 void CompactPushHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,

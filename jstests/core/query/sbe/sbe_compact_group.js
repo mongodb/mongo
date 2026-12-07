@@ -126,6 +126,20 @@ describe("$group with CompactHashAggStage", function () {
         runGroup([{$group: {_id: "$k", n: {$count: {}}, total: {$sum: "$x"}}}]);
     });
 
+    it("takes the first value of each group", function () {
+        runGroup([
+            {$sort: {_id: 1}},
+            {
+                $group: {
+                    _id: "$k",
+                    y: {$first: "$y"},
+                    missing: {$first: "$nope"},
+                    total: {$sum: "$x"},
+                },
+            },
+        ]);
+    });
+
     it("pushes values alongside a sum", function () {
         runGroup([
             {$group: {_id: "$k", ys: {$push: "$y"}, total: {$sum: "$y"}}},
