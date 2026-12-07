@@ -60,7 +60,9 @@ public:
      * Returns the double nearest to the accumulated sum.
      */
     double getDouble() const {
-        return std::isnan(_sum) ? _special : _sum;
+        // In most cases, _addend is 0 or too small to change _sum. _addend matters especially
+        // after large cancellations (e.g., 1 + 1e16 + (-1e16) leaves _sum == 0, _addend == 1).
+        return !std::isfinite(_sum) ? _special : _sum + _addend;
     }
 
     /**

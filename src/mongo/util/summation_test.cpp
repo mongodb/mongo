@@ -5,6 +5,7 @@
 
 #include "mongo/unittest/unittest.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -175,6 +176,32 @@ TEST(Summation, AddDoubles) {
     }
     ASSERT_EQUALS(sum.getDouble(), doubleValuesSum);
     ASSERT(straightSum != sum.getDouble());
+}
+
+TEST(Summation, AddDoublesWithLargeCancellation) {
+    DoubleDoubleSummation sum;
+    sum.addDouble(1);
+    sum.addDouble(1e16);
+    sum.addDouble(-1e16);
+    ASSERT_EQUALS(sum.getDouble(), 1.0);
+}
+
+TEST(Summation, AddDoublesWithLargeCancellationInAnyOrder) {
+    // Every insertion order must give the correctly rounded exact sum.
+    std::vector<double> values{0.001, -2.1, 3.3, 1, 1, -1e16, 1, 1e16};
+    Decimal128 reference;
+    for (auto x : values) {
+        reference = reference.add(Decimal128(x, Decimal128::kRoundTo34Digits));
+    }
+    const double expected = reference.toDouble();
+    std::sort(values.begin(), values.end());
+    do {
+        DoubleDoubleSummation permuted;
+        for (auto x : values) {
+            permuted.addDouble(x);
+        }
+        ASSERT_EQUALS(permuted.getDouble(), expected);
+    } while (std::next_permutation(values.begin(), values.end()));
 }
 
 TEST(Summation, ConvertInfinityToDecimal) {
