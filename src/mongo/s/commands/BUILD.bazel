@@ -272,6 +272,7 @@ mongo_cc_library(
         "//src/mongo/s/commands/query_cmd:populate_cursor",
         "//src/mongo/s/query/exec:cluster_cursor",
         "//src/mongo/s/query/planner:cluster_aggregate",
+        "//src/mongo/s/write_ops:wc_error",
         "//src/mongo/transport:message_compressor",
         "//src/mongo/transport:transport_layer_common",
     ] + select({

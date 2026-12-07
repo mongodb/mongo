@@ -20,6 +20,17 @@ enums:
             kFieldStats: "fieldStats"
             kCompoundNdv: "compoundNdv"
 
+structs:
+    AnalyzeCommandReply:
+        description: "Reply for the analyze command."
+        strict: false
+        is_command_reply: true
+        fields:
+            writeConcernError:
+                description: "Merged write concern error returned by targeted shards."
+                type: object_owned
+                optional: true
+
 commands:
     analyze:
         description: "Command to allow for manual update and creation of statistics."
@@ -34,7 +45,7 @@ commands:
                 - privilege:
                       resource_pattern: exact_namespace
                       action_type: analyze
-        reply_type: OkReply
+        reply_type: AnalyzeCommandReply
         fields:
             key:
                 description: >-

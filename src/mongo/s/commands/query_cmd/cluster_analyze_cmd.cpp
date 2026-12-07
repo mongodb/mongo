@@ -22,7 +22,9 @@
 #include "mongo/executor/remote_command_response.h"
 #include "mongo/rpc/get_status_from_command_result.h"
 #include "mongo/rpc/op_msg.h"
+#include "mongo/rpc/write_concern_error_detail.h"
 #include "mongo/s/async_requests_sender.h"
+#include "mongo/s/write_ops/wc_error.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/decorable.h"
 #include "mongo/util/str.h"
@@ -66,14 +68,14 @@ public:
             return request().getNamespace();
         }
 
-        void typedRun(OperationContext* opCtx) {
+        AnalyzeCommandReply typedRun(OperationContext* opCtx) {
             const NamespaceString& nss = ns();
 
             auto& cmd = request();
             setReadWriteConcern(opCtx, cmd, this);
 
             sharding::router::CollectionRouter router(opCtx, nss);
-            router.routeWithRoutingContext(
+            return router.routeWithRoutingContext(
                 Request::kCommandName, [&](OperationContext* opCtx, RoutingContext& routingCtx) {
                     auto shardResponses = scatterGatherVersionedTargetByRoutingTable(
                         opCtx,
@@ -87,13 +89,23 @@ public:
                         /*letParameters=*/boost::none,
                         /*runtimeConstants=*/boost::none);
 
+                    std::vector<ShardWCError> writeConcernErrors;
                     for (const auto& shardResult : shardResponses) {
                         const auto& shardResponse =
                             uassertStatusOK(std::move(shardResult.swResponse));
-
                         uassertStatusOK(shardResponse.status);
                         uassertStatusOK(getStatusFromCommandResult(shardResponse.data));
+
+                        if (auto wce = getWriteConcernErrorDetailFromBSONObj(shardResponse.data)) {
+                            writeConcernErrors.emplace_back(shardResult.shardId, *wce);
+                        }
                     }
+
+                    AnalyzeCommandReply reply;
+                    if (auto merged = mergeWriteConcernErrors(writeConcernErrors)) {
+                        reply.setWriteConcernError(merged->toBSON());
+                    }
+                    return reply;
                 });
         }
 
@@ -116,7 +128,7 @@ public:
         }
     };
 };
-MONGO_REGISTER_COMMAND(ClusterAnalyzeCmd).forRouter().testOnly();
+MONGO_REGISTER_COMMAND(ClusterAnalyzeCmd).forRouter();
 
 }  // namespace
 }  // namespace mongo

@@ -3,6 +3,9 @@ filters:
   - "*":
     approvers:
       - 10gen/query
+  - "analyze_sharded_routing.js":
+    approvers:
+      - 10gen/query-optimization-persistent-stats
   - "collmod_upgrade_to_constraint_sharded.js":
     approvers:
       - 10gen/query-execution

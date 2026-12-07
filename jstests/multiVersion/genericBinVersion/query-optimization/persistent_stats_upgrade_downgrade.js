@@ -139,6 +139,16 @@ for (const deployment of deployments) {
                 it("Should keep the other collections on every node", function () {
                     forEachNodeAndDb(this.adminConn, assertKeptCollsPresent);
                 });
+
+                it("Should reject analyze", function () {
+                    for (const db of this.dbs) {
+                        assert.commandFailedWithCode(
+                            db.runCommand({analyze: collName, statType: "sample"}),
+                            ErrorCodes.CommandNotSupported,
+                        );
+                    }
+                    forEachNodeAndDb(this.adminConn, assertNoSamplesColl);
+                });
             });
         });
     }
