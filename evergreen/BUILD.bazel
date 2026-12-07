@@ -111,6 +111,11 @@ sh_test(
 )
 
 sh_binary(
+    name = "materialize_ibm_test_install",
+    srcs = ["materialize_ibm_test_install.sh"],
+)
+
+sh_binary(
     name = "bazel_evergreen_shutils",
     srcs = ["bazel_evergreen_shutils.sh"],
 )
@@ -231,11 +236,6 @@ sh_binary(
 sh_binary(
     name = "do_watchdog_setup",
     srcs = ["do_watchdog_setup.sh"],
-)
-
-sh_binary(
-    name = "ibm_unit_tests",
-    srcs = ["ibm_unit_tests.sh"],
 )
 
 sh_binary(

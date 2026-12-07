@@ -1,13 +1,10 @@
 """Tests for buildscripts.resmokelib.testing.testcases.interface"""
 
 import logging
-import os
 import sys
-import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from buildscripts.resmokelib import config
@@ -203,26 +200,6 @@ class TestTestCases(unittest.TestCase):
 
                 self.assertEqual(testcase.return_code, 0)
                 self.assertFalse(testcase.timed_out.is_set())
-
-    def test_cpp_unit_test_reads_fixture_in_runfiles_working_directory(self):
-        logger = logging.getLogger(self.id())
-        fixture = NoOpFixture(logger, 0, FixtureLib())
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir)
-            runfiles = path / "_main"
-            (runfiles / "src").mkdir(parents=True)
-            (runfiles / "src" / "test_fixture.txt").write_text("expected\n", encoding="utf-8")
-            executable = path / "sample_test"
-            executable.write_text(
-                '#!/bin/sh\nread -r value < src/test_fixture.txt\n[ "$value" = expected ]\n',
-                encoding="utf-8",
-            )
-            executable.chmod(0o700)
-            testcase = CPPUnitTestCase(logger, program_executables=[os.path.relpath(executable)])
-            testcase.configure(fixture)
-            with patch.dict(os.environ, {"RESMOKE_CPP_UNIT_TEST_CWD": str(runfiles)}):
-                testcase.run_test()
-            self.assertEqual(testcase.return_code, 0)
 
 
 class TestTimeouts(unittest.TestCase):

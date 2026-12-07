@@ -217,16 +217,13 @@ foreign RBE execution platform. The concrete cross configs also set `MONGO_WASI_
 early `@py_host` bootstrap, before the wrapper hook has a chance to add its normal cross-RBE
 arguments.
 
-### Evergreen IBM builds
+### Evergreen PPC64LE builds
 
-The RHEL 8, 9, and 10 PPC64LE and s390x release and shared variants build server and test archives
-on same-release ARM64 distros. Native IBM tasks download and run dbtests, integration tests, unit
-tests, and Stitch Support tests without invoking Bazel. Release builds retain the fully local
+The RHEL 8.1, 9, and 10 PPC64LE release and shared variants use the same off-host build strategy as
+s390x. Their build-only task groups run on same-release ARM64 distros with the
+`linux-ppc64le-rhel*-cross-rbe-arm64` configs; dbtests, integration tests, unit tests, and
+server-version recording run on native PPC64LE hosts. Release builds retain the fully local
 execution and cache restrictions described above on the ARM64 compile host.
-
-The release crypt task builds the shared library on ARM64 and checks its exported symbols there
-without executing it. Native IBM tasks run the cross-built test executable against that exact
-library. Packaging and publishing wait for the native tests to pass.
 
 Native resmoke tasks consume a separate `venv-native` artifact produced by `create_venv`, so they do
 not fetch the ARM64 Python environment uploaded by the archive tasks. The shared variants publish

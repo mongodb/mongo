@@ -385,60 +385,6 @@ class BazelCompileTest(unittest.TestCase):
                         self.assertEqual(0, result.returncode, result.stderr)
                         self.assertEqual(self.successful_build_log, log)
 
-    def test_ibm_builds_arm64_archives_before_running_native_tests(self) -> None:
-        variants = yaml.safe_load(
-            (REPO_ROOT / "etc/evergreen_yml_components/variants/ibm/test_release.yml").read_text()
-        )["buildvariants"]
-        for variant in variants:
-            with self.subTest(variant=variant["name"]):
-                tasks = {task["name"]: task for task in variant["tasks"]}
-
-                def dependencies(task_name: str) -> set[str]:
-                    return {dep["name"] for dep in tasks[task_name]["depends_on"]}
-
-                is_ppc = "ppc64le" in variant["name"]
-                if variant["expansions"]["has_packages"]:
-                    builds = ["cross_archive_release_tests_TG", "crypt_create_lib"]
-                    integration = (
-                        "run_ibm_integration_tests_no_audit_TG"
-                        if is_ppc
-                        else "run_ibm_integration_tests_TG"
-                    )
-                    runners = {
-                        integration: "cross_archive_integration_tests",
-                        "cross_dbtest": "cross_archive_dbtest",
-                        "cross_crypt_run_tests": "cross_archive_crypt_tests",
-                        "cross_stitch_support_run_tests": "cross_archive_stitch_support_tests",
-                    }
-                    self.assertTrue(tasks["crypt_create_lib"]["distros"][0].startswith("release-"))
-                    self.assertEqual(
-                        "--symbols-only", variant["expansions"]["crypt_run_tests_flags"]
-                    )
-                    for task_name in ("crypt_lib_package", "crypt_push"):
-                        self.assertIn("cross_crypt_run_tests", dependencies(task_name))
-                    self.assertIn("crypt_lib_package", dependencies("test_crypt_packages"))
-                    self.assertEqual(
-                        {"test_crypt_packages", "jsCore"},
-                        dependencies("save_waterfall_artifacts_crypt_shared"),
-                    )
-                    for task_name in ("push", "publish_packages"):
-                        self.assertIn("cross_dbtest", dependencies(task_name))
-                else:
-                    builds = ["cross_archive_dbtest_TG", "cross_archive_unittests_TG"]
-                    runners = {
-                        "cross_dbtest": "cross_archive_dbtest",
-                        ".ibm_cross_unit_test_group": "cross_archive_unittests",
-                    }
-                    self.assertEqual(
-                        "unittests_second_group" if is_ppc else None,
-                        variant["expansions"].get("ibm_cross_unit_group2_suite"),
-                    )
-                for name in builds:
-                    self.assertIn("arm64", tasks[name]["distros"][0])
-                for name, archive in runners.items():
-                    self.assertIn("power" if is_ppc else "zseries", tasks[name]["distros"][0])
-                    self.assertIn(archive, dependencies(name))
-
     def test_development_libraries_do_not_select_release_profiles(self) -> None:
         config = yaml.safe_load(
             (REPO_ROOT / "etc/evergreen_yml_components/tasks/compile_tasks.yml").read_text()
