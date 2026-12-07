@@ -169,7 +169,11 @@ VARIANT_TASK_FACTOR_OVERRIDES = {
         {"task": "noPassthrough", "factor": 0.5}
     ],
     "enterprise-windows": [{"task": "noPassthrough", "factor": 0.5}],
-    "windows-debug-suggested": [{"task": "noPassthrough", "factor": 0.5}],
+    "windows-debug-suggested": [
+        {"task": "noPassthrough", "factor": 0.5},
+        # Leave CPU headroom by running one fixture on 8-vCPU workers.
+        {"task": r"^sharding_kill_stepdown_terminate_jscore_passthrough$", "factor": 0.125},
+    ],
     "windows": [{"task": "noPassthrough", "factor": 0.5}],
 }
 

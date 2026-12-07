@@ -1,6 +1,7 @@
 """Unit tests for the evergreen_resomke_job_count script."""
 
 import unittest
+from unittest.mock import patch
 
 import psutil
 
@@ -144,6 +145,25 @@ class DetermineJobsTest(unittest.TestCase):
 
         job_count_matching = under_test.determine_jobs(task, variant, distro, jobs_max=jobs_default)
         self.assertEqual(jobs_default, job_count_matching)
+
+    # Capture the production tables before the other tests replace them.
+    @patch.multiple(
+        under_test,
+        CPU_COUNT=8,
+        PLATFORM_MACHINE="AMD64",
+        SYS_PLATFORM="win32",
+        MACHINE_TASK_FACTOR_OVERRIDES=under_test.MACHINE_TASK_FACTOR_OVERRIDES,
+        PLATFORM_TASK_FACTOR_OVERRIDES=under_test.PLATFORM_TASK_FACTOR_OVERRIDES,
+        VARIANT_TASK_FACTOR_OVERRIDES=under_test.VARIANT_TASK_FACTOR_OVERRIDES,
+        GLOBAL_TASK_FACTOR_OVERRIDES=under_test.GLOBAL_TASK_FACTOR_OVERRIDES,
+    )
+    def test_windows_debug_sharding_kill_stepdown_uses_one_job(self) -> None:
+        variant = "windows-debug-suggested"
+        task_name = under_test.get_original_task_name(
+            "sharding_kill_stepdown_terminate_jscore_passthrough_2-windows", variant
+        )
+        jobs = under_test.determine_jobs(task_name, variant, "windows-2022-large", jobs_max=2)
+        self.assertEqual(1, jobs)
 
 
 if __name__ == "__main__":
