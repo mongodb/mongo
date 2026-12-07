@@ -28,7 +28,7 @@ $$RESULT=s20 env: {  }
 [4] extract_field_paths inputs[s16 = Get(a)/Id, s17 = Get(n)/Id] outputs[s18 = Get(a)/Traverse/Get(b)/Traverse/Get(c)/Id] 
 [3] project [s16 = getField(s15, "a"), s17 = getField(s15, "n")] 
 [3] project [s15 = makeObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0), idx = Set(1)], Open, NewObj, 0), s1, s14, s6)] 
-[3] hash_lookup_unwind inner s14 s6 
+[3] hash_lookup_unwind inner [s14 = result, s6 = arrayIndex] 
     outer s12 
         [3] project [s12 = arrayToSet(
             if (isArray(s4) ?: false) 

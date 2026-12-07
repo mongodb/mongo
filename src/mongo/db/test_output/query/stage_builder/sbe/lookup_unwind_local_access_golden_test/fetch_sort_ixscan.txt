@@ -5,7 +5,7 @@ Local access path: FETCH -> SORT -> IXSCAN
 
 ## HashJoin
 $$RESULT=s8 $$RESULT_CHANGES=open{joined=set(s16)} env: { s6 = {"n" : 1} }
-[5] hash_lookup_unwind inner s16 
+[5] hash_lookup_unwind inner [s16 = result] 
     outer s14 
         [5] project [s14 = arrayToSet(
             if (isArray(s10) ?: false) 

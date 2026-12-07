@@ -52,9 +52,9 @@ namespace mongo::sbe {
  * An optional 'indexSlot' can be provided to get the matching index (in addition to matching
  * document).
  *
- * Debug string representation:
+ * Debug string representation with both optional slots:
  *
- *   hash_lookup_unwind [inner|left] lookupStageOutputSlot collatorSlot? indexSlot?
+ *   hash_lookup_unwind <inner|left> [s1 = result, s2 = collator, s3 = arrayIndex]
  *     outer outerKeySlot outerStage
  *     inner innerKeySlot innerProject innerStage
  */

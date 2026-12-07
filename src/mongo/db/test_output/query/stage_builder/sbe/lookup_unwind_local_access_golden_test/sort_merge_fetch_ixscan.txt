@@ -5,7 +5,7 @@ Local access path: SORT_MERGE -> [FETCH -> IXSCAN, FETCH -> IXSCAN]
 
 ## HashJoin
 $$RESULT=s19 $$RESULT_CHANGES=open{joined=set(s27)} env: { s6 = {"n" : 1} }
-[7] hash_lookup_unwind inner s27 
+[7] hash_lookup_unwind inner [s27 = result] 
     outer s25 
         [7] project [s25 = arrayToSet(
             if (isArray(s20) ?: false) 

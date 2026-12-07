@@ -67,7 +67,7 @@ Slots: $$RESULT=s15 env: {  }
     else (s3 + s13) 
 ] 
 [4] extract_field_paths inputs[s3 = Get(a)/Id, s12 = Get(joined)/Id] outputs[s13 = Get(joined)/Traverse/Get(b)/Id] 
-[3] hash_lookup_unwind inner s12 
+[3] hash_lookup_unwind inner [s12 = result] 
     outer s10 
         [3] project [s10 = arrayToSet(
             if (isArray(s4) ?: false) 
@@ -136,7 +136,7 @@ Strategy: HashJoin
 Slots: $$RESULT=s10 env: {  }
 ```text
 [5] project [s10 = makeBsonObj(MakeObjSpec([lkey, joined = Add(0)], Closed, NewObj, 0), s1, s9)] 
-[4] hash_lookup_unwind inner s9 
+[4] hash_lookup_unwind inner [s9 = result] 
     outer s7 
         [4] project [s7 = arrayToSet(
             if (isArray(s3) ?: false) 
@@ -234,7 +234,7 @@ Slots: $$RESULT=s15 env: {  }
     else (s3 + s13) 
 ] 
 [4] extract_field_paths inputs[s3 = Get(a)/Id, s12 = Get(joined)/Id] outputs[s13 = Get(joined)/Traverse/Get(b)/Id] 
-[3] hash_lookup_unwind left s12 
+[3] hash_lookup_unwind left [s12 = result] 
     outer s10 
         [3] project [s10 = arrayToSet(
             if (isArray(s4) ?: false) 
@@ -307,7 +307,7 @@ Strategy: HashJoin
 Slots: $$RESULT=s10 env: {  }
 ```text
 [5] project [s10 = makeBsonObj(MakeObjSpec([lkey, joined = Add(0)], Closed, NewObj, 0), s1, s9)] 
-[4] hash_lookup_unwind left s9 
+[4] hash_lookup_unwind left [s9 = result] 
     outer s7 
         [4] project [s7 = arrayToSet(
             if (isArray(s3) ?: false) 
@@ -406,7 +406,7 @@ Slots: $$RESULT=s20 env: {  }
 [4] extract_field_paths inputs[s16 = Get(a)/Id, s17 = Get(joined)/Id] outputs[s18 = Get(joined)/Traverse/Get(b)/Id] 
 [3] project [s16 = getField(s15, "a"), s17 = getField(s15, "joined")] 
 [3] project [s15 = makeObj(MakeObjSpec([joined = Set(0), idx = Set(1)], Open, NewObj, 0), s1, s14, s6)] 
-[3] hash_lookup_unwind inner s14 s6 
+[3] hash_lookup_unwind inner [s14 = result, s6 = arrayIndex] 
     outer s12 
         [3] project [s12 = arrayToSet(
             if (isArray(s5) ?: false) 
@@ -479,7 +479,7 @@ Slots: $$RESULT=s13 env: {  }
 ```text
 [5] project [s13 = makeBsonObj(MakeObjSpec([lkey, joined], Closed, RetNothing, 0), s12)] 
 [4] project [s12 = makeObj(MakeObjSpec([joined = Set(0), idx = Set(1)], Open, NewObj, 0), s4, s11, s5)] 
-[4] hash_lookup_unwind inner s11 s5 
+[4] hash_lookup_unwind inner [s11 = result, s5 = arrayIndex] 
     outer s9 
         [4] project [s9 = arrayToSet(
             if (isArray(s3) ?: false) 
@@ -544,7 +544,7 @@ Strategy: HashJoin
 Slots: $$RESULT=s10 env: {  }
 ```text
 [3] project [s10 = makeBsonObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s9)] 
-[3] hash_lookup_unwind inner s9 
+[3] hash_lookup_unwind inner [s9 = result] 
     outer s7 
         [3] project [s7 = arrayToSet(
             if (isArray(s3) ?: false) 
@@ -615,7 +615,7 @@ Slots: $$RESULT=s12 env: {  }
 [4] filter {exists(s13)} 
 [3] project [s13 = getField(s12, "a")] 
 [3] project [s12 = makeObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s11)] 
-[3] hash_lookup_unwind inner s11 
+[3] hash_lookup_unwind inner [s11 = result] 
     outer s9 
         [3] project [s9 = arrayToSet(
             if (isArray(s4) ?: false) 
@@ -686,7 +686,7 @@ Slots: $$RESULT=s12 env: {  }
 [4] filter {traverseF(s13, lambda(l6.0) { exists(getField(move(l6.0), "b")) }, false)} 
 [3] project [s13 = getField(s12, "a")] 
 [3] project [s12 = makeObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s11)] 
-[3] hash_lookup_unwind inner s11 
+[3] hash_lookup_unwind inner [s11 = result] 
     outer s9 
         [3] project [s9 = arrayToSet(
             if (isArray(s4) ?: false) 
@@ -827,7 +827,7 @@ Slots: $$RESULT=s12 env: {  }
 [4] filter {(exists(s13) && traverseF(s13, lambda(l8.0) { traverseF(getField(move(l8.0), "b"), lambda(l9.0) { traverseF(getField(move(l9.0), "c"), lambda(l10.0) { ((move(l10.0) > 150L) ?: false) }, false) }, false) }, false))} 
 [3] project [s13 = getField(s12, "a")] 
 [3] project [s12 = makeObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s11)] 
-[3] hash_lookup_unwind inner s11 
+[3] hash_lookup_unwind inner [s11 = result] 
     outer s9 
         [3] project [s9 = arrayToSet(
             if (isArray(s4) ?: false) 
@@ -895,7 +895,7 @@ Strategy: HashJoin
 Slots: $$RESULT=s10 env: {  }
 ```text
 [3] project [s10 = makeBsonObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s9)] 
-[3] hash_lookup_unwind left s9 
+[3] hash_lookup_unwind left [s9 = result] 
     outer s7 
         [3] project [s7 = arrayToSet(
             if (isArray(s3) ?: false) 
@@ -970,7 +970,7 @@ Slots: $$RESULT=s12 env: {  }
 [4] filter {exists(s13)} 
 [3] project [s13 = getField(s12, "a")] 
 [3] project [s12 = makeObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s11)] 
-[3] hash_lookup_unwind left s11 
+[3] hash_lookup_unwind left [s11 = result] 
     outer s9 
         [3] project [s9 = arrayToSet(
             if (isArray(s4) ?: false) 
@@ -1044,7 +1044,7 @@ Slots: $$RESULT=s12 env: {  }
 [4] filter {traverseF(s13, lambda(l6.0) { exists(getField(move(l6.0), "b")) }, false)} 
 [3] project [s13 = getField(s12, "a")] 
 [3] project [s12 = makeObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s11)] 
-[3] hash_lookup_unwind left s11 
+[3] hash_lookup_unwind left [s11 = result] 
     outer s9 
         [3] project [s9 = arrayToSet(
             if (isArray(s4) ?: false) 
@@ -1116,7 +1116,7 @@ Slots: $$RESULT=s12 env: {  }
 [4] filter {traverseF(s13, lambda(l7.0) { traverseF(getField(move(l7.0), "b"), lambda(l8.0) { traverseF(getField(move(l8.0), "c"), lambda(l9.0) { ((move(l9.0) > 150L) ?: false) }, false) }, false) }, false)} 
 [3] project [s13 = getField(s12, "a")] 
 [3] project [s12 = makeObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s11)] 
-[3] hash_lookup_unwind left s11 
+[3] hash_lookup_unwind left [s11 = result] 
     outer s9 
         [3] project [s9 = arrayToSet(
             if (isArray(s4) ?: false) 
@@ -1191,7 +1191,7 @@ Slots: $$RESULT=s12 env: {  }
 [4] filter {(exists(s13) && traverseF(s13, lambda(l8.0) { traverseF(getField(move(l8.0), "b"), lambda(l9.0) { traverseF(getField(move(l9.0), "c"), lambda(l10.0) { ((move(l10.0) > 150L) ?: false) }, false) }, false) }, false))} 
 [3] project [s13 = getField(s12, "a")] 
 [3] project [s12 = makeObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s11)] 
-[3] hash_lookup_unwind left s11 
+[3] hash_lookup_unwind left [s11 = result] 
     outer s9 
         [3] project [s9 = arrayToSet(
             if (isArray(s4) ?: false) 

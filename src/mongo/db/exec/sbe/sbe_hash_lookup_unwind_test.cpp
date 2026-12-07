@@ -7,7 +7,9 @@
 
 #include "mongo/db/exec/sbe/sbe_hash_lookup_shared_test.h"
 #include "mongo/db/exec/sbe/sbe_unittest_assert.h"
+#include "mongo/db/exec/sbe/stages/co_scan.h"
 #include "mongo/db/exec/sbe/stages/hash_lookup_unwind.h"
+#include "mongo/db/exec/sbe/util/debug_print.h"
 
 namespace mongo::sbe {
 
@@ -86,6 +88,29 @@ public:
             ctx.get(), stream, slotNames, lookupStage.get(), params.expectMemUse);
     }  // runVariation
 };  // HashLookupUnwindStageTest
+
+TEST_F(HashLookupUnwindStageTest, DebugPrintOptionalSlots) {
+    auto print = [](boost::optional<value::SlotId> collator, boost::optional<value::SlotId> index) {
+        CoScanStage scan(kEmptyPlanNodeId);
+        HashLookupUnwindStage stage(scan.clone(),
+                                    scan.clone(),
+                                    1,
+                                    2,
+                                    3,
+                                    4,
+                                    collator,
+                                    JoinType::Inner,
+                                    index,
+                                    kEmptyPlanNodeId);
+        DebugPrintInfo info;
+        return DebugPrinter{}.print(stage, info);
+    };
+
+    ASSERT_STRING_CONTAINS(print(boost::none, boost::none), "[s4 = result]");
+    ASSERT_STRING_CONTAINS(print(5, boost::none), "[s4 = result, s5 = collator]");
+    ASSERT_STRING_CONTAINS(print(boost::none, 5), "[s4 = result, s5 = arrayIndex]");
+    ASSERT_STRING_CONTAINS(print(5, 6), "[s4 = result, s5 = collator, s6 = arrayIndex]");
+}
 
 TEST_F(HashLookupUnwindStageTest, BasicTests) {
     unittest::GoldenTestContext gctx(&goldenTestConfigSbe);

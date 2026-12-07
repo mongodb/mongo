@@ -26,7 +26,7 @@ $$RESULT=s15 env: {  }
     else (s4 + s13) 
 ] 
 [4] extract_field_paths inputs[s4 = Get(n)/Id, s12 = Get(joined)/Id] outputs[s13 = Get(joined)/Traverse/Get(c)/Id] 
-[3] hash_lookup_unwind left s12 
+[3] hash_lookup_unwind left [s12 = result] 
     outer s10 
         [3] project [s10 = arrayToSet(
             if (isArray(s3) ?: false) 

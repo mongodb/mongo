@@ -8,7 +8,7 @@ $$RESULT=s13 env: {  }
 [4] filter {exists(s14)} 
 [3] project [s14 = getField(s13, "a")] 
 [3] project [s13 = makeObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0), idx = Set(1)], Open, NewObj, 0), s1, s12, s5)] 
-[3] hash_lookup_unwind inner s12 s5 
+[3] hash_lookup_unwind inner [s12 = result, s5 = arrayIndex] 
     outer s10 
         [3] project [s10 = arrayToSet(
             if (isArray(s4) ?: false) 

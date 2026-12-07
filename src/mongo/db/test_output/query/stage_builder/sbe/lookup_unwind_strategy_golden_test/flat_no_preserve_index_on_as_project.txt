@@ -7,7 +7,7 @@
 $$RESULT=s12 env: {  }
 [4] project [s12 = makeBsonObj(MakeObjSpec([lkey, joined], Closed, RetNothing, 0), s11)] 
 [3] project [s11 = makeObj(MakeObjSpec([joined = Set(0)], Open, NewObj, 0), makeObj(MakeObjSpec([joined = Set(0)], Open, NewObj, 0), s1, s10), s4)] 
-[3] hash_lookup_unwind inner s10 s4 
+[3] hash_lookup_unwind inner [s10 = result, s4 = arrayIndex] 
     outer s8 
         [3] project [s8 = arrayToSet(
             if (isArray(s3) ?: false) 

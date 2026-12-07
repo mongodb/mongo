@@ -46,7 +46,7 @@ Engine: SBE
 Strategy: HashJoin
 Slots: $$RESULT=s1 $$RESULT_CHANGES=open{joined=set(s9)} env: {  }
 ```text
-[3] hash_lookup_unwind inner s9 
+[3] hash_lookup_unwind inner [s9 = result] 
     outer s7 
         [3] project [s7 = arrayToSet(
             if (isArray(s3) ?: false) 
@@ -179,7 +179,7 @@ Engine: SBE
 Strategy: HashJoin
 Slots: $$RESULT=s1 $$RESULT_CHANGES=open{joined=set(s9)} env: {  }
 ```text
-[3] hash_lookup_unwind left s9 
+[3] hash_lookup_unwind left [s9 = result] 
     outer s7 
         [3] project [s7 = arrayToSet(
             if (isArray(s3) ?: false) 

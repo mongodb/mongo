@@ -8,7 +8,7 @@ $$RESULT=s13 env: {  }
 [4] filter {traverseF(s14, lambda(l6.0) { traverseF(getField(move(l6.0), "c"), lambda(l7.0) { ((move(l7.0) > 150) ?: false) }, false) }, false)} 
 [3] project [s14 = getField(s13, "joined")] 
 [3] project [s13 = makeObj(MakeObjSpec([joined = Set(0), idx = Set(1)], Open, NewObj, 0), s1, s12, s5)] 
-[3] hash_lookup_unwind left s12 s5 
+[3] hash_lookup_unwind left [s12 = result, s5 = arrayIndex] 
     outer s10 
         [3] project [s10 = arrayToSet(
             if (isArray(s4) ?: false) 

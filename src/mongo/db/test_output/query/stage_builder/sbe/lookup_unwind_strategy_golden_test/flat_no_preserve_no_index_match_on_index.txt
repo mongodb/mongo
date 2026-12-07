@@ -5,7 +5,7 @@
 
 ## HashJoin
 $$RESULT=s1 $$RESULT_CHANGES=open{joined=set(s10)} env: {  }
-[4] hash_lookup_unwind inner s10 
+[4] hash_lookup_unwind inner [s10 = result] 
     outer s8 
         [4] project [s8 = arrayToSet(
             if (isArray(s4) ?: false) 

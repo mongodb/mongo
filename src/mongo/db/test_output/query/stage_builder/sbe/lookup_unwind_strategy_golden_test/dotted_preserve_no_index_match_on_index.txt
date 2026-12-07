@@ -6,7 +6,7 @@
 ## HashJoin
 $$RESULT=s11 env: {  }
 [4] project [s11 = makeBsonObj(MakeObjSpec([a = MakeObj([b = Set(0)], Open, NewObj, 0)], Open, NewObj, 0), s1, s10)] 
-[4] hash_lookup_unwind left s10 
+[4] hash_lookup_unwind left [s10 = result] 
     outer s8 
         [4] project [s8 = arrayToSet(
             if (isArray(s4) ?: false) 

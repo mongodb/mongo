@@ -263,14 +263,23 @@ void HashLookupUnwindStage::doDebugPrint(std::vector<DebugPrinter::Block>& ret,
             break;
     }
 
+    ret.emplace_back("[`");
     DebugPrinter::addIdentifier(ret, _lookupStageOutputSlot);
-
+    ret.emplace_back("=");
+    DebugPrinter::addKeyword(ret, "result");
     if (_collatorSlot) {
+        ret.emplace_back("`,");
         DebugPrinter::addIdentifier(ret, *_collatorSlot);
+        ret.emplace_back("=");
+        DebugPrinter::addKeyword(ret, "collator");
     }
     if (_indexSlot) {
+        ret.emplace_back("`,");
         DebugPrinter::addIdentifier(ret, *_indexSlot);
+        ret.emplace_back("=");
+        DebugPrinter::addKeyword(ret, "arrayIndex");
     }
+    ret.emplace_back("`]");
 
     ret.emplace_back(DebugPrinter::Block::cmdIncIndent);
 
