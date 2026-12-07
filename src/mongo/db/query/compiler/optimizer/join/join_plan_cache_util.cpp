@@ -238,7 +238,7 @@ std::unique_ptr<TrialRunTracker> makeReplanningTracker(const JoinPlanBaseline& b
 
 bool canUseJoinPlanCache(const QueryKnobConfiguration& qkc, bool hasHint) {
     return !hasHint && qkc.getJoinReorderMode() != JoinReorderModeEnum::kRandom &&
-        qkc.getEnableJoinPlanCache();
+        qkc.getEnableJoinPlanCache() && !qkc.getDisablePlanCache();
 }
 
 JoinPlanCacheLookupResult lookupInJoinPlanCache(

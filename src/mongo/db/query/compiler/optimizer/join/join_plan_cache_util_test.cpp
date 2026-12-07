@@ -106,5 +106,11 @@ TEST_F(CanUseJoinPlanCacheTest, NotUsedInRandomReorderMode) {
     ASSERT_FALSE(canUseJoinPlanCache(qkc(), /*hasHint=*/false));
 }
 
+TEST_F(CanUseJoinPlanCacheTest, NotUsedWhenPlanCacheDisabled) {
+    QueryKnobGuardForTest enabled{_opCtx.get(), "internalEnableJoinPlanCache", true};
+    QueryKnobGuardForTest disabled{_opCtx.get(), "internalQueryDisablePlanCache", true};
+    ASSERT_FALSE(canUseJoinPlanCache(qkc(), /*hasHint=*/false));
+}
+
 }  // namespace
 }  // namespace mongo::join_ordering
