@@ -395,6 +395,12 @@ bool addJoinPredicates(const std::vector<JoinPredicate>& joinPreds,
 }  // namespace
 
 bool AggJoinModel::pipelineEligibleForJoinReordering(const Pipeline& pipeline) {
+    // An empty pipeline has no $lookup, so it is not eligible.
+    if (pipeline.getSources().empty()) {
+        joinOptMetrics.fallbackReasons.increment(JoinFallbackReason::kNoLookup);
+        return false;
+    }
+
     auto it = pipeline.getSources().begin();
     if (dynamic_cast<DocumentSourceMergeCursors*>(it->get())) {
         // If this stage appears in the pipeline (e..g on mongos) we need to bail before we try to

@@ -173,6 +173,9 @@ function runTestCaseEligiblePipeline({
     );
 }
 
+// Test empty pipeline. Fallback reason is undefined as explain contains no joinOptimizer section.
+runTestCaseIneligiblePipeline({pipeline: [], expectedCount: 1, expectedFallbackReason: undefined});
+
 // Cross-db $lookup is generally not supported, but config.cache.chunks.* is an internal exemption
 // to the {from: {db: ..., coll: ...}} syntax. The join optimizer must still reject these pipelines
 // because the foreign collections are in another database.

@@ -1172,6 +1172,12 @@ TEST_F(PipelineAnalyzerTest, LetLocalFieldPrefixedByAsField) {
     ASSERT_TRUE(foundLocalOnBase);
 }
 
+TEST_F(PipelineAnalyzerTest, EmptyPipelineIneligibleForJoinReordering) {
+    auto pipeline = makePipeline("[]", {});
+
+    ASSERT_FALSE(AggJoinModel::pipelineEligibleForJoinReordering(*pipeline));
+}
+
 TEST_F(PipelineAnalyzerTest, PipelineIneligibleForJoinReordering) {
     const auto query = R"([
             {$lookup: {from: "A", localField: "a", foreignField: "b", as: "fromA"}}
