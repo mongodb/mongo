@@ -1014,26 +1014,6 @@ TEST_F(ErrorLabelBuilderTest, StreamProcessorErrorLabels) {
                           BSON(kErrorLabelsFieldName << expectedLabelArray.arr()));
     }
 }
-
-TEST_F(ErrorLabelBuilderTest, StreamProcessorErrorLabelsOnPreviewCommands) {
-    OperationSessionInfoFromClient sessionInfo{LogicalSessionFromClient(UUID::gen())};
-    for (const auto& commandName : {"streams_previewStream", "streams_getMorePreview"}) {
-        auto actualErrorLabels = getErrorLabels(opCtx(),
-                                                sessionInfo,
-                                                commandName,
-                                                ErrorCodes::StreamProcessorInvalidOptions,
-                                                boost::none,
-                                                /*isInternalClient=*/false,
-                                                /*isMongos=*/false,
-                                                /*isComingFromRouter=*/false,
-                                                kOpTime,
-                                                kOpTime);
-        BSONArrayBuilder expectedLabelArray;
-        expectedLabelArray << ErrorLabel::kStreamProcessorUserError;
-        ASSERT_BSONOBJ_EQ(actualErrorLabels,
-                          BSON(kErrorLabelsFieldName << expectedLabelArray.arr()));
-    }
-}
 #endif
 
 }  // namespace

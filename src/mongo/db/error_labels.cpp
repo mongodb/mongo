@@ -20,10 +20,6 @@
 #include "mongo/util/fail_point.h"
 #include "mongo/util/string_map.h"
 
-#include <algorithm>
-#include <array>
-#include <string_view>
-
 #include <absl/container/node_hash_map.h>
 #include <boost/move/utility_core.hpp>
 #include <boost/none.hpp>
@@ -35,24 +31,6 @@ namespace mongo {
 namespace {
 
 MONGO_FAIL_POINT_DEFINE(errorLabelBuilderMockShutdown);
-
-#ifdef MONGO_CONFIG_STREAMS
-bool isStreamsCommand(std::string_view cmd) {
-    using namespace std::string_view_literals;
-    static constexpr auto kPrefix = "streams_"sv;
-    if (!cmd.starts_with(kPrefix)) {
-        return false;
-    }
-    cmd.remove_prefix(kPrefix.size());
-    static constexpr std::array arr{
-        "startStreamProcessor"sv,
-        "listStreamProcessors"sv,
-        "previewStream"sv,
-        "getMorePreview"sv,
-    };
-    return std::find(arr.begin(), arr.end(), cmd) != arr.end();
-}
-#endif
 
 const StringMap<int> commitOrAbortCommands = {{"abortTransaction", 1},
                                               {"clusterAbortTransaction", 1},
@@ -249,7 +227,8 @@ void ErrorLabelBuilder::build(BSONArrayBuilder& labels) const {
     }
 
 #ifdef MONGO_CONFIG_STREAMS
-    if (isStreamsCommand(_commandName)) {
+    if (_commandName == "streams_startStreamProcessor" ||
+        _commandName == "streams_listStreamProcessors") {
         // This config is only set in special stream processing enabled builds for Atlas Stream
         // Processing. If the config is set, add labels for the stream processing error categories.
         if (isStreamProcessorUserError()) {
