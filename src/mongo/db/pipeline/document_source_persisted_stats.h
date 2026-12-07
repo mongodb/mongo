@@ -37,8 +37,9 @@ public:
 
         PrivilegeVector requiredPrivileges(bool isMongos,
                                            bool bypassDocumentValidation) const override {
-            // TODO: SERVER-128590 create real permissions
-            return {Privilege(ResourcePattern::forExactNamespace(_nss), ActionType::find)};
+            return {Privilege(ResourcePattern::forDatabaseName(_nss.dbName()),
+                              ActionType::persistedStats),
+                    Privilege(ResourcePattern::forExactNamespace(_nss), ActionType::find)};
         }
 
         stdx::unordered_set<NamespaceString> getInvolvedNamespaces() const override {

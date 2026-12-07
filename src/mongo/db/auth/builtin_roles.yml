@@ -86,6 +86,7 @@ roles:
           - listIndexes
           - listSearchIndexes
           - updateSearchIndex
+          - persistedStats
           - planCacheIndexFilter
           - planCacheRead
           - planCacheWrite

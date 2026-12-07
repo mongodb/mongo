@@ -265,7 +265,6 @@ const skippedAuthTestingAggStages = [
     // dependency graph validation. Not intended for direct use by users.
     "$merge", // Already covered in 'aggregate_merge_insert_documents' and
     // 'aggregate_merge_replace_documents'.
-    "$persistedStats", // TODO SERVER-128590: add auth tests once privilege is added.
     "$set", // Alias for "$addFields" and already covered.
     "$_internalHybridSearch", // Already covered in
     // jstests/aggregation/sources/internal_hybrid_search_rejected_in_user_request.js.
@@ -2095,6 +2094,33 @@ export const authCommandsLib = {
                     roles: roles_monitoring,
                     privileges: [
                         {resource: {db: secondDbName, collection: "foo"}, actions: ["indexStats"]},
+                    ],
+                },
+            ],
+        },
+        {
+            testname: "aggregate_persistedStats",
+            command: {
+                aggregate: "foo",
+                pipeline: [{$persistedStats: {statType: "samples"}}],
+                cursor: {},
+            },
+            // TODO SERVER-124352: update this when $persistedStats supports mongos
+            skipSharded: true,
+            skipTest: (conn) => !isFeatureEnabled(conn, "featureFlagPersistentStats"),
+            setup: function (db) {
+                assert.commandWorked(db.createCollection("foo"));
+            },
+            teardown: function (db) {
+                db.foo.drop();
+            },
+            testcases: [
+                {
+                    runOnDb: firstDbName,
+                    roles: {dbOwner: 1, root: 1, __system: 1},
+                    privileges: [
+                        {resource: {db: firstDbName, collection: ""}, actions: ["persistedStats"]},
+                        {resource: {db: firstDbName, collection: "foo"}, actions: ["find"]},
                     ],
                 },
             ],
