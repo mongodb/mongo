@@ -5,6 +5,7 @@
 
 #include "mongo/db/matcher/expression.h"
 #include "mongo/db/matcher/expression_hasher.h"
+#include "mongo/db/query/compiler/metadata/index_entry.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/estimates.h"
 #include "mongo/db/query/compiler/physical_model/index_bounds/index_bounds.h"
 #include "mongo/util/modules.h"
@@ -45,8 +46,10 @@ public:
      * the cache.
      */
     template <typename CEFunc>
-    CardinalityEstimate getOrCompute(std::unique_ptr<IndexBounds> node, CEFunc&& ceFn) {
-        auto [ce, takeOwnership] = getOrComputeInternal(node.get(), ceFn);
+    CardinalityEstimate getOrCompute(std::unique_ptr<IndexBounds> node,
+                                     const IndexEntry* index,
+                                     CEFunc&& ceFn) {
+        auto [ce, takeOwnership] = getOrComputeInternal(node.get(), index, ceFn);
         if (takeOwnership) {
             _ownedIntervals.push_back(std::move(node));
         }
@@ -57,8 +60,10 @@ public:
      * Call getOrComputeInternal() and do not assume ownership of node.
      */
     template <typename CEFunc>
-    CardinalityEstimate getOrCompute(const IndexBounds* node, CEFunc&& ceFn) {
-        return getOrComputeInternal(node, ceFn).first;
+    CardinalityEstimate getOrCompute(const IndexBounds* node,
+                                     const IndexEntry* index,
+                                     CEFunc&& ceFn) {
+        return getOrComputeInternal(node, index, ceFn).first;
     }
 
 private:
@@ -92,21 +97,24 @@ private:
      */
     template <typename CEFunc>
     std::pair<CardinalityEstimate, bool> getOrComputeInternal(const IndexBounds* node,
+                                                              const IndexEntry* index,
                                                               CEFunc&& ceFn) {
-        auto it = std::find_if(_intervalCache.begin(), _intervalCache.end(), [&](const auto& pair) {
-            return *pair.first == *node;
-        });
+        const auto identifier = index ? boost::make_optional(index->identifier) : boost::none;
+        auto it =
+            std::find_if(_intervalCache.begin(), _intervalCache.end(), [&](const auto& entry) {
+                return entry.identifier == identifier && *entry.bounds == *node;
+            });
 
         if (it != _intervalCache.end()) {
             ++_ibHits;
-            log("Cache hit for node:  ", node->toString(false), ", CE: ", it->second.toString());
-            return {it->second, false};
+            log("Cache hit for node:  ", node->toString(false), ", CE: ", it->estimate.toString());
+            return {it->estimate, false};
         }
 
         ++_ibMisses;
         auto ce = ceFn();
         log("Cache miss for node: ", node->toString(false), ", CE: ", ce.toString());
-        _intervalCache.emplace_back(node, ce);
+        _intervalCache.push_back({identifier, node, ce});
         return {ce, true};
     }
 
@@ -123,7 +131,14 @@ private:
     // intervals do not end up here, and (b) if we are to store here also estimates of RIDs, this
     // would make the cache more complicated because we would have to distinguish between the two
     // (number of keys vs RIDs estimate).
-    std::vector<std::pair<const IndexBounds*, CardinalityEstimate>> _intervalCache;
+    // Equal bounds may scan different numbers of keys in indexes with different membership
+    // filters or key generators. Include the full identifier (including wildcard disambiguation).
+    struct IndexKeysEntry {
+        boost::optional<IndexEntry::Identifier> identifier;
+        const IndexBounds* bounds;
+        CardinalityEstimate estimate;
+    };
+    std::vector<IndexKeysEntry> _intervalCache;
 
     // Some expressions and intervals (jointly nodes) passed to the cache are not owned long enough
     // by the caller to be used by the cache during the optimization of a query. Such nodes are the

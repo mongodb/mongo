@@ -1074,7 +1074,7 @@ assertResultsStableAndJoinOptUsed(
     });
 }
 
-// Hashed/wildcard/collated indices fall back.
+// Hashed/wildcard/collated/partial indices fall back.
 {
     for (const [baseIndexArgs, eligible] of [
         [[{a: 1}], true],
@@ -1082,6 +1082,8 @@ assertResultsStableAndJoinOptUsed(
         [[{a: 1}, {collation: {locale: "en", strength: 2}}], false],
         [[{a: "hashed"}], false],
         [[{"$**": 1}], false],
+        // Note that this partial index does satisfy the $match on the base collection.
+        [[{a: 1}, {partialFilterExpression: {a: 42}}], false],
     ]) {
         const baseColl = conn.getDB(db1)[jsTestName() + "_hw_left"];
         baseColl.drop();

@@ -1112,7 +1112,7 @@ void extendCandidatePlans(const CanonicalQuery& query,
                             // As a result, we need to add the fields of this index to the
                             // relevantIndexOutput set.
                             cost_based_ranker::addFieldsToRelevantIndexOutput(
-                                index.keyPattern, relevantIndexOutput.get());
+                                index, relevantIndexOutput.get());
                         }
                         if (hasRelevantMultikeyIndex) {
                             *hasRelevantMultikeyIndex |= index.multikey;
@@ -1166,7 +1166,7 @@ void extendCandidatePlans(const CanonicalQuery& query,
                     // predicates in the query and thus not in the list of relevantIndices used.
                     // As a result, we need to add the fields of this index to the
                     // relevantIndexOutput set.
-                    cost_based_ranker::addFieldsToRelevantIndexOutput(index.keyPattern,
+                    cost_based_ranker::addFieldsToRelevantIndexOutput(index,
                                                                       relevantIndexOutput.get());
                 }
                 if (hasRelevantMultikeyIndex) {
@@ -1403,7 +1403,7 @@ StatusWith<std::vector<std::unique_ptr<QuerySolution>>> QueryPlanner::plan(
         // If the relevantIndexOutput argument is given, then we populate it with the top level
         // field names of all the keys in the set of relevantIndices.
         if (relevantIndexOutput) {
-            cost_based_ranker::addFieldsToRelevantIndexOutput(relevantIndices[i].keyPattern,
+            cost_based_ranker::addFieldsToRelevantIndexOutput(relevantIndices[i],
                                                               relevantIndexOutput.get());
         }
         if (hasRelevantMultikeyIndex) {

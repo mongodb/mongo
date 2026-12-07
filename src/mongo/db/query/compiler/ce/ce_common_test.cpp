@@ -88,7 +88,7 @@ static void assertNDV(size_t expected,
         ASSERT_FALSE(f.isExprEq) << "assertNDV() uses BtreeKeyGenerator semantics (null == "
                                     "missing); use countNDV() directly for isExprEq=true";
     }
-    ASSERT_EQ(expected, countNDV(fields, docs, bounds));
+    ASSERT_EQ(expected, countNDV(fields, docs, bounds).sampleUniqueKeys);
     ASSERT_EQ(expected, countUniqueKeysBtree(fields, docs, bounds));
 }
 
@@ -109,7 +109,8 @@ TEST(CountNDV, VariousUniqueValues) {
 TEST(CountNDV, NullAndMissingAreDistinguishedOnlyForExpr) {
     assertNDV(1, {{.path = "a"}}, {fromjson("{a:null}"), fromjson("{}")});
     ASSERT_EQ(2,
-              countNDV({{.path = "a", .isExprEq = true}}, {fromjson("{a:null}"), fromjson("{}")}));
+              countNDV({{.path = "a", .isExprEq = true}}, {fromjson("{a:null}"), fromjson("{}")})
+                  .sampleUniqueKeys);
 }
 
 TEST(CountNDV, DifferentObjectFieldOrdersAreDistinct) {
@@ -184,11 +185,12 @@ TEST(CountNDV, VariousBSONTypes) {
 
     // For regular $eq, we treat null & missing the same.
     assertNDV(docs.size() - 1, {{.path = "a"}}, docs);
-    ASSERT_EQ(docs.size() - 1, countNDV({{.path = "a"}}, doubleDocs));
+    ASSERT_EQ(docs.size() - 1, countNDV({{.path = "a"}}, doubleDocs).sampleUniqueKeys);
 
     // For $expr eq, null & missing are treated as being distinct.
-    ASSERT_EQ(docs.size(), countNDV({{.path = "a", .isExprEq = true}}, docs));
-    ASSERT_EQ(docs.size(), countNDV({{.path = "a", .isExprEq = true}}, doubleDocs));
+    ASSERT_EQ(docs.size(), countNDV({{.path = "a", .isExprEq = true}}, docs).sampleUniqueKeys);
+    ASSERT_EQ(docs.size(),
+              countNDV({{.path = "a", .isExprEq = true}}, doubleDocs).sampleUniqueKeys);
 }
 
 TEST(CountNDV, NestedField) {
@@ -215,9 +217,9 @@ TEST(CountNDV, NestedFieldNull) {
     assertNDV(1, {{.path = "a.b.c"}}, docs);
 
     // Regular $expr eq semantics.
-    ASSERT_EQ(6, countNDV({{.path = "a", .isExprEq = true}}, docs));
-    ASSERT_EQ(4, countNDV({{.path = "a.b", .isExprEq = true}}, docs));
-    ASSERT_EQ(2, countNDV({{.path = "a.b.c", .isExprEq = true}}, docs));
+    ASSERT_EQ(6, countNDV({{.path = "a", .isExprEq = true}}, docs).sampleUniqueKeys);
+    ASSERT_EQ(4, countNDV({{.path = "a.b", .isExprEq = true}}, docs).sampleUniqueKeys);
+    ASSERT_EQ(2, countNDV({{.path = "a.b.c", .isExprEq = true}}, docs).sampleUniqueKeys);
 }
 
 TEST(CountNDV, DifferentNumericTypesAreNotDistinguished) {
@@ -329,18 +331,20 @@ TEST(CountNDV, MultiFieldNullMissing) {
     assertNDV(3, {{.path = "b"}, {.path = "a"}}, docs);
 
     // Only "a" in $expr; treat null/missing as different for "a".
-    ASSERT_EQ(3, countNDV({{.path = "a", .isExprEq = true}}, docs));
-    ASSERT_EQ(2, countNDV({{.path = "b"}}, docs));
-    ASSERT_EQ(5, countNDV({{.path = "a", .isExprEq = true}, {.path = "b"}}, docs));
-    ASSERT_EQ(5, countNDV({{.path = "b"}, {.path = "a", .isExprEq = true}}, docs));
+    ASSERT_EQ(3, countNDV({{.path = "a", .isExprEq = true}}, docs).sampleUniqueKeys);
+    ASSERT_EQ(2, countNDV({{.path = "b"}}, docs).sampleUniqueKeys);
+    ASSERT_EQ(5, countNDV({{.path = "a", .isExprEq = true}, {.path = "b"}}, docs).sampleUniqueKeys);
+    ASSERT_EQ(5, countNDV({{.path = "b"}, {.path = "a", .isExprEq = true}}, docs).sampleUniqueKeys);
 
     // Both $expr. Treat null/missing as different for both.
-    ASSERT_EQ(3, countNDV({{.path = "a", .isExprEq = true}}, docs));
-    ASSERT_EQ(3, countNDV({{.path = "b", .isExprEq = true}}, docs));
+    ASSERT_EQ(3, countNDV({{.path = "a", .isExprEq = true}}, docs).sampleUniqueKeys);
+    ASSERT_EQ(3, countNDV({{.path = "b", .isExprEq = true}}, docs).sampleUniqueKeys);
     ASSERT_EQ(8,
-              countNDV({{.path = "a", .isExprEq = true}, {.path = "b", .isExprEq = true}}, docs));
+              countNDV({{.path = "a", .isExprEq = true}, {.path = "b", .isExprEq = true}}, docs)
+                  .sampleUniqueKeys);
     ASSERT_EQ(8,
-              countNDV({{.path = "b", .isExprEq = true}, {.path = "a", .isExprEq = true}}, docs));
+              countNDV({{.path = "b", .isExprEq = true}, {.path = "a", .isExprEq = true}}, docs)
+                  .sampleUniqueKeys);
 }
 
 TEST(CountNDV, MultiFieldDuplicateAndNestedFields) {
@@ -357,9 +361,9 @@ TEST(CountNDV, MultiFieldDuplicateAndNestedFields) {
     assertNDV(4, {{.path = "b"}}, docs);
 
     // Arguably these queries don't make the most sense, but we handle them correctly.
-    ASSERT_EQ(5, countNDV({{.path = "a"}, {.path = "a"}}, docs));
+    ASSERT_EQ(5, countNDV({{.path = "a"}, {.path = "a"}}, docs).sampleUniqueKeys);
     assertNDV(5, {{.path = "a"}, {.path = "a.b"}}, docs);
-    ASSERT_EQ(5, countNDV({{.path = "a.b"}, {.path = "a"}}, docs));
+    ASSERT_EQ(5, countNDV({{.path = "a.b"}, {.path = "a"}}, docs).sampleUniqueKeys);
     assertNDV(5, {{.path = "a.b"}, {.path = "b"}}, docs);
 }
 
@@ -389,6 +393,15 @@ TEST(CountNDV, BoundsPointFilter) {
     // Only value 2 is a matching key.
     const std::vector<OrderedIntervalList> bounds = {makePointOIL(2)};
     assertNDV(1, {{.path = "a"}}, docs, std::span{bounds});
+}
+
+TEST(CountNDV, KeyCountsSeparateTotalFromBoundsMatches) {
+    const std::vector<BSONObj> docs = {fromjson("{a:1}"), fromjson("{a:2}"), fromjson("{a:2}")};
+    const std::vector<OrderedIntervalList> bounds = {makePointOIL(2)};
+    const auto counts = countNDV({{.path = "a"}}, docs, std::span{bounds});
+    ASSERT_EQ(counts.totalSampleKeys, 3u);
+    ASSERT_EQ(counts.uniqueMatchingKeys, 2u);
+    ASSERT_EQ(counts.sampleUniqueKeys, 1u);
 }
 
 TEST(CountNDV, BoundsRangeFilter) {
@@ -855,7 +868,7 @@ TEST_P(CountNDVMultiKeyConsistencyTest, ConsistentWithScalarForSameValueArrays) 
             BSON("_id" << static_cast<int>(i) << "a" << BSON_ARRAY(v << v << v << v)));
     }
 
-    const size_t ndvScalar = countNDV({{.path = "a"}}, scalarDocs);
+    const size_t ndvScalar = countNDV({{.path = "a"}}, scalarDocs).sampleUniqueKeys;
     ASSERT_EQ(uniqueValueCount, ndvScalar);
 
     // {a: [v]}: one key per doc, same unique values as the scalar case.

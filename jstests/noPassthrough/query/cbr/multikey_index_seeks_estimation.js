@@ -123,9 +123,11 @@ describe("samplingCE with dotted paths sharing an array-valued prefix", function
                 query: {"d.a": {$in: [0, 1]}, "d.b": {$in: [0, 1]}, e: {$in: [0, 2]}},
                 expectedIndexName: "d.a_1_d.b_1_e_1",
                 // estimateNDV([{d.a, d.b}], ...) produces 2 keys: (d.a: 0, d.b: null) and
-                // (d.a: null, d.b: 1). The trailing predicate on 'e' adds a multiplication factor
+                // (d.a: null, d.b: 1). Only the first one matches the bounds, and we take the fast path.
+                // The estimated number of matching keys is 1 / 1 * 1 = 1.
+                // The trailing predicate on 'e' adds a multiplication factor
                 // of 2, one for each Interval.
-                expectedSeeks: 4,
+                expectedSeeks: 2,
             }),
         );
     });

@@ -3,6 +3,8 @@
 
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/ce_utils.h"
 
+#include "mongo/db/query/compiler/dependency_analysis/match_expression_dependencies.h"
+
 #include <algorithm>
 
 namespace mongo::cost_based_ranker {
@@ -67,12 +69,20 @@ SelectivityEstimate disjExponentialBackoff(std::span<SelectivityEstimate> disjSe
     return expBackoffInternal<false /*isConjunction*/>(disjSelectivities);
 }
 
-void addFieldsToRelevantIndexOutput(const BSONObj& keyPattern, StringSet& relevantIndexOutput) {
-    const auto& keyNames = keyPattern.getFieldNames<StringSet>();
+void addFieldsToRelevantIndexOutput(const IndexEntry& index, StringSet& relevantIndexOutput) {
+    const auto& keyNames = index.keyPattern.getFieldNames<StringSet>();
     for (const auto& keyName : keyNames) {
-        auto dotPos = keyName.find('.');
-        relevantIndexOutput.insert(
-            keyName.substr(0, dotPos != std::string::npos ? dotPos : keyName.size()));
+        relevantIndexOutput.insert(keyName.substr(0, keyName.find('.')));
+    }
+    if (index.filterExpr) {
+        DepsTracker deps;
+        dependency_analysis::addDependencies(index.filterExpr, &deps);
+        tassert(13463300,
+                "Partial index filter must not require the whole document",
+                !deps.needWholeDocument);
+        for (const auto& path : deps.fields) {
+            relevantIndexOutput.insert(path.substr(0, path.find('.')));
+        }
     }
 }
 
