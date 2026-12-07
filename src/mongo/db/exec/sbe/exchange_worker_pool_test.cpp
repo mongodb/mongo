@@ -8,6 +8,8 @@
 #include "mongo/db/auth/validated_tenancy_scope.h"
 #include "mongo/db/auth/validated_tenancy_scope_factory.h"
 #include "mongo/db/client.h"
+#include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
+#include "mongo/db/memory_tracking/shared_memory_budget.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/shard_role/shard_catalog/raw_data_operation.h"
 #include "mongo/db/stats/direct_system_buckets_access.h"
@@ -392,6 +394,171 @@ TEST_F(ExchangeWorkerPoolTest, WorkerThreadIsNamedAfterTheAcquiringThread) {
     ASSERT_EQ(workers.size(), 3u);
     ASSERT_EQ(pool.createdCount(), 3u);
     assertWorkerNames(workers, "secondQuery");
+}
+
+/**
+ * Memory charged on the workers' trackers is counted with the main thread's, in the shared budget.
+ */
+TEST_F(ExchangeWorkerPoolTest, WorkerMemoryIsCountedWithTheOperation) {
+    unittest::ServerParameterGuard featureFlag("featureFlagQueryMemoryTracking", true);
+    unittest::ServerParameterGuard chunkSize("internalQueryMemoryUsageSharedBudgetSyncChunkBytes",
+                                             1);
+    auto& pool = ExchangeWorkerPool::get(getServiceContext());
+    auto operationContext = makeOperationContext();
+
+    {
+        auto workers = pool.acquire(operationContext.get(), 2);
+        ASSERT_EQ(workers.size(), 2u);
+
+        auto mainTracker = OperationMemoryUsageTracker::getOwningIfExists(operationContext.get());
+        ASSERT_TRUE(mainTracker);
+        auto budget = mainTracker->getOrCreateSharedBudget(operationContext.get());
+
+        // Each worker has its own tracker.
+        for (auto& worker : workers) {
+            ASSERT_TRUE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(worker->opCtxHolder.get()));
+        }
+
+        auto charge = [&](ExchangeWorker& worker, int64_t bytes) {
+            return worker
+                .submitAsPromise([opCtx = worker.opCtxHolder.get(), bytes] {
+                    OperationMemoryUsageTracker::getIfExists(opCtx)->add(bytes);
+                })
+                .get();
+        };
+        charge(*workers[0], 100);
+        charge(*workers[1], 200);
+        ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 300);
+
+        charge(*workers[0], -100);
+        charge(*workers[1], -200);
+        ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+        ASSERT_EQ(budget->peakTrackedMemoryBytes(), 300);
+    }
+
+    // Back on one thread: the next acquire starts a new budget, which starts from the peak the main
+    // tracker took over when the last lease ended.
+    auto mainTracker = OperationMemoryUsageTracker::getOwningIfExists(operationContext.get());
+    ASSERT_TRUE(mainTracker);
+    ASSERT_EQ(mainTracker->peakTrackedMemoryBytes(), 300);
+    ASSERT_EQ(
+        mainTracker->getOrCreateSharedBudget(operationContext.get())->peakTrackedMemoryBytes(),
+        300);
+}
+
+/**
+ * The limit is the operation's, not each worker's: the worker that takes the total over fails.
+ */
+TEST_F(ExchangeWorkerPoolTest, WorkersTogetherAreHeldToTheOperationLimit) {
+    unittest::ServerParameterGuard featureFlag("featureFlagQueryMemoryTracking", true);
+    unittest::ServerParameterGuard chunkSize("internalQueryMemoryUsageSharedBudgetSyncChunkBytes",
+                                             1);
+    unittest::ServerParameterGuard limit("internalQueryMaxMemoryUsageBytesPerOperation", 150);
+    auto& pool = ExchangeWorkerPool::get(getServiceContext());
+    auto operationContext = makeOperationContext();
+
+    auto workers = pool.acquire(operationContext.get(), 2);
+    ASSERT_EQ(workers.size(), 2u);
+
+    // Charging does not check the limit; a stage asserts after charging, so a positive charge does
+    // the same here.
+    auto charge = [&](ExchangeWorker& worker, int64_t bytes) {
+        return worker.submitAsPromise([opCtx = worker.opCtxHolder.get(), bytes] {
+            auto* tracker = OperationMemoryUsageTracker::getIfExists(opCtx);
+            tracker->add(bytes);
+            if (bytes > 0) {
+                tracker->assertWithinMemoryLimit(opCtx, "test");
+            }
+        });
+    };
+    charge(*workers[0], 100).get();
+    ASSERT_THROWS_CODE(
+        charge(*workers[1], 100).get(), DBException, ErrorCodes::ExceededMemoryLimit);
+
+    // The total is still over the limit, so the first worker fails too.
+    ASSERT_THROWS_CODE(charge(*workers[0], 1).get(), DBException, ErrorCodes::ExceededMemoryLimit);
+
+    // Give back everything charged before the leases end.
+    charge(*workers[0], -101).get();
+    charge(*workers[1], -100).get();
+}
+
+/**
+ * A reused worker starts each lease with nothing left of the previous one's accounting.
+ */
+TEST_F(ExchangeWorkerPoolTest, ReusedWorkerStartsWithNoMemoryOfItsPreviousLease) {
+    unittest::ServerParameterGuard featureFlag("featureFlagQueryMemoryTracking", true);
+    unittest::ServerParameterGuard chunkSize("internalQueryMemoryUsageSharedBudgetSyncChunkBytes",
+                                             1);
+    auto& pool = ExchangeWorkerPool::get(getServiceContext());
+    auto operationContext = makeOperationContext();
+
+    for (int lease = 0; lease < 2; lease++) {
+        auto workers = pool.acquire(operationContext.get(), 1);
+        ASSERT_EQ(workers.size(), 1u);
+        auto* workerOpCtx = workers[0]->opCtxHolder.get();
+        auto* tracker = OperationMemoryUsageTracker::getIfExists(workerOpCtx);
+        ASSERT_TRUE(tracker);
+        ASSERT_EQ(tracker->inUseTrackedMemoryBytes(), 0);
+        ASSERT_EQ(tracker->peakTrackedMemoryBytes(), 0);
+
+        workers[0]
+            ->submitAsPromise([tracker] {
+                tracker->add(64);
+                tracker->add(-64);
+            })
+            .get();
+    }
+    ASSERT_EQ(pool.createdCount(), 1u);
+}
+
+/**
+ * With memory tracking disabled no tracker is created for the workers.
+ */
+TEST_F(ExchangeWorkerPoolTest, WorkersHaveNoTrackerWhenMemoryTrackingIsDisabled) {
+    unittest::ServerParameterGuard featureFlag("featureFlagQueryMemoryTracking", false);
+    auto& pool = ExchangeWorkerPool::get(getServiceContext());
+    auto operationContext = makeOperationContext();
+
+    auto workers = pool.acquire(operationContext.get(), 2);
+    ASSERT_EQ(workers.size(), 2u);
+    for (auto& worker : workers) {
+        ASSERT_FALSE(worker->memoryScope);
+        ASSERT_FALSE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(worker->opCtxHolder.get()));
+    }
+    ASSERT_FALSE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(operationContext.get()));
+}
+
+/**
+ * Workers can be released after the main OperationContext is gone, as when a cursor is killed
+ * between getMores, with the main tracker stashed.
+ */
+TEST_F(ExchangeWorkerPoolTest, WorkersCanBeReleasedWhileTheMainTrackerIsStashed) {
+    unittest::ServerParameterGuard featureFlag("featureFlagQueryMemoryTracking", true);
+    unittest::ServerParameterGuard chunkSize("internalQueryMemoryUsageSharedBudgetSyncChunkBytes",
+                                             1);
+    auto& pool = ExchangeWorkerPool::get(getServiceContext());
+    auto operationContext = makeOperationContext();
+
+    auto workers = pool.acquire(operationContext.get(), 2);
+    ASSERT_EQ(workers.size(), 2u);
+    auto mainTracker = OperationMemoryUsageTracker::getOwningIfExists(operationContext.get());
+    ASSERT_TRUE(mainTracker);
+
+    auto* workerOpCtx = workers[0]->opCtxHolder.get();
+    workers[0]
+        ->submitAsPromise(
+            [workerOpCtx] { OperationMemoryUsageTracker::getIfExists(workerOpCtx)->add(100); })
+        .get();
+
+    auto stashed = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(operationContext.get());
+    ASSERT_EQ(stashed, mainTracker);
+    operationContext.reset();
+    workers.clear();
+
+    // The operation's figures are back on the main tracker.
+    ASSERT_EQ(mainTracker->inUseTrackedMemoryBytes(), 100);
+    ASSERT_EQ(mainTracker->peakTrackedMemoryBytes(), 100);
 }
 
 }  // namespace mongo::sbe

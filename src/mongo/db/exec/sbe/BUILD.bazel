@@ -330,6 +330,7 @@ mongo_cc_unit_test(
     deps = [
         ":query_sbe_stages",
         "//src/mongo/db:service_context_test_fixture",
+        "//src/mongo/db/memory_tracking",
         "//src/mongo/otel",
         "//src/mongo/otel/traces:traces_test_util",
         "//src/mongo/otel/traces:tracing",

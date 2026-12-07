@@ -57,6 +57,24 @@ server_parameters:
             gte: 0
         redact: false
 
+    internalQueryMemoryUsageSharedBudgetSyncChunkBytes:
+        description: >-
+            Chunk size, in bytes, for a thread of a multithreaded operation to report its memory
+            change to the budget shared by the operation's threads. Smaller values detect an
+            exceeded memory limit sooner, larger ones update the shared budget less often. Read
+            when a thread's tracker connects to the budget.
+        set_at: [startup, runtime]
+        cpp_varname: "internalQueryMemoryUsageSharedBudgetSyncChunkBytes"
+        cpp_vartype: Atomic<int>
+        default: 102400
+        validator:
+            gte: 1
+            lte: 10485760
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: queryMemoryUsageSharedBudgetSyncChunkBytes
+
     internalQueryMaxMemoryUsageBytesPerOperation:
         description: >-
             Maximum amount of memory in bytes that all memory-tracked stages of a single query

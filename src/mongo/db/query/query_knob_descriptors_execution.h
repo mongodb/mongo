@@ -153,6 +153,10 @@
          kInternalQueryMaxMemoryUsageBytesPerOperationName,                               \
          internalQueryMaxMemoryUsageBytesPerOperation,                                    \
          getMaxMemoryUsageBytesPerOperation)                                              \
+    KNOB(kMemoryUsageSharedBudgetSyncChunkBytes,                                          \
+         kInternalQueryMemoryUsageSharedBudgetSyncChunkBytesName,                         \
+         internalQueryMemoryUsageSharedBudgetSyncChunkBytes,                              \
+         getMemoryUsageSharedBudgetSyncChunkBytes)                                        \
     KNOB(kSearchIdLookupMaxBatchSize,                                                     \
          kInternalSearchIdLookupMaxBatchSizeName,                                         \
          internalSearchIdLookupMaxBatchSize,                                              \

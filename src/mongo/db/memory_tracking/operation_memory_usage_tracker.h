@@ -5,6 +5,7 @@
 
 #include "mongo/db/curop.h"
 #include "mongo/db/memory_tracking/memory_usage_tracker.h"
+#include "mongo/db/memory_tracking/shared_memory_budget.h"
 #include "mongo/util/memory_charging.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/time_support.h"
@@ -117,6 +118,12 @@ public:
         OperationContext* opCtx);
 
     /**
+     * Like getOwningIfExists(), but creates the tracker if 'opCtx' has none.
+     */
+    [[nodiscard]] static std::shared_ptr<OperationMemoryUsageTracker> getOrCreateOwning(
+        OperationContext* opCtx);
+
+    /**
      * Returns true if the given operation context currently holds a memory tracker. Unlike
      * getOperationMemoryUsageTracker(), never creates one.
      */
@@ -153,7 +160,48 @@ public:
      */
     static OperationMemoryUsageTracker* getOperationMemoryUsageTracker(OperationContext* opCtx);
 
+    /**
+     * Returns the budget shared with the operation's other threads, creating it from this
+     * tracker's limit if there is none. For the operation's main tracker.
+     */
+    std::shared_ptr<SharedMemoryBudget> getOrCreateSharedBudget(OperationContext* opCtx);
+
+    /**
+     * Connects this tracker to 'budget', which it then feeds in chunks. Adopts the budget's limit,
+     * so all threads of the operation enforce the same one.
+     */
+    void connectToSharedBudget(OperationContext* opCtx, std::shared_ptr<SharedMemoryBudget> budget);
+
+    /**
+     * Undoes connectToSharedBudget() once the operation is back on one thread: takes over the
+     * budget's totals and releases it. Tasserts that the tracker is connected and the totals are
+     * not below zero.
+     */
+    void disconnectFromSharedBudget();
+
+    /**
+     * Like disconnectFromSharedBudget(), but logs instead of throwing. Returns false if a check
+     * failed.
+     */
+    bool tryDisconnectFromSharedBudget();
+
+    /**
+     * For a worker's tracker when the worker is released: sends whatever it has not synced to the
+     * shared budget, then disconnects it, so that later changes cannot reach the budget. Unlike
+     * disconnectFromSharedBudget(), it leaves the budget's figures to the main tracker. Does
+     * nothing if not connected.
+     */
+    void disconnectWorker();
+
 private:
+    void disconnectUnchecked();
+
+    /**
+     * Makes the shared budget report to the CurOp of 'opCtx'; null stops the reporting. Only for a
+     * tracker connected to a budget.
+     */
+    void setSharedBudgetReportTarget(OperationContext* opCtx);
+
     friend class RunAggregateTest;
     friend class ClusterAggregateMemoryTrackingTest;
 

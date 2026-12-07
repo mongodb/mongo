@@ -4,6 +4,7 @@
 #pragma once
 
 #include "mongo/db/memory_tracking/memory_usage_limit.h"
+#include "mongo/db/memory_tracking/shared_memory_budget.h"
 #include "mongo/platform/compiler.h"
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/util/modules.h"
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,6 +21,7 @@
 #include <boost/noncopyable.hpp>
 
 namespace mongo {
+
 /**
  * Fails the operation with ExceededMemoryLimit for a consumer that tracks its own byte count
  * instead of using a tracker (e.g. accumulators). Logs the error and bumps the
@@ -108,24 +111,32 @@ public:
 
     /**
      * Returns true only if this tracker and every ancestor in the base chain are within their
-     * respective limits. A stage is compared on its full figure, the operation tracker on its
+     * respective limits, and the budget shared with the operation's other threads, if any, is
+     * within its limit. A stage is compared on its full figure, the operation tracker on its
      * unique one; see 'limitFigure()'. This is the check whose failure fails the operation.
      */
     bool withinMemoryLimit(OperationContext* opCtx) const {
-        return limitFigure() <= _maxAllowedMemoryUsageBytes.get(opCtx) &&
-            (!_base || _base->withinMemoryLimit(opCtx));
+        // A connected tracker's own figure is a signed balance, not the memory in use: the budget
+        // holds the operation's live total, so it is checked instead.
+        const bool withinOwnLimit = _sharedBudget
+            ? _sharedBudget->withinMemoryLimit()
+            : limitFigure() <= _maxAllowedMemoryUsageBytes.get(opCtx);
+        return withinOwnLimit && (!_base || _base->withinMemoryLimit(opCtx));
     }
 
     /**
-     * Returns how many more bytes can be added before this tracker or any ancestor in the base
-     * chain would exceed its own limit -- i.e. the same chain 'withinMemoryLimit()' checks, but
-     * expressed as a byte budget (the minimum headroom across the chain) rather than a boolean.
-     * Can be negative if some ancestor is already over its limit. Useful for sizing a heuristic
+     * Returns how many more bytes can be added before this tracker, any ancestor in the base chain
+     * or the shared budget would exceed its own limit -- i.e. what 'withinMemoryLimit()' checks,
+     * but expressed as a byte budget (the minimum headroom) rather than a boolean. Can be negative
+     * if some limit is already exceeded. Useful for sizing a heuristic
      * (e.g. how much a caller may batch before it must check in with the tracker) without that
      * heuristic having to know how deep or where in the chain the binding limit actually is.
      */
     int64_t remainingMemoryUsageBytes(OperationContext* opCtx) const {
-        int64_t remaining = _maxAllowedMemoryUsageBytes.get(opCtx) - limitFigure();
+        // As in withinMemoryLimit(), a connected tracker is measured by the budget, not by its own
+        // signed balance.
+        int64_t remaining = _sharedBudget ? _sharedBudget->remainingMemoryUsageBytes()
+                                          : _maxAllowedMemoryUsageBytes.get(opCtx) - limitFigure();
         if (_base) {
             remaining = std::min(remaining, _base->remainingMemoryUsageBytes(opCtx));
         }
@@ -189,6 +200,20 @@ public:
 
 protected:
     /**
+     * The chunk size gating this tracker's CurOp writes.
+     */
+    int64_t curOpWriteChunkSize() const {
+        return _curOpWriteChunkSize;
+    }
+
+    /**
+     * Replaces this tracker's own limit. For a thread that joins an operation's shared budget.
+     */
+    void setMaxAllowedMemoryUsage(MemoryUsageLimit limit) {
+        _maxAllowedMemoryUsageBytes = std::move(limit);
+    }
+
+    /**
      * Latches the chunk size gating CurOp writes ('0' means "no chunking" and is clamped to 1).
      * Only meaningful on a tracker that owns a '_writeToCurOp' callback; the public constructors'
      * default of 1 (report every change) is inert otherwise.
@@ -243,6 +268,33 @@ protected:
      */
     MONGO_COMPILER_NO_STACK_PROTECTOR void reportToCurOp() const;
 
+    /**
+     * Syncs the changes since the last sync to the shared budget once they reach 'syncChunkSize'
+     * or the unique figure is zero. Out of line, like 'reportToCurOp()'.
+     */
+    MONGO_COMPILER_NO_STACK_PROTECTOR void syncToSharedIfNeeded();
+
+    /**
+     * Syncs whatever has not been synced yet to the shared budget. For a tracker about to go away.
+     */
+    void flushToSharedBudget();
+
+    /**
+     * Replaces both figures with the operation's totals when the tracker leaves the shared
+     * budget.
+     */
+    void adoptFigures(int64_t fullBytes, int64_t uniqueBytes) {
+        _inUseFullMemoryBytes = fullBytes;
+        _inUseUniqueMemoryBytes = uniqueBytes;
+    }
+
+    /**
+     * Raises the observed peak to 'peakBytes' if that is higher.
+     */
+    void raisePeakTo(int64_t peakBytes) {
+        _peakTrackedMemoryBytes = std::max(_peakTrackedMemoryBytes, peakBytes);
+    }
+
 private:
     /**
      * Adds both diffs to this tracker's own counters and forwards them to the base. Every tracker
@@ -264,6 +316,7 @@ private:
 
     // Maximum memory consumption thus far observed for this function.
     int64_t _peakTrackedMemoryBytes = 0;
+
     // Everything this tracker's scope holds, including bytes already charged at their allocation.
     int64_t _inUseFullMemoryBytes = 0;
     // The part of the above not already charged at its allocation. Underflow means a charge and its
@@ -299,6 +352,16 @@ private:
     // to avoid making add() virtual, since it has been shown to have an effect on performance in
     // some cases.
     std::function<void(int64_t, int64_t)> _writeToCurOp;
+
+protected:
+    // Declared last on purpose, to keep the fields above within the first bytes of the object.
+    //
+    // The budget shared with the operation's other threads, if connected. Changes since the last
+    // sync are forwarded to it in chunks of 'syncChunkSize'. The two fields after it are only
+    // meaningful while it is set.
+    std::shared_ptr<SharedMemoryBudget> _sharedBudget;
+    int64_t _lastSyncedUniqueMemoryBytes = 0;
+    int64_t _lastSyncedFullMemoryBytes = 0;
 };
 
 /**

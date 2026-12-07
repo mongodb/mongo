@@ -82,6 +82,7 @@ mongo_cc_library(
     srcs = [
         "memory_usage_tracker.cpp",
         "operation_memory_usage_tracker.cpp",
+        "shared_budget_scope.cpp",
     ],
     deps = [
         ":memory_usage_limit",
@@ -91,6 +92,7 @@ mongo_cc_library(
         "//src/mongo/db:server_feature_flags",
         "//src/mongo/db:service_context",
         "//src/mongo/db/query:query_knobs",
+        "//src/mongo/db/query/query_knobs:query_knob_configuration",
         "//src/mongo/otel/metrics:otel_metrics_service",
         "//src/mongo/util:memory_charging",
     ],
@@ -137,6 +139,7 @@ mongo_cc_unit_test(
     srcs = [
         "memory_usage_tracker_test.cpp",
         "operation_memory_usage_tracker_test.cpp",
+        "shared_memory_budget_test.cpp",
     ],
     tags = ["mongo_unittest_second_group"],
     deps = [

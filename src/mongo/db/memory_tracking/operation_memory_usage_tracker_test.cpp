@@ -7,13 +7,18 @@
 #include "mongo/db/exec/agg/mock_stage.h"
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/memory_tracking/memory_usage_tracker.h"
+#include "mongo/db/memory_tracking/shared_budget_scope.h"
+#include "mongo/db/memory_tracking/shared_memory_budget.h"
 #include "mongo/db/pipeline/aggregation_context_fixture.h"
 #include "mongo/db/pipeline/document_source_mock.h"
 #include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/stage_memory_limit_knobs/knobs.h"
 #include "mongo/unittest/server_parameter_guard.h"
+#include "mongo/unittest/tassert_guard.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/memory_charging.h"
+
+#include <tuple>
 
 namespace mongo {
 namespace {
@@ -527,6 +532,955 @@ TEST_F(OperationMemoryUsageTrackerTest, AmbientGuardChargesTheOperationTracker) 
         ASSERT_EQ(opTracker->inUseTrackedMemoryBytes(), 0);
     }
 }
+
+/**
+ * Tests for the memory accounting shared by the threads of one operation. Worker threads are
+ * simulated by further OperationContexts, each on its own Client.
+ */
+class SharedBudgetTest : public OperationMemoryUsageTrackerTest {
+protected:
+    struct Worker {
+        ServiceContext::UniqueClient client;
+        ServiceContext::UniqueOperationContext opCtx;
+        std::unique_ptr<SharedBudgetScope> scope;
+    };
+
+    OperationContext* mainOpCtx() {
+        return getExpCtx()->getOperationContext();
+    }
+
+    Worker makeWorker() {
+        Worker worker;
+        worker.client = getServiceContext()->getService()->makeClient("worker");
+        worker.opCtx = worker.client->makeOperationContext();
+        worker.scope = SharedBudgetScope::create(mainOpCtx(), worker.opCtx.get());
+        return worker;
+    }
+
+    // Releases the worker's connection, then its OperationContext, as the worker pool does.
+    void finish(Worker& worker) {
+        worker.scope.reset();
+        worker.opCtx.reset();
+        worker.client.reset();
+    }
+
+    unittest::ServerParameterGuard featureFlag{"featureFlagQueryMemoryTracking", true};
+};
+
+/**
+ * A change reaches the budget only once it amounts to a chunk, or when the figure returns to zero.
+ */
+TEST_F(SharedBudgetTest, TrackerSyncsInChunksInBothDirections) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 100};
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto budget = tracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+
+    tracker->add(60);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+    tracker->add(60);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 120);
+    tracker->add(180);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 300);
+
+    // A release of a chunk is forwarded like a charge; a smaller one is not.
+    tracker->add(-150);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 150);
+    tracker->add(-50);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 150);
+
+    // Returning to zero is always forwarded.
+    tracker->add(-100);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+}
+
+/**
+ * A worker enforces the operation's limit, not one resolved from its own OperationContext.
+ */
+TEST_F(SharedBudgetTest, WorkerAdoptsTheOperationsLimit) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+
+    // The operation's limit is higher than the global one the worker would see.
+    {
+        QueryKnobGuardForTest override{
+            mainOpCtx(), "internalQueryMaxMemoryUsageBytesPerOperation", 2000};
+        auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+        ASSERT_EQ(budget->maxAllowedMemoryUsageBytes(), 2000);
+    }
+    QueryKnobGuardForTest global{mainOpCtx(), "internalQueryMaxMemoryUsageBytesPerOperation", 1000};
+
+    auto worker = makeWorker();
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+    ASSERT_EQ(workerTracker->maxAllowedMemoryUsageBytes(worker.opCtx.get()), 2000);
+
+    // Over the global limit but within the operation's: fine.
+    workerTracker->add(1500);
+    ASSERT_TRUE(workerTracker->withinMemoryLimit(worker.opCtx.get()));
+    ASSERT_TRUE(mainTracker->withinMemoryLimit(mainOpCtx()));
+
+    workerTracker->add(-1500);
+    finish(worker);
+}
+
+/**
+ * What a tracker holds when connected is sent at once, whether or not it amounts to a chunk.
+ */
+TEST_F(SharedBudgetTest, ConnectingSendsTheFigureAlreadyHeld) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 100};
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    tracker->add(500);
+
+    auto budget = tracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 500);
+
+    tracker->add(-500);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+}
+
+/**
+ * Creating the budget sends the main thread's whole figure, even one smaller than a chunk. Changes
+ * after that wait for a chunk again.
+ */
+TEST_F(SharedBudgetTest, CreatingTheBudgetSendsAFigureSmallerThanAChunk) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 100};
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    tracker->add(60);
+
+    auto budget = tracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 60);
+
+    // 60 more is below a chunk since the last sync, so it stays local.
+    tracker->add(60);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 60);
+
+    // A return to zero is always sent.
+    tracker->add(-120);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+}
+
+/**
+ * The peak the main thread reached before sharing goes to the budget at creation, even though its
+ * figure has dropped since and there is nothing to send.
+ */
+TEST_F(SharedBudgetTest, CreatingTheBudgetSendsTheMainThreadsPeak) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 100};
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    tracker->add(1000);
+    tracker->add(-1000);
+    ASSERT_EQ(tracker->peakTrackedMemoryBytes(), 1000);
+
+    auto budget = tracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+    ASSERT_EQ(budget->peakTrackedMemoryBytes(), 1000);
+}
+
+/**
+ * A new getMore's CurOp, attached while workers are still leased, shows the peak from before the
+ * sharing began.
+ */
+TEST_F(SharedBudgetTest, ReattachedCurOpShowsThePeakFromBeforeSharing) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 100};
+    QueryKnobGuardForTest curOpChunk{
+        mainOpCtx(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 100};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    mainTracker->add(1000);
+    mainTracker->add(-800);
+
+    auto worker = makeWorker();
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->peakTrackedMemoryBytes(), 1000);
+
+    auto stashed = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(mainOpCtx());
+
+    // The next getMore has a CurOp with no history.
+    auto client = getServiceContext()->getService()->makeClient("getMore");
+    auto nextOpCtx = client->makeOperationContext();
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(nextOpCtx.get(), std::move(stashed));
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getInUseTrackedMemoryBytes(), 200);
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getPeakTrackedMemoryBytes(), 1000);
+
+    finish(worker);
+    mainTracker->add(-200);
+}
+
+/**
+ * The limit follows the memory in use across the threads, not the main tracker's own balance, which
+ * is signed and can be well above the live total once a worker has released what the main thread
+ * charged.
+ */
+TEST_F(SharedBudgetTest, ConnectedTrackerIsCheckedAgainstTheBudgetNotItsOwnBalance) {
+    QueryKnobGuardForTest limit{mainOpCtx(), "internalQueryMaxMemoryUsageBytesPerOperation", 1000};
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+
+    mainTracker->add(600);
+    workerTracker->add(-600);
+    mainTracker->add(600);
+
+    // 600 bytes are live, though the main balance is 1200.
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 600);
+    ASSERT_TRUE(mainTracker->withinMemoryLimit(mainOpCtx()));
+    ASSERT_EQ(mainTracker->remainingMemoryUsageBytes(mainOpCtx()), 400);
+
+    mainTracker->add(-1200);
+    workerTracker->add(600);
+    finish(worker);
+}
+
+/**
+ * The main tracker's own peak does not follow its signed balance while connected, so what it takes
+ * over on disconnect, and what CurOp shows, is the peak of the real total.
+ */
+TEST_F(SharedBudgetTest, ConnectedTrackerDoesNotInflateItsPeakFromItsOwnBalance) {
+    QueryKnobGuardForTest limit{mainOpCtx(), "internalQueryMaxMemoryUsageBytesPerOperation", 1000};
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+
+    mainTracker->add(600);
+    workerTracker->add(-600);
+    mainTracker->add(600);
+
+    // The balance is 1200, the real peak 600, and the local peak was left alone.
+    ASSERT_EQ(budget->peakTrackedMemoryBytes(), 600);
+    ASSERT_EQ(mainTracker->peakTrackedMemoryBytes(), 0);
+
+    // The last lease ends: the main tracker takes over the budget's peak.
+    finish(worker);
+    ASSERT_EQ(mainTracker->peakTrackedMemoryBytes(), 600);
+    ASSERT_EQ(CurOp::get(mainOpCtx())->getPeakTrackedMemoryBytes(), 600);
+
+    mainTracker->add(-600);
+}
+
+/**
+ * The budget is created once per operation, from its limit, and found again by the next caller.
+ */
+TEST_F(SharedBudgetTest, BudgetIsCreatedOncePerOperationFromItsLimit) {
+    QueryKnobGuardForTest limit{mainOpCtx(), "internalQueryMaxMemoryUsageBytesPerOperation", 4242};
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+
+    auto budget = tracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->maxAllowedMemoryUsageBytes(), 4242);
+    ASSERT_EQ(tracker->getOrCreateSharedBudget(mainOpCtx()), budget);
+}
+
+TEST_F(SharedBudgetTest, ThreadsOfAnOperationAreCountedTogether) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    mainTracker->add(30);
+
+    auto first = makeWorker();
+    auto second = makeWorker();
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 30);
+
+    auto* firstTracker = OperationMemoryUsageTracker::getIfExists(first.opCtx.get());
+    auto* secondTracker = OperationMemoryUsageTracker::getIfExists(second.opCtx.get());
+    ASSERT_TRUE(firstTracker);
+    ASSERT_TRUE(secondTracker);
+    ASSERT_NE(firstTracker, secondTracker);
+    ASSERT_NE(firstTracker, mainTracker.get());
+
+    firstTracker->add(100);
+    secondTracker->add(200);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 330);
+    ASSERT_EQ(budget->peakTrackedMemoryBytes(), 330);
+
+    // The workers' figures stay their own; only the shared total is the operation's.
+    ASSERT_EQ(firstTracker->inUseTrackedMemoryBytes(), 100);
+    ASSERT_EQ(secondTracker->inUseTrackedMemoryBytes(), 200);
+    ASSERT_EQ(mainTracker->inUseTrackedMemoryBytes(), 30);
+
+    firstTracker->add(-100);
+    secondTracker->add(-200);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 30);
+    ASSERT_EQ(budget->peakTrackedMemoryBytes(), 330);
+
+    finish(first);
+    finish(second);
+    mainTracker->add(-30);
+}
+
+/**
+ * Charging never fails. While the total is over the limit, every thread's check fails, not only
+ * that of the thread that crossed it.
+ */
+TEST_F(SharedBudgetTest, ExceedingTheLimitFailsEveryThread) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest limit{mainOpCtx(), "internalQueryMaxMemoryUsageBytesPerOperation", 1000};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+
+    // Neither thread is over the limit, nor the total.
+    mainTracker->add(600);
+    ASSERT_TRUE(mainTracker->withinMemoryLimit(mainOpCtx()));
+    ASSERT_TRUE(workerTracker->withinMemoryLimit(worker.opCtx.get()));
+
+    workerTracker->add(600);
+    ASSERT_FALSE(workerTracker->withinMemoryLimit(worker.opCtx.get()));
+    // The main thread did not cross it, but is not within it either.
+    ASSERT_FALSE(mainTracker->withinMemoryLimit(mainOpCtx()));
+
+    // The error reports the use across threads.
+    ASSERT_THROWS_WITH_CHECK(mainTracker->assertWithinMemoryLimit(mainOpCtx(), "test"),
+                             DBException,
+                             [](const DBException& ex) {
+                                 ASSERT_EQ(ex.code(), ErrorCodes::ExceededMemoryLimit);
+                                 ASSERT_STRING_CONTAINS(ex.reason(), "across all threads");
+                             });
+
+    // With the memory given back, every thread is within the limit.
+    workerTracker->add(-600);
+    ASSERT_TRUE(mainTracker->withinMemoryLimit(mainOpCtx()));
+    ASSERT_TRUE(workerTracker->withinMemoryLimit(worker.opCtx.get()));
+    mainTracker->add(-600);
+    ASSERT_EQ(mainTracker->getOrCreateSharedBudget(mainOpCtx())->inUseUniqueMemoryBytes(), 0);
+
+    finish(worker);
+}
+
+/**
+ * A stage that spills takes the total back under the limit, and the operation carries on.
+ */
+TEST_F(SharedBudgetTest, OverTheLimitAndBackUnderBySpillingIsNotAFailure) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest limit{mainOpCtx(), "internalQueryMaxMemoryUsageBytesPerOperation", 1000};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+
+    mainTracker->add(600);
+    workerTracker->add(600);
+    ASSERT_FALSE(workerTracker->withinMemoryLimit(worker.opCtx.get()));
+    ASSERT_FALSE(mainTracker->withinMemoryLimit(mainOpCtx()));
+
+    // The stage spills instead of failing.
+    workerTracker->assertCanSpill(/*canSpill=*/true, "test", /*inRouter=*/false);
+    workerTracker->add(-600);
+
+    ASSERT_TRUE(workerTracker->withinMemoryLimit(worker.opCtx.get()));
+    ASSERT_TRUE(mainTracker->withinMemoryLimit(mainOpCtx()));
+    mainTracker->assertWithinMemoryLimit(mainOpCtx(), "test");
+
+    mainTracker->add(-600);
+    finish(worker);
+}
+
+/**
+ * Every thread's changes are reported to the main operation's CurOp, and only to it.
+ */
+TEST_F(SharedBudgetTest, MainCurOpFollowsWorkersWhileTheMainTrackerIsIdle) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest curOpChunk{
+        mainOpCtx(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto first = makeWorker();
+    auto second = makeWorker();
+    auto* firstTracker = OperationMemoryUsageTracker::getIfExists(first.opCtx.get());
+    auto* secondTracker = OperationMemoryUsageTracker::getIfExists(second.opCtx.get());
+
+    // Memory held only by workers shows up.
+    firstTracker->add(70);
+    auto [inUse, peak] = getCurOpMemoryStats();
+    ASSERT_EQ(inUse, 70);
+    ASSERT_EQ(peak, 70);
+
+    secondTracker->add(40);
+    std::tie(inUse, peak) = getCurOpMemoryStats();
+    ASSERT_EQ(inUse, 110);
+    ASSERT_EQ(peak, 110);
+
+    // A release is shown at once. The peak stays.
+    firstTracker->add(-70);
+    std::tie(inUse, peak) = getCurOpMemoryStats();
+    ASSERT_EQ(inUse, 40);
+    ASSERT_EQ(peak, 110);
+
+    // The main thread's own memory is counted with theirs.
+    mainTracker->add(30);
+    std::tie(inUse, peak) = getCurOpMemoryStats();
+    ASSERT_EQ(inUse, 70);
+
+    secondTracker->add(-40);
+    std::tie(inUse, peak) = getCurOpMemoryStats();
+    ASSERT_EQ(inUse, 30);
+    ASSERT_EQ(peak, 110);
+
+    // The workers' own CurOps are not reported on.
+    ASSERT_EQ(CurOp::get(first.opCtx.get())->getInUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(CurOp::get(first.opCtx.get())->getPeakTrackedMemoryBytes(), 0);
+
+    finish(first);
+    finish(second);
+
+    // Back on one thread: the main figure and the workers' peak.
+    std::tie(inUse, peak) = getCurOpMemoryStats();
+    ASSERT_EQ(inUse, 30);
+    ASSERT_EQ(peak, 110);
+
+    mainTracker->add(-30);
+}
+
+/**
+ * The budget lives until the last scope is released, when the main tracker goes back to enforcing
+ * its own limit.
+ */
+TEST_F(SharedBudgetTest, LastScopeToEndDisconnectsTheMainTracker) {
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto first = makeWorker();
+    auto second = makeWorker();
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+
+    finish(first);
+    ASSERT_EQ(mainTracker->getOrCreateSharedBudget(mainOpCtx()), budget);
+
+    finish(second);
+    // A new budget, so the previous one was released.
+    auto next = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_NE(next, budget);
+    ASSERT_EQ(next->inUseUniqueMemoryBytes(), 0);
+}
+
+/**
+ * A tracker that reconnects starts from zero in the new budget: what it held is sent again.
+ */
+TEST_F(SharedBudgetTest, ReconnectingSendsTheWholeFigureToTheNewBudget) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    mainTracker->add(500);
+
+    auto first = makeWorker();
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 500);
+    finish(first);
+
+    auto second = makeWorker();
+    auto next = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_NE(next, budget);
+    ASSERT_EQ(next->inUseUniqueMemoryBytes(), 500);
+
+    finish(second);
+    mainTracker->add(-500);
+}
+
+/**
+ * With memory tracking off, no tracker is created for a worker.
+ */
+TEST_F(SharedBudgetTest, NothingIsConnectedWhenMemoryTrackingIsDisabled) {
+    unittest::ServerParameterGuard disabled{"featureFlagQueryMemoryTracking", false};
+    auto client = getServiceContext()->getService()->makeClient("worker");
+    auto workerOpCtx = client->makeOperationContext();
+
+    ASSERT_FALSE(SharedBudgetScope::create(mainOpCtx(), workerOpCtx.get()));
+    ASSERT_FALSE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(mainOpCtx()));
+    ASSERT_FALSE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(workerOpCtx.get()));
+}
+
+/**
+ * The main tracker is stashed still connected to the budget; reporting moves to the next opCtx's
+ * CurOp.
+ */
+TEST_F(SharedBudgetTest, TrackerStillConnectedCanBeStashedAndReattached) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest curOpChunk{
+        mainOpCtx(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 1};
+    auto worker = makeWorker();
+    auto mainTracker = OperationMemoryUsageTracker::getOwningIfExists(mainOpCtx());
+    ASSERT_TRUE(mainTracker);
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+    workerTracker->add(70);
+
+    auto stashed = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(mainOpCtx());
+    ASSERT_EQ(stashed, mainTracker);
+    ASSERT_FALSE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(mainOpCtx()));
+
+    // While stashed, nothing is reported.
+    workerTracker->add(30);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 100);
+
+    // The next getMore.
+    auto client = getServiceContext()->getService()->makeClient("getMore");
+    auto nextOpCtx = client->makeOperationContext();
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(nextOpCtx.get(), std::move(stashed));
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getInUseTrackedMemoryBytes(), 100);
+
+    workerTracker->add(-100);
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getInUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getPeakTrackedMemoryBytes(), 100);
+
+    finish(worker);
+}
+
+/**
+ * Attaching a tracker with reporting off stops the budget from reporting, even when the tracker was
+ * not detached first.
+ */
+TEST_F(SharedBudgetTest, AttachingWithoutReportingStopsTheBudgetReporting) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest curOpChunk{
+        mainOpCtx(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 1};
+    auto worker = makeWorker();
+    auto mainTracker = OperationMemoryUsageTracker::getOwningIfExists(mainOpCtx());
+    ASSERT_TRUE(mainTracker);
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+    auto* mainCurOp = CurOp::get(mainOpCtx());
+
+    workerTracker->add(100);
+    ASSERT_EQ(mainCurOp->getInUseTrackedMemoryBytes(), 100);
+
+    auto client = getServiceContext()->getService()->makeClient("consumer");
+    auto otherOpCtx = client->makeOperationContext();
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(
+        otherOpCtx.get(), mainTracker, OperationMemoryUsageTracker::ReportToCurOp::kNo);
+
+    // Neither CurOp follows the workers now.
+    workerTracker->add(50);
+    ASSERT_EQ(mainCurOp->getInUseTrackedMemoryBytes(), 100);
+    ASSERT_EQ(CurOp::get(otherOpCtx.get())->getInUseTrackedMemoryBytes(), 0);
+
+    workerTracker->add(-150);
+    finish(worker);
+}
+
+/**
+ * A budget created for a tracker that does not report to CurOp does not report either. Attaching
+ * the tracker with reporting on starts it.
+ */
+TEST_F(SharedBudgetTest, CreatingTheBudgetWithoutReportingDoesNotReport) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest curOpChunk{
+        mainOpCtx(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 1};
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(
+        mainOpCtx(), tracker, OperationMemoryUsageTracker::ReportToCurOp::kNo);
+    auto* curOp = CurOp::get(mainOpCtx());
+
+    tracker->add(100);
+    ASSERT_EQ(curOp->getInUseTrackedMemoryBytes(), 0);
+
+    // The budget takes over the 100 bytes already held, and neither that nor later changes reach
+    // the CurOp.
+    auto budget = tracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 100);
+    ASSERT_EQ(curOp->getInUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(curOp->getPeakTrackedMemoryBytes(), 0);
+
+    tracker->add(50);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 150);
+    ASSERT_EQ(curOp->getInUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(curOp->getPeakTrackedMemoryBytes(), 0);
+
+    // Attaching with reporting on makes the budget report what it holds.
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(
+        mainOpCtx(), tracker, OperationMemoryUsageTracker::ReportToCurOp::kYes);
+    ASSERT_EQ(curOp->getInUseTrackedMemoryBytes(), 150);
+    ASSERT_EQ(curOp->getPeakTrackedMemoryBytes(), 150);
+
+    tracker->add(-150);
+}
+
+/**
+ * The peak a tracker reached before the budget was created, while not reporting to CurOp, is kept
+ * by the budget even though the figure has dropped since. It reaches the CurOp once reporting is
+ * on.
+ */
+TEST_F(SharedBudgetTest, CreatingTheBudgetWithoutReportingKeepsThePeak) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 100};
+    QueryKnobGuardForTest curOpChunk{
+        mainOpCtx(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 1};
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(
+        mainOpCtx(), tracker, OperationMemoryUsageTracker::ReportToCurOp::kNo);
+    auto* curOp = CurOp::get(mainOpCtx());
+
+    tracker->add(1000);
+    tracker->add(-1000);
+    ASSERT_EQ(tracker->peakTrackedMemoryBytes(), 1000);
+
+    auto budget = tracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+    ASSERT_EQ(budget->peakTrackedMemoryBytes(), 1000);
+    ASSERT_EQ(curOp->getPeakTrackedMemoryBytes(), 0);
+
+    // Changes made after the budget exists reach it but still not the CurOp, and stay below the
+    // peak already held.
+    tracker->add(300);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 300);
+    ASSERT_EQ(budget->peakTrackedMemoryBytes(), 1000);
+    ASSERT_EQ(curOp->getInUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(curOp->getPeakTrackedMemoryBytes(), 0);
+    tracker->add(-300);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+    ASSERT_EQ(curOp->getInUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(curOp->getPeakTrackedMemoryBytes(), 0);
+
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(
+        mainOpCtx(), tracker, OperationMemoryUsageTracker::ReportToCurOp::kYes);
+    ASSERT_EQ(curOp->getInUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(curOp->getPeakTrackedMemoryBytes(), 1000);
+}
+
+/**
+ * Once a worker's scope is released, the worker's tracker no longer feeds the budget: its figures
+ * were sent at release, and later changes stay local.
+ */
+TEST_F(SharedBudgetTest, ReleasedWorkerNoLongerFeedsTheBudget) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto first = makeWorker();
+    auto second = makeWorker();
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    auto* firstTracker = OperationMemoryUsageTracker::getIfExists(first.opCtx.get());
+
+    firstTracker->add(100);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 100);
+
+    // The second worker's lease keeps the budget in use.
+    first.scope.reset();
+    ASSERT_EQ(budget->leases(), 1);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 100);
+
+    firstTracker->add(500);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 100);
+    ASSERT_EQ(budget->peakTrackedMemoryBytes(), 100);
+    firstTracker->add(-600);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 100);
+
+    finish(first);
+    finish(second);
+
+    // Back on one thread: the main tracker holds only what the first worker sent before release.
+    ASSERT_EQ(mainTracker->inUseUniqueMemoryBytes(), 100);
+    mainTracker->add(-100);
+}
+
+/**
+ * While stashed, the budget keeps every worker's change and peak. Attaching reports what it holds
+ * then.
+ */
+TEST_F(SharedBudgetTest, ChargesMadeWhileTheMainTrackerIsStashedAreReportedOnAttach) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest curOpChunk{
+        mainOpCtx(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 1};
+    auto worker = makeWorker();
+    auto mainTracker = OperationMemoryUsageTracker::getOwningIfExists(mainOpCtx());
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+
+    workerTracker->add(70);
+    ASSERT_EQ(CurOp::get(mainOpCtx())->getInUseTrackedMemoryBytes(), 70);
+
+    auto stashed = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(mainOpCtx());
+
+    // The worker goes up to 200 and back to 50 while stashed.
+    workerTracker->add(130);
+    workerTracker->add(-150);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 50);
+    ASSERT_EQ(budget->peakTrackedMemoryBytes(), 200);
+
+    // The old CurOp is no longer written to.
+    ASSERT_EQ(CurOp::get(mainOpCtx())->getInUseTrackedMemoryBytes(), 70);
+    ASSERT_EQ(CurOp::get(mainOpCtx())->getPeakTrackedMemoryBytes(), 70);
+
+    auto client = getServiceContext()->getService()->makeClient("getMore");
+    auto nextOpCtx = client->makeOperationContext();
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getInUseTrackedMemoryBytes(), 0);
+
+    // Attaching reports the current total and the peak.
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(nextOpCtx.get(), std::move(stashed));
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getInUseTrackedMemoryBytes(), 50);
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getPeakTrackedMemoryBytes(), 200);
+
+    // The new CurOp follows the workers.
+    workerTracker->add(25);
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getInUseTrackedMemoryBytes(), 75);
+    ASSERT_EQ(CurOp::get(mainOpCtx())->getInUseTrackedMemoryBytes(), 70);
+
+    workerTracker->add(-75);
+    finish(worker);
+}
+
+/**
+ * Memory charged on one thread can be released on another, so a connected tracker can be below zero
+ * while the operation's total is not.
+ */
+TEST_F(SharedBudgetTest, ConnectedTrackerMayGoNegativeWhenAnotherThreadChargedTheMemory) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+
+    workerTracker->add(100);
+    mainTracker->add(-100);
+    ASSERT_EQ(workerTracker->inUseTrackedMemoryBytes(), 100);
+    ASSERT_EQ(mainTracker->inUseTrackedMemoryBytes(), -100);
+    // The operation holds nothing.
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+    ASSERT_TRUE(budget->withinMemoryLimit());
+    ASSERT_TRUE(mainTracker->withinMemoryLimit(mainOpCtx()));
+
+    // And the other way round.
+    mainTracker->add(100);
+    workerTracker->add(-100);
+    ASSERT_EQ(mainTracker->inUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(workerTracker->inUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+    finish(worker);
+}
+
+/**
+ * Only a connected tracker may go negative; on one thread a release without a charge is a bug.
+ */
+TEST_F(SharedBudgetTest, TrackerNotConnectedStillFailsOnUnderflow) {
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    ASSERT_TASSERT_CODE(tracker->add(-1), 6128100);
+    tracker->add(1);
+}
+
+/**
+ * Releasing a worker settles the bytes another thread freed, so the operation back on one thread
+ * holds exactly what is allocated.
+ */
+TEST_F(SharedBudgetTest, ReleasingAWorkerSettlesMemoryFreedByAnotherThread) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+
+    workerTracker->add(100);
+    mainTracker->add(-100);
+    finish(worker);
+
+    ASSERT_EQ(mainTracker->inUseTrackedMemoryBytes(), 0);
+    // No longer connected, so a release without a charge underflows again.
+    ASSERT_TASSERT_CODE(mainTracker->add(-1), 6128100);
+    mainTracker->add(1);
+}
+
+/**
+ * A worker below zero, because it released memory another thread charged, settles the same way.
+ */
+TEST_F(SharedBudgetTest, ReleasingAWorkerBelowZeroSettlesMemoryChargedByAnotherThread) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+
+    mainTracker->add(100);
+    workerTracker->add(-100);
+    ASSERT_EQ(workerTracker->inUseTrackedMemoryBytes(), -100);
+    finish(worker);
+
+    ASSERT_EQ(mainTracker->inUseTrackedMemoryBytes(), 0);
+    ASSERT_EQ(mainTracker->inUseUniqueMemoryBytes(), 0);
+}
+
+/**
+ * Releasing a worker sends its figures below a chunk, so the main tracker takes over the full
+ * total.
+ */
+TEST_F(SharedBudgetTest, ReleasingAWorkerSendsFiguresBelowAChunk) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1000};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto first = makeWorker();
+    auto second = makeWorker();
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    auto* firstTracker = OperationMemoryUsageTracker::getIfExists(first.opCtx.get());
+    auto* secondTracker = OperationMemoryUsageTracker::getIfExists(second.opCtx.get());
+
+    // None of it a chunk.
+    firstTracker->add(300);
+    secondTracker->add(200);
+    mainTracker->add(40);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+
+    finish(first);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 300);
+    finish(second);
+
+    // Back on one thread: the main tracker holds all of it.
+    ASSERT_EQ(mainTracker->inUseTrackedMemoryBytes(), 540);
+    ASSERT_EQ(mainTracker->inUseUniqueMemoryBytes(), 540);
+    mainTracker->add(-540);
+}
+
+/**
+ * The last worker can be released while the main tracker is stashed, as when a cursor is killed.
+ * The main tracker takes over the totals, and the next opCtx shows them.
+ */
+TEST_F(SharedBudgetTest, LastLeaseReleasedWhileTheMainTrackerIsStashedHandsItTheTotals) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest curOpChunk{
+        mainOpCtx(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+
+    // The worker holds 70, the main tracker released 20 of them: its figure is -20.
+    workerTracker->add(70);
+    mainTracker->add(-20);
+    auto stashed = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(mainOpCtx());
+    ASSERT_EQ(stashed, mainTracker);
+
+    // The last lease ends with nothing attached.
+    finish(worker);
+
+    // The main tracker holds the operation's total and peak.
+    ASSERT_EQ(stashed->inUseTrackedMemoryBytes(), 50);
+    ASSERT_EQ(stashed->inUseUniqueMemoryBytes(), 50);
+    ASSERT_EQ(stashed->peakTrackedMemoryBytes(), 70);
+
+    auto client = getServiceContext()->getService()->makeClient("getMore");
+    auto nextOpCtx = client->makeOperationContext();
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(nextOpCtx.get(), std::move(stashed));
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getInUseTrackedMemoryBytes(), 50);
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getPeakTrackedMemoryBytes(), 70);
+
+    // On one thread again: the strict check is back.
+    ASSERT_TASSERT_CODE(mainTracker->add(-51), 6128100);
+    mainTracker->add(51);
+    mainTracker->add(-50);
+    ASSERT_EQ(CurOp::get(nextOpCtx.get())->getInUseTrackedMemoryBytes(), 0);
+}
+
+/**
+ * The CurOp chunks apply to the operation's total, not to the figure of the thread that changed it.
+ */
+TEST_F(SharedBudgetTest, CurOpIsReportedInChunksOfTheOperationTotal) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest curOpChunk{
+        mainOpCtx(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 1000};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto* workerTracker = OperationMemoryUsageTracker::getIfExists(worker.opCtx.get());
+    auto curOpBytes = [&] {
+        return CurOp::get(mainOpCtx())->getInUseTrackedMemoryBytes();
+    };
+
+    // Below a chunk: not reported.
+    mainTracker->add(500);
+    ASSERT_EQ(curOpBytes(), 0);
+
+    // The worker's 600 is below a chunk too, but the total is over one.
+    workerTracker->add(600);
+    ASSERT_EQ(curOpBytes(), 1100);
+
+    // The worker's figure goes below zero and the total below the boundary: reported.
+    workerTracker->add(-700);
+    ASSERT_EQ(workerTracker->inUseTrackedMemoryBytes(), -100);
+    ASSERT_EQ(curOpBytes(), 400);
+
+    // Within the chunk now: not reported.
+    mainTracker->add(100);
+    ASSERT_EQ(curOpBytes(), 400);
+
+    // Back to zero is always reported.
+    mainTracker->add(-600);
+    ASSERT_EQ(workerTracker->inUseTrackedMemoryBytes(), -100);
+    ASSERT_EQ(curOpBytes(), 0);
+
+    // The worker's own CurOp is not reported on.
+    ASSERT_EQ(CurOp::get(worker.opCtx.get())->getInUseTrackedMemoryBytes(), 0);
+    workerTracker->add(100);
+    finish(worker);
+}
+
+TEST_F(SharedBudgetTest, TrackerIsStashedOnceItsWorkersAreReleased) {
+    auto worker = makeWorker();
+    finish(worker);
+
+    auto stashed = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(mainOpCtx());
+    ASSERT_TRUE(stashed);
+    ASSERT_FALSE(OperationMemoryUsageTracker::hasTrackerOnOpCtx(mainOpCtx()));
+}
+
+/**
+ * Reconnecting a tracker that is already connected is a bug of the caller.
+ */
+TEST_F(SharedBudgetTest, ConnectingTwiceFails) {
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto budget = tracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_TASSERT_CODE(tracker->connectToSharedBudget(mainOpCtx(), budget), 13556104);
+}
+
+TEST_F(SharedBudgetTest, DisconnectingATrackerThatIsNotConnectedFails) {
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    ASSERT_TASSERT_CODE(tracker->disconnectFromSharedBudget(), 13556101);
+}
+
+/**
+ * Ending the scope of a worker that still holds bytes does not fail, and disconnects the main
+ * tracker.
+ */
+TEST_F(SharedBudgetTest, WorkerHoldingBytesWhenItsScopeEndsDoesNotFail) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto mainTracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto worker = makeWorker();
+    auto budget = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    OperationMemoryUsageTracker::getIfExists(worker.opCtx.get())->add(10);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 10);
+
+    worker.scope.reset();
+
+    auto next = mainTracker->getOrCreateSharedBudget(mainOpCtx());
+    ASSERT_NE(next, budget);
+}
+
+TEST_F(SharedBudgetTest, TryDisconnectingATrackerThatIsNotConnectedDoesNotThrow) {
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    ASSERT_FALSE(tracker->tryDisconnectFromSharedBudget());
+}
+
+TEST_F(SharedBudgetTest, TryDisconnectingReportsABudgetBelowZero) {
+    QueryKnobGuardForTest chunk{
+        mainOpCtx(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    auto tracker = OperationMemoryUsageTracker::getOrCreateOwning(mainOpCtx());
+    auto budget = tracker->getOrCreateSharedBudget(mainOpCtx());
+
+    // Below zero once every worker is gone: more was released than charged.
+    budget->sync(-10);
+    ASSERT_FALSE(tracker->tryDisconnectFromSharedBudget());
+
+    // Disconnected all the same.
+    ASSERT_NE(tracker->getOrCreateSharedBudget(mainOpCtx()), budget);
+}
+
 
 }  // namespace
 }  // namespace mongo

@@ -3,6 +3,7 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/client.h"
 #include "mongo/db/exec/sbe/expressions/expression.h"
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
@@ -12,8 +13,11 @@
 #include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/exec/sbe/values/slot.h"
 #include "mongo/db/exec/sbe/values/value.h"
+#include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
+#include "mongo/db/memory_tracking/shared_memory_budget.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/stage_types.h"
 #include "mongo/db/query/plan_yield_policy.h"
+#include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/stage_builder/sbe/gen_helpers.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
@@ -78,6 +82,7 @@ public:
             }
             stage->close();
             stage->detachFromOperationContext();
+            stage.reset();
         });
 
         started.get(operationContext());
@@ -132,6 +137,7 @@ public:
             }
             stage->close();
             stage->detachFromOperationContext();
+            stage.reset();
         });
 
         started.get(operationContext());
@@ -324,6 +330,30 @@ TEST_F(ExchangeGatherTest, GathersAllValuesWithFilter) {
                         expectedSetOwned.value());
 }
 
+// A producer that fails with ExceededMemoryLimit fails the whole operation, and closing the stage
+// afterwards does not hang. The failure is injected, since the hand-over from the producer thread
+// is under test, not the tracker.
+TEST_F(ExchangeGatherTest, ProducerExceedingTheMemoryLimitFailsTheOperation) {
+    auto [scanSlot, scanStage] =
+        generateVirtualScan(BSON_ARRAY(1 << 2 << 3 << 4 << 5 << 6 << 7 << 8));
+    auto filter = makeS<FilterStage<false>>(
+        std::move(scanStage),
+        makeE<EFail>(ErrorCodes::ExceededMemoryLimit, "the producer ran out of memory"),
+        kEmptyPlanNodeId);
+    auto stage = makeExchangeGather(std::move(filter), value::SlotVector{scanSlot}, 4);
+
+    auto ctx = makeCompileCtx();
+    prepareTree(ctx.get(), stage.get(), scanSlot);
+    // The failure must come from producer threads, not the single-threaded fallback.
+    ASSERT_EQ(stage->getStats(/*includeDebugInfo=*/true)->debugInfo["actualDop"].numberLong(), 4);
+
+    Timer timer;
+    ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ExceededMemoryLimit);
+    // The stage can be closed without hanging on the other producers.
+    stage->close();
+    ASSERT_LT(timer.elapsed(), Seconds(10));
+}
+
 TEST_F(ExchangeGatherTest, GathersMultipleSlotsTogether) {
     auto makeStageFn = [this](value::SlotVector scanSlots, std::unique_ptr<PlanStage> scanStage) {
         // dop (2) is lower than the number of input elements (3), so VirtualScanStage will split
@@ -377,6 +407,92 @@ TEST_F(ExchangeGatherTest, WorkerThreadsAreReusedAcrossQueries) {
     // The second query reuses those threads instead of creating new ones.
     runOnce();
     ASSERT_EQ(pool.createdCount(), createdAfterFirstRun);
+}
+
+// A cursor outlives the OperationContext of each getMore, and the producers stay leased in between.
+// Only the main tracker moves between OperationContexts, so the accounting must carry on through
+// the same budget and report to the running getMore's CurOp.
+TEST_F(ExchangeGatherTest, MemoryTrackingContinuesAcrossGetMores) {
+    unittest::ServerParameterGuard featureFlag{"featureFlagQueryMemoryTracking", true};
+    // Pin the pool's cap, so the producers are always leased.
+    unittest::ServerParameterGuard maxWorkers{"internalQuerySBEExchangeMaxWorkers", 64};
+    QueryKnobGuardForTest syncChunk{
+        operationContext(), "internalQueryMemoryUsageSharedBudgetSyncChunkBytes", 1};
+    QueryKnobGuardForTest curOpChunk{
+        operationContext(), "internalQueryMaxWriteToCurOpMemoryUsageBytes", 1};
+
+    auto [scanSlot, scanStage] =
+        generateVirtualScan(BSON_ARRAY(1 << 2 << 3 << 4 << 5 << 6 << 7 << 8));
+    auto stage = makeExchangeGather(std::move(scanStage), value::SlotVector{scanSlot}, 4);
+    auto ctx = makeCompileCtx();
+    auto* accessor = prepareTree(ctx.get(), stage.get(), scanSlot);
+
+    // Fail if the stage fell back to one thread, which would test nothing.
+    ASSERT_EQ(stage->getStats(/*includeDebugInfo=*/true)->debugInfo["actualDop"].numberLong(), 4);
+
+    std::vector<int32_t> results;
+    auto consume = [&] {
+        auto [tag, val] = accessor->getViewOfValue();
+        ASSERT_EQ(tag, value::TypeTags::NumberInt32);
+        results.push_back(value::bitcastTo<int32_t>(val));
+    };
+
+    // First getMore.
+    for (int i = 0; i < 3; i++) {
+        ASSERT_EQ(stage->getNext(), PlanState::ADVANCED);
+        consume();
+    }
+    auto tracker = OperationMemoryUsageTracker::getOwningIfExists(operationContext());
+    ASSERT_TRUE(tracker);
+    // The producers are leased, so the operation is on a shared budget.
+    auto budget = tracker->getOrCreateSharedBudget(operationContext());
+    ASSERT_EQ(budget->leases(), 4);
+    // Producers charge nothing yet, so the budget only sees what this test charges.
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+    tracker->add(100);
+    ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 100);
+    ASSERT_EQ(CurOp::get(operationContext())->getInUseTrackedMemoryBytes(), 100);
+
+    // Between getMores the stage and the tracker leave the OperationContext.
+    stage->saveState();
+    stage->detachFromOperationContext();
+    auto stashed = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(operationContext());
+    ASSERT_EQ(stashed, tracker);
+
+    // Second getMore, on a new OperationContext of another Client.
+    auto getMoreClient = getServiceContext()->getService()->makeClient("getMore");
+    AlternativeClientRegion acr(getMoreClient);
+    auto getMoreOpCtx = cc().makeOperationContext();
+    OperationMemoryUsageTracker::attachToOpCtxIfAvailable(getMoreOpCtx.get(), std::move(stashed));
+    {
+        boost::optional<Lock::GlobalLock> globalLock;
+        globalLock.emplace(getMoreOpCtx.get(), MODE_IS);
+        stage->attachToOperationContext(getMoreOpCtx.get());
+        stage->restoreState();
+
+        // Same budget, still counting the earlier charge.
+        ASSERT_EQ(tracker->getOrCreateSharedBudget(getMoreOpCtx.get()), budget);
+        ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 100);
+
+        while (stage->getNext() == PlanState::ADVANCED) {
+            consume();
+        }
+        // New charges are reported to the running getMore's CurOp.
+        tracker->add(50);
+        ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 150);
+        ASSERT_EQ(CurOp::get(getMoreOpCtx.get())->getInUseTrackedMemoryBytes(), 150);
+        ASSERT_EQ(CurOp::get(getMoreOpCtx.get())->getPeakTrackedMemoryBytes(), 150);
+        tracker->add(-150);
+        ASSERT_EQ(budget->inUseUniqueMemoryBytes(), 0);
+
+        stage->close();
+        stage->detachFromOperationContext();
+
+        // The stage outlives this OperationContext, so the tracker must not stay attached.
+        stashed = OperationMemoryUsageTracker::detachFromOpCtxIfAvailable(getMoreOpCtx.get());
+    }
+    std::sort(results.begin(), results.end());
+    ASSERT_EQ(results, (std::vector<int32_t>{1, 2, 3, 4, 5, 6, 7, 8}));
 }
 
 // Reopening after a partial consumption must not expose rows (or EOF markers) left in the ready
@@ -551,6 +667,7 @@ void ExchangeGatherTest::runConflictingLockTest(LockMode queryMode,
         }
         goClose.get();
         stage->close();
+        stage.reset();
     });
 
     // Waits until the query reaches 'point', which must be reached promptly.

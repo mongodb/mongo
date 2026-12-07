@@ -3,6 +3,7 @@
 
 #include "mongo/db/memory_tracking/memory_usage_tracker.h"
 
+#include "mongo/db/memory_tracking/shared_memory_budget.h"
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/logv2/log.h"
 #include "mongo/otel/metrics/metric_names.h"
@@ -75,6 +76,32 @@ void SimpleMemoryUsageTracker::setWriteToCurOp(std::function<void(int64_t, int64
     _writeToCurOp = std::move(writeToCurOp);
 }
 
+void SimpleMemoryUsageTracker::syncToSharedIfNeeded() {
+    const int64_t uniqueDelta = _inUseUniqueMemoryBytes - _lastSyncedUniqueMemoryBytes;
+    if (uniqueDelta == 0 && _inUseFullMemoryBytes == _lastSyncedFullMemoryBytes) {
+        return;
+    }
+
+    const int64_t syncChunkSize = _sharedBudget->syncChunkSize();
+    // Small changes wait for a chunk; a return to zero is always forwarded.
+    if (_inUseUniqueMemoryBytes != 0 && uniqueDelta < syncChunkSize &&
+        uniqueDelta > -syncChunkSize) {
+        return;
+    }
+    const int64_t fullDelta = _inUseFullMemoryBytes - _lastSyncedFullMemoryBytes;
+    _lastSyncedFullMemoryBytes += fullDelta;
+    _lastSyncedUniqueMemoryBytes += uniqueDelta;
+    _sharedBudget->sync(fullDelta, uniqueDelta);
+}
+
+void SimpleMemoryUsageTracker::flushToSharedBudget() {
+    const int64_t uniqueDelta = _inUseUniqueMemoryBytes - _lastSyncedUniqueMemoryBytes;
+    const int64_t fullDelta = _inUseFullMemoryBytes - _lastSyncedFullMemoryBytes;
+    _lastSyncedFullMemoryBytes += fullDelta;
+    _lastSyncedUniqueMemoryBytes += uniqueDelta;
+    _sharedBudget->sync(fullDelta, uniqueDelta, _peakTrackedMemoryBytes);
+}
+
 MemoryUsageTracker::MemoryUsageTracker(SimpleMemoryUsageTracker* baseParent,
                                        bool allowDiskUse,
                                        MemoryUsageLimit maxMemoryUsageBytes)
@@ -104,17 +131,29 @@ void SimpleMemoryUsageTracker::addInternal(int64_t fullDiff, int64_t uniqueDiff)
 
     _inUseFullMemoryBytes += fullDiff;
     _inUseUniqueMemoryBytes += uniqueDiff;
-    if (MONGO_unlikely(_inUseFullMemoryBytes < 0)) {
+    if (MONGO_unlikely(_inUseFullMemoryBytes < 0 && !_sharedBudget)) {
         memoryTrackingUnderflowFailed(fullDiff, _inUseFullMemoryBytes - fullDiff);
     }
-    if (MONGO_unlikely(_inUseUniqueMemoryBytes < 0)) {
+    if (MONGO_unlikely(_inUseUniqueMemoryBytes < 0 && !_sharedBudget)) {
         memoryTrackingUnderflowFailed(uniqueDiff, _inUseUniqueMemoryBytes - uniqueDiff);
     }
+    // A connected tracker's figure is a signed balance, which can be far above the memory in use
+    // (main +600, worker -600, main +600 reads 1200 for 600 bytes). The budget tracks the peak of
+    // the real total, so the pre-connection peak is kept as it is, to be merged with the budget's
+    // on disconnect.
     const int64_t figure = limitFigure();
-    _peakTrackedMemoryBytes = std::max(_peakTrackedMemoryBytes, figure);
+    if (!_sharedBudget) {
+        _peakTrackedMemoryBytes = std::max(_peakTrackedMemoryBytes, figure);
+    }
 
     if (_base) {
         _base->addInternal(fullDiff, uniqueDiff);
+    }
+
+    if (_sharedBudget) {
+        // The budget decides when to report to CurOp.
+        syncToSharedIfNeeded();
+        return;
     }
 
     if (!_writeToCurOp) {
@@ -278,6 +317,15 @@ void SimpleMemoryUsageTracker::uassertedMemoryLimitExceeded(OperationContext* op
         } else {
             msg << " Global memory used: " << current->inUseTrackedMemoryBytes()
                 << " bytes. Global memory limit: " << current->maxAllowedMemoryUsageBytes(opCtx)
+                << " bytes.";
+        }
+    }
+    // The shared budget's figures explain a failure of its limit.
+    for (const SimpleMemoryUsageTracker* current = this; current; current = current->_base) {
+        if (const auto& budget = current->_sharedBudget) {
+            msg << " Memory used across all threads of the operation: "
+                << budget->inUseUniqueMemoryBytes()
+                << " bytes. Limit across all threads: " << budget->maxAllowedMemoryUsageBytes()
                 << " bytes.";
         }
     }

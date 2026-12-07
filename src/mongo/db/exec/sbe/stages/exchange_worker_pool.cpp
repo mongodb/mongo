@@ -6,6 +6,7 @@
 #include "mongo/db/client.h"
 #include "mongo/db/commands/server_status/server_status.h"
 #include "mongo/db/exec/sbe/stages/shared_read_view.h"
+#include "mongo/db/memory_tracking/shared_budget_scope.h"
 #include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
@@ -183,6 +184,9 @@ std::vector<ExchangeWorkerPool::Handle> ExchangeWorkerPool::acquire(OperationCon
         workers[i]->opCtxHolder = futures[i].get()->makeOperationContext();
         fom.setOn(workers[i]->opCtxHolder.get());
         readView.applyTo(workers[i]->opCtxHolder.get());
+        // Before any job runs on the worker, so its stages find a connected tracker.
+        workers[i]->memoryScope =
+            SharedBudgetScope::create(mainOpCtx, workers[i]->opCtxHolder.get());
     }
 
     return workers;
@@ -197,6 +201,9 @@ void ExchangeWorkerPool::release(ExchangeWorker* worker) {
 
     // Whatever the last lease submitted must be done before anybody else can drive this thread.
     owned->waitIdle();
+
+    // Before the opCtx is destroyed: the scope flushes the worker's tracker, which the opCtx owns.
+    owned->memoryScope.reset();
 
     // Release the OperationContext, so that it's removed from the Client we are going to free in
     // the worker thread.

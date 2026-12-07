@@ -17,6 +17,10 @@
 #include <string>
 #include <vector>
 
+namespace mongo {
+class SharedBudgetScope;
+}  // namespace mongo
+
 namespace mongo::sbe {
 
 /**
@@ -64,6 +68,10 @@ public:
 
     ServiceContext::UniqueOperationContext opCtxHolder;
 
+    // Counts this worker's memory with the operation's. Set by acquire(), reset by release();
+    // null if memory tracking is disabled.
+    std::unique_ptr<SharedBudgetScope> memoryScope;
+
 private:
     void threadLoop();
 
@@ -109,7 +117,8 @@ public:
      * otherwise.
      *
      * The OperationContext of every leased worker reads with the view of 'mainOpCtx' (see
-     * SharedReadView). No worker is leased when the reads of 'mainOpCtx' cannot be shared.
+     * SharedReadView), and its memory is counted with the operation's (see SharedBudgetScope). No
+     * worker is leased when the reads of 'mainOpCtx' cannot be shared.
      */
     std::vector<Handle> acquire(OperationContext* mainOpCtx, size_t count);
 
@@ -136,9 +145,15 @@ public:
     void appendStats(BSONObjBuilder& bob) const;
 
 private:
+    /**
+     * Takes a leased worker back once its last job has finished: it leaves the operation's memory
+     * accounting, its OperationContext is destroyed, and it is parked, or destroyed if the pool
+     * already holds enough idle workers.
+     */
     void release(ExchangeWorker* worker);
 
     mutable std::mutex _mutex;
+
     std::vector<std::unique_ptr<ExchangeWorker>> _idle;
     size_t _created = 0;
     size_t _leased = 0;
