@@ -8,10 +8,13 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/bsontypes.h"
 #include "mongo/bson/simple_bsonelement_comparator.h"
+#include "mongo/logv2/log.h"
+#include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/shared_buffer.h"
 
 #include <array>
+#include <concepts>
 #include <csignal>
 #include <cstddef>
 #include <cstring>
@@ -26,7 +29,6 @@
 #include <vector>
 
 #include "fuzztest/fuzztest.h"
-#include "gtest/gtest.h"
 
 namespace mongo {
 namespace {
@@ -38,65 +40,91 @@ template <typename... Args>
 [[clang::optnone]] void doNotOptimize(const Args&...) {}
 
 /**
+ * Stand-in for a `void` result, so that `void`-returning calls can be handled uniformly with
+ * the rest (for example by passing the result to `doNotOptimize`).
+ */
+struct FakeVoid {};
+
+/**
+ * Like `std::invoke`, but a `void` result is returned as a `FakeVoid`.
+ */
+template <typename Fn, typename... Args>
+decltype(auto) invokeWithFakeVoid(Fn&& fn, Args&&... args) {
+    auto call = [&]() -> decltype(auto) {
+        return std::invoke(std::forward<Fn>(fn), std::forward<Args>(args)...);
+    };
+    if constexpr (std::is_void_v<decltype(call())>) {
+        call();
+        return FakeVoid{};
+    } else {
+        return call();
+    }
+}
+
+/**
  * Utility to be used on the BSONObj and BSONElement API to ignore `DBException`s, which are
  * not buffer overreads.
  */
 template <typename Fn, typename... Args>
 void invokeAndIgnoreDBExceptions(Fn&& fn, Args&&... args) {
     try {
-        if constexpr (std::is_void_v<std::invoke_result_t<Fn, Args...>>) {
-            std::invoke(std::forward<Fn>(fn), std::forward<Args>(args)...);
-        } else {
-            doNotOptimize(std::invoke(std::forward<Fn>(fn), std::forward<Args>(args)...));
-        }
+        doNotOptimize(invokeWithFakeVoid(std::forward<Fn>(fn), std::forward<Args>(args)...));
     } catch (const DBException&) {
     }
 }
 
-template <typename Fn, typename... Args>
-void invokeAndApplyBsonObjDBExceptionBehavior(Fn&& fn, const BSONObj& obj, Args&&... args) {
+template <typename Fn, typename Obj, typename... Args>
+void invokeAndApplyBsonObjDBExceptionBehavior(Fn&& fn, Obj& obj, Args&&... args) {
     try {
-        if constexpr (std::is_void_v<std::invoke_result_t<Fn, const BSONObj&, Args...>>) {
-            std::invoke(std::forward<Fn>(fn), obj, std::forward<Args>(args)...);
-        } else {
-            doNotOptimize(std::invoke(std::forward<Fn>(fn), obj, std::forward<Args>(args)...));
-        }
+        doNotOptimize(invokeWithFakeVoid(std::forward<Fn>(fn), obj, std::forward<Args>(args)...));
     } catch (const DBException&) {
         /* if a throw happens ensure the bson obj is considered invalid */
-        EXPECT_FALSE(mongo::validateBSON(obj).isOK());
+        EXPECT_FALSE(validateBSON(obj).isOK());
     }
 }
 
 /**
+ * Behaves like `std::function<void(Args...)>`, but accepts a callable with any return type.
+ * The result is always passed to `doNotOptimize` rather than being silently dropped, so the
+ * compiler cannot eliminate the call or the reads that produced the result.
+ */
+template <typename... Args>
+class DiscardingFunction {
+public:
+    template <typename F>
+    requires(!std::same_as<std::remove_cvref_t<F>, DiscardingFunction> &&
+             std::invocable<std::decay_t<F>&, Args...>)
+    explicit(false) DiscardingFunction(F&& f)
+        : _fn([f = std::forward<F>(f)](Args... args) mutable {
+              doNotOptimize(invokeWithFakeVoid(f, std::forward<Args>(args)...));
+          }) {}
+
+    void operator()(Args... args) const {
+        _fn(std::forward<Args>(args)...);
+    }
+
+private:
+    std::function<void(Args...)> _fn;
+};
+
+/**
  * Multiple call variant of `invokeAndIgnoreDBExceptions`.
  */
-template <typename Target, typename... Calls>
-void exerciseCalls(Target&& target, Calls&&... calls) {
-    if constexpr (std::same_as<std::remove_cvref_t<Target>(), BSONObj>) {
-        (invokeAndApplyBsonObjDBExceptionBehavior(std::forward<Calls>(calls),
-                                                  std::forward<Target>(target)),
-         ...);
-        return;
+template <typename T>
+void exerciseCalls(T& target, const std::vector<DiscardingFunction<T&>>& calls) {
+    for (const auto& call : calls) {
+        if constexpr (std::same_as<std::remove_cvref_t<T>, BSONObj>) {
+            invokeAndApplyBsonObjDBExceptionBehavior(call, target);
+        } else {
+            invokeAndIgnoreDBExceptions(call, target);
+        }
     }
-    (invokeAndIgnoreDBExceptions(std::forward<Calls>(calls), std::forward<Target>(target)), ...);
 }
 
 void exerciseObject(const BSONObj& obj, int depth);
 
 void exerciseElement(const BSONElement& el, int depth) {
-    int binLen = 0;
-    int coercedInt = 0;
-    long long coercedLong = 0;
-    double coercedDouble = 0.0;
-    bool coercedBool = false;
-    std::string coercedStr;
-    Decimal128 coercedDec;
-    std::vector<std::string> coercedStrVec;
-    Date_t valDate{};
-    BSONObj valObj;
-    mongo::OID valOid;
-    exerciseCalls(
-        el,
+    static const std::vector<DiscardingFunction<const BSONElement&>> calls{
         &BSONElement::size,
         &BSONElement::valuesize,
         &BSONElement::fieldNameStringData,
@@ -164,53 +192,89 @@ void exerciseElement(const BSONElement& el, int depth) {
         &BSONElement::Obj,
         &BSONElement::Array,
         &BSONElement::embeddedObjectUserCheck,
-        [&](const BSONElement& e) {
-            e.Val(valDate);
-            doNotOptimize(valDate);
+        [](const BSONElement& e) {
+            Date_t v{};
+            e.Val(v);
+            doNotOptimize(v);
         },
-        [&](const BSONElement& e) {
-            e.Val(coercedLong);
-            doNotOptimize(coercedLong);
+        [](const BSONElement& e) {
+            long long v = 0;
+            e.Val(v);
+            doNotOptimize(v);
         },
-        [&](const BSONElement& e) {
-            e.Val(coercedDec);
-            doNotOptimize(coercedDec);
+        [](const BSONElement& e) {
+            Decimal128 v;
+            e.Val(v);
+            doNotOptimize(v);
         },
-        [&](const BSONElement& e) {
-            e.Val(coercedBool);
-            doNotOptimize(coercedBool);
+        [](const BSONElement& e) {
+            bool v = false;
+            e.Val(v);
+            doNotOptimize(v);
         },
-        [&](const BSONElement& e) {
-            e.Val(valObj);
-            doNotOptimize(valObj);
+        [](const BSONElement& e) {
+            BSONObj v;
+            e.Val(v);
+            doNotOptimize(v);
         },
-        [&](const BSONElement& e) {
-            e.Val(valOid);
-            doNotOptimize(valOid);
+        [](const BSONElement& e) {
+            OID v;
+            e.Val(v);
+            doNotOptimize(v);
         },
-        [&](const BSONElement& e) {
-            e.Val(coercedInt);
-            doNotOptimize(coercedInt);
+        [](const BSONElement& e) {
+            int v = 0;
+            e.Val(v);
+            doNotOptimize(v);
         },
-        [&](const BSONElement& e) {
-            e.Val(coercedDouble);
-            doNotOptimize(coercedDouble);
+        [](const BSONElement& e) {
+            double v = 0.0;
+            e.Val(v);
+            doNotOptimize(v);
         },
-        [&](const BSONElement& e) {
-            e.Val(coercedStr);
-            doNotOptimize(coercedStr);
+        [](const BSONElement& e) {
+            std::string v;
+            e.Val(v);
+            doNotOptimize(v);
         },
-        [&](const BSONElement& e) { doNotOptimize(e.binData(binLen), binLen); },
-        [&](const BSONElement& e) { doNotOptimize(e.binDataClean(binLen), binLen); },
+        [](const BSONElement& e) {
+            int v = 0;
+            doNotOptimize(e.binData(v), v);
+        },
+        [](const BSONElement& e) {
+            int v = 0;
+            doNotOptimize(e.binDataClean(v), v);
+        },
         [](const BSONElement& e) { return e.binDataType(); },
         [](const BSONElement& e) { return e["a"]; },
-        [&](const BSONElement& e) { doNotOptimize(e.tryCoerce(&coercedInt), coercedInt); },
-        [&](const BSONElement& e) { doNotOptimize(e.tryCoerce(&coercedLong), coercedLong); },
-        [&](const BSONElement& e) { doNotOptimize(e.tryCoerce(&coercedDouble), coercedDouble); },
-        [&](const BSONElement& e) { doNotOptimize(e.tryCoerce(&coercedBool), coercedBool); },
-        [&](const BSONElement& e) { doNotOptimize(e.tryCoerce(&coercedStr), coercedStr); },
-        [&](const BSONElement& e) { doNotOptimize(e.tryCoerce(&coercedDec), coercedDec); },
-        [&](const BSONElement& e) { doNotOptimize(e.coerce(&coercedStrVec), coercedStrVec); },
+        [](const BSONElement& e) {
+            int v = 0;
+            doNotOptimize(e.tryCoerce(&v), v);
+        },
+        [](const BSONElement& e) {
+            long long v = 0;
+            doNotOptimize(e.tryCoerce(&v), v);
+        },
+        [](const BSONElement& e) {
+            double v = 0.0;
+            doNotOptimize(e.tryCoerce(&v), v);
+        },
+        [](const BSONElement& e) {
+            bool v = false;
+            doNotOptimize(e.tryCoerce(&v), v);
+        },
+        [](const BSONElement& e) {
+            std::string v;
+            doNotOptimize(e.tryCoerce(&v), v);
+        },
+        [](const BSONElement& e) {
+            Decimal128 v;
+            doNotOptimize(e.tryCoerce(&v), v);
+        },
+        [](const BSONElement& e) {
+            std::vector<std::string> v;
+            doNotOptimize(e.coerce(&v), v);
+        },
         [](const BSONElement& e) { return e.toString(); },
         [](const BSONElement& e) {
             // TODO: For this case, jsonString on an eoo (or an invalid type) would fail.
@@ -241,8 +305,12 @@ void exerciseElement(const BSONElement& el, int depth) {
                 doNotOptimize(e.wrap("x"));
             }
         },
-        [&](const BSONElement& e) { exerciseObject(e.embeddedObject(), depth + 1); },
-        [&](const BSONElement& e) { exerciseObject(e.codeWScopeObject(), depth + 1); });
+    };
+    exerciseCalls(el, calls);
+
+    // These recurse with `depth`, so they can't be part of the stateless `calls`.
+    invokeAndIgnoreDBExceptions([&] { exerciseObject(el.embeddedObject(), depth + 1); });
+    invokeAndIgnoreDBExceptions([&] { exerciseObject(el.codeWScopeObject(), depth + 1); });
 }
 
 void exerciseObject(const BSONObj& obj, int depth) {
@@ -252,36 +320,49 @@ void exerciseObject(const BSONObj& obj, int depth) {
     if (depth > kMaxDepth) {
         return;
     }
+    // Iterates `o` with the STL-style `BSONObjStlIterator` (`begin()`/`end()`) and exercises each
+    // element, recursing into nested objects.
+    auto exerciseAllElements = [&](const BSONObj& o) {
+        auto it = o.begin();
+        const auto end = o.end();
+        for (int n = 0; it != end && n < kMaxElemsIterated; ++n, ++it) {
+            exerciseElement(*it, depth);
+        }
 
-    exerciseCalls(
-        obj,
+        // Iterator has possibly passed the end iterator.
+        invokeAndIgnoreDBExceptions([&] { ++it; });
+    };
+    // Iterates `o` with the older `BSONObjIterator` (`more()`/`next()`), fetching each element
+    // without exercising it.
+    auto fetchAllElements = [&](const BSONObj& o) {
+        BSONObjIterator it(o);
+        for (int n = 0; it.more() && n < kMaxElemsIterated; ++n) {
+            invokeAndIgnoreDBExceptions([&] { return *it; });
+            doNotOptimize(it.next());
+        }
+
+        // Iterator has possibly passed the end iterator.
+        exerciseCalls(it,
+                      {
+                          &BSONObjIterator::next,
+                          &BSONObjIterator::operator*,
+                          &BSONObjIterator::next,
+                      });
+    };
+    const std::vector<DiscardingFunction<const BSONObj&>> calls{
         &BSONObj::objsize,
         &BSONObj::isEmpty,
         &BSONObj::firstElementType,
         &BSONObj::firstElementFieldName,
         &BSONObj::firstElementFieldNameStringData,
-        [&](const BSONObj& o) { exerciseElement(o.firstElement(), depth); },
-        [&](const BSONObj& o) {
-            BSONObjIterator it(o);
-            for (int n = 0; it.more() && n < kMaxElemsIterated; ++n) {
-                invokeAndIgnoreDBExceptions([&] { exerciseElement(*it, depth); });
-                exerciseElement(it.next(), depth);
-            }
-
-            // Iterator has possibly passed the end iterator.
-            exerciseCalls(
-                it, &BSONObjIterator::next, &BSONObjIterator::operator*, &BSONObjIterator::next);
-        },
-        [&](const BSONObj& o) {
-            auto it = o.begin();
-            const auto end = o.end();
-            for (int n = 0; it != end && n < kMaxElemsIterated; ++n, ++it) {
-                exerciseElement(*it, depth);
-            }
-
-            // Iterator has possibly passed the end iterator.
-            invokeAndIgnoreDBExceptions([&] { ++it; });
-        },
+        // The elements returned by `firstElement` and `fetchAllElements` are only fetched, not
+        // exercised. Every element is fully exercised (and recursed into) exactly once, by
+        // `exerciseAllElements`. Exercising them again here would repeat the same accessor calls,
+        // and recurse into nested objects once more per visit, so the cost would grow
+        // exponentially with nesting depth.
+        &BSONObj::firstElement,
+        fetchAllElements,
+        exerciseAllElements,
         [](const BSONObj& o) { return o[0]; },
         &BSONObj::nFields,
         &BSONObj::couldBeArray,
@@ -313,7 +394,9 @@ void exerciseObject(const BSONObj& obj, int depth) {
                 doNotOptimize(BSONObj(o.objdata()).shareOwnershipWith(o));
                 doNotOptimize(BSONObj(o.objdata()).shareOwnershipWith(o.sharedBuffer()));
             }
-        });
+        },
+    };
+    exerciseCalls(obj, calls);
 }
 
 class BSONSpatialSafetyFuzzTestBase {
@@ -325,6 +408,11 @@ public:
         // Malformed input is expected to trip tasserts constantly, so downgrade them
         // to uasserts so they don't bloat the log.
         bson_details::setUassertedBSONOverread_ForTest(true);
+
+        // The same inputs also log every failed assertion. Formatting and flushing those lines
+        // dominates the runtime, so only log severe messages.
+        logv2::LogManager::global().getGlobalSettings().setMinimumLoggedSeverity(
+            logv2::LogComponent::kDefault, logv2::LogSeverity::Severe());
     }
 
     // Copies raw bytes into a SharedBuffer.
@@ -345,30 +433,31 @@ public:
         const char bin[] = {'x', 'y'};
         // Used for coverage for BinDataType::ByteArrayDeprecated.
         const char deprecatedBin[] = {2, 0, 0, 0, 'x', 'y'};
-        BSONObjBuilder bob;
-        bob.append("a", 1);
-        bob.append("s", "hello");
-        bob.append("sym", BSONSymbol("sym"));
-        bob.append("code", BSONCode("f()"));
-        bob.append("b", BSONBinData(bin, sizeof(bin), BinDataType::BinDataGeneral));
-        bob.append(
-            "b2",
-            BSONBinData(deprecatedBin, sizeof(deprecatedBin), BinDataType::ByteArrayDeprecated));
-        bob.append("o", BSON("n" << 1));
-        bob.append("arr", BSON_ARRAY(1 << "two" << BSON("k" << true)));
-        bob.append("r", BSONRegEx("pat", "im"));
-        bob.append("d", BSONDBRef("db.coll", OID()));
-        bob.append("c", BSONCodeWScope("function(){}", BSON("x" << 42)));
-        bob.append("dbl", 3.14);
-        bob.append("lng", 99LL);
-        bob.append("dec", Decimal128(1));
-        bob.append("bool", true);
-        bob.append("dt", Date_t::fromMillisSinceEpoch(1000));
-        bob.append("oid", OID());
-        bob.appendNull("null");
-        bob.appendUndefined("undef");
-        bob.append("ts", Timestamp(Seconds(1), 2));
-        const BSONObj doc = bob.obj();
+        const BSONObj doc =
+            BSONObjBuilder{}
+                .append("a", 1)
+                .append("s", "hello")
+                .append("sym", BSONSymbol("sym"))
+                .append("code", BSONCode("f()"))
+                .append("b", BSONBinData(bin, sizeof(bin), BinDataType::BinDataGeneral))
+                .append("b2",
+                        BSONBinData(
+                            deprecatedBin, sizeof(deprecatedBin), BinDataType::ByteArrayDeprecated))
+                .append("o", BSON("n" << 1))
+                .append("arr", BSON_ARRAY(1 << "two" << BSON("k" << true)))
+                .append("r", BSONRegEx("pat", "im"))
+                .append("d", BSONDBRef("db.coll", OID()))
+                .append("c", BSONCodeWScope("function(){}", BSON("x" << 42)))
+                .append("dbl", 3.14)
+                .append("lng", 99LL)
+                .append("dec", Decimal128(1))
+                .append("bool", true)
+                .append("dt", Date_t::fromMillisSinceEpoch(1000))
+                .append("oid", OID())
+                .appendNull("null")
+                .appendUndefined("undef")
+                .append("ts", Timestamp(Seconds(1), 2))
+                .obj();
         return std::string(doc.objdata(), static_cast<size_t>(doc.objsize()));
     }();
     static inline const std::string kEmptyDocStr = [] {
@@ -399,18 +488,17 @@ public:
             return;
         }
 
-        exerciseCalls(
-            *obj,
-            [&](const BSONObj& target) {
-                exerciseElement(target.getField(fieldName), /*depth=*/0);
-            },
-            [&](const BSONObj& target) { return target[fieldName]; },
-            [&](const BSONObj& target) { return target.hasField(fieldName); },
-            [&](const BSONObj& target) { return target.hasElement(fieldName); },
-            [&](const BSONObj& target) { return target.getStringField(fieldName); },
-            [&](const BSONObj& target) { return target.getIntField(fieldName); },
-            [&](const BSONObj& target) { return target.getBoolField(fieldName); },
-            [&](const BSONObj& target) { return target.getObjectField(fieldName); });
+        const std::vector<DiscardingFunction<BSONObj&>> calls{
+            [&](const BSONObj& o) { exerciseElement(o.getField(fieldName), /*depth=*/0); },
+            [&](const BSONObj& o) { return o[fieldName]; },
+            [&](const BSONObj& o) { return o.hasField(fieldName); },
+            [&](const BSONObj& o) { return o.hasElement(fieldName); },
+            [&](const BSONObj& o) { return o.getStringField(fieldName); },
+            [&](const BSONObj& o) { return o.getIntField(fieldName); },
+            [&](const BSONObj& o) { return o.getBoolField(fieldName); },
+            [&](const BSONObj& o) { return o.getObjectField(fieldName); },
+        };
+        exerciseCalls(*obj, calls);
     }
 };
 
@@ -485,17 +573,16 @@ public:
             return;
         }
 
-        exerciseCalls(
-            *lhs,
+        const std::vector<DiscardingFunction<const BSONElement&>> calls{
             [&](const BSONElement& l) { return l.binaryEqual(*rhs); },
             [&](const BSONElement& l) { return l.binaryEqualValues(*rhs); },
             [&](const BSONElement& l) {
                 return l.woCompare(*rhs, BSONElement::ComparisonRules::kConsiderFieldName);
             },
             [&](const BSONElement& l) { return l.woCompare(*rhs, 0); },
-            [&](const BSONElement& l) {
-                return BSONElement::compareElements(l, *rhs, 0, nullptr);
-            });
+            [&](const BSONElement& l) { return BSONElement::compareElements(l, *rhs, 0, nullptr); },
+        };
+        exerciseCalls(std::as_const(*lhs), calls);
     }
 };
 
@@ -524,3 +611,15 @@ TEST(BSONSpatialSafetyFuzzTest, HarnessAcceptsValidObject) {
 
 }  // namespace
 }  // namespace mongo
+
+/**
+ * Read by the ASAN runtime at startup (it must be a global `extern "C"` symbol).
+ *
+ * Malformed input makes these tests throw and catch thousands of `DBException`s per input. With
+ * `detect_stack_use_after_return` enabled, ASAN garbage-collects its fake stack on every throw,
+ * which was over half of the runtime. This test targets buffer overreads, not use-after-return, so
+ * it is turned off to let the fuzzer run more inputs per second.
+ */
+extern "C" const char* __asan_default_options() {
+    return "detect_stack_use_after_return=0";
+}
