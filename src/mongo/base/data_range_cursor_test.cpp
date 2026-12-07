@@ -3,6 +3,7 @@
 
 #include "mongo/base/data_range_cursor.h"
 
+#include "mongo/base/data_range.h"
 #include "mongo/base/data_type_endian.h"
 #include "mongo/base/data_view.h"
 #include "mongo/unittest/unittest.h"
@@ -18,57 +19,108 @@ namespace {
 // ConstDataRange::operator==() requires that the pointers
 // refer to the same memory addresses.
 // So just promote to a string that we can do direct comparisons on.
-std::string toString(ConstDataRange cdr) {
-    return std::string(cdr.data(), cdr.length());
-}
-
-// The ASSERT macro can't handle template specialization,
-// so work out the value external to the macro call.
-template <typename T>
-bool isConstDataRange(const T& val) {
-    return std::is_same_v<T, ConstDataRange>;
-}
-
-template <typename T>
-bool isDataRange(const T& val) {
-    return std::is_same_v<T, DataRange>;
+std::string_view toString(ConstDataRange cdr) {
+    return std::string_view(cdr.data(), cdr.length());
 }
 }  // namespace
 
-TEST(DataRangeCursor, ConstDataRangeCursor) {
+template <typename Cursor>
+class DataRangeCursorTypedTest : public unittest::Test {};
+
+using CursorTypes = ::testing::Types<ConstDataRangeCursor, DataRangeCursor>;
+TYPED_TEST_SUITE(DataRangeCursorTypedTest, CursorTypes);
+
+TYPED_TEST(DataRangeCursorTypedTest, ReadAndAdvance) {
     char buf[14];
 
     DataView(buf).write<uint16_t>(1);
     DataView(buf).write<LittleEndian<uint32_t>>(2, sizeof(uint16_t));
     DataView(buf).write<BigEndian<uint64_t>>(3, sizeof(uint16_t) + sizeof(uint32_t));
 
-    ConstDataRangeCursor cdrc(buf, buf + sizeof(buf));
-    ConstDataRangeCursor backup(cdrc);
+    TypeParam cursor(buf, buf + sizeof(buf));
+    TypeParam backup(cursor);
 
-    ASSERT_EQUALS(static_cast<uint16_t>(1), cdrc.readAndAdvance<uint16_t>());
-    ASSERT_EQUALS(static_cast<uint32_t>(2), cdrc.readAndAdvance<LittleEndian<uint32_t>>());
-    ASSERT_EQUALS(static_cast<uint64_t>(3), cdrc.readAndAdvance<BigEndian<uint64_t>>());
-    ASSERT_NOT_OK(cdrc.readAndAdvanceNoThrow<char>());
+    ASSERT_EQUALS(static_cast<uint16_t>(1), cursor.template readAndAdvance<uint16_t>());
+    ASSERT_EQUALS(static_cast<uint32_t>(2),
+                  cursor.template readAndAdvance<LittleEndian<uint32_t>>());
+    ASSERT_EQUALS(static_cast<uint64_t>(3), cursor.template readAndAdvance<BigEndian<uint64_t>>());
+    ASSERT_NOT_OK(cursor.template readAndAdvanceNoThrow<char>());
 
     // test skip()
-    cdrc = backup;
-    ASSERT_OK(cdrc.skipNoThrow<uint32_t>());
-    ASSERT_OK(cdrc.advanceNoThrow(10));
-    ASSERT_NOT_OK(cdrc.readAndAdvanceNoThrow<char>());
+    cursor = backup;
+    ASSERT_OK(cursor.template skipNoThrow<uint32_t>());
+    ASSERT_OK(cursor.advanceNoThrow(10));
+    ASSERT_NOT_OK(cursor.template readAndAdvanceNoThrow<char>());
 }
 
-TEST(DataRangeCursor, ConstDataRangeCursorType) {
-    char buf[] = "foo";
+TYPED_TEST(DataRangeCursorTypedTest, ReadInto) {
+    std::string buf = "foo";
 
-    ConstDataRangeCursor cdrc(buf, buf + sizeof(buf));
+    TypeParam cursor(buf.data(), buf.data() + buf.size());
+    TypeParam out(nullptr, nullptr);
 
-    ConstDataRangeCursor out(nullptr, nullptr);
-
-    ASSERT_OK(cdrc.readIntoNoThrow(&out));
-    ASSERT_EQUALS(buf, out.data());
+    ASSERT_OK(cursor.readIntoNoThrow(&out));
+    ASSERT_EQUALS(buf.data(), out.data());
 }
 
-TEST(DataRangeCursor, DataRangeCursor) {
+TYPED_TEST(DataRangeCursorTypedTest, AdvanceOverflow) {
+    std::string buf = "foo";
+    TypeParam cursor(buf.data(), buf.size());
+
+    // Throwing path: overflow throws AssertionException with code Overflow, cursor unchanged
+    ASSERT_THROWS_CODE(cursor.advance(buf.size() + 1), AssertionException, ErrorCodes::Overflow);
+    ASSERT_EQUALS(buf.data(), cursor.data());
+
+    // Non-throwing path: returns Overflow, cursor unchanged
+    ASSERT_NOT_OK(cursor.advanceNoThrow(std::size(buf) + 1));
+    ASSERT_EQUALS(buf.data(), cursor.data());
+
+    // A valid advance still succeeds after failed attempts
+    ASSERT_OK(cursor.advanceNoThrow(buf.size()));
+    ASSERT_EQUALS(buf.data() + buf.size(), cursor.data());
+}
+
+TYPED_TEST(DataRangeCursorTypedTest, SliceAndAdvance) {
+    std::string buffer = "Hello World";
+    TypeParam cursor(buffer.data(), buffer.size());
+
+    // Split by position in range [0..length)
+    auto hello = cursor.sliceAndAdvance(5);
+    ASSERT_EQ(toString(hello), "Hello");
+    ASSERT_EQ(toString(cursor), " World");
+
+    // Split by pointer
+    auto space = cursor.sliceAndAdvance(cursor.data() + 1);
+    ASSERT_EQ(toString(space), " ");
+    ASSERT_EQ(toString(cursor), "World");
+}
+
+TEST(DataRangeCursor, SliceAndAdvanceConstness) {
+    std::string buffer = "Hello World";
+    DataRangeCursor mutableDRC(buffer.data(), buffer.size());
+    auto mutableByLen = mutableDRC.sliceAndAdvance(1);
+    static_assert(std::is_same_v<decltype(mutableByLen), DataRange>);
+
+    const DataRange nonmutableDRC = mutableDRC;
+    auto nonmutableCDR = nonmutableDRC.slice(2);
+    static_assert(std::is_same_v<decltype(nonmutableCDR), ConstDataRange>);
+
+    ConstDataRangeCursor mutableCDRC = mutableDRC;
+    auto nonmutableCDRC = mutableCDRC.slice(2);
+    static_assert(std::is_same_v<decltype(nonmutableCDRC), ConstDataRange>);
+}
+
+TYPED_TEST(DataRangeCursorTypedTest, SliceAndAdvanceThrow) {
+    std::string buffer = "Hello World";
+    TypeParam cursor(buffer.data(), buffer.size());
+
+    // Split point is out of range.
+    ASSERT_THROWS(cursor.sliceAndAdvance(cursor.length() + 1), AssertionException);
+    ASSERT_THROWS(cursor.sliceAndAdvance(cursor.data() + cursor.length() + 1), AssertionException);
+    ASSERT_THROWS(cursor.sliceAndAdvance(cursor.data() - 1), AssertionException);
+}
+
+TEST(DataRangeCursor, WriteAndAdvance) {
     char buf[100] = {0};
 
     DataRangeCursor dc(buf, buf + 14);
@@ -86,57 +138,19 @@ TEST(DataRangeCursor, DataRangeCursor) {
     ASSERT_EQUALS(static_cast<char>(0), cdrc.readAndAdvance<char>());
 }
 
-TEST(DataRangeCursor, DataRangeCursorType) {
+TEST(DataRangeCursor, WriteDataRange) {
     char buf[] = "foo";
     char buf2[] = "barZ";
 
-    DataRangeCursor drc(buf, buf + sizeof(buf) + -1);
-
+    DataRangeCursor drc(buf, buf + sizeof(buf) - 1);
     DataRangeCursor out(nullptr, nullptr);
-
     ASSERT_OK(drc.readIntoNoThrow(&out));
     ASSERT_EQUALS(buf, out.data());
 
-    drc = DataRangeCursor(buf2, buf2 + sizeof(buf2) + -1);
+    drc = DataRangeCursor(buf2, buf2 + sizeof(buf2) - 1);
     ASSERT_OK(drc.writeNoThrow(out));
 
     ASSERT_EQUALS(std::string("fooZ"), buf2);
-}
-
-TEST(DataRangeCursor, sliceAndAdvance) {
-    std::string buffer = "Hello World";
-    ConstDataRangeCursor bufferCDRC(buffer.c_str(), buffer.size());
-
-    // Split by position in range [0..length)
-    auto helloCDR = bufferCDRC.sliceAndAdvance(5);
-    ASSERT_EQ(toString(helloCDR), "Hello");
-    ASSERT_EQ(toString(bufferCDRC), " World");
-
-    // Split by pointer
-    auto spaceCDR = bufferCDRC.sliceAndAdvance(bufferCDRC.data() + 1);
-    ASSERT_EQ(toString(spaceCDR), " ");
-    ASSERT_EQ(toString(bufferCDRC), "World");
-
-    // Get DataRange from a DataRangeCursor if original was non-const.
-    DataRangeCursor mutableDRC(const_cast<char*>(buffer.c_str()), buffer.size());
-    auto mutableByLen = mutableDRC.sliceAndAdvance(1);
-    ASSERT_TRUE(isDataRange(mutableByLen));
-
-    // Get ConstDataRange from a DataRangeCursor if original was const.
-    const DataRange nonmutableDRC = mutableDRC;
-    auto nonmutableCDR = nonmutableDRC.slice(2);
-    ASSERT_TRUE(isConstDataRange(nonmutableCDR));
-}
-
-TEST(DataRange, sliceAndAdvanceThrow) {
-    std::string buffer("Hello World");
-    ConstDataRangeCursor bufferCDRC(buffer.c_str(), buffer.size());
-
-    // Split point is out of range.
-    ASSERT_THROWS(bufferCDRC.sliceAndAdvance(bufferCDRC.length() + 1), AssertionException);
-    ASSERT_THROWS(bufferCDRC.sliceAndAdvance(bufferCDRC.data() + bufferCDRC.length() + 1),
-                  AssertionException);
-    ASSERT_THROWS(bufferCDRC.sliceAndAdvance(bufferCDRC.data() - 1), AssertionException);
 }
 
 }  // namespace mongo

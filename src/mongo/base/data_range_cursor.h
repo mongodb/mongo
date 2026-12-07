@@ -7,14 +7,13 @@
 #include "mongo/base/data_type.h"
 #include "mongo/base/status.h"
 #include "mongo/base/status_with.h"
-#include "mongo/platform/endian.h"
+#include "mongo/platform/compiler.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/modules.h"
-#include "mongo/util/str.h"
 
 #include <cstddef>
 #include <cstring>
-#include <limits>
+#include <string>
 #include <utility>
 
 [[MONGO_MOD_PUBLIC]];
@@ -27,20 +26,18 @@ public:
     ConstDataRangeCursor(ConstDataRange cdr) : ConstDataRange(cdr) {}
 
     Status advanceNoThrow(size_t advance) noexcept try {
-        if (advance > length()) {
-            return makeAdvanceStatus(advance);
+        if (!_tryAdvance(advance)) {
+            return Status(ErrorCodes::Overflow, _makeAdvanceError(advance));
         }
-
-        _begin += advance;
-        _debug_offset += advance;
-
         return Status::OK();
     } catch (const DBException& e) {
         return e.toStatus();
     }
 
     void advance(size_t advance) {
-        uassertStatusOK(advanceNoThrow(advance));
+        if (!_tryAdvance(advance)) {
+            _throwAdvanceError(advance);
+        }
     }
 
     template <typename T>
@@ -110,7 +107,23 @@ public:
     }
 
 private:
-    Status makeAdvanceStatus(size_t advance) const;
+    /**
+     * Bounds check and bump, with nothing that needs a stack slot, so inlining it leaves its
+     * callers free of stack protector overhead on the happy path.
+     */
+    MONGO_COMPILER_ALWAYS_INLINE bool _tryAdvance(size_t advance) {
+        if (advance > length()) {
+            return false;
+        }
+        _begin += advance;
+        _debug_offset += advance;
+        return true;
+    }
+
+    [[noreturn]] MONGO_COMPILER_NOINLINE MONGO_COMPILER_COLD_FUNCTION void _throwAdvanceError(
+        size_t advance) const;
+
+    std::string _makeAdvanceError(size_t advance) const;
 };
 
 class DataRangeCursor : public DataRange {
@@ -123,18 +136,16 @@ public:
     }
 
     Status advanceNoThrow(size_t advance) noexcept {
-        if (advance > length()) {
-            return makeAdvanceStatus(advance);
+        if (!_tryAdvance(advance)) {
+            return Status(ErrorCodes::Overflow, _makeAdvanceError(advance));
         }
-
-        _begin += advance;
-        _debug_offset += advance;
-
         return Status::OK();
     }
 
     void advance(size_t advance) {
-        uassertStatusOK(advanceNoThrow(advance));
+        if (!_tryAdvance(advance)) {
+            _throwAdvanceError(advance);
+        }
     }
 
     template <typename T>
@@ -224,7 +235,23 @@ public:
     }
 
 private:
-    Status makeAdvanceStatus(size_t advance) const;
+    /**
+     * Bounds check and bump, with nothing that needs a stack slot, so inlining it leaves its
+     * callers free of stack protector overhead on the happy path.
+     */
+    MONGO_COMPILER_ALWAYS_INLINE bool _tryAdvance(size_t advance) {
+        if (advance > length()) {
+            return false;
+        }
+        _begin += advance;
+        _debug_offset += advance;
+        return true;
+    }
+
+    [[noreturn]] MONGO_COMPILER_NOINLINE MONGO_COMPILER_COLD_FUNCTION void _throwAdvanceError(
+        size_t advance) const;
+
+    std::string _makeAdvanceError(size_t advance) const;
 };
 
 }  // namespace mongo

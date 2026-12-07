@@ -3,25 +3,30 @@
 
 #include "mongo/base/data_range_cursor.h"
 
-#include "mongo/base/error_codes.h"
-#include "mongo/util/str.h"
+#include <fmt/format.h>
 
 namespace mongo {
+namespace {
+std::string makeReason(size_t advance, size_t length, std::ptrdiff_t offset) {
+    return fmt::format(
+        "Invalid advance ({}) past end of buffer[{}] at offset: {}", advance, length, offset);
+}
+}  // namespace
 
-Status ConstDataRangeCursor::makeAdvanceStatus(size_t advance) const {
-    str::stream ss;
-    ss << "Invalid advance (" << advance << ") past end of buffer[" << length()
-       << "] at offset: " << _debug_offset;
-
-    return Status(ErrorCodes::Overflow, ss);
+std::string ConstDataRangeCursor::_makeAdvanceError(size_t advance) const {
+    return makeReason(advance, length(), _debug_offset);
 }
 
-Status DataRangeCursor::makeAdvanceStatus(size_t advance) const {
-    str::stream ss;
-    ss << "Invalid advance (" << advance << ") past end of buffer[" << length()
-       << "] at offset: " << _debug_offset;
+std::string DataRangeCursor::_makeAdvanceError(size_t advance) const {
+    return makeReason(advance, length(), _debug_offset);
+}
 
-    return Status(ErrorCodes::Overflow, ss);
+void ConstDataRangeCursor::_throwAdvanceError(size_t advance) const {
+    uasserted(ErrorCodes::Overflow, _makeAdvanceError(advance));
+}
+
+void DataRangeCursor::_throwAdvanceError(size_t advance) const {
+    uasserted(ErrorCodes::Overflow, _makeAdvanceError(advance));
 }
 
 }  // namespace mongo

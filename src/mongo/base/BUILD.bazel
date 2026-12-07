@@ -130,6 +130,17 @@ mongo_cc_unit_test(
 )
 
 mongo_cc_benchmark(
+    name = "data_range_cursor_bm",
+    srcs = [
+        "data_range_cursor_bm.cpp",
+    ],
+    deps = [
+        "//src/mongo:base",
+        "//src/third_party/benchmark",
+    ],
+)
+
+mongo_cc_benchmark(
     name = "status_bm",
     srcs = [
         "status_bm.cpp",
