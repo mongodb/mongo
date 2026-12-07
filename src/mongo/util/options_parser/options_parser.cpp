@@ -725,10 +725,18 @@ Status YAMLNodeToValue(const YAML::Node& YAMLNode,
 
         const auto addPair = [&stringMap, &key](std::string elemKey, const YAML::Node& elemVal) {
             if (elemVal.IsSequence() || elemVal.IsMap()) {
+                const auto elemDump = YAML::Dump(elemVal);
+                LOGV2_ERROR(1338100,
+                            "StringMap option has non-scalar value, which is not allowed.",
+                            "option"_attr = key,
+                            "elementKey"_attr = elemKey,
+                            "elementValue"_attr = elemDump);
+
                 return Status(ErrorCodes::BadValue,
                               str::stream()
-                                  << key
-                                  << " has a map with non scalar values, which is not allowed");
+                                  << "String Map Option: " << key
+                                  << " has a non-scalar value at element \"" << elemKey
+                                  << "\" : " << elemDump << ". Non scalar values are not allowed");
             }
 
             if (stringMap.count(elemKey) > 0) {

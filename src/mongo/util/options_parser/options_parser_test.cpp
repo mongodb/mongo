@@ -4000,6 +4000,36 @@ TEST(YAMLConfigFile, StringMap) {
     ASSERT_EQUALS(multivalit->second, "");
 }
 
+void assertStringMapNonScalarError(const std::string& config, const std::string& expectedError) {
+    OptionsParserTester parser;
+    moe::Environment environment;
+
+    moe::OptionSection testOpts;
+    testOpts.addOptionChaining("config", "config", moe::String, "Config file to parse", {}, {});
+    testOpts.addOptionChaining("multival", "multival", moe::StringMap, "Multiple Values", {}, {});
+
+    std::vector<std::string> argv{"binaryname", "--config", "config.json"};
+
+    // Indentation is significant: it determines whether a key is a sub-category.
+    parser.setConfig("config.json", config);
+
+    const auto status = parser.run(testOpts, argv, &environment);
+    ASSERT_NOT_OK(status);
+    ASSERT_STRING_CONTAINS(status.reason(), expectedError);
+}
+
+TEST(YAMLConfigFile, StringMapNonScalarValues) {
+    assertStringMapNonScalarError(
+        "multival : \n key1 : \n  subkey1 : value1 ",
+        "String Map Option: multival has a non-scalar value at element \"key1\" : subkey1: "
+        "value1. Non scalar values are not allowed");
+
+    assertStringMapNonScalarError(
+        "multival : \n listKey1 : \n  - \"listValue1\" \n  - \"listValue2\" ",
+        "String Map Option: multival has a non-scalar value at element \"listKey1\" : - "
+        "listValue1\n- listValue2. Non scalar values are not allowed");
+}
+
 TEST(YAMLConfigFile, StringMapDuplicateKey) {
     OptionsParserTester parser;
     moe::Environment environment;
