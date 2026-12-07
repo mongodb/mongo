@@ -3,12 +3,15 @@
 
 #include "mongo/otel/metrics/instrumentation/system_network_metrics.h"
 
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/otel/metrics/metric_names.h"
 #include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/unittest/unittest.h"
 
 #include <array>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace mongo {
 namespace {
@@ -17,31 +20,34 @@ using otel::metrics::MetricName;
 using otel::metrics::MetricNames;
 using otel::metrics::OtelMetricsCapturer;
 
-struct TcpLossField {
-    int64_t SystemNetworkSnapshot::* field;
+struct TcpLossCounter {
+    std::string_view procKey;
     MetricName metric;
 };
 
-constexpr auto kTcpLossFields = std::to_array<TcpLossField>({
-    {&SystemNetworkSnapshot::retransmittedSegments, MetricNames::kTcpRetransmittedSegments},
-    {&SystemNetworkSnapshot::fastRetransmits, MetricNames::kTcpFastRetransmits},
-    {&SystemNetworkSnapshot::retransmitTimeouts, MetricNames::kTcpRetransmitTimeouts},
-    {&SystemNetworkSnapshot::lostRetransmits, MetricNames::kTcpLostRetransmits},
-    {&SystemNetworkSnapshot::sackRecoveries, MetricNames::kTcpSackRecoveries},
-    {&SystemNetworkSnapshot::delayedAckLost, MetricNames::kTcpDelayedAckLost},
-    {&SystemNetworkSnapshot::listenOverflows, MetricNames::kTcpListenOverflows},
+constexpr auto kTcpLossCounters = std::to_array<TcpLossCounter>({
+    {"Tcp:RetransSegs", MetricNames::kTcpRetransmittedSegments},
+    {"TcpExt:TCPFastRetrans", MetricNames::kTcpFastRetransmits},
+    {"TcpExt:TCPTimeouts", MetricNames::kTcpRetransmitTimeouts},
+    {"TcpExt:TCPLostRetransmit", MetricNames::kTcpLostRetransmits},
+    {"TcpExt:TCPSackRecovery", MetricNames::kTcpSackRecoveries},
+    {"TcpExt:DelayedACKLost", MetricNames::kTcpDelayedAckLost},
+    {"TcpExt:ListenOverflows", MetricNames::kTcpListenOverflows},
 });
 
 /**
- * Returns a snapshot in which every field holds a different value, starting at `base`, so that a
- * field wired to the wrong counter cannot go unnoticed.
+ * Returns parseProcNetstatFile-style output in which every counter holds a different value,
+ * starting at `base`, so that a counter wired to the wrong metric cannot go unnoticed. Leaves out
+ * `omit` if given.
  */
-SystemNetworkSnapshot makeSnapshot(int64_t base) {
-    SystemNetworkSnapshot snap;
-    for (size_t i = 0; i < kTcpLossFields.size(); ++i) {
-        snap.*kTcpLossFields[i].field = base + static_cast<int64_t>(i);
+BSONObj makeNetstat(int64_t base, std::string_view omit = {}) {
+    BSONObjBuilder builder;
+    for (size_t i = 0; i < kTcpLossCounters.size(); ++i) {
+        if (kTcpLossCounters[i].procKey != omit) {
+            builder.append(kTcpLossCounters[i].procKey, static_cast<long long>(base + i));
+        }
     }
-    return snap;
+    return builder.obj();
 }
 
 class SystemNetworkOtelMetricsTest : public unittest::Test {
@@ -52,10 +58,12 @@ protected:
         }
     }
 
-    void expectCounters(const SystemNetworkSnapshot& expected) {
-        for (const auto& f : kTcpLossFields) {
-            SCOPED_TRACE(f.metric.getName());
-            EXPECT_EQ(expected.*f.field, _capturer.readInt64Counter(f.metric));
+    /** Expects the metrics to hold the values of makeNetstat(base). */
+    void expectCounters(int64_t base) {
+        for (size_t i = 0; i < kTcpLossCounters.size(); ++i) {
+            SCOPED_TRACE(kTcpLossCounters[i].metric.getName());
+            EXPECT_EQ(base + static_cast<int64_t>(i),
+                      _capturer.readInt64Counter(kTcpLossCounters[i].metric));
         }
     }
 
@@ -64,26 +72,40 @@ protected:
 };
 
 TEST_F(SystemNetworkOtelMetricsTest, FirstUpdateAddsSinceBootValues) {
-    _metrics.update(makeSnapshot(100));
+    ASSERT_OK(_metrics.update(makeNetstat(100)));
 
-    expectCounters(makeSnapshot(100));
+    expectCounters(100);
 }
 
 TEST_F(SystemNetworkOtelMetricsTest, LaterUpdateAddsOnlyTheIncrease) {
-    _metrics.update(makeSnapshot(100));
-    _metrics.update(makeSnapshot(150));
+    ASSERT_OK(_metrics.update(makeNetstat(100)));
+    ASSERT_OK(_metrics.update(makeNetstat(150)));
 
-    expectCounters(makeSnapshot(150));
+    expectCounters(150);
 }
 
 TEST_F(SystemNetworkOtelMetricsTest, DecreaseAddsNothingAndBecomesTheNewBaseline) {
-    _metrics.update(makeSnapshot(150));
-    _metrics.update(makeSnapshot(120));
-    expectCounters(makeSnapshot(150));
+    ASSERT_OK(_metrics.update(makeNetstat(150)));
+    ASSERT_OK(_metrics.update(makeNetstat(120)));
+    expectCounters(150);
 
     // Only the 10 gained since the reset is added, not the 130 gained since zero.
-    _metrics.update(makeSnapshot(130));
-    expectCounters(makeSnapshot(160));
+    ASSERT_OK(_metrics.update(makeNetstat(130)));
+    expectCounters(160);
+}
+
+TEST_F(SystemNetworkOtelMetricsTest, SampleMissingACounterIsRejectedAndKeepsTheBaseline) {
+    ASSERT_OK(_metrics.update(makeNetstat(100)));
+
+    for (const auto& c : kTcpLossCounters) {
+        SCOPED_TRACE(std::string{c.procKey});
+        ASSERT_EQ(ErrorCodes::NoSuchKey, _metrics.update(makeNetstat(200, c.procKey)));
+    }
+    expectCounters(100);
+
+    // Only the 50 gained since the last good sample is added, with nothing counted twice.
+    ASSERT_OK(_metrics.update(makeNetstat(150)));
+    expectCounters(150);
 }
 
 }  // namespace

@@ -166,10 +166,14 @@ mongo_cc_library(
         "@platforms//os:linux": ["system_network_metrics_linux.cpp"],
         "//conditions:default": ["system_network_metrics_noop.cpp"],
     }],
-    deps = select({
+    deps = [
+        "//src/mongo/db:service_context",
+    ] + select({
         "@platforms//os:linux": [
             "//src/mongo/db:cluster_role",
             "//src/mongo/otel/metrics:otel_metrics_service",
+            "//src/mongo/util:periodic_runner",
+            "//src/mongo/util:procparser",
         ],
         "//conditions:default": [],
     }),
@@ -407,6 +411,7 @@ mongo_cc_library(
         ":replication_session_metrics",
         ":system_health_metrics",
         ":system_mount_metrics",
+        ":system_network_metrics",
         ":ticketing_system_metrics",
         "//src/mongo/db:server_feature_flags",
         "//src/mongo/db/admission:egress_response_rate_limiter",

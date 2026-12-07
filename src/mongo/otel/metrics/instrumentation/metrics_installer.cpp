@@ -16,6 +16,7 @@
 #include "mongo/otel/metrics/instrumentation/replication_session_metrics.h"
 #include "mongo/otel/metrics/instrumentation/system_health_metrics.h"
 #include "mongo/otel/metrics/instrumentation/system_mount_metrics.h"
+#include "mongo/otel/metrics/instrumentation/system_network_metrics.h"
 #include "mongo/otel/metrics/instrumentation/ticketing_system_metrics.h"
 
 namespace mongo {
@@ -33,6 +34,7 @@ void installCommonOtelMetrics(ServiceContext* svcCtx) {
     installObservableMutexMetrics(svcCtx);
     installMongoDBBuildInfoMetrics();
     installReplicationSessionOtelMetrics(svcCtx);
+    installSystemNetworkOtelMetrics(svcCtx);
     admission::IngressRequestRateLimiter::get(svcCtx).installOtelMetrics(svcCtx);
     admission::EgressResponseRateLimiter::get(svcCtx).installOtelMetrics(svcCtx);
 }

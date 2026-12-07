@@ -5,6 +5,10 @@
 
 namespace mongo {
 
-void SystemNetworkMetrics::update(const SystemNetworkSnapshot&) {}
+Status SystemNetworkMetrics::update(const BSONObj&) {
+    return Status::OK();
+}
+
+void installSystemNetworkOtelMetrics(ServiceContext*) {}
 
 }  // namespace mongo

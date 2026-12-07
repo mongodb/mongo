@@ -3,7 +3,8 @@
  * Linux kernel. Sections are encoded as two lines, prefixed by the field name. The first
  * line contains an ordered list of all key names. The second line contains the ordered
  * list of values.
- * The schema of resulting Javascript object is:
+ * `path` selects another file in the same format, such as /proc/net/snmp.
+ * The values are strings. The schema of resulting Javascript object is:
  * {
  *   "section1": {
  *     "key1": value1,
@@ -17,8 +18,8 @@
  *   ...
  * }
  */
-export function getNetStatObj() {
-    return cat("/proc/net/netstat")
+export function getNetStatObj(path = "/proc/net/netstat") {
+    return cat(path)
         .split("\n")
         .filter((item) => item.length)
         .map((line) => line.split(" "))
