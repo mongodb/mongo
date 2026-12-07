@@ -67,7 +67,7 @@ feature_flags:
             Enable standby startup oplog recovery from the Object Read Proxy
             when the required logs have been truncated from the Log Service.
         cpp_varname: gFeatureFlagPaliORPFallback
-        default: false
+        default: true
         fcv_gated: false
     featureFlagPaliGetPageV2:
         description: >-
