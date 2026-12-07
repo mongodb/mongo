@@ -428,7 +428,7 @@ feature_flags:
     featureFlagPipelinedOplogApplier:
         description: "Enable pipelined oplog applier."
         cpp_varname: gFeatureFlagPipelinedOplogApplier
-        default: false
+        default: true
         fcv_gated: false
     featureFlagAllocationTimeMemoryTracking:
         description: "Enable allocation time memory tracking."
