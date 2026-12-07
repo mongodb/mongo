@@ -66,47 +66,46 @@ describe("endOfTransaction events for unprepared transactions", function () {
         db,
         "generates endOfTransaction events for the collection and whole-db streams",
         function () {
-            withChangeStreamTest(db, (cst) => {
-                const collChangeStream = cst.startWatchingChanges({
-                    pipeline: [
-                        {
-                            $changeStream: {
-                                showEndOfTransaction: "required",
-                                showExpandedEvents: true,
+            // A 'required' stream needs the parameter enabled from the time it is opened through
+            // the last getMore, and the write path only records the accounting metadata while it
+            // is enabled. Set the value explicitly instead of relying on the default.
+            runWithParamsAllNonConfigNodes(db, {allowEndOfTransaction: true}, () => {
+                withChangeStreamTest(db, (cst) => {
+                    const collChangeStream = cst.startWatchingChanges({
+                        pipeline: [
+                            {
+                                $changeStream: {
+                                    showEndOfTransaction: "required",
+                                    showExpandedEvents: true,
+                                },
                             },
-                        },
-                        {$project: {"lsid.uid": 0, "operationDescription.lsid.uid": 0}},
-                    ],
-                    collection: coll,
-                    doNotModifyInPassthroughs: true,
-                });
+                            {$project: {"lsid.uid": 0, "operationDescription.lsid.uid": 0}},
+                        ],
+                        collection: coll,
+                        doNotModifyInPassthroughs: true,
+                    });
 
-                const dbChangeStream = cst.startWatchingChanges({
-                    pipeline: [
-                        {
-                            $changeStream: {
-                                showEndOfTransaction: "required",
-                                showExpandedEvents: true,
+                    const dbChangeStream = cst.startWatchingChanges({
+                        pipeline: [
+                            {
+                                $changeStream: {
+                                    showEndOfTransaction: "required",
+                                    showExpandedEvents: true,
+                                },
                             },
-                        },
-                        {$project: {"lsid.uid": 0, "operationDescription.lsid.uid": 0}},
-                    ],
-                    collection: 1,
-                    doNotModifyInPassthroughs: true,
-                });
+                            {$project: {"lsid.uid": 0, "operationDescription.lsid.uid": 0}},
+                        ],
+                        collection: 1,
+                        doNotModifyInPassthroughs: true,
+                    });
 
-                const txnOptions = {
-                    readConcern: {level: "snapshot"},
-                    writeConcern: {w: "majority"},
-                };
+                    const txnOptions = {
+                        readConcern: {level: "snapshot"},
+                        writeConcern: {w: "majority"},
+                    };
 
-                const txnNumbers = [];
+                    const txnNumbers = [];
 
-                // The write path only records the end-of-transaction accounting metadata in the
-                // oplog when 'allowEndOfTransaction' is set, and that metadata is what the
-                // endOfTransaction events are synthesized from. Enable it around the transactions
-                // so they are eligible.
-                runWithParamsAllNonConfigNodes(db, {allowEndOfTransaction: true}, () => {
                     // First transaction only affects main collection.
                     withTxnAndAutoRetryOnMongos(
                         session,
@@ -147,77 +146,77 @@ describe("endOfTransaction events for unprepared transactions", function () {
                         txnOptions,
                     );
                     txnNumbers.push(session.getTxnNumber_forTesting());
-                });
 
-                // Drop the collection. This will trigger an "invalidate" event at the end of the
-                // collection-wide stream.
-                assert.commandWorked(db.runCommand({drop: coll.getName()}));
+                    // Drop the collection. This will trigger an "invalidate" event at the end of the
+                    // collection-wide stream.
+                    assert.commandWorked(db.runCommand({drop: coll.getName()}));
 
-                function insertEvent(collName, txnId) {
-                    const docId = txnId + 1;
-                    return {
-                        documentKey: {_id: docId},
-                        fullDocument: {_id: docId, a: 0},
-                        ns: {db: db.getName(), coll: collName},
-                        operationType: "insert",
-                        lsid: session.getSessionId(),
-                        txnNumber: txnNumbers[txnId],
-                    };
-                }
-
-                function endOfTransactionEvent(txnId) {
-                    return {
-                        operationType: "endOfTransaction",
-                        operationDescription: {
+                    function insertEvent(collName, txnId) {
+                        const docId = txnId + 1;
+                        return {
+                            documentKey: {_id: docId},
+                            fullDocument: {_id: docId, a: 0},
+                            ns: {db: db.getName(), coll: collName},
+                            operationType: "insert",
                             lsid: session.getSessionId(),
                             txnNumber: txnNumbers[txnId],
-                        },
-                        lsid: session.getSessionId(),
-                        txnNumber: txnNumbers[txnId],
-                    };
-                }
+                        };
+                    }
 
-                function dropEvent(collName) {
-                    return {
-                        operationType: "drop",
-                        ns: {db: db.getName(), coll: collName},
-                    };
-                }
+                    function endOfTransactionEvent(txnId) {
+                        return {
+                            operationType: "endOfTransaction",
+                            operationDescription: {
+                                lsid: session.getSessionId(),
+                                txnNumber: txnNumbers[txnId],
+                            },
+                            lsid: session.getSessionId(),
+                            txnNumber: txnNumbers[txnId],
+                        };
+                    }
 
-                // Define the set of changes expected for the single-collection case per the
-                // operations above.
-                const expectedChangesColl = [
-                    insertEvent(coll.getName(), 0),
-                    endOfTransactionEvent(0),
-                    insertEvent(coll.getName(), 2),
-                    endOfTransactionEvent(2),
-                    dropEvent(coll.getName()),
-                    {operationType: "invalidate"},
-                ];
+                    function dropEvent(collName) {
+                        return {
+                            operationType: "drop",
+                            ns: {db: db.getName(), coll: collName},
+                        };
+                    }
 
-                const expectedChangesDb = [
-                    insertEvent(coll.getName(), 0),
-                    endOfTransactionEvent(0),
-                    insertEvent(otherCollName, 1),
-                    endOfTransactionEvent(1),
-                    insertEvent(coll.getName(), 2),
-                    insertEvent(otherCollName, 2),
-                    endOfTransactionEvent(2),
-                    dropEvent(coll.getName()),
-                ];
+                    // Define the set of changes expected for the single-collection case per the
+                    // operations above.
+                    const expectedChangesColl = [
+                        insertEvent(coll.getName(), 0),
+                        endOfTransactionEvent(0),
+                        insertEvent(coll.getName(), 2),
+                        endOfTransactionEvent(2),
+                        dropEvent(coll.getName()),
+                        {operationType: "invalidate"},
+                    ];
 
-                const collChanges = cst.assertNextChangesEqualWithDeploymentAwareness({
-                    cursor: collChangeStream,
-                    expectedChanges: expectedChangesColl,
-                    expectInvalidate: true,
+                    const expectedChangesDb = [
+                        insertEvent(coll.getName(), 0),
+                        endOfTransactionEvent(0),
+                        insertEvent(otherCollName, 1),
+                        endOfTransactionEvent(1),
+                        insertEvent(coll.getName(), 2),
+                        insertEvent(otherCollName, 2),
+                        endOfTransactionEvent(2),
+                        dropEvent(coll.getName()),
+                    ];
+
+                    const collChanges = cst.assertNextChangesEqualWithDeploymentAwareness({
+                        cursor: collChangeStream,
+                        expectedChanges: expectedChangesColl,
+                        expectInvalidate: true,
+                    });
+                    assertNoEventsAfterEndOfTransaction(collChanges);
+                    const dbChanges = cst.assertNextChangesEqualWithDeploymentAwareness({
+                        cursor: dbChangeStream,
+                        expectedChanges: expectedChangesDb,
+                        expectInvalidate: false,
+                    });
+                    assertNoEventsAfterEndOfTransaction(dbChanges);
                 });
-                assertNoEventsAfterEndOfTransaction(collChanges);
-                const dbChanges = cst.assertNextChangesEqualWithDeploymentAwareness({
-                    cursor: dbChangeStream,
-                    expectedChanges: expectedChangesDb,
-                    expectInvalidate: false,
-                });
-                assertNoEventsAfterEndOfTransaction(dbChanges);
             });
         },
     );

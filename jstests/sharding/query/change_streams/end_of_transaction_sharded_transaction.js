@@ -114,6 +114,21 @@ describe("endOfTransaction for a sharded transaction", function () {
         st.stop();
     });
 
+    // Every case needs the parameter enabled while its streams are open, independently of the
+    // server parameter's default value.
+    const itUsable = (name, block) =>
+        itWhenEndOfTransactionIsUsable(
+            () => mongos.getDB(dbA),
+            name,
+            function () {
+                runWithParamsAllNonConfigNodes(
+                    mongos.getDB("admin"),
+                    {allowEndOfTransaction: true},
+                    () => block.call(this),
+                );
+            },
+        );
+
     // Commits a coordinated (multi-shard) transaction that writes one document with '_id: id' to
     // each of the two shards, so it commits through two-phase commit. The 'allowEndOfTransaction'
     // server parameter is left untouched, so the caller decides whether the commit is eligible.
@@ -271,284 +286,245 @@ describe("endOfTransaction for a sharded transaction", function () {
         );
     }
 
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbA),
-        "emits an endOfTransaction event for a sharded transaction",
-        function () {
-            withChangeStreamTest(mongos.getDB(dbA), (cst) => {
-                const cursor = openStream(cst, "whenAvailable");
+    itUsable("emits an endOfTransaction event for a sharded transaction", function () {
+        withChangeStreamTest(mongos.getDB(dbA), (cst) => {
+            const cursor = openStream(cst, "whenAvailable");
 
-                runShardedTransaction(1);
-                insertSentinel("sentinel-1");
+            runShardedTransaction(1);
+            insertSentinel("sentinel-1");
 
-                // Metrics are populated at read time: the deltas cover the getMores that
-                // synthesize and emit the event.
-                const routerDelta = ServerStatusMetrics.withServerStatusMetrics(
-                    mongos.getDB(dbA),
-                    () => {
-                        const shardDelta = ServerStatusMetrics.withServerStatusMetricsAcrossCluster(
-                            st.shard0.getDB(dbA),
-                            () => {
-                                const changes = cst.assertNextChangesEqual({
-                                    cursor,
-                                    expectedChanges: [
-                                        expectedInsert(dbA, 1),
-                                        {operationType: "endOfTransaction"},
-                                        expectedInsert(dbA, "sentinel-1"),
-                                    ],
-                                });
-                                assertEndOfTransactionEvent(changes[1], changes[0]);
-                            },
-                        );
-                        // The participant shard emits an accounting control event for the router to
-                        // synthesize the user-visible event from. The control event bypasses the
-                        // shard's transform stage, so 'transformed' stays at zero.
-                        const shardEot =
-                            ServerStatusMetrics.extractEndOfTransactionDelta(shardDelta);
-                        assert.gte(shardEot.control, 1, {shardEot});
-                        assert.eq(shardEot.transformed, 0, {shardEot});
-                    },
-                );
-
-                const eot = ServerStatusMetrics.extractEndOfTransactionDelta(routerDelta);
-                assert.gte(eot.emitted, 1, {eot});
-                assert.gte(eot.pbrtBumps, 1, {eot});
-                assert.eq(eot.tracked, 0, {eot});
-                // The buffered state is released once the completing event is emitted.
-                assert.eq(eot.trackedBytes, 0, {eot});
-            });
-        },
-    );
-
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbA),
-        "a required stream emits the event for a sharded transaction",
-        function () {
-            withChangeStreamTest(mongos.getDB(dbA), (cst) => {
-                // A 'required' stream must not fail on a coordinated transaction: its event is produced
-                // from the accounting metadata by the router.
-                const cursor = openStream(cst, "required");
-
-                runShardedTransaction(2);
-                insertSentinel("sentinel-2");
-
-                const changes = cst.assertNextChangesEqual({
-                    cursor,
-                    expectedChanges: [
-                        expectedInsert(dbA, 2),
-                        {operationType: "endOfTransaction"},
-                        expectedInsert(dbA, "sentinel-2"),
-                    ],
-                });
-                assertEndOfTransactionEvent(changes[1], changes[0]);
-            });
-        },
-    );
-
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbA),
-        "a required router stream fails on an ineligible transaction",
-        function () {
-            runWithParamsAllNonConfigNodes(
-                mongos.getDB("admin"),
-                {allowEndOfTransaction: true},
+            // Metrics are populated at read time: the deltas cover the getMores that
+            // synthesize and emit the event.
+            const routerDelta = ServerStatusMetrics.withServerStatusMetrics(
+                mongos.getDB(dbA),
                 () => {
-                    withChangeStreamTest(mongos.getDB(dbA), (cst) => {
-                        // A 'required' stream opened through the router has a router-side merge and must
-                        // fail when it reads an ineligible transaction at its watched scope.
-                        const cursor = openStream(cst, "required");
-
-                        // Commit the transaction while the write path is disabled, so its commit entries
-                        // carry neither the 'allowEndOfTransaction' marker nor the accounting metadata and
-                        // are ineligible.
-                        runWithParamsAllNonConfigNodes(
-                            mongos.getDB("admin"),
-                            {allowEndOfTransaction: false},
-                            () => {
-                                commitCrossShardTransaction(4);
-                            },
-                        );
-
-                        // The stream must fail because the required endOfTransaction event cannot be
-                        // produced. The transaction commit is asynchronous, so poll until the stream
-                        // reaches it and raises the error.
-                        const error = assertGetMoreFailsWithExpectedError({
-                            db: mongos.getDB(dbA),
-                            cursorId: cursor.id,
-                            collName,
-                            expectedError: (res) => res.code === ErrorCodes.ChangeStreamFatalError,
-                            msg: "timed out waiting for the stream to fail on the ineligible transaction",
-                        });
-                        assert(
-                            error.errmsg.includes("no endOfTransaction event could be generated"),
-                            "unexpected error message for the unproducible endOfTransaction event",
-                            {error},
-                        );
-                    });
-                },
-            );
-        },
-    );
-
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbA),
-        "a user $match filters out the synthesized event",
-        function () {
-            withChangeStreamTest(mongos.getDB(dbA), (cst) => {
-                // The user's $match admits only inserts, so the synthesized endOfTransaction event is
-                // filtered out and never emitted.
-                const cursor = openStream(cst, "whenAvailable", [
-                    {$match: {operationType: "insert"}},
-                ]);
-
-                runShardedTransaction(3);
-                insertSentinel("sentinel-3");
-
-                const delta = ServerStatusMetrics.withServerStatusMetrics(mongos.getDB(dbA), () => {
-                    cst.assertNextChangesEqual({
-                        cursor,
-                        expectedChanges: [
-                            expectedInsert(dbA, 3),
-                            expectedInsert(dbA, "sentinel-3"),
-                        ],
-                    });
-                });
-                const eot = ServerStatusMetrics.extractEndOfTransactionDelta(delta);
-                assert.eq(eot.emitted, 0, {eot});
-            });
-        },
-    );
-
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbA),
-        "a clusterTime $match preserves a participant's accounting commit",
-        function () {
-            // Both shards write the watched collection, so both are participants of the watched scope.
-            // The first write targets the chunk on shard0, making shard0 the transaction coordinator.
-            const txnNumber = NumberLong(1);
-            let lsid;
-            let awaitCommit;
-            let tsShard0;
-            withSession(mongos, (session) => {
-                lsid = session.getSessionId();
-                const sessionDb = session.getDatabase(dbA);
-                try {
-                    runWithParamsAllNonConfigNodes(
-                        mongos.getDB("admin"),
-                        {allowEndOfTransaction: true},
+                    const shardDelta = ServerStatusMetrics.withServerStatusMetricsAcrossCluster(
+                        st.shard0.getDB(dbA),
                         () => {
-                            assert.commandWorked(
-                                sessionDb.runCommand({
-                                    insert: sharedCollName,
-                                    documents: [{_id: 100}], // chunk on shard0 -> coordinator
-                                    lsid,
-                                    txnNumber,
-                                    startTransaction: true,
-                                    autocommit: false,
-                                    readConcern: {level: "snapshot"},
-                                }),
-                            );
-                            assert.commandWorked(
-                                sessionDb.runCommand({
-                                    insert: sharedCollName,
-                                    documents: [{_id: 1}], // chunk on shard1
-                                    lsid,
-                                    txnNumber,
-                                    autocommit: false,
-                                }),
-                            );
-
-                            // Pause the coordinator's worker that sends the commit to the remote
-                            // participant (shard1). The local participant (shard0) still commits, so once
-                            // shard0's commit entry exists, advance shard1's cluster time past shard0's
-                            // commit timestamp and let the commit proceed. shard1 then commits at a
-                            // strictly later oplog timestamp than shard0. Waiting for shard0 to commit
-                            // first matters: the coordinator gossips its own cluster time with the
-                            // commit command, so if shard0 had not committed yet it could pick up
-                            // shard1's advanced time and both entries would end up equal.
-                            withFailPoint(
-                                st.shard0,
-                                "hangWhileTargetingRemoteHost",
-                                (fp) => {
-                                    awaitCommit = startParallelShell(
-                                        `assert.commandWorked(db.getSiblingDB('admin').runCommand({` +
-                                            `commitTransaction: 1, lsid: ${tojson(lsid)}, ` +
-                                            `txnNumber: NumberLong(${txnNumber}), autocommit: false}));`,
-                                        mongos.port,
-                                    );
-                                    fp.wait();
-                                    tsShard0 = waitForCommitEntryTs(st.shard0, lsid, txnNumber);
-                                    advanceShardClusterTime(st.shard1, tsShard0.getTime() + 100);
-                                },
-                                {data: {twoPhaseCommitStage: "decision"}},
-                            );
-                            awaitCommit();
-                            awaitCommit = undefined;
+                            const changes = cst.assertNextChangesEqual({
+                                cursor,
+                                expectedChanges: [
+                                    expectedInsert(dbA, 1),
+                                    {operationType: "endOfTransaction"},
+                                    expectedInsert(dbA, "sentinel-1"),
+                                ],
+                            });
+                            assertEndOfTransactionEvent(changes[1], changes[0]);
                         },
                     );
-                } finally {
-                    if (awaitCommit) {
-                        awaitCommit();
-                    }
-                }
-            });
-
-            // The two participants committed at different oplog timestamps. Take the later one as the
-            // clusterTime threshold so that the predicate excludes the earlier participant's commit
-            // entry from the oplog match. The synthesized event carries the later timestamp, so it must
-            // still be emitted: the earlier participant's accounting commit must be preserved
-            // independently of the user's clusterTime predicate, which is applied to the synthesized
-            // event on the router instead.
-            const tsShard1 = getCommitEntryTs(st.shard1, lsid, txnNumber);
-            const cmp = timestampCmp(tsShard0, tsShard1);
-            assert.neq(cmp, 0, "expected the two commit entries to carry different timestamps", {
-                tsShard0,
-                tsShard1,
-            });
-            const earlier = cmp < 0 ? tsShard0 : tsShard1;
-            const later = cmp < 0 ? tsShard1 : tsShard0;
-
-            // Bound the stream after the synthesized event.
-            assert.commandWorked(
-                mongos.getDB(dbA).getCollection(sharedCollName).insertOne({_id: 200}),
+                    // The participant shard emits an accounting control event for the router to
+                    // synthesize the user-visible event from. The control event bypasses the
+                    // shard's transform stage, so 'transformed' stays at zero.
+                    const shardEot = ServerStatusMetrics.extractEndOfTransactionDelta(shardDelta);
+                    assert.gte(shardEot.control, 1, {shardEot});
+                    assert.eq(shardEot.transformed, 0, {shardEot});
+                },
             );
 
-            withChangeStreamTest(mongos.getDB(dbA), (cst) => {
-                // Start the stream before the transaction and admit only events whose clusterTime is at
-                // least 'later'.
-                const cursor = openStream(
-                    cst,
-                    "whenAvailable",
-                    [{$match: {clusterTime: {$gte: later}}}],
-                    {startAtOperationTime: earlier, collection: sharedCollName},
-                );
+            const eot = ServerStatusMetrics.extractEndOfTransactionDelta(routerDelta);
+            assert.gte(eot.emitted, 1, {eot});
+            assert.gte(eot.pbrtBumps, 1, {eot});
+            assert.eq(eot.tracked, 0, {eot});
+            // The buffered state is released once the completing event is emitted.
+            assert.eq(eot.trackedBytes, 0, {eot});
+        });
+    });
 
-                // The insert on the shard that committed later and the synthesized endOfTransaction
-                // event both carry 'later' as their clusterTime. Without preserving the earlier
-                // participant's accounting commit, the transaction never completes for the watched
-                // scope and the synthesized event is missing (the second event would be the sentinel).
-                const changes = cst.assertNextChangesEqual({
+    itUsable("a required stream emits the event for a sharded transaction", function () {
+        withChangeStreamTest(mongos.getDB(dbA), (cst) => {
+            // A 'required' stream must not fail on a coordinated transaction: its event is produced
+            // from the accounting metadata by the router.
+            const cursor = openStream(cst, "required");
+
+            runShardedTransaction(2);
+            insertSentinel("sentinel-2");
+
+            const changes = cst.assertNextChangesEqual({
+                cursor,
+                expectedChanges: [
+                    expectedInsert(dbA, 2),
+                    {operationType: "endOfTransaction"},
+                    expectedInsert(dbA, "sentinel-2"),
+                ],
+            });
+            assertEndOfTransactionEvent(changes[1], changes[0]);
+        });
+    });
+
+    itUsable("a required router stream fails on an ineligible transaction", function () {
+        withChangeStreamTest(mongos.getDB(dbA), (cst) => {
+            // A 'required' stream opened through the router has a router-side merge and must
+            // fail when it reads an ineligible transaction at its watched scope.
+            const cursor = openStream(cst, "required");
+
+            // Commit the transaction while the write path is disabled, so its commit entries
+            // carry neither the 'allowEndOfTransaction' marker nor the accounting metadata and
+            // are ineligible.
+            runWithParamsAllNonConfigNodes(
+                mongos.getDB("admin"),
+                {allowEndOfTransaction: false},
+                () => {
+                    commitCrossShardTransaction(4);
+                },
+            );
+
+            // The stream must fail because the required endOfTransaction event cannot be
+            // produced. The transaction commit is asynchronous, so poll until the stream
+            // reaches it and raises the error.
+            const error = assertGetMoreFailsWithExpectedError({
+                db: mongos.getDB(dbA),
+                cursorId: cursor.id,
+                collName,
+                expectedError: (res) => res.code === ErrorCodes.ChangeStreamFatalError,
+                msg: "timed out waiting for the stream to fail on the ineligible transaction",
+            });
+            assert(
+                error.errmsg.includes("no endOfTransaction event could be generated"),
+                "unexpected error message for the unproducible endOfTransaction event",
+                {error},
+            );
+        });
+    });
+
+    itUsable("a user $match filters out the synthesized event", function () {
+        withChangeStreamTest(mongos.getDB(dbA), (cst) => {
+            // The user's $match admits only inserts, so the synthesized endOfTransaction event is
+            // filtered out and never emitted.
+            const cursor = openStream(cst, "whenAvailable", [{$match: {operationType: "insert"}}]);
+
+            runShardedTransaction(3);
+            insertSentinel("sentinel-3");
+
+            const delta = ServerStatusMetrics.withServerStatusMetrics(mongos.getDB(dbA), () => {
+                cst.assertNextChangesEqual({
                     cursor,
-                    expectedChanges: [
-                        expectedInsert(dbA, 1, sharedCollName),
-                        {operationType: "endOfTransaction"},
-                    ],
+                    expectedChanges: [expectedInsert(dbA, 3), expectedInsert(dbA, "sentinel-3")],
                 });
-                assert.eq(changes[1].lsid.id, lsid.id, "unexpected lsid", {changes, lsid});
-                assert.eq(changes[1].txnNumber, txnNumber, "unexpected txnNumber", {
-                    changes,
-                    txnNumber,
-                });
-                assert.eq(
-                    timestampCmp(changes[1].clusterTime, later),
-                    0,
-                    "unexpected clusterTime",
-                    {
-                        changes,
-                        later,
+            });
+            const eot = ServerStatusMetrics.extractEndOfTransactionDelta(delta);
+            assert.eq(eot.emitted, 0, {eot});
+        });
+    });
+
+    itUsable("a clusterTime $match preserves a participant's accounting commit", function () {
+        // Both shards write the watched collection, so both are participants of the watched scope.
+        // The first write targets the chunk on shard0, making shard0 the transaction coordinator.
+        const txnNumber = NumberLong(1);
+        let lsid;
+        let awaitCommit;
+        let tsShard0;
+        withSession(mongos, (session) => {
+            lsid = session.getSessionId();
+            const sessionDb = session.getDatabase(dbA);
+            try {
+                runWithParamsAllNonConfigNodes(
+                    mongos.getDB("admin"),
+                    {allowEndOfTransaction: true},
+                    () => {
+                        assert.commandWorked(
+                            sessionDb.runCommand({
+                                insert: sharedCollName,
+                                documents: [{_id: 100}], // chunk on shard0 -> coordinator
+                                lsid,
+                                txnNumber,
+                                startTransaction: true,
+                                autocommit: false,
+                                readConcern: {level: "snapshot"},
+                            }),
+                        );
+                        assert.commandWorked(
+                            sessionDb.runCommand({
+                                insert: sharedCollName,
+                                documents: [{_id: 1}], // chunk on shard1
+                                lsid,
+                                txnNumber,
+                                autocommit: false,
+                            }),
+                        );
+
+                        // Pause the coordinator's worker that sends the commit to the remote
+                        // participant (shard1). The local participant (shard0) still commits, so once
+                        // shard0's commit entry exists, advance shard1's cluster time past shard0's
+                        // commit timestamp and let the commit proceed. shard1 then commits at a
+                        // strictly later oplog timestamp than shard0. Waiting for shard0 to commit
+                        // first matters: the coordinator gossips its own cluster time with the
+                        // commit command, so if shard0 had not committed yet it could pick up
+                        // shard1's advanced time and both entries would end up equal.
+                        withFailPoint(
+                            st.shard0,
+                            "hangWhileTargetingRemoteHost",
+                            (fp) => {
+                                awaitCommit = startParallelShell(
+                                    `assert.commandWorked(db.getSiblingDB('admin').runCommand({` +
+                                        `commitTransaction: 1, lsid: ${tojson(lsid)}, ` +
+                                        `txnNumber: NumberLong(${txnNumber}), autocommit: false}));`,
+                                    mongos.port,
+                                );
+                                fp.wait();
+                                tsShard0 = waitForCommitEntryTs(st.shard0, lsid, txnNumber);
+                                advanceShardClusterTime(st.shard1, tsShard0.getTime() + 100);
+                            },
+                            {data: {twoPhaseCommitStage: "decision"}},
+                        );
+                        awaitCommit();
+                        awaitCommit = undefined;
                     },
                 );
+            } finally {
+                if (awaitCommit) {
+                    awaitCommit();
+                }
+            }
+        });
+
+        // The two participants committed at different oplog timestamps. Take the later one as the
+        // clusterTime threshold so that the predicate excludes the earlier participant's commit
+        // entry from the oplog match. The synthesized event carries the later timestamp, so it must
+        // still be emitted: the earlier participant's accounting commit must be preserved
+        // independently of the user's clusterTime predicate, which is applied to the synthesized
+        // event on the router instead.
+        const tsShard1 = getCommitEntryTs(st.shard1, lsid, txnNumber);
+        const cmp = timestampCmp(tsShard0, tsShard1);
+        assert.neq(cmp, 0, "expected the two commit entries to carry different timestamps", {
+            tsShard0,
+            tsShard1,
+        });
+        const earlier = cmp < 0 ? tsShard0 : tsShard1;
+        const later = cmp < 0 ? tsShard1 : tsShard0;
+
+        // Bound the stream after the synthesized event.
+        assert.commandWorked(mongos.getDB(dbA).getCollection(sharedCollName).insertOne({_id: 200}));
+
+        withChangeStreamTest(mongos.getDB(dbA), (cst) => {
+            // Start the stream before the transaction and admit only events whose clusterTime is at
+            // least 'later'.
+            const cursor = openStream(
+                cst,
+                "whenAvailable",
+                [{$match: {clusterTime: {$gte: later}}}],
+                {startAtOperationTime: earlier, collection: sharedCollName},
+            );
+
+            // The insert on the shard that committed later and the synthesized endOfTransaction
+            // event both carry 'later' as their clusterTime. Without preserving the earlier
+            // participant's accounting commit, the transaction never completes for the watched
+            // scope and the synthesized event is missing (the second event would be the sentinel).
+            const changes = cst.assertNextChangesEqual({
+                cursor,
+                expectedChanges: [
+                    expectedInsert(dbA, 1, sharedCollName),
+                    {operationType: "endOfTransaction"},
+                ],
             });
-        },
-    );
+            assert.eq(changes[1].lsid.id, lsid.id, "unexpected lsid", {changes, lsid});
+            assert.eq(changes[1].txnNumber, txnNumber, "unexpected txnNumber", {
+                changes,
+                txnNumber,
+            });
+            assert.eq(timestampCmp(changes[1].clusterTime, later), 0, "unexpected clusterTime", {
+                changes,
+                later,
+            });
+        });
+    });
 });

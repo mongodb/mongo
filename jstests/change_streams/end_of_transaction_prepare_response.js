@@ -21,6 +21,7 @@ import {PrepareHelpers} from "jstests/core/txns/libs/prepare_helpers.js";
 import {assertDropCollection} from "jstests/libs/collection_drop_recreate.js";
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {withSession} from "jstests/libs/query/change_stream_util.js";
+import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
 describe("prepareTransaction affectedNamespaces", function () {
     const dbName = jsTestName();
@@ -48,12 +49,15 @@ describe("prepareTransaction affectedNamespaces", function () {
     });
 
     // Prepares the active transaction on the session and returns the raw 'prepareTransaction'
-    // response.
+    // response. The 'affectedNamespaces' field is only included when the end-of-transaction write
+    // path is enabled, so set the parameter explicitly rather than relying on its default.
     function prepareAndGetResponse(session) {
-        return assert.commandWorked(
-            session
-                .getDatabase("admin")
-                .adminCommand({prepareTransaction: 1, writeConcern: {w: "majority"}}),
+        return runWithParamsAllNonConfigNodes(testDb, {allowEndOfTransaction: true}, () =>
+            assert.commandWorked(
+                session
+                    .getDatabase("admin")
+                    .adminCommand({prepareTransaction: 1, writeConcern: {w: "majority"}}),
+            ),
         );
     }
 

@@ -39,19 +39,27 @@ function getCollectionUuid(coll) {
 
 // Helper to confirm the sequence of events observed in the change stream.
 function assertChangeStreamEventSequence(csConfig, expectedEvents) {
-    // Open a change stream on the test DB using the given configuration.
-    const finalConfig = Object.assign(
-        {resumeAfter: startPoint, showExpandedEvents: true},
-        endOfTransactionUsable ? {showEndOfTransaction: "required"} : {},
-        csConfig,
-    );
-    const csCursor = testDB.watch([], finalConfig);
+    // A 'required' stream needs the parameter enabled from open through the last getMore.
+    const check = () => {
+        // Open a change stream on the test DB using the given configuration.
+        const finalConfig = Object.assign(
+            {resumeAfter: startPoint, showExpandedEvents: true},
+            endOfTransactionUsable ? {showEndOfTransaction: "required"} : {},
+            csConfig,
+        );
+        const csCursor = testDB.watch([], finalConfig);
 
-    // Confirm that we see the expected sequence of events.
-    expectedEvents.forEach((expectedEvent) => {
-        assert.soon(() => csCursor.hasNext());
-        assertChangeStreamEventEq(csCursor.next(), expectedEvent);
-    });
+        // Confirm that we see the expected sequence of events.
+        expectedEvents.forEach((expectedEvent) => {
+            assert.soon(() => csCursor.hasNext());
+            assertChangeStreamEventEq(csCursor.next(), expectedEvent);
+        });
+    };
+    if (endOfTransactionUsable) {
+        runWithParamsAllNonConfigNodes(testDB, {allowEndOfTransaction: true}, check);
+    } else {
+        check();
+    }
 }
 
 describe("change streams on resharding system events with showSystemEvents", function () {

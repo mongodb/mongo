@@ -32,6 +32,7 @@ import {
     openStreams,
     runWriteAndDrain,
 } from "jstests/libs/query/change_stream_queryable_encryption_end_of_transaction_util.js";
+import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
 if (!isEnterpriseShell()) {
     jsTest.log.info("Skipping test as it requires the enterprise module");
@@ -59,7 +60,10 @@ describe("endOfTransaction events for queryable encryption writes", function () 
 
         encrypted = createEncryptedCollection(db.getMongo(), dbName, collName);
         cst = new ChangeStreamTest(testDb);
-        streams = openStreams(cst, testDb, collName);
+        // A 'required' stream needs the parameter enabled when it is opened.
+        streams = runWithParamsAllNonConfigNodes(testDb, {allowEndOfTransaction: true}, () =>
+            openStreams(cst, testDb, collName),
+        );
     });
 
     after(function () {
@@ -67,7 +71,10 @@ describe("endOfTransaction events for queryable encryption writes", function () 
     });
 
     function run(sentinelLabel, writeFn) {
-        return runWriteAndDrain(cst, testDb, collName, streams, sentinelLabel, writeFn);
+        // The encrypted writes and both streams' getMores need the parameter enabled.
+        return runWithParamsAllNonConfigNodes(testDb, {allowEndOfTransaction: true}, () =>
+            runWriteAndDrain(cst, testDb, collName, streams, sentinelLabel, writeFn),
+        );
     }
 
     // Runs a bulkWrite against the encrypted collection. Queryable Encryption supports bulkWrite

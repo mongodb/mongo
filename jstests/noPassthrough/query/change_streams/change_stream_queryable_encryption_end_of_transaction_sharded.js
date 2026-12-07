@@ -30,6 +30,7 @@ import {
     runWriteAndDrain,
 } from "jstests/libs/query/change_stream_queryable_encryption_end_of_transaction_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
+import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
 if (!isEnterpriseShell()) {
     jsTest.log.info("Skipping test as it requires the enterprise module");
@@ -75,7 +76,10 @@ describe("endOfTransaction with queryable encryption on a sharded cluster", func
         );
 
         cst = new ChangeStreamTest(testDb);
-        streams = openStreams(cst, testDb, collName);
+        // A 'required' stream needs the parameter enabled when it is opened.
+        streams = runWithParamsAllNonConfigNodes(testDb, {allowEndOfTransaction: true}, () =>
+            openStreams(cst, testDb, collName),
+        );
     });
 
     after(function () {
@@ -84,7 +88,10 @@ describe("endOfTransaction with queryable encryption on a sharded cluster", func
     });
 
     function run(sentinelLabel, writeFn) {
-        return runWriteAndDrain(cst, testDb, collName, streams, sentinelLabel, writeFn);
+        // The encrypted writes and both streams' getMores need the parameter enabled.
+        return runWithParamsAllNonConfigNodes(testDb, {allowEndOfTransaction: true}, () =>
+            runWriteAndDrain(cst, testDb, collName, streams, sentinelLabel, writeFn),
+        );
     }
 
     it("closes a single-shard transaction without a commit timestamp", function () {

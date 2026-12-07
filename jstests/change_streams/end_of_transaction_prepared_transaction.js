@@ -74,30 +74,34 @@ describe("endOfTransaction for a prepared replica-set transaction", function () 
         db,
         "control: an unprepared transaction emits an endOfTransaction event",
         function () {
-            withChangeStreamTest(db, (cst) => {
-                const cursor = openRequiredStream(cst);
+            runWithParamsAllNonConfigNodes(db, {allowEndOfTransaction: true}, () => {
+                withChangeStreamTest(db, (cst) => {
+                    const cursor = openRequiredStream(cst);
 
-                withSession(db.getMongo(), (session) => {
-                    const sessionColl = session.getDatabase(db.getName()).getCollection(collName);
-                    session.startTransaction();
-                    assert.commandWorked(sessionColl.insertOne({_id: 1}, {session}));
-                    assert.commandWorked(sessionColl.insertOne({_id: 2}, {session}));
-                    assert.commandWorked(session.commitTransaction_forTesting());
+                    withSession(db.getMongo(), (session) => {
+                        const sessionColl = session
+                            .getDatabase(db.getName())
+                            .getCollection(collName);
+                        session.startTransaction();
+                        assert.commandWorked(sessionColl.insertOne({_id: 1}, {session}));
+                        assert.commandWorked(sessionColl.insertOne({_id: 2}, {session}));
+                        assert.commandWorked(session.commitTransaction_forTesting());
+                    });
+                    insertSentinel("sentinel-unprepared");
+
+                    // The transaction's two inserts are followed by its endOfTransaction event and then
+                    // the sentinel insert, which bounds the stream.
+                    const changes = cst.getNextChanges(cursor, 4);
+                    assertInsert(changes, 0, 1);
+                    assertInsert(changes, 1, 2);
+                    assert.eq(
+                        changes[2].operationType,
+                        "endOfTransaction",
+                        "an unprepared transaction should emit an endOfTransaction event",
+                        {changes},
+                    );
+                    assertInsert(changes, 3, "sentinel-unprepared");
                 });
-                insertSentinel("sentinel-unprepared");
-
-                // The transaction's two inserts are followed by its endOfTransaction event and then
-                // the sentinel insert, which bounds the stream.
-                const changes = cst.getNextChanges(cursor, 4);
-                assertInsert(changes, 0, 1);
-                assertInsert(changes, 1, 2);
-                assert.eq(
-                    changes[2].operationType,
-                    "endOfTransaction",
-                    "an unprepared transaction should emit an endOfTransaction event",
-                    {changes},
-                );
-                assertInsert(changes, 3, "sentinel-unprepared");
             });
         },
     );
@@ -106,33 +110,37 @@ describe("endOfTransaction for a prepared replica-set transaction", function () 
         db,
         "a prepared transaction emits an endOfTransaction event",
         function () {
-            withChangeStreamTest(db, (cst) => {
-                const cursor = openRequiredStream(cst);
+            runWithParamsAllNonConfigNodes(db, {allowEndOfTransaction: true}, () => {
+                withChangeStreamTest(db, (cst) => {
+                    const cursor = openRequiredStream(cst);
 
-                withSession(db.getMongo(), (session) => {
-                    const sessionColl = session.getDatabase(db.getName()).getCollection(collName);
-                    session.startTransaction();
-                    assert.commandWorked(sessionColl.insertOne({_id: 11}, {session}));
-                    assert.commandWorked(sessionColl.insertOne({_id: 12}, {session}));
-                    const prepareTimestamp = PrepareHelpers.prepareTransaction(session);
-                    assert.commandWorked(
-                        PrepareHelpers.commitTransaction(session, prepareTimestamp),
+                    withSession(db.getMongo(), (session) => {
+                        const sessionColl = session
+                            .getDatabase(db.getName())
+                            .getCollection(collName);
+                        session.startTransaction();
+                        assert.commandWorked(sessionColl.insertOne({_id: 11}, {session}));
+                        assert.commandWorked(sessionColl.insertOne({_id: 12}, {session}));
+                        const prepareTimestamp = PrepareHelpers.prepareTransaction(session);
+                        assert.commandWorked(
+                            PrepareHelpers.commitTransaction(session, prepareTimestamp),
+                        );
+                    });
+                    insertSentinel("sentinel-prepared");
+
+                    // The prepared transaction's two inserts are followed by its endOfTransaction event
+                    // and then the sentinel insert, which bounds the stream.
+                    const changes = cst.getNextChanges(cursor, 4);
+                    assertInsert(changes, 0, 11);
+                    assertInsert(changes, 1, 12);
+                    assert.eq(
+                        changes[2].operationType,
+                        "endOfTransaction",
+                        "a prepared transaction should emit an endOfTransaction event",
+                        {changes},
                     );
+                    assertInsert(changes, 3, "sentinel-prepared");
                 });
-                insertSentinel("sentinel-prepared");
-
-                // The prepared transaction's two inserts are followed by its endOfTransaction event
-                // and then the sentinel insert, which bounds the stream.
-                const changes = cst.getNextChanges(cursor, 4);
-                assertInsert(changes, 0, 11);
-                assertInsert(changes, 1, 12);
-                assert.eq(
-                    changes[2].operationType,
-                    "endOfTransaction",
-                    "a prepared transaction should emit an endOfTransaction event",
-                    {changes},
-                );
-                assertInsert(changes, 3, "sentinel-prepared");
             });
         },
     );

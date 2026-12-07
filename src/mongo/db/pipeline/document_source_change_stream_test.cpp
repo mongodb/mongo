@@ -3593,6 +3593,7 @@ TEST_F(ChangeStreamStageTest, CoordinatedCommitEmitsAccountingControlEvent) {
     // the unwind stage emits an accounting control event (carrying the public 'endOfTransaction'
     // operation type) that the router's synthesis stage consumes.
     unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
     unittest::ServerParameterGuard v2Flag("featureFlagChangeStreamReaderV2", true);
     unittest::ServerParameterGuard preciseShardTargeting(
         "featureFlagChangeStreamPreciseShardTargeting", true);
@@ -3647,6 +3648,7 @@ TEST_F(ChangeStreamStageTest, CoordinatedCommitRequiredStreamEmitsAccountingCont
     // the accounting metadata by the router, so the shard emits the accounting control event
     // instead of treating the transaction as ineligible.
     unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
     unittest::ServerParameterGuard v2Flag("featureFlagChangeStreamReaderV2", true);
     unittest::ServerParameterGuard preciseShardTargeting(
         "featureFlagChangeStreamPreciseShardTargeting", true);
@@ -3781,6 +3783,7 @@ TEST_F(ChangeStreamStageTest, CoordinatedCommitForPassthroughEmitsUserVisibleEve
     // user-visible endOfTransaction event directly. The transaction is cross-shard, so the event
     // carries the transaction's commit timestamp.
     unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
     unittest::ServerParameterGuard v2Flag("featureFlagChangeStreamReaderV2", true);
     unittest::ServerParameterGuard preciseShardTargeting(
         "featureFlagChangeStreamPreciseShardTargeting", true);
@@ -3833,6 +3836,7 @@ TEST_F(ChangeStreamStageTest, CoordinatedCommitForPassthroughHonorsShowCommitTim
     // cross-shard transaction must omit the 'commitTimestamp' field, mirroring regular change
     // events.
     unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
     unittest::ServerParameterGuard v2Flag("featureFlagChangeStreamReaderV2", true);
     unittest::ServerParameterGuard preciseShardTargeting(
         "featureFlagChangeStreamPreciseShardTargeting", true);
@@ -9637,6 +9641,7 @@ TEST_F(ChangeStreamMetricsTest, OptionAndScopeMetricsAreVisibleViaOtel) {
 TEST_F(ChangeStreamMetricsTest, EndOfTransactionMetricsRenderPerRole) {
     // The allowEndOfTransaction gauge is the only both-role EOT metric and lives in the None tree;
     // the event counters are role-scoped (transformed: ShardServer, emitted: RouterServer).
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
     {
         BSONObjBuilder bob;
         globalMetricTreeSet()[ClusterRole::None].appendTo(bob);
@@ -9870,6 +9875,7 @@ TEST_F(ChangeStreamMetricsTest, CoordinatedCommitAccountingControlEventsAreCount
     // event by the shard's unwind stage, for the router to synthesize the user-visible event from.
     // The control event bypasses the transform stage, so only the control counter advances.
     unittest::ServerParameterGuard eotFlag("featureFlagEndOfTransactionChangeEventSynthesis", true);
+    unittest::ServerParameterGuard eotParam("allowEndOfTransaction", true);
     unittest::ServerParameterGuard v2Flag("featureFlagChangeStreamReaderV2", true);
     unittest::ServerParameterGuard preciseShardTargeting(
         "featureFlagChangeStreamPreciseShardTargeting", true);

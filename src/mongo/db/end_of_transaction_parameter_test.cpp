@@ -17,9 +17,9 @@
 namespace mongo {
 namespace {
 
-TEST(AllowEndOfTransactionParameterTest, DefaultsToEnabled) {
-    ASSERT_TRUE(gAllowEndOfTransaction.load());
-    ASSERT_TRUE(isAllowEndOfTransactionEnabled());
+TEST(AllowEndOfTransactionParameterTest, DefaultMatchesIdlValue) {
+    ASSERT_EQ(kAllowEndOfTransactionDefault, gAllowEndOfTransaction.load());
+    ASSERT_EQ(kAllowEndOfTransactionDefault, isAllowEndOfTransactionEnabled());
 }
 
 TEST(AllowEndOfTransactionParameterTest, CanBeDisabledAtRuntime) {
@@ -54,35 +54,35 @@ long long readAllowEndOfTransactionGauge() {
 }
 
 TEST(AllowEndOfTransactionParameterTest, RestoresDefaultAfterGuardDestroyed) {
+    const bool initialValue = isAllowEndOfTransactionEnabled();
     {
-        unittest::ServerParameterGuard guard("allowEndOfTransaction", false);
-        ASSERT_FALSE(isAllowEndOfTransactionEnabled());
+        unittest::ServerParameterGuard guard("allowEndOfTransaction", !initialValue);
+        ASSERT_EQ(!initialValue, isAllowEndOfTransactionEnabled());
     }
-    ASSERT_TRUE(isAllowEndOfTransactionEnabled());
+    ASSERT_EQ(initialValue, isAllowEndOfTransactionEnabled());
 }
 
 TEST(AllowEndOfTransactionParameterTest, GaugeMirrorsParameterValue) {
-    // The parameter defaults to enabled, and the gauge is seeded at registration.
-    ASSERT_EQ(readAllowEndOfTransactionGauge(), 1);
-
-    {
-        unittest::ServerParameterGuard guard("allowEndOfTransaction", false);
-        ASSERT_EQ(readAllowEndOfTransactionGauge(), 0);
+    // Set both values explicitly: the gauge may have been left at either value by earlier tests.
+    for (bool value : {false, true}) {
+        unittest::ServerParameterGuard guard("allowEndOfTransaction", value);
+        ASSERT_EQ(value, isAllowEndOfTransactionEnabled());
+        ASSERT_EQ(static_cast<long long>(value), readAllowEndOfTransactionGauge());
     }
-    ASSERT_EQ(readAllowEndOfTransactionGauge(), 1);
 }
 
 // Directly exercises the on_update callback: the gauge reflects the value passed to the callback,
 // exactly as it does for a real setParameter-driven update.
 TEST(AllowEndOfTransactionParameterTest, OnUpdateCallbackSetsGaugeFromArgument) {
-    // The parameter defaults to enabled, and the gauge is seeded at registration.
-    ASSERT_EQ(readAllowEndOfTransactionGauge(), 1);
+    // Set the parameter first so the gauge is seeded consistently before the direct callback calls.
+    unittest::ServerParameterGuard guard("allowEndOfTransaction", true);
+    ASSERT_EQ(1LL, readAllowEndOfTransactionGauge());
 
     ASSERT_OK(onUpdateAllowEndOfTransaction(false));
-    ASSERT_EQ(readAllowEndOfTransactionGauge(), 0);
+    ASSERT_EQ(0LL, readAllowEndOfTransactionGauge());
 
     ASSERT_OK(onUpdateAllowEndOfTransaction(true));
-    ASSERT_EQ(readAllowEndOfTransactionGauge(), 1);
+    ASSERT_EQ(1LL, readAllowEndOfTransactionGauge());
 }
 
 TEST(EndOfTransactionWritePathTest, EnabledOnlyWhenFlagAndParameterAreEnabled) {

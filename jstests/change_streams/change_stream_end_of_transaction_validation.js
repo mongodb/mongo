@@ -22,6 +22,7 @@ import {
     verifyTransactionCommitTimestamps,
     withChangeStreamTest,
 } from "jstests/libs/query/change_stream_util.js";
+import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
 describe("assertNoEventsAfterEndOfTransaction", function () {
     const lsid = {id: UUID()};
@@ -320,23 +321,25 @@ describe("ChangeStreamTest end-of-transaction validation with transforming pipel
         db,
         "does not validate events whose pipeline removes 'lsid'",
         function () {
-            withChangeStreamTest(db, (cst) => {
-                const cursor = cst.startWatchingChanges({
-                    pipeline: [
-                        {$changeStream: {showEndOfTransaction: "required"}},
-                        {$unset: "lsid"},
-                    ],
-                    collection: collName,
-                });
+            runWithParamsAllNonConfigNodes(db, {allowEndOfTransaction: true}, () => {
+                withChangeStreamTest(db, (cst) => {
+                    const cursor = cst.startWatchingChanges({
+                        pipeline: [
+                            {$changeStream: {showEndOfTransaction: "required"}},
+                            {$unset: "lsid"},
+                        ],
+                        collection: collName,
+                    });
 
-                assert.commandWorked(db.getCollection(collName).insert({_id: 1}));
+                    assert.commandWorked(db.getCollection(collName).insert({_id: 1}));
 
-                const changes = cst.getNextChanges(cursor, 1);
-                assertChangeStreamEventEq(changes[0], {
-                    operationType: "insert",
-                    ns: {db: db.getName(), coll: collName},
-                    documentKey: {_id: 1},
-                    fullDocument: {_id: 1},
+                    const changes = cst.getNextChanges(cursor, 1);
+                    assertChangeStreamEventEq(changes[0], {
+                        operationType: "insert",
+                        ns: {db: db.getName(), coll: collName},
+                        documentKey: {_id: 1},
+                        fullDocument: {_id: 1},
+                    });
                 });
             });
         },

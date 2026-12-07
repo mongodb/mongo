@@ -37,6 +37,7 @@ import {
     runAbortedTxnAndAssertNoEvents,
     runTxnAndDrain,
 } from "jstests/libs/query/change_stream_end_of_transaction_util.js";
+import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 // Skip before starting the cluster in configurations that cannot run this test: implicit v1 change
@@ -110,7 +111,10 @@ describe("change events of DML and DDL commands inside a sharded transaction", f
         // change stream readers. The cases below are skipped there, so do not open the streams.
         if (isEndOfTransactionUsable(testDb)) {
             cst = new ChangeStreamTest(testDb);
-            streams = openEndOfTransactionStreams(cst, testDb, collName);
+            // A 'required' stream needs the parameter enabled when it is opened.
+            streams = runWithParamsAllNonConfigNodes(testDb, {allowEndOfTransaction: true}, () =>
+                openEndOfTransactionStreams(cst, testDb, collName),
+            );
         }
     });
 
@@ -126,8 +130,18 @@ describe("change events of DML and DDL commands inside a sharded transaction", f
 
     const op = (operationType, id, name = collName) => ({operationType, coll: name, id});
 
-    // Defines a case that is skipped unless endOfTransaction events are usable.
-    const itUsable = (name, block) => itWhenEndOfTransactionIsUsable(() => testDb, name, block);
+    // Defines a case that is skipped unless endOfTransaction events are usable. The streams must
+    // see the parameter enabled for their whole lifetime, independently of the default value.
+    const itUsable = (name, block) =>
+        itWhenEndOfTransactionIsUsable(
+            () => testDb,
+            name,
+            function () {
+                runWithParamsAllNonConfigNodes(testDb, {allowEndOfTransaction: true}, () =>
+                    block.call(this),
+                );
+            },
+        );
 
     /**
      * Runs 'txnFn' in a transaction and asserts that it produced 'expectedOps' followed by one

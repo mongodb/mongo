@@ -45,31 +45,33 @@ describe("endOfTransaction event with DDL operations in a transaction", () => {
         testDb,
         "generates create, createIndexes, and endOfTransaction events without triggering tassert 7694300",
         () => {
-            withChangeStreamTest(testDb, (cst) => {
-                const changeStream = cst.startWatchingChanges({
-                    pipeline: [
-                        {
-                            $changeStream: {
-                                showEndOfTransaction: "required",
-                                showExpandedEvents: true,
+            // A 'required' stream needs the parameter enabled from open through the last getMore,
+            // and the write path only records the accounting metadata while it is enabled.
+            runWithParamsAllNonConfigNodes(testDb, {allowEndOfTransaction: true}, () => {
+                withChangeStreamTest(testDb, (cst) => {
+                    const changeStream = cst.startWatchingChanges({
+                        pipeline: [
+                            {
+                                $changeStream: {
+                                    showEndOfTransaction: "required",
+                                    showExpandedEvents: true,
+                                },
                             },
-                        },
-                        {$project: {"lsid.uid": 0, "operationDescription.lsid.uid": 0}},
-                    ],
-                    collection: collName,
-                    doNotModifyInPassthroughs: true,
-                });
+                            {$project: {"lsid.uid": 0, "operationDescription.lsid.uid": 0}},
+                        ],
+                        collection: collName,
+                        doNotModifyInPassthroughs: true,
+                    });
 
-                const session = db.getMongo().startSession({causalConsistency: false});
-                const sessionDb = session.getDatabase(dbName);
-                const sessionColl = sessionDb[collName];
+                    const session = db.getMongo().startSession({causalConsistency: false});
+                    const sessionDb = session.getDatabase(dbName);
+                    const sessionColl = sessionDb[collName];
 
-                const txnOptions = {
-                    readConcern: {level: "local"},
-                    writeConcern: {w: "majority"},
-                };
+                    const txnOptions = {
+                        readConcern: {level: "local"},
+                        writeConcern: {w: "majority"},
+                    };
 
-                runWithParamsAllNonConfigNodes(testDb, {allowEndOfTransaction: true}, () => {
                     withTxnAndAutoRetryOnMongos(
                         session,
                         () => {
@@ -77,37 +79,37 @@ describe("endOfTransaction event with DDL operations in a transaction", () => {
                         },
                         txnOptions,
                     );
+
+                    const txnNumber = session.getTxnNumber_forTesting();
+                    const lsid = session.getSessionId();
+                    session.endSession();
+
+                    const expectedChanges = [
+                        {
+                            operationType: "create",
+                            ns: {db: dbName, coll: collName},
+                        },
+                        {
+                            operationType: "createIndexes",
+                            ns: {db: dbName, coll: collName},
+                            operationDescription: {indexes: [{v: 2, key: {x: 1}, name: "x_1"}]},
+                            lsid,
+                            txnNumber,
+                        },
+                        {
+                            operationType: "endOfTransaction",
+                            operationDescription: {lsid, txnNumber},
+                            lsid,
+                            txnNumber,
+                        },
+                    ];
+
+                    const changes = cst.assertNextChangesEqualWithDeploymentAwareness({
+                        cursor: changeStream,
+                        expectedChanges,
+                    });
+                    assertNoEventsAfterEndOfTransaction(changes);
                 });
-
-                const txnNumber = session.getTxnNumber_forTesting();
-                const lsid = session.getSessionId();
-                session.endSession();
-
-                const expectedChanges = [
-                    {
-                        operationType: "create",
-                        ns: {db: dbName, coll: collName},
-                    },
-                    {
-                        operationType: "createIndexes",
-                        ns: {db: dbName, coll: collName},
-                        operationDescription: {indexes: [{v: 2, key: {x: 1}, name: "x_1"}]},
-                        lsid,
-                        txnNumber,
-                    },
-                    {
-                        operationType: "endOfTransaction",
-                        operationDescription: {lsid, txnNumber},
-                        lsid,
-                        txnNumber,
-                    },
-                ];
-
-                const changes = cst.assertNextChangesEqualWithDeploymentAwareness({
-                    cursor: changeStream,
-                    expectedChanges,
-                });
-                assertNoEventsAfterEndOfTransaction(changes);
             });
         },
     );

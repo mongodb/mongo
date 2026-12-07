@@ -85,7 +85,12 @@ function verifyEvents({
 }
 
 // Kills all shards and verifies that we throw an error associated to the cs cursor.
-function killShardAndTestErrorForChangeStream({sharding, changeStream, cursor}) {
+function killShardAndTestErrorForChangeStream({
+    sharding,
+    changeStream,
+    cursor,
+    endOfTransactionUsable,
+}) {
     // Skip the data-consistency checks and collection validation before shutdown, as we are about
     // to kill the shards anyway; 'forRestart' avoids cleaning up the dbpaths we restart from.
     sharding.stopAllShards({skipCheckDBHashes: true, skipValidation: true}, true);
@@ -106,6 +111,14 @@ function killShardAndTestErrorForChangeStream({sharding, changeStream, cursor}) 
     }, "Test Failed: " + infoMessage);
 
     sharding.restartAllShards();
+
+    // Restarted shards come back with the parameter's default value. Re-enable it explicitly so
+    // streams opened by later cases are not disabled by a restart.
+    if (endOfTransactionUsable) {
+        setParametersOnAllNonConfigNodes(sharding.s.getDB("admin").getMongo(), {
+            allowEndOfTransaction: true,
+        });
+    }
 }
 
 function createChangeStream({
@@ -229,7 +242,12 @@ describe("change stream event sequence and error handling", function () {
             });
 
             // Kill all shards and verify the change stream reports a resumable error.
-            killShardAndTestErrorForChangeStream({sharding: st, changeStream, cursor});
+            killShardAndTestErrorForChangeStream({
+                sharding: st,
+                changeStream,
+                cursor,
+                endOfTransactionUsable,
+            });
         } finally {
             changeStream.cleanUp();
         }

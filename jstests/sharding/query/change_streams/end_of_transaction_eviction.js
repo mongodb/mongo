@@ -111,6 +111,21 @@ describe("end-of-transaction eviction on the router", function () {
         st.stop();
     });
 
+    // Every case needs the parameter enabled while its streams are open, independently of the
+    // server parameter's default value.
+    const itUsable = (name, block) =>
+        itWhenEndOfTransactionIsUsable(
+            () => mongos.getDB(dbName),
+            name,
+            function () {
+                runWithParamsAllNonConfigNodes(
+                    mongos.getDB("admin"),
+                    {allowEndOfTransaction: true},
+                    () => block.call(this),
+                );
+            },
+        );
+
     // The router's count of entries evicted by the synthesis stage; 0 when not yet reported.
     function getEvictedCount() {
         const cs = ServerStatusMetrics.getCsMetrics(mongos.getDB("admin"));
@@ -199,105 +214,96 @@ describe("end-of-transaction eviction on the router", function () {
         });
     }
 
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbName),
-        "a required stream fails when a participant's record never arrives",
-        function () {
-            withChangeStreamTest(mongos.getDB(dbName), (cst) => {
-                const evictedBefore = getEvictedCount();
-                const cursor = cst.startWatchingChanges({
-                    pipeline: [{$changeStream: {showEndOfTransaction: "required"}}],
-                    collection: collName,
-                });
-                commitWithHeldParticipant(() => {
-                    const error = assertGetMoreFailsWithExpectedError({
-                        db: mongos.getDB(dbName),
-                        cursorId: cursor.id,
-                        collName,
-                        expectedError: (res) => res.code === ErrorCodes.ChangeStreamFatalError,
-                        msg: "timed out waiting for the stream to fail on the evicted transaction",
-                    });
-                    assert(
-                        error.errmsg.includes("within 1 seconds of oplog time") &&
-                            error.errmsg.includes("missing shards: " + st.shard1.shardName),
-                        "unexpected error message for the evicted transaction",
-                        {error},
-                    );
-                    // The failure is also observable through the router's metric.
-                    assert.eq(
-                        getEvictedCount(),
-                        evictedBefore + 1,
-                        "a required stream's eviction must be counted",
-                    );
-                    // The router logs the eviction, naming the shard whose record never arrived.
-                    checkLog.containsJson(mongos, 13963503, {
-                        delaySeconds: 1,
-                        missingShards: [st.shard1.shardName],
-                        evictedCount: 1,
-                    });
-                });
+    itUsable("a required stream fails when a participant's record never arrives", function () {
+        withChangeStreamTest(mongos.getDB(dbName), (cst) => {
+            const evictedBefore = getEvictedCount();
+            const cursor = cst.startWatchingChanges({
+                pipeline: [{$changeStream: {showEndOfTransaction: "required"}}],
+                collection: collName,
             });
-        },
-    );
-
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbName),
-        "a whenAvailable stream drops the overdue entry and counts the eviction",
-        function () {
-            withChangeStreamTest(mongos.getDB(dbName), (cst) => {
-                const cursor = cst.startWatchingChanges({
-                    pipeline: [{$changeStream: {showEndOfTransaction: "whenAvailable"}}],
-                    collection: collName,
+            commitWithHeldParticipant(() => {
+                const error = assertGetMoreFailsWithExpectedError({
+                    db: mongos.getDB(dbName),
+                    cursorId: cursor.id,
+                    collName,
+                    expectedError: (res) => res.code === ErrorCodes.ChangeStreamFatalError,
+                    msg: "timed out waiting for the stream to fail on the evicted transaction",
                 });
-                const evictedBefore = getEvictedCount();
-                const seen = [];
-                const poll = () => {
-                    const res = assert.commandWorked(
-                        mongos.getDB(dbName).runCommand({
-                            getMore: cursor.id,
-                            collection: collName,
-                            maxTimeMS: 500,
-                        }),
-                    );
-                    seen.push(...res.cursor.nextBatch);
-                };
-
-                commitWithHeldParticipant(() => {
-                    assert.soon(() => {
-                        poll();
-                        return getEvictedCount() > evictedBefore;
-                    }, "timed out waiting for the router to evict the overdue transaction");
-                });
-
-                // Bound the stream with a sentinel and drain everything up to it.
-                assert.commandWorked(
-                    mongos.getDB(dbName).getCollection(collName).insertOne({_id: "sentinel"}),
-                );
-                seen.push(...collectUntilSentinel(cst, cursor, collName, "sentinel"));
-
                 assert(
-                    !seen.some((e) => e.operationType === "endOfTransaction"),
-                    "an evicted transaction must not produce an endOfTransaction event",
-                    {seen},
+                    error.errmsg.includes("within 1 seconds of oplog time") &&
+                        error.errmsg.includes("missing shards: " + st.shard1.shardName),
+                    "unexpected error message for the evicted transaction",
+                    {error},
                 );
-                assert.gte(getEvictedCount(), evictedBefore + 1);
-                // The router logs that it dropped the entry, naming the shard whose record never
-                // arrived.
-                checkLog.containsJson(mongos, 13963504, {
+                // The failure is also observable through the router's metric.
+                assert.eq(
+                    getEvictedCount(),
+                    evictedBefore + 1,
+                    "a required stream's eviction must be counted",
+                );
+                // The router logs the eviction, naming the shard whose record never arrived.
+                checkLog.containsJson(mongos, 13963503, {
                     delaySeconds: 1,
                     missingShards: [st.shard1.shardName],
                     evictedCount: 1,
                 });
             });
-        },
-    );
+        });
+    });
+
+    itUsable("a whenAvailable stream drops the overdue entry and counts the eviction", function () {
+        withChangeStreamTest(mongos.getDB(dbName), (cst) => {
+            const cursor = cst.startWatchingChanges({
+                pipeline: [{$changeStream: {showEndOfTransaction: "whenAvailable"}}],
+                collection: collName,
+            });
+            const evictedBefore = getEvictedCount();
+            const seen = [];
+            const poll = () => {
+                const res = assert.commandWorked(
+                    mongos.getDB(dbName).runCommand({
+                        getMore: cursor.id,
+                        collection: collName,
+                        maxTimeMS: 500,
+                    }),
+                );
+                seen.push(...res.cursor.nextBatch);
+            };
+
+            commitWithHeldParticipant(() => {
+                assert.soon(() => {
+                    poll();
+                    return getEvictedCount() > evictedBefore;
+                }, "timed out waiting for the router to evict the overdue transaction");
+            });
+
+            // Bound the stream with a sentinel and drain everything up to it.
+            assert.commandWorked(
+                mongos.getDB(dbName).getCollection(collName).insertOne({_id: "sentinel"}),
+            );
+            seen.push(...collectUntilSentinel(cst, cursor, collName, "sentinel"));
+
+            assert(
+                !seen.some((e) => e.operationType === "endOfTransaction"),
+                "an evicted transaction must not produce an endOfTransaction event",
+                {seen},
+            );
+            assert.gte(getEvictedCount(), evictedBefore + 1);
+            // The router logs that it dropped the entry, naming the shard whose record never
+            // arrived.
+            checkLog.containsJson(mongos, 13963504, {
+                delaySeconds: 1,
+                missingShards: [st.shard1.shardName],
+                evictedCount: 1,
+            });
+        });
+    });
 
     // The synthesis stage must report the estimated bytes of a buffered (incomplete) transaction
     // and release them once the transaction completes. The eviction delay is raised so the entry
     // cannot be evicted while the stream is observing it; the held commit is released at the end of
     // 'commitWithHeldParticipant', completing the transaction.
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbName),
+    itUsable(
         "reports the bytes of a buffered transaction and releases them on completion",
         function () {
             // Keep the entry buffered for the duration of the observation.
@@ -353,145 +359,134 @@ describe("end-of-transaction eviction on the router", function () {
 
     // Two transactions buffered at the same time must be reported as more bytes than one. The
     // eviction delay is raised so neither entry is evicted while the stream observes them.
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbName),
-        "accumulates the bytes of several concurrently buffered transactions",
-        function () {
-            assert.commandWorked(mongos.adminCommand({setParameter: 1, [kDelayParam]: 600}));
-            try {
-                withChangeStreamTest(mongos.getDB(dbName), (cst) => {
-                    const cursor = cst.startWatchingChanges({
-                        pipeline: [{$changeStream: {showEndOfTransaction: "whenAvailable"}}],
-                        collection: collName,
-                    });
-                    const trackedBytesBefore = getTrackedBytes();
-
-                    // Polls the stream until the buffered bytes exceed 'threshold'.
-                    const pollUntilBytesAbove = (threshold) =>
-                        assert.soon(() => {
-                            assert.commandWorked(
-                                mongos.getDB(dbName).runCommand({
-                                    getMore: cursor.id,
-                                    collection: collName,
-                                    maxTimeMS: 500,
-                                }),
-                            );
-                            return getTrackedBytes() > threshold;
-                        }, "timed out waiting for the router to buffer enough transactions");
-
-                    // Hold a first transaction's commit and let the router buffer it.
-                    commitWithHeldParticipant(() => {
-                        pollUntilBytesAbove(trackedBytesBefore);
-                        const oneBuffered = getTrackedBytes();
-
-                        // Hold a second transaction's commit while the first is still buffered, so
-                        // both entries are live and the reported bytes grow.
-                        commitWithHeldParticipant(() => {
-                            pollUntilBytesAbove(oneBuffered);
-                        });
-                    });
-
-                    // Both transactions completed: their buffered bytes are fully released.
-                    assert.commandWorked(
-                        mongos
-                            .getDB(dbName)
-                            .getCollection(collName)
-                            .insertOne({_id: "multi-bytes-sentinel"}),
-                    );
-                    collectUntilSentinel(cst, cursor, collName, "multi-bytes-sentinel");
-                    assert.eq(
-                        getTrackedBytes(),
-                        trackedBytesBefore,
-                        "all buffered transaction bytes must be released once every transaction " +
-                            "completes",
-                    );
+    itUsable("accumulates the bytes of several concurrently buffered transactions", function () {
+        assert.commandWorked(mongos.adminCommand({setParameter: 1, [kDelayParam]: 600}));
+        try {
+            withChangeStreamTest(mongos.getDB(dbName), (cst) => {
+                const cursor = cst.startWatchingChanges({
+                    pipeline: [{$changeStream: {showEndOfTransaction: "whenAvailable"}}],
+                    collection: collName,
                 });
-            } finally {
-                assert.commandWorked(mongos.adminCommand({setParameter: 1, [kDelayParam]: 1}));
-            }
-        },
-    );
+                const trackedBytesBefore = getTrackedBytes();
+
+                // Polls the stream until the buffered bytes exceed 'threshold'.
+                const pollUntilBytesAbove = (threshold) =>
+                    assert.soon(() => {
+                        assert.commandWorked(
+                            mongos.getDB(dbName).runCommand({
+                                getMore: cursor.id,
+                                collection: collName,
+                                maxTimeMS: 500,
+                            }),
+                        );
+                        return getTrackedBytes() > threshold;
+                    }, "timed out waiting for the router to buffer enough transactions");
+
+                // Hold a first transaction's commit and let the router buffer it.
+                commitWithHeldParticipant(() => {
+                    pollUntilBytesAbove(trackedBytesBefore);
+                    const oneBuffered = getTrackedBytes();
+
+                    // Hold a second transaction's commit while the first is still buffered, so
+                    // both entries are live and the reported bytes grow.
+                    commitWithHeldParticipant(() => {
+                        pollUntilBytesAbove(oneBuffered);
+                    });
+                });
+
+                // Both transactions completed: their buffered bytes are fully released.
+                assert.commandWorked(
+                    mongos
+                        .getDB(dbName)
+                        .getCollection(collName)
+                        .insertOne({_id: "multi-bytes-sentinel"}),
+                );
+                collectUntilSentinel(cst, cursor, collName, "multi-bytes-sentinel");
+                assert.eq(
+                    getTrackedBytes(),
+                    trackedBytesBefore,
+                    "all buffered transaction bytes must be released once every transaction " +
+                        "completes",
+                );
+            });
+        } finally {
+            assert.commandWorked(mongos.adminCommand({setParameter: 1, [kDelayParam]: 1}));
+        }
+    });
 
     // Evicting an overdue entry must release the bytes it reported, exactly as completion does. The
     // entry is first buffered under a large eviction delay so the rise is observable without racing
     // eviction; the delay is then lowered so the next sweep evicts it. The drain is asserted while
     // the held participant's commit is still in flight: a late record after release would recreate
     // the entry.
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbName),
-        "evicting a buffered transaction releases its tracked bytes",
-        function () {
-            // Keep the entry buffered for the duration of the rise observation.
-            assert.commandWorked(mongos.adminCommand({setParameter: 1, [kDelayParam]: 600}));
-            try {
-                withChangeStreamTest(mongos.getDB(dbName), (cst) => {
-                    const cursor = cst.startWatchingChanges({
-                        pipeline: [{$changeStream: {showEndOfTransaction: "whenAvailable"}}],
-                        collection: collName,
-                    });
-                    const trackedBytesBefore = getTrackedBytes();
-                    const evictedBefore = getEvictedCount();
-
-                    commitWithHeldParticipant(() => {
-                        // Poll until the router has read shard0's accounting record. shard1's record
-                        // is held, so the transaction stays buffered.
-                        assert.soon(() => {
-                            assert.commandWorked(
-                                mongos.getDB(dbName).runCommand({
-                                    getMore: cursor.id,
-                                    collection: collName,
-                                    maxTimeMS: 500,
-                                }),
-                            );
-                            return getTrackedBytes() > trackedBytesBefore;
-                        }, "timed out waiting for the router to buffer the held transaction");
-                        assert.eq(
-                            getEvictedCount(),
-                            evictedBefore,
-                            "the buffered entry must not be evicted while the delay is raised",
-                        );
-
-                        // Lower the delay so the next sweep evicts the overdue entry. The eviction
-                        // counter is bumped only after the entry's bytes are released, so once it
-                        // moves the gauge must already be back at its baseline.
-                        assert.commandWorked(
-                            mongos.adminCommand({setParameter: 1, [kDelayParam]: 1}),
-                        );
-                        assert.soon(() => {
-                            assert.commandWorked(
-                                mongos.getDB(dbName).runCommand({
-                                    getMore: cursor.id,
-                                    collection: collName,
-                                    maxTimeMS: 500,
-                                }),
-                            );
-                            return getEvictedCount() > evictedBefore;
-                        }, "timed out waiting for the router to evict the overdue transaction");
-                        assert.eq(
-                            getTrackedBytes(),
-                            trackedBytesBefore,
-                            "the evicted transaction's buffered bytes must be released",
-                        );
-                    });
-
-                    // Releasing the held commit completes the transaction (whose entry was already
-                    // evicted); bound the stream with a sentinel and drain up to it.
-                    assert.commandWorked(
-                        mongos
-                            .getDB(dbName)
-                            .getCollection(collName)
-                            .insertOne({_id: "evict-bytes-sentinel"}),
-                    );
-                    collectUntilSentinel(cst, cursor, collName, "evict-bytes-sentinel");
+    itUsable("evicting a buffered transaction releases its tracked bytes", function () {
+        // Keep the entry buffered for the duration of the rise observation.
+        assert.commandWorked(mongos.adminCommand({setParameter: 1, [kDelayParam]: 600}));
+        try {
+            withChangeStreamTest(mongos.getDB(dbName), (cst) => {
+                const cursor = cst.startWatchingChanges({
+                    pipeline: [{$changeStream: {showEndOfTransaction: "whenAvailable"}}],
+                    collection: collName,
                 });
-            } finally {
-                assert.commandWorked(mongos.adminCommand({setParameter: 1, [kDelayParam]: 1}));
-            }
-        },
-    );
+                const trackedBytesBefore = getTrackedBytes();
+                const evictedBefore = getEvictedCount();
 
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbName),
+                commitWithHeldParticipant(() => {
+                    // Poll until the router has read shard0's accounting record. shard1's record
+                    // is held, so the transaction stays buffered.
+                    assert.soon(() => {
+                        assert.commandWorked(
+                            mongos.getDB(dbName).runCommand({
+                                getMore: cursor.id,
+                                collection: collName,
+                                maxTimeMS: 500,
+                            }),
+                        );
+                        return getTrackedBytes() > trackedBytesBefore;
+                    }, "timed out waiting for the router to buffer the held transaction");
+                    assert.eq(
+                        getEvictedCount(),
+                        evictedBefore,
+                        "the buffered entry must not be evicted while the delay is raised",
+                    );
+
+                    // Lower the delay so the next sweep evicts the overdue entry. The eviction
+                    // counter is bumped only after the entry's bytes are released, so once it
+                    // moves the gauge must already be back at its baseline.
+                    assert.commandWorked(mongos.adminCommand({setParameter: 1, [kDelayParam]: 1}));
+                    assert.soon(() => {
+                        assert.commandWorked(
+                            mongos.getDB(dbName).runCommand({
+                                getMore: cursor.id,
+                                collection: collName,
+                                maxTimeMS: 500,
+                            }),
+                        );
+                        return getEvictedCount() > evictedBefore;
+                    }, "timed out waiting for the router to evict the overdue transaction");
+                    assert.eq(
+                        getTrackedBytes(),
+                        trackedBytesBefore,
+                        "the evicted transaction's buffered bytes must be released",
+                    );
+                });
+
+                // Releasing the held commit completes the transaction (whose entry was already
+                // evicted); bound the stream with a sentinel and drain up to it.
+                assert.commandWorked(
+                    mongos
+                        .getDB(dbName)
+                        .getCollection(collName)
+                        .insertOne({_id: "evict-bytes-sentinel"}),
+                );
+                collectUntilSentinel(cst, cursor, collName, "evict-bytes-sentinel");
+            });
+        } finally {
+            assert.commandWorked(mongos.adminCommand({setParameter: 1, [kDelayParam]: 1}));
+        }
+    });
+
+    itUsable(
         "a whenAvailable stream evicts several overdue transactions with different timestamps",
         function () {
             withChangeStreamTest(mongos.getDB(dbName), (cst) => {
@@ -566,8 +561,7 @@ describe("end-of-transaction eviction on the router", function () {
         });
     }
 
-    itWhenEndOfTransactionIsUsable(
-        () => mongos.getDB(dbName),
+    itUsable(
         "a lookback rebuild does not evict a bystander transaction older than the delay",
         function () {
             withChangeStreamTest(mongos.getDB(dbName), (cst) => {

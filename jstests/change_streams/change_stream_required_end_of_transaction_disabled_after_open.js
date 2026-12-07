@@ -43,37 +43,41 @@ describe("showEndOfTransaction: required fails when the feature is disabled afte
         db,
         "fails a getMore after 'allowEndOfTransaction' is turned off",
         function () {
-            assert.commandWorked(db[collName].insertOne({_id: 1}));
+            // The stream requires the parameter to be enabled when it is opened. Enable it
+            // explicitly so the test does not depend on the server parameter's default value.
+            runWithParamsAllNonConfigNodes(db, {allowEndOfTransaction: true}, () => {
+                assert.commandWorked(db[collName].insertOne({_id: 1}));
 
-            const openRes = assert.commandWorked(
-                db.runCommand({
-                    aggregate: collName,
-                    pipeline: [{$changeStream: {showEndOfTransaction: "required"}}],
-                    cursor: {},
-                }),
-            );
-            const cursorId = openRes.cursor.id;
-
-            // While the feature is enabled, getMore succeeds, and the parameter gauge mirrors the
-            // knob's value.
-            assert.commandWorked(db.runCommand({getMore: cursorId, collection: collName}));
-            assert.eq(ServerStatusMetrics.getAllowEndOfTransactionGauge(db), 1);
-
-            // Disable the feature on all nodes after the stream was opened. The next getMore must
-            // fail with a descriptive, non-resumable error. The helper restores the original
-            // parameter value on all nodes when it returns.
-            runWithParamsAllNonConfigNodes(db, {allowEndOfTransaction: false}, () => {
-                assert.commandFailedWithCode(
-                    db.runCommand({getMore: cursorId, collection: collName}),
-                    ErrorCodes.ChangeStreamFatalError,
+                const openRes = assert.commandWorked(
+                    db.runCommand({
+                        aggregate: collName,
+                        pipeline: [{$changeStream: {showEndOfTransaction: "required"}}],
+                        cursor: {},
+                    }),
                 );
+                const cursorId = openRes.cursor.id;
 
-                // The gauge follows the disabled knob on the node answering this serverStatus.
-                assert.eq(ServerStatusMetrics.getAllowEndOfTransactionGauge(db), 0);
+                // While the feature is enabled, getMore succeeds, and the parameter gauge mirrors
+                // the knob's value.
+                assert.commandWorked(db.runCommand({getMore: cursorId, collection: collName}));
+                assert.eq(ServerStatusMetrics.getAllowEndOfTransactionGauge(db), 1);
+
+                // Disable the feature on all nodes after the stream was opened. The next getMore
+                // must fail with a descriptive, non-resumable error. The helper restores the
+                // enabled value on all nodes when it returns.
+                runWithParamsAllNonConfigNodes(db, {allowEndOfTransaction: false}, () => {
+                    assert.commandFailedWithCode(
+                        db.runCommand({getMore: cursorId, collection: collName}),
+                        ErrorCodes.ChangeStreamFatalError,
+                    );
+
+                    // The gauge follows the disabled knob on the node answering this serverStatus.
+                    assert.eq(ServerStatusMetrics.getAllowEndOfTransactionGauge(db), 0);
+                });
+
+                // Restored knob, restored gauge.
+                assert.eq(ServerStatusMetrics.getAllowEndOfTransactionGauge(db), 1);
             });
-
-            // Restored knob, restored gauge.
-            assert.eq(ServerStatusMetrics.getAllowEndOfTransactionGauge(db), 1);
         },
     );
 });
