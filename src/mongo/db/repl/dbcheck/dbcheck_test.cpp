@@ -150,6 +150,46 @@ TEST_F(DbCheckTest, DbCheckDocumentWithInvalidUuid) {
     ASSERT_EQ(0, getNumDocsFoundInHealthLog(opCtx, errQuery));
 }
 
+TEST_F(DbCheckTest, DbCheckStructurallyInvalidBsonIsValidatedInDataConsistencyMode) {
+    auto opCtx = operationContext();
+    std::vector<std::string> fieldNames = {"a"};
+    insertDocs(opCtx, /*startIDNum=*/0, /*numDocs=*/1, fieldNames);
+
+    // Replace the stored record with one whose string length field is corrupt, while keeping the
+    // object size and trailing EOO intact so that constructing a BSONObj from it succeeds.
+    {
+        const auto goodObj = BSON("_id" << 0 << "s"
+                                        << "abcd");
+        std::vector<char> corrupt(goodObj.objdata(), goodObj.objdata() + goodObj.objsize());
+        const auto lenOffset = goodObj["s"].value() - goodObj.objdata();
+        const int32_t badLen = 0x7fffff00;
+        memcpy(corrupt.data() + lenOffset, &badLen, sizeof(badLen));
+
+        auto coll = acquireCollection(
+            opCtx,
+            CollectionAcquisitionRequest::fromOpCtx(opCtx, kNss, AcquisitionPrerequisites::kWrite),
+            MODE_IX);
+        auto* rs = coll.getCollectionPtr()->getRecordStore();
+        auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
+        auto record = rs->getCursor(opCtx, ru)->next();
+        ASSERT_TRUE(record);
+        WriteUnitOfWork wuow(opCtx);
+        ASSERT_OK(rs->updateRecord(
+            opCtx, ru, record->id, corrupt.data(), static_cast<int>(corrupt.size())));
+        wuow.commit();
+    }
+
+    // Validation of the record must happen even when the stricter missing index keys check is not
+    // requested.
+    auto params = createSecondaryIndexCheckParams(DbCheckValidationModeEnum::dataConsistency,
+                                                  /*secondaryIndex=*/"");
+    ASSERT_OK(runHashForCollectionCheck(opCtx, docMinKey, docMaxKey, params));
+    ASSERT_OK(runHashForCollectionCheck(opCtx, docMinKey, docMaxKey, boost::none));
+
+    HealthLogInterface::get(getServiceContext())->shutdown();
+    ASSERT_EQ(2, getNumDocsFoundInHealthLog(opCtx, BSONErrorQuery));
+}
+
 TEST_F(DbCheckClusteredCollectionTest, DbCheckIdRecordIdMismatch) {
     auto opCtx = operationContext();
     const auto coll = acquireCollection(

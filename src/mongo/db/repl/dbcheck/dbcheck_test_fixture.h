@@ -151,6 +151,9 @@ const auto idRecordIdMismatchQuery =
          << "error" << HealthLogEntry::kMsgFieldName
          << "Document's _id mismatches its RecordId in clustered collection");
 const auto warningQuery = BSON(HealthLogEntry::kSeverityFieldName << "warning");
+const auto BSONErrorQuery =
+    BSON(HealthLogEntry::kSeverityFieldName << "error" << HealthLogEntry::kMsgFieldName
+                                            << "Document is not well-formed BSON");
 const auto BSONWarningQuery =
     BSON(HealthLogEntry::kSeverityFieldName << "warning" << HealthLogEntry::kMsgFieldName
                                             << "Document is not well-formed BSON");

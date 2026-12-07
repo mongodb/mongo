@@ -755,73 +755,55 @@ Status DbCheckHasher::hashForCollectionCheck(OperationContext* opCtx,
         int currentObjSize = record.size();
         const char* currentObjData = record.data();
 
-        if (_secondaryIndexCheckParameters &&
-            _secondaryIndexCheckParameters.value().getValidateMode() ==
-                DbCheckValidationModeEnum::dataConsistencyAndMissingIndexKeysCheck) {
-            const auto status =
-                validateBSON(currentObjData,
-                             currentObjSize,
-                             _secondaryIndexCheckParameters.value().getBsonValidateMode());
-            if (!status.isOK()) {
-                const auto msg = "Document is not well-formed BSON";
-                std::unique_ptr<HealthLogEntry> logEntry;
-                if (status.code() != ErrorCodes::NonConformantBSON) {
-                    logEntry =
-                        dbCheckErrorHealthLogEntry(_secondaryIndexCheckParameters,
-                                                   collPtr->ns(),
-                                                   collPtr->uuid(),
-                                                   msg,
-                                                   ScopeEnum::Document,
-                                                   OplogEntriesEnum::Batch,
-                                                   status,
-                                                   BSON("recordID" << currentRecordId.toString()
-                                                                   << "objId" << rehydratedObjId));
-                } else {
-                    // If there was a BSON error from kFull/kExtended modes (that is not caught by
-                    // kDefault), the error code would be NonConformantBSON. We log a warning
-                    // instead because the kExtended/kFull modes were recently added, so users may
-                    // have non-conformant documents that exist before the checks.
-                    logEntry = dbCheckWarningHealthLogEntry(_secondaryIndexCheckParameters,
-                                                            collPtr->ns(),
-                                                            collPtr->uuid(),
-                                                            msg,
-                                                            ScopeEnum::Document,
-                                                            OplogEntriesEnum::Batch,
-                                                            status,
-                                                            BSON("recordID"
-                                                                 << currentRecordId.toString()
-                                                                 << "objId" << rehydratedObjId));
-                }
-                HealthLogInterface::get(opCtx)->log(*logEntry);
+        // Always validate the structure of the record with at least kDefault so that BSONObj
+        // methods are never called on structurally invalid BSON. The stricter kExtended/kFull
+        // modes are only applied when explicitly requested for the missing index keys check.
+        const auto bsonValidateMode =
+            (_secondaryIndexCheckParameters &&
+             _secondaryIndexCheckParameters.value().getValidateMode() ==
+                 DbCheckValidationModeEnum::dataConsistencyAndMissingIndexKeysCheck)
+            ? _secondaryIndexCheckParameters.value().getBsonValidateMode()
+            : BSONValidateModeEnum::kDefault;
+        const auto status = validateBSON(currentObjData, currentObjSize, bsonValidateMode);
+        if (!status.isOK()) {
+            const auto msg = "Document is not well-formed BSON";
+            std::unique_ptr<HealthLogEntry> logEntry;
+            if (status.code() != ErrorCodes::NonConformantBSON) {
+                logEntry = dbCheckErrorHealthLogEntry(
+                    _secondaryIndexCheckParameters,
+                    collPtr->ns(),
+                    collPtr->uuid(),
+                    msg,
+                    ScopeEnum::Document,
+                    OplogEntriesEnum::Batch,
+                    status,
+                    BSON("recordID" << currentRecordId.toString() << "objId" << rehydratedObjId));
+            } else {
+                // If there was a BSON error from kFull/kExtended modes (that is not caught by
+                // kDefault), the error code would be NonConformantBSON. We log a warning
+                // instead because the kExtended/kFull modes were recently added, so users may
+                // have non-conformant documents that exist before the checks.
+                logEntry = dbCheckWarningHealthLogEntry(
+                    _secondaryIndexCheckParameters,
+                    collPtr->ns(),
+                    collPtr->uuid(),
+                    msg,
+                    ScopeEnum::Document,
+                    OplogEntriesEnum::Batch,
+                    status,
+                    BSON("recordID" << currentRecordId.toString() << "objId" << rehydratedObjId));
+            }
+            HealthLogInterface::get(opCtx)->log(*logEntry);
 
-                // It is important that data InvalidBSON is skipped so that BSONObj methods are not
-                // called on structurally invalid BSON.
-                if (status.code() != ErrorCodes::NonConformantBSON) {
-                    continue;
-                }
+            // It is important that data InvalidBSON is skipped so that BSONObj methods are not
+            // called on structurally invalid BSON.
+            if (status.code() != ErrorCodes::NonConformantBSON) {
+                continue;
             }
         }
 
-        BSONObj currentObj;
-        try {
-            // TODO(SERVER-133724): Ensure data is validated before calling `toBson`, or avoid
-            // using BSONObj.
-            currentObj = record.toBson();
-        } catch (const ExceptionFor<ErrorCodes::BSONInternalError>& ex) {
-            const auto msg = "Document is not well-formed BSON";
-            const auto status = Status(ex.code(), msg);
-            std::unique_ptr<HealthLogEntry> logEntry = dbCheckErrorHealthLogEntry(
-                _secondaryIndexCheckParameters,
-                collPtr->ns(),
-                collPtr->uuid(),
-                msg,
-                ScopeEnum::Document,
-                OplogEntriesEnum::Batch,
-                status,
-                BSON("recordID" << currentRecordId.toString() << "objId" << rehydratedObjId));
-            HealthLogInterface::get(opCtx)->log(*logEntry);
-            continue;
-        }
+        // The record was validated above, so it is structurally valid BSON.
+        BSONObj currentObj = record.toBson();
 
         if (!currentObj.hasField("_id")) {
             return Status(ErrorCodes::NoSuchKey,
