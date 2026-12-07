@@ -46,6 +46,13 @@ py_test(
     ],
 )
 
+py_test(
+    name = "test_mongo_version_bump",
+    size = "small",
+    srcs = ["test_mongo_version_bump.py"],
+    deps = ["//buildscripts:mongo_version_bump"],
+)
+
 mongo_toolchain_py_cxx_test(
     name = "test_clang_tidy",
     srcs = [

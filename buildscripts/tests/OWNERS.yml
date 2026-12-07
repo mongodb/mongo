@@ -42,3 +42,6 @@ filters:
   - "test_lint_backports_required_multiversion.py":
     approvers:
       - 10gen/devprod-test-infrastructure
+  - "test_mongo_version_bump.py":
+    approvers:
+      - 10gen/devprod-release-infrastructure

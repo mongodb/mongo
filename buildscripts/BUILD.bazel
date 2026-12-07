@@ -85,6 +85,12 @@ py_library(
 )
 
 py_library(
+    name = "mongo_version_bump",
+    srcs = ["mongo_version_bump.py"],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
     name = "build_system_options",
     srcs = ["build_system_options.py"],
     visibility = ["//visibility:public"],
