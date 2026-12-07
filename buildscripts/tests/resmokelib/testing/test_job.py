@@ -11,19 +11,13 @@ from buildscripts.resmokelib import errors
 from buildscripts.resmokelib.testing import job, queue_element
 from buildscripts.resmokelib.testing.fixtures import interface as _fixtures
 from buildscripts.resmokelib.testing.fixtures.fixturelib import FixtureLib
+from buildscripts.resmokelib.testing.testcases import make_test_case
+from buildscripts.resmokelib.testing.testcases.fsm_workload_test import ParallelFSMWorkloadTestCase
 from buildscripts.resmokelib.utils import queue as _queue
 
 
 class TestJob(unittest.TestCase):
     TESTS = ["jstests/core/and.js", "jstests/core/or.js"]
-
-    @staticmethod
-    def mock_testcase(test_name):
-        testcase = mock.Mock()
-        testcase.test_name = test_name
-        testcase.REGISTERED_NAME = "js_test"
-        testcase.logger = logging.getLogger("job_unittest")
-        return testcase
 
     @staticmethod
     def mock_interrupt_flag():
@@ -47,8 +41,10 @@ class TestJob(unittest.TestCase):
 
     @staticmethod
     def queue_tests(tests, queue, queue_elem_type, suite_options):
+        logger = logging.getLogger("job_unittest")
         for test in tests:
-            queue_elem = queue_elem_type(TestJob.mock_testcase(test), {}, suite_options)
+            testcase = make_test_case("js_test", logger, [test])
+            queue_elem = queue_elem_type(testcase, {}, suite_options)
             queue.put(queue_elem)
 
     @staticmethod
@@ -183,6 +179,59 @@ class TestJob(unittest.TestCase):
         for test in self.TESTS:
             self.assertEqual(job_object.tests[test], num_repeat_tests_max)
             self.assertLess(job_object.tests[test], expected_time_repeat_tests)
+
+    def test_parallel_fsm_selection_round_trip(self) -> None:
+        workloads = [
+            "jstests/concurrency/fsm_workloads/crud/indexed_insert/indexed_insert_base_noindex.js",
+            "jstests/concurrency/fsm_workloads/crud/indexed_insert/indexed_insert_base.js",
+        ]
+        test_kind = ParallelFSMWorkloadTestCase.REGISTERED_NAME
+        logger = logging.getLogger("job_unittest")
+        testcase = make_test_case(test_kind, logger, [workloads.copy()])
+        assert isinstance(testcase, ParallelFSMWorkloadTestCase)
+
+        selected_tests = testcase.get_selected_tests_for_requeue()
+        self.assertEqual(selected_tests, [workloads])
+
+        recreated_testcase = make_test_case(test_kind, logger, selected_tests)
+        self.assertEqual(recreated_testcase.test_name, testcase.test_name)
+
+    def test_parallel_fsm_time_repeat_preserves_workloads(self) -> None:
+        workloads = [
+            "jstests/concurrency/fsm_workloads/crud/indexed_insert/indexed_insert_base_noindex.js",
+            "jstests/concurrency/fsm_workloads/crud/indexed_insert/indexed_insert_base.js",
+        ]
+        suite_options = self.get_suite_options(time_repeat_tests_secs=10, num_repeat_tests_max=3)
+        job_object = UnitJob(suite_options)
+        job_object._get_time = MockTime(1).time
+        testcase = make_test_case(
+            ParallelFSMWorkloadTestCase.REGISTERED_NAME, job_object.logger, [workloads.copy()]
+        )
+        original_name = testcase.test_name
+        queue = _queue.Queue()
+        queue.put(queue_element.QueueElemRepeatTime(testcase, {}, suite_options))
+
+        fixture = mock.Mock(spec=_fixtures.Fixture)
+        fixture.get_dbpath_prefix.return_value = "/fake/dbpath"
+        fixture.get_environment_variables.return_value = {}
+        fixture.pids.return_value = []
+        captured_workloads: list[list[str]] = []
+        reporting_names: list[str] = []
+
+        def record_run(
+            test: ParallelFSMWorkloadTestCase, _hook_failure_flag: threading.Event | None
+        ) -> None:
+            # configure() raises if the case was already configured on an earlier run.
+            test.configure(fixture)
+            test_data = test._factory.shell_options["global_vars"]["TestData"]
+            captured_workloads.append(test_data["fsmWorkloads"])
+            reporting_names.append(test.test_name)
+
+        with mock.patch.object(job_object, "_execute_test", side_effect=record_run):
+            job_object._run(queue, self.mock_interrupt_flag())
+
+        self.assertEqual(captured_workloads, [workloads] * 3)
+        self.assertEqual(reporting_names, [original_name] * 3)
 
 
 class MockTime(object):

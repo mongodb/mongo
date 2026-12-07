@@ -94,6 +94,10 @@ class TestCase(unittest.TestCase, metaclass=registry.make_registry_metaclass(_TE
         """Return the short_description of the test."""
         return "%s %s" % (self.test_kind, self.test_name)
 
+    def get_selected_tests_for_requeue(self) -> list[str] | list[list[str]]:
+        """Return the selection passed to the test case factory for a timed repeat."""
+        return [self.test_name]
+
     def override_logger(self, new_logger: logging.Logger):
         """Override this instance's logger with a new logger.
 

@@ -143,13 +143,13 @@ class FSMWorkloadTestCase(jstest.MultiClientsTestCase):
     ):
         """Initialize the FSMWorkloadTestCase with the FSM workload file."""
         assert len(selected_tests) == 1
-        fsm_workload_group = self.get_workload_group(selected_tests[0])
+        self._fsm_workload_group = self.get_workload_group(selected_tests[0])
         test_name = self.get_workload_uid(selected_tests[0])
         test_id = uuid.uuid4()
 
         factory = _FSMWorkloadTestCaseBuilder(
             logger,
-            fsm_workload_group,
+            self._fsm_workload_group,
             test_name,
             test_id,
             shell_executable,
@@ -218,3 +218,7 @@ class ParallelFSMWorkloadTestCase(FSMWorkloadTestCase):
         for workload_name in sorted(selected_tests):
             uid.update(workload_name.encode("utf-8"))
         return uid.hexdigest()
+
+    def get_selected_tests_for_requeue(self) -> list[list[str]]:
+        """Return the workload group in the form expected by the test case constructor."""
+        return [self._fsm_workload_group]

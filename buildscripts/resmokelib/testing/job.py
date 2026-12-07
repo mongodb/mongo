@@ -225,10 +225,11 @@ class Job(object):
         if not queue_elem.should_requeue():
             return
 
+        testcase = queue_elem.testcase
         queue_elem.testcase = testcases.make_test_case(
-            queue_elem.testcase.REGISTERED_NAME,
-            queue_elem.testcase.logger,
-            [queue_elem.testcase.test_name],
+            testcase.REGISTERED_NAME,
+            testcase.logger,
+            testcase.get_selected_tests_for_requeue(),
             **queue_elem.test_config,
         )
 
