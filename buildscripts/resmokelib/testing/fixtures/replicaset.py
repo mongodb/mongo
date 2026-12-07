@@ -760,15 +760,6 @@ class ReplicaSetFixture(interface.ReplFixture, interface._DockerComposeInterface
         )
         admin.command("appendOplogNote", data={"await_stable_recovery_timestamp": 1})
 
-        # TODO(SERVER-132991): Remove once the old binary in DSC multiversion suites reports
-        # lastStableRecoveryTimestamp.
-        mongod_options = self.nodes[0].get_mongod_options()
-        disagg_enabled = mongod_options.get("set_parameters", {}).get(
-            "disaggregatedStorageEnabled", False
-        )
-        if disagg_enabled:
-            return
-
         for node in self.nodes:
             self.logger.info(
                 "Waiting for node on port %d to have a stable recovery timestamp.", node.port
