@@ -34,7 +34,7 @@ The C++ server parameter name, the default value, and pqsSettable are projected 
 they are not part of the PQS wire contract and can change without breaking compatibility.
 
 ## 2. Output
-Number of PQS-settable knobs: 80
+Number of PQS-settable knobs: 82
 
 ### cbrCEMode
 ```json
@@ -349,6 +349,14 @@ Number of PQS-settable knobs: 80
 }
 ```
 
+### enableParallelQuery
+```json
+{
+	"type" : "bool",
+	"wireName" : "enableParallelQuery"
+}
+```
+
 ### enumerationMaxIntersectPerAnd
 ```json
 {
@@ -537,6 +545,20 @@ Number of PQS-settable knobs: 80
 	],
 	"type" : "long long",
 	"wireName" : "operationResponseMaxMS"
+}
+```
+
+### parallelQueryMinCollectionSizeBytes
+```json
+{
+	"bounds" : [
+		{
+			"kind" : "gte",
+			"value" : NumberLong(0)
+		}
+	],
+	"type" : "long long",
+	"wireName" : "parallelQueryMinCollectionSizeBytes"
 }
 ```
 

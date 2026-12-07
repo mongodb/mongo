@@ -17,6 +17,7 @@ import {
     assertDropAndRecreateCollection,
     assertDropCollection,
 } from "jstests/libs/collection_drop_recreate.js";
+import {isFCVgte} from "jstests/libs/feature_compatibility_version.js";
 import {after, describe, it} from "jstests/libs/mochalite.js";
 import {QuerySettingsUtils} from "jstests/libs/query/query_settings_utils.js";
 
@@ -107,6 +108,41 @@ describe("setQuerySettings with queryKnobs", function () {
             queryKnobs,
         });
     });
+
+    // The parallel query knobs are only settable on FCV 9.1 and above, and only by binaries that
+    // mark them settable. Older binaries in a multiversion suite reject them even at FCV 9.1.
+    const isMultiversion =
+        Boolean(jsTest.options().useRandomBinVersionsWithinReplicaSet) ||
+        Boolean(TestData.multiversionBinVersion);
+    const itIfParallelQueryKnobsSettable = isFCVgte(db, "9.1") && !isMultiversion ? it : it.skip;
+
+    itIfParallelQueryKnobsSettable(
+        "Should accept and round trip the parallel query knobs",
+        function () {
+            const queryKnobs = {
+                enableParallelQuery: true,
+                maxDegreeOfParallelism: 4,
+                parallelQueryMinCollectionSizeBytes: NumberLong(1024),
+            };
+            const roundTrippedSettings = qsutils
+                .withQuerySettings(representativeQuery, {queryKnobs}, () => {
+                    return qsutils.getQuerySettings({filter: {representativeQuery}});
+                })
+                .at(0)?.settings?.queryKnobs;
+            assertEqWo(roundTrippedSettings, queryKnobs, {roundTrippedSettings, queryKnobs});
+        },
+    );
+
+    itIfParallelQueryKnobsSettable(
+        "Should reject out of range values for the parallel query knobs",
+        function () {
+            assertQueryKnobsNotSettable({maxDegreeOfParallelism: 0}, 12194501);
+            assertQueryKnobsNotSettable(
+                {parallelQueryMinCollectionSizeBytes: NumberLong(-1)},
+                12194501,
+            );
+        },
+    );
 
     it("Should coexist with other settings", function () {
         const settings = {

@@ -726,6 +726,7 @@ server_parameters:
         annotations:
             query_knob:
                 wire_name: enableParallelQuery
+                pqs_settable: true
                 fcv:
                     min: "9.1"
 
@@ -764,6 +765,7 @@ server_parameters:
         annotations:
             query_knob:
                 wire_name: parallelQueryMinCollectionSizeBytes
+                pqs_settable: true
                 fcv:
                     min: "9.1"
 
