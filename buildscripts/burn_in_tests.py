@@ -11,6 +11,8 @@ import subprocess
 import sys
 from abc import ABC, abstractmethod
 from collections import defaultdict
+from collections.abc import Iterable
+from pathlib import Path
 from typing import NamedTuple, Optional
 
 import click
@@ -56,6 +58,9 @@ DEFAULT_EVG_PROJECT_FILE = "etc/evergreen.yml"
 # correctly.
 SELECTOR_FILE = "etc/burn_in_tests.yml"
 SUITE_FILES = ["with_server"]
+
+GOLDEN_OUTPUT_DIR = "expected_output"
+GOLDEN_OUTPUT_EXTENSIONS = ("", ".md", ".txt")
 
 BURN_IN_TEST_MEMBERSHIP_FILE = "burn_in_test_membership_map_file_for_ci.json"
 
@@ -156,6 +161,54 @@ def is_file_a_test_file(file_path: str) -> bool:
         return False
 
     return True
+
+
+def find_golden_tests_for_output(file_path: str) -> set[str]:
+    """
+    Find the golden jstests that produce the given expected output file.
+
+    `jstests/query_golden/expected_output/sbeFull/foo.md` comes from
+    `jstests/query_golden/**/foo_md.js` or `foo.js`.
+
+    :param file_path: path to a changed file.
+    :return: Set of existing tests that produce the file, empty if it is not a golden output.
+    """
+    path = Path(os.path.normpath(file_path))
+    if "jstests" not in path.parts or GOLDEN_OUTPUT_DIR not in path.parts:
+        return set()
+    if path.suffix not in GOLDEN_OUTPUT_EXTENSIONS:
+        return set()
+
+    test_root = Path(*path.parts[: path.parts.index(GOLDEN_OUTPUT_DIR)])
+    test_names = {f"{path.stem}.js", f"{path.stem}_md.js"}
+    return {
+        os.path.normpath(test)
+        for test in test_root.rglob("*.js")
+        if test.name in test_names and GOLDEN_OUTPUT_DIR not in test.parts
+    }
+
+
+def find_tests_in_changed_files(changed_files: Iterable[str]) -> set[str]:
+    """
+    Find the tests to burn in for the given changed files.
+
+    A changed golden expected output file selects the test that produces it, since developers
+    often update the output without touching the test.
+
+    :param changed_files: paths of changed files.
+    :return: Set of tests in normalized form (see os.path.normpath(path)).
+    """
+    tests = set()
+    for path in changed_files:
+        if is_file_a_test_file(path):
+            tests.add(os.path.normpath(path))
+        golden_tests = find_golden_tests_for_output(path)
+        if golden_tests:
+            LOGGER.info(
+                "Adding golden tests for changed expected output", output=path, tests=golden_tests
+            )
+            tests |= golden_tests
+    return tests
 
 
 def find_excludes(selector_file: str) -> tuple[list, list, list]:
@@ -511,7 +564,7 @@ class FileChangeDetector(ABC):
         LOGGER.info("Calculated revision map", revision_map=revision_map)
 
         changed_files = find_changed_files_in_repos(repos, revision_map)
-        return {os.path.normpath(path) for path in changed_files if is_file_a_test_file(path)}
+        return find_tests_in_changed_files(changed_files)
 
 
 class LocalFileChangeDetector(FileChangeDetector):
@@ -548,7 +601,7 @@ class MockFileChangeDetector(FileChangeDetector):
         return {}
 
     def find_changed_tests(self, repos: list[Repo]) -> set[str]:
-        return {os.path.normpath(path) for path in self.changed_files if is_file_a_test_file(path)}
+        return find_tests_in_changed_files(self.changed_files)
 
 
 class BurnInExecutor(ABC):

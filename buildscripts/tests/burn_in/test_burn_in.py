@@ -3,12 +3,15 @@
 from __future__ import absolute_import
 
 import collections
+import contextlib
 import datetime
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from io import StringIO
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import yaml
@@ -498,6 +501,102 @@ class TestLocalFileChangeDetector(unittest.TestCase):
         self.assertIn(file_list[2], found_tests)
         self.assertNotIn(file_list[1], found_tests)
         self.assertEqual(2, len(found_tests))
+
+
+def _normpaths(*paths):
+    return {os.path.normpath(path) for path in paths}
+
+
+class TestGoldenOutputChangeDetection(unittest.TestCase):
+    def setUp(self):
+        tmp_dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(contextlib.chdir(tmp_dir))
+        for path in [
+            "jstests/core/plain.js",
+            "jstests/query_golden/foo_md.js",
+            "jstests/query_golden/bar.js",
+            "jstests/query_golden/join_opt/baz_md.js",
+            "jstests/query_golden_sharding/qux.js",
+            "src/mongo/db/index/foo.js",
+        ]:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).touch()
+
+    def _find_changed_tests(self, changed_files):
+        with patch(ns("find_changed_files_in_repos"), return_value=set(changed_files)):
+            return under_test.LocalFileChangeDetector(None).find_changed_tests([MagicMock()])
+
+    def test_md_output_maps_to_md_test(self):
+        found_tests = self._find_changed_tests(["jstests/query_golden/expected_output/foo.md"])
+        self.assertEqual(_normpaths("jstests/query_golden/foo_md.js"), found_tests)
+
+    def test_output_in_variant_subdir_maps_to_test(self):
+        found_tests = self._find_changed_tests(
+            ["jstests/query_golden/expected_output/sbeFull/featureFlagSbeUnwind/foo.md"]
+        )
+        self.assertEqual(_normpaths("jstests/query_golden/foo_md.js"), found_tests)
+
+    def test_output_maps_to_test_in_subdir_of_test_root(self):
+        found_tests = self._find_changed_tests(
+            ["jstests/query_golden/expected_output/internalEnableJoinOptimization/baz.md"]
+        )
+        self.assertEqual(_normpaths("jstests/query_golden/join_opt/baz_md.js"), found_tests)
+
+    def test_md_output_maps_to_test_without_md_suffix(self):
+        found_tests = self._find_changed_tests(
+            ["jstests/query_golden_sharding/expected_output/sbeDisabled/qux.md"]
+        )
+        self.assertEqual(_normpaths("jstests/query_golden_sharding/qux.js"), found_tests)
+
+    def test_extensionless_output_maps_to_test(self):
+        found_tests = self._find_changed_tests(
+            ["jstests/query_golden/expected_output/histogramCE/bar"]
+        )
+        self.assertEqual(_normpaths("jstests/query_golden/bar.js"), found_tests)
+
+    def test_txt_output_maps_to_test(self):
+        found_tests = self._find_changed_tests(["jstests/query_golden/expected_output/bar.txt"])
+        self.assertEqual(_normpaths("jstests/query_golden/bar.js"), found_tests)
+
+    def test_output_and_tests_are_combined(self):
+        found_tests = self._find_changed_tests(
+            [
+                "jstests/core/plain.js",
+                "jstests/query_golden/foo_md.js",
+                "jstests/query_golden/expected_output/foo.md",
+                "jstests/query_golden/expected_output/sbeFull/foo.md",
+            ]
+        )
+        self.assertEqual(
+            _normpaths("jstests/core/plain.js", "jstests/query_golden/foo_md.js"), found_tests
+        )
+
+    def test_non_output_files_in_output_dir_ignored(self):
+        found_tests = self._find_changed_tests(
+            [
+                "jstests/query_golden/expected_output/BUILD.bazel",
+                "jstests/query_golden/expected_output/OWNERS.yml",
+                "jstests/query_golden/expected_output/foo.json",
+            ]
+        )
+        self.assertEqual(set(), found_tests)
+
+    def test_output_without_test_ignored(self):
+        found_tests = self._find_changed_tests(
+            ["jstests/query_golden/expected_output/deleted_test.md"]
+        )
+        self.assertEqual(set(), found_tests)
+
+    def test_non_jstests_output_ignored(self):
+        found_tests = self._find_changed_tests(["src/mongo/db/index/expected_output/foo.txt"])
+        self.assertEqual(set(), found_tests)
+
+    def test_mock_detector_maps_output_to_test(self):
+        change_detector = under_test.MockFileChangeDetector(
+            {"jstests/query_golden/expected_output/sbeFull/foo.md"}
+        )
+        found_tests = change_detector.find_changed_tests([])
+        self.assertEqual(_normpaths("jstests/query_golden/foo_md.js"), found_tests)
 
 
 class TestYamlBurnInExecutor(unittest.TestCase):
