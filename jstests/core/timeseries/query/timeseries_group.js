@@ -8,9 +8,7 @@
  *   cannot_run_during_upgrade_downgrade,
  *   # "Explain of a resolved view must be executed by mongos"
  *   directly_against_shardsvrs_incompatible,
- *   # Some suites use mixed-binary cluster setup where some nodes might have the flag enabled while
- *   # others -- not. For this test we need control over whether the flag is set on the node that
- *   # ends up executing the query.
+ *   # The test sets the spilling parameter on the node that executes the query.
  *   assumes_standalone_mongod,
  * ]
  */
@@ -19,7 +17,6 @@ import "jstests/libs/query/sbe_assert_error_override.js";
 
 import {assertErrorCode} from "jstests/aggregation/extras/utils.js";
 import {TimeseriesTest} from "jstests/core/timeseries/libs/timeseries.js";
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getEngine, getQueryPlanner, getSingleNodeExplain} from "jstests/libs/query/analyze_plan.js";
 import {
     blockProcessingTestCases,
@@ -29,7 +26,6 @@ import {
     checkSbeFullFeatureFlagEnabled,
     checkSbeStatus,
     kSbeDisabled,
-    kSbeFullyEnabled,
 } from "jstests/libs/query/sbe_util.js";
 
 TimeseriesTest.run((insert) => {
@@ -128,16 +124,8 @@ TimeseriesTest.run((insert) => {
         insert(collNotTs, documents);
     }
 
-    // Block based $group is guarded behind (SbeFull || SbeBlockHashAgg).
-    const sbeStatus = checkSbeStatus(db);
-
+    const sbeEnabled = checkSbeStatus(db) !== kSbeDisabled;
     const sbeFullyEnabled = checkSbeFullFeatureFlagEnabled(db);
-    const featureFlagsAllowBlockHashAgg =
-        // SBE can't be disabled altogether.
-        sbeStatus != kSbeDisabled &&
-        // Either we have SBE full or the SBE BlockHashAgg flag.
-        (sbeStatus == kSbeFullyEnabled ||
-            FeatureFlagUtil.isPresentAndEnabled(db.getMongo(), "SbeBlockHashAgg"));
 
     function runTests(allowDiskUse, forceIncreasedSpilling) {
         assert.commandWorked(
@@ -164,7 +152,7 @@ TimeseriesTest.run((insert) => {
             datePrefix,
             dateUpperBound,
             dateLowerBound,
-            featureFlagsAllowBlockHashAgg,
+            sbeEnabled,
             sbeFullyEnabled,
         );
 

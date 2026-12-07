@@ -77,12 +77,6 @@ feature_flags:
         default: false
         fcv_gated: false
 
-    featureFlagSbeBlockHashAgg:
-        description: "Feature flag to enable Block Hash Aggregation for TS queries SBE"
-        cpp_varname: gFeatureFlagSbeBlockHashAgg
-        default: true
-        fcv_gated: false
-
     featureFlagBinDataConvert:
         description: "Feature flag to enable BinData support in $convert."
         cpp_varname: gFeatureFlagBinDataConvert

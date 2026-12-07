@@ -1590,8 +1590,8 @@ SlotBasedStageBuilder::buildGroupImpl(SbStage stage,  // moved in
 
 /**
  * Helper for SlotBasedStageBuilder::buildGroupImpl() that handles block processing (BP) mode. It
- * may not be possible to use BP because BP mode is not enabled or some required accumulators don't
- * yet support it or the algorithm is unable to vectorize some aspect of the stage.
+ * may not be possible to use BP if some required accumulators don't support it or the algorithm
+ * is unable to vectorize some aspect of the stage.
  *
  * 'blockSucceeded' is an output parameter that tells whether stage building for BP mode succeeded.
  * If this is false, only the first element of the returned std::tuple will be populated to move
@@ -1607,13 +1607,11 @@ SlotBasedStageBuilder::buildGroupImplBlock(SbStage stage,  // moved in
     blockSucceeded = false;
 
     // Abort BP attempt immediately if any of these conditions hold:
-    // - BP is not enabled
     // - Child does not produce block output
     // - Query uses a collator
     // - Any accumulator does not support block mode
     // - Any accumulator has a variable (i.e. non-null, non-constant) initializer expression
-    if ((!feature_flags::gFeatureFlagSbeBlockHashAgg.isEnabled()) ||
-        !childOutputs.hasBlockOutput() || _state.getCollatorSlot() ||
+    if (!childOutputs.hasBlockOutput() || _state.getCollatorSlot() ||
         !accsSupportBlockMode(groupNode) || hasVariableAccInit(groupNode)) {
         // Aborting. Move 'stage' back out to caller.
         return {std::move(stage), std::vector<std::string>{}, SbSlotVector{}, PlanStageSlots{}};
