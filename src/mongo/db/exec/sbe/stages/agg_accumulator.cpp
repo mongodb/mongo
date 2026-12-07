@@ -118,6 +118,29 @@ size_t CompactFirstHashAggAccumulator::stateHeapMemUsage(const CompactFirstState
     return value::getApproximateSize(state.value.tag(), state.value.value()) - kInlineSize;
 }
 
+void CompactLastHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
+                                                    CompactLastState& state,
+                                                    Interruptible* interruptible) const {
+    auto input = runInput(bytecode, interruptible);
+    if (input.tag() == value::TypeTags::Nothing) {
+        state.value = value::TagValueOwned::null();
+        return;
+    }
+    state.value = input.moveToOwned();
+}
+
+value::TagValueMaybeOwned CompactLastHashAggAccumulator::finalizeState(
+    CompactLastState& state) const {
+    return value::TagValueMaybeOwned{std::move(state.value)};
+}
+
+size_t CompactLastHashAggAccumulator::stateHeapMemUsage(const CompactLastState& state) const {
+    constexpr size_t kInlineSize = sizeof(value::TypeTags) + sizeof(value::Value);
+    // The inline (tag, value) pair is already part of the group's buffer. Remove to only count
+    // the out of line payload.
+    return value::getApproximateSize(state.value.tag(), state.value.value()) - kInlineSize;
+}
+
 void CompactPushHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
                                                     CompactPushState& state,
                                                     Interruptible* interruptible) const {

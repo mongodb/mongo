@@ -63,6 +63,10 @@ describe("Compact hash aggregation stage selection and execution", function () {
         assert(usesCompactGroup({f: {$first: "$x"}}, false));
     });
 
+    it("uses compact aggregation for $last", function () {
+        assert(usesCompactGroup({l: {$last: "$x"}}, false));
+    });
+
     it("uses compact aggregation for $count after $match", function () {
         const pipeline = [{$match: {k: 1}}, {$count: "n"}];
         assert(usesCompactAggregation(pipeline, false));

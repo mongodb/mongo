@@ -140,6 +140,20 @@ describe("$group with CompactHashAggStage", function () {
         ]);
     });
 
+    it("takes the last value of each group", function () {
+        runGroup([
+            {$sort: {_id: 1}},
+            {
+                $group: {
+                    _id: "$k",
+                    y: {$last: "$y"},
+                    missing: {$last: "$nope"},
+                    total: {$sum: "$x"},
+                },
+            },
+        ]);
+    });
+
     it("pushes values alongside a sum", function () {
         runGroup([
             {$group: {_id: "$k", ys: {$push: "$y"}, total: {$sum: "$y"}}},

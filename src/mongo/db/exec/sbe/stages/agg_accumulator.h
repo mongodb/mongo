@@ -284,6 +284,36 @@ protected:
     }
 };
 
+struct CompactLastState {
+    value::TagValueOwned value = value::TagValueOwned::nothing();
+};
+
+class CompactLastHashAggAccumulator final : public TypedAggAccumulator<CompactLastState> {
+public:
+    using TypedAggAccumulator::TypedAggAccumulator;
+
+    std::unique_ptr<AggAccumulator> clone() const final {
+        return std::make_unique<CompactLastHashAggAccumulator>(_outSlot, _inputExpr->clone());
+    }
+
+    size_t estimateSize() const final {
+        return estimateSizeWithInput(sizeof(*this));
+    }
+
+protected:
+    void accumulateState(vm::ByteCode& bytecode,
+                         CompactLastState& state,
+                         Interruptible* interruptible) const final;
+
+    value::TagValueMaybeOwned finalizeState(CompactLastState& state) const final;
+
+    size_t stateHeapMemUsage(const CompactLastState& state) const final;
+
+    std::string getDebugName() const final {
+        return "_compactLast";
+    }
+};
+
 namespace size_estimator {
 inline size_t estimate(const std::unique_ptr<AggAccumulator>& accumulator) {
     return accumulator->estimateSize();

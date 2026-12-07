@@ -193,7 +193,8 @@ protected:
         return run(accumulator, inputs);
     }
 
-    CompactFirstHashAggAccumulator firstAccumulator() {
+    template <class Accumulator>
+    Accumulator inputAccumulator() {
         return {_outSlot, makeVariable(_inSlot)};
     }
 
@@ -207,14 +208,91 @@ protected:
                            makeVariable(_inSlot))};
     }
 
-    static TagValueOwned vmFirst(const Sequence& inputs) {
+    static TagValueOwned vmEdge(const Sequence& inputs, bool last) {
         if (inputs.empty()) {
             return TagValueOwned::nothing();
         }
-        if (inputs.front().tag() == value::TypeTags::Nothing) {
+        const auto& edge = last ? inputs.back() : inputs.front();
+        if (edge.tag() == value::TypeTags::Nothing) {
             return TagValueOwned::null();
         }
-        return inputs.front().view().copy();
+        return edge.view().copy();
+    }
+
+    static TagValueOwned vmFirst(const Sequence& inputs) {
+        return vmEdge(inputs, false);
+    }
+
+    static TagValueOwned vmLast(const Sequence& inputs) {
+        return vmEdge(inputs, true);
+    }
+
+    static TagValueOwned bigString() {
+        return TagValueOwned::fromRaw(value::makeNewString(std::string(1000, 'x')));
+    }
+
+    template <class Accumulator>
+    void checkMatchesExpected(TagValueOwned (*expectedFn)(const Sequence&)) {
+        for (const auto& inputs : sequences()) {
+            auto accumulator = inputAccumulator<Accumulator>();
+            auto expected = expectedFn(inputs);
+            auto actual = run(accumulator, inputs);
+            ASSERT_TRUE(identical(expected.view(), actual.view()))
+                << expected.view() << " != " << actual.view();
+        }
+    }
+
+    template <class Accumulator>
+    void checkOwnsItsValue(TagValueOwned (*expectedFn)(const Sequence&)) {
+        for (const auto& inputs : sequences()) {
+            if (inputs.empty()) {
+                continue;
+            }
+            auto accumulator = inputAccumulator<Accumulator>();
+            auto actual = withState(accumulator, [&](std::byte* buffer) {
+                accumulate(accumulator, buffer, inputs);
+                resetInput(TagValueView::nothing());
+                value::OwnedValueAccessor result;
+                accumulator.finalize(buffer, result);
+                return result.copyOrMoveValue();
+            });
+            auto expected = expectedFn(inputs);
+            ASSERT_TRUE(identical(expected.view(), actual.view()))
+                << expected.view() << " != " << actual.view();
+        }
+    }
+
+    template <class Accumulator>
+    void checkHeapMemUsage() {
+        auto accumulator = inputAccumulator<Accumulator>();
+        withState(accumulator, [&](std::byte* buffer) {
+            ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
+
+            accumulate(accumulator, buffer, sequence({TagValueView::numberInt32(1)}));
+            ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
+        });
+        withState(accumulator, [&](std::byte* buffer) {
+            Sequence strings;
+            strings.push_back(bigString());
+            size_t payload = value::getApproximateSize(strings[0].tag(), strings[0].value()) -
+                (sizeof(value::TypeTags) + sizeof(value::Value));
+            accumulate(accumulator, buffer, strings);
+            ASSERT_EQ(payload, accumulator.heapMemUsage(buffer));
+            ASSERT_GT(payload, 0u);
+        });
+    }
+
+    template <class Accumulator>
+    void checkHeapMemUsageIsZeroAfterFinalize() {
+        auto accumulator = inputAccumulator<Accumulator>();
+        withState(accumulator, [&](std::byte* buffer) {
+            Sequence strings;
+            strings.push_back(bigString());
+            accumulate(accumulator, buffer, strings);
+            value::OwnedValueAccessor result;
+            accumulator.finalize(buffer, result);
+            ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
+        });
     }
 
     void resetInput(TagValueView view) {
@@ -490,34 +568,11 @@ TEST_F(AggAccumulatorTest, PushEstimateSizeCountsTheConcreteAccumulator) {
 }
 
 TEST_F(AggAccumulatorTest, FirstMatchesExpected) {
-    for (const auto& inputs : sequences()) {
-        auto first = firstAccumulator();
-        auto expected = vmFirst(inputs);
-        auto actual = run(first, inputs);
-        ASSERT_TRUE(identical(expected.view(), actual.view()))
-            << expected.view() << " != " << actual.view();
-    }
+    checkMatchesExpected<CompactFirstHashAggAccumulator>(vmFirst);
 }
 
 TEST_F(AggAccumulatorTest, FirstOwnsItsValue) {
-    // The input expression returns a view into the slot, which is overwritten by the next input.
-    // The state must therefore copy the value it keeps.
-    for (const auto& inputs : sequences()) {
-        if (inputs.empty()) {
-            continue;
-        }
-        auto accumulator = firstAccumulator();
-        auto actual = withState(accumulator, [&](std::byte* buffer) {
-            accumulate(accumulator, buffer, inputs);
-            resetInput(TagValueView::nothing());
-            value::OwnedValueAccessor result;
-            accumulator.finalize(buffer, result);
-            return result.copyOrMoveValue();
-        });
-        auto expected = vmFirst(inputs);
-        ASSERT_TRUE(identical(expected.view(), actual.view()))
-            << expected.view() << " != " << actual.view();
-    }
+    checkOwnsItsValue<CompactFirstHashAggAccumulator>(vmFirst);
 }
 
 TEST_F(AggAccumulatorTest, FirstDoesNotEvaluateInputOnceSet) {
@@ -545,34 +600,40 @@ TEST_F(AggAccumulatorTest, FirstDoesNotEvaluateInputOnceSet) {
 }
 
 TEST_F(AggAccumulatorTest, FirstHeapMemUsage) {
-    auto accumulator = firstAccumulator();
-    withState(accumulator, [&](std::byte* buffer) {
-        ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
-
-        accumulate(accumulator, buffer, sequence({TagValueView::numberInt32(1)}));
-        ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
-    });
-    withState(accumulator, [&](std::byte* buffer) {
-        Sequence strings;
-        strings.push_back(TagValueOwned::fromRaw(value::makeNewString(std::string(1000, 'x'))));
-        size_t payload = value::getApproximateSize(strings[0].tag(), strings[0].value()) -
-            (sizeof(value::TypeTags) + sizeof(value::Value));
-        accumulate(accumulator, buffer, strings);
-        ASSERT_EQ(payload, accumulator.heapMemUsage(buffer));
-        ASSERT_GT(payload, 0u);
-    });
+    checkHeapMemUsage<CompactFirstHashAggAccumulator>();
 }
 
 TEST_F(AggAccumulatorTest, FirstHeapMemUsageIsZeroAfterFinalize) {
-    auto accumulator = firstAccumulator();
+    checkHeapMemUsageIsZeroAfterFinalize<CompactFirstHashAggAccumulator>();
+}
+
+TEST_F(AggAccumulatorTest, LastMatchesExpected) {
+    checkMatchesExpected<CompactLastHashAggAccumulator>(vmLast);
+}
+
+TEST_F(AggAccumulatorTest, LastOwnsItsValue) {
+    checkOwnsItsValue<CompactLastHashAggAccumulator>(vmLast);
+}
+
+TEST_F(AggAccumulatorTest, LastHeapMemUsage) {
+    checkHeapMemUsage<CompactLastHashAggAccumulator>();
+}
+
+TEST_F(AggAccumulatorTest, LastHeapMemUsageIsZeroAfterOverwrite) {
+    auto accumulator = inputAccumulator<CompactLastHashAggAccumulator>();
     withState(accumulator, [&](std::byte* buffer) {
         Sequence strings;
-        strings.push_back(TagValueOwned::fromRaw(value::makeNewString(std::string(1000, 'x'))));
+        strings.push_back(bigString());
         accumulate(accumulator, buffer, strings);
-        value::OwnedValueAccessor result;
-        accumulator.finalize(buffer, result);
+        ASSERT_GT(accumulator.heapMemUsage(buffer), 0u);
+
+        accumulate(accumulator, buffer, sequence({TagValueView::numberInt32(2)}));
         ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
     });
+}
+
+TEST_F(AggAccumulatorTest, LastHeapMemUsageIsZeroAfterFinalize) {
+    checkHeapMemUsageIsZeroAfterFinalize<CompactLastHashAggAccumulator>();
 }
 
 TEST_F(AggAccumulatorTest, SumAndPushLayout) {

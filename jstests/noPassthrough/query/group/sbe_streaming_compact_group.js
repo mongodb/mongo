@@ -143,6 +143,27 @@ describe("Compact streaming aggregation", function () {
         });
     });
 
+    it("takes the last value of each cluster, including a missing one", function () {
+        const docs = [];
+        for (let a = 0; a < 8; ++a) {
+            for (let row = 0; row < 8; ++row) {
+                const doc = {a, b: 0, c: 0, d: row, v: row};
+                // Even clusters end without a payload, so their last value is null.
+                if (a % 2 === 1 || row < 7) {
+                    doc.payload = `cluster-${a}-row-${row}-owned-value`;
+                }
+                docs.push(doc);
+            }
+        }
+        assert.commandWorked(coll.insertMany(docs));
+        compareWithHash({
+            _id: "$a",
+            last: {$last: "$payload"},
+            missing: {$last: "$nope"},
+            total: {$sum: "$v"},
+        });
+    });
+
     it("falls back for a mix of supported and unsupported accumulators", function () {
         assert.commandWorked(
             coll.insertMany([
