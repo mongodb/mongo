@@ -33,6 +33,7 @@
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/scopeguard.h"
+#include "mongo/util/tick_source_mock.h"
 
 #include <algorithm>
 #include <memory>
@@ -65,6 +66,7 @@ protected:
         expCtx = new ExpressionContextForTest();
         pathArrayness = std::make_shared<PathArrayness>();
         schemaTypeInfo = std::make_shared<SchemaTypeInfo>();
+        metrics = std::make_shared<Metrics>();
     }
 
     void setPipeline(std::unique_ptr<Pipeline> p) {
@@ -74,7 +76,7 @@ protected:
         expCtx->setSchemaTypeInfoForNss(nss, schemaTypeInfo);
         stages.assign(pipeline->getSources().begin(), pipeline->getSources().end());
         graph = std::make_unique<DependencyGraph>(
-            pipeline->getSources(), nss, CollectionMetadataAccessor{*expCtx});
+            pipeline->getSources(), nss, CollectionMetadataAccessor{*expCtx}, metrics);
     }
 
     void setPipeline(const std::string& array) {
@@ -140,6 +142,7 @@ protected:
     std::unique_ptr<Pipeline> pipeline;
     std::shared_ptr<PathArrayness> pathArrayness;
     std::shared_ptr<SchemaTypeInfo> schemaTypeInfo;
+    std::shared_ptr<Metrics> metrics;
     std::vector<boost::intrusive_ptr<DocumentSource>> stages;
     std::unique_ptr<DependencyGraph> graph;
 
@@ -6056,6 +6059,175 @@ TEST_F(GetPathTypeCorpusTest, CoversAllTraversalSemanticsUnderCorpusSchema) {
         corpusType = unionOf(std::move(corpusType), Type::fromValue(Value(doc)));
     }
     assertPathTypesCoverCorpus(corpusType);
+}
+
+TEST_F(PipelineDependencyGraphTest, EffectiveNarrowingIgnoresShapeOnlyChanges) {
+    TickSourceMock<Microseconds> tickSource;
+    tickSource.setAdvanceOnRead(Microseconds{1});
+    metrics = std::make_shared<Metrics>(tickSource);
+    const auto schemaPathType = Type::object({{"y", Type::any()}}, Open::kYes);
+    setSchemaType(Type::object({{"x", schemaPathType}}, Open::kYes));
+    setPipeline("[{$match: {'x.y': {$_internalSchemaType: 'string'}}}]");
+
+    const auto type = graph->getType_forTest(nullptr, "x");
+    ASSERT_EQ(type.getTypeSet_forTest(), schemaPathType.getTypeSet_forTest())
+        << type.toDebugString();
+    ASSERT_TRUE(type.hasValue(Value(BSON("y" << "s"))));
+    ASSERT_FALSE(type.hasValue(Value(BSON("y" << 1))));
+
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 1);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 0);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 0);
+}
+
+TEST_F(PipelineDependencyGraphTest, EffectiveNarrowingIgnoresUnchangedPath) {
+    TickSourceMock<Microseconds> tickSource;
+    tickSource.setAdvanceOnRead(Microseconds{1});
+    metrics = std::make_shared<Metrics>(tickSource);
+    setPipeline("[{$match: {y: {$type: 'number'}}}]");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x.y").toDebugString(), "any");
+
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 1);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 0);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 0);
+}
+
+TEST_F(PipelineDependencyGraphTest, InitialMetricsAreRetained) {
+    metrics->typeNarrowingTimeMicros = 1;
+    setPipeline("[]");
+
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 1);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 0);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 0);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 0);
+}
+
+TEST_F(PipelineDependencyGraphTest, MultipleMatchesShareOneTimedBlock) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    TickSourceMock<Microseconds> tickSource;
+    tickSource.setAdvanceOnRead(Microseconds{1});
+    metrics = std::make_shared<Metrics>(tickSource);
+    setSchemaTypeFromMatch("{x: {$not: {$_internalSchemaType: 'array'}}}");
+    setPipeline(
+        "[{$match: {x: {$_internalSchemaType: 'number'}}}, {$match: {x: {$exists: true}}}]");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "number");
+
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 1);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 0);
+}
+
+TEST_F(PipelineDependencyGraphTest, TypeInferenceTimeAccumulatesAcrossQueries) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    TickSourceMock<Microseconds> tickSource;
+    tickSource.setAdvanceOnRead(Microseconds{1});
+    metrics = std::make_shared<Metrics>(tickSource);
+    setSchemaTypeFromMatch("{x: {$not: {$_internalSchemaType: 'array'}}}");
+    setPipeline("[{$match: {x: {$_internalSchemaType: 'number'}}}]");
+
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "number");
+    ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "number");
+
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 2);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 2);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 2);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 0);
+}
+
+TEST_F(PipelineDependencyGraphTest, TypeInferenceTimeCountsInternalUse) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    TickSourceMock<Microseconds> tickSource;
+    tickSource.setAdvanceOnRead(Microseconds{1});
+    metrics = std::make_shared<Metrics>(tickSource);
+    setPipeline(R"([
+        {$match: {x: {$not: {$type: 'array'}}}},
+        {$set: {'x.y': 1}}
+    ])");
+
+    // Dotted assignment needs prefix arrayness during graph construction.
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 1);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 1);
+}
+
+TEST_F(PipelineDependencyGraphTest, MetadataNonArrayDoesNotRecordNarrowing) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    TickSourceMock<Microseconds> tickSource;
+    tickSource.setAdvanceOnRead(Microseconds{1});
+    metrics = std::make_shared<Metrics>(tickSource);
+    pathArrayness->addPath("x", {}, true);
+    setPipeline("[{$match: {x: {$not: {$type: 'array'}}}}]");
+
+    ASSERT_FALSE(graph->canPathBeArray(nullptr, "x"));
+
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 0);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 0);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 0);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 0);
+}
+
+TEST_F(PipelineDependencyGraphTest, NeverRootTypeDoesNotRecordNarrowing) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
+    TickSourceMock<Microseconds> tickSource;
+    tickSource.setAdvanceOnRead(Microseconds{1});
+    metrics = std::make_shared<Metrics>(tickSource);
+    setPipeline(R"([
+        {$match: {x: {$_internalSchemaType: 'string'}}},
+        {$match: {x: {$_internalSchemaType: 'number'}}},
+        {$set: {y: '$x'}}
+    ])");
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 1);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 1);
+
+    ASSERT_TRUE(graph->getType_forTest(nullptr, "y").isNever());
+
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 1);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 1);
+}
+
+TEST_F(PipelineDependencyGraphTest, DisabledInferenceDoesNotRecordTime) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", false};
+    TickSourceMock<Microseconds> tickSource;
+    tickSource.setAdvanceOnRead(Microseconds{1});
+    metrics = std::make_shared<Metrics>(tickSource);
+    setPipeline("[{$match: {x: {$not: {$type: 'array'}}}}]");
+
+    ASSERT_TRUE(graph->canPathBeArray(nullptr, "x"));
+    ASSERT_EQ(metrics->typeNarrowingTimeMicros, 0);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 0);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 0);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 0);
+}
+
+TEST_F(PipelineDependencyGraphTest, SubpipelineInferenceUsesSharedMetrics) {
+    TickSourceMock<Microseconds> tickSource;
+    tickSource.setAdvanceOnRead(Microseconds{1});
+    metrics = std::make_shared<Metrics>(tickSource);
+    setPipeline(R"([
+        {$lookup: {from: 'coll_b', as: 'docs', pipeline: [
+            {$match: {x: {$_internalSchemaType: 'number'}}}
+        ]}}
+    ])");
+    const auto* subGraph = graph->getSubpipelineGraph(stages[0].get());
+    ASSERT_NOT_EQUALS(subGraph, nullptr);
+    ASSERT_EQ(&subGraph->getMetrics(), metrics.get());
+
+    ASSERT_EQ(subGraph->getType_forTest(nullptr, "x").toDebugString(), "number");
+
+    ASSERT_EQ(graph->getMetrics().typeNarrowingTimeMicros, 1);
+    ASSERT_EQ(metrics->numTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveTypeNarrowingRequests, 1);
+    ASSERT_EQ(metrics->numEffectiveNonArrayTypeNarrowingRequests, 1);
 }
 
 }  // namespace

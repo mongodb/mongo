@@ -9,11 +9,14 @@
 #include "mongo/db/pipeline/field_path.h"
 #include "mongo/db/query/compiler/dependency_analysis/dependencies.h"
 #include "mongo/db/query/compiler/dependency_analysis/path_view.h"
+#include "mongo/db/query/compiler/dependency_analysis/pipeline_dependency_graph_metrics.h"
 #include "mongo/db/query/compiler/type_system/type.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -175,14 +178,16 @@ public:
      */
     explicit DependencyGraph(const DocumentSourceContainer& container,
                              const NamespaceString& nss,
-                             CollectionMetadataAccessor collectionMetadata = {});
+                             CollectionMetadataAccessor collectionMetadata = {},
+                             std::shared_ptr<Metrics> metrics = nullptr);
     /**
      * Construct a dependency graph covering the range [container.begin(), endIt).
      */
     DependencyGraph(const DocumentSourceContainer& container,
                     DocumentSourceContainer::const_iterator endIt,
                     const NamespaceString& nss,
-                    CollectionMetadataAccessor collectionMetadata = {});
+                    CollectionMetadataAccessor collectionMetadata = {},
+                    std::shared_ptr<Metrics> metrics = nullptr);
     ~DependencyGraph();
     DependencyGraph(DependencyGraph&&) noexcept;
     DependencyGraph& operator=(DependencyGraph&&) noexcept;
@@ -367,6 +372,11 @@ public:
      * inspect a sub-pipeline.
      */
     std::vector<DeadField> getDeadFields() const;
+
+    /**
+     * Returns cumulative metrics shared by this graph and its subpipeline graphs.
+     */
+    const Metrics& getMetrics() const;
 
     /**
      * Renders the graph as a string for debug and golden-test output.

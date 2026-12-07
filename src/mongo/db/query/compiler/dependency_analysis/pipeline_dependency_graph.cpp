@@ -20,7 +20,9 @@
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/dynamic_bitset.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/string_map.h"
+#include "mongo/util/timer.h"
 
 #include <algorithm>
 #include <deque>
@@ -724,6 +726,19 @@ Type getFieldAtPath(Type type, PathView path) {
     return type;
 }
 
+/**
+ * Returns the possible BSON types at the path for the effective narrowing metrics.
+ * Omitting object shapes avoids expensive object comparisons and copy-on-write of their field maps.
+ */
+auto getTypeForNarrowingCheck(Type type, PathView path) {
+    // We have no implied semantics, but field-path semantics are convenient because they retain
+    // prefix arrays and leaf types.
+    using namespace ts::expression;
+    auto field = traversePath(std::move(type), path, PathSemantics::kFieldPath);
+    field.clearFields();
+    return field;
+}
+
 }  // namespace
 
 class DependencyGraph::Impl {
@@ -731,9 +746,17 @@ public:
     explicit Impl(const DocumentSourceContainer& container,
                   DocumentSourceContainer::const_iterator endIt,
                   const NamespaceString& nss,
-                  CollectionMetadataAccessor collectionMetadata)
-        : _container(container), _mainNss(nss), _collectionMetadata(std::move(collectionMetadata)) {
+                  CollectionMetadataAccessor collectionMetadata,
+                  std::shared_ptr<Metrics> metrics)
+        : _container(container),
+          _mainNss(nss),
+          _collectionMetadata(std::move(collectionMetadata)),
+          _metrics(metrics ? std::move(metrics) : std::make_shared<Metrics>()) {
         grow(endIt);
+    }
+
+    const Metrics& getMetrics() const {
+        return *_metrics;
     }
 
     boost::intrusive_ptr<mongo::DocumentSource> getPrevModifyingStage(const DocumentSource* ds,
@@ -1213,8 +1236,11 @@ private:
             !feature_flags::gFeatureFlagQueryTypeInference.checkEnabled()) {
             return;
         }
+        // The consistency check should not update metrics.
+        const auto savedMetrics = *_metrics;
         const auto pathType = getType(match);
         const bool canBeArray = canPathBeArray(match);
+        *_metrics = savedMetrics;
         const bool typeCanBeArray = pathType.hasType(BSONType::array);
         if (canBeArray != typeCanBeArray) {
             LOGV2_ERROR(13796302,
@@ -1349,9 +1375,23 @@ private:
         if (rootType.isNever() || !_collectionMetadata.isPipelineTypeInferenceEnabled()) {
             return rootType;
         }
+        return narrowTypeByMatchStages(std::move(rootType), pathMatch, arraynessOnly);
+    }
+
+    /**
+     * Attempt to narrow the type of the queried path using relevant $match stages.
+     */
+    Type narrowTypeByMatchStages(Type rootType,
+                                 const PathMatch& pathMatch,
+                                 bool arraynessOnly) const {
+        const auto beforeNarrowing = getTypeForNarrowingCheck(rootType, pathMatch.path);
+
+        Timer timer{_metrics->tickSource};
+        bool foundStages = false;
         const ts::PathFilter pathFilter{pathMatch.path, arraynessOnly};
         forEachPossiblyNarrowingStage(
             pathMatch, [&](const DocumentSourceMatch& match, StageId matchId) {
+                foundStages = true;
                 rootType = ts::narrowType(
                     std::move(rootType), match.getMatchExpression(), true, pathFilter);
                 LOGV2_DEBUG(13907004,
@@ -1366,6 +1406,21 @@ private:
                             "match"_attr = redact(match.getMatchExpression()->serialize()));
                 return !rootType.isNever();
             });
+        if (!foundStages) {
+            // Don't update counters if we didn't actually have any $match stages.
+            return rootType;
+        }
+
+        _metrics->numTypeNarrowingRequests++;
+        _metrics->typeNarrowingTimeMicros += timer.micros();
+        const auto afterNarrowing = getTypeForNarrowingCheck(rootType, pathMatch.path);
+        if (beforeNarrowing != afterNarrowing) {
+            _metrics->numEffectiveTypeNarrowingRequests++;
+            if (beforeNarrowing.hasType(BSONType::array) &&
+                !afterNarrowing.hasType(BSONType::array)) {
+                _metrics->numEffectiveNonArrayTypeNarrowingRequests++;
+            }
+        }
         return rootType;
     }
 
@@ -2581,7 +2636,8 @@ private:
         const auto& subNss = subExpCtx->getNamespaceString();
         auto info = std::make_unique<SubpipelineInfo>();
         setSubpipelineMetadata(ds, *info);
-        info->graph = std::make_unique<DependencyGraph>(*subPipeline, subNss, _collectionMetadata);
+        info->graph =
+            std::make_unique<DependencyGraph>(*subPipeline, subNss, _collectionMetadata, _metrics);
         _subpipelineGraphs.push_back(std::move(info));
         _stages[stageId].subpipeline = _subpipelineGraphs.back().get();
     }
@@ -2915,18 +2971,23 @@ private:
     NamespaceString _mainNss;
     // Provides access to the PathArrayness and SchemaType APIs.
     const CollectionMetadataAccessor _collectionMetadata;
+    const std::shared_ptr<Metrics> _metrics;
 };
 
 DependencyGraph::DependencyGraph(const DocumentSourceContainer& container,
                                  const NamespaceString& nss,
-                                 CollectionMetadataAccessor collectionMetadata)
-    : DependencyGraph(container, container.end(), nss, std::move(collectionMetadata)) {}
+                                 CollectionMetadataAccessor collectionMetadata,
+                                 std::shared_ptr<Metrics> metrics)
+    : DependencyGraph(
+          container, container.end(), nss, std::move(collectionMetadata), std::move(metrics)) {}
 
 DependencyGraph::DependencyGraph(const DocumentSourceContainer& container,
                                  DocumentSourceContainer::const_iterator endIt,
                                  const NamespaceString& nss,
-                                 CollectionMetadataAccessor collectionMetadata)
-    : _impl(std::make_unique<Impl>(container, endIt, nss, std::move(collectionMetadata))) {}
+                                 CollectionMetadataAccessor collectionMetadata,
+                                 std::shared_ptr<Metrics> metrics)
+    : _impl(std::make_unique<Impl>(
+          container, endIt, nss, std::move(collectionMetadata), std::move(metrics))) {}
 
 DependencyGraph::~DependencyGraph() = default;
 DependencyGraph::DependencyGraph(DependencyGraph&&) noexcept = default;
@@ -2997,6 +3058,10 @@ void DependencyGraph::recompute_forTest(
 
 void DependencyGraph::resize(DocumentSourceContainer::const_iterator newEndIt) {
     _impl->resize(newEndIt);
+}
+
+const Metrics& DependencyGraph::getMetrics() const {
+    return _impl->getMetrics();
 }
 
 BSONObj DependencyGraph::toBSON() const {
