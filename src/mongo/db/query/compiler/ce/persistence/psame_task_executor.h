@@ -24,10 +24,15 @@ public:
      */
     explicit PSAMETaskExecutor(std::unique_ptr<ce::SamplePersistentStatsManager> sampleManager);
 
+    virtual ~PSAMETaskExecutor() = default;
+
     /**
      * Runs 'task' synchronously.
      */
-    Status run(OperationContext* opCtx, std::unique_ptr<PSAMETask> task);
+    virtual Status run(OperationContext* opCtx, std::unique_ptr<PSAMETask> task);
+
+protected:
+    PSAMETaskExecutor() = default;
 
 private:
     const std::unique_ptr<ce::SamplePersistentStatsManager> _sampleManager;
