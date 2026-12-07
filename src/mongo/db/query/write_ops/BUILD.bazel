@@ -256,6 +256,7 @@ mongo_cc_library(
         "//src/mongo/db/collection_crud",
         "//src/mongo/db/query:explain_diagnostic_printer",
         "//src/mongo/db/query:shard_key_diagnostic_printer",
+        "//src/mongo/db/query/compiler/ce/persistence:psame_staleness_tracker",
         "//src/mongo/db/query/query_settings:query_settings_service",
         "//src/mongo/db/query/query_shape:delete_cmd_shape",
         "//src/mongo/db/query/query_shape:insert_cmd_shape",

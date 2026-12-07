@@ -4,6 +4,7 @@
 #include "mongo/db/query/compiler/ce/persistence/psame_task_executor.h"
 
 #include "mongo/db/operation_context.h"
+#include "mongo/db/query/compiler/ce/persistence/refresh_collection_stats_task.h"
 #include "mongo/db/query/compiler/ce/sampling/fetch_and_persist_sample_task.h"
 #include "mongo/util/assert_util.h"
 
@@ -23,6 +24,11 @@ Status PSAMETaskExecutor::run(OperationContext* opCtx, std::unique_ptr<PSAMETask
     if (const auto* fetchAndPersistSample =
             dynamic_cast<const ce::FetchAndPersistSampleTask*>(task.get())) {
         return _sampleManager->refresh(opCtx, fetchAndPersistSample->spec()).getStatus();
+    }
+
+    if (dynamic_cast<const RefreshCollectionStatsTask*>(task.get())) {
+        // TODO SERVER-135426: Refresh every statistic persisted for the collection.
+        return Status::OK();
     }
 
     tasserted(13542105, "PSAMETaskExecutor cannot run a task of an unknown type");

@@ -7,6 +7,7 @@
 #include "mongo/base/status.h"
 #include "mongo/base/status_with.h"
 #include "mongo/db/namespace_string.h"
+#include "mongo/db/query/compiler/ce/persistence/refresh_collection_stats_task.h"
 #include "mongo/db/query/compiler/ce/sampling/fetch_and_persist_sample_task.h"
 #include "mongo/db/query/compiler/ce/sampling/sample_manager.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
@@ -15,6 +16,7 @@
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/uuid.h"
 #include "mongo/util/version/releases.h"
 
 #include <memory>
@@ -102,6 +104,11 @@ TEST_F(PSAMETaskExecutorTest, PropagatesWhatTheSampleManagerThrows) {
     ASSERT_THROWS_CODE(_executor->run(_opCtx.get(), makeFetchAndPersistSampleTask()),
                        DBException,
                        ErrorCodes::Interrupted);
+}
+
+TEST_F(PSAMETaskExecutorTest, RunsARefreshCollectionStatsTask) {
+    ASSERT_OK(
+        _executor->run(_opCtx.get(), std::make_unique<RefreshCollectionStatsTask>(UUID::gen())));
 }
 
 TEST_F(PSAMETaskExecutorTest, RejectsATaskOfAnUnknownType) {

@@ -4,9 +4,12 @@
 #include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
 
 #include "mongo/base/error_codes.h"
+#include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/client.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/service_context_test_fixture.h"
+#include "mongo/db/topology/cluster_role.h"
 #include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
@@ -33,6 +36,16 @@ public:
 
 std::unique_ptr<PSAMETask> makeTask(int value = 0) {
     return std::make_unique<TestTask>(value);
+}
+
+long long queueDepthMetric() {
+    BSONObjBuilder builder;
+    globalMetricTreeSet()[ClusterRole::None].appendTo(builder);
+    return builder.obj()
+        .getObjectField("metrics")
+        .getObjectField("persistentStats")
+        .getObjectField("PSAME")["queueDepth"]
+        .numberLong();
 }
 
 TEST(PSAMEQueueTest, RejectsZeroCapacity) {
@@ -72,6 +85,20 @@ TEST(PSAMEQueueTest, FullQueueRejectsAndAcceptsAfterPop) {
     ASSERT_EQ(static_cast<TestTask&>(*queue.pop(Interruptible::notInterruptible())).value, 1);
     ASSERT_TRUE(queue.tryPush(makeTask(3)));
     ASSERT_EQ(static_cast<TestTask&>(*queue.pop(Interruptible::notInterruptible())).value, 3);
+}
+
+TEST(PSAMEQueueTest, ReportsHowManyTasksAreWaitingInServerStatus) {
+    const long long queueDepthBefore = queueDepthMetric();
+    PSAMEQueue queue(2);
+
+    ASSERT_TRUE(queue.tryPush(makeTask(1)));
+    ASSERT_TRUE(queue.tryPush(makeTask(2)));
+    ASSERT_FALSE(queue.tryPush(makeTask(3)));
+    ASSERT_EQ(queueDepthMetric(), queueDepthBefore + 2);
+
+    queue.pop(Interruptible::notInterruptible());
+    queue.pop(Interruptible::notInterruptible());
+    ASSERT_EQ(queueDepthMetric(), queueDepthBefore);
 }
 
 TEST(PSAMEQueueTest, CloseIsIdempotentAndRejectsPushAndPop) {

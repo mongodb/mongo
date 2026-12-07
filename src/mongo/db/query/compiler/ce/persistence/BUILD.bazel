@@ -32,6 +32,50 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "refresh_collection_stats_task",
+    hdrs = [
+        "refresh_collection_stats_task.h",
+    ],
+    deps = [
+        ":psame_task",
+        "//src/mongo:base",
+    ],
+)
+
+mongo_cc_library(
+    name = "psame_staleness_tracker",
+    srcs = [
+        "psame_staleness_tracker.cpp",
+    ],
+    hdrs = [
+        "psame_staleness_tracker.h",
+    ],
+    deps = [
+        ":persistent_stats_manager",
+        ":psame_queue",
+        ":refresh_collection_stats_task",
+        "//src/mongo/db:commands",
+        "//src/mongo/db:service_context",
+        "//src/mongo/db/shard_role",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "psame_staleness_tracker_test",
+    srcs = [
+        "psame_staleness_tracker_test.cpp",
+    ],
+    tags = ["mongo_unittest_first_group"],
+    deps = [
+        ":psame_staleness_tracker",
+        "//src/mongo/db:commands",
+        "//src/mongo/db/query/compiler/ce/sampling:sampling_test_utils",
+        "//src/mongo/db/shard_role/shard_catalog:catalog_test_fixture",
+        "//src/mongo/unittest",
+    ],
+)
+
+mongo_cc_library(
     name = "psame_task_executor",
     srcs = [
         "psame_task_executor.cpp",
@@ -41,6 +85,7 @@ mongo_cc_library(
     ],
     deps = [
         ":psame_task",
+        ":refresh_collection_stats_task",
         # For the persistent stats managers the executor forwards tasks to.
         "//src/mongo/db:query_exec",
     ],
@@ -72,6 +117,7 @@ mongo_cc_library(
         ":psame_task",
         "//src/mongo:base",
         "//src/mongo/db:service_context",
+        "//src/mongo/db/commands/server_status:server_status_metric",
     ],
 )
 
@@ -114,6 +160,7 @@ mongo_cc_unit_test(
     deps = [
         ":psame_queue",
         "//src/mongo/db:service_context_test_fixture",
+        "//src/mongo/db/commands/server_status:server_status_metric",
         "//src/mongo/unittest",
     ],
 )

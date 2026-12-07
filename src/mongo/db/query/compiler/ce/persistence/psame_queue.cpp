@@ -3,7 +3,9 @@
 
 #include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
 
+#include "mongo/base/counter.h"
 #include "mongo/base/error_codes.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/service_context.h"
 #include "mongo/util/assert_util.h"
 
@@ -17,6 +19,9 @@ struct ServiceQueue {
 };
 
 const auto getServiceQueue = ServiceContext::declareDecoration<ServiceQueue>();
+
+// TODO SERVER-135432: Add the rest of the PSAME metrics.
+auto& queueDepthMetric = *MetricBuilder<Counter64>{"persistentStats.PSAME.queueDepth"};
 }  // namespace
 
 PSAMEQueue& PSAMEQueue::get(ServiceContext* serviceContext) {
@@ -30,7 +35,11 @@ PSAMEQueue::PSAMEQueue(size_t capacity) : _queue({.maxQueueDepth = capacity}) {
 bool PSAMEQueue::tryPush(std::unique_ptr<PSAMETask> task) {
     tassert(13542001, "PSAME task must not be null", task);
     try {
-        return _queue.tryPush(std::move(task));
+        const bool pushed = _queue.tryPush(std::move(task));
+        if (pushed) {
+            queueDepthMetric.increment();
+        }
+        return pushed;
     } catch (const ExceptionFor<ErrorCodes::ProducerConsumerQueueEndClosed>&) {
         return false;
     }
@@ -38,7 +47,9 @@ bool PSAMEQueue::tryPush(std::unique_ptr<PSAMETask> task) {
 
 std::unique_ptr<PSAMETask> PSAMEQueue::pop(Interruptible* interruptible) {
     tassert(13542002, "PSAME queue interruptible must not be null", interruptible);
-    return _queue.pop(interruptible);
+    auto task = _queue.pop(interruptible);
+    queueDepthMetric.decrement();
+    return task;
 }
 
 void PSAMEQueue::close() {

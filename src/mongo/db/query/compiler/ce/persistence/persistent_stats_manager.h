@@ -25,7 +25,9 @@ class OperationContext;
  */
 [[MONGO_MOD_OPEN]] inline bool isPSAMEEnabled(OperationContext* opCtx) {
     return feature_flags::gFeatureFlagPSAME.checkEnabled() &&
-        feature_flags::gFeatureFlagPersistentStats.isEnabled(
+        // Defaulting to the last FCV when uninitialized to avoid tassertion when this is checked
+        // and FCV is not yet initialized.
+        feature_flags::gFeatureFlagPersistentStats.isEnabledUseLastLTSFCVWhenUninitialized(
             VersionContext::getDecoration(opCtx),
             serverGlobalParams.featureCompatibility.acquireFCVSnapshot()) &&
         ServerParameterSet::getClusterParameterSet()

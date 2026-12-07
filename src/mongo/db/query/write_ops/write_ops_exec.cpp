@@ -36,6 +36,7 @@
 #include "mongo/db/query/canonical_query.h"
 #include "mongo/db/query/client_cursor/collect_query_stats_mongod.h"
 #include "mongo/db/query/collection_index_usage_tracker_decoration.h"
+#include "mongo/db/query/compiler/ce/persistence/psame_staleness_tracker.h"
 #include "mongo/db/query/explain.h"
 #include "mongo/db/query/explain_diagnostic_printer.h"
 #include "mongo/db/query/explain_options.h"
@@ -1262,6 +1263,10 @@ WriteResult performInserts(
                                              curOp.elapsedTimeExcludingPauses(),
                                              curOp.isCommand(),
                                              curOp.getReadWriteType());
+            // TODO SERVER-140378: Refactor along with Top above into a common
+            // FinishedCommandObserver or similar.
+            PSAMEStalenessTracker::get(opCtx->getServiceContext())
+                .onWrite(opCtx, actualNs, curOp.debug());
         }
     });
 
