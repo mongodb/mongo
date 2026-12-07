@@ -1,5 +1,5 @@
 load(":generate_certificates.bzl", "generate_certificates")
-load(":generate_certificates_test.bzl", "generate_certificates_windows_cross_test")
+load(":generate_certificates_test.bzl", "generate_certificates_ibm_cross_tests", "generate_certificates_windows_cross_test")
 load(":main_certs_def.bzl", main_certs_def = "certs_def")
 load("//bazel/uv:defs.bzl", "dependency")
 load("@rules_python//python:defs.bzl", "py_binary")
@@ -16,6 +16,10 @@ generate_certificates(
 generate_certificates_windows_cross_test(
     name = "generate_certificates_windows_cross_test",
     target_under_test = ":generate_main_certificates",
+)
+
+generate_certificates_ibm_cross_tests(
+    name = "generate_certificates_ibm_cross_tests",
 )
 
 filegroup(

@@ -1,19 +1,16 @@
 load("@rules_python//python:py_info.bzl", "PyInfo")
+load("@rules_python//python:py_runtime_info.bzl", "PyRuntimeInfo")
 load("//bazel/uv:defs.bzl", "dependency")
 load("//bazel/config:py_action_env.bzl", "py_exec_import_paths", "py_runtime_pythonpath")
 load("//bazel/config:render_template.bzl", "render_template")
 load("@internal_platforms_do_not_use//host:constraints.bzl", "HOST_CONSTRAINTS")
 
 def _generate_certificates(ctx):
-    # Resolve Python in the same execution configuration as the generator's wheels.
-    python = ctx.attr._exec_python_toolchain[platform_common.ToolchainInfo].py3_runtime
+    python = ctx.attr._host_python[PyRuntimeInfo]
     python_libs = [py_dep[PyInfo].transitive_sources for py_dep in ctx.attr.py_libs]
 
-    # py_libs is `cfg = "exec"`: this action runs the exec-platform
-    # interpreter as a build tool, so its wheels must be selected for the
-    # exec platform too. Under cross-compilation (e.g. macos-cross on a
-    # linux remote worker), target-config wheels are for the wrong OS —
-    # cryptography's native _rust.abi3.so fails with "invalid ELF header".
+    # The interpreter and native wheels, including cryptography, must use
+    # the same execution platform as the certificate actions.
     python_path = py_exec_import_paths(ctx, ctx.attr.py_libs)
 
     # Materialize the cert definitions as a public output so tests and other consumers can use the
@@ -66,6 +63,7 @@ def _generate_certificates(ctx):
             certificate_generation_year.path,
         ],
         mnemonic = "ExtractCertificateGenerationYear",
+        exec_group = "host",
     )
 
     # Run the Python script to generate the certificates, sending stdout to /dev/null to avoid
@@ -88,6 +86,7 @@ def _generate_certificates(ctx):
         arguments = [args],
         env = {"PYTHONPATH": py_runtime_pythonpath(python, python_path)},
         mnemonic = "CertificateGenerator",
+        exec_group = "host",
     )
 
     return [DefaultInfo(files = depset(outputs + [certfile]))]
@@ -115,7 +114,7 @@ generate_certificates = rule(
             default = Label("//x509:extract_certificate_generation_year.py"),
         ),
         "py_libs": attr.label_list(
-            cfg = "exec",
+            cfg = config.exec(exec_group = "host"),
             default = [
                 dependency(
                     "ecdsa",
@@ -135,13 +134,14 @@ generate_certificates = rule(
                 ),
             ],
         ),
-        "_exec_python_toolchain": attr.label(
-            default = "@rules_python//python:current_py_toolchain",
-            cfg = "exec",
+        "_host_python": attr.label(default = "@py_host//:py_runtime", providers = [PyRuntimeInfo]),
+    },
+    # Certificate generation is a host-local provenance input. The explicit
+    # execution group also pins its Python dependencies to the host when an
+    # IBM cross build registers a foreign RBE platform.
+    exec_groups = {
+        "host": exec_group(
+            exec_compatible_with = HOST_CONSTRAINTS,
         ),
     },
-    # Certificate generation is a host-local provenance input.  Keep its Python
-    # interpreter native even when the surrounding build uses a foreign RBE
-    # execution platform for cross compilation.
-    exec_compatible_with = HOST_CONSTRAINTS,
 )
