@@ -35,6 +35,7 @@ import {
 } from "jstests/libs/util/change_stream/change_stream_event.js";
 import {SingleChangeStreamMatcher} from "jstests/libs/util/change_stream/change_stream_matcher.js";
 import {TEST_SEED} from "jstests/libs/util/change_stream/change_stream_sharding_utils.js";
+import {TxnCommandGeneratorCollections} from "jstests/libs/util/change_stream/change_stream_txn_utils.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {Writer} from "jstests/libs/util/change_stream/change_stream_writer.js";
 import {describe, it} from "jstests/libs/mochalite.js";
@@ -48,16 +49,17 @@ function flattenTxnOps(commands) {
 jsTest.log.info(`test_change_stream_txn_command_generator: using seed ${TEST_SEED}`);
 
 // Generation is pure computation — no cluster needed. The sharded params exist even in
-// Phase A (the sharded graph is generated, just not executed until Phase B). collTxn is
-// the one collection whose SHARDEDNESS is a topology knob: sharded on a multi-shard
-// cluster (spanning every shard — the presplit covers the full key space), an ordinary
-// unsharded collection on a replica set.
+// Phase A (the sharded graph is generated, just not executed until Phase B).
 //
-// Two unsharded collections per (db, shard): a NEW_COLL_SAME_DB_SAME_SHARD edge that
+// The collection pool comes from the E2E pack (the same one the tests run against):
+// two unsharded collections per (db, shard) — a NEW_COLL_SAME_DB_SAME_SHARD edge that
 // UPGRADES the scope (from a ONE_COLL state) must land on an untouched collection on
 // the SAME shard, so one touched coll must never exhaust a (db, shard) slot; and every
-// shard hosts db2 collections so NEW_*_NEW_SHARD edges always have a fresh candidate.
-// collTxn counts as a db1 candidate on every shard.
+// shard hosts db2 collections so NEW_*_NEW_SHARD edges always have a fresh candidate —
+// plus, on a sharded cluster, collTxn, the dedicated SHARDED collection (spanning every
+// shard — the presplit covers the full key space), which counts as a db1 candidate on
+// every shard. The replica-set graph has no sharded-collection edge, so there the pool
+// is just the two unsharded collections per db.
 // The suite configuration (the topology) picks the model: each topology's model
 // carries its own state class and graph. The generator consumes the walk contract
 // (TransactionTestModelBase) without knowing which topology it drives.
@@ -66,31 +68,8 @@ function makeModel(topology) {
 }
 
 function makeParams(topology) {
-    const sharded = topology === "sharded";
-    const shardIds = sharded ? ["s0", "s1", "s2"] : ["rs0"];
-    const colls = [
-        {
-            ns: {db: "txn_fsm_db1", coll: "collTxn"},
-            placementShards: [...shardIds],
-            shardedConfig: sharded ? {shardKey: {data: 1}, rangeWidth: 100000} : null,
-        },
-    ];
-    for (const [tag, dbName] of [
-        ["D1", "txn_fsm_db1"],
-        ["D2", "txn_fsm_db2"],
-    ]) {
-        shardIds.forEach((shardId, i) => {
-            for (const suffix of ["a", "b"]) {
-                colls.push({
-                    ns: {db: dbName, coll: `coll${tag}${i}${suffix}`},
-                    placementShards: [shardId],
-                    shardedConfig: null,
-                });
-            }
-        });
-    }
     return new TxnCommandGeneratorParams({
-        colls,
+        colls: TxnCommandGeneratorCollections[topology],
     });
 }
 

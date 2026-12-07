@@ -1,0 +1,27 @@
+### Overrides for the change_streams_txn_fsm_eot suites ###
+- name: whole_db
+  value:
+    executor:
+      config:
+        shell_options:
+          global_vars:
+            TestData:
+              watchMode: "database"
+
+- name: whole_cluster
+  value:
+    executor:
+      config:
+        shell_options:
+          global_vars:
+            TestData:
+              watchMode: "cluster"
+
+- name: writers_2
+  value:
+    executor:
+      config:
+        shell_options:
+          global_vars:
+            TestData:
+              writers: 2

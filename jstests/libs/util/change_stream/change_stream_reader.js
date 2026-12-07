@@ -481,7 +481,7 @@ class ChangeStreamReader {
      */
     static _readContinuous(st) {
         const cfg = st.cfg;
-        jsTest.log.debug("ChangeStreamReader Starting continuous read", cfg);
+        jsTest.log.info("ChangeStreamReader Starting continuous read", cfg);
         const events = [];
 
         // Read until numberOfEventsToRead events have been RECORDED. Duplicate command
@@ -502,7 +502,7 @@ class ChangeStreamReader {
         }
 
         jsTest.log.debug("ChangeStreamReader Read events", {
-            instanceName: cfg.instanceName,
+            config: cfg,
             readEvents: events,
         });
         ChangeStreamReader._closeCursor(st);
@@ -526,7 +526,7 @@ class ChangeStreamReader {
      */
     static _drainEvents(st, reopenPerEvent) {
         const cfg = st.cfg;
-        jsTest.log.debug(
+        jsTest.log.info(
             `ChangeStreamReader Starting drain (reopenPerEvent=${reopenPerEvent})`,
             cfg,
         );
@@ -576,7 +576,7 @@ class ChangeStreamReader {
 
         ChangeStreamReader._closeCursor(st);
         jsTest.log.debug("ChangeStreamReader Read events", {
-            instanceName: cfg.instanceName,
+            config: cfg,
             readEvents: events,
         });
     }
@@ -599,10 +599,15 @@ class ChangeStreamReader {
      */
     static _readFetchOneAndResume(st, resumeFromPbrt = false) {
         const cfg = st.cfg;
-        jsTest.log.debug(
+        jsTest.log.info(
             `ChangeStreamReader Starting fetch-one-and-resume (resumeFromPbrt=${resumeFromPbrt})`,
             cfg,
         );
+        // Nothing to read: the prediction says the scope this reader watches produced no event.
+        if (cfg.numberOfEventsToRead === 0) {
+            return;
+        }
+
         const events = [];
 
         let count = 0;
@@ -661,7 +666,7 @@ class ChangeStreamReader {
         );
 
         jsTest.log.info("ChangeStreamReader Read events", {
-            instanceName: cfg.instanceName,
+            config: cfg,
             readEvents: events,
         });
     }

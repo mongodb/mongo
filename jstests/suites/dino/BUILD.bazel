@@ -514,6 +514,114 @@ resmoke_suite_test(
 )
 
 resmoke_suite_test(
+    name = "change_streams_txn_fsm_eot",
+    size = "medium",
+    config = "//buildscripts/resmokeconfig:suites/change_streams_txn_fsm_eot.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+        "requires_all_feature_flags",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_txn_fsm_eot_whole_db",
+    size = "medium",
+    config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/change_streams_txn_fsm_eot_whole_db.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+        "requires_all_feature_flags",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_txn_fsm_eot_whole_cluster",
+    size = "medium",
+    config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/change_streams_txn_fsm_eot_whole_cluster.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+        "requires_all_feature_flags",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_txn_fsm_eot_writers_2",
+    size = "medium",
+    config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/change_streams_txn_fsm_eot_writers_2.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+        "requires_all_feature_flags",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_txn_fsm_eot_writers_2_whole_db",
+    size = "medium",
+    config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/change_streams_txn_fsm_eot_writers_2_whole_db.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+        "requires_all_feature_flags",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_txn_fsm_eot_writers_2_whole_cluster",
+    size = "medium",
+    config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/change_streams_txn_fsm_eot_writers_2_whole_cluster.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+        "requires_all_feature_flags",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
     name = "change_streams_sharding_fsm_batch_size_1_embedded_watch_cluster",
     size = "large",
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/change_streams_sharding_fsm_batch_size_1_embedded_watch_cluster.yml",

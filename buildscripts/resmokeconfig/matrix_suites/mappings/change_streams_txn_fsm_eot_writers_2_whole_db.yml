@@ -1,0 +1,6 @@
+base_suite: change_streams_txn_fsm_eot
+description: >-
+  Runs the three txn FSM EOT test files with two concurrent writer sessions at database watch scope.
+overrides:
+  - "change_streams_txn_fsm_eot.writers_2"
+  - "change_streams_txn_fsm_eot.whole_db"

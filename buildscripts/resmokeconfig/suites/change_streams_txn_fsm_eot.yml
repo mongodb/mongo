@@ -1,0 +1,23 @@
+test_kind: js_test
+
+selector:
+  roots:
+    - jstests/change_stream_fsm/test_change_stream_txn_fsm_*.js
+
+executor:
+  archive:
+    tests:
+      - jstests/change_stream_fsm/test_change_stream_txn_fsm_*.js
+  config:
+    # The tests self-manage their clusters (FSMTestDriver constructs the replica set or the
+    # sharded cluster with the EOT feature flag and the raised transaction lifetime itself),
+    # so the suite runs against no database.
+    shell_options:
+      global_vars:
+        TestData:
+          topology: rs
+          setParameters:
+            # One transaction operation per oplog entry: the transaction spans several
+            # entries (the single-entry case is covered outside this pack).
+            maxNumberOfTransactionOperationsInSingleOplogEntry: 1
+      nodb: ""

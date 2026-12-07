@@ -76,6 +76,7 @@ class FSMTestDriver {
         colls = [],
         mongodSetParameters = {},
         mongosSetParameters = null,
+        configSetParameters = {},
         shards = 3,
         nodesPerShard = 1,
         mongos = 1,
@@ -102,10 +103,9 @@ class FSMTestDriver {
             mongos: [...Array(mongos)].map(() => ({setParameter: mongosParams})),
             other: {
                 enableBalancer: false,
-                // The config server's oplog feeds the config-DB change events
-                // (movePrimary, reshardCollection, ...); keep it fresh too.
                 configOptions: {
                     setParameter: {
+                        ...configSetParameters,
                         writePeriodicNoops: true,
                         periodicNoopIntervalSecs: 1,
                     },
@@ -223,20 +223,14 @@ class FSMTestDriver {
         );
         const config = {...readerSpec, startAtClusterTime: this.startTime};
         if (writerSpecs !== null) {
-            config.numberOfEventsToRead = this.expectedEventCount(writerSpecs, config);
+            const relevantMatcher = this._matcherFor(writerSpecs, config);
+            config.numberOfEventsToRead = relevantMatcher.getTotalCount();
+
             // On-mismatch diagnostics: the verifier dumps this trace next to the failure.
             config.debugCommandTrace = this._commandTrace(writerSpecs, config);
         }
         this.readerSpecs.push(config);
         ChangeStreamReader.run(this.conn(), config);
-    }
-
-    /**
-     * Total expected events for one reader, from the prediction (see verify()). Public:
-     * tests use it to assert a generated walk actually exercises their watched scope.
-     */
-    expectedEventCount(writerSpecs, config) {
-        return this._matcherFor(writerSpecs, config).getTotalCount();
     }
 
     /**
