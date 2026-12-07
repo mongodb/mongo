@@ -146,6 +146,37 @@ TEST_F(WiredTigerKeyValueBatchTest, ClearDiscardsBufferedRows) {
     ASSERT_FALSE(batch.hasBuffered());
 }
 
+TEST_F(WiredTigerKeyValueBatchTest, NotExpiredWhileSnapshotUnchanged) {
+    WT_CURSOR* c = openCursor();
+    WiredTigerKeyValueBatch batch;
+
+    ASSERT_GE(batch.fill(_opCtx.get(), *_ru, c, 4), 1u);
+    ASSERT_TRUE(batch.hasBuffered());
+    ASSERT_FALSE(batch.isExpired(*_ru));
+}
+
+TEST_F(WiredTigerKeyValueBatchTest, ExpiredAfterSnapshotChange) {
+    WT_CURSOR* c = openCursor();
+    WiredTigerKeyValueBatch batch;
+
+    ASSERT_GE(batch.fill(_opCtx.get(), *_ru, c, 4), 1u);
+    ASSERT_FALSE(batch.isExpired(*_ru));
+
+    StorageWriteTransaction(*_ru).commit();
+
+    ASSERT_TRUE(batch.isExpired(*_ru));
+}
+
+TEST_F(WiredTigerKeyValueBatchTest, ClearResetsSnapshotId) {
+    WT_CURSOR* c = openCursor();
+    WiredTigerKeyValueBatch batch;
+
+    ASSERT_GE(batch.fill(_opCtx.get(), *_ru, c, 4), 1u);
+    ASSERT_FALSE(batch.isExpired(*_ru));
+    batch.clear();
+    ASSERT_TRUE(batch.isExpired(*_ru));
+}
+
 TEST_F(WiredTigerKeyValueBatchTest, ReturnsZeroAtEofWithNothingBuffered) {
     WT_CURSOR* c = openCursor();
     WiredTigerKeyValueBatch batch;

@@ -1850,26 +1850,35 @@ void WiredTigerRecordStoreCursorBase::setPrefetchingEnabled(bool enabled) {
 }
 
 Record WiredTigerRecordStoreCursorBase::_getFromBatch() {
-    invariant(_getNextRecordFromBatch);
     const auto [key, value] = _batch.nextFromBatch();
     return Record{decodeRecordIdBuffer(_keyFormat, key), toRecordData(value)};
 }
 
-boost::optional<Record> WiredTigerRecordStoreCursorBase::nextCommon() {
+boost::optional<Record> WiredTigerRecordStoreCursorBase::nextCommon(size_t maxBatch) {
     invariant(_hasRestored);
     if (_eof)
         return {};
 
+    auto& wtRu = WiredTigerRecoveryUnit::get(*_ru);
+
+    if (_batch.hasBuffered() && (maxBatch == 0 || _batch.isExpired(wtRu))) {
+        if (!seekCommon(_lastReturnedId, BoundInclusion::kExclude))
+            return {};
+        _skipNextAdvance = true;
+    }
+
+    if (_batch.hasBuffered())
+        return _getFromBatch();
+
     // Ensure an active transaction is open. While WiredTiger supports using cursors on a session
     // without an active transaction (i.e. an implicit transaction), that would bypass configuration
     // options we pass when we explicitly start transactions in the RecoveryUnit.
-    WiredTigerRecoveryUnit::get(*_ru).getSession();
+    wtRu.getSession();
 
     WT_CURSOR* c = _cursor->get();
 
-    if (_getNextRecordFromBatch && !_skipNextAdvance) {
-        invariant(_forward);
-        const auto recordsInBatch = _batch.fill(_opCtx, *_ru, c, _maxBatch);
+    if (maxBatch > 1 && !_skipNextAdvance && _forward) {
+        const auto recordsInBatch = _batch.fill(_opCtx, *_ru, c, maxBatch);
         if (recordsInBatch == 0) {
             _eof = true;
             _positioned = false;
@@ -1906,20 +1915,7 @@ boost::optional<Record> WiredTigerRecordStoreCursorBase::nextCommon() {
 }
 
 boost::optional<Record> WiredTigerRecordStoreCursorBase::next(size_t maxBatch) {
-    const bool recordsBuffered = _batch.hasBuffered();
-    if (!recordsBuffered || maxBatch == 0) {
-        if (recordsBuffered) {
-            _batch.clear();
-            if (auto found = seekCommon(_lastReturnedId, BoundInclusion::kInclude); !found) {
-                _eof = true;
-            } else if ((getKey(_cursor->get(), _keyFormat) <=> _lastReturnedId) != 0) {
-                _skipNextAdvance = true;
-            }
-        }
-        _maxBatch = maxBatch;
-        _getNextRecordFromBatch = _maxBatch > 1 && _forward;
-    }
-    auto toReturn = nextCommon();
+    auto toReturn = nextCommon(maxBatch);
     if (toReturn) {
         checkOrder(toReturn->id);
         trackReturn(*toReturn);
@@ -2060,6 +2056,7 @@ boost::optional<Record> WiredTigerRecordStoreCursorBase::seekExactCommon(const R
         });
     if (seekRet == WT_NOTFOUND) {
         _eof = true;
+        _positioned = false;
         return {};
     }
     invariantWTOK(seekRet, c->session);
@@ -2102,7 +2099,6 @@ bool WiredTigerRecordStoreCursorBase::restore(RecoveryUnit& ru, bool tolerateCap
     auto found = seekCommon(_lastReturnedId, BoundInclusion::kInclude, /*restoring=*/true);
     _hasRestored = true;
     if (!found) {
-        _eof = true;
         return true;
     }
 
@@ -2207,7 +2203,6 @@ bool WiredTigerCappedCursorBase::restore(RecoveryUnit& ru, bool tolerateCappedRe
     bool found = seekCommon(_lastReturnedId, BoundInclusion::kInclude, /*restoring=*/true);
     _hasRestored = true;
     if (!found) {
-        _eof = true;
         // Capped read collscans do not tolerate cursor repositioning. By contrast, write collscans
         // on a clustered collection like TTL deletion tolerate cursor repositioning like normal
         // collections.

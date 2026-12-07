@@ -15,6 +15,7 @@
 #include "mongo/db/storage/wiredtiger/wiredtiger_index.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_recovery_unit.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_session.h"
+#include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 
 #include <boost/move/utility_core.hpp>
@@ -102,6 +103,135 @@ TEST_F(WiredTigerStandardIndexText, CursorInActiveTxnAfterSeek) {
         ASSERT(cursor->seek(recoveryUnit(), seekKs.finishAndGetBuffer()));
         ASSERT_TRUE(recoveryUnit().isActive());
     }
+}
+
+class WiredTigerIndexBatchSnapshotTest : public SortedDataInterfaceTest {
+protected:
+    void setUp() override {
+        SortedDataInterfaceTest::setUp();
+        sdi = harnessHelper()->newSortedDataInterface(opCtx(), /*unique=*/false, /*partial=*/false);
+        StorageWriteTransaction txn(recoveryUnit());
+        for (int i = 10; i <= 100; i += 10) {
+            ASSERT_SDI_INSERT_OK(sdi->insert(opCtx(), recoveryUnit(), keyFor(i), true));
+        }
+        txn.commit();
+    }
+
+    void tearDown() override {
+        sdi.reset();
+        SortedDataInterfaceTest::tearDown();
+    }
+
+    key_string::Value keyFor(int i) {
+        return makeKeyString(sdi.get(), BSON("" << i), RecordId(i));
+    }
+
+    std::unique_ptr<SortedDataInterface::Cursor> positionCursorInBatch() {
+        auto cursor = sdi->newCursor(opCtx(), recoveryUnit());
+        ASSERT(cursor->seek(
+            recoveryUnit(),
+            makeKeyStringForSeek(sdi.get(), BSONObj(), true, true).finishAndGetBuffer()));
+        auto view = cursor->nextKeyValueView(recoveryUnit(), 64);
+        ASSERT_FALSE(view.isEmpty());
+        ASSERT_EQ(view.getValueCopy().compare(keyFor(20)), 0);
+        return cursor;
+    }
+
+    void insertFromOtherClient(int i) {
+        auto client = harnessHelper()->serviceContext()->getService()->makeClient("writer");
+        auto writerOpCtx = harnessHelper()->newOperationContext(client.get());
+        auto& writerRu = *shard_role_details::getRecoveryUnit(writerOpCtx.get());
+        StorageWriteTransaction txn(writerRu);
+        ASSERT_SDI_INSERT_OK(sdi->insert(writerOpCtx.get(), writerRu, keyFor(i), true));
+        txn.commit();
+    }
+
+    std::unique_ptr<SortedDataInterface> sdi;
+};
+
+TEST_F(WiredTigerIndexBatchSnapshotTest, BatchedCursorDiscardsBufferOnUnbatchedNext) {
+    auto cursor = positionCursorInBatch();
+
+    // next() discards the remaining buffered rows and repositions on the last returned key.
+    auto entry = cursor->next(recoveryUnit());
+    ASSERT(entry);
+    ASSERT_EQ(entry->loc, RecordId(30));
+
+    for (int i = 40; i <= 100; i += 10) {
+        auto view = cursor->nextKeyValueView(recoveryUnit(), 64);
+        ASSERT_FALSE(view.isEmpty());
+        ASSERT_EQ(view.getValueCopy().compare(keyFor(i)), 0);
+    }
+    ASSERT(cursor->nextKeyValueView(recoveryUnit(), 64).isEmpty());
+}
+
+using SnapshowEndFn = void (*)(RecoveryUnit&);
+class WiredTigerIndexBatchSnapshotEndTest : public WiredTigerIndexBatchSnapshotTest,
+                                            public testing::WithParamInterface<SnapshowEndFn> {
+public:
+    static void abandonAbort(RecoveryUnit& ru) {
+        ru.setAbandonSnapshotMode(RecoveryUnit::AbandonSnapshotMode::kAbort);
+        ru.abandonSnapshot();
+    }
+
+    static void abandonCommit(RecoveryUnit& ru) {
+        ru.setAbandonSnapshotMode(RecoveryUnit::AbandonSnapshotMode::kCommit);
+        ru.abandonSnapshot();
+        ru.setAbandonSnapshotMode(RecoveryUnit::AbandonSnapshotMode::kAbort);
+    }
+
+    static void commitWrite(RecoveryUnit& ru) {
+        StorageWriteTransaction txn(ru);
+        txn.commit();
+    }
+
+    void endSnapshot() {
+        GetParam()(recoveryUnit());
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(SnapshotEnds,
+                         WiredTigerIndexBatchSnapshotEndTest,
+                         testing::Values(WiredTigerIndexBatchSnapshotEndTest::abandonAbort,
+                                         WiredTigerIndexBatchSnapshotEndTest::abandonCommit,
+                                         WiredTigerIndexBatchSnapshotEndTest::commitWrite));
+
+TEST_P(WiredTigerIndexBatchSnapshotEndTest, BatchedCursorUsedAcrossSnapshotsWithoutSaveTasserts) {
+    auto cursor = positionCursorInBatch();
+    endSnapshot();
+
+    ASSERT_TASSERT_CODE(cursor->nextKeyValueView(recoveryUnit(), 64), 14100600);
+    ASSERT_TASSERT_CODE(cursor->nextKeyValueView(recoveryUnit(), 1), 14100600);
+    ASSERT_TASSERT_CODE(cursor->nextKeyValueView(recoveryUnit(), 0), 14100600);
+    ASSERT_TASSERT_CODE(cursor->next(recoveryUnit()), 14100600);
+    ASSERT_TASSERT_CODE(cursor->nextKeyString(recoveryUnit()), 14100600);
+}
+
+TEST_P(WiredTigerIndexBatchSnapshotEndTest, BatchedCursorSetEndPositionWithoutSaveTasserts) {
+    auto cursor = positionCursorInBatch();
+
+    ASSERT_TASSERT_CODE(cursor->setEndPosition(BSON("" << 50), true), 14100600);
+    ASSERT_TASSERT_CODE(cursor->setEndPosition(keyFor(50)), 14100600);
+}
+
+TEST_P(WiredTigerIndexBatchSnapshotEndTest, BatchedCursorSavedBeforeSnapshotEndsRestores) {
+    auto cursor = positionCursorInBatch();
+    insertFromOtherClient(25);
+
+    cursor->save();
+    endSnapshot();
+    cursor->restore(recoveryUnit());
+
+    std::vector<int> expected{25};
+    for (int i = 30; i <= 100; i += 10) {
+        expected.push_back(i);
+    }
+    for (int i : expected) {
+        auto view = cursor->nextKeyValueView(recoveryUnit(), 64);
+        ASSERT_FALSE(view.isEmpty());
+        ASSERT_EQ(view.getValueCopy().compare(keyFor(i)), 0);
+    }
+    ASSERT(cursor->nextKeyValueView(recoveryUnit(), 64).isEmpty());
 }
 
 class WiredTigerUniqueIndexTest : public SortedDataInterfaceTest {};

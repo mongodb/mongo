@@ -6,21 +6,13 @@
 #include "mongo/db/storage/execution_context.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_error_util.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_prepare_conflict.h"
-#include "mongo/util/assert_util.h"
 
 namespace mongo {
 
 void WiredTigerKeyValueBatch::clear() {
     _pos = std::numeric_limits<size_t>::max();
     _kvsInBatch = 0;
-}
-
-WiredTigerKeyValueBatch::KeyValue WiredTigerKeyValueBatch::nextFromBatch() {
-    invariant(hasBuffered());
-    const auto& key = _keys[_pos];
-    const auto& value = _values[_pos];
-    ++_pos;
-    return {{key.data, key.size}, {value.data, value.size}};
+    _snapshotId = {};
 }
 
 size_t WiredTigerKeyValueBatch::fill(OperationContext* opCtx,
@@ -48,6 +40,7 @@ size_t WiredTigerKeyValueBatch::fill(OperationContext* opCtx,
     }
     invariantWTOK(ret, cursor->session);
     _pos = 0;
+    _snapshotId = ru.getSnapshotId();
     return _kvsInBatch;
 }
 

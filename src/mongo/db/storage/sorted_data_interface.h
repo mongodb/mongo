@@ -396,6 +396,12 @@ public:
          * function internally buffers up to maxBatch rows from the table, and key-value pairs will
          * be returned from there if any are available. Passing 0 forces row-by-row cursor reads,
          * and discards any remaining values in the buffer.
+         *
+         * Buffered rows are tied to the RecoveryUnit snapshot that was active when they were
+         * read. If nextKeyValueView() is called with maxBatch > 1, any operation which changes the
+         * snapshot while there are still buffered rows will invalidate the cursor. If the cursor is
+         * to be used again, save() must be called prior to changing the snapshot (and restore()
+         * prior to using the cursor again after changing the snapshot).
          */
         virtual SortedDataKeyValueView nextKeyValueView(RecoveryUnit& ru, size_t maxBatch = 1) = 0;
 

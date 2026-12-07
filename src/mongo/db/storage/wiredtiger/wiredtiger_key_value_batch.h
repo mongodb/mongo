@@ -5,7 +5,9 @@
 
 #include "mongo/db/operation_context.h"
 #include "mongo/db/storage/recovery_unit.h"
+#include "mongo/db/storage/snapshot.h"
 #include "mongo/db/storage/wiredtiger/wiredtiger_util.h"
+#include "mongo/util/assert_util.h"
 
 #include <cstddef>
 #include <limits>
@@ -32,7 +34,17 @@ public:
         return _pos < _kvsInBatch;
     }
 
-    [[nodiscard]] KeyValue nextFromBatch();
+    bool isExpired(RecoveryUnit& ru) const {
+        return _snapshotId != ru.getSnapshotId();
+    }
+
+    [[nodiscard]] KeyValue nextFromBatch() {
+        invariant(hasBuffered());
+        const auto& key = _keys[_pos];
+        const auto& value = _values[_pos];
+        ++_pos;
+        return {{key.data, key.size}, {value.data, value.size}};
+    }
 
 private:
     size_t _pos{std::numeric_limits<size_t>::max()};
@@ -40,6 +52,7 @@ private:
     size_t _capacity{0};
     std::unique_ptr<WT_ITEM[]> _keys;
     std::unique_ptr<WT_ITEM[]> _values;
+    SnapshotId _snapshotId;
 };
 
 }  // namespace mongo

@@ -844,38 +844,22 @@ public:
     }
 
     boost::optional<IndexKeyEntry> next(RecoveryUnit& ru, KeyInclusion keyInclusion) override {
-        _discardBatch();
-        _repositionIfNeeded(ru);
-        advanceNext(ru);
+        _next(ru, 0);
         return curr(keyInclusion);
     }
 
     boost::optional<KeyStringEntry> nextKeyString(RecoveryUnit& ru) override {
-        _discardBatch();
-        _repositionIfNeeded(ru);
-        advanceNext(ru);
+        _next(ru, 0);
         return getKeyStringEntry();
     }
 
     SortedDataKeyValueView nextKeyValueView(RecoveryUnit& ru, size_t maxBatch) override {
-        if (!_batch.hasBuffered() || maxBatch == 0) {
-            if (maxBatch == 0) {
-                _discardBatch();
-            }
-            _repositionIfNeeded(ru);
-            _maxBatch = maxBatch;
-            _getNextFromBatch = _maxBatch > 1 && _forward;
-        }
-        if (_getNextFromBatch && !_lastMoveSkippedKey) {
-            advanceFromBatch(ru);
-        } else {
-            advanceNext(ru);
-        }
+        _next(ru, maxBatch);
         return getKeyValueView();
     }
 
     void setEndPosition(const BSONObj& key, bool inclusive) override {
-        _discardBatch();
+        _checkBatchNotExpired(nullptr);
         LOGV2_TRACE_CURSOR(20098,
                            "setEndPosition inclusive: {inclusive} {key}",
                            "inclusive"_attr = inclusive,
@@ -897,7 +881,7 @@ public:
     }
 
     void setEndPosition(const key_string::Value& keyString) override {
-        _discardBatch();
+        _checkBatchNotExpired(nullptr);
         LOGV2_TRACE_CURSOR(20089, "setEndPosition: {key}", "key"_attr = keyString);
 
         if (keyString.isEmpty()) {
@@ -1221,7 +1205,7 @@ protected:
         updatePosition(ru, item, value);
     }
 
-    void advanceFromBatch(RecoveryUnit& ru) {
+    void advanceFromBatch(RecoveryUnit& ru, size_t maxBatch) {
         if (_eof)
             return;
 
@@ -1235,7 +1219,7 @@ protected:
         WiredTigerRecoveryUnit::get(ru).getSession();
 
         invariant(_forward);
-        if (_batch.fill(_opCtx, ru, _cursor->get(), _maxBatch) == 0) {
+        if (_batch.fill(_opCtx, ru, _cursor->get(), maxBatch) == 0) {
             _eof = true;
             onEof();
             return;
@@ -1254,6 +1238,26 @@ protected:
         // In the normal case, _id will be updated in updatePosition. Making this reset
         // unconditional affects performance noticeably.
         _id = RecordId();
+    }
+
+    void _checkBatchNotExpired(RecoveryUnit* ru) {
+        tassert(14100600,
+                "Batched index cursors must be saved and restored across snapshot changes and "
+                "calls to setEndPosition()",
+                !_batch.hasBuffered() || (ru && !_batch.isExpired(*ru)));
+    }
+
+    void _next(RecoveryUnit& ru, size_t maxBatch) {
+        _checkBatchNotExpired(&ru);
+        if (maxBatch == 0) {
+            _discardBatch();
+        }
+        _repositionIfNeeded(ru);
+        if (_batch.hasBuffered() || (maxBatch > 1 && _forward && !_lastMoveSkippedKey)) {
+            advanceFromBatch(ru, maxBatch);
+        } else {
+            advanceNext(ru);
+        }
     }
 
     void _discardBatch() {
@@ -1318,8 +1322,6 @@ protected:
     bool _eof = false;
 
     WiredTigerKeyValueBatch _batch;
-    size_t _maxBatch{1};
-    bool _getNextFromBatch{false};
     bool _repositionBeforeNext{false};
 
 private:

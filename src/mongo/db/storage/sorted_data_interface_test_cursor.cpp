@@ -471,8 +471,8 @@ TEST_P(SortedDataInterfaceTestWithBatching, SeekMidScan) {
     assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), 5);
 }
 
-// Setting the end position mid-scan must discard any buffered keys without skipping or repeating
-// the keys after the last returned key.
+// Setting the end position mid-scan requires saving the cursor while rows are buffered; after
+// restoring, the scan continues from the last returned key without skipping or repeating.
 TEST_P(SortedDataInterfaceTestWithBatching, SetEndPositionMidScan) {
     const auto sorted = newIndex();
     const int nToInsert = 10;
@@ -483,7 +483,9 @@ TEST_P(SortedDataInterfaceTestWithBatching, SetEndPositionMidScan) {
         assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), i);
     }
 
+    cursor->save();
     cursor->setEndPosition(BSON("" << nToInsert + 100), /*inclusive=*/true);
+    cursor->restore(recoveryUnit());
 
     for (int i = 3; i < nToInsert; i++) {
         assertAt(cursor->nextKeyValueView(recoveryUnit(), maxBatch()), i);

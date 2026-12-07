@@ -554,7 +554,7 @@ protected:
     /**
      * Advances the cursor and returns the next Record, if one exists.
      */
-    boost::optional<Record> nextCommon();
+    boost::optional<Record> nextCommon(size_t maxBatch = 0);
 
     /**
      * Perform a bounded seek on the cursor. Returns true if the cursor is positioned on a record,
@@ -595,8 +595,6 @@ private:
     [[nodiscard]] Record _getFromBatch();
 
     bool _saveStorageCursorOnDetachFromOperationContext = false;
-    size_t _maxBatch{1};
-    bool _getNextRecordFromBatch{false};
     WiredTigerKeyValueBatch _batch;
 };
 

@@ -1106,6 +1106,99 @@ TEST(WiredTigerRecordStoreTest, CursorInActiveTxnAfterSeek) {
     }
 }
 
+class WiredTigerRecordStoreBatchDiscardTest : public unittest::Test {
+protected:
+    static constexpr size_t kMaxBatch = 64;
+    const RecordId kInsertedRid{15};
+
+    std::unique_ptr<RecordStoreHarnessHelper> _harnessHelper{newRecordStoreHarnessHelper()};
+    std::unique_ptr<RecordStore> _rs{_harnessHelper->newRecordStore()};
+    ServiceContext::UniqueOperationContext _opCtx{_harnessHelper->newOperationContext()};
+    RecoveryUnit& _ru{*shard_role_details::getRecoveryUnit(_opCtx.get())};
+
+    std::deque<RecordId> _rids;
+    std::unique_ptr<SeekableRecordCursor> _cursor;
+
+    void setUp() override {
+        for (int i = 10; i <= 100; i += 10) {
+            _rids.emplace_back(i);
+        }
+        StorageWriteTransaction txn(_ru);
+        for (const auto& rid : _rids) {
+            ASSERT_OK(_rs->insertRecord(_opCtx.get(), _ru, rid, "a", 2, Timestamp()));
+        }
+        txn.commit();
+
+        // Position cursor at the first inserted row
+        _cursor = _rs->getCursor(_opCtx.get(), _ru);
+        EXPECT_EQ(assertNext().id, _rids[0]);
+        _rids.pop_front();
+
+        // Insert a record immediately after the cursor's position from a separate client which
+        // isn't contained in the buffered batch
+        {
+            auto client = _harnessHelper->serviceContext()->getService()->makeClient("writer");
+            auto writerOpCtx = _harnessHelper->newOperationContext(client.get());
+            auto& writerRu = *shard_role_details::getRecoveryUnit(writerOpCtx.get());
+            StorageWriteTransaction txn(writerRu);
+            ASSERT_OK(
+                _rs->insertRecord(writerOpCtx.get(), writerRu, kInsertedRid, "b", 2, Timestamp()));
+            txn.commit();
+        }
+    }
+
+    Record assertNext(size_t maxBatch = kMaxBatch) {
+        auto record = _cursor->next(maxBatch);
+        ASSERT_TRUE(record);
+        return *record;
+    }
+};
+
+TEST_F(WiredTigerRecordStoreBatchDiscardTest, AbandonSnapshotAbort) {
+    _ru.setAbandonSnapshotMode(RecoveryUnit::AbandonSnapshotMode::kAbort);
+    _ru.abandonSnapshot();
+
+    // Should discard the existing batch and fetch a new one in the new snapshot, making the new row
+    // appear in the results
+    EXPECT_EQ(assertNext().id, kInsertedRid);
+    for (const auto& id : _rids)
+        EXPECT_EQ(assertNext().id, id);
+    ASSERT_FALSE(_cursor->next(kMaxBatch));
+}
+
+TEST_F(WiredTigerRecordStoreBatchDiscardTest, AbandonSnapshotCommit) {
+    _ru.setAbandonSnapshotMode(RecoveryUnit::AbandonSnapshotMode::kCommit);
+    _ru.abandonSnapshot();
+    _ru.setAbandonSnapshotMode(RecoveryUnit::AbandonSnapshotMode::kAbort);
+
+    // Should discard the existing batch and fetch a new one in the new snapshot, making the new row
+    // appear in the results
+    EXPECT_EQ(assertNext().id, kInsertedRid);
+    for (const auto& id : _rids)
+        EXPECT_EQ(assertNext().id, id);
+    ASSERT_FALSE(_cursor->next(kMaxBatch));
+}
+
+TEST_F(WiredTigerRecordStoreBatchDiscardTest, CommitWriteTransaction) {
+    StorageWriteTransaction txn(_ru);
+    txn.commit();
+
+    // Should discard the existing batch and fetch a new one in the new snapshot, making the new row
+    // appear in the results
+    EXPECT_EQ(assertNext().id, kInsertedRid);
+    for (const auto& id : _rids)
+        EXPECT_EQ(assertNext().id, id);
+    ASSERT_FALSE(_cursor->next(kMaxBatch));
+}
+
+TEST_F(WiredTigerRecordStoreBatchDiscardTest, MaxBatchSizeZero) {
+    // maxBatch=0 should discard the buffered batch and refetch, but it still doesn't see the
+    // inserted row because it wasn't present in the snapshot
+    for (const auto& id : _rids)
+        EXPECT_EQ(assertNext(0).id, id);
+    ASSERT_FALSE(_cursor->next(0));
+}
+
 TEST(WiredTigerRecordStoreTest, CreateOnExistingIdentFails) {
     const std::unique_ptr<RecordStoreHarnessHelper> harnessHelper(newRecordStoreHarnessHelper());
     const ServiceContext::UniqueOperationContext opCtx(harnessHelper->newOperationContext());
