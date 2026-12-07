@@ -525,8 +525,6 @@ void SizeCountCheckpointValidator::mergeAndValidate(OperationContext* opCtx,
 
         // After validating the checkpoint, we consider all intervals with cutoff <= validAsOf
         // validated. This includes intervals/watermarks that do not have an associated checkpoint.
-        // TODO(SERVER-135085): This loop would go away if there existed one watermark per
-        // checkpoint. We would simply erase the interval once.
         while (!_intervals.empty() && _intervals.front().cutoff <= validAsOf) {
             _intervals.pop_front();
             incrementWatermarksEvictedCount(1);

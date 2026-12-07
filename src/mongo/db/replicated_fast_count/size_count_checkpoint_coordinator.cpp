@@ -181,11 +181,6 @@ void SizeCountCheckpointCoordinator::_runFlushThread(ServiceContext* service) {
             // failed.
             boost::optional<OplogScanResult> batch = _buffer.checkoutForFlush();
 
-            // TODO(SERVER-135085): There exists a TOCTOU race condition here between checking the
-            // tailer has consumed the watermark entry and emitting the next watermark entry. If the
-            // tailer has not seen a pre-existing watermark entry when we call checkoutForFlush()
-            // and readyForWatermark() here, we erroneously emit a new watermark. This can happen
-            // when we emit a watermark then fault/step down. scanToNoHolesEOF() must tolerate this.
             if (!batch && _buffer.readyForWatermark()) {
                 // Write a watermark so that the oplog tailer can cut the next batch.
                 flusher::writeWatermark(opCtx);

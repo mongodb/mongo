@@ -93,8 +93,6 @@ void SizeCountCheckpointBuffer::scanToNoHolesEOF(SeekableRecordCursor& cursor) {
     while (boost::optional<Record> record = cursor.next()) {
         _pending->consumeRecord(*record);
         _lastBufferedRid = record->id;
-        // TODO(SERVER-135085): Update this loop to not swallow multiple watermarks. We want one
-        // checkpoint per watermark, so we need to stop accumulating in _pending past this point.
         if (isWatermarkNoop(record->data.toBson())) {
             _handleWatermark();
         }

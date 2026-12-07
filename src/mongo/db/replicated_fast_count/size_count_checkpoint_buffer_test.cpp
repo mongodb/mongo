@@ -358,7 +358,6 @@ TEST(SizeCountCheckpointBufferTest, WatermarkWithExistingInFlightFoldsIntoPendin
 
         // The second and third watermark are combined into _pending, so we lose the second
         // watermark.
-        // TODO(SERVER-135085): Is this the behavior we want?
         const boost::optional<OplogScanResult> batch = buffer.checkoutForFlush();
         ASSERT_TRUE(batch.has_value());
         EXPECT_EQ(batch->deltas.at(coll.uuid).metadata.sizeCount,
