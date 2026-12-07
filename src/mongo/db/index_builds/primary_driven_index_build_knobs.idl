@@ -60,3 +60,11 @@ server_parameters:
         validator:
             gte: 0
         redact: false
+
+feature_flags:
+    featureFlagPrimaryDrivenIndexBuildsScanSortOffloading:
+        description: >-
+            Offload scanning and sorting to a non-primary node during primary-driven index builds.
+        cpp_varname: gScanSortOffloading
+        default: false
+        fcv_gated: true
