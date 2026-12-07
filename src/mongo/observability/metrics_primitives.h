@@ -17,11 +17,12 @@
 #include <cstdint>
 #include <limits>
 #include <mutex>
-#include <optional>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <boost/optional/optional.hpp>
 
 namespace mongo::observability {
 
@@ -470,8 +471,8 @@ public:
         std::uint64_t count{0};
         double sum{0};
         // Unset until the first observation.
-        std::optional<T> min{};
-        std::optional<T> max{};
+        boost::optional<T> min{};
+        boost::optional<T> max{};
         // buckets.size() == boundaries.size() + 1.
         std::vector<std::uint64_t> buckets;
     };
