@@ -687,6 +687,42 @@ TEST_F(GetHistoricalPlacementTestFixture, getHistoricalPlacement_ReturnPrimarySh
 }
 
 TEST_F(GetHistoricalPlacementTestFixture,
+       getHistoricalPlacement_NoShardsAndNoInitializationMetadataReturnsNotAvailable) {
+    // A cluster with no shards never writes the initialization metadata of config.placementHistory.
+    // Querying its placement must therefore fall back to HistoricalPlacementStatus::NotAvailable.
+    auto opCtx = operationContext();
+
+    setShardIdsInShardRegistry(opCtx, {});
+    setupConfigShard(opCtx, /*nShards=*/0, Timestamp(1000000, 0));
+
+    auto historicalPlacement =
+        shardingCatalogManager().getHistoricalPlacement(opCtx,
+                                                        /*nss=*/boost::none,
+                                                        Timestamp(999999, 0),
+                                                        /*checkIfPointInTimeIsInFuture=*/true,
+                                                        /*ignoreRemovedShards=*/false);
+    assertPlacementsEqual(ExpectedResponseBuilder{HistoricalPlacementStatus::NotAvailable}.value,
+                          historicalPlacement);
+}
+
+TEST_F(GetHistoricalPlacementTestFixture,
+       getHistoricalPlacement_FutureClusterTimeWithNoShardsReturnsNotAvailable) {
+    auto opCtx = operationContext();
+
+    setShardIdsInShardRegistry(opCtx, {});
+    setupConfigShard(opCtx, /*nShards=*/0, Timestamp(1000000, 0));
+
+    auto historicalPlacement =
+        shardingCatalogManager().getHistoricalPlacement(opCtx,
+                                                        /*nss=*/boost::none,
+                                                        Timestamp(1000001, 0),
+                                                        /*checkIfPointInTimeIsInFuture=*/true,
+                                                        /*ignoreRemovedShards=*/false);
+    assertPlacementsEqual(ExpectedResponseBuilder{HistoricalPlacementStatus::NotAvailable}.value,
+                          historicalPlacement);
+}
+
+TEST_F(GetHistoricalPlacementTestFixture,
        getHistoricalPlacement_PrimaryShardNotIncludedWhenNotBearingData) {
     /*
      * The primary shard value must be excluded from the returned result when it is not included in
@@ -4941,6 +4977,26 @@ TEST_F(GetHistoricalPlacementTestFixture,
             }
         }
     }
+}
+
+TEST_F(GetHistoricalPlacementTestFixture,
+       getHistoricalPlacement_FutureClusterTimeWithPreciseTargetingDisabledReturnsNotAvailable) {
+    auto opCtx = operationContext();
+
+    setupConfigPlacementHistory(
+        opCtx, {{Timestamp(10, 0), "db", {"shard1"}}, {Timestamp(10, 0), "db.coll", {"shard1"}}});
+    setupConfigShard(opCtx, /*nShards=*/1, Timestamp(1000000, 0));
+    setShardIdsInShardRegistry(opCtx, {"shard1"});
+    disablePreciseTargetingFeatureFlag();
+
+    auto historicalPlacement =
+        shardingCatalogManager().getHistoricalPlacement(opCtx,
+                                                        boost::none,
+                                                        Timestamp(1000001, 0),
+                                                        /*checkIfPointInTimeIsInFuture=*/true,
+                                                        /*ignoreRemovedShards=*/false);
+    assertPlacementsEqual(ExpectedResponseBuilder{HistoricalPlacementStatus::NotAvailable}.value,
+                          historicalPlacement);
 }
 
 }  // unnamed namespace

@@ -30,6 +30,20 @@ csCmdRes = assert.commandWorked(
 assert.docEq([], csCmdRes.cursor.firstBatch);
 assert.eq(csCmdRes.cursor.id, 0);
 
+// Test that starting a stream at an explicit point in time that is not in the future still results
+// in an empty, closed cursor response. Unlike the default start time, which is derived from the
+// current cluster time and may be ahead of the config server's config time, this deterministically
+// forces the config server to serve the placement request for a cluster that has no shards.
+csCmdRes = assert.commandWorked(
+    testDB.runCommand({
+        aggregate: 1,
+        pipeline: [{$changeStream: {startAtOperationTime: Timestamp(1, 1)}}],
+        cursor: {},
+    }),
+);
+assert.docEq([], csCmdRes.cursor.firstBatch);
+assert.eq(csCmdRes.cursor.id, 0);
+
 // Test that attempting to open a cluster-wide stream results in an empty, closed cursor
 // response.
 csCmdRes = assert.commandWorked(

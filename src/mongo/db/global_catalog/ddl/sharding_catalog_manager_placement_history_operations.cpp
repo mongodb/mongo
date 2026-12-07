@@ -1139,6 +1139,28 @@ private:
     boost::intrusive_ptr<ExpressionContext> _expCtx;
 };
 
+bool clusterHasNoShards(OperationContext* opCtx, ShardingCatalogClient* localCatalogClient) {
+    return localCatalogClient->getAllShards(opCtx, repl::ReadConcernArgs::kMajority).value.empty();
+}
+
+bool isPreciseShardTargetingDisabled(OperationContext* opCtx,
+                                     const boost::optional<NamespaceString>& nss,
+                                     const Timestamp& atClusterTime) {
+    FixedFCVRegion fcvRegion(opCtx);
+    if (const auto fcvSnapshot = fcvRegion->acquireFCVSnapshot();
+        !feature_flags::gFeatureFlagChangeStreamPreciseShardTargeting.isEnabled(
+            VersionContext::getDecoration(opCtx), fcvSnapshot)) {
+        LOGV2(10909800,
+              "Forcing a NotAvailable response to getHistoricalPlacement() request due to the "
+              "current FCV state of the config server",
+              "nss"_attr = nss,
+              "atClusterTime"_attr = atClusterTime);
+        return true;
+    }
+
+    return false;
+}
+
 }  // namespace
 
 write_ops::InsertCommandRequest
@@ -1198,9 +1220,14 @@ HistoricalPlacement ShardingCatalogManager::getHistoricalPlacement(
         /*waitForRecovery=*/true);
 
     // If 'atClusterTime' is greater than current config time, then we can not return correct
-    // placement history and early exit with HistoricalPlacementStatus::FutureClusterTime.
+    // placement history and either fall back to the v1 reader or early exit with
+    // HistoricalPlacementStatus::FutureClusterTime.
     const auto vcTime = VectorClock::get(opCtx)->getTime();
     if (checkIfPointInTimeIsInFuture && atClusterTime > vcTime.configTime().asTimestamp()) {
+        if (isPreciseShardTargetingDisabled(opCtx, nss, atClusterTime) ||
+            clusterHasNoShards(opCtx, _localCatalogClient.get())) {
+            return HistoricalPlacement{{}, HistoricalPlacementStatus::NotAvailable};
+        }
         return HistoricalPlacement{{}, HistoricalPlacementStatus::FutureClusterTime};
     }
 
@@ -1210,25 +1237,17 @@ HistoricalPlacement ShardingCatalogManager::getHistoricalPlacement(
         ? reader.getHistoricalPlacementIgnoreRemovedShardsMode(atClusterTime)
         : reader.getHistoricalPlacementStrictMode(atClusterTime);
 
-    // 2. After collecting the response, check if the "V2 change stream readers" feature is
-    //    currently enabled on the config server; This is the only way to ensure that the retrieved
+    // 2. After collecting the response, check if the "V2 change stream readers" feature can be
+    //    used for the current cluster state; This is the only way to ensure that the retrieved
     //    placement atClusterTime plus the sequence of later events produced on each shard is
     //    actually consistent.
     //
-    // TODO (SERVER-98118): Remove this step once featureFlagChangeStreamPreciseShardTargeting
-    // reaches last-lts.
-    {
-        FixedFCVRegion fcvRegion(opCtx);
-        if (const auto fcvSnapshot = fcvRegion->acquireFCVSnapshot();
-            !feature_flags::gFeatureFlagChangeStreamPreciseShardTargeting.isEnabled(
-                VersionContext::getDecoration(opCtx), fcvSnapshot)) {
-            LOGV2(10909800,
-                  "Forcing a NotAvailable response to getHistoricalPlacement() request due to the "
-                  "current FCV state of the config server",
-                  "nss"_attr = nss,
-                  "atClusterTime"_attr = atClusterTime);
-            return HistoricalPlacement{{}, HistoricalPlacementStatus::NotAvailable};
-        }
+    // TODO (SERVER-98118): Remove the FCV portion of this step once
+    // featureFlagChangeStreamPreciseShardTargeting reaches last-lts.
+    if (isPreciseShardTargetingDisabled(opCtx, nss, atClusterTime) ||
+        (response.getStatus() == HistoricalPlacementStatus::NotAvailable &&
+         clusterHasNoShards(opCtx, _localCatalogClient.get()))) {
+        return HistoricalPlacement{{}, HistoricalPlacementStatus::NotAvailable};
     }
 
     // If "V2 change stream readers" are enabled, the snapshot read can only return a
