@@ -9,35 +9,11 @@
 #include "mongo/db/replicated_fast_count/replicated_fast_count_uncommitted_changes.h"
 #include "mongo/db/shard_role/lock_manager/exception_util.h"
 #include "mongo/db/storage/collection_truncate_markers.h"
-#include "mongo/platform/atomic.h"
 #include "mongo/util/timer.h"
 
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kStorage
 
 namespace mongo::oplog_truncation {
-
-namespace {
-
-// Cumulative amount of time spent truncating the oplog, updated once per marker truncated.
-Atomic<int64_t> totalTimeTruncating;
-
-// Cumulative number of markers truncated from the oplog.
-Atomic<int64_t> truncateCount;
-
-}  // namespace
-
-int64_t getTotalTimeTruncatingMicros() {
-    return totalTimeTruncating.loadRelaxed();
-}
-
-int64_t getTruncateCount() {
-    return truncateCount.loadRelaxed();
-}
-
-void recordTruncationStats(Microseconds elapsedMicros, int64_t markersTruncated) {
-    totalTimeTruncating.fetchAndAddRelaxed(durationCount<Microseconds>(elapsedMicros));
-    truncateCount.fetchAndAddRelaxed(markersTruncated);
-}
 
 bool checkOplogTruncationBounds(OperationContext* opCtx,
                                 RecordStore& oplog,
@@ -107,10 +83,10 @@ RecordId truncateByMarkerQueue(OperationContext* opCtx,
     Timer timer;
     int64_t reportedMicros = 0;
 
-    // Update the time spent truncating.
-    auto reportElapsed = [&] {
+    // Update the time spent truncating and the count of markers truncated.
+    auto reportElapsed = [&](int64_t markersTruncated) {
         auto elapsedMicros = timer.micros();
-        totalTimeTruncating.fetchAndAddRelaxed(elapsedMicros - reportedMicros);
+        recordTruncationStats(Microseconds(elapsedMicros - reportedMicros), markersTruncated);
         reportedMicros = elapsedMicros;
     };
 
@@ -122,13 +98,13 @@ RecordId truncateByMarkerQueue(OperationContext* opCtx,
         // shutdown since they are cleared when the cap maintainer thread is shut down.
         auto truncateMarkers = LocalOplogInfo::get(opCtx)->getTruncateMarkers();
         if (!truncateMarkers) {
-            reportElapsed();
+            reportElapsed(0);
             break;
         }
 
         auto truncateMarker = truncateMarkers->peekOldestMarkerIfNeeded(opCtx);
         if (!truncateMarker) {
-            reportElapsed();
+            reportElapsed(0);
             break;
         }
         invariant(truncateMarker->lastRecord.isValid());
@@ -148,10 +124,7 @@ RecordId truncateByMarkerQueue(OperationContext* opCtx,
             });
 
         // Update truncation statistics one per individual marker truncate.
-        reportElapsed();
-        if (getNextMarker) {
-            truncateCount.fetchAndAddRelaxed(1);
-        }
+        reportElapsed(getNextMarker ? 1 : 0);
     }
 
     return highestTruncated;

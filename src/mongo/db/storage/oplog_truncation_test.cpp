@@ -27,6 +27,8 @@
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/duration.h"
+#include "mongo/util/fail_point.h"
+#include "mongo/util/tick_source_mock.h"
 #include "mongo/util/time_support.h"
 
 #include <algorithm>
@@ -162,7 +164,6 @@ protected:
         return {rs, std::move(truncateMarkers), mayTruncateUpTo};
     }
 
-private:
     void setUp() override {
         ServiceContextMongoDTest::setUp();
         _opCtx = cc().makeOperationContext();
@@ -183,6 +184,7 @@ private:
         ServiceContextMongoDTest::tearDown();
     }
 
+private:
     ServiceContext::UniqueOperationContext _opCtx;
     StorageInterfaceImpl _storage;
     std::unique_ptr<ReplicationConsistencyMarkersMock> _consistencyMarkers;
@@ -758,6 +760,95 @@ TEST_F(OplogTruncationTest, TruncationStatsUpdatedOncePerMarkerTruncated) {
     ASSERT_GTE(timeTruncatingPerMarker[2], startingTimeTruncating + 2 * kMicrosPerMarker);
     ASSERT_GTE(oplog_truncation::getTotalTimeTruncatingMicros(),
                startingTimeTruncating + 3 * kMicrosPerMarker);
+}
+
+// Applying a 'truncateRange' entry is reported separately from truncating the oplog.
+TEST_F(OplogTruncationTest, AppliedTruncationStatsAreSeparateFromTruncationStats) {
+    const auto startingTruncateCount = oplog_truncation::getTruncateCount();
+    const auto startingTimeTruncating = oplog_truncation::getTotalTimeTruncatingMicros();
+    const auto startingAppliedCount = oplog_truncation::getAppliedTruncateCount();
+    const auto startingTimeApplying = oplog_truncation::getTotalTimeApplyingTruncateMicros();
+
+    oplog_truncation::recordAppliedTruncationStats(Microseconds(7), 1);
+    ASSERT_EQ(oplog_truncation::getAppliedTruncateCount(), startingAppliedCount + 1);
+    ASSERT_EQ(oplog_truncation::getTotalTimeApplyingTruncateMicros(), startingTimeApplying + 7);
+    ASSERT_EQ(oplog_truncation::getTruncateCount(), startingTruncateCount);
+    ASSERT_EQ(oplog_truncation::getTotalTimeTruncatingMicros(), startingTimeTruncating);
+
+    oplog_truncation::recordTruncationStats(Microseconds(5), 1);
+    ASSERT_EQ(oplog_truncation::getTruncateCount(), startingTruncateCount + 1);
+    ASSERT_EQ(oplog_truncation::getTotalTimeTruncatingMicros(), startingTimeTruncating + 5);
+    ASSERT_EQ(oplog_truncation::getAppliedTruncateCount(), startingAppliedCount + 1);
+    ASSERT_EQ(oplog_truncation::getTotalTimeApplyingTruncateMicros(), startingTimeApplying + 7);
+}
+
+// Uses a mock tick source that advances on every read, so each timed step records a known minimum
+// duration however fast the storage engine call is.
+class OplogTruncationMockTickSourceTest : public OplogTruncationTest {
+protected:
+    static constexpr Microseconds kAdvancePerRead{1};
+
+    Options makeServiceContextOptions() override {
+        return Options{}.useMockTickSource<Microseconds>(true);
+    }
+
+    void setUp() override {
+        OplogTruncationTest::setUp();
+        auto* tickSource =
+            dynamic_cast<TickSourceMock<Microseconds>*>(getServiceContext()->getTickSource());
+        ASSERT(tickSource);
+        tickSource->setAdvanceOnRead(kAdvancePerRead);
+    }
+};
+
+TEST_F(OplogTruncationMockTickSourceTest, RangeTruncateRecordsStepTimes) {
+    auto opCtx = getOperationContext();
+    auto* rs = LocalOplogInfo::get(opCtx)->getRecordStore();
+
+    // The second record survives the truncate, so the earliest timestamp read finds it.
+    insertOplog(1, 100);
+    insertOplog(2, 100);
+
+    const auto startingRangeTruncate = oplog_truncation::getTotalTimeRangeTruncateMicros();
+    const auto startingEarliestTimestampRead =
+        oplog_truncation::getTotalTimeEarliestTimestampReadMicros();
+
+    {
+        WriteUnitOfWork wuow(opCtx);
+        ASSERT_OK(rs->rangeTruncate(
+            opCtx, *shard_role_details::getRecoveryUnit(opCtx), RecordId(), RecordId(1, 1)));
+        wuow.commit();
+    }
+
+    ASSERT_EQ(
+        Timestamp(1, 2),
+        rs->oplog()->getEarliestTimestamp(*shard_role_details::getRecoveryUnit(opCtx)).getValue());
+    ASSERT_GTE(oplog_truncation::getTotalTimeRangeTruncateMicros() - startingRangeTruncate,
+               durationCount<Microseconds>(kAdvancePerRead));
+    ASSERT_GTE(oplog_truncation::getTotalTimeEarliestTimestampReadMicros() -
+                   startingEarliestTimestampRead,
+               durationCount<Microseconds>(kAdvancePerRead));
+}
+
+TEST_F(OplogTruncationMockTickSourceTest, RangeTruncateRecordsTimeWhenItThrows) {
+    auto opCtx = getOperationContext();
+    auto* rs = LocalOplogInfo::get(opCtx)->getRecordStore();
+
+    insertOplog(1, 100);
+
+    const auto startingRangeTruncate = oplog_truncation::getTotalTimeRangeTruncateMicros();
+
+    {
+        WriteUnitOfWork wuow(opCtx);
+        FailPointEnableBlock fp("WTWriteConflictException");
+        auto& ru = *shard_role_details::getRecoveryUnit(opCtx);
+        ASSERT_THROWS_CODE(rs->rangeTruncate(opCtx, ru, RecordId(), RecordId(1, 1)),
+                           DBException,
+                           ErrorCodes::WriteConflict);
+    }
+
+    ASSERT_GTE(oplog_truncation::getTotalTimeRangeTruncateMicros() - startingRangeTruncate,
+               durationCount<Microseconds>(kAdvancePerRead));
 }
 
 // Shutting down the oplog cap maintainer thread clears the truncate markers while a truncation pass

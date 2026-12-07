@@ -93,6 +93,7 @@ mongo_cc_library(
         "//src/mongo/db/storage:container",
         "//src/mongo/db/storage:execution_context",
         "//src/mongo/db/storage:index_entry_comparison",
+        "//src/mongo/db/storage:oplog_truncation_stats",
         "//src/mongo/db/storage:prepare_conflict_tracker",
         "//src/mongo/db/storage:prepared_transactions_iterator",
         "//src/mongo/db/storage:record_store_base",

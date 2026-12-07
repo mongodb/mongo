@@ -126,6 +126,15 @@ public:
         builder.append("totalTimeTruncatingMicros",
                        oplog_truncation::getTotalTimeTruncatingMicros());
         builder.append("truncateCount", oplog_truncation::getTruncateCount());
+        builder.append("totalTimeApplyingTruncateMicros",
+                       oplog_truncation::getTotalTimeApplyingTruncateMicros());
+        builder.append("appliedTruncateCount", oplog_truncation::getAppliedTruncateCount());
+        // The storage engine's share of 'totalTimeTruncatingMicros' and
+        // 'totalTimeApplyingTruncateMicros'.
+        builder.append("totalTimeRangeTruncateMicros",
+                       oplog_truncation::getTotalTimeRangeTruncateMicros());
+        builder.append("totalTimeEarliestTimestampReadMicros",
+                       oplog_truncation::getTotalTimeEarliestTimestampReadMicros());
         builder.append("interruptCount", interruptCount.load());
 
         return builder.obj();

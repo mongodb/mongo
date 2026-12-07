@@ -22,6 +22,7 @@
 #include "mongo/db/storage/exceptions.h"
 #include "mongo/db/storage/execution_context.h"
 #include "mongo/db/storage/key_format.h"
+#include "mongo/db/storage/oplog_truncation_stats.h"
 #include "mongo/db/storage/record_data.h"
 #include "mongo/db/storage/record_store_write_conflict_fail_points.h"
 #include "mongo/db/storage/recovery_unit.h"
@@ -47,6 +48,7 @@
 #include "mongo/util/stacktrace.h"
 #include "mongo/util/str.h"
 #include "mongo/util/testing_proctor.h"
+#include "mongo/util/timer.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -1505,12 +1507,24 @@ Status WiredTigerRecordStore::Oplog::_rangeTruncate(OperationContext* opCtx,
     dassert(minRecordId.isNull() || cached.isNull() ||
             Timestamp(static_cast<uint64_t>(minRecordId.getLong())) <= cached);
 
-    auto status = WiredTigerRecordStore::_rangeTruncate(
-        opCtx, ru, minRecordId, maxRecordId, hintDataSizeIncrement, hintNumRecordsIncrement);
+    auto* tickSource = opCtx->getServiceContext()->getTickSource();
+    auto status = [&] {
+        Timer timer(tickSource);
+        ON_BLOCK_EXIT(
+            [&] { oplog_truncation::recordRangeTruncateTime(Microseconds(timer.micros())); });
+        return WiredTigerRecordStore::_rangeTruncate(
+            opCtx, ru, minRecordId, maxRecordId, hintDataSizeIncrement, hintNumRecordsIncrement);
+    }();
     if (status.isOK()) {
         // Oplog truncation passes either a null lower bound or the node's own oldest record, so
         // the oldest one left is the first record past the range we removed.
-        auto swTs = _readEarliestTimestamp(ru, maxRecordId);
+        auto swTs = [&] {
+            Timer timer(tickSource);
+            ON_BLOCK_EXIT([&] {
+                oplog_truncation::recordEarliestTimestampReadTime(Microseconds(timer.micros()));
+            });
+            return _readEarliestTimestamp(ru, maxRecordId);
+        }();
         if (swTs.isOK()) {
             ru.onCommit(
                 [this, ts = swTs.getValue()](OperationContext*, boost::optional<Timestamp>) {

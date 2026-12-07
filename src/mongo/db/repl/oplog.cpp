@@ -109,6 +109,7 @@
 #include "mongo/db/storage/ident.h"
 #include "mongo/db/storage/key_string/key_string.h"
 #include "mongo/db/storage/kv/kv_engine.h"
+#include "mongo/db/storage/oplog_truncation_stats.h"
 #include "mongo/db/storage/record_data.h"
 #include "mongo/db/storage/recovery_unit.h"
 #include "mongo/db/storage/sorted_data_interface.h"
@@ -138,6 +139,7 @@
 #include "mongo/util/static_immortal.h"
 #include "mongo/util/str.h"
 #include "mongo/util/string_map.h"
+#include "mongo/util/timer.h"
 #include "mongo/util/version/releases.h"
 
 #include <algorithm>
@@ -1408,6 +1410,16 @@ const StringMap<ApplyOpMetadata> kOpsMap = {
                                                      SerializationContext::stateDefault());
 
           const auto truncateRangeEntry = TruncateRangeOplogEntry::parse(cmd);
+
+          // Time spent on a failed apply is still included.
+          Timer timer;
+          bool applied = false;
+          ScopeGuard recordStatsGuard([&] {
+              if (ns.isOplog()) {
+                  oplog_truncation::recordAppliedTruncationStats(Microseconds(timer.micros()),
+                                                                 applied ? 1 : 0);
+              }
+          });
           writeConflictRetryWithLimit(opCtx, "applyOps_truncateRange", ns, [&] {
               const auto coll =
                   acquireCollection(opCtx,
@@ -1438,6 +1450,7 @@ const StringMap<ApplyOpMetadata> kOpsMap = {
                                                  shouldValidateRecordIdRange);
               wuow.commit();
           });
+          applied = true;
           return Status::OK();
       },
       {ErrorCodes::NamespaceNotFound}}},
