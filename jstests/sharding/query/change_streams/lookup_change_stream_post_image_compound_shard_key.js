@@ -4,6 +4,7 @@
 //   requires_majority_read_concern,
 //   uses_change_streams,
 // ]
+import {ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 const st = new ShardingTest({
@@ -17,6 +18,8 @@ const st = new ShardingTest({
 
 const mongosDB = st.s0.getDB(jsTestName());
 const mongosColl = mongosDB["coll"];
+const cst = new ChangeStreamTest(mongosDB);
+const collNs = {db: mongosDB.getName(), coll: mongosColl.getName()};
 
 assert.commandWorked(mongosDB.dropDatabase());
 
@@ -48,8 +51,14 @@ assert.commandWorked(
     }),
 );
 
-const changeStreamSingleColl = mongosColl.watch([], {fullDocument: "updateLookup"});
-const changeStreamWholeDb = mongosDB.watch([], {fullDocument: "updateLookup"});
+const changeStreamSingleColl = cst.startWatchingChanges({
+    collection: mongosColl,
+    pipeline: [{$changeStream: {fullDocument: "updateLookup"}}],
+});
+const changeStreamWholeDb = cst.startWatchingChanges({
+    collection: 1,
+    pipeline: [{$changeStream: {fullDocument: "updateLookup"}}],
+});
 
 const nDocs = 6;
 const bValues = ["one", "two", "three", "four", "five", "six"];
@@ -67,22 +76,28 @@ for (let id = 0; id < nDocs; ++id) {
 }
 
 [changeStreamSingleColl, changeStreamWholeDb].forEach(function (changeStream) {
-    jsTestLog(`Testing updateLookup on namespace ${changeStream._ns}`);
+    jsTestLog(`Testing updateLookup on namespace ${changeStream.ns}`);
+    // The writes may be delivered interleaved across shards (and, under the transactions
+    // passthrough, per-shard in transaction-commit blocks), so match the events unordered.
+    const expectedChanges = [];
     for (let id = 0; id < nDocs; ++id) {
-        assert.soon(() => changeStream.hasNext());
-        let next = changeStream.next();
-        assert.eq(next.operationType, "insert");
-        assert.eq(next.documentKey, Object.merge(shardKeyFromId(id), {_id: id}));
-
-        assert.soon(() => changeStream.hasNext());
-        next = changeStream.next();
-        assert.eq(next.operationType, "update");
-        assert.eq(next.documentKey, Object.merge(shardKeyFromId(id), {_id: id}));
-        assert.docEq(
-            Object.merge(shardKeyFromId(id), {_id: id, updatedCount: 1}),
-            next.fullDocument,
-        );
+        expectedChanges.push({
+            documentKey: Object.merge(shardKeyFromId(id), {_id: id}),
+            fullDocument: Object.merge({_id: id}, shardKeyFromId(id)),
+            ns: collNs,
+            operationType: "insert",
+        });
+        expectedChanges.push({
+            documentKey: Object.merge(shardKeyFromId(id), {_id: id}),
+            fullDocument: Object.merge(shardKeyFromId(id), {_id: id, updatedCount: 1}),
+            ns: collNs,
+            operationType: "update",
+        });
     }
+    cst.assertNextChangesEqualUnordered({
+        cursor: changeStream,
+        expectedChanges: expectedChanges,
+    });
 });
 
 // Test that the change stream can still see the updated post image, even if a chunk is
@@ -102,17 +117,22 @@ assert.commandWorked(
 );
 
 [changeStreamSingleColl, changeStreamWholeDb].forEach(function (changeStream) {
-    jsTestLog(`Testing updateLookup after moveChunk on namespace ${changeStream._ns}`);
+    jsTestLog(`Testing updateLookup after moveChunk on namespace ${changeStream.ns}`);
+    // The writes may be delivered interleaved across shards (and, under the transactions
+    // passthrough, per-shard in transaction-commit blocks), so match the events unordered.
+    const expectedChanges = [];
     for (let id = 0; id < nDocs; ++id) {
-        assert.soon(() => changeStream.hasNext());
-        let next = changeStream.next();
-        assert.eq(next.operationType, "update");
-        assert.eq(next.documentKey, Object.merge(shardKeyFromId(id), {_id: id}));
-        assert.docEq(
-            Object.merge(shardKeyFromId(id), {_id: id, updatedCount: 2}),
-            next.fullDocument,
-        );
+        expectedChanges.push({
+            documentKey: Object.merge(shardKeyFromId(id), {_id: id}),
+            fullDocument: Object.merge(shardKeyFromId(id), {_id: id, updatedCount: 2}),
+            ns: collNs,
+            operationType: "update",
+        });
     }
+    cst.assertNextChangesEqualUnordered({
+        cursor: changeStream,
+        expectedChanges: expectedChanges,
+    });
 });
 
 st.stop();

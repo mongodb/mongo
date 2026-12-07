@@ -40,13 +40,16 @@ executor:
         TestData:
           networkErrorAndTxnOverrideConfig:
             wrapCRUDinTransactions: true
-      # Enable the transactions passthrough.
+      # Enable the transactions passthrough, the server-side endOfTransaction event filter, and
+      # implicit stamping of showEndOfTransaction: "required" (imported last so it wraps every
+      # other override).
       eval: >-
         await import("jstests/libs/override_methods/enable_sessions.js");
         await import("jstests/libs/override_methods/txn_passthrough_cmd_massage.js");
         await import("jstests/libs/override_methods/network_error_and_txn_override.js");
         await import("jstests/libs/override_methods/query/implicit_filter_eot_changestreams.js");
         await import("jstests/libs/override_methods/implicitly_shard_accessed_collections.js");
+        await import("jstests/libs/override_methods/query/implicit_show_end_of_transaction.js");
       # Set longer host discovery time to handle change stream resumable errors.
       setShellParameter: defaultFindReplicaSetHostTimeoutMS=120000
   hooks:
@@ -67,10 +70,20 @@ executor:
       bind_ip_all: ""
       set_parameters:
         enableTestCommands: 1
+        # mongos validates the showEndOfTransaction $changeStream option, so it needs the
+        # synthesis feature flag enabled as well.
+        featureFlagEndOfTransactionChangeEventSynthesis: true
+        # mongos also reads allowEndOfTransaction: the routed getMore layer kills
+        # streams that requested endOfTransaction events when the parameter is off.
+        allowEndOfTransaction: true
     mongod_options:
       bind_ip_all: ""
       set_parameters:
         enableTestCommands: 1
+        # End-of-transaction change stream support: synthesize endOfTransaction change events
+        # for multi-statement transactions and allow streams that request them.
+        featureFlagEndOfTransactionChangeEventSynthesis: true
+        allowEndOfTransaction: true
         writePeriodicNoops: 1
         periodicNoopIntervalSecs: 1
     num_shards: 2

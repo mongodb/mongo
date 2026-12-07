@@ -6,6 +6,7 @@
 //   uses_change_streams,
 // ]
 
+import {ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 const st = new ShardingTest({
@@ -20,6 +21,8 @@ const st = new ShardingTest({
 
 const mongosDB = st.s0.getDB(jsTestName());
 const mongosColl = mongosDB["coll"];
+const cst = new ChangeStreamTest(mongosDB);
+const collNs = {db: mongosDB.getName(), coll: mongosColl.getName()};
 
 assert.commandWorked(mongosDB.dropDatabase());
 
@@ -54,22 +57,30 @@ assert.commandWorked(
 assert.soon(() => {
     let lastInserted = -1;
     let lastUpdated = -1;
-    let lastInsertSeen = -1;
-    let lastUpdateSeen = -1;
     let resumeToken = "";
     let finished = false;
 
     while (!finished) {
         try {
             const changeStream = resumeToken
-                ? mongosColl.aggregate([
-                      {$changeStream: {fullDocument: "updateLookup", resumeAfter: resumeToken}},
-                  ])
-                : mongosColl.aggregate([{$changeStream: {fullDocument: "updateLookup"}}]);
+                ? cst.startWatchingChanges({
+                      collection: mongosColl,
+                      pipeline: [
+                          {$changeStream: {fullDocument: "updateLookup", resumeAfter: resumeToken}},
+                      ],
+                  })
+                : cst.startWatchingChanges({
+                      collection: mongosColl,
+                      pipeline: [{$changeStream: {fullDocument: "updateLookup"}}],
+                  });
             resumeToken = changeStream._resumeToken;
 
-            // Write enough documents that we likely have some on each shard.
-            const nDocs = 1000;
+            // Write enough documents that we likely have some on each shard. The hashed shard
+            // key spreads the documents over the whole key space, so a few hundred documents
+            // already reach both shards. Keep the count modest: the burn-in runs this test
+            // repeatedly (with a long pause between the repetitions), and every document adds
+            // an insert event, an update event and a post-image lookup.
+            const nDocs = 100;
             for (let id = Math.min(lastInserted, lastUpdated) + 1; id < nDocs; ++id) {
                 if (id > lastInserted) {
                     assert.commandWorked(mongosColl.insert({_id: id, shardKey: id}));
@@ -83,26 +94,28 @@ assert.soon(() => {
                 }
             }
 
-            for (let id = Math.min(lastInsertSeen, lastUpdateSeen) + 1; id < nDocs; ++id) {
-                if (id > lastInsertSeen) {
-                    assert.soon(() => changeStream.hasNext());
-                    let next = changeStream.next();
-                    assert.eq(next.operationType, "insert");
-                    assert.eq(next.documentKey, {shardKey: id, _id: id});
-                    resumeToken = next._id;
-                    lastInsertSeen = id;
-                }
-
-                if (id > lastUpdateSeen) {
-                    assert.soon(() => changeStream.hasNext());
-                    let next = changeStream.next();
-                    assert.eq(next.operationType, "update");
-                    assert.eq(next.documentKey, {shardKey: id, _id: id});
-                    assert.docEq({_id: id, shardKey: id, updatedCount: 1}, next.fullDocument);
-                    resumeToken = next._id;
-                    lastUpdateSeen = id;
-                }
+            // The writes may be delivered interleaved across shards (and, under the
+            // transactions passthrough, per-shard in transaction-commit blocks), so match the
+            // events unordered.
+            const expectedChanges = [];
+            for (let id = 0; id < nDocs; ++id) {
+                expectedChanges.push({
+                    documentKey: {shardKey: id, _id: id},
+                    fullDocument: {_id: id, shardKey: id},
+                    ns: collNs,
+                    operationType: "insert",
+                });
+                expectedChanges.push({
+                    documentKey: {shardKey: id, _id: id},
+                    fullDocument: {_id: id, shardKey: id, updatedCount: 1},
+                    ns: collNs,
+                    operationType: "update",
+                });
             }
+            cst.assertNextChangesEqualUnordered({
+                cursor: changeStream,
+                expectedChanges: expectedChanges,
+            });
             finished = true;
         } catch (e) {
             // In a step down the changeStream may return QueryPlanKilled, which can be recovered

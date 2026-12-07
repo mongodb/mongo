@@ -143,6 +143,7 @@ export const OverrideHelpers = (function () {
             makeIsAggregationWithFirstStage("$listLocalSessions"),
         isAggregationWithOutOrMergeStage: isAggregationWithOutOrMergeStage,
         isAggregationWithCurrentOpStage: makeIsAggregationWithFirstStage("$currentOp"),
+        isAggregationWithIndexStatsStage: makeIsAggregationWithFirstStage("$indexStats"),
         isAggregationWithChangeStreamStage: makeIsAggregationWithFirstStage("$changeStream"),
         isAggregationWithPlanCacheStatsStage: makeIsAggregationWithFirstStage("$planCacheStats"),
         isAggregationWithInternalListCollections: makeIsAggregationWithFirstStage(

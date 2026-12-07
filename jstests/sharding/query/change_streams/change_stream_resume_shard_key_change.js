@@ -6,7 +6,10 @@
 //   uses_change_streams,
 // ]
 
-import {ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
+import {
+    assertChangeStreamEventsEqUnordered,
+    ChangeStreamTest,
+} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 const dbName = "testDB";
@@ -70,27 +73,37 @@ assert.commandWorked(coll.insert(docs[2]));
 // event following the resume points we wish to test.
 assert.commandWorked(coll.insert(docs[3]));
 
-const verifyChanges = (cursor, startingIndex) => {
-    const changes = cst.getNextChanges(cursor, docs.length - startingIndex);
-    assert.docEq(
-        docs.slice(startingIndex),
-        changes.map((x) => x.fullDocument),
-    );
-    assert.docEq(
-        docKeys.slice(startingIndex),
-        changes.map((x) => x.documentKey),
-    );
+const verifyChanges = (cursor, expectedChanges) => {
+    const changes = cst.getNextChanges(cursor, expectedChanges.length);
+    // On a sharded cluster, cross-shard event order may not match client issue order, so compare
+    // as a multiset. Each (fullDocument, documentKey) pair must match as a unit.
+    assertChangeStreamEventsEqUnordered(changes, expectedChanges, (actual, expected) => ({
+        fullDocument: actual.fullDocument,
+        documentKey: actual.documentKey,
+    }));
     return changes;
 };
 
 // Verify that we can resume from each change point.
-const changes = verifyChanges(csCursor, 0);
-changes.forEach((change, i) => {
+const initialEvents = verifyChanges(
+    csCursor,
+    docs.map((doc, i) => ({fullDocument: doc, documentKey: docKeys[i]})),
+);
+initialEvents.forEach((change, i) => {
     const resumeCursor = cst.startWatchingChanges({
         pipeline: [{$changeStream: {resumeAfter: change._id}}],
         collection: collName,
     });
-    verifyChanges(resumeCursor, i + 1);
+    // The expected suffix comes from the events as they were actually delivered
+    // (initialEvents), not from the client-issue-ordered `docs` array, since cross-shard
+    // event order may not match issue order.
+    verifyChanges(
+        resumeCursor,
+        initialEvents.slice(i + 1).map((event) => ({
+            fullDocument: event.fullDocument,
+            documentKey: event.documentKey,
+        })),
+    );
 });
 
 cst.cleanUp();

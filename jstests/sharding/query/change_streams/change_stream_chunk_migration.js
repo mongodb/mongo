@@ -1,10 +1,11 @@
-// Tests that change stream returns the stream of results continuously and in the right order when
-// it's migrating a chunk to a new shard.
+// Tests that a change stream returns the stream of results continuously, without any gaps or
+// 'retryNeeded' entries, while chunks are being migrated to a new shard.
 // @tags: [
 //   requires_majority_read_concern,
 //   uses_change_streams,
 // ]
 // TODO WT-3864: Re-enable test for LSM once transaction visibility bug in LSM is resolved.
+import {ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
@@ -34,9 +35,21 @@ assert.commandWorked(
     mongos.adminCommand({enableSharding: mongosDB.getName(), primaryShard: st.shard0.shardName}),
 );
 
+const cst = new ChangeStreamTest(mongosDB);
+const ns = {db: mongosDB.getName(), coll: mongosColl.getName()};
+const insertEvent = (id) => ({
+    operationType: "insert",
+    ns,
+    documentKey: {_id: id},
+    fullDocument: {_id: id},
+});
+
 // Open a change stream cursor before the collection is sharded.
-const changeStream = mongosColl.aggregate([{$changeStream: {}}]);
-assert(!changeStream.hasNext(), "Do not expect any results yet");
+const changeStream = cst.startWatchingChanges({
+    pipeline: [{$changeStream: {}}],
+    collection: mongosColl,
+});
+cst.assertNoChange(changeStream);
 
 jsTestLog("Sharding collection");
 // Once we have a cursor, actually shard the collection.
@@ -61,12 +74,10 @@ assert.commandWorked(
     }),
 );
 
-for (let id of [0, 20]) {
-    assert.soon(() => changeStream.hasNext());
-    let next = changeStream.next();
-    assert.eq(next.operationType, "insert");
-    assert.eq(next.documentKey, {_id: id});
-}
+cst.assertNextChangesEqualUnordered({
+    cursor: changeStream,
+    expectedChanges: [insertEvent(0), insertEvent(20)],
+});
 
 // Insert into both the chunks.
 assert.commandWorked(mongosColl.insert({_id: 1}, {writeConcern: {w: "majority"}}));
@@ -91,14 +102,19 @@ assert.commandWorked(mongosColl.insert({_id: 2}, {writeConcern: {w: "majority"}}
 assert.commandWorked(mongosColl.insert({_id: 22}, {writeConcern: {w: "majority"}}));
 
 // Make sure we can see all the inserts, without any 'retryNeeded' entries.
-for (let nextExpectedId of [1, 21, -2, 2, 22]) {
-    assert.soon(() => changeStream.hasNext());
-    let item = changeStream.next();
-    assert.eq(item.documentKey, {_id: nextExpectedId});
-}
+cst.assertNextChangesEqualUnordered({
+    cursor: changeStream,
+    expectedChanges: [
+        insertEvent(1),
+        insertEvent(21),
+        insertEvent(-2),
+        insertEvent(2),
+        insertEvent(22),
+    ],
+});
 
 // Make sure we're at the end of the stream.
-assert(!changeStream.hasNext());
+cst.assertNoChange(changeStream);
 
 // Test that migrating the last chunk to shard 1 (meaning all chunks are now on the same shard)
 // will not invalidate the change stream.
@@ -125,10 +141,17 @@ assert.commandWorked(mongosColl.insert({_id: 4}, {writeConcern: {w: "majority"}}
 assert.commandWorked(mongosColl.insert({_id: 24}, {writeConcern: {w: "majority"}}));
 
 // Make sure we can see all the inserts, without any 'retryNeeded' entries.
-for (let nextExpectedId of [-3, 3, 23, -4, 4, 24]) {
-    assert.soon(() => changeStream.hasNext());
-    assert.eq(changeStream.next().documentKey, {_id: nextExpectedId});
-}
+cst.assertNextChangesEqualUnordered({
+    cursor: changeStream,
+    expectedChanges: [
+        insertEvent(-3),
+        insertEvent(3),
+        insertEvent(23),
+        insertEvent(-4),
+        insertEvent(4),
+        insertEvent(24),
+    ],
+});
 
 // Now test that adding a new shard and migrating a chunk to it will continue to
 // return the correct results.
@@ -143,10 +166,10 @@ assert.commandWorked(mongosColl.insert({_id: -5}, {writeConcern: {w: "majority"}
 assert.commandWorked(mongosColl.insert({_id: 5}, {writeConcern: {w: "majority"}}));
 assert.commandWorked(mongosColl.insert({_id: 25}, {writeConcern: {w: "majority"}}));
 
-for (let nextExpectedId of [-5, 5, 25]) {
-    assert.soon(() => changeStream.hasNext());
-    assert.eq(changeStream.next().documentKey, {_id: nextExpectedId});
-}
+cst.assertNextChangesEqualUnordered({
+    cursor: changeStream,
+    expectedChanges: [insertEvent(-5), insertEvent(5), insertEvent(25)],
+});
 
 assert.commandWorked(mongosColl.insert({_id: 16}, {writeConcern: {w: "majority"}}));
 
@@ -165,11 +188,11 @@ assert.commandWorked(mongosColl.insert({_id: -6}, {writeConcern: {w: "majority"}
 assert.commandWorked(mongosColl.insert({_id: 6}, {writeConcern: {w: "majority"}}));
 assert.commandWorked(mongosColl.insert({_id: 26}, {writeConcern: {w: "majority"}}));
 
-for (let nextExpectedId of [16, -6, 6, 26]) {
-    assert.soon(() => changeStream.hasNext());
-    assert.eq(changeStream.next().documentKey, {_id: nextExpectedId});
-}
-assert(!changeStream.hasNext());
+cst.assertNextChangesEqualUnordered({
+    cursor: changeStream,
+    expectedChanges: [insertEvent(16), insertEvent(-6), insertEvent(6), insertEvent(26)],
+});
+cst.assertNoChange(changeStream);
 
 st.stop();
 newShard.stopSet();

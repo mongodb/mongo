@@ -7,16 +7,15 @@
 //   uses_change_streams,
 // ]
 import {assertErrorCode} from "jstests/aggregation/extras/utils.js";
-import {
-    assertChangeStreamEventEq,
-    canonicalizeEventForTesting,
-} from "jstests/libs/query/change_stream_util.js";
+import {ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {PersistenceProviderUtil} from "jstests/libs/server-rss/persistence_provider_util.js";
+import {assertDropCollection} from "jstests/libs/collection_drop_recreate.js";
 
 function runTest(collName, shardKey) {
     const st = new ShardingTest({
         shards: 2,
+        config: 1,
         rs: {
             nodes: 1,
             // Intentionally disable the periodic no-op writer in order to allow the test have
@@ -91,97 +90,110 @@ function runTest(collName, shardKey) {
         return Object.assign(obj, optExtraFields);
     }
 
-    jsTestLog("Testing change streams with shard key " + shardKey);
-    // Shard the test collection and split it into 2 chunks:
+    const ns = {db: mongosDB.getName(), coll: mongosColl.getName()};
+
+    const cst = new ChangeStreamTest(mongosDB);
+
+    const insertEvent = (value, optExtraFields) => {
+        const doc = makeShardKeyDocument(value, optExtraFields);
+        return {documentKey: doc, fullDocument: doc, ns, operationType: "insert"};
+    };
+
+    const updateEvent = (value) => ({
+        operationType: "update",
+        ns,
+        documentKey: makeShardKeyDocument(value),
+        updateDescription: {updatedFields: {b: 2}, removedFields: [], truncatedArrays: []},
+    });
+
+    // Shards the test collection and splits it into 2 chunks:
     //  [MinKey, 0) - shard0, [0, MaxKey) - shard1
-    st.shardColl(
-        mongosColl,
-        makeShardKey(1) /* shard key */,
-        makeShardKey(0) /* split at */,
-        makeShardKey(1) /* move to shard 1 */,
-    );
+    const shardCollection = () =>
+        st.shardColl(
+            mongosColl,
+            makeShardKey(1) /* shard key */,
+            makeShardKey(0) /* split at */,
+            makeShardKey(1) /* move to shard 1 */,
+        );
+
+    const dropEvent = {operationType: "drop", ns};
+    const invalidateEvent = {operationType: "invalidate"};
+
+    const assertDropThenInvalidate = (cursor) =>
+        cst.assertNextChangesEqual({
+            cursor,
+            expectedChanges: [dropEvent, invalidateEvent],
+            expectInvalidate: true,
+        });
+
+    const insert = (value, optExtraFields) =>
+        assert.commandWorked(mongosColl.insert(makeShardKeyDocument(value, optExtraFields)));
+
+    // Inserts with majority write concern, so that the write is known to be replicated even though
+    // the replica sets have only one node.
+    const insertMajority = (value, optExtraFields) =>
+        assert.commandWorked(
+            mongosColl.insert(makeShardKeyDocument(value, optExtraFields), {
+                writeConcern: {w: "majority"},
+            }),
+        );
+
+    jsTest.log.info("Testing change streams with shard key " + shardKey);
+    shardCollection();
 
     // Write a document to each chunk.
-    assert.commandWorked(mongosColl.insert(makeShardKeyDocument(-1)));
-    assert.commandWorked(mongosColl.insert(makeShardKeyDocument(1)));
+    insert(-1);
+    insert(1);
 
-    let changeStream = mongosColl.aggregate([{$changeStream: {}}]);
-
-    // Test that a change stream can see inserts on shard 0.
-    assert.commandWorked(mongosColl.insert(makeShardKeyDocument(1000)));
-    assert.commandWorked(mongosColl.insert(makeShardKeyDocument(-1000)));
-
-    assert.soon(() => changeStream.hasNext(), "expected to be able to see the first insert");
-    assertChangeStreamEventEq(changeStream.next(), {
-        documentKey: makeShardKeyDocument(1000),
-        fullDocument: makeShardKeyDocument(1000),
-        ns: {db: mongosDB.getName(), coll: mongosColl.getName()},
-        operationType: "insert",
+    let cursor = cst.startWatchingChanges({
+        pipeline: [{$changeStream: {}}],
+        collection: mongosColl,
     });
+
+    // Test that all changes are eventually visible on the stream. Under the transaction override
+    // consecutive writes may be grouped into a single transaction and delivered atomically, so the
+    // events are compared as a multiset rather than in issue order.
+    insert(1000);
+    insert(-1000);
+
+    // Extra ping over the admin db to ensure we flush the pending txn.
+    assert.commandWorked(mongosDB.adminCommand({ping: 1}));
 
     // Because the periodic noop writer is disabled, do another write to shard 0 in order to
     // advance that shard's clock and enabling the stream to return the earlier write to shard 1
-    assert.commandWorked(mongosColl.insert(makeShardKeyDocument(1001)));
-
-    assert.soon(() => changeStream.hasNext(), "expected to be able to see the second insert");
-    assertChangeStreamEventEq(changeStream.next(), {
-        documentKey: makeShardKeyDocument(-1000),
-        fullDocument: makeShardKeyDocument(-1000),
-        ns: {db: mongosDB.getName(), coll: mongosColl.getName()},
-        operationType: "insert",
+    insert(1001);
+    cst.assertNextChangesEqualUnordered({
+        cursor,
+        expectedChanges: [insertEvent(1000), insertEvent(-1000)],
     });
 
     // Test that all changes are eventually visible due to the periodic noop writer.
-    assert.commandWorked(
-        st.rs0.getPrimary().adminCommand({setParameter: 1, writePeriodicNoops: true}),
-    );
-    assert.commandWorked(
-        st.rs1.getPrimary().adminCommand({setParameter: 1, writePeriodicNoops: true}),
-    );
+    for (const rs of [st.rs0, st.rs1]) {
+        assert.commandWorked(
+            rs.getPrimary().adminCommand({setParameter: 1, writePeriodicNoops: true}),
+        );
+    }
 
-    assert.soon(() => changeStream.hasNext());
-    assertChangeStreamEventEq(changeStream.next(), {
-        documentKey: makeShardKeyDocument(1001),
-        fullDocument: makeShardKeyDocument(1001),
-        ns: {db: mongosDB.getName(), coll: mongosColl.getName()},
-        operationType: "insert",
+    cst.assertNextChangesEqual({cursor, expectedChanges: [insertEvent(1001)]});
+    cst.cleanUp();
+
+    jsTest.log.info("Testing multi-update change streams with shard key " + shardKey);
+    insert(10, {a: 0, b: 0});
+    insert(-10, {a: 0, b: 0});
+    cursor = cst.startWatchingChanges({
+        pipeline: [{$changeStream: {}}],
+        collection: mongosColl,
     });
-    changeStream.close();
-
-    jsTestLog("Testing multi-update change streams with shard key " + shardKey);
-    assert.commandWorked(mongosColl.insert(makeShardKeyDocument(10, {a: 0, b: 0})));
-    assert.commandWorked(mongosColl.insert(makeShardKeyDocument(-10, {a: 0, b: 0})));
-    changeStream = mongosColl.aggregate([{$changeStream: {}}]);
 
     assert.commandWorked(mongosColl.update({a: 0}, {$set: {b: 2}}, {multi: true}));
 
-    const expectedEvent1 = {
-        operationType: "update",
-        ns: {db: mongosDB.getName(), coll: mongosColl.getName()},
-        documentKey: makeShardKeyDocument(-10),
-        updateDescription: {updatedFields: {b: 2}, removedFields: [], truncatedArrays: []},
-    };
-
-    const expectedEvent2 = {
-        operationType: "update",
-        ns: {db: mongosDB.getName(), coll: mongosColl.getName()},
-        documentKey: makeShardKeyDocument(10),
-        updateDescription: {updatedFields: {b: 2}, removedFields: [], truncatedArrays: []},
-    };
-
     // The multi-update events can be observed in any order, depending on the clusterTime at which
     // they are written on each shard.
-    const expectedEvents = [expectedEvent1, expectedEvent2];
-
-    const actualEvents = [];
-    for (let expectedEvent of expectedEvents) {
-        assert.soon(() => changeStream.hasNext());
-        const actualEvent = changeStream.next();
-        actualEvents.push(canonicalizeEventForTesting(actualEvent, expectedEvent));
-    }
-    changeStream.close();
-
-    assert.sameMembers(actualEvents, expectedEvents);
+    cst.assertNextChangesEqualUnordered({
+        cursor,
+        expectedChanges: [updateEvent(-10), updateEvent(10)],
+    });
+    cst.cleanUp();
 
     // Test that it is legal to open a change stream, even if the
     // 'internalQueryProhibitMergingOnMongos' parameter is set.
@@ -198,92 +210,68 @@ function runTest(collName, shardKey) {
     // We awaited the replication of the first write, so the change stream shouldn't return it.
     // Use { w: "majority" } to deal with journaling correctly, even though we only have one
     // node.
-    assert.commandWorked(
-        mongosColl.insert(makeShardKeyDocument(0, {a: 1}), {writeConcern: {w: "majority"}}),
-    );
+    insertMajority(0, {a: 1});
 
-    changeStream = mongosColl.aggregate([{$changeStream: {}}]);
-    assert(!changeStream.hasNext());
+    cursor = cst.startWatchingChanges({
+        pipeline: [{$changeStream: {}}],
+        collection: mongosColl,
+    });
+    cst.assertNoChange(cursor);
 
     // Drop the collection and test that we return a "drop" followed by an "invalidate" entry
     // and close the cursor.
-    jsTestLog(
+    jsTest.log.info(
         "Testing getMore command closes cursor for invalidate entries with shard key" + shardKey,
     );
-    mongosColl.drop();
-    assert.soon(() => changeStream.hasNext());
-    assert.eq(changeStream.next().operationType, "drop");
-    assert.soon(() => changeStream.hasNext());
-    assert.eq(changeStream.next().operationType, "invalidate");
-    assert(!changeStream.hasNext());
-    assert(changeStream.isExhausted());
+    assertDropCollection(mongosDB, collName);
+    assertDropThenInvalidate(cursor);
 
-    jsTestLog(
+    jsTest.log.info(
         "Testing aggregate command closes cursor for invalidate entries with shard key" + shardKey,
     );
-    // Shard the test collection and split it into 2 chunks:
-    //  [MinKey, 0) - shard0, [0, MaxKey) - shard1
-    st.shardColl(
-        mongosColl,
-        makeShardKey(1) /* shard key */,
-        makeShardKey(0) /* split at */,
-        makeShardKey(1) /* move to shard 1 */,
-    );
+    shardCollection();
 
     // Write one document to each chunk.
-    assert.commandWorked(
-        mongosColl.insert(makeShardKeyDocument(-1), {writeConcern: {w: "majority"}}),
-    );
-    assert.commandWorked(
-        mongosColl.insert(makeShardKeyDocument(1), {writeConcern: {w: "majority"}}),
-    );
+    insertMajority(-1);
+    insertMajority(1);
 
-    changeStream = mongosColl.aggregate([{$changeStream: {}}]);
-    assert(!changeStream.hasNext());
-
-    // Store a valid resume token before dropping the collection, to be used later in the test
-    assert.commandWorked(
-        mongosColl.insert(makeShardKeyDocument(-2), {writeConcern: {w: "majority"}}),
-    );
-    assert.commandWorked(
-        mongosColl.insert(makeShardKeyDocument(2), {writeConcern: {w: "majority"}}),
-    );
-
-    assert.soon(() => changeStream.hasNext());
-    const resumeToken = changeStream.next()._id;
-
-    mongosColl.drop();
-
-    assert.soon(() => changeStream.hasNext());
-    assertChangeStreamEventEq(changeStream.next(), {
-        documentKey: makeShardKeyDocument(2),
-        fullDocument: makeShardKeyDocument(2),
-        ns: {db: mongosDB.getName(), coll: mongosColl.getName()},
-        operationType: "insert",
+    cursor = cst.startWatchingChanges({
+        pipeline: [{$changeStream: {}}],
+        collection: mongosColl,
     });
+    cst.assertNoChange(cursor);
 
-    assert.soon(() => changeStream.hasNext());
-    assert.eq(changeStream.next().operationType, "drop");
+    // Store a valid resume token before dropping the collection, to be used later in the test.
+    // The two inserts land on different shards, so they may be observed in any order.
+    insertMajority(-2);
+    insertMajority(2);
 
-    assert.soon(() => changeStream.hasNext());
-    assert.eq(changeStream.next().operationType, "invalidate");
-
-    // With an explicit collation, test that we can resume from before the collection drop
-    changeStream = mongosColl.watch([], {resumeAfter: resumeToken, collation: {locale: "simple"}});
-
-    assert.soon(() => changeStream.hasNext());
-    assertChangeStreamEventEq(changeStream.next(), {
-        documentKey: makeShardKeyDocument(2),
-        fullDocument: makeShardKeyDocument(2),
-        ns: {db: mongosDB.getName(), coll: mongosColl.getName()},
-        operationType: "insert",
+    const resumeEvents = cst.assertNextChangesEqualUnordered({
+        cursor,
+        expectedChanges: [insertEvent(-2), insertEvent(2)],
     });
+    const resumeToken = resumeEvents[0]._id;
+    // Resuming from the first observed event, the other insert is the only remaining insert event
+    // the resumed streams will see before the drop.
+    const remainingValue = resumeEvents[0].documentKey._id === -2 ? 2 : -2;
 
-    assert.soon(() => changeStream.hasNext());
-    assert.eq(changeStream.next().operationType, "drop");
+    assertDropCollection(mongosDB, collName);
 
-    assert.soon(() => changeStream.hasNext());
-    assert.eq(changeStream.next().operationType, "invalidate");
+    // The original cursor already observed both inserts above, so only the drop and the
+    // invalidate entries are left.
+    assertDropThenInvalidate(cursor);
+
+    // With an explicit collation, test that we can resume from before the collection drop.
+    cursor = cst.startWatchingChanges({
+        pipeline: [{$changeStream: {resumeAfter: resumeToken}}],
+        collection: mongosColl,
+        aggregateOptions: {collation: {locale: "simple"}},
+    });
+    cst.assertNextChangesEqual({
+        cursor,
+        expectedChanges: [insertEvent(remainingValue), dropEvent, invalidateEvent],
+        expectInvalidate: true,
+    });
 
     // Test that we can resume from before the collection drop without an explicit collation.
     assert.commandWorked(

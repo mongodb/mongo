@@ -4,6 +4,7 @@
 //   requires_majority_read_concern,
 //   uses_change_streams,
 // ]
+import {ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 const st = new ShardingTest({
@@ -17,6 +18,8 @@ const st = new ShardingTest({
 
 const mongosDB = st.s0.getDB(jsTestName());
 const mongosColl = mongosDB["coll"];
+const cst = new ChangeStreamTest(mongosDB);
+const collNs = {db: mongosDB.getName(), coll: mongosColl.getName()};
 
 assert.commandWorked(mongosDB.dropDatabase());
 
@@ -46,7 +49,10 @@ assert.commandWorked(
 assert.commandWorked(mongosColl.insert({_id: -1}));
 assert.commandWorked(mongosColl.insert({_id: 1}));
 
-const changeStream = mongosColl.aggregate([{$changeStream: {fullDocument: "updateLookup"}}]);
+const changeStream = cst.startWatchingChanges({
+    collection: mongosColl,
+    pipeline: [{$changeStream: {fullDocument: "updateLookup"}}],
+});
 
 // Do some writes.
 assert.commandWorked(mongosColl.insert({_id: 1000}));
@@ -54,21 +60,33 @@ assert.commandWorked(mongosColl.insert({_id: -1000}));
 assert.commandWorked(mongosColl.update({_id: 1000}, {$set: {updatedCount: 1}}));
 assert.commandWorked(mongosColl.update({_id: -1000}, {$set: {updatedCount: 1}}));
 
-for (let nextId of [1000, -1000]) {
-    assert.soon(() => changeStream.hasNext());
-    let next = changeStream.next();
-    assert.eq(next.operationType, "insert");
-    assert.eq(next.documentKey, {_id: nextId});
-}
-
-for (let nextId of [1000, -1000]) {
-    assert.soon(() => changeStream.hasNext());
-    let next = changeStream.next();
-    assert.eq(next.operationType, "update");
-    // Only the "_id" field is present in next.documentKey because the shard key is the _id.
-    assert.eq(next.documentKey, {_id: nextId});
-    assert.docEq({_id: nextId, updatedCount: 1}, next.fullDocument);
-}
+// The writes may be delivered interleaved across shards (and, under the transactions
+// passthrough, per-shard in transaction-commit blocks), so match the events unordered.
+// Only the "_id" field is present in documentKey because the shard key is the _id.
+cst.assertNextChangesEqualUnordered({
+    cursor: changeStream,
+    expectedChanges: [
+        {documentKey: {_id: 1000}, fullDocument: {_id: 1000}, ns: collNs, operationType: "insert"},
+        {
+            documentKey: {_id: -1000},
+            fullDocument: {_id: -1000},
+            ns: collNs,
+            operationType: "insert",
+        },
+        {
+            documentKey: {_id: 1000},
+            fullDocument: {_id: 1000, updatedCount: 1},
+            ns: collNs,
+            operationType: "update",
+        },
+        {
+            documentKey: {_id: -1000},
+            fullDocument: {_id: -1000, updatedCount: 1},
+            ns: collNs,
+            operationType: "update",
+        },
+    ],
+});
 
 // Test that the change stream can still see the updated post image, even if a chunk is
 // migrated.
@@ -85,12 +103,22 @@ assert.commandWorked(
     }),
 );
 
-for (let nextId of [1000, -1000]) {
-    assert.soon(() => changeStream.hasNext());
-    let next = changeStream.next();
-    assert.eq(next.operationType, "update");
-    assert.eq(next.documentKey, {_id: nextId});
-    assert.docEq({_id: nextId, updatedCount: 2}, next.fullDocument);
-}
+cst.assertNextChangesEqualUnordered({
+    cursor: changeStream,
+    expectedChanges: [
+        {
+            documentKey: {_id: 1000},
+            fullDocument: {_id: 1000, updatedCount: 2},
+            ns: collNs,
+            operationType: "update",
+        },
+        {
+            documentKey: {_id: -1000},
+            fullDocument: {_id: -1000, updatedCount: 2},
+            ns: collNs,
+            operationType: "update",
+        },
+    ],
+});
 
 st.stop();

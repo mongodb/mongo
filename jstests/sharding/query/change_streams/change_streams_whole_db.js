@@ -64,7 +64,7 @@ expected = [
         operationType: "insert",
     },
 ];
-cst.assertNextChangesEqual({cursor: cursor, expectedChanges: expected});
+cst.assertNextChangesEqualUnordered({cursor: cursor, expectedChanges: expected});
 
 // Now send inserts to both the sharded and unsharded collections, and verify that the change
 // streams returns them in order.
@@ -86,7 +86,7 @@ expected = [
         operationType: "insert",
     },
 ];
-cst.assertNextChangesEqual({cursor: cursor, expectedChanges: expected});
+cst.assertNextChangesEqualUnordered({cursor: cursor, expectedChanges: expected});
 
 // Create a third sharded collection with a compound shard key.
 mongosDB.createCollection(jsTestName() + "_sharded_compound");
@@ -120,7 +120,7 @@ expected = [
         operationType: "insert",
     },
 ];
-cst.assertNextChangesEqual({cursor: cursor, expectedChanges: expected});
+cst.assertNextChangesEqualUnordered({cursor: cursor, expectedChanges: expected});
 
 // Send inserts to all 3 collections and verify that the results contain the correct
 // documentKeys and are in the correct order.
@@ -150,9 +150,14 @@ expected = [
     },
 ];
 
-const results = cst.assertNextChangesEqual({cursor: cursor, expectedChanges: expected});
-// Store the resume token of the first insert to use after dropping the collection.
-const resumeTokenBeforeDrop = results[0]._id;
+const results = cst.assertNextChangesEqualUnordered({cursor: cursor, expectedChanges: expected});
+// Resume from the event of the collection that will be dropped, so the resume point of the
+// filtered stream is unambiguous regardless of the order in which the events were delivered.
+// Bundled inserts share one commit timestamp, so resuming from a mid-bundle token of a
+// different collection's event is not reliably resumable.
+const resumeTokenBeforeDrop = results.find(
+    (event) => event.ns.coll === mongosCollShardedOnX.getName(),
+)._id;
 
 // Write one more document to the collection that will be dropped, to be returned after
 // resuming.

@@ -8,15 +8,17 @@
 //   uses_change_streams,
 // ]
 // Create a cluster with only 1 shard.
+import {withChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 const st = new ShardingTest({
     shards: 1,
+    config: 1,
     rs: {nodes: 1, setParameter: {periodicNoopIntervalSecs: 1, writePeriodicNoops: true}},
 });
 
 const mongosDB = st.s0.getDB(jsTestName());
-const mongosColl = mongosDB[jsTestName()];
+const mongosColl = mongosDB["test"];
 
 // Enable sharding, shard on _id, and insert a test document which will be updated later.
 assert.commandWorked(mongosDB.adminCommand({enableSharding: mongosDB.getName()}));
@@ -33,20 +35,28 @@ assert.neq(explainPlan.splitPipeline, null);
 assert.eq(explainPlan.mergeType, st.getMergeType(mongosDB));
 
 // Open a $changeStream on the collection with 'updateLookup' and update the test doc.
-const stream = mongosColl.watch([], {fullDocument: "updateLookup"});
-const wholeDbStream = mongosDB.watch([], {fullDocument: "updateLookup"});
+withChangeStreamTest(mongosDB, function (cst) {
+    const stream = cst.startWatchingChanges({
+        pipeline: [{$changeStream: {fullDocument: "updateLookup"}}],
+        collection: mongosColl,
+    });
 
-mongosColl.update({_id: 1}, {$set: {updated: true}});
+    assert.commandWorked(mongosColl.update({_id: 1}, {$set: {updated: true}}));
 
-// Verify that the document is successfully retrieved from the single-collection and whole-db
-// change streams.
-assert.soon(() => stream.hasNext());
-assert.docEq({_id: 1, updated: true}, stream.next().fullDocument);
-
-assert.soon(() => wholeDbStream.hasNext());
-assert.docEq({_id: 1, updated: true}, wholeDbStream.next().fullDocument);
-
-stream.close();
-wholeDbStream.close();
+    cst.assertNextChangesEqual({
+        cursor: stream,
+        expectedChanges: [
+            {
+                operationType: "update",
+                fullDocument: {_id: 1, updated: true},
+                ns: {
+                    db: "change_stream_lookup_single_shard_cluster",
+                    coll: "test",
+                },
+                documentKey: {_id: 1},
+            },
+        ],
+    });
+});
 
 st.stop();

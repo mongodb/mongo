@@ -12,32 +12,34 @@ selector:
 
     # Parallel Shell - we do not signal the override to end a txn when a parallel shell closes.
     - jstests/change_streams/only_wake_getmore_for_relevant_changes.js
+
+    # TODO: SERVER-139098 re-enable this test.
+    - jstests/change_streams/change_stream_metrics_currentop.js
   exclude_with_any_tags:
-    ##
-    # The next tags correspond to the special errors thrown by the
-    # set_read_and_write_concerns.js override when it refuses to replace the readConcern or
-    # writeConcern of a particular command. Above each tag are the message(s) that cause the tag
-    # to be warranted.
-    ##
-    # "Cowardly refusing to override write concern of command: ..."
+    # These tests would fail with "Cowardly refusing to override write concern of command: ..."
     - assumes_write_concern_unchanged
-    # These tests make assumptions about change stream results that are no longer true once
-    # operations get bundled into transactions.
-    - change_stream_does_not_expect_txns
+    # Not relevant for whole-cluster change streams.
+    - do_not_run_in_whole_cluster_passthrough
     # No need to use a passthrough to add transactions to a test that already has its own
     # transactions.
     - uses_transactions
+    # These tests make assumptions about change stream results that are no longer true once operations
+    # get bundled into transactions.
+    - change_stream_does_not_expect_txns
+    # Exclude any that assume sharding is disabled
+    - assumes_against_mongod_not_mongos
+    # The 'showEndOfTransaction' option is only supported for v2 change stream readers.
+    - assumes_change_streams_v1
     # The passthrough filters out endOfTransaction events, so tests that explicitly assert on
     # them cannot run here.
     - uses_end_of_transaction_events
-    # The 'showEndOfTransaction' option is only supported for v2 change stream readers.
-    - assumes_change_streams_v1
 
 executor:
   archive:
     hooks:
       - CheckReplDBHash
       - CheckReplOplogs
+      - CheckMetadataConsistencyInBackground
       - ValidateCollections
   config:
     shell_options:
@@ -45,10 +47,11 @@ executor:
         TestData:
           networkErrorAndTxnOverrideConfig:
             wrapCRUDinTransactions: true
-      # Enable the transactions passthrough, the server-side endOfTransaction event filter, and
-      # implicit stamping of showEndOfTransaction: "required". The stamping override is imported
-      # last so it wraps every other override.
+      # Enable whole-cluster upconversion, the transactions passthrough, the server-side
+      # endOfTransaction event filter, and implicit stamping of showEndOfTransaction: "required"
+      # (imported last so it wraps every other override).
       eval: >-
+        await import("jstests/libs/override_methods/query/implicit_whole_cluster_changestreams.js");
         await import("jstests/libs/override_methods/enable_sessions.js");
         await import("jstests/libs/override_methods/txn_passthrough_cmd_massage.js");
         await import("jstests/libs/override_methods/network_error_and_txn_override.js");
@@ -62,12 +65,26 @@ executor:
     # validating the entire contents of the collection.
     - class: CheckReplOplogs
     - class: CheckReplDBHash
+    - class: CheckMetadataConsistencyInBackground
     - class: RunQueryStats
     - class: ValidateCollections
+    - class: CheckOrphansDeleted
     - class: CleanEveryN
       n: 20
   fixture:
-    class: ReplicaSetFixture
+    class: ShardedClusterFixture
+    # Use two shards to make sure we will only talk to the primary shard for the database and will
+    # not delay changes to wait for notifications or a clock advancement from other shards.
+    num_shards: 2
+    num_mongos: 3
+    mongos_options:
+      bind_ip_all: ""
+      set_parameters:
+        enableTestCommands: 1
+        # mongos also reads allowEndOfTransaction: the routed getMore layer kills
+        # streams that requested endOfTransaction events when the parameter is off.
+        featureFlagEndOfTransactionChangeEventSynthesis: true
+        allowEndOfTransaction: true
     mongod_options:
       bind_ip_all: ""
       set_parameters:
@@ -76,4 +93,5 @@ executor:
         # for unprepared multi-statement transactions and allow streams that request them.
         featureFlagEndOfTransactionChangeEventSynthesis: true
         allowEndOfTransaction: true
-    num_nodes: 1
+        periodicNoopIntervalSecs: 1
+        writePeriodicNoops: true

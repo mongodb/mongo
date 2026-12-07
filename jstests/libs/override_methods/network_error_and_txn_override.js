@@ -271,6 +271,10 @@ function isNested() {
 let txnOptions = {
     stmtId: new NumberInt(0),
     txnNumber: new NumberLong(-1),
+    // Sharded transactions commit via a two-phase protocol: once the distributed commit has
+    // started, every statement response carries a recoveryToken and any commit attempt must
+    // replay the latest one for the mongos to recover the in-flight decision.
+    recoveryToken: undefined,
 };
 
 // Array to hold pairs of (dbName, cmdObj) that will be iterated over when retrying an entire
@@ -566,6 +570,9 @@ function commitTransaction(conn, lsid, txnNumber) {
     // as needed.
     const res = assert.commandWorked(conn.adminCommand(cmdObj));
 
+    // The transaction is fully committed; the recovery token is no longer meaningful.
+    delete txnOptions.recoveryToken;
+
     // We've successfully committed the transaction, so we can forget the ops we've successfully
     // run.
     clearOpsList();
@@ -601,6 +608,8 @@ function startNewTransaction(conn, cmdObj) {
     // Bump the txnNumber and reset the stmtId.
     txnOptions.txnNumber = new NumberLong(txnOptions.txnNumber + 1);
     txnOptions.stmtId = new NumberInt(1);
+    // A recovery token is only meaningful for the transaction that captured it.
+    txnOptions.recoveryToken = undefined;
 
     // Used to communicate the txnNumber to unittests.
     TestData.currentTxnOverrideTxnNumber = txnOptions.txnNumber;
@@ -1149,6 +1158,14 @@ function txnRetryOverrideBody(conn, dbName, cmdName, cmdObj, lsid, clientFunctio
 
     // ==== Retry Loop ====
     for (let retry of retryTracker) {
+        if (ops.length === 0) {
+            // The recorded ops were cleared after the failure (txnRunCommandOverride drops
+            // them and aborts the transaction when returning an error to the test). There is
+            // nothing left to replay, so retrying the whole transaction cannot make progress.
+            retryFailureReason = `Nothing to replay: the recorded ops were cleared`;
+            break;
+        }
+
         // Track the new transaction state.
         const retriedTxnNumber = startNewTransaction(conn, {"ignored object": 1});
 
@@ -1218,6 +1235,16 @@ function txnRunCommandOverride(conn, dbName, cmdName, cmdObj, clientFunction, ma
     const lsid = cmdObj.lsid;
     const passthrough = () => {
         try {
+            // Retry layers re-issue the same command object, which may predate the capture of
+            // the transaction's recovery token. Inject the latest token into every commit
+            // attempt so the mongos can recover the in-flight distributed commit decision.
+            if (
+                cmdName === "commitTransaction" &&
+                txnOptions.recoveryToken !== undefined &&
+                cmdObj.recoveryToken === undefined
+            ) {
+                cmdObj.recoveryToken = txnOptions.recoveryToken;
+            }
             // This request isn't eligible for transaction level retries,
             // so pass it down to the next override directly.
             const res = clientFunction.apply(conn, makeFuncArgs(cmdObj));
@@ -1228,9 +1255,21 @@ function txnRunCommandOverride(conn, dbName, cmdName, cmdObj, clientFunction, ma
                     `res: ${tojsononeline(res)}, cmdName: ${cmdName} cmd: ${tojsononeline(cmdObj)}`,
                 );
             }
+            // A sharded transaction that has started its two-phase distributed commit is in a
+            // recovering state: EVERY statement response (not just commit responses) carries a
+            // recoveryToken, and any subsequent commit attempt must replay the latest one,
+            // otherwise the mongos cannot recover the commit decision.
+            if (res.recoveryToken !== undefined) {
+                txnOptions.recoveryToken = res.recoveryToken;
+            }
             // Record non-transaction agg cursor IDs so subsequent getMores for this cursor
-            // can also avoid being forced into an ongoing transaction.
-            if (isSuccess(res) && TxnUtil.commandIsNonTxnAggregation(cmdName, cmdObj)) {
+            // can also avoid being forced into an ongoing transaction. Explained aggregates
+            // have no cursor in their response.
+            if (
+                isSuccess(res) &&
+                TxnUtil.commandIsNonTxnAggregation(cmdName, cmdObj) &&
+                res.cursor
+            ) {
                 nonTxnAggCursorSet[res.cursor.id] = true;
             }
             return res;
@@ -1303,7 +1342,31 @@ function txnRunCommandOverride(conn, dbName, cmdName, cmdObj, clientFunction, ma
                 `res: ${tojsononeline(res)}, cmd: ${tojsononeline(cmdObj)}`,
             );
             clearOpsList();
-            abortTransaction(conn, lsid, txnOptions.txnNumber);
+            if (cmdName === "commitTransaction" && txnOptions.recoveryToken !== undefined) {
+                // Only a FAILED COMMIT that already started the two-phase distributed decision
+                // is recoverable, and only by committing again with the recovery token; aborting
+                // cannot resolve an in-doubt commit. A failed test statement must always abort,
+                // even though its response carries a recovery token (the mongos attaches one to
+                // every in-transaction response after the first write).
+                logMsgFull(
+                    "Resolving recovering commit",
+                    `Committing transaction ${txnOptions.txnNumber} with recovery token`,
+                );
+                // The retry attaches the recovery token to the command, and the response of
+                // the resolved commit is the result of the transaction.
+                res = commitTransaction(conn, lsid, txnOptions.txnNumber);
+            } else {
+                try {
+                    abortTransaction(conn, lsid, txnOptions.txnNumber);
+                } catch (e) {
+                    // Best effort: the abort's failure must not mask the original error
+                    // returned to the test.
+                    logMsgFull(
+                        "Cleanup abort failed; ignoring",
+                        `cmdName: ${cmdName}, error: ${tojsononeline(e)}`,
+                    );
+                }
+            }
         }
 
         return res;

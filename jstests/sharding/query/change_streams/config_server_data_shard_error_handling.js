@@ -10,6 +10,8 @@
  *  requires_fcv_83,
  *  requires_fcv_90,
  *  requires_persistence,
+ *  # The test explicitly asserts EOT events.
+ *  uses_end_of_transaction_events,
  *  assumes_stable_shard_list,
  * ]
  */

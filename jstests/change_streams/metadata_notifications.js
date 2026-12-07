@@ -1,8 +1,9 @@
 // Tests of $changeStream notifications for metadata operations, written as independent test
 // cases: each test sets up its own collection and captures its own resume tokens.
-// Do not run in whole-cluster passthrough since one test assumes that the change stream will be
-// invalidated by a database drop.
+// Do not run in whole-db or whole-cluster passthroughs since one test assumes that the change
+// stream will be invalidated by a database drop.
 // @tags: [
+//   do_not_run_in_whole_db_passthrough,
 //   do_not_run_in_whole_cluster_passthrough,
 //   requires_fcv_63,
 // ]

@@ -562,6 +562,10 @@ function MultiRouterMongo(uri, encryptedDBClientCallback, apiParameters) {
         return Mongo.prototype.startSession.call(this, options);
     };
 
+    this.watch = function (pipeline, options) {
+        return Mongo.prototype.watch.call(this, pipeline, options);
+    };
+
     this._getDefaultSession = function () {
         return Mongo.prototype._getDefaultSession.apply(this);
     };

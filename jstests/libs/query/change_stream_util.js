@@ -1572,6 +1572,7 @@ export function ChangeStreamTest(_db, options) {
             0,
             cursor.nextBatch.length,
             () => "Cursor had changes: " + tojsonMaybeTruncate(cursor),
+            {cursor},
         );
         return cursor;
     };

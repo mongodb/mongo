@@ -40,7 +40,10 @@ export var TxnUtil = (function () {
             OverrideHelpers.isAggregationWithListCatalog(cmdName, cmdObj) ||
             OverrideHelpers.isAggregationWithListClusterCatalog(cmdName, cmdObj) ||
             OverrideHelpers.isAggregationWithInternalListCollections(cmdName, cmdObj) ||
-            OverrideHelpers.isAggregationWithQuerySettings(cmdName, cmdObj)
+            OverrideHelpers.isAggregationWithQuerySettings(cmdName, cmdObj) ||
+            // $indexStats cannot run inside a multi-document transaction; this exemption lets
+            // infrastructure like the cluster-wide index consistency check run unwrapped.
+            OverrideHelpers.isAggregationWithIndexStatsStage(cmdName, cmdObj)
         );
     }
 

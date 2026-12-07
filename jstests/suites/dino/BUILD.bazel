@@ -157,6 +157,101 @@ resmoke_suite_test(
 )
 
 resmoke_suite_test(
+    name = "change_streams_multi_stmt_txn_whole_cluster_mongos_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/change_streams_multi_stmt_txn_whole_cluster_mongos_passthrough.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_multi_stmt_txn_whole_cluster_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/change_streams_multi_stmt_txn_whole_cluster_passthrough.yml",
+    shard_count = 5,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_multi_stmt_txn_whole_cluster_sharded_collections_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/change_streams_multi_stmt_txn_whole_cluster_sharded_collections_passthrough.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_multi_stmt_txn_whole_db_mongos_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/change_streams_multi_stmt_txn_whole_db_mongos_passthrough.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_multi_stmt_txn_whole_db_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/change_streams_multi_stmt_txn_whole_db_passthrough.yml",
+    shard_count = 5,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "release_critical",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "change_streams_multi_stmt_txn_whole_db_sharded_collections_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/change_streams_multi_stmt_txn_whole_db_sharded_collections_passthrough.yml",
+    shard_count = 3,
+    tags = [
+        "change_streams",
+        "ci-default",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
     name = "change_streams_per_shard_cursor_passthrough",
     config = "//buildscripts/resmokeconfig:suites/change_streams_per_shard_cursor_passthrough.yml",
     shard_count = 2,
@@ -327,6 +422,54 @@ resmoke_suite_test(
         "change_streams",
         "ci-default",
         "release_critical",
+        "sharding",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "sharding_change_streams_multi_stmt_txn_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/sharding_change_streams_multi_stmt_txn_passthrough.yml",
+    shard_count = 9,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "sharding",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "sharding_change_streams_multi_stmt_txn_whole_cluster_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/sharding_change_streams_multi_stmt_txn_whole_cluster_passthrough.yml",
+    shard_count = 9,
+    tags = [
+        "change_streams",
+        "ci-default",
+        "sharding",
+    ],
+    deps = [
+        "//src/mongo/db:mongod",
+        "//src/mongo/s:mongos",
+        "//src/mongo/shell:mongo",
+    ],
+)
+
+resmoke_suite_test(
+    name = "sharding_change_streams_multi_stmt_txn_whole_db_passthrough",
+    config = "//buildscripts/resmokeconfig:suites/sharding_change_streams_multi_stmt_txn_whole_db_passthrough.yml",
+    shard_count = 9,
+    tags = [
+        "change_streams",
+        "ci-default",
         "sharding",
     ],
     deps = [
@@ -1241,54 +1384,6 @@ resmoke_suite_test(
 resmoke_suite_test(
     name = "change_streams_operation_response_passthrough",
     config = "//buildscripts/resmokeconfig:suites/change_streams_operation_response_passthrough.yml",
-    shard_count = 5,
-    tags = [
-        "change_streams",
-        "ci-default",
-        "release_critical",
-    ],
-    deps = [
-        "//src/mongo/db:mongod",
-        "//src/mongo/s:mongos",
-        "//src/mongo/shell:mongo",
-    ],
-)
-
-resmoke_suite_test(
-    name = "change_streams_eot_passthrough",
-    config = "//buildscripts/resmokeconfig:suites/change_streams_eot_passthrough.yml",
-    shard_count = 5,
-    tags = [
-        "change_streams",
-        "ci-default",
-        "release_critical",
-    ],
-    deps = [
-        "//src/mongo/db:mongod",
-        "//src/mongo/s:mongos",
-        "//src/mongo/shell:mongo",
-    ],
-)
-
-resmoke_suite_test(
-    name = "change_streams_eot_whole_cluster_passthrough",
-    config = "//buildscripts/resmokeconfig:suites/change_streams_eot_whole_cluster_passthrough.yml",
-    shard_count = 5,
-    tags = [
-        "change_streams",
-        "ci-default",
-        "release_critical",
-    ],
-    deps = [
-        "//src/mongo/db:mongod",
-        "//src/mongo/s:mongos",
-        "//src/mongo/shell:mongo",
-    ],
-)
-
-resmoke_suite_test(
-    name = "change_streams_eot_whole_db_passthrough",
-    config = "//buildscripts/resmokeconfig:suites/change_streams_eot_whole_db_passthrough.yml",
     shard_count = 5,
     tags = [
         "change_streams",
