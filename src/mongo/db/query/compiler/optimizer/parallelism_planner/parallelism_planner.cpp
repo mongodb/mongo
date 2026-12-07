@@ -61,7 +61,7 @@ ParallelPlanReason shouldParallelize(const CanonicalQuery& cq,
     // Query settings index hints may do so too (e.g. allowedIndexes: [{$natural: 1}]), so stay
     // serial whenever any were applied.
     if (requestsNaturalOrder(cq) || querySettingsApplied) {
-        return ParallelPlanReason::kRequestedNaturalOrder;
+        return ParallelPlanReason::kRequiresNaturalOrder;
     }
 
     // A singleBatch query returns at most one batch, so it does not benefit from parallel workers.
@@ -78,7 +78,7 @@ ParallelPlanReason shouldParallelize(const CanonicalQuery& cq,
     // A capped collection returns documents in insertion order without a sort, which a parallel
     // plan would not preserve.
     if (mainCollection->isCapped()) {
-        return ParallelPlanReason::kRequestedNaturalOrder;
+        return ParallelPlanReason::kRequiresNaturalOrder;
     }
     if (!knobs.isBypassParallelGatesEnabled() &&
         mainCollection->dataSize(cq.getExpCtx()->getOperationContext()) <

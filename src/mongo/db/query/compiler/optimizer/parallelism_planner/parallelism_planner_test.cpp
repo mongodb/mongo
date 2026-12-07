@@ -432,17 +432,17 @@ TEST_F(ParallelPlannerTest, RecordsWhenAccessPathIsNotParallelEligible) {
 TEST_F(ParallelPlannerTest, RecordsWhenQuerySettingsAreApplied) {
     auto enabled = defaultPQConfig();
     querySettingsApplied = true;
-    assertSerialPlan(*addParallelPlan(collScanSolution()), Reason::kRequestedNaturalOrder);
+    assertSerialPlan(*addParallelPlan(collScanSolution()), Reason::kRequiresNaturalOrder);
 }
 
 TEST_F(ParallelPlannerTest, RecordsWhenNaturalOrderIsRequested) {
     auto enabled = defaultPQConfig();
     assertSerialPlan(*addParallelPlan(collScanSolution(),
                                       [](auto& find) { find.setHint(BSON("$natural" << 1)); }),
-                     Reason::kRequestedNaturalOrder);
+                     Reason::kRequiresNaturalOrder);
     assertSerialPlan(*addParallelPlan(collScanSolution(),
                                       [](auto& find) { find.setSort(BSON("$natural" << 1)); }),
-                     Reason::kRequestedNaturalOrder);
+                     Reason::kRequiresNaturalOrder);
 }
 
 TEST_F(ParallelPlannerTest, RecordsWhenSingleBatchIsRequested) {
@@ -457,7 +457,7 @@ TEST_F(ParallelPlannerTest, RecordsWhenTheCollectionIsCapped) {
     // plan would not preserve.
     auto enabled = defaultPQConfig();
     assertSerialPlan(*addParallelPlan(collScanSolution(), nullptr, kCappedNss),
-                     Reason::kRequestedNaturalOrder);
+                     Reason::kRequiresNaturalOrder);
 }
 
 TEST_F(ParallelPlannerTest, ReplacingTheRootClearsTheDeclineReason) {
