@@ -1,4 +1,15 @@
 load("@rules_python//python:defs.bzl", "py_binary")
+load(":weaver_exec_test.bzl", "weaver_exec_test_suite")
+
+weaver_exec_test_suite(name = "weaver_exec_test")
+
+genrule(
+    name = "weaver_exec_test_genrule",
+    outs = ["weaver_version.txt"],
+    cmd = "$(location @weaver_binary//:weaver) --version > $@",
+    tags = ["manual"],
+    tools = ["@weaver_binary//:weaver"],
+)
 
 py_binary(
     name = "generate_spans",

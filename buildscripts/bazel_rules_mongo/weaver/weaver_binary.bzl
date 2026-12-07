@@ -11,7 +11,7 @@ https://github.com/mongodb-forks/Weaver (see its scripts/build_weaver_binaries.s
 """
 
 load("//utils:downloads.bzl", "retry_download_and_extract")
-load("//utils:platforms_normalize.bzl", "ARCH_NORMALIZE_MAP", "OS_NORMALIZE_MAP")
+load("//utils:platforms_normalize.bzl", "ARCH_TO_PLATFORM_MAP", "OS_TO_PLATFORM_MAP")
 
 URLS_MAP = {
     "linux_aarch64": {
@@ -51,39 +51,16 @@ URLS_MAP = {
     },
 }
 
-def _weaver_binary_download(ctx):
-    """
-    Downloads the weaver binary for the host platform, and the Linux one for cross actions.
-
-    The binary for the host is exposed as `:weaver`. A Windows host also builds through Linux
-    containers (the windows_cross execution platform), where the genrule must run a Linux
-    binary, so `:weaver_posix` is the x86_64 Linux binary there and the host binary elsewhere.
-    The generator script picks whichever matches the OS it runs on.
-    """
-    os_constraint = OS_NORMALIZE_MAP[ctx.os.name]
-    arch_constraint = ARCH_NORMALIZE_MAP[ctx.os.arch]
-    host = URLS_MAP["{os}_{arch}".format(os = os_constraint, arch = arch_constraint)]
+def _weaver_platform_binary_download(ctx):
+    platform = URLS_MAP[ctx.attr.platform]
 
     ctx.report_progress("downloading weaver binary")
     retry_download_and_extract(
         ctx = ctx,
         tries = 5,
-        url = host["url"],
-        sha256 = host["sha"],
+        url = platform["url"],
+        sha256 = platform["sha"],
     )
-    host_binary = host["binary"]
-
-    posix_binary = host_binary
-    if os_constraint == "windows":
-        posix = URLS_MAP["linux_x86_64"]
-        retry_download_and_extract(
-            ctx = ctx,
-            tries = 5,
-            url = posix["url"],
-            sha256 = posix["sha"],
-            output = "posix",
-        )
-        posix_binary = "posix/" + posix["binary"]
 
     # Expose the binaries under the same labels on every platform: the Windows binary is
     # `weaver.exe`, so a bare exports_files() would define a different target there.
@@ -93,25 +70,55 @@ def _weaver_binary_download(ctx):
 package(default_visibility = ["//visibility:public"])
 filegroup(
     name = "weaver",
-    srcs = ["{host}"],
+    srcs = ["{binary}"],
 )
-filegroup(
-    name = "weaver_posix",
-    srcs = ["{posix}"],
-)
-""".format(host = host_binary, posix = posix_binary),
+""".format(binary = platform["binary"]),
     )
 
-    return None
+weaver_platform_binary_repository = repository_rule(
+    implementation = _weaver_platform_binary_download,
+    attrs = {"platform": attr.string(mandatory = True)},
+)
+
+def _weaver_binary_hub(ctx):
+    """Exposes `:weaver` for the execution platform, which differs from the host in cross builds.
+    Tools build in the exec configuration, so the select() matches the execution platform."""
+    settings = []
+    branches = []
+    for platform in URLS_MAP:
+        os, arch = platform.split("_", 1)
+        settings.append("""
+config_setting(
+    name = "{platform}",
+    constraint_values = ["{os}", "{arch}"],
+)
+""".format(platform = platform, os = OS_TO_PLATFORM_MAP[os], arch = ARCH_TO_PLATFORM_MAP[arch]))
+        branches.append('        ":{platform}": "@weaver_binary_{platform}//:weaver",'.format(platform = platform))
+
+    ctx.file(
+        "BUILD.bazel",
+        """
+package(default_visibility = ["//visibility:public"])
+{settings}
+alias(
+    name = "weaver",
+    actual = select({{
+{branches}
+    }}, no_match_error = "No weaver binary for this execution platform"),
+)
+""".format(settings = "".join(settings), branches = "\n".join(branches)),
+    )
 
 weaver_binary_repository = repository_rule(
-    implementation = _weaver_binary_download,
+    implementation = _weaver_binary_hub,
     attrs = {},
 )
 
-def weaver_binary():
+def _weaver_binary_extension(ctx):
+    for platform in URLS_MAP:
+        weaver_platform_binary_repository(name = "weaver_binary_" + platform, platform = platform)
     weaver_binary_repository(name = "weaver_binary")
 
 weaver_binary_extension = module_extension(
-    implementation = lambda ctx: weaver_binary_repository(name = "weaver_binary"),
+    implementation = _weaver_binary_extension,
 )

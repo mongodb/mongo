@@ -849,10 +849,52 @@
     },
     "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_binary_extension": {
       "general": {
-        "bzlTransitiveDigest": "F9anzV5y8BObClVH6GETbEhysedQDY3eKf5UVdEYfkw=",
+        "bzlTransitiveDigest": "K/EcP0wcyLEdHgI3RNAEGMgErlFeg/eZvPcikJ3kLd8=",
         "usagesDigest": "wJDAwefWzQUIi8Pu7p5oBqgG34J9YHA6RwILS17TC08=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
+          "weaver_binary_linux_aarch64": {
+            "repoRuleId": "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_platform_binary_repository",
+            "attributes": {
+              "platform": "linux_aarch64"
+            }
+          },
+          "weaver_binary_linux_x86_64": {
+            "repoRuleId": "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_platform_binary_repository",
+            "attributes": {
+              "platform": "linux_x86_64"
+            }
+          },
+          "weaver_binary_linux_ppc64le": {
+            "repoRuleId": "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_platform_binary_repository",
+            "attributes": {
+              "platform": "linux_ppc64le"
+            }
+          },
+          "weaver_binary_linux_s390x": {
+            "repoRuleId": "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_platform_binary_repository",
+            "attributes": {
+              "platform": "linux_s390x"
+            }
+          },
+          "weaver_binary_macos_aarch64": {
+            "repoRuleId": "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_platform_binary_repository",
+            "attributes": {
+              "platform": "macos_aarch64"
+            }
+          },
+          "weaver_binary_macos_x86_64": {
+            "repoRuleId": "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_platform_binary_repository",
+            "attributes": {
+              "platform": "macos_x86_64"
+            }
+          },
+          "weaver_binary_windows_x86_64": {
+            "repoRuleId": "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_platform_binary_repository",
+            "attributes": {
+              "platform": "windows_x86_64"
+            }
+          },
           "weaver_binary": {
             "repoRuleId": "@@bazel_rules_mongo+//weaver:weaver_binary.bzl%weaver_binary_repository",
             "attributes": {}

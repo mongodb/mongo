@@ -13,6 +13,7 @@ module(
     version = "0.0.0",
 )
 
+bazel_dep(name = "platforms", version = "0.0.11")
 bazel_dep(name = "rules_pycross", version = "0.8.3")
 bazel_dep(name = "rules_python", version = "2.2.0")
 

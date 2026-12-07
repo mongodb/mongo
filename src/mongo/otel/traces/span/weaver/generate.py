@@ -14,14 +14,7 @@ def main():
         default=os.environ.get("WEAVER_BINARY_PATH"),
         help="Path to the Weaver binary; defaults to $WEAVER_BINARY_PATH",
     )
-    parser.add_argument(
-        "--weaver-posix",
-        help="Weaver binary to use when this script runs on a POSIX system. Windows builds run "
-        "their genrules in Linux containers, where the host (Windows) binary cannot execute.",
-    )
     args = parser.parse_args()
-    if os.name != "nt" and args.weaver_posix:
-        args.weaver = args.weaver_posix
     if not args.weaver:
         sys.exit("No Weaver binary: pass --weaver or set WEAVER_BINARY_PATH")
     if (
