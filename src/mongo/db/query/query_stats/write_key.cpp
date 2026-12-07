@@ -119,19 +119,20 @@ const auto& getBulkWriteOp(const BulkWriteCommandRequest& request, size_t opIdx)
     return request.getOps()[opIdx];
 }
 
-boost::optional<BSONObj> getBulkWriteHint(const BulkWriteCommandRequest& request, size_t opIdx) {
-    return visit(
-        OverloadedVisitor{
-            [](const BulkWriteInsertOp&) -> boost::optional<BSONObj> { return boost::none; },
-            [](const BulkWriteUpdateOp& op) -> boost::optional<BSONObj> { return op.getHint(); },
-            [](const BulkWriteDeleteOp& op) -> boost::optional<BSONObj> {
-                return op.getHint();
-            }},
-        getBulkWriteOp(request, opIdx));
-}
-
 bool isBulkWriteInsertOp(const BulkWriteCommandRequest& request, size_t opIdx) {
     return holds_alternative<BulkWriteInsertOp>(getBulkWriteOp(request, opIdx));
+}
+
+boost::optional<BSONObj> getBulkWriteHint(const BulkWriteCommandRequest& request, size_t opIdx) {
+    const auto& op = getBulkWriteOp(request, opIdx);
+    if (const auto* updateOp = get_if<BulkWriteUpdateOp>(&op)) {
+        return updateOp->getHint();
+    }
+    if (const auto* deleteOp = get_if<BulkWriteDeleteOp>(&op)) {
+        return deleteOp->getHint();
+    }
+    // Insert ops don't support hints.
+    return boost::none;
 }
 }  // namespace
 
