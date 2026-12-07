@@ -176,6 +176,13 @@ teams:
     slack_tags:
       - "<@U0V2RMB1N>" # judah.schvimer@mongodb.com - Director
       - "<@UCAV3DERW>" # jason.chan@mongodb.com
+  - name: "Replication"
+    slack_tags:
+      - "<@U0V2RMB1N>" # judah.schvimer@mongodb.com - Director
+      - "<!subteam^S0AK685U9TK>" # @rss-repl-triage - Leads + triagers
+    thresholds: # triage should route these elsewhere quickly (ie faster than the cooldown)
+      hot: 0
+      cold: 0
   - name: "Replication - Failover and Concerns"
     slack_tags:
       - "<@U0V2RMB1N>" # judah.schvimer@mongodb.com - Director
