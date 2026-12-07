@@ -17,6 +17,9 @@
  *   assumes_stable_shard_list,
  *   # Drops the default database, which would destroy data written by other tests.
  *   drops_default_database,
+ *   # The test relies on default bucket sizing, which the config fuzzer can shrink via
+ *   # timeseriesBucketMaxSize and timeseriesBucketMaxCount.
+ *   does_not_support_config_fuzzer,
  * ]
  */
 
