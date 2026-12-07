@@ -1,0 +1,37 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+global:
+    cpp_namespace: mongo
+    mod_visibility: private
+
+imports:
+    - "mongo/db/basic_types.idl"
+
+enums:
+    PersistedStatType:
+        description: Which persisted statistic a $persistedStats stage fetches.
+        type: string
+        values:
+            kSamples: "samples"
+            kFieldStats: "fieldStats"
+
+structs:
+    DocumentSourcePersistedStatsSpec:
+        description: Specification for a $persistedStats stage.
+        strict: true
+        query_shape_component: true
+        fields:
+            statType:
+                description: The type of persisted statistic to return.
+                type: PersistedStatType
+                default: kFieldStats
+                query_shape: parameter
+            targetedShard:
+                description:
+                    If set, only the shard with this name returns results.
+                    If unspecified, returns results from all shards.
+                    Required when statType is samples and run through mongos
+                type: string
+                optional: true
+                query_shape: anonymize

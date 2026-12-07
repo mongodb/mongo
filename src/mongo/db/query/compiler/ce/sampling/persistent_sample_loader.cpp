@@ -180,6 +180,35 @@ void keepNeededSubset(std::vector<BSONObj>& docs,
 
 }  // namespace
 
+StatusWith<std::vector<BSONObj>> loadRawPersistentSamplePages(OperationContext* opCtx,
+                                                              const NamespaceString& sourceNss) {
+    boost::optional<UUID> collectionUuid;
+    try {
+        const auto sourceColl = acquireCollectionMaybeLockFree(
+            opCtx,
+            CollectionAcquisitionRequest(sourceNss,
+                                         PlacementConcern::kPretendUnsharded,
+                                         repl::ReadConcernArgs::get(opCtx),
+                                         AcquisitionPrerequisites::kRead));
+        if (!sourceColl.exists()) {
+            return Status(ErrorCodes::NamespaceNotFound,
+                          str::stream()
+                              << "Collection " << sourceNss.toStringForErrorMsg() << " not found");
+        }
+        collectionUuid = sourceColl.uuid();
+    } catch (const DBException& ex) {
+        return ex.toStatus();
+    }
+    const auto sampleNss =
+        NamespaceStringUtil::deserialize(sourceNss.dbName(), kSamplesCollectionName);
+    const auto [minId, maxId] = makePersistentSampleAllGenerationsIdRange(*collectionUuid);
+    auto pages = findPersistentSamplePages(opCtx, sampleNss, minId, maxId);
+    if (!pages.isOK() && pages.getStatus().code() == ErrorCodes::NoSuchKey) {
+        return std::vector<BSONObj>{};
+    }
+    return pages;
+}
+
 std::string makePersistentSampleId(const UUID& collectionUuid, int pageNo, uint64_t genId) {
     tassert(13321001, "Persistent sample page number must be non-negative", pageNo >= 0);
 

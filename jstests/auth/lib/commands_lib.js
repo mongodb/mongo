@@ -265,6 +265,7 @@ const skippedAuthTestingAggStages = [
     // dependency graph validation. Not intended for direct use by users.
     "$merge", // Already covered in 'aggregate_merge_insert_documents' and
     // 'aggregate_merge_replace_documents'.
+    "$persistedStats", // TODO SERVER-128590: add auth tests once privilege is added.
     "$set", // Alias for "$addFields" and already covered.
     "$_internalHybridSearch", // Already covered in
     // jstests/aggregation/sources/internal_hybrid_search_rejected_in_user_request.js.

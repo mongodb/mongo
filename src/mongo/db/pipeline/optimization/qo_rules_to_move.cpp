@@ -9,6 +9,7 @@
 #include "mongo/db/pipeline/document_source_internal_replace_root.h"
 #include "mongo/db/pipeline/document_source_list_mql_entities.h"
 #include "mongo/db/pipeline/document_source_lookup.h"
+#include "mongo/db/pipeline/document_source_persisted_stats.h"
 #include "mongo/db/pipeline/document_source_plan_cache_stats.h"
 #include "mongo/db/pipeline/document_source_skip.h"
 #include "mongo/db/pipeline/document_source_streaming_group.h"
@@ -29,6 +30,7 @@ REGISTER_RULES(DocumentSourceUnionWith,
                OPTIMIZE_AT_RULE(DocumentSourceUnionWith),
                OPTIMIZE_IN_PLACE_RULE(DocumentSourceUnionWith));
 REGISTER_RULES(DocumentSourcePlanCacheStats, OPTIMIZE_AT_RULE(DocumentSourcePlanCacheStats));
+REGISTER_RULES(DocumentSourcePersistedStats, OPTIMIZE_AT_RULE(DocumentSourcePersistedStats));
 REGISTER_RULES(DocumentSourceUnwind, OPTIMIZE_AT_RULE(DocumentSourceUnwind));
 REGISTER_RULES(DocumentSourceInternalReplaceRoot,
                OPTIMIZE_AT_RULE(DocumentSourceInternalReplaceRoot));

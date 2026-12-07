@@ -19,6 +19,7 @@
  */
 import {assertDropCollection} from "jstests/libs/collection_drop_recreate.js";
 import {isViewlessTimeseriesOnlySuite} from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 
 // TODO: SERVER-60746 try to enable multi-router once all aggregation stages are supported on multi-router.
 TestData.pinToSingleMongos = true;
@@ -194,6 +195,13 @@ const noUnpackTests = [
     },
     {stage: "$collStats", pipeline: [{$collStats: {latencyStats: {}}}]},
     {stage: "$indexStats", pipeline: [{$indexStats: {}}]},
+    {
+        stage: "$persistedStats",
+        pipeline: [{$persistedStats: {statType: "samples"}}],
+        // TODO SERVER-132557: Persistent samples are not supported on timeseries collections.
+        zeroDocsReturned: true,
+        skipTest: !FeatureFlagUtil.isPresentAndEnabled(db, "PersistentStats"),
+    },
     {
         stage: "$planCacheStats",
         pipeline: [{$planCacheStats: {}}],

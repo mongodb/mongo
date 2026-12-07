@@ -465,6 +465,7 @@ const skips = new Set([
     "$listSearchIndexes",
     "$listSessions",
     "$mergeCursors",
+    "$persistedStats", // Feature-flagged; statType is an enum and targetedShard is not yet supported.
     "$planCacheStats",
     "$joinPlanCacheStats",
     "$querySettings",

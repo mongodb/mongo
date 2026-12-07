@@ -874,6 +874,7 @@ mongo_cc_library(
         "//src/mongo/db/exec:plan_cache_util.cpp",
         "//src/mongo/db/exec/agg:cursor_stage.cpp",
         "//src/mongo/db/exec/agg:geo_near_cursor_stage.cpp",
+        "//src/mongo/db/exec/agg:persisted_stats_stage.cpp",
         "//src/mongo/db/exec/classic:and_hash.cpp",
         "//src/mongo/db/exec/classic:and_sorted.cpp",
         "//src/mongo/db/exec/classic:batched_delete_stage.cpp",

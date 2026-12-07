@@ -1277,5 +1277,53 @@ TEST_F(SamplingEstimatorTest, PersistentLoaderIgnoresSamplesOfOtherCollections) 
     ASSERT_EQUALS(loaded.getStatus().code(), ErrorCodes::NoSuchKey);
 }
 
+// ── loadRawPersistentSamplePages ──────────────────────────────────────────────────────────────
+
+UUID sourceUuid(OperationContext* opCtx, const NamespaceString& nss) {
+    auto coll = acquireCollectionForSampling(opCtx, nss);
+    return coll.getCollectionPtr()->uuid();
+}
+
+void persistPages(OperationContext* opCtx, const NamespaceString& nss, std::vector<BSONObj> pages) {
+    createCollAndInsertDocuments(
+        opCtx,
+        NamespaceStringUtil::deserialize(nss.dbName(), kSamplesCollectionName),
+        std::move(pages),
+        /*clustered=*/true);
+}
+
+TEST_F(SamplingEstimatorTest, RawLoadReturnsEveryPageOfEveryGeneration) {
+    insertDocuments(_kTestNss, {BSON("_id" << 1)});
+    const UUID uuid = sourceUuid(operationContext(), _kTestNss);
+    persistPages(operationContext(),
+                 _kTestNss,
+                 {buildPage(uuid, {.genId = 1}), buildPage(uuid, {.genId = 2})});
+    auto pages = loadRawPersistentSamplePages(operationContext(), _kTestNss);
+    ASSERT_OK(pages.getStatus());
+    ASSERT_EQUALS(pages.getValue().size(), 2u);
+}
+
+TEST_F(SamplingEstimatorTest, RawLoadReturnsIncompleteGeneration) {
+    insertDocuments(_kTestNss, {BSON("_id" << 1)});
+    const UUID uuid = sourceUuid(operationContext(), _kTestNss);
+    persistPages(operationContext(), _kTestNss, {buildPage(uuid, {.pageNo = 0, .numPages = 2})});
+    auto pages = loadRawPersistentSamplePages(operationContext(), _kTestNss);
+    ASSERT_OK(pages.getStatus());
+    ASSERT_EQUALS(pages.getValue().size(), 1u);
+}
+
+TEST_F(SamplingEstimatorTest, RawLoadWithMissingSamplesCollectionIsEmpty) {
+    auto pages = loadRawPersistentSamplePages(operationContext(), _kTestNss);
+    ASSERT_OK(pages.getStatus());
+    ASSERT_TRUE(pages.getValue().empty());
+}
+
+TEST_F(SamplingEstimatorTest, RawLoadOfMissingSourceCollectionIsNamespaceNotFound) {
+    auto pages = loadRawPersistentSamplePages(
+        operationContext(),
+        NamespaceString::createNamespaceString_forTest("TestDB", "MissingColl"));
+    ASSERT_EQUALS(pages.getStatus().code(), ErrorCodes::NamespaceNotFound);
+}
+
 }  // namespace
 }  // namespace mongo::ce

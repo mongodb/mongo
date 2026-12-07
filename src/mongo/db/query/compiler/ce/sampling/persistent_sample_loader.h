@@ -54,6 +54,15 @@ std::pair<std::string, std::string> makePersistentSampleAllGenerationsIdRange(
 StatusWith<uint64_t> parsePersistentSampleGenId(std::string_view id, const UUID& collectionUuid);
 
 /**
+ * Returns all of the persisted sample pages of collection `sourceNss` in _id order (lexicographic),
+ * used for the $persistedStats agg stage.
+ *
+ * Returns an empty vector if the sample collection doesn't exist or has no persisted pages.
+ */
+StatusWith<std::vector<BSONObj>> loadRawPersistentSamplePages(OperationContext* opCtx,
+                                                              const NamespaceString& sourceNss);
+
+/**
  * One generation of a persisted sample.
  */
 class PersistentSampleGeneration {

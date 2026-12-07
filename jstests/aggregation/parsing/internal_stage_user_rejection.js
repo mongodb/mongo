@@ -79,6 +79,7 @@ const kEmptySpecParseFailureCodes = {
 // client-type check runs.
 const kFeatureFlagDisabledCodes = {
     "$_internalReadContainer": [ErrorCodes.QueryFeatureNotAllowed], // featureFlagReplicatedFastCount
+    "$persistedStats": [ErrorCodes.QueryFeatureNotAllowed], // featureFlagPersistentStats
 };
 
 function acceptedCodesFor(stageName, expectedCode) {
@@ -186,6 +187,7 @@ const kNeverInVersion1Stages = new Set([
     "$listLocalSessions",
     "$listSampledQueries",
     "$listSessions",
+    "$persistedStats",
     "$planCacheStats",
     "$joinPlanCacheStats",
     "$querySettings",
