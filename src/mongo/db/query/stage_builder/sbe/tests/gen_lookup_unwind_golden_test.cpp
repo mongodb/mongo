@@ -399,12 +399,15 @@ private:
         switch (access) {
             case LocalAccess::kFetchIxscan:
                 return fetch(makeIndexScan(1, 6));
-            case LocalAccess::kFetchSortIxscan:
-                return fetch(std::make_unique<SortNodeDefault>(makeIndexScan(1, 6),
-                                                               BSON("n" << -1),
-                                                               /*limit=*/0,
-                                                               LimitSkipParameterization::Disabled,
-                                                               kSortMaxMemoryUsageBytes));
+            case LocalAccess::kFetchSortIxscan: {
+                auto sort = std::make_unique<SortNodeDefault>(makeIndexScan(1, 6),
+                                                              BSON("n" << -1),
+                                                              /*limit=*/0,
+                                                              LimitSkipParameterization::Disabled,
+                                                              kSortMaxMemoryUsageBytes);
+                sort->sortIsCovered = true;
+                return fetch(std::move(sort));
+            }
             case LocalAccess::kFetchOrIxscan:
                 return fetch(makeOrNode(makeIndexScan(1, 3), makeIndexScan(4, 6)));
             case LocalAccess::kFetchSortMergeIxscan:

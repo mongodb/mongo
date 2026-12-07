@@ -442,6 +442,7 @@ private:
                                                           LimitSkipParameterization::Enabled,
                                                           /*maxMemoryUsageBytes=*/1 << 20);
             node->addSortKeyMetadata = true;
+            node->sortIsCovered = true;
             return node;
         });
         addMaker(STAGE_SORT_SIMPLE, [this] {
@@ -451,6 +452,7 @@ private:
                                                          LimitSkipParameterization::Enabled,
                                                          /*maxMemoryUsageBytes=*/1 << 20);
             node->addSortKeyMetadata = true;
+            node->sortIsCovered = true;
             return node;
         });
         addMaker(STAGE_LIMIT, [this] {

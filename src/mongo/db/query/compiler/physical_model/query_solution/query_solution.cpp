@@ -1730,6 +1730,10 @@ void SortNode::appendToString(str::stream* ss, int indent) const {
         addIndent(ss, indent + 1);
         *ss << "addSortKeyMetadata = " << addSortKeyMetadata << '\n';
     }
+    if (sortIsCovered) {
+        addIndent(ss, indent + 1);
+        *ss << "sortIsCovered = " << sortIsCovered << '\n';
+    }
     addCommon(ss, indent);
     addIndent(ss, indent + 1);
     *ss << "Child:" << '\n';
@@ -1742,6 +1746,7 @@ void SortNode::cloneSortData(SortNode* copy) const {
     copy->limit = this->limit;
     copy->canBeParameterized = this->canBeParameterized;
     copy->addSortKeyMetadata = this->addSortKeyMetadata;
+    copy->sortIsCovered = this->sortIsCovered;
 }
 
 std::unique_ptr<QuerySolutionNode> SortNodeDefault::clone() const {

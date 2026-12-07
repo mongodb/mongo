@@ -1747,8 +1747,9 @@ std::unique_ptr<QuerySolutionNode> QueryPlannerAnalysis::analyzeSort(
 
     // If we're here, we need to add a sort stage.
 
+    bool sortIsCovered = false;
     if (!solnRoot->fetched()) {
-        const bool sortIsCovered = std::all_of(sortObj.begin(), sortObj.end(), [&](BSONElement e) {
+        sortIsCovered = std::all_of(sortObj.begin(), sortObj.end(), [&](BSONElement e) {
             // Meta expression sort components (e.g. {$meta: "randVal"}) cannot be covered by
             // index keys for they require metadata generation which only happens after a fetch.
             // The element value is an object ({$meta: ...}) rather than a numeric direction.
@@ -1792,6 +1793,7 @@ std::unique_ptr<QuerySolutionNode> QueryPlannerAnalysis::analyzeSort(
                                                      maxMemoryUsageBytes);
     }
     sortNode->addSortKeyMetadata = query.metadataDeps()[DocumentMetadataFields::kSortKey];
+    sortNode->sortIsCovered = sortIsCovered;
     solnRoot = std::move(sortNode);
 
     *blockingSortOut = true;

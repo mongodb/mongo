@@ -1644,8 +1644,7 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildSort(const QueryS
         tassert(5037002, "Sort with $meta is not supported in SBE", part.fieldPath);
     }
 
-    if (auto [ixn, ct] = root->getFirstNodeByType(STAGE_IXSCAN);
-        !sn->fetched() && !reqsIn.hasResult() && ixn && ct >= 1) {
+    if (sn->sortIsCovered && !reqsIn.hasResult()) {
         return buildSortCovered(root, reqsIn);
     }
 

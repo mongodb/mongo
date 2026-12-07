@@ -1609,6 +1609,7 @@ TEST_F(QueryPlannerTest, NoFetchStageWhenSingleFieldSortIsCoveredByIndex) {
         "{sort: {pattern: {b: 1}, limit: 0, type: 'default', node:"
         "{proj: {spec: {a: 1, b: 1, _id: 0}, node:"
         "{ixscan: {pattern: {a: 1, b: 1}}}}}}}");
+    ASSERT_TRUE(static_cast<const SortNode*>(solns.front()->root())->sortIsCovered);
 }
 
 TEST_F(QueryPlannerTest, NoFetchStageWhenTwoFieldAscendingSortIsCoveredByIndex) {
@@ -1654,6 +1655,9 @@ TEST_F(QueryPlannerTest, MustFetchWhenNotAllSortKeysAreCoveredByIndex) {
         "{sort: {pattern: {b: 1, c: 1}, limit: 0, type: 'simple', node: "
         "{fetch: {node: {ixscan: "
         "{pattern: {a: 1, b: 1}}}}}}}}}");
+    const auto* sort = solns.front()->root()->getFirstNodeByType(STAGE_SORT_SIMPLE).first;
+    ASSERT(sort);
+    ASSERT_FALSE(static_cast<const SortNode*>(sort)->sortIsCovered);
 }
 
 TEST_F(QueryPlannerTest, NoFetchStageWhenProjectionUsesExpressionWithCoveredDependency) {

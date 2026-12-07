@@ -938,6 +938,8 @@ TEST_F(GoldenSbeStageBuilderTest, TestSortCovered) {
         LimitSkipParameterization::Disabled,
         kSortMaxMemoryUsageBytes);
 
+    coveredSortNode->sortIsCovered = true;
+
     // Build covered projection so that sort stage doesn't need to return whole document and becomes
     // covered sort.
     auto projection = BSON("a" << 1 << "_id" << 0);
