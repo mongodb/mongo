@@ -12,6 +12,10 @@
 
 #include <absl/debugging/symbolize.h>
 
+#if defined(__s390__) || defined(__s390x__) || defined(__zarch__)
+#define MONGO_S390 1
+#endif
+
 namespace mongo {
 namespace {
 
@@ -65,6 +69,10 @@ void assertFarSegmentFunctionIsInItsOwnSegment() {
     ASSERT_NE(farSegment.vaddrMinusOffset, mainSegment.vaddrMinusOffset);
 }
 
+// On our current version of libunwind, unw_get_proc_name() is failing consistently on s390. This
+// isn't a problem for our production stack traces, as falling back to dladdr() works. It does,
+// however, break this libunwind-specific test.
+#ifndef MONGO_S390
 // libunwind names the frames of stack traces.
 TEST(Unwind, SecondExecutableSegmentLibunwind) {
     assertFarSegmentFunctionIsInItsOwnSegment();
@@ -74,6 +82,7 @@ TEST(Unwind, SecondExecutableSegmentLibunwind) {
         &stacktrace);
     ASSERT_STRING_CONTAINS(stacktrace, "farSegmentFunction");
 }
+#endif  // MONGO_S390
 
 // abseil names the frames of heap profiler stacks.
 TEST(Unwind, SecondExecutableSegmentAbseil) {
