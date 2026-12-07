@@ -59,9 +59,21 @@ function assertClassicMultiPlannerMetrics(multiPlannerMetrics, expectedCount) {
     }
 }
 
+// With 'internalQueryPlanRanker: multiPlanning' the plan ranker dispatcher is bypassed entirely:
+// multiplanning runs directly, so ranking invocations are only reflected in
+// multiPlanner.classicCount and never in planRanker.count.
+function assertPlanRankerNotInvoked() {
+    assert.eq(
+        db.serverStatus().metrics.query.planRanker.count,
+        0,
+        "planRanker.count should stay 0 when multiplanning bypasses the plan ranker",
+    );
+}
+
 // Verify initial metrics.
 let multiPlannerMetrics = db.serverStatus().metrics.query.multiPlanner;
 assertClassicMultiPlannerMetrics(multiPlannerMetrics, 0);
+assertPlanRankerNotInvoked();
 
 // Run with classic engine and verify metrics.
 {
@@ -72,6 +84,7 @@ assertClassicMultiPlannerMetrics(multiPlannerMetrics, 0);
 
     multiPlannerMetrics = db.serverStatus().metrics.query.multiPlanner;
     assertClassicMultiPlannerMetrics(multiPlannerMetrics, 1);
+    assertPlanRankerNotInvoked();
 }
 
 // Run with SBE and verify metrics.
@@ -83,6 +96,7 @@ assertClassicMultiPlannerMetrics(multiPlannerMetrics, 0);
 
     multiPlannerMetrics = db.serverStatus().metrics.query.multiPlanner;
     assertClassicMultiPlannerMetrics(multiPlannerMetrics, 2);
+    assertPlanRankerNotInvoked();
 }
 
 assert.soon(

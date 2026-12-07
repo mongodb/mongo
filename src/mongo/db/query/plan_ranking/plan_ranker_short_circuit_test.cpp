@@ -1,6 +1,8 @@
 // Copyright (c) MongoDB, Inc.
 // SPDX-License-Identifier: SSPL-1.0
 
+#include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/query/compiler/stats/collection_statistics_impl.h"
 #include "mongo/db/query/plan_ranking/plan_ranker.h"
 #include "mongo/db/query/plan_ranking/plan_ranker_reason.h"
@@ -16,6 +18,15 @@ namespace mongo {
 namespace {
 
 const NamespaceString kNss = NamespaceString::createNamespaceString_forTest("test.plan_ranker");
+
+long long readRankerCallCount() {
+    BSONObjBuilder bob;
+    globalMetricTreeSet()[ClusterRole::None].appendTo(bob);
+    // Keep the root document alive: the elements below point into its buffer, so reading from a
+    // temporary here would be a use-after-free.
+    const BSONObj root = bob.obj();
+    return root["metrics"]["query"]["planRanker"]["count"].numberLong();
+}
 
 // Exercises 'PlanRanker::rankPlans' directly, covering both the unified single-solution short
 // circuit that decides whether a ranking strategy runs at all, and the PlanSelectionStrategy that
@@ -229,6 +240,79 @@ TEST_F(PlanRankerTest, CostBasedRankingReportsSinglePlanForSoleInestimableCandid
     ASSERT_OK(status.getStatus());
     ASSERT_EQ(status.getValue().solutions.size(), 1);
     ASSERT_EQ(status.getValue().planSelectionStrategy, PlanSelectionStrategy::kSinglePlan);
+}
+
+TEST_F(PlanRankerTest, ShortCircuitedSingleSolutionDoesNotCountRankerCall) {
+    insertNDocuments(10);
+    auto colls = getCollsAccessor();
+
+    const long long baseCount = readRankerCallCount();
+
+    auto [cq, plannerData] = createCQAndPlannerData(colls, BSON("a" << 42 << "b" << 7));
+    cq->getExpCtx()->setExplain(boost::none);
+    plannerData.plannerParams = makePlannerParams(/* cbrEnabled */ true);
+
+    auto status = rankPlans(*cq, std::move(plannerData), /* isClassic */ true);
+    ASSERT_OK(status.getStatus());
+    assertNotRanked(status.getValue());
+    ASSERT_EQ(readRankerCallCount(), baseCount);
+}
+
+// A sole costable solution is still dispatched to the strategy on the explain path so its costing
+// can be shown, but no ranking decision is made and the call is not counted.
+TEST_F(PlanRankerTest, SingleSolutionExplainDoesNotCountRankerCall) {
+    insertNDocuments(10);
+    auto colls = getCollsAccessor();
+
+    const long long baseCount = readRankerCallCount();
+
+    unittest::ServerParameterGuard planRankerGuard{"internalQueryPlanRanker", "costBased"};
+    unittest::ServerParameterGuard ceModeGuard{"internalQueryCBRCEMode", "heuristicCE"};
+
+    auto [cq, plannerData] = createCQAndPlannerData(colls, BSON("a" << 42 << "b" << 7));
+    plannerData.plannerParams = makePlannerParams(/* cbrEnabled */ true);
+    plannerData.plannerParams->mainCollectionInfo.collStats =
+        std::make_unique<stats::CollectionStatisticsImpl>(static_cast<double>(10), kNss);
+
+    auto status = rankPlans(*cq, std::move(plannerData), /* isClassic */ true);
+    ASSERT_OK(status.getStatus());
+    ASSERT_EQ(status.getValue().solutions.size(), 1);
+    ASSERT_EQ(readRankerCallCount(), baseCount);
+}
+
+TEST_F(PlanRankerTest, RankerCallCountedOncePerStrategyDispatch) {
+    createIndexOnEmptyCollection(operationContext(), BSON("a" << 1), "a_1");
+    createIndexOnEmptyCollection(operationContext(), BSON("b" << 1), "b_1");
+    insertNDocuments(10);
+    auto colls = getCollsAccessor();
+
+    const long long baseCount = readRankerCallCount();
+
+    auto [cq, plannerData] = createCQAndPlannerData(colls, BSON("a" << 4 << "b" << 4));
+    plannerData.plannerParams = makePlannerParams(/* cbrEnabled */ false);
+
+    auto status = rankPlans(*cq, std::move(plannerData), /* isClassic */ true);
+    ASSERT_OK(status.getStatus());
+    ASSERT_EQ(status.getValue().solutions.size(), 2);
+    ASSERT_EQ(readRankerCallCount(), baseCount + 1);
+}
+
+TEST_F(PlanRankerTest, RankerCallCountedForNonExplainQuery) {
+    createIndexOnEmptyCollection(operationContext(), BSON("a" << 1), "a_1");
+    createIndexOnEmptyCollection(operationContext(), BSON("b" << 1), "b_1");
+    insertNDocuments(10);
+    auto colls = getCollsAccessor();
+
+    const long long baseCount = readRankerCallCount();
+
+    auto [cq, plannerData] = createCQAndPlannerData(colls, BSON("a" << 4 << "b" << 4));
+    cq->getExpCtx()->setExplain(boost::none);
+    plannerData.plannerParams = makePlannerParams(/* cbrEnabled */ false);
+
+    auto status = rankPlans(*cq, std::move(plannerData), /* isClassic */ true);
+    ASSERT_OK(status.getStatus());
+    ASSERT_EQ(status.getValue().solutions.size(), 2);
+    ASSERT_EQ(readRankerCallCount(), baseCount + 1);
 }
 
 }  // namespace

@@ -58,6 +58,10 @@ export function getMultiPlannerMetrics(db) {
     return db.serverStatus().metrics.query.multiPlanner;
 }
 
+export function getPlanRankerMetrics(db) {
+    return db.serverStatus().metrics.query.planRanker;
+}
+
 export function getPlanningMetrics(db) {
     return db.serverStatus().metrics.query.planning;
 }
@@ -232,5 +236,28 @@ export function assertOnePlanningInvocation(planningBefore, planningAfter) {
         planningAfter.invocationCount,
         planningBefore.invocationCount + 1,
         `planning.invocationCount should increase by 1. Previous value: ${planningBefore.invocationCount} Current value: ${planningAfter.invocationCount}`,
+    );
+}
+
+/**
+ * Verifies that the plan ranker was invoked exactly once, independent of which strategy (MP, CBR,
+ * or a mixed strategy using both) resolved the plan.
+ */
+export function assertOneRankerCall(rankerBefore, rankerAfter) {
+    assert.eq(
+        rankerAfter.count,
+        rankerBefore.count + 1,
+        `planRanker.count should increase by 1. Previous value: ${rankerBefore.count} Current value: ${rankerAfter.count}`,
+    );
+}
+
+/**
+ * Verifies that the plan ranker was not invoked.
+ */
+export function assertNoRankerCall(rankerBefore, rankerAfter) {
+    assert.eq(
+        rankerAfter.count,
+        rankerBefore.count,
+        `planRanker.count should not change. Previous value: ${rankerBefore.count} Current value: ${rankerAfter.count}`,
     );
 }

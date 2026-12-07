@@ -24,8 +24,10 @@ import {
     assertOneCBRChosenHistogramObservation,
     assertOneHistogramObservation,
     assertOnePlanningInvocation,
+    assertOneRankerCall,
     getCBRMetrics,
     getMultiPlannerMetrics,
+    getPlanRankerMetrics,
     getPlanningMetrics,
 } from "jstests/libs/query/planning_metrics_utils.js";
 import {getPlanRankerConfig, setPlanRankerConfig} from "jstests/libs/query/cbr_utils.js";
@@ -93,12 +95,14 @@ try {
     {
         const cbrBefore = getCBRMetrics(db);
         const mpBefore = getMultiPlannerMetrics(db);
+        const rankerBefore = getPlanRankerMetrics(db);
         const planningBefore = getPlanningMetrics(db);
 
         assert.commandWorked(coll.find(nonProductiveFilterWithMultipleSolutions).explain());
 
         const cbrAfter = getCBRMetrics(db);
         const mpAfter = getMultiPlannerMetrics(db);
+        const rankerAfter = getPlanRankerMetrics(db);
         const planningAfter = getPlanningMetrics(db);
 
         // CBR should NOT have been invoked since multiplanner hits EOF during capped trials.
@@ -112,6 +116,8 @@ try {
 
         // Planning should have been invoked once for the explain.
         assertOnePlanningInvocation(planningBefore, planningAfter);
+
+        assertOneRankerCall(rankerBefore, rankerAfter);
     }
 
     // ---------------------------------------------------------------------------
@@ -131,6 +137,7 @@ try {
 
             const cbrBefore = getCBRMetrics(db);
             const mpBefore = getMultiPlannerMetrics(db);
+            const rankerBefore = getPlanRankerMetrics(db);
             const planningBefore = getPlanningMetrics(db);
 
             // Matches 100 docs; plans on {a:1} and {b:1} both find results within the
@@ -139,6 +146,7 @@ try {
 
             const cbrAfter = getCBRMetrics(db);
             const mpAfter = getMultiPlannerMetrics(db);
+            const rankerAfter = getPlanRankerMetrics(db);
             const planningAfter = getPlanningMetrics(db);
 
             // CBR should NOT have been invoked since plans were productive.
@@ -152,6 +160,8 @@ try {
 
             // Planning should have been invoked once for the explain.
             assertOnePlanningInvocation(planningBefore, planningAfter);
+
+            assertOneRankerCall(rankerBefore, rankerAfter);
         } finally {
             assert.commandWorked(
                 db.adminCommand({setParameter: 1, internalQueryPlanEvaluationWorks: originalWorks}),
@@ -174,12 +184,14 @@ try {
 
             const cbrBefore = getCBRMetrics(db);
             const mpBefore = getMultiPlannerMetrics(db);
+            const rankerBefore = getPlanRankerMetrics(db);
             const planningBefore = getPlanningMetrics(db);
 
             assert.commandWorked(coll.find(nonProductiveFilterWithMultipleSolutions).explain());
 
             const cbrAfter = getCBRMetrics(db);
             const mpAfter = getMultiPlannerMetrics(db);
+            const rankerAfter = getPlanRankerMetrics(db);
             const planningAfter = getPlanningMetrics(db);
 
             // CBR should have been invoked and chosen the winning plan.
@@ -213,6 +225,8 @@ try {
 
             // Planning should have been invoked once for the explain (capped trials then CBR).
             assertOnePlanningInvocation(planningBefore, planningAfter);
+
+            assertOneRankerCall(rankerBefore, rankerAfter);
         } finally {
             assert.commandWorked(
                 db.adminCommand({
@@ -245,6 +259,7 @@ try {
 
             const cbrBefore = getCBRMetrics(db);
             const mpBefore = getMultiPlannerMetrics(db);
+            const rankerBefore = getPlanRankerMetrics(db);
             const planningBefore = getPlanningMetrics(db);
 
             // Query matches no documents (no doc has field d == 0), so the capped trial produces no
@@ -255,6 +270,7 @@ try {
 
             const cbrAfter = getCBRMetrics(db);
             const mpAfter = getMultiPlannerMetrics(db);
+            const rankerAfter = getPlanRankerMetrics(db);
             const planningAfter = getPlanningMetrics(db);
 
             // CBR was invoked (it tried to rank the plans) but could not choose a single winner
@@ -278,6 +294,8 @@ try {
 
             // Planning was invoked once for the explain.
             assertOnePlanningInvocation(planningBefore, planningAfter);
+
+            assertOneRankerCall(rankerBefore, rankerAfter);
         } finally {
             assert.commandWorked(
                 db.adminCommand({setParameter: 1, internalQueryPlanEvaluationWorks: originalWorks}),

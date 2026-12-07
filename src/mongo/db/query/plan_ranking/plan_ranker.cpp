@@ -3,6 +3,7 @@
 
 #include "mongo/db/query/plan_ranking/plan_ranker.h"
 
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/query/canonical_query.h"
 #include "mongo/db/query/compiler/ce/sampling/sampling_estimator_impl.h"
 #include "mongo/db/query/multiple_collection_accessor.h"
@@ -20,6 +21,39 @@
 
 namespace mongo {
 namespace plan_ranking {
+
+namespace {
+/**
+ * Aggregation of the total number of times the plan ranker was invoked to choose a plan.
+ *
+ * A ranker invocation dispatches exactly one ranking strategy, which may be the multiplanner, CBR,
+ * or one of the mixed strategies that can run both inside a single invocation. The counter is
+ * incremented once per dispatch, independently of which strategy (and how many fallbacks) resolved
+ * the plan, which is what 'query.multiPlanner.classicCount' and 'query.cbr.count' cannot tell on
+ * their own.
+ *
+ * It is not a strict denominator for those two counters: they also record multiplanning that the
+ * ranker never dispatched. Every multiplanned branch of a rooted $or runs its own MultiPlanStage,
+ * and a single solution that is only multiplanned to populate the plan cache is not ranked.
+ *
+ * Calls answered without ranking are not counted: a cached plan, and a single solution that is
+ * returned unranked. A single-solution explain that dispatches the strategy only to cost the lone
+ * plan for the explain output is excluded as well, since no ranking decision is made.
+ * Configurations that bypass the ranker by always running the multi-planner
+ * ('internalQueryPlanRanker: multiPlanning') are not counted either; those invocations are counted
+ * by 'query.multiPlanner.classicCount'. Rooted $or queries are answered by the SubPlanner, which
+ * ranks each branch directly ('QueryPlanner::planWithCostBasedRanking' for cost-based branches, a
+ * branch MultiPlanStage for multiplanned ones) instead of dispatching the ranker, so their
+ * per-branch ranking is outside this counter.
+ *
+ * This is distinct from 'query.planning.invocationCount', which is incremented once per planning
+ * attempt, including single solutions that are returned unranked and rooted $or queries dispatched
+ * to the SubPlanner. A single solution that is not ranked (whether returned directly or costed only
+ * for explain output) therefore increments planning.invocationCount but not planRanker.count;
+ * executions served from the plan cache increment neither counter.
+ */
+auto& rankerCallCount = *MetricBuilder<Counter64>{"query.planRanker.count"};
+}  // namespace
 
 std::unique_ptr<PlanRankingStrategy> makeStrategy(QueryPlanRankerEnum planRanker,
                                                   QueryMixedPlanRankingStrategyEnum mixedStrategy) {
@@ -123,6 +157,11 @@ StatusWith<PlanRankingResult> PlanRanker::rankPlans(OperationContext* opCtx,
         ? makeStrategy(plannerParams.planRanker, mixedStrategy)
         : std::make_unique<MPPlanRankingStrategy>();
 
+    // From here on a ranking strategy runs, but a single-solution explain only costs the lone plan
+    // for display: there is no ranking decision, so it is not counted.
+    if (!isSingleSolution) {
+        rankerCallCount.increment();
+    }
     auto swRankingResult = strategy->rankPlans(plannerData, rctx);
     return swRankingResult;
 }

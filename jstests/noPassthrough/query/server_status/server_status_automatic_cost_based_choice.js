@@ -22,8 +22,10 @@ import {
     assertOneCBRChosenHistogramObservation,
     assertOneHistogramObservation,
     assertOnePlanningInvocation,
+    assertOneRankerCall,
     getCBRMetrics,
     getMultiPlannerMetrics,
+    getPlanRankerMetrics,
     getPlanningMetrics,
 } from "jstests/libs/query/planning_metrics_utils.js";
 
@@ -74,6 +76,7 @@ assert.commandWorked(coll.createIndex({b: 1}));
 
     const cbrBefore = getCBRMetrics(db);
     const mpBefore = getMultiPlannerMetrics(db);
+    const rankerBefore = getPlanRankerMetrics(db);
     const planningBefore = getPlanningMetrics(db);
 
     // Matches all 1000 docs; both plans on {a: 1} and {b: 1} fill a batch during estimation.
@@ -81,6 +84,7 @@ assert.commandWorked(coll.createIndex({b: 1}));
 
     const cbrAfter = getCBRMetrics(db);
     const mpAfter = getMultiPlannerMetrics(db);
+    const rankerAfter = getPlanRankerMetrics(db);
     const planningAfter = getPlanningMetrics(db);
 
     // CBR should NOT have been invoked.
@@ -94,6 +98,8 @@ assert.commandWorked(coll.createIndex({b: 1}));
 
     // Planning should have been invoked once for the explain.
     assertOnePlanningInvocation(planningBefore, planningAfter);
+
+    assertOneRankerCall(rankerBefore, rankerAfter);
 }
 
 // ---------------------------------------------------------------------------
@@ -106,6 +112,7 @@ assert.commandWorked(coll.createIndex({b: 1}));
 
     const cbrBefore = getCBRMetrics(db);
     const mpBefore = getMultiPlannerMetrics(db);
+    const rankerBefore = getPlanRankerMetrics(db);
     const planningBefore = getPlanningMetrics(db);
 
     // Matches 10% of documents; index plans find results during estimation but do not hit EOF.
@@ -113,6 +120,7 @@ assert.commandWorked(coll.createIndex({b: 1}));
 
     const cbrAfter = getCBRMetrics(db);
     const mpAfter = getMultiPlannerMetrics(db);
+    const rankerAfter = getPlanRankerMetrics(db);
     const planningAfter = getPlanningMetrics(db);
 
     // CBR should NOT have been invoked — cost model chose MP.
@@ -126,6 +134,8 @@ assert.commandWorked(coll.createIndex({b: 1}));
 
     // Planning should have been invoked once for the explain.
     assertOnePlanningInvocation(planningBefore, planningAfter);
+
+    assertOneRankerCall(rankerBefore, rankerAfter);
 }
 
 // ---------------------------------------------------------------------------
@@ -137,6 +147,7 @@ assert.commandWorked(coll.createIndex({b: 1}));
 
     const cbrBefore = getCBRMetrics(db);
     const mpBefore = getMultiPlannerMetrics(db);
+    const rankerBefore = getPlanRankerMetrics(db);
     const planningBefore = getPlanningMetrics(db);
 
     // Zero-result query: the nonexistentField filter eliminates every document. All plans have low productivity.
@@ -146,6 +157,7 @@ assert.commandWorked(coll.createIndex({b: 1}));
 
     const cbrAfter = getCBRMetrics(db);
     const mpAfter = getMultiPlannerMetrics(db);
+    const rankerAfter = getPlanRankerMetrics(db);
     const planningAfter = getPlanningMetrics(db);
 
     // CBR should have been invoked and chosen the winning plan.
@@ -171,6 +183,8 @@ assert.commandWorked(coll.createIndex({b: 1}));
 
     // Planning should have been invoked once for the explain.
     assertOnePlanningInvocation(planningBefore, planningAfter);
+
+    assertOneRankerCall(rankerBefore, rankerAfter);
 }
 
 MongoRunner.stopMongod(conn);

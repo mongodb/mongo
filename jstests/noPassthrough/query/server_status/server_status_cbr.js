@@ -9,6 +9,11 @@
 // TODO (SERVER-121763): Move all server status tests to noPassthroughWithMongod
 
 import {verifyGetDiagnosticData} from "jstests/libs/ftdc.js";
+import {
+    assertNoRankerCall,
+    assertOneRankerCall,
+    getPlanRankerMetrics,
+} from "jstests/libs/query/planning_metrics_utils.js";
 
 function sumHistogramBucketCounts(histogram) {
     assert(
@@ -182,9 +187,11 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
 {
     const planningBefore = getPlanningMetrics();
     const mpBefore = getMultiPlannerMetrics();
+    const rankerBefore = getPlanRankerMetrics(db);
 
     assert.commandWorked(coll.find(nonProductiveFilterWithMultipleSolutions).explain());
     const planningAfter = getPlanningMetrics();
+    const rankerAfter = getPlanRankerMetrics(db);
 
     const cbrMetrics = getCBRMetrics();
     assertCBRCounterMetrics(cbrMetrics, 1);
@@ -204,15 +211,19 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
 
     // In samplingCE mode, no MultiPlanStage is used, so multiplanner metrics stay unchanged.
     assertMultiPlannerMetricsUnchanged(mpBefore, getMultiPlannerMetrics());
+
+    assertOneRankerCall(rankerBefore, rankerAfter);
 }
 
 // Run a second query to verify metrics accumulate.
 {
     const planningBefore = getPlanningMetrics();
     const mpBefore = getMultiPlannerMetrics();
+    const rankerBefore = getPlanRankerMetrics(db);
 
     assert.commandWorked(coll.find(nonProductiveFilterWithMultipleSolutions).explain());
     const planningAfter = getPlanningMetrics();
+    const rankerAfter = getPlanRankerMetrics(db);
 
     const cbrMetrics = getCBRMetrics();
     assertCBRCounterMetrics(cbrMetrics, 2);
@@ -231,6 +242,7 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
     );
 
     assertMultiPlannerMetricsUnchanged(mpBefore, getMultiPlannerMetrics());
+    assertOneRankerCall(rankerBefore, rankerAfter);
 }
 
 // Run non-explain queries to populate the plan cache, then verify that cached execution does NOT increment CBR or multiplanner metrics.
@@ -259,9 +271,11 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
     // Third execution: uses the active cache entry. Neither CBR nor multiplanner should run.
     const mpAfterSecond = getMultiPlannerMetrics();
     const planningBeforeThird = getPlanningMetrics();
+    const rankerBeforeThird = getPlanRankerMetrics(db);
     coll.find(nonProductiveFilterWithMultipleSolutions).toArray();
     const planningAfterThird = getPlanningMetrics();
     const cbrAfterThird = getCBRMetrics();
+    const rankerAfterThird = getPlanRankerMetrics(db);
 
     assert.eq(
         4,
@@ -275,6 +289,7 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
     );
 
     assertMultiPlannerMetricsUnchanged(mpAfterSecond, getMultiPlannerMetrics());
+    assertNoRankerCall(rankerBeforeThird, rankerAfterThird);
 }
 
 // Test: numPlansTiedCostEstimation increments when two plans tie in cost.
@@ -283,8 +298,12 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
 
     // Check that numPlansTiedCostEstimation is not incremented when there were no ties.
     let cbrBefore = getCBRMetrics();
+    const rankerBeforeSingle = getPlanRankerMetrics(db);
     assert.commandWorked(coll.find(nonProductiveFilterWithSingleSolution).explain());
     let cbrAfter = getCBRMetrics();
+    const rankerAfterSingle = getPlanRankerMetrics(db);
+    // A sole solution is not ranked even when explain costs it, so the ranker is not invoked.
+    assertNoRankerCall(rankerBeforeSingle, rankerAfterSingle);
 
     assert.eq(
         cbrAfter.numPlansTiedCostEstimation,
@@ -294,11 +313,14 @@ const nonProductiveFilterWithSingleSolution = {nonexistentField: {$exists: true}
 
     // Check that numPlansTiedCostEstimation is incremented when there is a tie.
     cbrBefore = getCBRMetrics();
+    const rankerBeforeTied = getPlanRankerMetrics(db);
     // A filter on fields with identical values in the collection will yield the same estimate for each plan with sequential sampling.
     const tiedFilter = {a: 1, b: 1};
     assert.commandWorked(coll.find(tiedFilter).explain());
 
     cbrAfter = getCBRMetrics();
+    const rankerAfterTied = getPlanRankerMetrics(db);
+    assertOneRankerCall(rankerBeforeTied, rankerAfterTied);
     assert.eq(
         cbrAfter.numPlansTiedCostEstimation,
         cbrBefore.numPlansTiedCostEstimation + 1,
