@@ -941,16 +941,11 @@ class TestEvergreenYML(unittest.TestCase):
     # If you change the unittest names please also change them in the spawnhost script.
     def test_unittest_name(self):
         tasks = self.evg_conf.tasks
-        unit_test_string = "unit_test_group"
-        unit_test_tasks = []
-        for task in tasks:
-            # We found at least one unit test task that matched!
-            if unit_test_string in task.name:
-                unit_test_tasks.append(task.name)
+        unit_test_tasks = {task.name for task in tasks if task.name.startswith("unit_test_group")}
 
         # Spawnhost still supports split-group archives and shared Bazel outputs.
         expected_tasks = {f"unit_test_group{group}" for group in range(1, 9)}
-        self.assertEqual(set(unit_test_tasks), expected_tasks)
+        self.assertEqual(unit_test_tasks, expected_tasks)
         self.assertTrue(
             {"unit_tests", "unit_tests_remote_exec_incompatible"}.issubset(
                 {task.name for task in tasks}
