@@ -51,6 +51,7 @@ const WT_NAME_FLAG __wt_stress_types[] = {
   {"failpoint_page_log_handle_put", WT_TIMING_STRESS_FAILPOINT_PAGE_LOG_HANDLE_PUT},
   {"failpoint_rec_before_wrapup", WT_TIMING_STRESS_FAILPOINT_REC_BEFORE_WRAPUP},
   {"failpoint_rec_split_write", WT_TIMING_STRESS_FAILPOINT_REC_SPLIT_WRITE},
+  {"failpoint_reverse_split_alloc", WT_TIMING_STRESS_FAILPOINT_REVERSE_SPLIT_ALLOC},
   {"history_store_checkpoint_delay", WT_TIMING_STRESS_HS_CHECKPOINT_DELAY},
   {"history_store_search", WT_TIMING_STRESS_HS_SEARCH},
   {"history_store_sweep_race", WT_TIMING_STRESS_HS_SWEEP},

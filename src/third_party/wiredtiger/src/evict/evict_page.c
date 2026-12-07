@@ -759,15 +759,19 @@ __wt_evict(WT_SESSION_IMPL *session, WT_REF *ref, WT_REF_STATE previous_state, u
 
     if (0) {
 err:
-        ++page->evict_page_attempts;
-        __wt_atomic_stats_max_uint16(
-          &conn->evict->evict_max_evict_page_attempts, page->evict_page_attempts);
+        /* If the page was discarded, leave the page and its ref alone. */
+        WT_ASSERT(session, ref->page != NULL || (ebusy_only && ret != EBUSY));
+        if (ref->page != NULL) {
+            ++page->evict_page_attempts;
+            __wt_atomic_stats_max_uint16(
+              &conn->evict->evict_max_evict_page_attempts, page->evict_page_attempts);
 
-        if (!closing)
-            __evict_exclusive_clear(session, ref, previous_state);
+            if (!closing)
+                __evict_exclusive_clear(session, ref, previous_state);
+        }
 
         if (ebusy_only && ret != EBUSY)
-            WT_RET_PANIC(session, ret, "eviction failed when only EBUSY is allowed");
+            ret = __wt_panic(session, ret, "eviction failed when only EBUSY is allowed");
     }
 
 done:

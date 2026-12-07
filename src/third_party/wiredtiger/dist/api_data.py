@@ -115,8 +115,7 @@ connection_page_delta_config_common = [
         is 20 bytes, and the size of the full page image is 100 bytes, reconciliation
         can emit a delta for the page (if various other preconditions are met).
         Conversely, if the delta came to 21 bytes, reconciliation would not emit a
-        delta. Deltas larger than full pages are permitted for measurement and testing
-        reasons, and may be disallowed in future.''', min='1', max='1000', type='int', undoc=True),
+        delta.''', min='1', max='100', type='int', undoc=True),
     Config('delta_pct_of_target_page_size', 'true', r'''
         When enabled, the \c delta_pct threshold is evaluated against the configured
         maximum page size for the page type rather than the size of the full page image
@@ -1090,6 +1089,7 @@ connection_runtime_config = [
         'failpoint_disagg_checkpoint_queue_drain', 'failpoint_eviction_split',
         'failpoint_history_store_delete_key_from_ts',
         'failpoint_page_log_handle_put', 'failpoint_rec_before_wrapup', 'failpoint_rec_split_write',
+        'failpoint_reverse_split_alloc',
         'history_store_checkpoint_delay', 'history_store_search',
         'history_store_sweep_race', 'live_restore_clean_up', 'log_newfile_slow', 'open_index_slow',
         'prefetch_1', 'prefetch_2', 'prefetch_3', 'prefix_compare', 'prepare_checkpoint_delay',
