@@ -10,9 +10,7 @@ import {
 import {leafs} from "jstests/query_golden/libs/example_data.js";
 
 const scalarConn = MongoRunner.runMongod();
-const bpConn = MongoRunner.runMongod({
-    setParameter: {featureFlagSbeFull: true},
-});
+const bpConn = MongoRunner.runMongod();
 
 assert.neq(null, scalarConn, "mongod was unable to start up");
 assert.neq(null, bpConn, "mongod was unable to start up");

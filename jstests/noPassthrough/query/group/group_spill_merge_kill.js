@@ -18,7 +18,6 @@ describe("interrupt spilled group merging", function () {
     before(function () {
         conn = MongoRunner.runMongod({
             setParameter: {
-                featureFlagSbeFull: true,
                 internalQuerySlotBasedExecutionHashAggApproxMemoryUseInBytesBeforeSpill: 1,
                 internalQuerySlotBasedExecutionHashAggMemoryCheckPerAdvanceAtMost: 1,
                 internalQuerySlotBasedExecutionHashAggMemoryCheckPerAdvanceAtLeast: 1,

@@ -2,7 +2,7 @@
  * Tests for $lookup with localField/foreignField syntax using hash join algorithm.
  *
  * @tags: [
- *   featureFlagSbeFull,
+ *   requires_sbe,
  *   requires_fcv_91,
  * ]
  */

@@ -4,7 +4,7 @@
  *
  * @tags: [
  *   requires_profiling,
- *   featureFlagSbeFull
+ *   requires_sbe
  * ]
  */
 

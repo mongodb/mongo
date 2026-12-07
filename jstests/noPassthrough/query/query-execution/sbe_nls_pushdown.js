@@ -5,13 +5,11 @@
  *
  */
 import {aggPlanHasStage, getEngine} from "jstests/libs/query/analyze_plan.js";
-import {checkSbeFullFeatureFlagEnabled} from "jstests/libs/query/sbe_util.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
 const conn = MongoRunner.runMongod({
     setParameter: {
         internalQueryFrameworkControl: "trySbeRestricted",
-        featureFlagSbeFull: false,
     },
 });
 const db = conn.getDB("test");
@@ -71,8 +69,6 @@ const assertPlan = (label, explainResult, expected, ctx) => {
 };
 
 function runAllExamples() {
-    const sbeFull = checkSbeFullFeatureFlagEnabled(db);
-
     for (const flags of [
         {
             featureFlagSbeNonLeadingMatch: false,
@@ -84,9 +80,7 @@ function runAllExamples() {
         },
     ]) {
         const params = {internalQueryFrameworkControl: "trySbeRestricted", ...flags};
-        const allOn = flags.featureFlagSbeNonLeadingMatch;
-        const useSbe = sbeFull || allOn;
-        const useSbeForEx3Plan = sbeFull;
+        const useSbe = flags.featureFlagSbeNonLeadingMatch;
         const ctx = tojson(params);
 
         runWithParamsAllNonConfigNodes(db, params, () => {
@@ -133,8 +127,8 @@ function runAllExamples() {
                     "ex3",
                     plan,
                     {
-                        engine: useSbeForEx3Plan ? "sbe" : "classic",
-                        inClassic: {"$group": !useSbeForEx3Plan, "$lookup": !useSbeForEx3Plan},
+                        engine: "classic",
+                        inClassic: {"$group": true, "$lookup": true},
                     },
                     ctx,
                 );
@@ -155,12 +149,12 @@ function runAllExamples() {
                     "ex4",
                     plan,
                     {
-                        engine: sbeFull ? "sbe" : "classic",
+                        engine: "classic",
                         inClassic: {
-                            "$group": !sbeFull,
-                            "$lookup": !sbeFull,
-                            "$addFields": !sbeFull,
-                            "$sort": !sbeFull,
+                            "$group": true,
+                            "$lookup": true,
+                            "$addFields": true,
+                            "$sort": true,
                         },
                     },
                     ctx,
@@ -200,12 +194,12 @@ function runAllExamples() {
                     "ex6",
                     plan,
                     {
-                        engine: sbeFull ? "sbe" : "classic",
+                        engine: "classic",
                         inClassic: {
-                            "$group": !sbeFull,
-                            "$lookup": !sbeFull,
-                            "$sort": !sbeFull,
-                            "$match": !sbeFull,
+                            "$group": true,
+                            "$lookup": true,
+                            "$sort": true,
+                            "$match": true,
                         },
                     },
                     ctx,

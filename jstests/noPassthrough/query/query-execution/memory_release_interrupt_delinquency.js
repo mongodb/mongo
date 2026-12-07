@@ -88,7 +88,6 @@ describe("memory release interrupt delinquency", function () {
         conn = MongoRunner.runMongod({
             setParameter: {
                 featureFlagRecordDelinquentMetrics: true,
-                featureFlagSbeFull: true,
                 internalQueryFrameworkControl: "trySbeEngine",
                 internalQueryFacetBufferSizeBytes: 1,
                 internalQuerySlotBasedExecutionHashAggApproxMemoryUseInBytesBeforeSpill: 1,

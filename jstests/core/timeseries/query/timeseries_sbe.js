@@ -16,17 +16,16 @@
  *   assumes_standalone_mongod
  * ]
  */
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getAggPlanStages, getEngine} from "jstests/libs/query/analyze_plan.js";
-import {
-    checkSbeStatus,
-    kFeatureFlagSbeFullEnabled,
-    kSbeDisabled,
-} from "jstests/libs/query/sbe_util.js";
+import {checkSbeStatus, kSbeDisabled, kSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
 
 // We pushdown unpack when checkSbeRestrictedOrFullyEnabled is true.
 
 const sbeStatus = checkSbeStatus(db);
-const sbeFullyEnabled = sbeStatus == kFeatureFlagSbeFullEnabled;
+const allowsUnprunedPushdown =
+    sbeStatus === kSbeFullyEnabled &&
+    FeatureFlagUtil.isPresentAndEnabled(db, "SbeDisableUnpackBucketPruning");
 const sbeUnpackPushdownEnabled =
     // SBE can't be disabled altogether.
     sbeStatus != kSbeDisabled;
@@ -74,7 +73,7 @@ runTest({
 });
 
 // $project by itself is not lowered except in SBE full.
-runTest({pipeline: [{$project: {a: 1, b: 1}}], shouldUseSbe: sbeFullyEnabled});
+runTest({pipeline: [{$project: {a: 1, b: 1}}], shouldUseSbe: allowsUnprunedPushdown});
 
 // $addFields, $project lowered only in SBE full.
 runTest({
@@ -82,7 +81,7 @@ runTest({
         {$addFields: {computedField: {$add: ["$a", 1]}}},
         {$project: {computedField: 1, b: 1}},
     ],
-    shouldUseSbe: sbeFullyEnabled,
+    shouldUseSbe: allowsUnprunedPushdown,
 });
 
 // $match-inclusion $project is lowered when SBE is permitted.
@@ -134,7 +133,7 @@ runTest({
         {$group: {_id: "$sum"}},
     ],
     shouldUseSbe: sbeUnpackPushdownEnabled,
-    aggStages: sbeFullyEnabled ? [] : ["$group"],
+    aggStages: allowsUnprunedPushdown ? [] : ["$group"],
 });
 
 // $match-$group when $match contains filter on meta field.
@@ -166,7 +165,7 @@ runTest({
         {$addFields: {computedField: {$add: ["$a", 1]}}},
         {$group: {_id: null, s: {$sum: "$x"}}},
     ],
-    shouldUseSbe: sbeFullyEnabled,
+    shouldUseSbe: allowsUnprunedPushdown,
 });
 
 // A stack of $project stages is permitted only in SBE full.
@@ -176,7 +175,7 @@ runTest({
         {"$project": {"_id": 0, "t": "$t"}},
         {"$project": {"_id": 1, "t": 1}},
     ],
-    shouldUseSbe: sbeFullyEnabled,
+    shouldUseSbe: allowsUnprunedPushdown,
 });
 
 // In most other cases the prefix of the pipeline, including bucket unpacking should be lowered to
@@ -264,24 +263,24 @@ runTest({
 // during dependency analysis, enabling SBE (for SBE full).
 runTest({
     pipeline: [...lookupUnwind, {$project: {joined: 1}}],
-    shouldUseSbe: sbeFullyEnabled,
-    aggStages: sbeFullyEnabled ? [] : ["$lookup", "$project"],
+    shouldUseSbe: allowsUnprunedPushdown,
+    aggStages: allowsUnprunedPushdown ? [] : ["$lookup", "$project"],
 });
 
 runTest({
     pipeline: [{$group: {_id: "$m", sum: {$sum: "$a"}}}, ...lookupUnwind],
     shouldUseSbe: sbeUnpackPushdownEnabled,
-    aggStages: sbeFullyEnabled ? [] : ["$lookup"],
+    aggStages: allowsUnprunedPushdown ? [] : ["$lookup"],
 });
 
 runTest({
     pipeline: [{$match: {a: {$gt: 0}}}, {$group: {_id: "$m", sum: {$sum: "$a"}}}, ...lookupUnwind],
     shouldUseSbe: sbeUnpackPushdownEnabled,
-    aggStages: sbeFullyEnabled ? [] : ["$lookup"],
+    aggStages: allowsUnprunedPushdown ? [] : ["$lookup"],
 });
 
 runTest({
     pipeline: [...lookupUnwind, {$group: {_id: "$joined.x", sum: {$sum: "$a"}}}],
-    shouldUseSbe: sbeFullyEnabled,
-    aggStages: sbeFullyEnabled ? [] : ["$lookup", "$group"],
+    shouldUseSbe: allowsUnprunedPushdown,
+    aggStages: allowsUnprunedPushdown ? [] : ["$lookup", "$group"],
 });

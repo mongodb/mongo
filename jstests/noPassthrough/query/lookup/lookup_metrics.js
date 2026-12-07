@@ -1,7 +1,7 @@
 /**
  * Tests that the lookup metrics are recorded correctly in serverStatus.
  *
- * @tags: [featureFlagSbeFull]
+ * @tags: [requires_sbe]
  */
 
 const conn = MongoRunner.runMongod({setParameter: {allowDiskUseByDefault: true}});

@@ -21,7 +21,6 @@ import {
     getNestedProperties,
     getWinningPlanFromExplain,
 } from "jstests/libs/query/analyze_plan.js";
-import {checkSbeFullFeatureFlagEnabled} from "jstests/libs/query/sbe_util.js";
 
 const testDB = db.getSiblingDB(jsTestName());
 const timeFieldName = "time";
@@ -147,16 +146,12 @@ function getUnpackStage(explain) {
     const errMsg =
         "Expected to find an unpack stage in the $unionWith subpipeline. Explain: " +
         tojson(explain);
-    const unionWithStage = getUnionWithStage(explain);
-    if (checkSbeFullFeatureFlagEnabled(db)) {
-        const unpack = getWinningPlanFromExplain(unionWithStage["$unionWith"]);
-        assert.eq(unpack.stage, "UNPACK_TS_BUCKET", errMsg);
-        return unpack;
+    const unionWith = getUnionWithStage(explain).$unionWith;
+    const winningPlan = getWinningPlanFromExplain(unionWith);
+    if (winningPlan.stage === "UNPACK_TS_BUCKET") {
+        return winningPlan;
     }
-    const unpack = getNestedProperties(
-        unionWithStage["$unionWith"]["pipeline"],
-        "$_internalUnpackBucket",
-    );
+    const unpack = getNestedProperties(unionWith.pipeline, "$_internalUnpackBucket");
     assert(unpack.length > 0, errMsg);
     return unpack[0];
 }

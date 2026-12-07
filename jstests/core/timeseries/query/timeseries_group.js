@@ -17,16 +17,13 @@ import "jstests/libs/query/sbe_assert_error_override.js";
 
 import {assertErrorCode} from "jstests/aggregation/extras/utils.js";
 import {TimeseriesTest} from "jstests/core/timeseries/libs/timeseries.js";
+import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getEngine, getQueryPlanner, getSingleNodeExplain} from "jstests/libs/query/analyze_plan.js";
 import {
     blockProcessingTestCases,
     generateMetaVals,
 } from "jstests/libs/query/block_processing_test_cases.js";
-import {
-    checkSbeFullFeatureFlagEnabled,
-    checkSbeStatus,
-    kSbeDisabled,
-} from "jstests/libs/query/sbe_util.js";
+import {checkSbeFullyEnabled, checkSbeRestricted} from "jstests/libs/query/sbe_util.js";
 
 TimeseriesTest.run((insert) => {
     const datePrefix = 1680912440;
@@ -124,8 +121,10 @@ TimeseriesTest.run((insert) => {
         insert(collNotTs, documents);
     }
 
-    const sbeEnabled = checkSbeStatus(db) !== kSbeDisabled;
-    const sbeFullyEnabled = checkSbeFullFeatureFlagEnabled(db);
+    const sbeFullyEnabled = checkSbeFullyEnabled(db);
+    const sbeEnabled = sbeFullyEnabled || checkSbeRestricted(db);
+    const allowsUnprunedPushdown =
+        sbeFullyEnabled && FeatureFlagUtil.isPresentAndEnabled(db, "SbeDisableUnpackBucketPruning");
 
     function runTests(allowDiskUse, forceIncreasedSpilling) {
         assert.commandWorked(
@@ -153,7 +152,7 @@ TimeseriesTest.run((insert) => {
             dateUpperBound,
             dateLowerBound,
             sbeEnabled,
-            sbeFullyEnabled,
+            allowsUnprunedPushdown,
         );
 
         for (let testcase of testcases) {

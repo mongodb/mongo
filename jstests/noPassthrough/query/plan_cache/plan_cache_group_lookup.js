@@ -1,7 +1,8 @@
 /**
  * Test that plans with $group and $lookup are cached correctly.
  * @tags: [
- *   featureFlagSbeFull
+ *   requires_profiling,
+ *   requires_sbe
  * ]
  */
 import {getLatestProfilerEntry} from "jstests/libs/profiler.js";

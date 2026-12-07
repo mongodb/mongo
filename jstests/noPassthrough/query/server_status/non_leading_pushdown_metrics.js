@@ -21,7 +21,6 @@ describe("nonLeadingPushdown metrics", function () {
         conn = MongoRunner.runMongod({
             setParameter: {
                 internalQueryFrameworkControl: "trySbeRestricted",
-                featureFlagSbeFull: false,
             },
         });
         assert.neq(null, conn);
@@ -216,7 +215,6 @@ describe("nonLeadingPushdown metrics with some disabled feature flags", function
         conn = MongoRunner.runMongod({
             setParameter: {
                 internalQueryFrameworkControl: "trySbeRestricted",
-                featureFlagSbeFull: false,
             },
         });
         assert.neq(null, conn);

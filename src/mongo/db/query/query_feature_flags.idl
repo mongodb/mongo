@@ -69,14 +69,6 @@ feature_flags:
         fcv_gated: false
         incremental_rollout_phase: in_development
 
-    featureFlagSbeFull:
-        description:
-            "Feature flag for SBE behaviors, features, or extensions that are not yet enabled
-            by default"
-        cpp_varname: gFeatureFlagSbeFull
-        default: false
-        fcv_gated: false
-
     featureFlagBinDataConvert:
         description: "Feature flag to enable BinData support in $convert."
         cpp_varname: gFeatureFlagBinDataConvert

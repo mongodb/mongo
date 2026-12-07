@@ -9,7 +9,6 @@ import {getWinningPlanFromExplain, planHasStage} from "jstests/libs/query/analyz
 const conn = MongoRunner.runMongod({
     setParameter: {
         internalQueryAllowForcedPlanByHash: true,
-        featureFlagSbeFull: true,
     },
 });
 assert.neq(conn, null);
@@ -32,8 +31,7 @@ const winningHashOf = (explain) => {
 
 // Extension of the winning solution during deferred engine selection is observable in explain: the
 // pushed-down $group only appears as a GROUP stage in the winning plan if the solution was
-// extended. Note that the reported engine is not a usable signal here, as with featureFlagSbeFull
-// even an unextended plain find runs on SBE.
+// extended.
 function assertExtended(label, explain, expectExtended) {
     const extended = planHasStage(db, getWinningPlanFromExplain(explain), "GROUP");
     assert.eq(expectExtended, extended, label + ": unexpected winning plan extension", {explain});

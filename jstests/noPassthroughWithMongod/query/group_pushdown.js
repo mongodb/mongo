@@ -2,7 +2,7 @@
  * Tests basic functionality of pushing $group into the find layer.
  *
  * @tags: [
- *   featureFlagSbeFull,
+ *   requires_sbe,
  *   requires_fcv_81,
  * ]
  */

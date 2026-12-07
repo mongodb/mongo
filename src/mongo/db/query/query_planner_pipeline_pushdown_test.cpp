@@ -863,7 +863,6 @@ TEST_F(StreamingGroupBatchedFetchTest, ClassicKeepsTheRankedSolution) {
 TEST_F(StreamingGroupBatchedFetchTest, SkipThenSortDoesNotBatchWithSbeRestricted) {
     unittest::ServerParameterGuard restrictedSbe{"internalQueryFrameworkControl",
                                                  "trySbeRestricted"};
-    unittest::ServerParameterGuard noFullSbe{"featureFlagSbeFull", false};
     setMarkQueriesSbeCompatible(true);
     // The sort cannot make the cursor order-insensitive: $skip consumes its input first.
     params.mainCollectionInfo.options &= ~QueryPlannerParams::CONSUME_ALL_ORDER_INSENSITIVE;

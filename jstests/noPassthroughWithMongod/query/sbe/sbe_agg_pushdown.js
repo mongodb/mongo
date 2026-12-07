@@ -3,8 +3,14 @@
  * the pushed down query with SBE.
  * TODO: Remove this file when all agg expressions are supported by SBE.
  *
- * @tags: [featureFlagSbeFull]
+ * @tags: [requires_sbe]
  */
+import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
+
+if (!checkSbeFullyEnabled(db)) {
+    jsTest.log.info("Skipping test: requires trySbeEngine");
+    quit();
+}
 
 // Storing the expression we assume is unsupported as a constant, so we can easily change it when we
 // implement $toBool in SBE.

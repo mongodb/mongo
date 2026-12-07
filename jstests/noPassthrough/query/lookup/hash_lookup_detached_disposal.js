@@ -13,7 +13,6 @@ describe("detached hash lookup disposal", function () {
         conn = MongoRunner.runMongod({
             slowms: 0,
             setParameter: {
-                featureFlagSbeFull: true,
                 internalQueryFrameworkControl: "trySbeEngine",
                 overdueInterruptCheckSamplingRate: 1.0,
                 internalDocumentSourceCursorInitialBatchSize: 1,

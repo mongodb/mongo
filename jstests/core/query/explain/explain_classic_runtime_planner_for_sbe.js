@@ -3,7 +3,7 @@
 // @tags: [
 //  uses_explain,
 //  assumes_unsharded_collection,
-//  featureFlagSbeFull,
+//  requires_sbe,
 //  requires_fcv_80,  # because ClassicRuntimePlanningForSbe was enabled starting in 8.0
 // ]
 
@@ -13,6 +13,12 @@ import {
     getRejectedPlans,
     getShardsFromExplain,
 } from "jstests/libs/query/analyze_plan.js";
+import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
+
+if (!checkSbeFullyEnabled(db)) {
+    jsTest.log.info("Skipping test: requires trySbeEngine");
+    quit();
+}
 
 const coll = db.explain_classic_runtime_planner_for_sbe;
 coll.drop();

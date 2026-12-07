@@ -8,9 +8,7 @@ import {leafs} from "jstests/query_golden/libs/example_data.js";
 const classicConn = MongoRunner.runMongod({
     setParameter: {internalQueryFrameworkControl: "forceClassicEngine"},
 });
-const bpConn = MongoRunner.runMongod({
-    setParameter: {featureFlagSbeFull: true},
-});
+const bpConn = MongoRunner.runMongod();
 
 assert.neq(null, classicConn, "classicConn mongod was unable to start up");
 assert.neq(null, bpConn, "bpConn mongod was unable to start up");

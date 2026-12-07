@@ -17,12 +17,18 @@
 //   requires_profiling,
 //   requires_getmore,
 //   assumes_balancer_off,
-//   featureFlagSbeFull,
+//   requires_sbe,
 //   # Time series collections (as views) generate different profiling/plan summary entries
 //   # (e.g. distinct from underlying bucket collection).
 //   exclude_from_timeseries_crud_passthrough,
 // ]
 import {getLatestProfilerEntry} from "jstests/libs/profiler.js";
+import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
+
+if (!checkSbeFullyEnabled(db)) {
+    jsTest.log.info("Skipping test: requires trySbeEngine");
+    quit();
+}
 
 const testDb = db.getSiblingDB(jsTestName());
 assert.commandWorked(testDb.dropDatabase());

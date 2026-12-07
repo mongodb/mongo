@@ -6,7 +6,7 @@
 //   assumes_against_mongod_not_mongos,
 //   # The SBE plan cache was first enabled in 6.3.
 //   requires_fcv_63,
-//   featureFlagSbeFull,
+//   requires_sbe,
 // ]
 
 import {
@@ -14,6 +14,12 @@ import {
     getWinningPlanFromExplain,
     isIxscan,
 } from "jstests/libs/query/analyze_plan.js";
+import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
+
+if (!checkSbeFullyEnabled(db)) {
+    jsTest.log.info("Skipping test: requires trySbeEngine");
+    quit();
+}
 
 function assertStageContainsIndexName(stage) {
     assert(stage.hasOwnProperty("indexName"));

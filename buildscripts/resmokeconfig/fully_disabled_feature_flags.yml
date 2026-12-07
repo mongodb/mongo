@@ -15,8 +15,6 @@
 - featureFlagAllMongodsAreSharded
 - featureFlagGRPC
 - featureFlagGaplessFTDC
-# TODO SERVER-67034: re-enable 'featureFlagSbeFull'.
-- featureFlagSbeFull
 # TODO (SERVER-108818): test primary-driven index builds in allFeatureFlag variant.
 - featureFlagPrimaryDrivenIndexBuilds
 - featureFlagResumablePrimaryDrivenIndexBuilds

@@ -4,9 +4,15 @@
 // @tags: [
 //   # We issue 'setParameter' command which is not compatible with stepdowns.
 //   does_not_support_stepdowns,
-//   featureFlagSbeFull,
+//   requires_sbe,
 // ]
 import {getPlanStages} from "jstests/libs/query/analyze_plan.js";
+import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
+
+if (!checkSbeFullyEnabled(db)) {
+    jsTest.log.info("Skipping test: requires trySbeEngine");
+    quit();
+}
 
 const coll = db.index_bounds_static_limit;
 coll.drop();

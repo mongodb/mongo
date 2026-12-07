@@ -502,7 +502,6 @@ class GoldenTestApp(object):
                 ],
                 ["--mongodSetParameters={internalQueryFrameworkControl: trySbeEngine}"],
                 ["--mongodSetParameters={internalQueryFrameworkControl: trySbeRestricted}"],
-                ["--additionalFeatureFlags=featureFlagSbeFull"],
             ]:
                 resmoke_invocations.append(["--suite", suites[0], *flag])
 

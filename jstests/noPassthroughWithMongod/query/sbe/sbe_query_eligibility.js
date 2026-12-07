@@ -1,8 +1,14 @@
 /**
  * Test that verifies which query shapes which are eligible for SBE.
  *
- * @tags: [featureFlagSbeFull]
+ * @tags: [requires_sbe]
  */
+import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
+
+if (!checkSbeFullyEnabled(db)) {
+    jsTest.log.info("Skipping test: requires trySbeEngine");
+    quit();
+}
 
 /**
  * Utility which asserts that when running the given 'query' over 'collection', explain's reported

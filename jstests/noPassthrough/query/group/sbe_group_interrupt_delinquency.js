@@ -24,7 +24,6 @@ describe("SBE spilled group merge interrupt delinquency", function () {
         conn = MongoRunner.runMongod({
             setParameter: {
                 featureFlagRecordDelinquentMetrics: true,
-                featureFlagSbeFull: true,
                 internalQueryFrameworkControl: "trySbeEngine",
                 overdueInterruptCheckIntervalMillis: delinquentIntervalMs * 100,
                 overdueInterruptCheckSamplingRate: 1.0,

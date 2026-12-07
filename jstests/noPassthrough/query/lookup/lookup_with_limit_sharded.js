@@ -10,7 +10,7 @@
  * @tags: [
  *   requires_replication,
  *   requires_sharding,
- *   featureFlagSbeFull
+ *   requires_sbe
  * ]
  */
 import {
@@ -20,10 +20,16 @@ import {
     getSingleNodeExplain,
     getWinningPlanFromExplain,
 } from "jstests/libs/query/analyze_plan.js";
+import {checkSbeFullyEnabled} from "jstests/libs/query/sbe_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 
 const st = new ShardingTest({shards: 2, config: 1});
 const db = st.s.getDB("test");
+if (!checkSbeFullyEnabled(st.rs0.getPrimary().getDB("admin"))) {
+    jsTest.log.info("Skipping test: requires trySbeEngine");
+    st.stop();
+    quit();
+}
 const coll = db.lookup_with_limit;
 const other = db.lookup_with_limit_other;
 coll.drop();
