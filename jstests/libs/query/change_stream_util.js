@@ -1090,16 +1090,14 @@ export function ChangeStreamTest(_db, options) {
             _cursorData.set(String(res.cursor.id), cursorInfo);
 
             // Register the cursor for cleanup before running any validation or feature probe, so
-            // that a failure cannot leak it. DBCommandCursor reverses its input's 'firstBatch' in
-            // place, so hand it a copy — the cursor document returned below must keep wire order
-            // for consumers (getNextDocFromCursor reads the batch front-to-back).
+            // that a failure cannot leak it. Pass the original response to DBCommandCursor: it
+            // needs the hidden '_mongo' property to associate the cursor with the node that ran
+            // the command, and spreading the response would drop that non-enumerable property.
+            // DBCommandCursor reverses 'firstBatch' in place, so restore it afterwards to keep
+            // wire order for consumers (getNextDocFromCursor reads the batch front-to-back).
             const firstBatch = [...res.cursor.firstBatch];
-            _allCursors.push(
-                new DBCommandCursor(_db, {
-                    ...res,
-                    cursor: {...res.cursor, firstBatch: [...firstBatch]},
-                }),
-            );
+            _allCursors.push(new DBCommandCursor(_db, res));
+            res.cursor.firstBatch = firstBatch;
 
             // Decide once, when the cursor is opened, whether the end-of-transaction ordering
             // checks apply to it, and cache the result for the lifetime of the cursor. The feature
