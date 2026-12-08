@@ -21,7 +21,7 @@ function fieldStatsPaths(doc) {
     return doc._id.split("|").slice(2, -1);
 }
 
-describe("analyze statType: fieldStats", function () {
+describe("analyze field statistics", function () {
     before(function () {
         this.conn = MongoRunner.runMongod({
             setParameter: {
@@ -337,14 +337,12 @@ describe("analyze statType: fieldStats", function () {
         }
     });
 
-    it("requires at least two paths for compoundNdv", function () {
-        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv"}), 13175800);
+    it("requires at least two paths in an explicit compoundNdv key", function () {
         assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: "a"}), 13176201);
         assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: ["a"]}), 13176201);
     });
 
     it("rejects invalid compound keys", function () {
-        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: []}), 13176201);
         assert.commandFailedWithCode(
             this.analyze({statType: "compoundNdv", key: ["a", "b", "c", "d"]}),
             13176201,
@@ -486,6 +484,36 @@ describe("analyze statType: fieldStats", function () {
             }),
             31319,
         );
+    });
+
+    it("collects two- and three-field compound prefixes in index key order", function () {
+        assert.commandWorked(this.coll.createIndex({z: 1, b: 1, c: -1, d: 1}));
+        assert.commandWorked(this.coll.createIndex({c: 1, z: 1, b: 1}));
+
+        assert.commandWorked(this.analyze({statType: "compoundNdv", key: []}));
+        assert.sameMembers(this.statsDocs().map(fieldStatsPaths), [
+            ["b", "z"],
+            ["c", "z"],
+            ["b", "c", "z"],
+        ]);
+    });
+
+    it("keeps a valid compound prefix when the next index path overlaps", function () {
+        assert.commandWorked(this.coll.createIndex({overlap: 1, peer: 1, "overlap.child": 1}));
+        assert.commandWorked(this.analyze({statType: "compoundNdv"}));
+        assert.sameMembers(this.statsDocs().map(fieldStatsPaths), [["overlap", "peer"]]);
+    });
+
+    it("uses compound indexes whose collation matches the collection", function () {
+        this.coll.drop();
+        assert.commandWorked(
+            this.db.createCollection(this.coll.getName(), {collation: {locale: "en"}}),
+        );
+        assert.commandWorked(this.coll.createIndex({a: 1, b: 1}));
+        assert.commandWorked(this.coll.createIndex({a: 1, c: 1}, {collation: {locale: "simple"}}));
+
+        assert.commandWorked(this.analyze({statType: "compoundNdv"}));
+        assert.sameMembers(this.statsDocs().map(fieldStatsPaths), [["a", "b"]]);
     });
 });
 

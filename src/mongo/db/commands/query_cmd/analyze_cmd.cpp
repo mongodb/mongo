@@ -172,9 +172,25 @@ CollectionAcquisition acquireAndValidateCollection(OperationContext* opCtx,
     return acquisition;
 }
 
-/**
- * Returns the distinct key paths of the collection's eligible single-field indexes.
- */
+bool isEligibleFieldStatsIndex(const IndexCatalogEntry& entry, const CollatorInterface* collator) {
+    const auto* descriptor = entry.descriptor();
+    const auto indexType = descriptor->getIndexType();
+    return (indexType == INDEX_BTREE || indexType == INDEX_HASHED) && !descriptor->isPartial() &&
+        !descriptor->behavesAsSparse() && !descriptor->hidden() &&
+        CollatorInterface::collatorsMatch(entry.getCollator(), collator);
+}
+
+boost::optional<FieldPath> parseFieldStatsIndexPath(std::string_view path) {
+    if (!FieldRef(path).getNumericPathComponents().empty()) {
+        return boost::none;
+    }
+    if (auto parsed = fieldPathWithValidationStatus(std::string{path}); parsed.isOK()) {
+        return std::move(parsed.getValue());
+    }
+    return boost::none;
+}
+
+/** Returns the distinct key paths of the collection's eligible single-field indexes. */
 std::vector<FieldPath> getSingleFieldIndexPaths(const CollectionPtr& coll) {
     const auto entries =
         coll->getIndexCatalog()->getEntriesShared(IndexCatalog::InclusionPolicy::kAll);
@@ -188,23 +204,63 @@ std::vector<FieldPath> getSingleFieldIndexPaths(const CollectionPtr& coll) {
     }
     for (const auto& entry : entries) {
         const auto* descriptor = entry->descriptor();
-        const auto indexType = descriptor->getIndexType();
-        if (descriptor->getNumFields() != 1 ||
-            (indexType != INDEX_BTREE && indexType != INDEX_HASHED) || descriptor->isPartial() ||
-            descriptor->behavesAsSparse() || descriptor->hidden() ||
-            !CollatorInterface::collatorsMatch(entry->getCollator(), collator)) {
+        if (descriptor->getNumFields() != 1 || !isEligibleFieldStatsIndex(*entry, collator)) {
             continue;
         }
         const auto path = descriptor->keyPattern().firstElement().fieldNameStringData();
-        if (!fieldNames.emplace(path).second ||
-            !FieldRef(path).getNumericPathComponents().empty()) {
+        if (const auto [_, isNewPath] = fieldNames.emplace(path); !isNewPath) {
             continue;
         }
-        if (auto parsedPath = fieldPathWithValidationStatus(std::string{path}); parsedPath.isOK()) {
-            paths.push_back(std::move(parsedPath.getValue()));
+        if (auto parsed = parseFieldStatsIndexPath(path)) {
+            paths.push_back(std::move(*parsed));
         }
     }
     return paths;
+}
+
+/** Returns distinct two- and three-field prefixes of the eligible compound indexes. */
+std::vector<std::vector<FieldPath>> getCompoundIndexPathTuples(const CollectionPtr& coll) {
+    constexpr size_t kMinPrefixLength = 2;
+    constexpr size_t kMaxPrefixLength = 3;
+
+    const auto entries =
+        coll->getIndexCatalog()->getEntriesShared(IndexCatalog::InclusionPolicy::kAll);
+    const auto* collator = coll->getDefaultCollator();
+    std::set<std::vector<FieldPath>> tuples;
+    for (const auto& entry : entries) {
+        const auto* descriptor = entry->descriptor();
+        if (std::cmp_less(descriptor->getNumFields(), kMinPrefixLength) ||
+            !isEligibleFieldStatsIndex(*entry, collator)) {
+            continue;
+        }
+
+        BSONObjIterator indexKeys(descriptor->keyPattern());
+        std::vector<FieldPath> indexPrefix;
+        indexPrefix.reserve(kMaxPrefixLength);
+        while (indexPrefix.size() < kMaxPrefixLength && indexKeys.more()) {
+            auto path = parseFieldStatsIndexPath(indexKeys.next().fieldNameStringData());
+            if (!path) {
+                break;
+            }
+            const bool overlapsPrefix =
+                std::ranges::any_of(indexPrefix, [&](const FieldPath& earlier) {
+                    return earlier.isPrefixOf(*path) || path->isPrefixOf(earlier);
+                });
+            if (overlapsPrefix) {
+                break;
+            }
+
+            indexPrefix.push_back(std::move(*path));
+        }
+
+        // Copy each prefix so sorting it preserves index order for the next length.
+        for (size_t length = kMinPrefixLength; length <= indexPrefix.size(); ++length) {
+            std::vector<FieldPath> tuple(indexPrefix.begin(), indexPrefix.begin() + length);
+            std::sort(tuple.begin(), tuple.end());
+            tuples.insert(std::move(tuple));
+        }
+    }
+    return {tuples.begin(), tuples.end()};
 }
 
 /**
@@ -264,14 +320,24 @@ std::pair<UUID, std::vector<BSONObj>> collectSingleFieldStatsDocuments(
     return {collUuid, std::move(documents)};
 }
 
-/** Collects one compound statistics document over the tuple of paths. */
+/** Collects one compound statistics document per path tuple in a single scan. */
 std::pair<UUID, std::vector<BSONObj>> collectCompoundFieldStatsDocuments(
-    OperationContext* opCtx, const NamespaceString& nss, std::vector<FieldPath> paths) {
+    OperationContext* opCtx,
+    const NamespaceString& nss,
+    std::vector<std::vector<FieldPath>> pathTuples) {
     auto makeBuilder = [&](const CollectionPtr& coll, const CollatorInterface* collator) {
-        return ce::CompoundFieldStatsBuilder(std::move(paths), coll->uuid(), collator);
+        if (pathTuples.empty()) {
+            pathTuples = getCompoundIndexPathTuples(coll);
+        }
+        return ce::CompoundFieldStatsBatchBuilder(std::move(pathTuples), coll->uuid(), collator);
     };
     const auto [collUuid, stats] = scanCollectionForFieldStats(opCtx, nss, makeBuilder);
-    return {collUuid, std::vector<BSONObj>{stats.toBSON()}};
+    std::vector<BSONObj> documents;
+    documents.reserve(stats.size());
+    for (const auto& document : stats) {
+        documents.push_back(document.toBSON());
+    }
+    return {collUuid, std::move(documents)};
 }
 
 /** Rejects the command unless persistent statistics are enabled. */
@@ -312,12 +378,6 @@ std::vector<FieldPath> getFieldStatsKeyPaths(const AnalyzeCommandRequest& cmd) {
             *key);
     }
     return {};
-}
-
-/** Returns the key of a compoundNdv command, requiring that a key was specified. */
-std::vector<FieldPath> getCompoundNdvKeyPaths(const AnalyzeCommandRequest& cmd) {
-    uassert(13175800, "The compoundNdv statType requires a key to be specified", cmd.getKey());
-    return getFieldStatsKeyPaths(cmd);
 }
 
 /**
@@ -381,8 +441,12 @@ void runFieldStats(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
 
 void runCompoundNdv(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
     uassertFieldStatsEnabled(opCtx, "compoundNdv");
+    std::vector<std::vector<FieldPath>> pathTuples;
+    if (auto paths = getFieldStatsKeyPaths(cmd); !paths.empty()) {
+        pathTuples.push_back(std::move(paths));
+    }
     const auto [collUuid, documents] =
-        collectCompoundFieldStatsDocuments(opCtx, cmd.getNamespace(), getCompoundNdvKeyPaths(cmd));
+        collectCompoundFieldStatsDocuments(opCtx, cmd.getNamespace(), std::move(pathTuples));
     persistFieldStatsDocuments(opCtx, cmd.getNamespace(), collUuid, documents);
 }
 

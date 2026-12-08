@@ -119,6 +119,22 @@ private:
     NdvSketchBuilder _ndv;
 };
 
+/** Collects one compound statistics document per path tuple from the same observations. */
+class CompoundFieldStatsBatchBuilder {
+public:
+    // A non-null collator must outlive the builder. nullptr selects binary comparison.
+    CompoundFieldStatsBatchBuilder(std::vector<std::vector<FieldPath>> pathTuples,
+                                   const UUID& collectionUuid,
+                                   const CollatorInterface* collator);
+
+    void accumulate(const BSONObj& document);
+
+    std::vector<CompoundFieldStatsDoc> getStats() const;
+
+private:
+    std::vector<CompoundFieldStatsBuilder> _builders;
+};
+
 /**
  * Serializes 'histogram', built from a sample of 'documents' documents drawn at 'sampleRate', into
  * the form stored in SingleFieldStatsDoc::histogram.

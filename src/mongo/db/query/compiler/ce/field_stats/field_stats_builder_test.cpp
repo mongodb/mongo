@@ -424,6 +424,22 @@ TEST(CompoundFieldStatsBuilderTest, SupportsThreePaths) {
     ASSERT_EQ(doc.getNdvSketches()[0].getNdv(), 2);
 }
 
+TEST(CompoundFieldStatsBatchBuilderTest, CollectsIndependentTuplesFromTheSameDocuments) {
+    const auto uuid = UUID::gen();
+    CompoundFieldStatsBatchBuilder builder({{"b", "a"}, {"c", "b", "a"}}, uuid, nullptr);
+    builder.accumulate(fromjson("{a: 1, b: 1, c: 1}"));
+    builder.accumulate(fromjson("{a: 1, b: 1, c: 2}"));
+
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs.size(), 2u);
+    ASSERT_EQ(docs[0].get_id(), makeFieldStatsId(uuid, {"a", "b"}, nullptr));
+    ASSERT_EQ(docs[1].get_id(), makeFieldStatsId(uuid, {"a", "b", "c"}, nullptr));
+    ASSERT_EQ(docs[0].getDocumentCount(), 2);
+    ASSERT_EQ(docs[1].getDocumentCount(), 2);
+    ASSERT_EQ(docs[0].getNdvSketches()[0].getNdv(), 1);
+    ASSERT_EQ(docs[1].getNdvSketches()[0].getNdv(), 2);
+}
+
 TEST(CompoundFieldStatsBuilderTest, DocumentRoundTripsThroughTheConverter) {
     CompoundFieldStatsBuilder builder({"a", "b"}, UUID::gen(), nullptr);
     builder.accumulate(fromjson("{a: 1, b: 1}"));

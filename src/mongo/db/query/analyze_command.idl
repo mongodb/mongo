@@ -51,8 +51,10 @@ commands:
                 description: >-
                     The possibly dotted field path for which to create or update stats. The
                     "fieldStats" statType also accepts an array of paths, building independent
-                    statistics for each path. The "compoundNdv" statType requires an array of 2 or
-                    3 paths, building one compound NDV statistic over the tuple of fields.
+                    statistics for each path. The "compoundNdv" statType accepts an array of 2 or
+                    3 paths for one compound NDV statistic. For either statType, omitting key
+                    or passing an empty array enables automatic path discovery. Compound discovery
+                    uses the two- and three-field prefixes of eligible compound indexes.
                 type:
                     variant: [string, array<string>]
                 optional: true

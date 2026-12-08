@@ -266,7 +266,7 @@ void CompoundFieldStatsBuilder::accumulate(const BSONObj& document) {
             LOGV2_WARNING(14001803,
                           "Excluding documents from compound field statistics because the "
                           "product of their array values exceeds the memory limit; logged once "
-                          "per analyze run",
+                          "per path tuple",
                           "collectionUUID"_attr = _collectionUuid,
                           "error"_attr = ex.toStatus());
         }
@@ -288,6 +288,31 @@ CompoundFieldStatsDoc CompoundFieldStatsBuilder::getStats() const {
     doc.setDocumentCount(_documentCount);
     doc.setNdvSketches(_ndv.getStats());
     return doc;
+}
+
+CompoundFieldStatsBatchBuilder::CompoundFieldStatsBatchBuilder(
+    std::vector<std::vector<FieldPath>> pathTuples,
+    const UUID& collectionUuid,
+    const CollatorInterface* collator) {
+    _builders.reserve(pathTuples.size());
+    for (auto& paths : pathTuples) {
+        _builders.emplace_back(std::move(paths), collectionUuid, collator);
+    }
+}
+
+void CompoundFieldStatsBatchBuilder::accumulate(const BSONObj& document) {
+    for (auto& builder : _builders) {
+        builder.accumulate(document);
+    }
+}
+
+std::vector<CompoundFieldStatsDoc> CompoundFieldStatsBatchBuilder::getStats() const {
+    std::vector<CompoundFieldStatsDoc> docs;
+    docs.reserve(_builders.size());
+    for (const auto& builder : _builders) {
+        docs.push_back(builder.getStats());
+    }
+    return docs;
 }
 
 HistogramStatistics makeHistogramStatistics(double documents,
