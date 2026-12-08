@@ -79,6 +79,9 @@ Value evaluate(const ExpressionInternalOwningShard& expr,
 
     // Get the 'chunkManager' from the catalog cache.
     auto opCtx = expCtx->getOperationContext();
+    tassert(13693002,
+            "$_internalOwningShard requires an OperationContext to access the catalog cache",
+            opCtx);
     const auto catalogCache = Grid::get(opCtx)->catalogCache();
     uassert(6868602,
             "$_internalOwningShard expression only makes sense in sharded environment",

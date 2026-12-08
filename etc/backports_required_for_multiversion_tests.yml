@@ -71,6 +71,8 @@ last-patch:
       ticket: SERVER-137905
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-131412
+    - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
+      ticket: SERVER-136930
     - test_file: jstests/core/query/elemmatch/elemmatch_all_reparseable.js
       ticket: SERVER-98935
     - test_file: jstests/core/query/group_sbe_accumulator_limit.js
@@ -131,6 +133,8 @@ last-patch:
       ticket: SERVER-136502
     - test_file: jstests/noPassthrough/query/profile/profile_filter.js
       ticket: SERVER-131412
+    - test_file: jstests/noPassthrough/query/profile/profile_filter.js
+      ticket: SERVER-136930
     - test_file: jstests/replsets/clean_shutdown_log.js
       ticket: SERVER-132245
     - test_file: jstests/replsets/initial_sync_clean_shutdown_sync_source.js
@@ -256,6 +260,8 @@ last-continuous:
       ticket: SERVER-137905
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-131412
+    - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
+      ticket: SERVER-136930
     - test_file: jstests/core/query/elemmatch/elemmatch_all_reparseable.js
       ticket: SERVER-98935
     - test_file: jstests/core/query/partialFilterExpression_with_geoIntersects.js
@@ -306,6 +312,8 @@ last-continuous:
       ticket: SERVER-136502
     - test_file: jstests/noPassthrough/query/profile/profile_filter.js
       ticket: SERVER-131412
+    - test_file: jstests/noPassthrough/query/profile/profile_filter.js
+      ticket: SERVER-136930
     - test_file: jstests/noPassthrough/query/query-optimization/runtime_constants_user_roles_auth_bypass.js
       ticket: SERVER-128433
     - test_file: jstests/replsets/arbiter_afterClusterTime_read_concern.js
@@ -499,6 +507,8 @@ last-lts:
       ticket: SERVER-137905
     - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
       ticket: SERVER-131412
+    - test_file: jstests/core/query/doc_validation/doc_validation_invalid_validators.js
+      ticket: SERVER-136930
     - test_file: jstests/core/query/elemmatch/elemmatch_all_reparseable.js
       ticket: SERVER-98935
     - test_file: jstests/core/query/partialFilterExpression_with_geoIntersects.js
@@ -549,6 +559,8 @@ last-lts:
       ticket: SERVER-136502
     - test_file: jstests/noPassthrough/query/profile/profile_filter.js
       ticket: SERVER-131412
+    - test_file: jstests/noPassthrough/query/profile/profile_filter.js
+      ticket: SERVER-136930
     - test_file: jstests/noPassthrough/query/query-optimization/runtime_constants_user_roles_auth_bypass.js
       ticket: SERVER-128433
     - test_file: jstests/replsets/arbiter_afterClusterTime_read_concern.js
