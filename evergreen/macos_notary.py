@@ -41,6 +41,10 @@ if not gpg:
     print("gpg is required to verify the macnotary client signature but was not found")
     sys.exit(1)
 
+macnotary_service_url_default = "https://dev.macos-notary.build.10gen.cc/api"
+macnotary_service_url = os.getenv("macos_notary_url") or macnotary_service_url_default
+print(f"Using macOS notary service: {macnotary_service_url}")
+
 if os.environ["project"] in ["mongodb-mongo-master-nightly", "mongo-release"]:
     signing_type = "notarizeAndSign"
 else:
@@ -103,7 +107,7 @@ for archive in archives:
         "-m",
         f"{signing_type}",
         "-u",
-        "https://dev.macos-notary.build.10gen.cc/api",
+        macnotary_service_url,
         "-k",
         "server",
         "--entitlements",
