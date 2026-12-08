@@ -39,10 +39,12 @@ const db = st.s.getDB(dbName);
 assert.commandWorked(st.s.adminCommand({enableSharding: dbName}));
 assert.commandWorked(st.s.adminCommand({shardCollection: ns, key: {_id: 1}}));
 
-const reshardingPauseCoordinatorBeforeInitializingFailpoint = configureFailPoint(
-    st.configRS.getPrimary(),
-    "reshardingPauseCoordinatorBeforeInitializing",
+const configPrimary = st.configRS.getPrimary();
+const pauseCoordinatorFps = st.configRS.nodes.map((node) =>
+    configureFailPoint(node, "reshardingPauseCoordinatorBeforeInitializing"),
 );
+const configPrimaryPauseCoordinatorFp =
+    pauseCoordinatorFps[st.configRS.nodes.indexOf(configPrimary)];
 
 assert.commandFailedWithCode(
     db.adminCommand({
@@ -55,7 +57,7 @@ assert.commandFailedWithCode(
 );
 
 // Wait for resharding to start running on the configsvr
-reshardingPauseCoordinatorBeforeInitializingFailpoint.wait();
+configPrimaryPauseCoordinatorFp.wait();
 
 // Drop cannot progress while resharding is in progress
 assert.commandFailedWithCode(
@@ -77,7 +79,7 @@ assert.commandFailedWithCode(
 );
 
 // Finish resharding
-reshardingPauseCoordinatorBeforeInitializingFailpoint.off();
+pauseCoordinatorFps.forEach((fp) => fp.off());
 assert.commandWorked(
     db.adminCommand({reshardCollection: ns, key: {newKey: 1}, numInitialChunks: 1}),
 );
