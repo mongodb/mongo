@@ -2330,5 +2330,30 @@ TEST_F(ServiceContextTest, WiredTigerExtraDiagnosticsPreservesListEntries) {
     ASSERT_EQ(validate(), EINVAL);
 }
 
+TEST_F(ServiceContextTest, WiredTigerFileHandleCloseIdleTimeIsCappedForOfflineValidate) {
+    auto originalIdleTime = gWiredTigerFileHandleCloseIdleTime;
+    auto originalValidate = storageGlobalParams.validate;
+    ON_BLOCK_EXIT([&] {
+        gWiredTigerFileHandleCloseIdleTime = originalIdleTime;
+        storageGlobalParams.validate = originalValidate;
+    });
+
+    WiredTigerKVEngineBase::WiredTigerConfig options;
+    options.cacheSizeMB = 256;
+    auto config = [&] {
+        return generateWTOpenConfigString(options, "", "");
+    };
+
+    gWiredTigerFileHandleCloseIdleTime = 600;
+    storageGlobalParams.validate = false;
+    EXPECT_THAT(config(), testing::HasSubstr("close_idle_time=600,"));
+
+    storageGlobalParams.validate = true;
+    EXPECT_THAT(config(), testing::HasSubstr("close_idle_time=30,"));
+
+    gWiredTigerFileHandleCloseIdleTime = 10;
+    EXPECT_THAT(config(), testing::HasSubstr("close_idle_time=10,"));
+}
+
 }  // namespace
 }  // namespace mongo
