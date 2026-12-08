@@ -156,27 +156,30 @@ void LookupHashTable::addHashTableEntry(value::SlotAccessor* keyAccessor, size_t
     // Check to see if key is already in memory. If not, we will emplace a new key or spill to disk.
     auto htIt = _memoryHt->find(keyView);
     if (htIt == _memoryHt->end()) {
-        // If the key and one 'size_t' index fit into the '_memoryHt' without reaching the memory
-        // limit and we haven't spilled yet emplace into '_memoryHt'. Otherwise, we will always
-        // spill the key to the record store. The additional guard !hasSpilledHtToDisk() ensures
-        // that a key that is evicted from '_memoryHt' never ends in '_memoryHt' again.
-        const long long newMemUsage = _computedTotalMemUsage +
-            size_estimator::estimate(keyView.tag, keyView.value) + sizeof(size_t);
-
-        if (!hasSpilledHtToDisk() && newMemUsage <= _memoryUseInBytesBeforeSpill) {
-            // We have to insert an owned key, attempt a move, but force copy if necessary when we
-            // haven't spilled to the '_recordStore' yet.
+        bool keyInsertedInMemory = false;
+        // The key does not exist in memory. Check the storage.
+        if (!hasSpilledHtToDisk()) {
+            // The stage has not spilled. The key is new.
             value::FixedSizeRow<1 /*N*/> key{1};
             key.reset(0, keyAccessor->getCopyOfValue());
+            const long long newMemUsage =
+                _computedTotalMemUsage + size_estimator::estimate(key) + sizeof(size_t);
 
-            auto [it, inserted] = _memoryHt->try_emplace(std::move(key));
-            tassert(11094720,
+            if (newMemUsage <= _memoryUseInBytesBeforeSpill) {
+                // The key fits in memory.
+                auto [it, inserted] = _memoryHt->try_emplace(std::move(key));
+                tassert(
+                    11094720,
                     "Failed to emplace materialized key into the hash table (key already exists)",
                     inserted);
-            htIt = it;
-            htIt->second.push_back(valueIndex);
-            _computedTotalMemUsage = newMemUsage;
-        } else {
+                htIt = it;
+                htIt->second.push_back(valueIndex);
+                _computedTotalMemUsage = newMemUsage;
+                keyInsertedInMemory = true;
+            }
+        }
+
+        if (!keyInsertedInMemory) {
             // Write record to rs.
             if (!hasSpilledHtToDisk()) {
                 makeInternalRecordStore();
@@ -196,7 +199,7 @@ void LookupHashTable::addHashTableEntry(value::SlotAccessor* keyAccessor, size_t
                 makeInternalRecordStore();
             }
 
-            _computedTotalMemUsage -= size_estimator::estimate(keyView.tag, keyView.value);
+            _computedTotalMemUsage -= size_estimator::estimate(htIt->first);
 
             // Evict the hash table value.
             _computedTotalMemUsage -= htIt->second.size() * sizeof(size_t);
