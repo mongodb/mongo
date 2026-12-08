@@ -11,6 +11,7 @@
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
 #include "mongo/db/exec/sbe/stages/clustered_scan_stage_test_fixtures.h"
 #include "mongo/db/exec/sbe/stages/exchange_gather.h"
+#include "mongo/db/exec/sbe/stages/plan_stats.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/exec/sbe/values/slot.h"
 #include "mongo/db/exec/sbe/values/value.h"
@@ -180,6 +181,47 @@ TEST_F(MultiRangeClusteredScanStageTest, ReOpenWithStartBoundForward) {
     ASSERT_EQ(second, expected);
 }
 
+TEST_F(MultiRangeClusteredScanStageTest, NumReadsCountsRecordsOutsideRangesForward) {
+    std::vector<BSONObj> docs;
+    for (int i = 0; i < 8; ++i)
+        docs.push_back(BSON("_id" << i));
+    auto colls = createClusteredCollection(docs);
+
+    auto rangeList = RecordIdRangeList::makeUnion({
+        makeIntRange(1, true, 3, true),  // [1, 3]
+        makeIntRange(5, true, 6, true),  // [5, 6]
+    });
+
+    auto p = makeStage(colls, rangeList, /*forward=*/true);
+    auto ids = drain(p.stage.get(), p.recordIdAccessor);
+    ASSERT_EQ(ids.size(), 5u);
+
+    // Reads 1, 2, 3, then 4 (between ranges), 5, 6, then 7 (past the last range).
+    auto* stats = static_cast<const ScanStats*>(p.stage->getSpecificStats());
+    ASSERT_EQ(stats->numReads, 7u);
+}
+
+TEST_F(MultiRangeClusteredScanStageTest, NumReadsCountsRecordsOutsideRangesBackward) {
+    std::vector<BSONObj> docs;
+    for (int i = 0; i < 8; ++i)
+        docs.push_back(BSON("_id" << i));
+    auto colls = createClusteredCollection(docs);
+
+    auto rangeList = RecordIdRangeList::makeUnion({
+        makeIntRange(0, true, 1, true),            // [0, 1]
+        makeIntRange(4, true, boost::none, true),  // [4, +inf)
+    });
+
+    auto p = makeStage(colls, rangeList, /*forward=*/false);
+    auto ids = drain(p.stage.get(), p.recordIdAccessor);
+    ASSERT_EQ(ids.size(), 6u);
+
+    // Reads 7, 6, 5, 4, then 3 (between ranges), 1, 0. The cursor then runs out, which is not a
+    // read.
+    auto* stats = static_cast<const ScanStats*>(p.stage->getSpecificStats());
+    ASSERT_EQ(stats->numReads, 7u);
+}
+
 // Runs the stage under an ExchangeGather and checks that every record in the ranges is returned
 // exactly once, whatever chunk of the collection it lands in.
 class MultiRangeClusteredScanStageParallelTest : public MultiRangeClusteredScanStageTest {
@@ -242,7 +284,14 @@ public:
         // Drain the plan directly rather than through getAllResults(), which yields between
         // calls: ExchangeGather does not support yielding over a collection scan yet.
         auto results = drain(root.get(), accessor);
+        // Which chunks end up where is random, so only bound the number of reads. Every returned
+        // record was read, and the gaps between the ranges force reads of records outside of them.
+        // A record is read at most once, so a chunk boundary must not be counted by both chunks.
+        const auto numReads =
+            calculateNumberOfReads(root->getStats(/*includeDebugInfo=*/false).get());
         root->close();
+        ASSERT_GT(numReads, expected.size());
+        ASSERT_LTE(numReads, static_cast<size_t>(kNumDocs));
 
         // Records come back in no particular order.
         std::sort(results.begin(), results.end());

@@ -694,6 +694,7 @@ boost::optional<Record> ScanStage::getNextInternal() {
                                                          : (nextRecord->id <= _minRecordId);
         }
         if (_havePassedScanEndRecordId) {
+            ++_specificStats.numReads;
             return boost::none;
         }
     }
@@ -774,6 +775,7 @@ boost::optional<Record> ScanStage::getNextInternalParallel() {
                                                              : (nextRecord->id <= _minRecordId);
             }
             if (_havePassedScanEndRecordId) {
+                ++_specificStats.numReads;
                 // Done with this chunk; claim the next one and carry on from its lower bound.
                 _firstGetNext = true;
                 continue;

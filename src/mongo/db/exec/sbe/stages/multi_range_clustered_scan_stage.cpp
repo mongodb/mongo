@@ -166,8 +166,10 @@ boost::optional<Record> MultiRangeClusteredScanStage::getNextInternal() {
         auto seekRes = _rangeList.seek(nextRecord->id, _currentRangeIdx, _state->forward);
 
         if (std::get_if<RecordIdRangeList::SeekBeyondAllRanges>(&seekRes)) {
+            ++_specificStats.numReads;
             return boost::none;  // EOF
         } else if (auto* r = std::get_if<RecordIdRangeList::SeekBeforeRange>(&seekRes)) {
+            ++_specificStats.numReads;
             _currentRangeIdx = r->idx;
             nextRecord = seekToRange(_currentRangeIdx);
         } else if (auto* r = std::get_if<RecordIdRangeList::SeekInRange>(&seekRes)) {
@@ -217,8 +219,10 @@ boost::optional<Record> MultiRangeClusteredScanStage::getNextInternalParallel() 
             auto seekRes = _rangeList.seek(nextRecord->id, _currentRangeIdx, _state->forward);
 
             if (std::get_if<RecordIdRangeList::SeekBeyondAllRanges>(&seekRes)) {
+                ++_specificStats.numReads;
                 nextRecord.reset();  // EOF
             } else if (auto* r = std::get_if<RecordIdRangeList::SeekBeforeRange>(&seekRes)) {
+                ++_specificStats.numReads;
                 _currentRangeIdx = r->idx;
                 nextRecord = seekToRange(_currentRangeIdx);
             } else if (auto* r = std::get_if<RecordIdRangeList::SeekInRange>(&seekRes)) {

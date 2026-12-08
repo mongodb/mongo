@@ -10,6 +10,7 @@
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
 #include "mongo/db/exec/sbe/stages/exchange_gather.h"
 #include "mongo/db/exec/sbe/stages/generic_scan.h"
+#include "mongo/db/exec/sbe/stages/plan_stats.h"
 #include "mongo/db/exec/sbe/stages/scan.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/exec/sbe/values/slot.h"
@@ -191,7 +192,8 @@ public:
         bool forward,
         boost::optional<value::SlotId> recordIdSlot = boost::none,
         boost::optional<value::SlotId> minRecordIdSlot = boost::none,
-        boost::optional<value::SlotId> maxRecordIdSlot = boost::none) {
+        boost::optional<value::SlotId> maxRecordIdSlot = boost::none,
+        bool includeScanEndRecordId = true) {
         if (kind == ScanKind::kGeneric) {
             // GenericScanStage does not support record id ranges.
             tassert(13436601,
@@ -229,10 +231,24 @@ public:
                                           /*yieldPolicy=*/nullptr,
                                           kEmptyPlanNodeId,
                                           /*scanOpenCallback=*/nullptr,
-                                          /*participateInTrialRunTracking=*/false);
+                                          /*participateInTrialRunTracking=*/false,
+                                          /*includeScanStartRecordId=*/true,
+                                          includeScanEndRecordId);
     }
 
     void runScan(ScanKind kind, bool forward);
+
+    struct ReadCounts {
+        size_t nReturned;
+        size_t numReads;
+    };
+    ReadCounts scanAndCountReads(const MultipleCollectionAccessor& colls,
+                                 ScanKind kind,
+                                 bool forward,
+                                 boost::optional<size_t> minIdx = boost::none,
+                                 boost::optional<size_t> maxIdx = boost::none,
+                                 bool includeScanEndRecordId = true);
+    MultipleCollectionAccessor createCollectionOfSize(int n);
     void runScanParallel(ScanKind kind, bool forward);
     void runParallelReopen(ScanKind kind);
 
@@ -357,6 +373,19 @@ void ScanStageTest::runScanParallel(ScanKind kind, bool forward) {
         ASSERT_EQ(tag, value::TypeTags::NumberInt32);
         results.push_back(value::bitcastTo<int32_t>(val));
     }
+    const auto numReads = calculateNumberOfReads(root->getStats(/*includeDebugInfo=*/false).get());
+    if (kind == ScanKind::kGeneric) {
+        // A record read past the end of a chunk is counted only by the thread whose chunk it
+        // belongs to, so across all threads an unbounded scan reads each document exactly once.
+        ASSERT_EQ(numReads, static_cast<size_t>(kNumDocs));
+    } else {
+        // Which chunks end up where is random, so only bound the number of reads. Every returned
+        // record was read, and the records past the end bound that make threads give up on a chunk
+        // are read too. A record is read at most once, so a chunk boundary must not be counted by
+        // both chunks.
+        ASSERT_GT(numReads, expected.size());
+        ASSERT_LTE(numReads, static_cast<size_t>(kNumDocs));
+    }
     root->close();
 
     // Every document must be returned exactly once, in no particular order.
@@ -453,6 +482,130 @@ TEST_F(ScanStageTest, genericScanStageParallelReopen) {
 
 TEST_F(ScanStageTest, scanStageParallelReopen) {
     runParallelReopen(ScanKind::kScan);
+}
+
+MultipleCollectionAccessor ScanStageTest::createCollectionOfSize(int n) {
+    std::vector<BSONObj> docs;
+    for (int i = 0; i < n; ++i) {
+        docs.push_back(BSON("_id" << i));
+    }
+    auto colls = createCollection(docs, boost::none);
+    ASSERT_EQ(_recordIds.size(), static_cast<size_t>(n));
+    return colls;
+}
+
+ScanStageTest::ReadCounts ScanStageTest::scanAndCountReads(const MultipleCollectionAccessor& colls,
+                                                           ScanKind kind,
+                                                           bool forward,
+                                                           boost::optional<size_t> minIdx,
+                                                           boost::optional<size_t> maxIdx,
+                                                           bool includeScanEndRecordId) {
+    auto env = std::make_unique<RuntimeEnvironment>();
+    auto registerRid = [&](size_t idx) {
+        auto [tag, val] = value::makeCopyRecordId(_recordIds[idx]);
+        auto slot = generateSlotId();
+        env->registerSlot(tag, val, true, slot);
+        return slot;
+    };
+    boost::optional<value::SlotId> minSlot, maxSlot, recordIdSlot;
+    if (minIdx) {
+        minSlot = registerRid(*minIdx);
+    }
+    if (maxIdx) {
+        maxSlot = registerRid(*maxIdx);
+    }
+    if (minSlot || maxSlot) {
+        // The end bound is only enforced when the RecordId is exposed.
+        recordIdSlot = generateSlotId();
+    }
+
+    const value::SlotId scanSlot = generateSlotId();
+    auto stage = makeScan(kind,
+                          colls.getMainCollection()->uuid(),
+                          _nss.dbName(),
+                          scanSlot,
+                          /*fieldNames=*/{},
+                          /*fieldSlots=*/{},
+                          forward,
+                          recordIdSlot,
+                          minSlot,
+                          maxSlot,
+                          includeScanEndRecordId);
+
+    auto ctx = makeCompileCtx(std::move(env));
+    attachCollectionAcquisition(colls);
+    prepareTree(ctx.get(), stage.get(), scanSlot);
+
+    size_t nReturned = 0;
+    while (stage->getNext() == PlanState::ADVANCED) {
+        ++nReturned;
+    }
+    auto* stats = static_cast<const ScanStats*>(stage->getSpecificStats());
+    ReadCounts counts{nReturned, stats->numReads};
+    stage->close();
+    return counts;
+}
+
+// Without RecordId bounds the scan returns every record it reads, so 'numReads' is the number of
+// documents in the collection.
+TEST_F(ScanStageTest, scanStageNumReadsUnbounded) {
+    auto colls = createCollectionOfSize(5);
+    auto counts = scanAndCountReads(colls, ScanKind::kScan, /*forward=*/true);
+    ASSERT_EQ(counts.nReturned, 5u);
+    ASSERT_EQ(counts.numReads, 5u);
+}
+
+TEST_F(ScanStageTest, scanStageNumReadsUnboundedBackward) {
+    auto colls = createCollectionOfSize(5);
+    auto counts = scanAndCountReads(colls, ScanKind::kScan, /*forward=*/false);
+    ASSERT_EQ(counts.nReturned, 5u);
+    ASSERT_EQ(counts.numReads, 5u);
+}
+
+TEST_F(ScanStageTest, genericScanStageNumReads) {
+    auto colls = createCollectionOfSize(5);
+    auto counts = scanAndCountReads(colls, ScanKind::kGeneric, /*forward=*/true);
+    ASSERT_EQ(counts.nReturned, 5u);
+    ASSERT_EQ(counts.numReads, 5u);
+}
+
+// A bounded scan reads the first record past its end bound to find out that it is done. That
+// record is not returned, but it is still a read.
+TEST_F(ScanStageTest, scanStageNumReadsCountsRecordPastEndBound) {
+    auto colls = createCollectionOfSize(5);
+    // Scans records 1, 2, 3 and reads record 4 before stopping.
+    auto counts = scanAndCountReads(colls, ScanKind::kScan, /*forward=*/true, 1, 3);
+    ASSERT_EQ(counts.nReturned, 3u);
+    ASSERT_EQ(counts.numReads, 4u);
+}
+
+TEST_F(ScanStageTest, scanStageNumReadsCountsRecordPastEndBoundBackward) {
+    auto colls = createCollectionOfSize(5);
+    // Scans records 3, 2, 1 and reads record 0 before stopping.
+    auto counts = scanAndCountReads(colls, ScanKind::kScan, /*forward=*/false, 1, 3);
+    ASSERT_EQ(counts.nReturned, 3u);
+    ASSERT_EQ(counts.numReads, 4u);
+}
+
+TEST_F(ScanStageTest, scanStageNumReadsCountsRecordAtExclusiveEndBound) {
+    auto colls = createCollectionOfSize(5);
+    // Scans records 1, 2 and reads record 3, which the exclusive end bound rejects.
+    auto counts = scanAndCountReads(colls,
+                                    ScanKind::kScan,
+                                    /*forward=*/true,
+                                    1,
+                                    3,
+                                    /*includeScanEndRecordId=*/false);
+    ASSERT_EQ(counts.nReturned, 2u);
+    ASSERT_EQ(counts.numReads, 3u);
+}
+
+TEST_F(ScanStageTest, scanStageNumReadsEndBoundAtLastRecord) {
+    auto colls = createCollectionOfSize(5);
+    // The cursor runs out right after the end bound, so there is no extra read.
+    auto counts = scanAndCountReads(colls, ScanKind::kScan, /*forward=*/true, 1, 4);
+    ASSERT_EQ(counts.nReturned, 4u);
+    ASSERT_EQ(counts.numReads, 4u);
 }
 
 }  // namespace mongo::sbe

@@ -76,18 +76,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
         });
     }
 
-    // Checks that the number of docs examined matches the expected number. There are separate
-    // expected args for Classic vs SBE because in Classic there is an extra cursor->next() call
-    // beyond the end of the range if EOF has not been hit, but in SBE there is not.
-    function assertDocsExamined(expl, expectedClassic, expectedSbe) {
-        const sbe = "slotBasedPlan" in expl.queryPlanner.winningPlan;
-        const docsExamined = expl.executionStats.totalDocsExamined;
-
-        if (sbe) {
-            assert.eq(expectedSbe, docsExamined, expl.executionStats);
-        } else {
-            assert.eq(expectedClassic, docsExamined, expl.executionStats);
-        }
+    function assertDocsExamined(expl, expected) {
+        assert.eq(expected, expl.executionStats.totalDocsExamined, expl.executionStats);
     }
 
     function testEq(op = "$eq") {
@@ -113,18 +103,12 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
 
         assert.eq(1, expl.executionStats.executionStages.nReturned);
 
-        // In Classic, expect nReturned + 1 documents examined by design - additional cursor 'next'
-        // beyond the range. In SBE, expect nReturned as it does not examine the extra document.
-        assertDocsExamined(expl, 2, 1);
+        // Expect nReturned + 1 documents examined by design - additional cursor 'next' beyond the
+        // range.
+        assertDocsExamined(expl, 2);
     }
 
-    function testLT(
-        op,
-        val,
-        expectedNReturned,
-        expectedDocsExaminedClassic,
-        expectedDocsExaminedSbe = expectedDocsExaminedClassic - 1,
-    ) {
+    function testLT(op, val, expectedNReturned, expectedDocsExamined) {
         initAndPopulate(coll, clusterKey);
 
         const filter = {[clusterKeyFieldName]: {[op]: val}};
@@ -152,18 +136,11 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
 
         assert.eq(expectedNReturned, expl.executionStats.executionStages.nReturned);
 
-        // In this case the scans do not hit EOF, so there is an extra cursor->next() call past the
-        // end of the range in Classic, making SBE expect one fewer doc examined than Classic.
-        assertDocsExamined(expl, expectedDocsExaminedClassic, expectedDocsExaminedSbe);
+        // In this case the scans do not hit EOF, so one record past the end of the range is read.
+        assertDocsExamined(expl, expectedDocsExamined);
     }
 
-    function testGT(
-        op,
-        val,
-        expectedNReturned,
-        expectedDocsExaminedClassic,
-        expectedDocsExaminedSbe = expectedDocsExaminedClassic,
-    ) {
+    function testGT(op, val, expectedNReturned, expectedDocsExamined) {
         initAndPopulate(coll, clusterKey);
 
         const filter = {[clusterKeyFieldName]: {[op]: val}};
@@ -191,20 +168,11 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
 
         assert.eq(expectedNReturned, expl.executionStats.executionStages.nReturned);
 
-        // In this case the scans hit EOF, so there is no extra cursor->next() call in Classic,
-        // making Classic and SBE expect the same number of docs examined.
-        assertDocsExamined(expl, expectedDocsExaminedClassic, expectedDocsExaminedSbe);
+        // In this case the scans hit EOF, so there is no read past the end of the range.
+        assertDocsExamined(expl, expectedDocsExamined);
     }
 
-    function testRange(
-        min,
-        minVal,
-        max,
-        maxVal,
-        expectedNReturned,
-        expectedDocsExaminedClassic,
-        expectedDocsExaminedSbe = expectedDocsExaminedClassic - 1,
-    ) {
+    function testRange(min, minVal, max, maxVal, expectedNReturned, expectedDocsExamined) {
         initAndPopulate(coll, clusterKey);
 
         const filter = {[clusterKeyFieldName]: {[min]: minVal, [max]: maxVal}};
@@ -228,9 +196,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
 
         assert.eq(expectedNReturned, expl.executionStats.executionStages.nReturned);
 
-        // In this case the scans do not hit EOF, so there is an extra cursor->next() call past the
-        // end of the range in Classic, making SBE expect one fewer doc examined than Classic.
-        assertDocsExamined(expl, expectedDocsExaminedClassic, expectedDocsExaminedSbe);
+        // In this case the scans do not hit EOF, so one record past the end of the range is read.
+        assertDocsExamined(expl, expectedDocsExamined);
     }
 
     function testIn() {
@@ -242,15 +209,15 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
         assertLogAndProfileHaveCorrectStage(coll.getDB(), comment, "CLUSTERED_IXSCAN");
 
         // Each branch of the $in has a corresponding document in the collection.
-        // The classic engine scans two documents per branch (one desired + one overshoot).
+        // Two documents are scanned per branch (one desired + one overshoot).
         const expectedIds = [10, 20, 30];
         assertMultiRangeResults({
             filter,
             expectedIds,
             classicExpectedSeeksForward: 3,
             classicExpectedSeeksBackward: 3,
-            expectedDocsExaminedClassic: 6,
-            expectedDocsExaminedSbe: 3,
+            expectedDocsExamined: 6,
+            expectedNReturnedSbe: 3,
             expectedRanges: [
                 {min: 10, minInclusive: true, max: 10, maxInclusive: true},
                 {min: 20, minInclusive: true, max: 20, maxInclusive: true},
@@ -366,25 +333,27 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
     // and only run when the multi-range clustered collscan feature flag is enabled.
     // triviallyEmpty adapts to the value of the feature flag as well.
     // Direction-specific expected docsExamined counts override the non-directional one.
+    // 'expectedNReturnedSbe' is the number of documents the SBE scan stage returns, which is lower
+    // than the number it examines when it reads records that fall outside the ranges.
     function assertMultiRangeResults({
         filter,
         expectedIds,
         classicExpectedSeeksForward,
         classicExpectedSeeksBackward,
-        expectedDocsExaminedClassic,
-        expectedDocsExaminedClassicForward,
-        expectedDocsExaminedClassicBackward,
-        expectedDocsExaminedSbe,
+        expectedDocsExamined,
+        expectedDocsExaminedForward,
+        expectedDocsExaminedBackward,
+        expectedNReturnedSbe,
         triviallyEmpty,
         collation,
         min,
         max,
         expectedRanges,
     }) {
-        // If per-direction classic docsExamined values are not given, fall back to the single
-        // 'expectedDocsExaminedClassic' for both directions.
-        expectedDocsExaminedClassicForward ??= expectedDocsExaminedClassic;
-        expectedDocsExaminedClassicBackward ??= expectedDocsExaminedClassic;
+        // If per-direction docsExamined values are not given, fall back to the single
+        // 'expectedDocsExamined' for both directions.
+        expectedDocsExaminedForward ??= expectedDocsExamined;
+        expectedDocsExaminedBackward ??= expectedDocsExamined;
         if (Object.keys(filter).length === 1 && "$or" in filter) {
             // Avoid subplanning by appending a root $and with a benign
             // conjunct.
@@ -423,12 +392,12 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             "ClusteredCollScanMultiRange",
         );
         // Test both directions' number of seeks.
-        for (const [sortDir, expectedSeeks, expectedDocsExaminedClassic] of [
-            [1, classicExpectedSeeksForward, expectedDocsExaminedClassicForward],
+        for (const [sortDir, expectedSeeks, expectedDocsExaminedInDir] of [
+            [1, classicExpectedSeeksForward, expectedDocsExaminedForward],
             // min/max does not support backwards scans.
             ...(min || max
                 ? []
-                : [[-1, classicExpectedSeeksBackward, expectedDocsExaminedClassicBackward]]),
+                : [[-1, classicExpectedSeeksBackward, expectedDocsExaminedBackward]]),
         ]) {
             const explain = makeQuery()
                 .sort({[clusterKeyFieldName]: sortDir})
@@ -485,11 +454,7 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
                             "Expected empty CLUSTERED_IXSCAN for trivially empty query.",
                         );
                         assert.eq(clusteredIxscan.seeks, expectedSeeks, clusteredIxscan);
-                        assertDocsExamined(
-                            explain,
-                            expectedDocsExaminedClassic,
-                            expectedDocsExaminedSbe,
-                        );
+                        assertDocsExamined(explain, expectedDocsExaminedInDir);
                     }
                     // The flag-off case is covered by the minRecord/maxRecord checks.
                 } else {
@@ -530,17 +495,15 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
                             JSON.stringify(executionStages[0], null, 4),
                     );
                     // We cannot verify the number of seeks for SBE scans because they don't
-                    // report it as part of their stats. We can verify nReturned/nReads though.
-                    assert.eq(sbeScanStage.nReturned, expectedDocsExaminedSbe, sbeScanStage);
-                    assert.eq(sbeScanStage.numReads, expectedDocsExaminedSbe, sbeScanStage);
+                    // report it as part of their stats. We can verify nReturned/numReads though.
+                    // numReads also counts the records the scan reads and then skips because they
+                    // fall outside the ranges.
+                    assert.eq(sbeScanStage.nReturned, expectedNReturnedSbe, sbeScanStage);
+                    assert.eq(sbeScanStage.numReads, expectedDocsExaminedInDir, sbeScanStage);
                 } else {
                     // Check the seek and docs examined count for the classic engine.
                     assert.eq(clusteredIxscan.seeks, expectedSeeks, clusteredIxscan);
-                    assertDocsExamined(
-                        explain,
-                        expectedDocsExaminedClassic,
-                        expectedDocsExaminedSbe,
-                    );
+                    assertDocsExamined(explain, expectedDocsExaminedInDir);
                 }
             }
         }
@@ -572,8 +535,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 4,
             classicExpectedSeeksBackward: 4,
-            expectedDocsExaminedClassic: 19,
-            expectedDocsExaminedSbe: 15,
+            expectedDocsExamined: 19,
+            expectedNReturnedSbe: 15,
             expectedRanges: [
                 {min: 1, minInclusive: true, max: 5, maxInclusive: true},
                 {min: 10, minInclusive: false, max: 15, maxInclusive: false},
@@ -608,8 +571,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 4,
             classicExpectedSeeksBackward: 4,
-            expectedDocsExaminedClassic: 16,
-            expectedDocsExaminedSbe: 12,
+            expectedDocsExamined: 16,
+            expectedNReturnedSbe: 12,
             expectedRanges: [
                 {min: 1, minInclusive: true, max: 5, maxInclusive: true},
                 {min: 12, minInclusive: true, max: 14, maxInclusive: true},
@@ -641,8 +604,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 1,
             classicExpectedSeeksBackward: 1,
-            expectedDocsExaminedClassic: 22,
-            expectedDocsExaminedSbe: 21,
+            expectedDocsExamined: 22,
+            expectedNReturnedSbe: 21,
             expectedRanges: [
                 {min: 1, minInclusive: true, max: 10, maxInclusive: true},
                 {min: 20, minInclusive: true, max: 30, maxInclusive: true},
@@ -668,8 +631,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 2,
             classicExpectedSeeksBackward: 2,
-            expectedDocsExaminedClassic: 11,
-            expectedDocsExaminedSbe: 9,
+            expectedDocsExamined: 11,
+            expectedNReturnedSbe: 9,
             expectedRanges: [
                 {min: 1, minInclusive: true, max: 5, maxInclusive: false},
                 {min: 5, minInclusive: false, max: 10, maxInclusive: true},
@@ -702,8 +665,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 2,
             classicExpectedSeeksBackward: 2,
-            expectedDocsExaminedClassic: 23,
-            expectedDocsExaminedSbe: 21,
+            expectedDocsExamined: 23,
+            expectedNReturnedSbe: 21,
             expectedRanges: [
                 {min: 1, minInclusive: true, max: 10, maxInclusive: true},
                 {min: 15, minInclusive: true, max: 25, maxInclusive: true},
@@ -770,8 +733,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 1,
             classicExpectedSeeksBackward: 1,
-            expectedDocsExaminedClassic: batchSize + 2 - 5,
-            expectedDocsExaminedSbe: batchSize + 2 - 6,
+            expectedDocsExamined: batchSize + 2 - 5,
+            expectedNReturnedSbe: batchSize + 2 - 6,
             expectedRanges: [
                 {max: 5, maxInclusive: false},
                 {min: 10, minInclusive: false},
@@ -800,20 +763,20 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
         // past 0, seeks to 5 (1 seek). Backward has no initial seek (max is absent), reads
         // from end, then seeks to 0 (1 seek). Forward=2 seeks, backward=1 seek.
         //
-        // Docs examined (classic counts overshoot, SBE does not):
+        // Docs examined:
         // Forward: 0 (match), 1 (overshoot from [0,0]), 5..99,"foo" (96 matches), EOF (no
         //   overshoot) = 1 + 1 + 96 = 98 = batchSize + 1 - 3.
         // Backward: "foo",99..5 (96 matches), 4 (overshoot from [5,+∞)), 0 (match), null
         //   (overshoot from [0,0]) = 96 + 1 + 1 + 1 = 99 = batchSize - 3 + 2.
-        // SBE: 0, 5..99, "foo" (97 matches, excludes overshoots) = batchSize + 1 - 4.
+        // The scan returns 0, 5..99, "foo" (97 matches, excludes overshoots) = batchSize + 1 - 4.
         assertMultiRangeResults({
             filter,
             expectedIds,
             classicExpectedSeeksForward: 2,
             classicExpectedSeeksBackward: 1,
-            expectedDocsExaminedClassicForward: batchSize + 1 - 3,
-            expectedDocsExaminedClassicBackward: batchSize - 3 + 2,
-            expectedDocsExaminedSbe: batchSize + 1 - 4,
+            expectedDocsExaminedForward: batchSize + 1 - 3,
+            expectedDocsExaminedBackward: batchSize - 3 + 2,
+            expectedNReturnedSbe: batchSize + 1 - 4,
             expectedRanges: [
                 {min: 0, minInclusive: true, max: 0, maxInclusive: true},
                 {min: 5, minInclusive: true},
@@ -837,9 +800,9 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 2,
             classicExpectedSeeksBackward: 2,
-            expectedDocsExaminedClassicForward: 4,
-            expectedDocsExaminedClassicBackward: 4,
-            expectedDocsExaminedSbe: 2,
+            expectedDocsExaminedForward: 4,
+            expectedDocsExaminedBackward: 4,
+            expectedNReturnedSbe: 2,
             expectedRanges: [
                 {min: 5, minInclusive: true, max: 5, maxInclusive: true},
                 {min: 7, minInclusive: true, max: 7, maxInclusive: true},
@@ -865,8 +828,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 1,
             classicExpectedSeeksBackward: 1,
-            expectedDocsExaminedClassic: 12,
-            expectedDocsExaminedSbe: 11,
+            expectedDocsExamined: 12,
+            expectedNReturnedSbe: 11,
             expectedRanges: [{min: 10, minInclusive: true, max: 20, maxInclusive: true}],
         });
     }
@@ -888,8 +851,7 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 0,
             classicExpectedSeeksBackward: 0,
-            expectedDocsExaminedClassic: 0,
-            expectedDocsExaminedSbe: 0,
+            expectedDocsExamined: 0,
             triviallyEmpty: true,
             expectedRanges: [],
         });
@@ -918,8 +880,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 1,
             classicExpectedSeeksBackward: 1,
-            expectedDocsExaminedClassic: 17,
-            expectedDocsExaminedSbe: 16,
+            expectedDocsExamined: 17,
+            expectedNReturnedSbe: 16,
             expectedRanges: [{min: 5, minInclusive: true, max: 20, maxInclusive: true}],
         });
     }
@@ -958,8 +920,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 2,
             classicExpectedSeeksBackward: 2,
-            expectedDocsExaminedClassic: 24,
-            expectedDocsExaminedSbe: 22,
+            expectedDocsExamined: 24,
+            expectedNReturnedSbe: 22,
             expectedRanges: [
                 {min: 0, minInclusive: true, max: 10, maxInclusive: true},
                 {min: 15, minInclusive: true, max: 25, maxInclusive: true},
@@ -988,8 +950,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 1,
             classicExpectedSeeksBackward: 1,
-            expectedDocsExaminedClassic: 12,
-            expectedDocsExaminedSbe: 11,
+            expectedDocsExamined: 12,
+            expectedNReturnedSbe: 11,
             expectedRanges: [{min: 0, minInclusive: true, max: 10, maxInclusive: true}],
         });
     }
@@ -1021,8 +983,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 1,
             classicExpectedSeeksBackward: 1,
-            expectedDocsExaminedClassic: 32,
-            expectedDocsExaminedSbe: 31,
+            expectedDocsExamined: 32,
+            expectedNReturnedSbe: 31,
             expectedRanges: [{min: 0, minInclusive: true, max: 30, maxInclusive: true}],
         });
     }
@@ -1056,8 +1018,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds,
             classicExpectedSeeksForward: 1,
             classicExpectedSeeksBackward: 1,
-            expectedDocsExaminedClassic: 27,
-            expectedDocsExaminedSbe: 26,
+            expectedDocsExamined: 27,
+            expectedNReturnedSbe: 26,
             expectedRanges: [{min: 0, minInclusive: true, max: 25, maxInclusive: true}],
         });
     }
@@ -1082,8 +1044,8 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
             expectedIds: [],
             classicExpectedSeeksForward: 1,
             classicExpectedSeeksBackward: 1,
-            expectedDocsExaminedClassic: 1,
-            expectedDocsExaminedSbe: 1,
+            expectedDocsExamined: 1,
+            expectedNReturnedSbe: 1,
             collation: {locale: "simple"},
             expectedRanges: [{min: "", minInclusive: true, max: {}, maxInclusive: false}],
         });
@@ -1116,15 +1078,15 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
         // Classic forward: 2 seeks (to "a" and "d"), 4 docs examined (a, b overshoot, d, z overshoot).
         // Classic backward: 2 seeks (to "d" and "a"), 3 docs examined (d, c overshoot, a, then
         //   EOF — no overshoot). 2 seeks, 3 docs.
-        // SBE: 2 docs examined (a and d, no overshoot).
+        // SBE examines the same documents as Classic, but its scan returns only a and d.
         assertMultiRangeResults({
             filter,
             expectedIds: ["a", "d"],
             classicExpectedSeeksForward: 2,
             classicExpectedSeeksBackward: 2,
-            expectedDocsExaminedClassicForward: 4,
-            expectedDocsExaminedClassicBackward: 3,
-            expectedDocsExaminedSbe: 2,
+            expectedDocsExaminedForward: 4,
+            expectedDocsExaminedBackward: 3,
+            expectedNReturnedSbe: 2,
             // Omit expectedRanges here - it contains the collated strings.
         });
     }
@@ -1135,10 +1097,7 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
         // Expected set of IDs:
         // null, 0-99, "foo"
 
-        // The last argument of the following calls, 'expectedDocsExaminedClassic', and the specific
-        // comments, are for Classic engine. SBE does not have the additional cursor->next() call
-        // beyond the range, so in calls to testLT() and testRange() its value will be one lower.
-        // This is accounted for by delegations to the assertDocsExamined() helper function.
+        // The last argument of the following calls is the number of docs examined.
 
         // As of SERVER-75604, clustered collection scans can be inclusive or exclusive at either
         // end; the filter does not need to examine a record at the lower bound to then discard it.
@@ -1151,10 +1110,10 @@ export const testClusteredCollectionBoundedScan = function (coll, clusterKey, ch
         // Expect docsExamined == nReturned + 1 due to (not returned, due to type bracketing)
         // "foo" id. Note that unlike the 'testLT' cases, there's no additional cursor 'next' beyond
         // the range because we hit EOF. A forward seek excluding the lower bound is used.
-        testGT("$gt", 89, 10, 11, 10);
+        testGT("$gt", 89, 10, 11);
         // Expect docsExamined == nReturned + 1 due to (not returned, due to type bracketing)
         // "foo" id.
-        testGT("$gte", 89, 11, 12, 11);
+        testGT("$gte", 89, 11, 12);
         // docsExamined reflects the fact that by design we do an additional cursor 'next' beyond
         // the range.
         testRange("$gt", 20, "$lt", 40, 19, 20);

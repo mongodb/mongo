@@ -50,9 +50,8 @@ const isSbe = profileEntry.queryFramework === "sbe";
 
 // Root-level stats.
 assert.eq(profileEntry.keysExamined, 0, {profileEntry});
-// Classic examines an extra document due to the cursor 'next' beyond the last range;
-// SBE does not.
-assert.eq(profileEntry.docsExamined, isSbe ? 2 : 3, {profileEntry});
+// Both engines read _id 0, then _id 1 (between the ranges, so it is not returned), then _id 2.
+assert.eq(profileEntry.docsExamined, 3, {profileEntry});
 assert.eq(profileEntry.nreturned, 2, {profileEntry});
 assert.eq(profileEntry.planSummary, "CLUSTERED_IXSCAN", {profileEntry});
 
@@ -65,7 +64,7 @@ assert.eq(execStats.isEOF, 1, {execStats});
 if (isSbe) {
     // SBE reports a "scan" stage with different fields.
     assert.eq(execStats.stage, "scan", {execStats});
-    assert.eq(execStats.numReads, 2, {execStats});
+    assert.eq(execStats.numReads, 3, {execStats});
 } else {
     // Classic reports a "CLUSTERED_IXSCAN" stage.
     assert.eq(execStats.stage, "CLUSTERED_IXSCAN", {execStats});
