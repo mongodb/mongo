@@ -465,6 +465,9 @@ class ShardedClusterBuilder(FixtureBuilder):
         mixed_bin_versions, old_bin_version = _extract_multiversion_options(kwargs)
         is_multiversion = mixed_bin_versions is not None
         self._validate_multiversion_options(kwargs, mixed_bin_versions)
+        if is_multiversion and kwargs.get("use_anpl"):
+            # Old and new binaries of a mongos would each need the same ANPL port.
+            raise ValueError("use_anpl is not supported with mixed_bin_versions")
 
         mongos_class, mongos_executables = self._get_mongos_assets(
             kwargs, mixed_bin_versions, old_bin_version

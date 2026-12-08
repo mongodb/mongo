@@ -2,8 +2,10 @@
 
 import os
 import os.path
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Optional
 
 import pymongo
 import pymongo.errors
@@ -65,9 +67,15 @@ class ShardedClusterFixture(interface.Fixture, interface._DockerComposeInterface
         use_priority_ports=False,
         uds_path_prefix=None,
         new_binary_set_parameters=None,
+        use_anpl: bool = False,
+        anpl_config: Optional[dict] = None,
+        anpl_executable: Optional[str] = None,
     ):
         """
         Initialize ShardedClusterFixture with different options for the cluster processes.
+
+        use_anpl puts an ANPL sidecar in front of each mongos (see _MongoSFixture). Shards and
+        config servers take it through shard_options and configsvr_options instead.
         """
         interface.Fixture.__init__(self, logger, job_num, fixturelib, dbpath_prefix=dbpath_prefix)
 
@@ -175,6 +183,13 @@ class ShardedClusterFixture(interface.Fixture, interface._DockerComposeInterface
         self.auth_options = auth_options
         self.use_auto_bootstrap_procedure = use_auto_bootstrap_procedure
         self.replica_endpoint_mode = replica_set_endpoint
+
+        self.use_anpl = use_anpl
+        self.anpl_config = anpl_config
+        self.anpl_executable = anpl_executable
+        if self.use_anpl and self.replica_endpoint_mode:
+            # The replica set endpoint routes the shell to a shard instead of a mongos.
+            raise ValueError("use_anpl does not support replica_set_endpoint")
         self.set_cluster_parameter = set_cluster_parameter
         self.inject_catalog_metadata = inject_catalog_metadata
         self.configsvr_replset_name = configsvr_replset_name
@@ -904,6 +919,9 @@ class ShardedClusterFixture(interface.Fixture, interface._DockerComposeInterface
             "dbpath_prefix": self._dbpath_prefix,
             "mongos_options": mongos_options,
             "uds_path_prefix": self.uds_path_prefix,
+            "use_anpl": self.use_anpl,
+            "anpl_config": self.anpl_config,
+            "anpl_executable": self.anpl_executable,
         }
 
     def install_mongos(self, mongos):
@@ -1045,8 +1063,15 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
         exclude_ifr_flags=False,
         use_priority_port=False,
         uds_path_prefix=None,
+        use_anpl: bool = False,
+        anpl_config: Optional[dict] = None,
+        anpl_executable: Optional[str] = None,
     ):
-        """Initialize _MongoSFixture."""
+        """Initialize _MongoSFixture.
+
+        use_anpl puts an ANPL sidecar in front of the mongos for the shell to connect to; see
+        MongoDFixture. Internal connections still go to the mongos.
+        """
 
         interface.Fixture.__init__(self, logger, job_num, fixturelib)
 
@@ -1082,6 +1107,13 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
             self.priority_port = fixturelib.get_next_port(job_num)
             self.mongos_options["priorityPort"] = self.priority_port
 
+        if use_anpl:
+            if sys.platform == "win32":
+                raise ValueError("ANPL is not supported on Windows")
+            # ANPL reaches its upstream over the mongos's Unix domain socket.
+            if not uds_path_prefix:
+                uds_path_prefix = True
+
         # Unix domain socket support
         if uds_path_prefix is True:
             uds_path_prefix = dbpath_prefix
@@ -1093,6 +1125,28 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
             self.mongos_options["unixSocketPrefix"] = self.uds_path_prefix
 
         self._dbpath_prefix = dbpath_prefix
+
+        self.anpl = None
+        if use_anpl:
+            # The sidecar is not mirrored to the public repo.
+            try:
+                from buildscripts.modules.monguard.fixtures.sidecar import (
+                    AnplSidecar,
+                    default_anpl_executable,
+                )
+            except ImportError as err:
+                raise ValueError("use_anpl requires the private resmoke module") from err
+            # Every mongos shares dbpath_prefix, so each sidecar gets its own directory for its
+            # config and diagnostic data.
+            self.anpl = AnplSidecar(
+                self.logger,
+                job_num,
+                fixturelib,
+                executable=anpl_executable or default_anpl_executable(self.config),
+                config_dir=os.path.join(dbpath_prefix, f"anpl-mongos-{self.port}"),
+                upstream_uds_path=self.uds_path,
+                anpl_config=anpl_config,
+            )
 
     def setup(self):
         """Set up the sharded cluster."""
@@ -1125,6 +1179,9 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
             raise self.fixturelib.ServerFailure(msg)
 
         self.mongos = mongos
+        if self.anpl:
+            os.makedirs(self.anpl.config_dir, exist_ok=True)
+            self.anpl.start()
 
     def _all_mongo_d_s_t(self):
         """Return the standalone `mongos` `Process` instance."""
@@ -1132,11 +1189,12 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
 
     def pids(self):
         """:return: pids owned by this fixture if any."""
-        if self.mongos is not None:
-            return [self.mongos.pid]
-        else:
+        out = [x.pid for x in [self.mongos] if x is not None]
+        if self.anpl and self.anpl.process:
+            out.append(self.anpl.process.pid)
+        if not out:
             self.logger.debug("Mongos not running when gathering mongos fixture pids.")
-        return []
+        return out
 
     def is_from_configsvr(self):
         """Return false, because this router is not part of a mongod."""
@@ -1179,6 +1237,9 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
 
         self.logger.info("Successfully contacted the mongos on port %d.", self.port)
 
+        if self.anpl:
+            self.anpl.await_ready()
+
     def _do_teardown(self, finished=False, mode=None):
         if self.config.NOOP_MONGO_D_S_PROCESSES:
             self.logger.info(
@@ -1190,6 +1251,22 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
             self.logger.warning("The mongos fixture has not been set up yet.")
             return  # Teardown is still a success even if nothing is running.
 
+        anpl_error = None
+        if self.anpl:
+            try:
+                self.anpl.stop(mode)
+            except Exception as err:
+                anpl_error = err
+        try:
+            self._do_teardown_mongos(mode)
+        except Exception as err:
+            if anpl_error:
+                raise self.fixturelib.ServerFailure(f"{anpl_error} - {err}") from err
+            raise
+        if anpl_error:
+            raise self.fixturelib.ServerFailure(str(anpl_error)) from anpl_error
+
+    def _do_teardown_mongos(self, mode=None):
         if mode == interface.TeardownMode.ABORT:
             self.logger.info(
                 "Attempting to send SIGABRT from resmoke to mongos on port %d with pid %d...",
@@ -1200,7 +1277,8 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
             self.logger.info(
                 "Stopping mongos on port %d with pid %d...", self.port, self.mongos.pid
             )
-        if not self.is_running():
+        # The sidecar is already stopped here, so check the mongos process itself.
+        if self.mongos.poll() is not None:
             exit_code = self.mongos.poll()
             msg = (
                 "mongos on port {:d} was expected to be running, but wasn't. "
@@ -1228,7 +1306,9 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
             )
 
     def is_running(self):
-        """Return true if the cluster is still operating."""
+        """Return true if the mongos, and its ANPL sidecar if any, are still operating."""
+        if self.anpl and not self.anpl.is_running():
+            return False
         return self.mongos is not None and self.mongos.poll() is None
 
     def _get_hostname(self):
@@ -1243,6 +1323,10 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
         return f"{self._get_hostname()}:{self.port}"
 
     def get_shell_connection_string(self, use_grpc=False):
+        if self.anpl:
+            if self.config.SHELL_GRPC or use_grpc:
+                raise ValueError("ANPL does not support gRPC")
+            return f"{self._get_hostname()}:{self.anpl.port}"
         port = self.port if not (self.config.SHELL_GRPC or use_grpc) else self.grpcPort
         return f"{self._get_hostname()}:{port}"
 
@@ -1266,6 +1350,8 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
             pid=self.mongos.pid,
             version=self._get_binary_version(self.mongos_executable),
         )
+        if self.anpl and self.anpl.process:
+            return [info, self.anpl.get_node_info(self.logger.full_name)]
         return [info]
 
     def get_uds_path(self):
