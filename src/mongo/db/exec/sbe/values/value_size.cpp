@@ -57,8 +57,8 @@ int getApproximateSize(TypeTags tag, Value val) {
             }
             return result;
         }
-        case TypeTags::ArraySet: {
-            auto arr = getArraySetView(val);
+        case TypeTags::InternalHashSet: {
+            auto arr = getInternalHashSetView(val);
             result += sizeof(*arr);
             for (auto& kv : arr->values()) {
                 result += getApproximateSize(kv.first, kv.second);

@@ -177,9 +177,9 @@ protected:
         return b().makeVariable(_env->registerSlot(tag, val, /*owned=*/true, &_slotIdGenerator));
     }
 
-    static sbe::value::TagValueOwned arraySetOf(int32_t n) {
-        auto set = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet());
-        sbe::value::getArraySetView(set.value())
+    static sbe::value::TagValueOwned internalHashSetOf(int32_t n) {
+        auto set = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewInternalHashSet());
+        sbe::value::getInternalHashSetView(set.value())
             ->push_back(sbe::value::TagValueOwned::numberInt32(n));
         return set;
     }
@@ -333,21 +333,22 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetAndAddedFields) {
 }
 
 TEST_F(SbBlueprintReadFieldThroughMakeObjTest, SetValues) {
-    // This test deliberately serializes legacy ArraySet values to compare the results.
+    // This test deliberately serializes legacy InternalHashSet values to compare the results.
     unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", false);
     // makeObj() stores values unchanged, so a set stays a set.
     run({
         {"set-valued argument",
          [&] {
-             return makeObj(
-                 makeSpec(Scope::kOpen, {"c"}, acts(SetArg{0})), slot(doc), slot(arraySetOf(1)));
+             return makeObj(makeSpec(Scope::kOpen, {"c"}, acts(SetArg{0})),
+                            slot(doc),
+                            slot(internalHashSetOf(1)));
          },
          "c",
          Expect::kReads},
         {"kept set field of an SBE object",
          [&] {
              auto obj = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewObject());
-             sbe::value::getObjectView(obj.value())->push_back("a", arraySetOf(1));
+             sbe::value::getObjectView(obj.value())->push_back("a", internalHashSetOf(1));
              return makeObj(makeSpec(Scope::kOpen, {"a"}, acts(Keep{})), slot(std::move(obj)));
          },
          "a",
@@ -367,7 +368,7 @@ TEST_F(SbBlueprintReadFieldThroughMakeObjTest, CallsThatAreNotRead) {
              return b().makeFunction(sbe::EFn::kMakeBsonObj,
                                      spec(makeSpec(Scope::kOpen, {"c"}, acts(SetArg{0}))),
                                      slot(doc),
-                                     slot(arraySetOf(1)));
+                                     slot(internalHashSetOf(1)));
          },
          "c",
          Expect::kDeclines},

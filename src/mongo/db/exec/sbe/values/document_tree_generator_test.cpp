@@ -84,16 +84,16 @@ TEST(DocumentTreeGeneratorTest, ArraysIgnoreNamesAndPreserveValueOrder) {
     ASSERT_TRUE(expected.binaryEqual(asBson(rendered)));
 }
 
-TEST(DocumentTreeGeneratorTest, ArraySetsOwnValuesAndDeduplicateByValue) {
+TEST(DocumentTreeGeneratorTest, InternalHashSetsOwnValuesAndDeduplicateByValue) {
     const std::string string = "an owned string longer than the inline representation";
     auto rendered = TagValueOwned::nothing();
     {
         const auto input =
             BSON("a" << 1 << "b" << 1.0 << "c" << string << "d" << string << "e" << BSONNULL);
-        rendered = renderArraySetValue(input);
+        rendered = renderInternalHashSetValue(input);
     }
-    ASSERT_EQ(rendered.tag(), TypeTags::ArraySet);
-    const auto* set = value::getArraySetView(rendered.value());
+    ASSERT_EQ(rendered.tag(), TypeTags::InternalHashSet);
+    const auto* set = value::getInternalHashSetView(rendered.value());
     ASSERT_EQ(set->size(), 3u);
     ASSERT_TRUE(set->values().contains({TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1)}));
     ASSERT_TRUE(set->values().contains({TypeTags::Null, 0}));
@@ -105,17 +105,17 @@ TEST(DocumentTreeGeneratorTest, EmptyContainers) {
     auto object = renderObjectValue(BSONObj{});
     auto bson = renderBsonObjectValue(BSONObj{});
     auto array = renderArrayValue(BSONObj{});
-    auto set = renderArraySetValue(BSONObj{});
+    auto set = renderInternalHashSetValue(BSONObj{});
     ASSERT_EQ(object.tag(), TypeTags::Object);
     ASSERT_EQ(bson.tag(), TypeTags::bsonObject);
     ASSERT_EQ(array.tag(), TypeTags::Array);
-    ASSERT_EQ(set.tag(), TypeTags::ArraySet);
+    ASSERT_EQ(set.tag(), TypeTags::InternalHashSet);
     const auto emptyObject = BSON("value" << BSONObj{});
     const auto emptyArray = BSON("value" << BSONArray{});
     ASSERT_TRUE(emptyObject.binaryEqual(asBson(object)));
     ASSERT_TRUE(emptyObject.binaryEqual(asBson(bson)));
     ASSERT_TRUE(emptyArray.binaryEqual(asBson(array)));
-    ASSERT_EQ(value::getArraySetView(set.value())->size(), 0u);
+    ASSERT_EQ(value::getInternalHashSetView(set.value())->size(), 0u);
 }
 }  // namespace
 }  // namespace mongo::sbe

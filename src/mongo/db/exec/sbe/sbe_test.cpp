@@ -225,14 +225,14 @@ TEST(SBEValues, HashCompound) {
     }
 
     {
-        auto [tag1, val1] = value::makeNewArraySet();
-        auto set1 = value::getArraySetView(val1);
+        auto [tag1, val1] = value::makeNewInternalHashSet();
+        auto set1 = value::getInternalHashSetView(val1);
         set1->push_back_raw(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(-5));
         set1->push_back_raw(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(-6));
         set1->push_back_raw(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(-7));
 
-        auto [tag2, val2] = value::makeNewArraySet();
-        auto set2 = value::getArraySetView(val2);
+        auto [tag2, val2] = value::makeNewInternalHashSet();
+        auto set2 = value::getInternalHashSetView(val2);
         set2->push_back_raw(value::TypeTags::NumberDouble, value::bitcastFrom<double>(-7.0));
         set2->push_back_raw(value::TypeTags::NumberDouble, value::bitcastFrom<double>(-6.0));
         set2->push_back_raw(value::TypeTags::NumberDouble, value::bitcastFrom<double>(-5.0));

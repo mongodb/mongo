@@ -42,9 +42,9 @@ bool arrayAny(TypeTags tag, Value val, const Cb& cb) {
                 return true;
             }
         }
-    } else if (tag == TypeTags::ArraySet) {
-        auto arraySet = getArraySetView(val);
-        for (auto [t, v] : arraySet->values()) {
+    } else if (tag == TypeTags::InternalHashSet) {
+        auto internalHashSet = getInternalHashSetView(val);
+        for (auto [t, v] : internalHashSet->values()) {
             if (cb(t, v)) {
                 return true;
             }
@@ -106,12 +106,12 @@ inline void arrayForEach(TypeTags tag, Value val, const Cb& cb) {
         if constexpr (MoveOrCopy) {
             array->values().clear();
         }
-    } else if (tag == TypeTags::ArraySet) {
-        auto arraySet = getArraySetView(val);
-        for (auto it = arraySet->values().begin(); it != arraySet->values().end();) {
+    } else if (tag == TypeTags::InternalHashSet) {
+        auto internalHashSet = getInternalHashSetView(val);
+        for (auto it = internalHashSet->values().begin(); it != internalHashSet->values().end();) {
             auto [t, v] = *it;
             if constexpr (MoveOrCopy) {
-                arraySet->values().erase(it++);
+                internalHashSet->values().erase(it++);
             } else {
                 ++it;
             }
@@ -162,7 +162,7 @@ size_t getArraySize(TypeTags tag, Value value);
  * Moves all elements of 'set' into an Array, leaving the set empty. The caller retains ownership
  * of 'set' and must have exclusive access to it.
  */
-TagValueOwned setToArray(ArraySet* set);
+TagValueOwned setToArray(InternalHashSet* set);
 
 }  // namespace value
 }  // namespace sbe

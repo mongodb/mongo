@@ -20,7 +20,7 @@
 
 namespace mongo::sbe {
 
-class SBEArraySetConversionTest : public EExpressionTestFixture {
+class SBEInternalHashSetConversionTest : public EExpressionTestFixture {
 public:
     /**
      * Run the compiled expression and assert that the result is equal to Nothing.
@@ -39,9 +39,9 @@ public:
         value::TagValueOwned result =
             value::TagValueOwned::fromRaw(runCompiledExpression(compiledExpr));
 
-        ASSERT_EQ(value::TypeTags::ArraySet, result.tag());
+        ASSERT_EQ(value::TypeTags::InternalHashSet, result.tag());
 
-        value::ArraySet* arrSet = value::getArraySetView(result.value());
+        value::InternalHashSet* arrSet = value::getInternalHashSetView(result.value());
         value::ValueSetType& values = arrSet->values();
 
         size_t expectedItems = 0;
@@ -74,7 +74,7 @@ public:
  * Test the behaviour of 'arrayToSet' with arrays containing scalar values, BSON objects, empty
  * arrays and invalid arguments.
  */
-TEST_F(SBEArraySetConversionTest, ArrayToSetExpression) {
+TEST_F(SBEInternalHashSetConversionTest, ArrayToSetExpression) {
     value::OwnedValueAccessor inputAccessor;
     value::SlotId inputSlot = bindAccessor(&inputAccessor);
 
@@ -122,7 +122,7 @@ TEST_F(SBEArraySetConversionTest, ArrayToSetExpression) {
  * arrays and invalid arguments. The collator is the one used in unit tests that compares using the
  * lowercase version of the data.
  */
-TEST_F(SBEArraySetConversionTest, CollArrayToSetExpression) {
+TEST_F(SBEInternalHashSetConversionTest, CollArrayToSetExpression) {
     value::OwnedValueAccessor inputAccessor;
     value::SlotId inputSlot = bindAccessor(&inputAccessor);
 

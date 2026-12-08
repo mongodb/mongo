@@ -93,8 +93,8 @@ value::TagValueOwned renderObjectValue(const BSONObj& document);
 // Render a document's field values as an owned SBE array in field order. Names are ignored.
 value::TagValueOwned renderArrayValue(const BSONObj& document);
 
-// Render a document's field values as an owned ArraySet. Equal values are deduplicated.
-value::TagValueOwned renderArraySetValue(const BSONObj& document);
+// Render a document's field values as an owned InternalHashSet. Equal values are deduplicated.
+value::TagValueOwned renderInternalHashSetValue(const BSONObj& document);
 
 // These functions are here so that ADL works properly in order to print the fuzzer-generated
 // documents as JSON whenever the fuzzer finds a failure.

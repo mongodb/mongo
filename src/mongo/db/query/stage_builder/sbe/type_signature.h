@@ -136,7 +136,7 @@ inline constexpr TypeSignature TypeSignature::kAnyBSONType =
                      sbe::value::TypeTags::StringSmall,
                      sbe::value::TypeTags::StringBig,
                      sbe::value::TypeTags::Array,
-                     sbe::value::TypeTags::ArraySet,
+                     sbe::value::TypeTags::InternalHashSet,
                      sbe::value::TypeTags::Object,
                      sbe::value::TypeTags::ObjectId,
                      sbe::value::TypeTags::MinKey,
@@ -153,8 +153,10 @@ inline constexpr TypeSignature TypeSignature::kAnyBSONType =
                      sbe::value::TypeTags::bsonDBPointer,
                      sbe::value::TypeTags::bsonCodeWScope);
 
-inline constexpr TypeSignature TypeSignature::kArrayType = getTypeSignature(
-    sbe::value::TypeTags::Array, sbe::value::TypeTags::ArraySet, sbe::value::TypeTags::bsonArray);
+inline constexpr TypeSignature TypeSignature::kArrayType =
+    getTypeSignature(sbe::value::TypeTags::Array,
+                     sbe::value::TypeTags::InternalHashSet,
+                     sbe::value::TypeTags::bsonArray);
 inline constexpr TypeSignature TypeSignature::kBooleanType =
     getTypeSignature(sbe::value::TypeTags::Boolean);
 inline constexpr TypeSignature TypeSignature::kDateTimeType =

@@ -275,9 +275,9 @@ public:
      * Either the accumulator state or new members array may be Nothing, which gets treated as an
      * empty accumlator or empty array, respectively.
      *
-     * The capped accumulator state is a two-element array, where the first element is an 'ArraySet'
-     * and the second element is the set's pre-computed size. The return value is also an array
-     * with the same structure.
+     * The capped accumulator state is a two-element array, where the first element is an
+     * 'InternalHashSet' and the second element is the set's pre-computed size. The return value is
+     * also an array with the same structure.
      */
     static value::TagValueMaybeOwned setUnionAccumImpl(value::TagValueOwned accumulatorState,
                                                        value::TagValueOwned newSetMembers,
@@ -773,7 +773,7 @@ private:
 
     /**
      * Implementation of the builtin function 'unwindArray'. It accepts 1 argument that must be one
-     * of the SBE array types (BSONArray, Array, ArraySet) and returns an Array
+     * of the SBE array types (BSONArray, Array, InternalHashSet) and returns an Array
      * object that contains all the non-array items of the input, plus the items found in all the
      * array items.
      * E.g. unwindArray([ 1, ['a', ['b']], 2, [] ]) = [ 1, 'a', ['b'], 2 ]
@@ -781,7 +781,7 @@ private:
     value::TagValueMaybeOwned builtinUnwindArray(ArityType arity);
     /**
      * Implementation of the builtin function 'arrayToSet'. It accepts 1 argument that must be one
-     * of the SBE array types (BSONArray, Array, ArraySet) and returns an ArraySet
+     * of the SBE array types (BSONArray, Array, InternalHashSet) and returns an InternalHashSet
      * object that contains all the non-duplicate items of the input.
      * E.g. arrayToSet([ 1, ['a', ['b']], 2, 1]) = [ 1, ['a', ['b']], 2 ]
      */
@@ -789,7 +789,7 @@ private:
     /**
      * Implementation of the builtin function 'collArrayToSet'. It accepts 2 arguments; the first
      * one is the collator object to be used when performing comparisons, the second must be one of
-     * the SBE array types (BSONArray, Array, ArraySet). It returns an ArraySet
+     * the SBE array types (BSONArray, Array, InternalHashSet). It returns an InternalHashSet
      * object that contains all the non-duplicate items of the input.
      * E.g. collArrayToSet(<case-insensitive collator>, ['a', ['a'], 'A']) = ['a', ['a']]
      */

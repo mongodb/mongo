@@ -16,8 +16,8 @@ size_t getArraySize(TypeTags tag, Value value) {
             result = value::getArrayView(value)->size();
             break;
         }
-        case TypeTags::ArraySet: {
-            result = value::getArraySetView(value)->size();
+        case TypeTags::InternalHashSet: {
+            result = value::getInternalHashSetView(value)->size();
             break;
         }
         case TypeTags::bsonArray: {
@@ -31,7 +31,7 @@ size_t getArraySize(TypeTags tag, Value value) {
     return result;
 }
 
-TagValueOwned setToArray(ArraySet* set) {
+TagValueOwned setToArray(InternalHashSet* set) {
     auto result = TagValueOwned::fromRaw(makeNewArray());
     auto array = getArrayView(result.value());
     // Allocate before draining the set so that moving its elements cannot throw.

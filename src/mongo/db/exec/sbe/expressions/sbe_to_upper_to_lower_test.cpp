@@ -97,8 +97,8 @@ TEST_F(SBEToUpperToLowerTest, BasicToUpper) {
     toUpperAccessor.reset(arrTag, arrVal);
     runAndAssertNothing(compiledExpr.get());
 
-    // ArraySet test.
-    auto [arrSetTag, arrSetVal] = value::makeNewArraySet();
+    // InternalHashSet test.
+    auto [arrSetTag, arrSetVal] = value::makeNewInternalHashSet();
     toUpperAccessor.reset(arrSetTag, arrSetVal);
     runAndAssertNothing(compiledExpr.get());
 }
@@ -164,8 +164,8 @@ TEST_F(SBEToUpperToLowerTest, BasicToLower) {
     toLowerAccessor.reset(arrTag, arrVal);
     runAndAssertNothing(compiledExpr.get());
 
-    // ArraySet test.
-    auto [arrSetTag, arrSetVal] = value::makeNewArraySet();
+    // InternalHashSet test.
+    auto [arrSetTag, arrSetVal] = value::makeNewInternalHashSet();
     toLowerAccessor.reset(arrSetTag, arrSetVal);
     runAndAssertNothing(compiledExpr.get());
 }

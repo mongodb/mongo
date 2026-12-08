@@ -36,13 +36,14 @@ value::ValueSetType valueToShallowSetHelper(value::TypeTags tag,
                                             const CollatorInterface* collator);
 
 // Calls 'fn' with a hash table of the values in 'input'. Reuses the hash table of a prepared
-// ArraySet if it uses the same collator, which saves building one on every call when constant
-// folding has prepared the input. Otherwise, builds a temporary table of views into 'input'.
+// InternalHashSet if it uses the same collator, which saves building one on every call when
+// constant folding has prepared the input. Otherwise, builds a temporary table of views into
+// 'input'.
 template <class Fn>
 auto withHashTable(value::TagValueView input, const CollatorInterface* collator, Fn&& fn) {
-    if (input.tag == value::TypeTags::ArraySet &&
-        value::getArraySetView(input.value)->getCollator() == collator) {
-        return fn(value::getArraySetView(input.value)->values());
+    if (input.tag == value::TypeTags::InternalHashSet &&
+        value::getInternalHashSetView(input.value)->getCollator() == collator) {
+        return fn(value::getInternalHashSetView(input.value)->values());
     }
     return fn(valueToShallowSetHelper(input.tag, input.value, collator));
 }
@@ -51,9 +52,9 @@ auto withHashTable(value::TagValueView input, const CollatorInterface* collator,
 bool sameValues(const value::ValueSetType& values,
                 value::TagValueView other,
                 const CollatorInterface* collator) {
-    if (other.tag == value::TypeTags::ArraySet &&
-        value::getArraySetView(other.value)->getCollator() == collator) {
-        return values == value::getArraySetView(other.value)->values();
+    if (other.tag == value::TypeTags::InternalHashSet &&
+        value::getInternalHashSetView(other.value)->getCollator() == collator) {
+        return values == value::getInternalHashSetView(other.value)->values();
     }
     // Stop at the first value that is missing from 'values'. Otherwise, 'other' is equal if it
     // contains as many distinct values as 'values'.
@@ -290,7 +291,7 @@ value::TagValueMaybeOwned ByteCode::builtinAddToSet(ArityType arity) {
     // Create a new array if it does not exist yet.
     if (tagAgg == value::TypeTags::Nothing) {
         ownAgg = true;
-        std::tie(tagAgg, valAgg) = value::makeNewArraySet();
+        std::tie(tagAgg, valAgg) = value::makeNewInternalHashSet();
     } else {
         // Take ownership of the accumulator.
         topStack(false, value::TypeTags::Nothing, 0);
@@ -299,8 +300,8 @@ value::TagValueMaybeOwned ByteCode::builtinAddToSet(ArityType arity) {
 
     tassert(11086805,
             "Unexpected type of Agg parameter",
-            ownAgg && tagAgg == value::TypeTags::ArraySet);
-    auto arr = value::getArraySetView(valAgg);
+            ownAgg && tagAgg == value::TypeTags::InternalHashSet);
+    auto arr = value::getInternalHashSetView(valAgg);
 
     // Push back the value. Note that array will ignore Nothing.
     arr->push_back(std::move(field));
@@ -339,7 +340,8 @@ value::TagValueMaybeOwned ByteCode::builtinCollAddToSet(ArityType arity) {
     // Create a new array is it does not exist yet.
     if (tagAgg == value::TypeTags::Nothing) {
         ownAgg = true;
-        std::tie(tagAgg, valAgg) = value::makeNewArraySet(value::getCollatorView(collView.value));
+        std::tie(tagAgg, valAgg) =
+            value::makeNewInternalHashSet(value::getCollatorView(collView.value));
     } else {
         // Take ownership of the accumulator.
         topStack(false, value::TypeTags::Nothing, 0);
@@ -348,8 +350,8 @@ value::TagValueMaybeOwned ByteCode::builtinCollAddToSet(ArityType arity) {
 
     tassert(11086804,
             "Unexpected type of Agg parameter",
-            ownAgg && tagAgg == value::TypeTags::ArraySet);
-    auto arr = value::getArraySetView(valAgg);
+            ownAgg && tagAgg == value::TypeTags::InternalHashSet);
+    auto arr = value::getInternalHashSetView(valAgg);
 
     // Push back the value. Note that array will ignore Nothing.
     arr->push_back(std::move(field));
@@ -419,8 +421,9 @@ namespace {
 value::TagValueMaybeOwned setUnion(const std::vector<value::TypeTags>& argTags,
                                    const std::vector<value::Value>& argVals,
                                    const CollatorInterface* collator = nullptr) {
-    value::TagValueOwned res = value::TagValueOwned::fromRaw(value::makeNewArraySet(collator));
-    auto resView = value::getArraySetView(res.value());
+    value::TagValueOwned res =
+        value::TagValueOwned::fromRaw(value::makeNewInternalHashSet(collator));
+    auto resView = value::getInternalHashSetView(res.value());
 
     size_t currentMemoryBytes = 0;
     const size_t maxMemoryBytes = internalQueryMaxSingleExpressionMemoryUsageBytes.loadRelaxed();
@@ -451,7 +454,8 @@ value::TagValueMaybeOwned setIntersection(const std::vector<value::TypeTags>& ar
     auto intersectionMap =
         value::ValueMapType<size_t>{0, value::ValueHash(collator), value::ValueEq(collator)};
 
-    value::TagValueOwned res = value::TagValueOwned::fromRaw(value::makeNewArraySet(collator));
+    value::TagValueOwned res =
+        value::TagValueOwned::fromRaw(value::makeNewInternalHashSet(collator));
 
     for (size_t idx = 0; idx < argVals.size(); ++idx) {
         auto tag = argTags[idx];
@@ -476,7 +480,7 @@ value::TagValueMaybeOwned setIntersection(const std::vector<value::TypeTags>& ar
         }
     }
 
-    auto resView = value::getArraySetView(res.value());
+    auto resView = value::getInternalHashSetView(res.value());
     for (auto&& [item, counter] : intersectionMap) {
         if (counter == argVals.size()) {
             auto [elTag, elVal] = item;
@@ -507,8 +511,9 @@ value::TagValueMaybeOwned setDifference(value::TypeTags lhsTag,
                                         value::TypeTags rhsTag,
                                         value::Value rhsVal,
                                         const CollatorInterface* collator = nullptr) {
-    value::TagValueOwned res = value::TagValueOwned::fromRaw(value::makeNewArraySet(collator));
-    auto resView = value::getArraySetView(res.value());
+    value::TagValueOwned res =
+        value::TagValueOwned::fromRaw(value::makeNewInternalHashSet(collator));
+    auto resView = value::getInternalHashSetView(res.value());
 
     auto process =
         [&resView](value::TypeTags lhsTag, value::Value lhsVal, const value::ValueSetType& rhsSet) {
@@ -518,9 +523,9 @@ value::TagValueMaybeOwned setDifference(value::TypeTags lhsTag,
                 }
             });
         };
-    if (rhsTag == value::TypeTags::ArraySet &&
-        value::getArraySetView(rhsVal)->values().hash_function().getCollator() == collator) {
-        process(lhsTag, lhsVal, value::getArraySetView(rhsVal)->values());
+    if (rhsTag == value::TypeTags::InternalHashSet &&
+        value::getInternalHashSetView(rhsVal)->values().hash_function().getCollator() == collator) {
+        process(lhsTag, lhsVal, value::getInternalHashSetView(rhsVal)->values());
     } else {
         process(lhsTag, lhsVal, valueToShallowSetHelper(rhsTag, rhsVal, collator));
     }
@@ -535,10 +540,10 @@ value::TagValueMaybeOwned setEquals(const std::vector<value::TypeTags>& argTags,
 
     for (size_t idx = 1; idx < argVals.size(); ++idx) {
         bool matches = false;
-        if (argTags[idx] == value::TypeTags::ArraySet &&
-            value::getArraySetView(argVals[idx])->values().hash_function().getCollator() ==
+        if (argTags[idx] == value::TypeTags::InternalHashSet &&
+            value::getInternalHashSetView(argVals[idx])->values().hash_function().getCollator() ==
                 collator) {
-            matches = setValuesFirstArg == value::getArraySetView(argVals[idx])->values();
+            matches = setValuesFirstArg == value::getInternalHashSetView(argVals[idx])->values();
         } else {
             matches =
                 setValuesFirstArg == valueToShallowSetHelper(argTags[idx], argVals[idx], collator);
@@ -572,9 +577,9 @@ value::TagValueMaybeOwned setIsSubset(value::TypeTags lhsTag,
         });
     };
 
-    if (rhsTag == value::TypeTags::ArraySet &&
-        value::getArraySetView(rhsVal)->values().hash_function().getCollator() == collator) {
-        process(lhsTag, lhsVal, value::getArraySetView(rhsVal)->values());
+    if (rhsTag == value::TypeTags::InternalHashSet &&
+        value::getInternalHashSetView(rhsVal)->values().hash_function().getCollator() == collator) {
+        process(lhsTag, lhsVal, value::getInternalHashSetView(rhsVal)->values());
     } else {
         process(lhsTag, lhsVal, valueToShallowSetHelper(rhsTag, rhsVal, collator));
     }
@@ -768,7 +773,7 @@ value::TagValueMaybeOwned ByteCode::builtinSetToArray(ArityType arity) {
 
     auto input = moveMaybeOwnedFromStack(0);
 
-    if (input.tag() != value::TypeTags::ArraySet) {
+    if (input.tag() != value::TypeTags::InternalHashSet) {
         // passthrough if its not a set
         return input;
     }

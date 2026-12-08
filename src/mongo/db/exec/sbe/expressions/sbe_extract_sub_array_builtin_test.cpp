@@ -142,17 +142,17 @@ TEST_F(SBEBuiltinExtractSubArrayTest, BSONArray) {
     }
 }
 
-TEST_F(SBEBuiltinExtractSubArrayTest, ArraySetNothing) {
+TEST_F(SBEBuiltinExtractSubArrayTest, InternalHashSetNothing) {
     for (const auto& testCase : testCases) {
         if (testCase.expectedResult) {
             continue;
         }
-        runAndAssertExpression(testCase, makeArraySet);
+        runAndAssertExpression(testCase, makeInternalHashSet);
     }
 }
 
-TEST_F(SBEBuiltinExtractSubArrayTest, ArraySet) {
-    auto array = makeArraySet(BSON_ARRAY(1 << 2 << 3));
+TEST_F(SBEBuiltinExtractSubArrayTest, InternalHashSet) {
+    auto array = makeInternalHashSet(BSON_ARRAY(1 << 2 << 3));
     value::TagValueOwned arrayOwned = value::TagValueOwned::fromRaw(array);
 
     const std::vector<std::pair<TypedValue, boost::optional<TypedValue>>> limitAndSkip = {

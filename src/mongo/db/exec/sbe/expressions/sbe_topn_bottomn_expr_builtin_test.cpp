@@ -74,8 +74,8 @@ protected:
 };
 
 TEST_F(SBEBuiltinTopNTest, Array) {
-    // Testing ArraySet gives unpredictable ordering of the result, so we only test for stable
-    // arrays.
+    // Testing InternalHashSet gives unpredictable ordering of the result, so we only test for
+    // stable arrays.
     for (auto makeArrayFn : {makeBsonArray, makeArray}) {
         value::TagValueOwned testArrayOwned =
             value::TagValueOwned::fromRaw(makeArrayFn(BSON_ARRAY(1 << 2 << 3)));
@@ -150,11 +150,11 @@ TEST_F(SBEBuiltinTopNTest, MixedTypes) {
         makeInt64(5), testArrayOwned.raw(), sortSpecOwned.raw(), expectedResultOwned.raw());
 }
 
-TEST_F(SBEBuiltinTopNTest, ArraySet) {
-    // ArraySet has unpredictable internal ordering due to its hash function, but topN should
+TEST_F(SBEBuiltinTopNTest, InternalHashSet) {
+    // InternalHashSet has unpredictable internal ordering due to its hash function, but topN should
     // still sort the elements correctly regardless of the input order.
     value::TagValueOwned testArrayOwned =
-        value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1 << 2 << 3)));
+        value::TagValueOwned::fromRaw(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3)));
     value::TagValueOwned expectedResultOwned =
         value::TagValueOwned::fromRaw(makeArray(BSON_ARRAY(3 << 2)));
     value::TagValueOwned sortSpecOwned = value::TagValueOwned::fromRaw(makeSortSpec());
@@ -294,9 +294,9 @@ TEST_F(SBEBuiltinBottomNTest, MixedTypes) {
         makeInt64(5), testArrayOwned.raw(), sortSpecOwned.raw(), expectedResultOwned.raw());
 }
 
-TEST_F(SBEBuiltinBottomNTest, ArraySet) {
+TEST_F(SBEBuiltinBottomNTest, InternalHashSet) {
     value::TagValueOwned testArrayOwned =
-        value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1 << 2 << 3)));
+        value::TagValueOwned::fromRaw(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3)));
     value::TagValueOwned expectedResultOwned =
         value::TagValueOwned::fromRaw(makeArray(BSON_ARRAY(2 << 1)));
     value::TagValueOwned sortSpecOwned = value::TagValueOwned::fromRaw(makeSortSpec());
@@ -388,9 +388,9 @@ TEST_F(SBEBuiltinTopTest, MixedTypes) {
     runAndAssertExpression(testArrayOwned.raw(), sortSpecOwned.raw(), expectedResultOwned.raw());
 }
 
-TEST_F(SBEBuiltinTopTest, ArraySet) {
+TEST_F(SBEBuiltinTopTest, InternalHashSet) {
     value::TagValueOwned testArrayOwned =
-        value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1 << 2 << 3)));
+        value::TagValueOwned::fromRaw(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3)));
 
     auto expectedResult = makeInt64(3);
 
@@ -483,9 +483,9 @@ TEST_F(SBEBuiltinBottomTest, MixedTypes) {
     runAndAssertExpression(testArrayOwned.raw(), sortSpecOwned.raw(), expectedResult);
 }
 
-TEST_F(SBEBuiltinBottomTest, ArraySet) {
+TEST_F(SBEBuiltinBottomTest, InternalHashSet) {
     value::TagValueOwned testArrayOwned =
-        value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1 << 2 << 3)));
+        value::TagValueOwned::fromRaw(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3)));
 
     auto expectedResult = makeInt64(1);
 

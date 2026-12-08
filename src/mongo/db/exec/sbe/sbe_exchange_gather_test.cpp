@@ -279,11 +279,11 @@ TEST_F(ExchangeGatherTest, GathersAllValues) {
 
     // Order of values is non-deterministic, convert Array values into Set values.
     value::TagValueOwned resultsSetOwned = value::TagValueOwned::fromRaw(
-        value::makeNewArraySet(resultsOwned.tag(), resultsOwned.value()));
+        value::makeNewInternalHashSet(resultsOwned.tag(), resultsOwned.value()));
     value::TagValueOwned expectedOwned =
         value::TagValueOwned::fromRaw(stage_builder::makeValue(BSON_ARRAY(1 << 2 << 3 << 4 << 5)));
     value::TagValueOwned expectedSetOwned = value::TagValueOwned::fromRaw(
-        value::makeNewArraySet(expectedOwned.tag(), expectedOwned.value()));
+        value::makeNewInternalHashSet(expectedOwned.tag(), expectedOwned.value()));
     ASSERT_SBE_VALUE_EQ(resultsSetOwned.tag(),
                         resultsSetOwned.value(),
                         expectedSetOwned.tag(),
@@ -319,11 +319,11 @@ TEST_F(ExchangeGatherTest, GathersAllValuesWithFilter) {
 
     // Order of values is non-deterministic, convert Array values into Set values.
     value::TagValueOwned resultsSetOwned = value::TagValueOwned::fromRaw(
-        value::makeNewArraySet(resultsOwned.tag(), resultsOwned.value()));
+        value::makeNewInternalHashSet(resultsOwned.tag(), resultsOwned.value()));
     value::TagValueOwned expectedOwned =
         value::TagValueOwned::fromRaw(stage_builder::makeValue(BSON_ARRAY(2 << 4)));
     value::TagValueOwned expectedSetOwned = value::TagValueOwned::fromRaw(
-        value::makeNewArraySet(expectedOwned.tag(), expectedOwned.value()));
+        value::makeNewInternalHashSet(expectedOwned.tag(), expectedOwned.value()));
     ASSERT_SBE_VALUE_EQ(resultsSetOwned.tag(),
                         resultsSetOwned.value(),
                         expectedSetOwned.tag(),
@@ -372,11 +372,11 @@ TEST_F(ExchangeGatherTest, GathersMultipleSlotsTogether) {
         runTestMulti(2 /* numInputSlots */, inputTag, inputVal, makeStageFn));
 
     value::TagValueOwned resultsSetOwned = value::TagValueOwned::fromRaw(
-        value::makeNewArraySet(resultsOwned.tag(), resultsOwned.value()));
+        value::makeNewInternalHashSet(resultsOwned.tag(), resultsOwned.value()));
     value::TagValueOwned expectedOwned =
         value::TagValueOwned::fromRaw(stage_builder::makeValue(rows));
     value::TagValueOwned expectedSetOwned = value::TagValueOwned::fromRaw(
-        value::makeNewArraySet(expectedOwned.tag(), expectedOwned.value()));
+        value::makeNewInternalHashSet(expectedOwned.tag(), expectedOwned.value()));
     ASSERT_SBE_VALUE_EQ(resultsSetOwned.tag(),
                         resultsSetOwned.value(),
                         expectedSetOwned.tag(),

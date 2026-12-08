@@ -38,73 +38,75 @@ TEST_F(SbeValueTest, CompareTwoObjectsWithSubobjectsOfDifferentTypesWithDifferen
     ASSERT_EQ(value::bitcastTo<int32_t>(cmpVal), -1);
 }
 
-TEST_F(SbeValueTest, CompareTwoArraySets) {
-    using ValueFnType = void(value::ArraySet*);
+TEST_F(SbeValueTest, CompareTwoInternalHashSets) {
+    using ValueFnType = void(value::InternalHashSet*);
     using AssertFnType = void(value::TypeTags, value::Value, value::TypeTags, value::Value);
 
-    auto arraySetComparisonTestGenFn = [](std::function<ValueFnType> lhsValueGenFn,
-                                          std::function<ValueFnType> rhsValueGenFn,
-                                          std::function<AssertFnType> assertFn) {
-        value::TagValueOwned lhs = value::TagValueOwned::fromRaw(value::makeNewArraySet());
-        auto lhsView = value::getArraySetView(lhs.value());
+    auto internalHashSetComparisonTestGenFn = [](std::function<ValueFnType> lhsValueGenFn,
+                                                 std::function<ValueFnType> rhsValueGenFn,
+                                                 std::function<AssertFnType> assertFn) {
+        value::TagValueOwned lhs = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
+        auto lhsView = value::getInternalHashSetView(lhs.value());
         lhsValueGenFn(lhsView);
 
-        value::TagValueOwned rhs = value::TagValueOwned::fromRaw(value::makeNewArraySet());
-        auto rhsView = value::getArraySetView(rhs.value());
+        value::TagValueOwned rhs = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
+        auto rhsView = value::getInternalHashSetView(rhs.value());
         rhsValueGenFn(rhsView);
 
         assertFn(lhs.tag(), lhs.value(), rhs.tag(), rhs.value());
     };
 
-    auto arraySetEqualityComparisonTestGenFn = [&](std::function<ValueFnType> lhsValueGenFn,
-                                                   std::function<ValueFnType> rhsValueGenFn) {
-        arraySetComparisonTestGenFn(lhsValueGenFn,
-                                    rhsValueGenFn,
-                                    [&](value::TypeTags lhsTag,
-                                        value::Value lhsVal,
-                                        value::TypeTags rhsTag,
-                                        value::Value rhsVal) {
-                                        ASSERT(valueEquals(lhsTag, lhsVal, rhsTag, rhsVal))
-                                            << "lhs array set: " << std::make_pair(lhsTag, lhsVal)
-                                            << "rhs array set: " << std::make_pair(rhsTag, rhsVal);
-                                    });
-    };
+    auto internalHashSetEqualityComparisonTestGenFn =
+        [&](std::function<ValueFnType> lhsValueGenFn, std::function<ValueFnType> rhsValueGenFn) {
+            internalHashSetComparisonTestGenFn(
+                lhsValueGenFn,
+                rhsValueGenFn,
+                [&](value::TypeTags lhsTag,
+                    value::Value lhsVal,
+                    value::TypeTags rhsTag,
+                    value::Value rhsVal) {
+                    ASSERT(valueEquals(lhsTag, lhsVal, rhsTag, rhsVal))
+                        << "lhs array set: " << std::make_pair(lhsTag, lhsVal)
+                        << "rhs array set: " << std::make_pair(rhsTag, rhsVal);
+                });
+        };
 
-    auto arraySetInequalityComparisonTestGenFn = [&](std::function<ValueFnType> lhsValueGenFn,
-                                                     std::function<ValueFnType> rhsValueGenFn) {
-        arraySetComparisonTestGenFn(lhsValueGenFn,
-                                    rhsValueGenFn,
-                                    [&](value::TypeTags lhsTag,
-                                        value::Value lhsVal,
-                                        value::TypeTags rhsTag,
-                                        value::Value rhsVal) {
-                                        ASSERT(!valueEquals(lhsTag, lhsVal, rhsTag, rhsVal))
-                                            << "lhs array set: " << std::make_pair(lhsTag, lhsVal)
-                                            << "rhs array set: " << std::make_pair(rhsTag, rhsVal);
-                                    });
-    };
+    auto internalHashSetInequalityComparisonTestGenFn =
+        [&](std::function<ValueFnType> lhsValueGenFn, std::function<ValueFnType> rhsValueGenFn) {
+            internalHashSetComparisonTestGenFn(
+                lhsValueGenFn,
+                rhsValueGenFn,
+                [&](value::TypeTags lhsTag,
+                    value::Value lhsVal,
+                    value::TypeTags rhsTag,
+                    value::Value rhsVal) {
+                    ASSERT(!valueEquals(lhsTag, lhsVal, rhsTag, rhsVal))
+                        << "lhs array set: " << std::make_pair(lhsTag, lhsVal)
+                        << "rhs array set: " << std::make_pair(rhsTag, rhsVal);
+                });
+        };
 
-    auto addShortStringFn = [](value::ArraySet* set) {
+    auto addShortStringFn = [](value::InternalHashSet* set) {
         auto [rhsItemTag, rhsItemVal] = value::makeSmallString("abc"sv);
         set->push_back_raw(rhsItemTag, rhsItemVal);
     };
-    auto addLongStringFn = [](value::ArraySet* set) {
+    auto addLongStringFn = [](value::InternalHashSet* set) {
         auto [rhsItemTag, rhsItemVal] = value::makeNewString("a long enough string"sv);
         set->push_back_raw(rhsItemTag, rhsItemVal);
     };
-    auto addArrayFn = [](value::ArraySet* set) {
+    auto addArrayFn = [](value::InternalHashSet* set) {
         auto bsonArr = BSON_ARRAY(1 << 2 << 3);
         auto [rhsItemTag, rhsItemVal] = value::copyValue(
             value::TypeTags::bsonArray, value::bitcastFrom<const char*>(bsonArr.objdata()));
         set->push_back_raw(rhsItemTag, rhsItemVal);
     };
-    auto addObjectFn = [](value::ArraySet* set) {
+    auto addObjectFn = [](value::InternalHashSet* set) {
         auto bsonObj = BSON("c" << 1);
         auto [rhsItemTag, rhsItemVal] = value::copyValue(
             value::TypeTags::bsonObject, value::bitcastFrom<const char*>(bsonObj.objdata()));
         set->push_back_raw(rhsItemTag, rhsItemVal);
     };
-    auto addLongStringMultipleTimesFn = [&](value::ArraySet* set) {
+    auto addLongStringMultipleTimesFn = [&](value::InternalHashSet* set) {
         auto initSize = set->size();
         addLongStringFn(set);
         addLongStringFn(set);
@@ -112,7 +114,7 @@ TEST_F(SbeValueTest, CompareTwoArraySets) {
         ASSERT(set->size() == initSize + 1)
             << "set: " << set << " should be of size " << initSize + 1;
     };
-    auto addMultipleDecimalFn = [](value::ArraySet* set) {
+    auto addMultipleDecimalFn = [](value::InternalHashSet* set) {
         auto initSize = set->size();
         auto [rhsItemTag1, rhsItemVal1] = value::makeCopyDecimal(Decimal128{"3.14"});
         set->push_back_raw(rhsItemTag1, rhsItemVal1);
@@ -124,33 +126,34 @@ TEST_F(SbeValueTest, CompareTwoArraySets) {
             << "set: " << set << " should be of size " << initSize + 2;
     };
 
-    // Compare ArraySets with single element of different (and mostly complex) types.
-    arraySetEqualityComparisonTestGenFn(addShortStringFn, addShortStringFn);
-    arraySetEqualityComparisonTestGenFn(addLongStringFn, addLongStringFn);
-    arraySetEqualityComparisonTestGenFn(addArrayFn, addArrayFn);
-    arraySetEqualityComparisonTestGenFn(addObjectFn, addObjectFn);
-    arraySetEqualityComparisonTestGenFn(addMultipleDecimalFn, addMultipleDecimalFn);
+    // Compare InternalHashSets with single element of different (and mostly complex) types.
+    internalHashSetEqualityComparisonTestGenFn(addShortStringFn, addShortStringFn);
+    internalHashSetEqualityComparisonTestGenFn(addLongStringFn, addLongStringFn);
+    internalHashSetEqualityComparisonTestGenFn(addArrayFn, addArrayFn);
+    internalHashSetEqualityComparisonTestGenFn(addObjectFn, addObjectFn);
+    internalHashSetEqualityComparisonTestGenFn(addMultipleDecimalFn, addMultipleDecimalFn);
     // Check whether adding a single complex type multiple times doesn't break the equality.
-    arraySetEqualityComparisonTestGenFn(addLongStringMultipleTimesFn, addLongStringMultipleTimesFn);
-    // Check whether the insertion into ArraySet is order agnostic.
-    arraySetEqualityComparisonTestGenFn(
-        [&](value::ArraySet* set) {
+    internalHashSetEqualityComparisonTestGenFn(addLongStringMultipleTimesFn,
+                                               addLongStringMultipleTimesFn);
+    // Check whether the insertion into InternalHashSet is order agnostic.
+    internalHashSetEqualityComparisonTestGenFn(
+        [&](value::InternalHashSet* set) {
             addArrayFn(set);
             addMultipleDecimalFn(set);
             addObjectFn(set);
             addLongStringFn(set);
         },
-        [&](value::ArraySet* set) {
+        [&](value::InternalHashSet* set) {
             addObjectFn(set);
             addLongStringFn(set);
             addArrayFn(set);
             addMultipleDecimalFn(set);
         });
 
-    // Check inequal ArraySets are actually not equal.
-    arraySetInequalityComparisonTestGenFn(addShortStringFn, addLongStringFn);
-    arraySetInequalityComparisonTestGenFn(addArrayFn, addObjectFn);
-    arraySetInequalityComparisonTestGenFn(addMultipleDecimalFn, addObjectFn);
+    // Check inequal InternalHashSets are actually not equal.
+    internalHashSetInequalityComparisonTestGenFn(addShortStringFn, addLongStringFn);
+    internalHashSetInequalityComparisonTestGenFn(addArrayFn, addObjectFn);
+    internalHashSetInequalityComparisonTestGenFn(addMultipleDecimalFn, addObjectFn);
 }
 
 void insertIntoMapType(value::ValueMapType<size_t>* map,
@@ -366,12 +369,13 @@ TEST_F(SbeValueTest, ArrayForEachMoveIsDestructive) {
     }
 }
 
-TEST_F(SbeValueTest, ArraySetForEachMoveIsDestructive) {
-    value::TagValueOwned arrSetOwned = value::TagValueOwned::fromRaw(value::makeNewArraySet());
+TEST_F(SbeValueTest, InternalHashSetForEachMoveIsDestructive) {
+    value::TagValueOwned arrSetOwned =
+        value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
 
-    value::ArraySet& arr1 = *value::getArraySetView(arrSetOwned.value());
+    value::InternalHashSet& arr1 = *value::getInternalHashSetView(arrSetOwned.value());
 
-    auto pushStr = [](value::ArraySet* arr, std::string_view str) {
+    auto pushStr = [](value::InternalHashSet* arr, std::string_view str) {
         auto [t, v] = value::makeBigString(str);
         arr->push_back_raw(t, v);
     };
@@ -381,7 +385,7 @@ TEST_F(SbeValueTest, ArraySetForEachMoveIsDestructive) {
 
     ASSERT_EQ(arr1.size(), 2);
 
-    value::ArraySet arr2;
+    value::InternalHashSet arr2;
     // Move elements from arr1 into arr2.
     value::arrayForEach<true>(
         arrSetOwned.tag(), arrSetOwned.value(), [&](value::TypeTags elTag, value::Value elVal) {
@@ -392,8 +396,8 @@ TEST_F(SbeValueTest, ArraySetForEachMoveIsDestructive) {
     ASSERT_EQ(arr2.size(), 2);
 }
 
-TEST_F(SbeValueTest, ArraySetPushBackCloneOwned) {
-    value::ArraySet set;
+TEST_F(SbeValueTest, InternalHashSetPushBackCloneOwned) {
+    value::InternalHashSet set;
 
     value::TagValueOwned abc1 = value::TagValueOwned::fromRaw(value::makeSmallString("abc"sv));
     ASSERT_TRUE(set.push_back(std::move(abc1)));

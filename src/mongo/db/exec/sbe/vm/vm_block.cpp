@@ -2523,8 +2523,8 @@ value::TagValueOwned ByteCode::builtinValueBlockIsMember(ArityType arity) {
                                      value::bitcastFrom<bool>(tag != value::TypeTags::Nothing &&
                                                               inList->contains(tag, val))};
                 }));
-        } else if (arr.tag == value::TypeTags::ArraySet) {
-            auto arrSet = value::getArraySetView(arr.value);
+        } else if (arr.tag == value::TypeTags::InternalHashSet) {
+            auto arrSet = value::getInternalHashSetView(arr.value);
             auto& values = arrSet->values();
 
             return valueBlockView->map(value::makeColumnOp<ColumnOpType::kNoFlags>(

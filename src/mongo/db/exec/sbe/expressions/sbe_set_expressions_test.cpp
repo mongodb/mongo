@@ -33,7 +33,7 @@ constexpr std::array kVariadicArrayResultSetFns{EFn::kSetUnionArray, EFn::kSetIn
 class SBEBuiltinSetOpTest : public EExpressionTestFixture {
 protected:
     /**
-     * Compares the result with the expected ArraySet, ignoring element order.
+     * Compares the result with the expected InternalHashSet, ignoring element order.
      */
     void runAndAssertExpression(const vm::CodeFragment* compiledExpr,
                                 std::pair<value::TypeTags, value::Value> expectedArray) {
@@ -44,7 +44,7 @@ protected:
         ASSERT_EQ(value::getArraySize(result.tag(), result.value()),
                   value::getArraySize(expectedArray.first, expectedArray.second));
         value::TagValueOwned resultSet = value::TagValueOwned::fromRaw(
-            value::makeNewArraySet(result.tag(), result.value(), nullptr));
+            value::makeNewInternalHashSet(result.tag(), result.value(), nullptr));
         ASSERT_SBE_VALUE_EQ(
             resultSet.tag(), resultSet.value(), expectedArray.first, expectedArray.second);
     }
@@ -52,7 +52,8 @@ protected:
     // Compiles and runs 'expr', then compares the result with 'expected', ignoring element order.
     void runAndAssertExpression(const EExpression& expr, const BSONArray& expected) {
         auto compiledExpr = compileExpression(expr);
-        value::TagValueOwned expectedSet = value::TagValueOwned::fromRaw(makeArraySet(expected));
+        value::TagValueOwned expectedSet =
+            value::TagValueOwned::fromRaw(makeInternalHashSet(expected));
         runAndAssertExpression(compiledExpr.get(), {expectedSet.tag(), expectedSet.value()});
     }
 
@@ -146,7 +147,7 @@ TEST_P(SBEBuiltinArrayResultTest, ComputesSetUnion) {
     auto [arrTag2, arrVal2] = makeArray(BSON_ARRAY(2 << 5 << 3));
     slotAccessor2.reset(arrTag2, arrVal2);
     value::TagValueOwned unionResult =
-        value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1 << 2 << 3 << 5)));
+        value::TagValueOwned::fromRaw(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3 << 5)));
     runAndAssertExpression(compiledExpr.get(), {unionResult.tag(), unionResult.value()});
 
     std::tie(arrTag1, arrVal1) = makeArray(BSON_ARRAY(1 << 2 << 3));
@@ -154,7 +155,7 @@ TEST_P(SBEBuiltinArrayResultTest, ComputesSetUnion) {
     std::tie(arrTag2, arrVal2) = value::makeNewArray();
     slotAccessor2.reset(arrTag2, arrVal2);
     value::TagValueOwned unionResult1 =
-        value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1 << 2 << 3)));
+        value::TagValueOwned::fromRaw(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3)));
     runAndAssertExpression(compiledExpr.get(), {unionResult1.tag(), unionResult1.value()});
 }
 
@@ -179,19 +180,19 @@ TEST_F(SBEBuiltinSetOpTest, AggSetUnion) {
 
     auto [arrTag1, arrVal1] = makeArray(BSON_ARRAY(1 << 2));
     inputAccessor.reset(arrTag1, arrVal1);
-    auto [resTag1, resVal1] = makeArraySet(BSON_ARRAY(1 << 2));
+    auto [resTag1, resVal1] = makeInternalHashSet(BSON_ARRAY(1 << 2));
     runAndAssertExpression(compiledExpr.get(), {resTag1, resVal1});
     aggAccessor.reset(resTag1, resVal1);
 
-    auto [arrTag2, arrVal2] = makeArraySet(BSON_ARRAY(1 << 3 << 2 << 6));
+    auto [arrTag2, arrVal2] = makeInternalHashSet(BSON_ARRAY(1 << 3 << 2 << 6));
     inputAccessor.reset(arrTag2, arrVal2);
-    auto [resTag2, resVal2] = makeArraySet(BSON_ARRAY(1 << 2 << 3 << 6));
+    auto [resTag2, resVal2] = makeInternalHashSet(BSON_ARRAY(1 << 2 << 3 << 6));
     runAndAssertExpression(compiledExpr.get(), {resTag2, resVal2});
     aggAccessor.reset(resTag2, resVal2);
 
     auto [arrTag3, arrVal3] = makeArray(BSONArray{});
     inputAccessor.reset(arrTag3, arrVal3);
-    auto [resTag3, resVal3] = makeArraySet(BSON_ARRAY(1 << 2 << 3 << 6));
+    auto [resTag3, resVal3] = makeInternalHashSet(BSON_ARRAY(1 << 2 << 3 << 6));
     runAndAssertExpression(compiledExpr.get(), {resTag3, resVal3});
     aggAccessor.reset(resTag3, resVal3);
 
@@ -211,7 +212,7 @@ TEST_P(SBEBuiltinArrayResultTest, ComputesSetIntersection) {
     auto [arrTag2, arrVal2] = makeArray(BSON_ARRAY(2 << 5 << 3));
     slotAccessor2.reset(arrTag2, arrVal2);
     value::TagValueOwned intersectionResult =
-        value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(2 << 3)));
+        value::TagValueOwned::fromRaw(makeInternalHashSet(BSON_ARRAY(2 << 3)));
     runAndAssertExpression(compiledExpr.get(),
                            {intersectionResult.tag(), intersectionResult.value()});
 
@@ -220,7 +221,7 @@ TEST_P(SBEBuiltinArrayResultTest, ComputesSetIntersection) {
     std::tie(arrTag2, arrVal2) = value::makeNewArray();
     slotAccessor2.reset(arrTag2, arrVal2);
     value::TagValueOwned intersectionResult1 =
-        value::TagValueOwned::fromRaw(value::makeNewArraySet());
+        value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
     runAndAssertExpression(compiledExpr.get(),
                            {intersectionResult1.tag(), intersectionResult1.value()});
 }
@@ -252,7 +253,7 @@ TEST_P(SBEBuiltinArrayResultTest, ComputesSetDifference) {
     auto [arrTag2, arrVal2] = makeArray(BSON_ARRAY(2 << 5 << 7));
     slotAccessor2.reset(arrTag2, arrVal2);
     value::TagValueOwned diffResult =
-        value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1 << 3)));
+        value::TagValueOwned::fromRaw(makeInternalHashSet(BSON_ARRAY(1 << 3)));
     runAndAssertExpression(compiledExpr.get(), {diffResult.tag(), diffResult.value()});
 
     std::tie(arrTag1, arrVal1) = makeArray(BSON_ARRAY(1 << 2 << 3 << 1 << 2 << 3));
@@ -266,7 +267,7 @@ TEST_P(SBEBuiltinArrayResultTest, ComputesSetDifference) {
     std::tie(arrTag2, arrVal2) = value::makeNewArray();
     slotAccessor2.reset(arrTag2, arrVal2);
     value::TagValueOwned diffResult1 =
-        value::TagValueOwned::fromRaw(makeArraySet(BSON_ARRAY(1 << 2 << 3)));
+        value::TagValueOwned::fromRaw(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3)));
     runAndAssertExpression(compiledExpr.get(), {diffResult1.tag(), diffResult1.value()});
 }
 
@@ -422,7 +423,7 @@ TEST_P(SBEBuiltinArrayResultTest, SetUnionWithinLimitSucceeds) {
     auto [resTag, resVal] = runCompiledExpression(compiledExpr.get());
     value::TagValueOwned guard = value::TagValueOwned::fromRaw(resTag, resVal);
 
-    ASSERT_EQ(resTag, GetParam() ? value::TypeTags::Array : value::TypeTags::ArraySet);
+    ASSERT_EQ(resTag, GetParam() ? value::TypeTags::Array : value::TypeTags::InternalHashSet);
     ASSERT_EQUALS(value::getArraySize(resTag, resVal), 10u);
 }
 
@@ -466,7 +467,7 @@ TEST_F(SBEBuiltinSetOpTest, ArrayResultAcceptsPreparedSetsAndBsonArrays) {
         auto expr =
             makeFunction(fn,
                          noCollator(),
-                         makeC(makeArraySet(BSON_ARRAY(1 << 2 << 3))),
+                         makeC(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3))),
                          makeC(value::copyValue(value::TypeTags::bsonArray,
                                                 value::bitcastFrom<const char*>(bson.objdata()))));
         runAndAssertExpression(*expr, expected);
@@ -561,7 +562,7 @@ TEST_F(SBEBuiltinSetOpTest, SetDifferenceArrayUsesPreparedRhsOnlyWithSameCollato
     runAndAssertExpression(*makeFunction(EFn::kSetDifferenceArray,
                                          noCollator(),
                                          arrayC(BSON_ARRAY(1 << 2 << 3 << 4 << 1)),
-                                         makeC(makeArraySet(BSON_ARRAY(2 << 4)))),
+                                         makeC(makeInternalHashSet(BSON_ARRAY(2 << 4)))),
                            BSON_ARRAY(1 << 3));
 
     CollatorInterfaceMock collator{CollatorInterfaceMock::MockType::kToLowerString};
@@ -575,14 +576,14 @@ TEST_F(SBEBuiltinSetOpTest, SetDifferenceArrayUsesPreparedRhsOnlyWithSameCollato
         *makeFunction(EFn::kSetDifferenceArray,
                       makeVariable(collatorSlot),
                       arrayC(BSON_ARRAY("A" << "b")),
-                      makeC(makeArraySetWithCollator(BSON_ARRAY("a"), &collator))),
+                      makeC(makeInternalHashSetWithCollator(BSON_ARRAY("a"), &collator))),
         BSON_ARRAY("b"));
 
     // A prepared set without a collator must not be used to look up collated values.
     runAndAssertExpression(*makeFunction(EFn::kSetDifferenceArray,
                                          makeVariable(collatorSlot),
                                          arrayC(BSON_ARRAY("A" << "b")),
-                                         makeC(makeArraySet(BSON_ARRAY("a")))),
+                                         makeC(makeInternalHashSet(BSON_ARRAY("a")))),
                            BSON_ARRAY("b"));
 
     // A prepared set with a collator must not be used to look up values without one.
@@ -590,7 +591,7 @@ TEST_F(SBEBuiltinSetOpTest, SetDifferenceArrayUsesPreparedRhsOnlyWithSameCollato
         *makeFunction(EFn::kSetDifferenceArray,
                       noCollator(),
                       arrayC(BSON_ARRAY("A" << "b")),
-                      makeC(makeArraySetWithCollator(BSON_ARRAY("a"), &collator))),
+                      makeC(makeInternalHashSetWithCollator(BSON_ARRAY("a"), &collator))),
         BSON_ARRAY("A" << "b"));
 }
 
@@ -629,10 +630,10 @@ TEST_F(SBEBuiltinSetOpTest, SetEqualsArrayAcceptsPreparedSetsAndBsonArrays) {
     auto expr =
         makeFunction(EFn::kSetEqualsArray,
                      noCollator(),
-                     makeC(makeArraySet(BSON_ARRAY(1 << 2 << 3))),
+                     makeC(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3))),
                      makeC(value::copyValue(value::TypeTags::bsonArray,
                                             value::bitcastFrom<const char*>(bson.objdata()))),
-                     makeC(makeArraySet(BSON_ARRAY(3 << 1 << 2))));
+                     makeC(makeInternalHashSet(BSON_ARRAY(3 << 1 << 2))));
     auto compiledExpr = compileExpression(*expr);
     runAndAssertBoolean(compiledExpr.get(), true);
 }
@@ -660,29 +661,29 @@ TEST_F(SBEBuiltinSetOpTest, SetEqualsArrayUsesPreparedSetsOnlyWithSameCollator) 
     // Prepared sets with the same collator, as either operand.
     assertEquals(makeVariable(collatorSlot),
                  arrayC(BSON_ARRAY("A")),
-                 makeC(makeArraySetWithCollator(BSON_ARRAY("a"), &collator)),
+                 makeC(makeInternalHashSetWithCollator(BSON_ARRAY("a"), &collator)),
                  true);
     assertEquals(makeVariable(collatorSlot),
-                 makeC(makeArraySetWithCollator(BSON_ARRAY("a"), &collator)),
+                 makeC(makeInternalHashSetWithCollator(BSON_ARRAY("a"), &collator)),
                  arrayC(BSON_ARRAY("A")),
                  true);
     // Prepared sets without a collator must not be used to look up collated values. Here they
     // hold two values that are equal under the collator.
     assertEquals(makeVariable(collatorSlot),
                  arrayC(BSON_ARRAY("A")),
-                 makeC(makeArraySet(BSON_ARRAY("a" << "A"))),
+                 makeC(makeInternalHashSet(BSON_ARRAY("a" << "A"))),
                  true);
     assertEquals(makeVariable(collatorSlot),
-                 makeC(makeArraySet(BSON_ARRAY("a" << "A"))),
+                 makeC(makeInternalHashSet(BSON_ARRAY("a" << "A"))),
                  arrayC(BSON_ARRAY("A")),
                  true);
     // Prepared sets with a collator must not be used to look up values without one.
     assertEquals(noCollator(),
                  arrayC(BSON_ARRAY("A")),
-                 makeC(makeArraySetWithCollator(BSON_ARRAY("a"), &collator)),
+                 makeC(makeInternalHashSetWithCollator(BSON_ARRAY("a"), &collator)),
                  false);
     assertEquals(noCollator(),
-                 makeC(makeArraySetWithCollator(BSON_ARRAY("a"), &collator)),
+                 makeC(makeInternalHashSetWithCollator(BSON_ARRAY("a"), &collator)),
                  arrayC(BSON_ARRAY("A")),
                  false);
 }
@@ -701,8 +702,8 @@ TEST_F(SBEBuiltinSetOpTest, SetIsSubsetArrayAcceptsPreparedSetsAndBsonArrays) {
             runAndAssertBoolean(compiledExpr.get(), expected);
         };
 
-    assertIsSubset(bsonArray(), makeC(makeArraySet(BSON_ARRAY(1 << 2 << 3))), true);
-    assertIsSubset(makeC(makeArraySet(BSON_ARRAY(1 << 2 << 3))), bsonArray(), false);
+    assertIsSubset(bsonArray(), makeC(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3))), true);
+    assertIsSubset(makeC(makeInternalHashSet(BSON_ARRAY(1 << 2 << 3))), bsonArray(), false);
 }
 
 TEST_F(SBEBuiltinSetOpTest, SetIsSubsetArrayUsesPreparedRhsOnlyWithSameCollator) {
@@ -722,13 +723,13 @@ TEST_F(SBEBuiltinSetOpTest, SetIsSubsetArrayUsesPreparedRhsOnlyWithSameCollator)
     assertIsSubset(makeVariable(collatorSlot), arrayC(BSON_ARRAY("a" << "b")), true);
     // A prepared set with the same collator.
     assertIsSubset(makeVariable(collatorSlot),
-                   makeC(makeArraySetWithCollator(BSON_ARRAY("a"), &collator)),
+                   makeC(makeInternalHashSetWithCollator(BSON_ARRAY("a"), &collator)),
                    true);
     // A prepared set without a collator must not be used to look up collated values.
-    assertIsSubset(makeVariable(collatorSlot), makeC(makeArraySet(BSON_ARRAY("a"))), true);
+    assertIsSubset(makeVariable(collatorSlot), makeC(makeInternalHashSet(BSON_ARRAY("a"))), true);
     // A prepared set with a collator must not be used to look up values without one.
     assertIsSubset(
-        noCollator(), makeC(makeArraySetWithCollator(BSON_ARRAY("a"), &collator)), false);
+        noCollator(), makeC(makeInternalHashSetWithCollator(BSON_ARRAY("a"), &collator)), false);
 }
 
 class SBEBuiltinSetOpDeathTest : public SBEBuiltinSetOpTest {};

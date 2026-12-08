@@ -120,16 +120,16 @@ static std::pair<value::TypeTags, value::Value> makeBsonObject(const BSONObj& bo
                             value::bitcastFrom<const char*>(bo.objdata()));
 }
 
-static std::pair<value::TypeTags, value::Value> makeArraySetWithCollator(
+static std::pair<value::TypeTags, value::Value> makeInternalHashSetWithCollator(
     const BSONArray& arr, CollatorInterface* collator) {
     value::TagValueOwned tmpArr = value::TagValueOwned::fromRaw(makeBsonArray(arr));
 
     value::ArrayEnumerator enumerator{tmpArr.tag(), tmpArr.value()};
 
-    auto [arrTag, arrVal] = value::makeNewArraySet(collator);
+    auto [arrTag, arrVal] = value::makeNewInternalHashSet(collator);
     value::TagValueOwned arrSet = value::TagValueOwned::fromRaw(arrTag, arrVal);
 
-    auto arrView = value::getArraySetView(arrVal);
+    auto arrView = value::getInternalHashSetView(arrVal);
 
     while (!enumerator.atEnd()) {
         auto [tag, val] = enumerator.getViewOfValue();
@@ -142,15 +142,15 @@ static std::pair<value::TypeTags, value::Value> makeArraySetWithCollator(
     return {arrTag, arrVal};
 }
 
-static std::pair<value::TypeTags, value::Value> makeArraySet(const BSONArray& arr) {
+static std::pair<value::TypeTags, value::Value> makeInternalHashSet(const BSONArray& arr) {
     value::TagValueOwned tmpArr = value::TagValueOwned::fromRaw(makeBsonArray(arr));
 
     value::ArrayEnumerator enumerator{tmpArr.tag(), tmpArr.value()};
 
-    auto [arrTag, arrVal] = value::makeNewArraySet();
+    auto [arrTag, arrVal] = value::makeNewInternalHashSet();
     value::TagValueOwned arrSet = value::TagValueOwned::fromRaw(arrTag, arrVal);
 
-    auto arrView = value::getArraySetView(arrVal);
+    auto arrView = value::getInternalHashSetView(arrVal);
 
     while (!enumerator.atEnd()) {
         auto [tag, val] = enumerator.getViewOfValue();

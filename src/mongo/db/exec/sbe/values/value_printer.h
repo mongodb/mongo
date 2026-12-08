@@ -44,7 +44,7 @@ public:
     void writeTagToStream(TypeTags tag);
     void writeStringDataToStream(std::string_view sd, bool addQuotes = true);
     void writeArrayToStream(TypeTags tag, Value val, size_t depth = 1);
-    void writeSortedArraySetToStream(TypeTags tag, Value val, size_t depth = 1);
+    void writeSortedInternalHashSetToStream(TypeTags tag, Value val, size_t depth = 1);
     void writeObjectToStream(TypeTags tag, Value val, size_t depth = 1);
     void writeMultiMapToStream(TypeTags tag, Value val, size_t depth = 1);
     void writeObjectToStream(const BSONObj& obj);

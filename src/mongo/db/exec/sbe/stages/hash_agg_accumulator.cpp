@@ -462,16 +462,16 @@ void CappedSetHashAggAccumulator<Op>::finalizePartialAggregate(
     tassert(10936807,
             "Expected partial aggregate to have array type before finalization",
             partialAggregate.tag() == value::TypeTags::Array);
-    // Move the 'kValues' ArraySet out of its parent 'partialAggregate' array, transfering ownership
-    // of it from the 'partialAggregate' array to the calling function.
+    // Move the 'kValues' InternalHashSet out of its parent 'partialAggregate' array, transfering
+    // ownership of it from the 'partialAggregate' array to the calling function.
     value::TagValueOwned valueArrSet =
         value::getArrayView(partialAggregate.value())
             ->swapAt(static_cast<size_t>(vm::AggArrayWithSize::kValues), value::TypeTags::Null, 0);
 
     tassert(13990203,
-            "Expected an ArraySet before finalizing a capped set accumulator",
-            valueArrSet.tag() == value::TypeTags::ArraySet);
-    result.reset(value::setToArray(value::getArraySetView(valueArrSet.value())));
+            "Expected an InternalHashSet before finalizing a capped set accumulator",
+            valueArrSet.tag() == value::TypeTags::InternalHashSet);
+    result.reset(value::setToArray(value::getInternalHashSetView(valueArrSet.value())));
 }
 
 template class CappedSetHashAggAccumulator<CappedSetOperation::kAddToSet>;

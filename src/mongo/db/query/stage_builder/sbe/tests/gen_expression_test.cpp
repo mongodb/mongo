@@ -853,7 +853,7 @@ TEST_F(GoldenGenExpressionTest, TestExprDate) {
 }
 
 
-TEST_F(GoldenGenExpressionTest, TestExprArraySet) {
+TEST_F(GoldenGenExpressionTest, TestExprInternalHashSet) {
     auto root = BSON("_id" << 0 << "arr1" << BSONArray() << "arr2" << BSON_ARRAY(1 << 2.5 << "str")
                            << "arr3" << BSON_ARRAY(1 << 5 << "str2"));
     auto rootSlotId = _env->registerSlot("root"sv,

@@ -3688,7 +3688,7 @@ TEST_F(SBEBlockExpressionTest, BlockIsMemberOnNothingTest) {
                       makeNothing(), makeNothing(), makeNothing(), makeNothing(), makeNothing()});
 }
 
-TEST_F(SBEBlockExpressionTest, BlockIsMemberWithArraySet) {
+TEST_F(SBEBlockExpressionTest, BlockIsMemberWithInternalHashSet) {
     value::ViewOfValueAccessor blockAccessor;
 
     auto blockSlot = bindAccessor(&blockAccessor);
@@ -3702,15 +3702,16 @@ TEST_F(SBEBlockExpressionTest, BlockIsMemberWithArraySet) {
     blockAccessor.reset(sbe::value::TypeTags::valueBlock,
                         value::bitcastFrom<value::ValueBlock*>(&block));
 
-    auto [arraySetTag, arraySetVal] = value::makeNewArraySet();
-    auto arraySet = value::getArraySetView(arraySetVal);
-    arraySet->push_back_raw(makeInt32(1));
-    arraySet->push_back_raw(makeInt32(5));
-    arraySet->push_back_raw(makeInt32(10));
+    auto [internalHashSetTag, internalHashSetVal] = value::makeNewInternalHashSet();
+    auto internalHashSet = value::getInternalHashSetView(internalHashSetVal);
+    internalHashSet->push_back_raw(makeInt32(1));
+    internalHashSet->push_back_raw(makeInt32(5));
+    internalHashSet->push_back_raw(makeInt32(10));
 
     auto expr = makeE<sbe::EFunction>(
         EFn::kValueBlockIsMember,
-        sbe::makeEs(makeE<EVariable>(blockSlot), makeE<EConstant>(arraySetTag, arraySetVal)));
+        sbe::makeEs(makeE<EVariable>(blockSlot),
+                    makeE<EConstant>(internalHashSetTag, internalHashSetVal)));
 
     auto compiledExpr = compileExpression(*expr);
 

@@ -97,12 +97,12 @@ TEST(ValueSerializeForSorter, Serialize) {
     array->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(2));
     array->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(3));
 
-    auto [arraySetTag, arraySetVal] = value::makeNewArraySet();
-    object->push_back_raw("set", arraySetTag, arraySetVal);
+    auto [internalHashSetTag, internalHashSetVal] = value::makeNewInternalHashSet();
+    object->push_back_raw("set", internalHashSetTag, internalHashSetVal);
 
-    auto arraySet = value::getArraySetView(arraySetVal);
-    arraySet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(4));
-    arraySet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(5));
+    auto internalHashSet = value::getInternalHashSetView(internalHashSetVal);
+    internalHashSet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(4));
+    internalHashSet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(5));
 
     auto [oidTag, oidVal] = value::makeCopyObjectId({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
     testData->push_back_raw(oidTag, oidVal);
@@ -271,16 +271,16 @@ TEST_F(ValueSerializeForKeyString, SbeArray) {
     runTest({{testDataOwned.tag(), testDataOwned.value()}});
 }
 
-TEST_F(ValueSerializeForKeyString, ArraySet) {
-    sbe::value::TagValueOwned arraySetOwned =
-        sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet());
-    auto* arraySet = sbe::value::getArraySetView(arraySetOwned.value());
+TEST_F(ValueSerializeForKeyString, InternalHashSet) {
+    sbe::value::TagValueOwned internalHashSetOwned =
+        sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewInternalHashSet());
+    auto* internalHashSet = sbe::value::getInternalHashSetView(internalHashSetOwned.value());
 
-    arraySet->push_back_raw(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1));
-    arraySet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(2));
-    arraySet->push_back_raw(value::TypeTags::NumberDouble, value::bitcastFrom<double>(3.0));
+    internalHashSet->push_back_raw(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1));
+    internalHashSet->push_back_raw(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(2));
+    internalHashSet->push_back_raw(value::TypeTags::NumberDouble, value::bitcastFrom<double>(3.0));
 
-    runTest({{arraySetOwned.tag(), arraySetOwned.value()}});
+    runTest({{internalHashSetOwned.tag(), internalHashSetOwned.value()}});
 }
 
 TEST_F(ValueSerializeForKeyString, DateTime) {

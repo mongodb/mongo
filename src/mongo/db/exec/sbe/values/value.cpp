@@ -212,7 +212,7 @@ void appendToKeyStringImpl(KeyStringBuilder& kb,
             break;
         }
         case sbe::value::TypeTags::Array:
-        case sbe::value::TypeTags::ArraySet: {
+        case sbe::value::TypeTags::InternalHashSet: {
             sbe::value::ArrayEnumerator enumerator{tagValView.tag, tagValView.value};
             BSONArrayBuilder arrayBuilder;
             sbe::bson::convertToBsonArr(arrayBuilder, enumerator);
@@ -359,8 +359,8 @@ void releaseValueDeep(TypeTags tag, Value val) noexcept {
         case TypeTags::Array:
             delete getArrayView(val);
             break;
-        case TypeTags::ArraySet:
-            delete getArraySetView(val);
+        case TypeTags::InternalHashSet:
+            delete getInternalHashSetView(val);
             break;
         case TypeTags::Object:
             delete getObjectView(val);
@@ -546,8 +546,8 @@ std::size_t hashValue(TypeTags tag, Value val, const CollatorInterface* collator
 
             return res;
         }
-        case TypeTags::ArraySet: {
-            size_t size = getArraySetView(val)->size();
+        case TypeTags::InternalHashSet: {
+            size_t size = getInternalHashSetView(val)->size();
             std::vector<size_t> valueHashes;
             valueHashes.reserve(size);
             for (ArrayEnumerator arr{tag, val}; !arr.atEnd(); arr.advance()) {
@@ -707,14 +707,14 @@ std::pair<TypeTags, Value> compareValue(TypeTags lhsTag,
     } else if (lhsTag == TypeTags::bsonUndefined && rhsTag == TypeTags::bsonUndefined) {
         return {TypeTags::NumberInt32, bitcastFrom<int32_t>(0)};
     } else if (isArray(lhsTag) && isArray(rhsTag)) {
-        // ArraySets carry semantics of an unordered set, so we cannot define a
+        // InternalHashSets carry semantics of an unordered set, so we cannot define a
         // deterministic less or greater operations on them, but only compare for equality.
-        // Comparing an ArraySet with a regular Array is equivalent to converting
-        // the ArraySet to an Array and then comparing the two Arrays, so we can
+        // Comparing an InternalHashSet with a regular Array is equivalent to converting
+        // the InternalHashSet to an Array and then comparing the two Arrays, so we can
         // simply use a generic algorithm below.
-        if (lhsTag == TypeTags::ArraySet && rhsTag == TypeTags::ArraySet) {
-            auto lhsArr = getArraySetView(lhsValue);
-            auto rhsArr = getArraySetView(rhsValue);
+        if (lhsTag == TypeTags::InternalHashSet && rhsTag == TypeTags::InternalHashSet) {
+            auto lhsArr = getInternalHashSetView(lhsValue);
+            auto rhsArr = getInternalHashSetView(rhsValue);
             if (*lhsArr == *rhsArr) {
                 return {TypeTags::NumberInt32, bitcastFrom<int32_t>(0)};
             }
@@ -880,7 +880,7 @@ bool isInfinity(TypeTags tag, Value val) noexcept {
         (tag == TypeTags::NumberDecimal && bitcastTo<Decimal128>(val).isInfinite());
 }
 
-bool ArraySet::push_back_raw(TypeTags tag, Value val) {
+bool InternalHashSet::push_back_raw(TypeTags tag, Value val) {
     if (tag != TypeTags::Nothing) {
         TagValueOwned owned = TagValueOwned::fromRaw(tag, val);
         auto [it, inserted] = _values.insert({tag, val});
@@ -895,7 +895,7 @@ bool ArraySet::push_back_raw(TypeTags tag, Value val) {
     return false;
 }
 
-bool ArraySet::push_back_clone(TypeTags tag, Value val) {
+bool InternalHashSet::push_back_clone(TypeTags tag, Value val) {
     if (tag != TypeTags::Nothing) {
         return _values.insert_lazy({tag, val}, [&]() { return value::copyValue(tag, val); }).second;
     }
@@ -903,18 +903,18 @@ bool ArraySet::push_back_clone(TypeTags tag, Value val) {
     return false;
 }
 
-bool ArraySet::push_back(TagValueOwned value) {
+bool InternalHashSet::push_back(TagValueOwned value) {
     if (value.tag() != TypeTags::Nothing) {
         return _values.insert_lazy(value.raw(), [&]() { return value.releaseToRaw(); }).second;
     }
     return false;
 }
 
-std::pair<TypeTags, Value> makeNewArraySet(TypeTags tag,
-                                           Value value,
-                                           const CollatorInterface* collator) {
-    TagValueOwned res = TagValueOwned::fromRaw(makeNewArraySet(collator));
-    ArraySet* setValues = getArraySetView(res.value());
+std::pair<TypeTags, Value> makeNewInternalHashSet(TypeTags tag,
+                                                  Value value,
+                                                  const CollatorInterface* collator) {
+    TagValueOwned res = TagValueOwned::fromRaw(makeNewInternalHashSet(collator));
+    InternalHashSet* setValues = getInternalHashSetView(res.value());
     setValues->reserve(getArraySize(tag, value));
     arrayForEach(tag, value, [&](TypeTags elemTag, Value elemVal) {
         setValues->push_back_clone(elemTag, elemVal);
@@ -926,8 +926,8 @@ std::pair<TypeTags, Value> makeNewArraySet(TypeTags tag,
 TagValueView ArrayEnumerator::getViewOfValue() const {
     if (_array) {
         return _array->getAt(_index);
-    } else if (_arraySet) {
-        return {_arraySetIter->first, _arraySetIter->second};
+    } else if (_internalHashSet) {
+        return {_internalHashSetIter->first, _internalHashSetIter->second};
     } else {
         return bson::convertToView(_arrayCurrent, _arrayEnd, _fieldNameSize);
     }
@@ -940,12 +940,12 @@ bool ArrayEnumerator::advance() {
         }
 
         return _index < _array->size();
-    } else if (_arraySet) {
-        if (_arraySetIter != _arraySet->values().end()) {
-            ++_arraySetIter;
+    } else if (_internalHashSet) {
+        if (_internalHashSetIter != _internalHashSet->values().end()) {
+            ++_internalHashSetIter;
         }
 
-        return _arraySetIter != _arraySet->values().end();
+        return _internalHashSetIter != _internalHashSet->values().end();
     } else {
         if (_arrayCurrent != _arrayEnd - 1) {
             _arrayCurrent = bson::advance(_arrayCurrent, _fieldNameSize);
@@ -1057,16 +1057,16 @@ std::pair<TypeTags, Value> arrayToSet(TypeTags tag, Value val, CollatorInterface
         return {TypeTags::Nothing, 0};
     }
 
-    if (tag == TypeTags::ArraySet) {
-        auto arrSet = getArraySetView(val);
+    if (tag == TypeTags::InternalHashSet) {
+        auto arrSet = getInternalHashSetView(val);
 
         if (CollatorInterface::collatorsMatch(collator, arrSet->getCollator())) {
-            return makeCopyArraySet(*arrSet);
+            return makeCopyInternalHashSet(*arrSet);
         }
     }
 
-    TagValueOwned set = TagValueOwned::fromRaw(makeNewArraySet(collator));
-    auto setView = getArraySetView(set.value());
+    TagValueOwned set = TagValueOwned::fromRaw(makeNewInternalHashSet(collator));
+    auto setView = getInternalHashSetView(set.value());
 
     auto arrIter = ArrayEnumerator{tag, val};
     while (!arrIter.atEnd()) {
@@ -1078,11 +1078,11 @@ std::pair<TypeTags, Value> arrayToSet(TypeTags tag, Value val, CollatorInterface
     return set.releaseToRaw();
 }
 
-bool operator==(const ArraySet& lhs, const ArraySet& rhs) {
+bool operator==(const InternalHashSet& lhs, const InternalHashSet& rhs) {
     return lhs.values() == rhs.values();
 }
 
-bool operator!=(const ArraySet& lhs, const ArraySet& rhs) {
+bool operator!=(const InternalHashSet& lhs, const InternalHashSet& rhs) {
     return !(lhs == rhs);
 }
 

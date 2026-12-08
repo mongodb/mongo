@@ -97,8 +97,8 @@ TEST_F(SBECoerceToStringTest, BasicCoerceToString) {
     coerceToStringAccessor.reset(arrTag, arrVal);
     runAndAssertNothing(compiledExpr.get());
 
-    // ArraySet test.
-    auto [arrSetTag, arrSetVal] = value::makeNewArraySet();
+    // InternalHashSet test.
+    auto [arrSetTag, arrSetVal] = value::makeNewInternalHashSet();
     coerceToStringAccessor.reset(arrSetTag, arrSetVal);
     runAndAssertNothing(compiledExpr.get());
 }

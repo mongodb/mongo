@@ -14,8 +14,8 @@ namespace {
 
 TEST(SbeValueUtilTest, SetToArrayTransfersPayloadsAndEmptiesSet) {
     for (bool empty : {true, false}) {
-        auto set = TagValueOwned::fromRaw(makeNewArraySet());
-        auto setView = getArraySetView(set.value());
+        auto set = TagValueOwned::fromRaw(makeNewInternalHashSet());
+        auto setView = getInternalHashSetView(set.value());
         if (!empty) {
             setView->push_back(TagValueOwned::fromRaw(makeNewString("a heap-allocated string")));
             auto object = TagValueOwned::fromRaw(makeNewObject());

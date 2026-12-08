@@ -170,8 +170,9 @@ enum class Builtin : uint16_t {
     collSetDifference,
     collSetEquals,
     collSetIsSubset,
-    // Set expressions accepting a nullable collator and arrays (including prepared ArraySets).
-    // Results are ordinary Arrays for union/intersection/difference and Booleans otherwise.
+    // Set expressions accepting a nullable collator and arrays (including prepared
+    // InternalHashSets). Results are ordinary Arrays for union/intersection/difference and Booleans
+    // otherwise.
     setUnionArray,
     setIntersectionArray,
     setDifferenceArray,

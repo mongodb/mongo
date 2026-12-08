@@ -192,9 +192,9 @@ protected:
     /**
      * $addToSet and $setUnion don't guarantee any particular order of the accumulated values. To
      * make the result checking deterministic, we convert the array of the expected values and the
-     * actual values into arraySets and compare the sets.
+     * actual values into internalHashSets and compare the sets.
      *
-     * Note: Currently, the order agnostic comparison only works for arraySets with
+     * Note: Currently, the order agnostic comparison only works for internalHashSets with
      * non-pointer-based accumulated values.
      */
     void runArrayOutputAccumulatorTest(std::string_view groupSpec,
@@ -203,7 +203,7 @@ protected:
                                        std::unique_ptr<CollatorInterface> collator = nullptr) {
         using namespace mongo::sbe::value;
 
-        // Create ArraySet Value from the expectedResult.
+        // Create InternalHashSet Value from the expectedResult.
         TagValueOwned tmpOwned = TagValueOwned::fromRaw(
             copyValue(TypeTags::bsonArray, bitcastFrom<const char*>(expectedResult.objdata())));
         TagValueOwned expectedSetOwned =
@@ -214,7 +214,7 @@ protected:
             getResultsForAggregation(fromjson(groupSpec.data()), inputDocs, std::move(collator)));
         ASSERT_EQ(resultOwned.tag(), TypeTags::Array);
 
-        // Extract the accumulated ArraySet from the result and compare it to the expected.
+        // Extract the accumulated InternalHashSet from the result and compare it to the expected.
         auto arr = getArrayView(resultOwned.value());
         ASSERT_EQ(1, arr->size());
         auto [resObjTag, resObjVal] = arr->getAt(0);
@@ -2504,7 +2504,7 @@ public:
 
             auto [pushedValsTag, pushedValsVal] = accumType == Accumulator::kPush
                 ? sbe::makeArray(partialBsonArr)
-                : sbe::makeArraySet(partialBsonArr);
+                : sbe::makeInternalHashSet(partialBsonArr);
             partialAggArr->push_back_raw(pushedValsTag, pushedValsVal);
 
             partialAggArr->push_back_raw(sbe::value::TypeTags::NumberInt64,

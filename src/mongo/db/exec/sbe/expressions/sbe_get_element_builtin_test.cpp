@@ -64,10 +64,10 @@ protected:
      * NOTE: Values behind arguments and the return value of this function are owned by the caller.
      */
     TypedValue runExpression(TypedValue array, TypedValue index) {
-        // We do not copy array value on purpose. During the copy, order of elements in ArraySet
-        // may change. 'getElement' return value depends on the order of elements in the input
-        // array. After copy 'getElement' may return different element from the expected by the
-        // caller.
+        // We do not copy array value on purpose. During the copy, order of elements in
+        // InternalHashSet may change. 'getElement' return value depends on the order of elements in
+        // the input array. After copy 'getElement' may return different element from the expected
+        // by the caller.
         value::ViewOfValueAccessor arraySlotAccessor;
         auto arraySlot = bindAccessor(&arraySlotAccessor);
         arraySlotAccessor.reset(array.first, array.second);
@@ -116,21 +116,21 @@ TEST_F(SBEBuiltinGetElementTest, GetElementArray) {
     }
 }
 
-TEST_F(SBEBuiltinGetElementTest, GetElementArraySetNothing) {
+TEST_F(SBEBuiltinGetElementTest, GetElementInternalHashSetNothing) {
     // Run test cases when 'getElement' returns Nothing.
     for (const auto& testCase : testCases) {
         if (testCase.expected.first != value::TypeTags::Nothing) {
             continue;
         }
 
-        auto array = makeArraySet(testCase.array);
+        auto array = makeInternalHashSet(testCase.array);
         value::TagValueOwned arrayOwner = value::TagValueOwned::fromRaw(array);
         runAndAssertExpression(array, testCase.index, testCase.expected);
     }
 }
 
-TEST_F(SBEBuiltinGetElementTest, GetElementArraySetElements) {
-    auto array = makeArraySet(BSON_ARRAY(1 << 2 << 3));
+TEST_F(SBEBuiltinGetElementTest, GetElementInternalHashSetElements) {
+    auto array = makeInternalHashSet(BSON_ARRAY(1 << 2 << 3));
     value::TagValueOwned arrayOwner = value::TagValueOwned::fromRaw(array);
 
     const std::vector<std::pair<int32_t, int32_t>> indices = {{-3, -1}, {0, 2}};

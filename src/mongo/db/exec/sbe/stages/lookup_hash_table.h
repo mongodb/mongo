@@ -40,7 +40,8 @@ class LookupHashTable;
 /**
  * Defines iterator state for HashStageLookupUnwind ("$LU")'s following layers of iteration:
  *   1. Outer doc
- *   2.   Outer doc key array (may also be a scalar, but in production passed as ArraySet of size 1)
+ *   2.   Outer doc key array (may also be a scalar, but in production passed as InternalHashSet of
+ * size 1)
  *   3.     Hash table match array for the key (may have multiple matches for a single key)
  * This enables iterating through all hash table matches for a set of keys.
  *

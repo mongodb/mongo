@@ -24,10 +24,10 @@ protected:
      * NOTE: Values behind arguments and the return value of this function are owned by the caller.
      */
     void runAndAssertExpression(TypedValue array, TypedValue expected) {
-        // We do not copy array value on purpose. During the copy, order of elements in ArraySet
-        // may change. 'reverseArray' return value depends on the order of elements in the input
-        // array. After copy 'reverse' may return elements in a different order from the one
-        // expected by the caller.
+        // We do not copy array value on purpose. During the copy, order of elements in
+        // InternalHashSet may change. 'reverseArray' return value depends on the order of elements
+        // in the input array. After copy 'reverse' may return elements in a different order from
+        // the one expected by the caller.
         value::ViewOfValueAccessor arraySlotAccessor;
         auto arraySlot = bindAccessor(&arraySlotAccessor);
         arraySlotAccessor.reset(array.first, array.second);
@@ -58,11 +58,11 @@ TEST_F(SBEBuiltinReverseArrayTest, Array) {
     }
 }
 
-TEST_F(SBEBuiltinReverseArrayTest, ArraySet) {
-    // This test needs to do a bit more work to find the correct reversed order since ArraySet's
-    // internal order is determined by it's hash function and not the order that elements are added
-    // to it.
-    auto testArray = makeArraySet(BSON_ARRAY(1 << 2 << 3));
+TEST_F(SBEBuiltinReverseArrayTest, InternalHashSet) {
+    // This test needs to do a bit more work to find the correct reversed order since
+    // InternalHashSet's internal order is determined by it's hash function and not the order that
+    // elements are added to it.
+    auto testArray = makeInternalHashSet(BSON_ARRAY(1 << 2 << 3));
     value::TagValueOwned testArrayOwned = value::TagValueOwned::fromRaw(testArray);
     value::ArrayEnumerator testEnumerator{testArrayOwned.tag(), testArrayOwned.value()};
 

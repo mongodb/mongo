@@ -69,8 +69,8 @@ void ValuePrinter<T>::writeTagToStream(TypeTags tag) {
         case TypeTags::Array:
             stream << "Array";
             break;
-        case TypeTags::ArraySet:
-            stream << "ArraySet";
+        case TypeTags::InternalHashSet:
+            stream << "InternalHashSet";
             break;
         case TypeTags::Object:
             stream << "Object";
@@ -229,7 +229,7 @@ void ValuePrinter<T>::writeArrayToStream(TypeTags tag, Value val, size_t depth) 
 }
 
 template <typename T>
-void ValuePrinter<T>::writeSortedArraySetToStream(TypeTags tag, Value val, size_t depth) {
+void ValuePrinter<T>::writeSortedInternalHashSetToStream(TypeTags tag, Value val, size_t depth) {
     std::vector<std::pair<TypeTags, Value>> items;
     for (auto ae = ArrayEnumerator{tag, val}; !ae.atEnd(); ae.advance()) {
         items.push_back(ae.getViewOfValue());
@@ -446,9 +446,9 @@ void ValuePrinter<T>::writeValueToStream(TypeTags tag, Value val, size_t depth) 
         case TypeTags::bsonArray:
             writeArrayToStream(tag, val, depth);
             break;
-        case TypeTags::ArraySet:
+        case TypeTags::InternalHashSet:
             if (options.normalizeOutput()) {
-                writeSortedArraySetToStream(tag, val, depth);
+                writeSortedInternalHashSetToStream(tag, val, depth);
             } else {
                 writeArrayToStream(tag, val, depth);
             }

@@ -472,13 +472,13 @@ TEST_F(HashAggStageTest, HashAggAddToSetTest) {
     ASSERT_TRUE(!resultsEnumerator.atEnd());
     auto [elemTag, elemVal] = resultsEnumerator.getViewOfValue();
 
-    // Convert the element into an ArraySet 'as' (with no collation).
+    // Convert the element into an InternalHashSet 'as' (with no collation).
     value::TagValueOwned asOwned =
         value::TagValueOwned::fromRaw(value::arrayToSet(elemTag, elemVal));
-    ASSERT_TRUE(asOwned.tag() == value::TypeTags::ArraySet);
+    ASSERT_TRUE(asOwned.tag() == value::TypeTags::InternalHashSet);
 
     // Assert that 'as' and 'expected' are the same size and contain the same values.
-    auto as = value::getArraySetView(asOwned.value());
+    auto as = value::getInternalHashSetView(asOwned.value());
     size_t expectedSize = 0;
     value::ArrayEnumerator expectedEnumerator{expectedOwned.tag(), expectedOwned.value()};
 

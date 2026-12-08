@@ -384,9 +384,10 @@ void appendValueToBsonArr(ArrayBuilder& builder, value::TypeTags tag, value::Val
             builder.append(BSONCodeWScope{cws.code, BSONObj(cws.scope)});
             break;
         }
-        case value::TypeTags::ArraySet: {
+        case value::TypeTags::InternalHashSet: {
             tassert(13990201,
-                    "ArraySet must be converted to Array before materializing a BSON array element",
+                    "InternalHashSet must be converted to Array before materializing a BSON array "
+                    "element",
                     !feature_flags::gFeatureFlagSbeArraySetExpressions.isEnabled());
             ArrayBuilder subarrBuilder(builder.subarrayStart());
             convertToBsonArr(subarrBuilder, value::ArrayEnumerator{tag, val});
@@ -509,9 +510,10 @@ void appendValueToBsonObj(ObjBuilder& builder,
             builder.appendCodeWScope(name, cws.code, BSONObj(cws.scope));
             break;
         }
-        case value::TypeTags::ArraySet: {
+        case value::TypeTags::InternalHashSet: {
             tassert(13990202,
-                    "ArraySet must be converted to Array before materializing a BSON object field",
+                    "InternalHashSet must be converted to Array before materializing a BSON object "
+                    "field",
                     !feature_flags::gFeatureFlagSbeArraySetExpressions.isEnabled());
             typename ObjBuilder::ArrayBuilder subarrBuilder(builder.subarrayStart(name));
             convertToBsonArr(subarrBuilder, value::ArrayEnumerator{tag, val});

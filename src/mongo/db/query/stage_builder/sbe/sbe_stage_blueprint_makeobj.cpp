@@ -45,7 +45,7 @@ struct MakeObjCallView {
 boost::optional<MakeObjCallView> getFusableMakeObjCall(const abt::ABT* expr, bool isLast) {
     const auto* call = expr ? expr->cast<abt::FunctionCall>() : nullptr;
     // Only the last call may be makeBsonObj(). For now, earlier makeBsonObj() calls are declined
-    // because their conversion can change ArraySet values (TODO SERVER-139018).
+    // because their conversion can change InternalHashSet values (TODO SERVER-139018).
     if (!call ||
         (call->fn() != sbe::EFn::kMakeObj && !(isLast && call->fn() == sbe::EFn::kMakeBsonObj)) ||
         call->nodes().size() < MakeObjSpec::kFirstActionArgPos) {

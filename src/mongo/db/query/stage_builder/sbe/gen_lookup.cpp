@@ -438,7 +438,7 @@ std::pair<SbSlot /* keyValuesSetSlot */, SbStage> buildKeySetForLocal(StageBuild
                           SbLocalVar{frameId, 0}),
                  b.makeFunction(sbe::EFn::kNewArray, b.makeFillEmptyNull(SbLocalVar{frameId, 0}))));
 
-    // Convert the array into an ArraySet that has no duplicate keys.
+    // Convert the array into an InternalHashSet that has no duplicate keys.
     if (state.getCollatorSlot()) {
         expr = b.makeFunction(
             sbe::EFn::kCollArrayToSet, SbSlot{*state.getCollatorSlot()}, std::move(expr));
@@ -471,7 +471,7 @@ std::pair<SbSlot /* keyValuesSetSlot */, SbStage> buildKeySetForForeign(
         inputSlots.getIfExists(std::make_pair(PlanStageSlots::SlotType::kField, fp.front()));
     SbExpr expr =
         generateForeignKeyStream(inputSlot.toVar(), boost::none, fp, 0, state, topLevelFieldSlot);
-    // Convert the array into an ArraySet that has no duplicate keys.
+    // Convert the array into an InternalHashSet that has no duplicate keys.
     if (state.getCollatorSlot()) {
         expr = b.makeFunction(
             sbe::EFn::kCollArrayToSet, SbSlot{*state.getCollatorSlot()}, std::move(expr));

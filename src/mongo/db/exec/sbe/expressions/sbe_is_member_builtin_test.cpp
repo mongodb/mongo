@@ -37,50 +37,52 @@ protected:
     }
 };
 
-TEST_F(SBEBuiltinIsMemberTest, IsMemberArraySet) {
+TEST_F(SBEBuiltinIsMemberTest, IsMemberInternalHashSet) {
     value::OwnedValueAccessor inputSlotAccessor;
     auto inputSlot = bindAccessor(&inputSlotAccessor);
 
     // Test that isMember can find basic values.
     inputSlotAccessor.reset(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1));
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY(1 << 2)), true);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY(1 << 2)), true);
 
     inputSlotAccessor.reset(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(3));
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY(1 << 2)), false);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY(1 << 2)), false);
 
     inputSlotAccessor.reset(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(3));
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY(BSONObj())), false);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY(BSONObj())), false);
 
     inputSlotAccessor.reset(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(1));
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY(1 << 2)), true);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY(1 << 2)), true);
 
     inputSlotAccessor.reset(value::TypeTags::NumberInt64, value::bitcastFrom<int64_t>(3));
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY(1 << 2)), false);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY(1 << 2)), false);
 
     auto [decimalTag, decimalVal] = value::makeCopyDecimal(Decimal128{9});
     inputSlotAccessor.reset(decimalTag, decimalVal);
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY(1 << 9.0)), true);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY(1 << 9.0)), true);
 
     std::tie(decimalTag, decimalVal) = value::makeCopyDecimal(Decimal128{0.1});
     inputSlotAccessor.reset(decimalTag, decimalVal);
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY(1 << 9.0)), false);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY(1 << 9.0)), false);
 
     auto [smallStrTag, smallStrVal] = value::makeNewString("foo");
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY("foo" << "bar")), true);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY("foo" << "bar")), true);
 
     std::tie(smallStrTag, smallStrVal) = value::makeNewString("baz");
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY("foo" << "bar")), false);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY("foo" << "bar")), false);
 
     // Test that isMember can find composite values.
     auto [arrTag, arrVal] = makeArray(BSON_ARRAY(2 << 3));
     inputSlotAccessor.reset(arrTag, arrVal);
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY(BSON_ARRAY(2 << 3) << 1)), true);
+    runAndAssertExpression(
+        inputSlot, makeInternalHashSet(BSON_ARRAY(BSON_ARRAY(2 << 3) << 1)), true);
 
     std::tie(arrTag, arrVal) = makeArray(BSON_ARRAY(1));
     inputSlotAccessor.reset(arrTag, arrVal);
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY(BSON_ARRAY(1 << 2) << 3)), false);
+    runAndAssertExpression(
+        inputSlot, makeInternalHashSet(BSON_ARRAY(BSON_ARRAY(1 << 2) << 3)), false);
 
     value::ViewOfValueAccessor bsonObjAccessor;
     auto bsonObjSlot = bindAccessor(&bsonObjAccessor);
@@ -89,10 +91,11 @@ TEST_F(SBEBuiltinIsMemberTest, IsMemberArraySet) {
     auto [targetTag, targetVal] = makeViewOfObject(targetObj);
 
     bsonObjAccessor.reset(targetTag, targetVal);
-    runAndAssertExpression(bsonObjSlot, makeArraySet(BSON_ARRAY(1 << BSON("a" << 1))), true);
+    runAndAssertExpression(bsonObjSlot, makeInternalHashSet(BSON_ARRAY(1 << BSON("a" << 1))), true);
 
     bsonObjAccessor.reset(targetTag, targetVal);
-    runAndAssertExpression(bsonObjSlot, makeArraySet(BSON_ARRAY(10 << BSON("b" << 1))), false);
+    runAndAssertExpression(
+        bsonObjSlot, makeInternalHashSet(BSON_ARRAY(10 << BSON("b" << 1))), false);
 }
 
 TEST_F(SBEBuiltinIsMemberTest, IsMemberArray) {

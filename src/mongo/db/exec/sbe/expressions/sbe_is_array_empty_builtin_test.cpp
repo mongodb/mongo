@@ -40,7 +40,7 @@ protected:
 };
 
 TEST_F(SBEBuiltinIsArrayEmptyTest, Array) {
-    for (auto makeArrayFn : {makeBsonArray, makeArray, makeArraySet}) {
+    for (auto makeArrayFn : {makeBsonArray, makeArray, makeInternalHashSet}) {
         auto emptyArray = makeArrayFn(BSONArray());
         value::TagValueOwned emptyArrayOwned = value::TagValueOwned::fromRaw(emptyArray);
 

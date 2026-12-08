@@ -3974,7 +3974,7 @@ private:
         pushExpr(_b.makeConstant(sbe::value::TagValueOwned::fromRaw(
             feature_flags::gFeatureFlagSbeArraySetExpressions.isEnabled()
                 ? sbe::value::makeNewArray()
-                : sbe::value::makeNewArraySet())));
+                : sbe::value::makeNewInternalHashSet())));
     }
 
     /**

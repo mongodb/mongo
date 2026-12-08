@@ -50,20 +50,20 @@ protected:
     }
 };
 
-TEST_F(SBEBuiltinInTest, inArraySet) {
+TEST_F(SBEBuiltinInTest, inInternalHashSet) {
     value::OwnedValueAccessor inputSlotAccessor;
     auto inputSlot = bindAccessor(&inputSlotAccessor);
 
     auto [smallStrTag, smallStrVal] = value::makeNewString("foo");
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
-    runAndAssertExpression(inputSlot, makeArraySet(BSON_ARRAY("foo" << "bar")), true);
+    runAndAssertExpression(inputSlot, makeInternalHashSet(BSON_ARRAY("foo" << "bar")), true);
 
     std::tie(smallStrTag, smallStrVal) = value::makeNewString("baz");
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpression(inputSlot, makeArray(BSON_ARRAY("foo" << "bar")), false);
 }
 
-TEST_F(SBEBuiltinInTest, inArraySetWithCollator) {
+TEST_F(SBEBuiltinInTest, inInternalHashSetWithCollator) {
     value::OwnedValueAccessor inputSlotAccessor;
     auto inputSlot = bindAccessor(&inputSlotAccessor);
     value::ViewOfValueAccessor collatorAccessor;
@@ -79,7 +79,7 @@ TEST_F(SBEBuiltinInTest, inArraySetWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("foo" << "bar"), collator1.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("foo" << "bar"), collator1.get()),
         collatorSlot,
         true);
 
@@ -88,9 +88,9 @@ TEST_F(SBEBuiltinInTest, inArraySetWithCollator) {
     std::tie(smallStrTag, smallStrVal) = value::makeNewString("foo");
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(inputSlot,
-                                       makeArraySetWithCollator(BSON_ARRAY("foo" << "bar"),
+                                       makeInternalHashSetWithCollator(BSON_ARRAY("foo" << "bar"),
 
-                                                                collator2.get()),
+                                                                       collator2.get()),
                                        collatorSlot,
                                        true);
 
@@ -100,7 +100,7 @@ TEST_F(SBEBuiltinInTest, inArraySetWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("foo" << "bar"), collator3.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("foo" << "bar"), collator3.get()),
         collatorSlot,
         false);
 
@@ -110,7 +110,7 @@ TEST_F(SBEBuiltinInTest, inArraySetWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("oof" << "bar"), collator4.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("oof" << "bar"), collator4.get()),
         collatorSlot,
         false);
 }
@@ -144,7 +144,7 @@ TEST_F(SBEBuiltinInTest, inArrayWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("foo" << "bar"), collator1.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("foo" << "bar"), collator1.get()),
         collatorSlot,
         true);
 
@@ -154,7 +154,7 @@ TEST_F(SBEBuiltinInTest, inArrayWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("foo" << "bar"), collator2.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("foo" << "bar"), collator2.get()),
         collatorSlot,
         true);
 
@@ -164,7 +164,7 @@ TEST_F(SBEBuiltinInTest, inArrayWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("foo" << "bar"), collator3.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("foo" << "bar"), collator3.get()),
         collatorSlot,
         false);
 
@@ -174,7 +174,7 @@ TEST_F(SBEBuiltinInTest, inArrayWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("oof" << "bar"), collator4.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("oof" << "bar"), collator4.get()),
         collatorSlot,
         false);
 }
@@ -208,7 +208,7 @@ TEST_F(SBEBuiltinInTest, inBSONArrayWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("foo" << "bar"), collator1.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("foo" << "bar"), collator1.get()),
         collatorSlot,
         true);
 
@@ -218,7 +218,7 @@ TEST_F(SBEBuiltinInTest, inBSONArrayWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("foo" << "bar"), collator2.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("foo" << "bar"), collator2.get()),
         collatorSlot,
         true);
 
@@ -228,7 +228,7 @@ TEST_F(SBEBuiltinInTest, inBSONArrayWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("foo" << "bar"), collator3.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("foo" << "bar"), collator3.get()),
         collatorSlot,
         false);
 
@@ -238,7 +238,7 @@ TEST_F(SBEBuiltinInTest, inBSONArrayWithCollator) {
     inputSlotAccessor.reset(smallStrTag, smallStrVal);
     runAndAssertExpressionWithCollator(
         inputSlot,
-        makeArraySetWithCollator(BSON_ARRAY("oof" << "bar"), collator4.get()),
+        makeInternalHashSetWithCollator(BSON_ARRAY("oof" << "bar"), collator4.get()),
         collatorSlot,
         false);
 }

@@ -50,8 +50,8 @@ TEST_F(SBEBuiltinUnwindArrayTest, Array) {
                                     << BSON_ARRAY(34.3 << BSON_ARRAY(12)));
     value::TagValueOwned expected = value::TagValueOwned::fromRaw(
         makeArray(BSON_ARRAY(1 << "long long string" << 900 << 3 << 34.3 << BSON_ARRAY(12))));
-    // Testing ArraySet gives unpredictable ordering of the result, so we only test for stable
-    // arrays.
+    // Testing InternalHashSet gives unpredictable ordering of the result, so we only test for
+    // stable arrays.
     for (auto makeArrayFn : {makeBsonArray, makeArray}) {
         value::TagValueOwned someArray = value::TagValueOwned::fromRaw(makeArrayFn(source));
 
@@ -64,7 +64,7 @@ TEST_F(SBEBuiltinUnwindArrayTest, Array) {
  * Test the behaviour of 'unwindArray' with an empty array.
  */
 TEST_F(SBEBuiltinUnwindArrayTest, EmptyArray) {
-    for (auto makeArrayFn : {makeBsonArray, makeArray, makeArraySet}) {
+    for (auto makeArrayFn : {makeBsonArray, makeArray, makeInternalHashSet}) {
         value::TagValueOwned emptyArray = value::TagValueOwned::fromRaw(makeArrayFn(BSONArray()));
 
         runAndAssertExpression({emptyArray.tag(), emptyArray.value()}, makeNothing());

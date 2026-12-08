@@ -7,7 +7,7 @@ global:
 
 feature_flags:
     featureFlagSbeArraySetExpressions:
-        description: "Use array-result SBE set expression builtins instead of ArraySet results."
+        description: "Use array-result SBE set expression builtins instead of InternalHashSet results."
         cpp_varname: gFeatureFlagSbeArraySetExpressions
         default: true
         fcv_gated: false

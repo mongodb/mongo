@@ -903,7 +903,7 @@ TEST_F(SBEBlockTopBottomTest, TestArgMinMaxFastPath) {
 }
 
 TEST_F(SBEBlockTopBottomTest, TopBottomNOracleTest) {
-    // The oracle serializes the legacy ArraySet values returned by makeInterestingValues().
+    // The oracle serializes the legacy InternalHashSet values returned by makeInterestingValues().
     unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", false);
     std::vector<value::TagValueOwned> input;
     for (const auto& tv : makeInterestingValues()) {

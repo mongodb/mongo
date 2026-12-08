@@ -1,4 +1,4 @@
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionConcatArrays
 
     let [
@@ -13,7 +13,7 @@ ExpressionConcatArrays
         then null 
         else fail(7158000, "$concatArrays only supports arrays") 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionSetDifference
 
     let [
@@ -27,7 +27,7 @@ ExpressionSetDifference
         then fail(7158101, "All operands of $setDifference must be arrays.") 
         else setDifferenceArray(Nothing, move(l4.0), move(l4.1)) 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionSetEquals
 
     let [
@@ -39,7 +39,7 @@ ExpressionSetEquals
         then fail(7158100, "All operands of $setEquals must be arrays.") 
         else setEqualsArray(Nothing, move(l6.0), move(l6.1)) 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionSetIntersection
 
     let [
@@ -53,7 +53,7 @@ ExpressionSetIntersection
         then fail(7158101, "All operands of $setIntersection must be arrays.") 
         else setIntersectionArray(Nothing, move(l8.0), move(l8.1)) 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionSetIsSubset
 
     let [
@@ -64,7 +64,7 @@ ExpressionSetIsSubset
         then fail(7158100, "All operands of $setIsSubset must be arrays.") 
         else setIsSubsetArray(Nothing, [2.5L, "str"], move(l10.0)) 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionSetUnion
 
     let [
@@ -78,7 +78,7 @@ ExpressionSetUnion
         then fail(7158101, "All operands of $setUnion must be arrays.") 
         else setUnionArray(Nothing, move(l12.0), move(l12.1)) 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionReverseArray
 
     let [
@@ -91,7 +91,7 @@ ExpressionReverseArray
         then reverseArray(move(l14.0)) 
         else fail(7158002, "$reverseArray argument must be an array") 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionSortArray
 
     let [
@@ -104,7 +104,7 @@ ExpressionSortArray
         then sortArray(move(l16.0), {"" : -1L}) 
         else fail(7158001, "$sortArray input argument must be an array") 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionTopN
 
     let [
@@ -119,7 +119,7 @@ ExpressionTopN
         then topN(2, move(l18.0), {"" : -1L}) 
         else fail(11274611, "$topN input argument must be an array") 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionTop
 
     let [
@@ -132,7 +132,7 @@ ExpressionTop
         then top(move(l20.0), {"" : -1L}) 
         else fail(11274612, "$top input argument must be an array") 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionBottomN
 
     let [
@@ -147,7 +147,7 @@ ExpressionBottomN
         then bottomN(2, move(l22.0), {"" : -1L}) 
         else fail(11274611, "$bottomN input argument must be an array") 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionBottom
 
     let [
@@ -160,6 +160,6 @@ ExpressionBottom
         then bottom(move(l24.0), {"" : -1L}) 
         else fail(11274612, "$bottom input argument must be an array") 
 
-# Golden test output of GoldenGenExpressionTest/TestExprArraySet
+# Golden test output of GoldenGenExpressionTest/TestExprInternalHashSet
 ExpressionIsArray
 (isArray(getField(s1, "arr2")) ?: false) 

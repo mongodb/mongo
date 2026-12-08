@@ -86,11 +86,12 @@ public:
         return strings;
     }
 
-    TagValue makeArraySet(const std::vector<TagValue>& values, const CollatorInterface* collator) {
-        auto [tag, value] = value::makeNewArraySet(collator);
-        auto* arraySet = value::getArraySetView(value);
+    TagValue makeInternalHashSet(const std::vector<TagValue>& values,
+                                 const CollatorInterface* collator) {
+        auto [tag, value] = value::makeNewInternalHashSet(collator);
+        auto* internalHashSet = value::getInternalHashSetView(value);
         for (const auto& [tag, value] : values) {
-            arraySet->push_back_clone(tag, value);
+            internalHashSet->push_back_clone(tag, value);
         }
         return {tag, value};
     }
@@ -149,31 +150,34 @@ private:
     CollatorFactoryICU _collatorFactory;
 };
 
-BENCHMARK_DEFINE_F(SbeVmBenchmark, BM_IsMember_ArraySet_NoCollator)(benchmark::State& state) {
+BENCHMARK_DEFINE_F(SbeVmBenchmark,
+                   BM_IsMember_InternalHashSet_NoCollator)(benchmark::State& state) {
     auto strings = generateRandomStrings(/*count=*/state.range(0), /*size=*/state.range(1));
     ValueVectorGuard guards(strings);
 
-    TagValue arraySet = makeArraySet(strings, /*collator=*/nullptr);
-    auto arraySetConstant = makeE<EConstant>(arraySet.first, arraySet.second);
+    TagValue internalHashSet = makeInternalHashSet(strings, /*collator=*/nullptr);
+    auto internalHashSetConstant = makeE<EConstant>(internalHashSet.first, internalHashSet.second);
 
     auto expr = makeE<EFunction>(
-        sbe::EFn::kIsMember, makeEs(makeE<EVariable>(inputSlotId()), std::move(arraySetConstant)));
+        sbe::EFn::kIsMember,
+        makeEs(makeE<EVariable>(inputSlotId()), std::move(internalHashSetConstant)));
     TagValue searchValue = generateRandomString(/*size=*/state.range(1));
     value::TagValueOwned searchValueOwned =
         value::TagValueOwned::fromRaw(searchValue.first, searchValue.second);
     benchmarkExpression(std::move(expr), {searchValue}, state);
 }
 
-BENCHMARK_DEFINE_F(SbeVmBenchmark, BM_IsMember_ArraySet_Collator)(benchmark::State& state) {
+BENCHMARK_DEFINE_F(SbeVmBenchmark, BM_IsMember_InternalHashSet_Collator)(benchmark::State& state) {
     auto strings = generateRandomStrings(/*count=*/state.range(0), /*size=*/state.range(1));
     ValueVectorGuard guards(strings);
     auto collator = createCollator();
 
-    TagValue arraySet = makeArraySet(strings, collator.get());
-    auto arraySetConstant = makeE<EConstant>(arraySet.first, arraySet.second);
+    TagValue internalHashSet = makeInternalHashSet(strings, collator.get());
+    auto internalHashSetConstant = makeE<EConstant>(internalHashSet.first, internalHashSet.second);
 
     auto expr = makeE<EFunction>(
-        sbe::EFn::kIsMember, makeEs(makeE<EVariable>(inputSlotId()), std::move(arraySetConstant)));
+        sbe::EFn::kIsMember,
+        makeEs(makeE<EVariable>(inputSlotId()), std::move(internalHashSetConstant)));
     TagValue searchValue = generateRandomString(/*size=*/state.range(1));
     value::TagValueOwned searchValueOwned =
         value::TagValueOwned::fromRaw(searchValue.first, searchValue.second);
@@ -191,9 +195,9 @@ BENCHMARK_DEFINE_F(SbeVmBenchmark, BM_IsMember_ArraySet_Collator)(benchmark::Sta
         ->Args({50, 100}) \
         ->Args({100, 100})
 
-BENCHMARK_REGISTER_F(SbeVmBenchmark, BM_IsMember_ArraySet_NoCollator)->Args({100, 100});
+BENCHMARK_REGISTER_F(SbeVmBenchmark, BM_IsMember_InternalHashSet_NoCollator)->Args({100, 100});
 
-BENCHMARK_REGISTER_F(SbeVmBenchmark, BM_IsMember_ArraySet_Collator)->ADD_ARGS();
+BENCHMARK_REGISTER_F(SbeVmBenchmark, BM_IsMember_InternalHashSet_Collator)->ADD_ARGS();
 
 }  // namespace
 }  // namespace mongo::sbe

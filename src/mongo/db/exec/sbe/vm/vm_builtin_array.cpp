@@ -396,21 +396,21 @@ value::TagValueMaybeOwned ByteCode::isMemberImpl(value::TagValueView expr,
         const bool found = inList->contains(expr.tag, expr.value);
 
         return value::TagValueMaybeOwned::boolean(found);
-    } else if (arr.tag == value::TypeTags::ArraySet) {
-        // An empty ArraySet may not have a collation, but we don't need one to definitively
+    } else if (arr.tag == value::TypeTags::InternalHashSet) {
+        // An empty InternalHashSet may not have a collation, but we don't need one to definitively
         // determine that the empty set doesn't contain the value we are checking.
-        auto arrSet = value::getArraySetView(arr.value);
+        auto arrSet = value::getInternalHashSetView(arr.value);
         if (arrSet->size() == 0) {
             return value::TagValueMaybeOwned::boolean(false);
         }
         auto& values = arrSet->values();
         if (collator != nullptr) {
-            // An ArraySet with a collation can lose information about its members that would be
-            // necessary to answer membership queries using a different collation. We require that
-            // well formed SBE programs do not execute a "collIsMember" instruction with mismatched
-            // collations.
+            // An InternalHashSet with a collation can lose information about its members that would
+            // be necessary to answer membership queries using a different collation. We require
+            // that well formed SBE programs do not execute a "collIsMember" instruction with
+            // mismatched collations.
             tassert(5153701,
-                    "Expected ArraySet to have matching collator",
+                    "Expected InternalHashSet to have matching collator",
                     CollatorInterface::collatorsMatch(collator, arrSet->getCollator()));
         }
         return value::TagValueMaybeOwned::boolean(values.find({expr.tag, expr.value}) !=
@@ -574,12 +574,12 @@ value::TagValueMaybeOwned ByteCode::builtinIsArrayEmpty(ArityType arity) {
     if (arr.tag == value::TypeTags::Array) {
         auto arrayView = value::getArrayView(arr.value);
         return value::TagValueMaybeOwned::boolean(arrayView->size() == 0);
-    } else if (arr.tagIn(value::TypeTags::bsonArray, value::TypeTags::ArraySet)) {
+    } else if (arr.tagIn(value::TypeTags::bsonArray, value::TypeTags::InternalHashSet)) {
         value::ArrayEnumerator enumerator(arr.tag, arr.value);
         return value::TagValueMaybeOwned::boolean(enumerator.atEnd());
     } else {
-        // Earlier in this function we bailed out if the 'arrayType' wasn't Array, ArraySet or
-        // bsonArray, so it should be impossible to reach this point.
+        // Earlier in this function we bailed out if the 'arrayType' wasn't Array, InternalHashSet
+        // or bsonArray, so it should be impossible to reach this point.
         MONGO_UNREACHABLE_TASSERT(11122942);
     }
 }
@@ -607,15 +607,15 @@ value::TagValueMaybeOwned ByteCode::builtinReverseArray(ArityType arity) {
         }
 
         return result;
-    } else if (input.tagIn(value::TypeTags::bsonArray, value::TypeTags::ArraySet)) {
-        // Using intermediate vector since bsonArray and ArraySet don't
+    } else if (input.tagIn(value::TypeTags::bsonArray, value::TypeTags::InternalHashSet)) {
+        // Using intermediate vector since bsonArray and InternalHashSet don't
         // support reverse iteration.
         std::vector<value::TagValueView> inputContents;
 
-        if (input.tag == value::TypeTags::ArraySet) {
+        if (input.tag == value::TypeTags::InternalHashSet) {
             // Reserve space to avoid resizing on push_back calls.
-            auto arraySetView = value::getArraySetView(input.value);
-            inputContents.reserve(arraySetView->size());
+            auto internalHashSetView = value::getInternalHashSetView(input.value);
+            inputContents.reserve(internalHashSetView->size());
         }
 
         value::arrayForEach(input.tag, input.value, [&](value::TypeTags elTag, value::Value elVal) {
@@ -634,7 +634,7 @@ value::TagValueMaybeOwned ByteCode::builtinReverseArray(ArityType arity) {
         return result;
     } else {
         // Earlier in this function we bailed out if the 'inputType' wasn't
-        // Array, ArraySet or bsonArray, so it should be impossible to reach
+        // Array, InternalHashSet or bsonArray, so it should be impossible to reach
         // this point.
         MONGO_UNREACHABLE_TASSERT(11122943);
     }
@@ -689,17 +689,17 @@ value::TagValueMaybeOwned ByteCode::builtinSortArray(ArityType arity) {
         }
 
         return result;
-    } else if (input.tagIn(value::TypeTags::bsonArray, value::TypeTags::ArraySet)) {
+    } else if (input.tagIn(value::TypeTags::bsonArray, value::TypeTags::InternalHashSet)) {
         value::ArrayEnumerator enumerator{input.tag, input.value};
 
-        // Using intermediate vector since bsonArray and ArraySet don't
+        // Using intermediate vector since bsonArray and InternalHashSet don't
         // support random access.
         std::vector<value::TagValueView> inputContents;
 
-        if (input.tag == value::TypeTags::ArraySet) {
+        if (input.tag == value::TypeTags::InternalHashSet) {
             // Reserve space to avoid resizing on push_back calls.
-            auto arraySetView = value::getArraySetView(input.value);
-            inputContents.reserve(arraySetView->size());
+            auto internalHashSetView = value::getInternalHashSetView(input.value);
+            inputContents.reserve(internalHashSetView->size());
         }
 
         while (!enumerator.atEnd()) {
@@ -720,7 +720,7 @@ value::TagValueMaybeOwned ByteCode::builtinSortArray(ArityType arity) {
         return result;
     } else {
         // Earlier in this function we bailed out if the 'inputType' wasn't
-        // Array, ArraySet or bsonArray, so it should be impossible to reach
+        // Array, InternalHashSet or bsonArray, so it should be impossible to reach
         // this point.
         MONGO_UNREACHABLE_TASSERT(11122944);
     }
@@ -857,7 +857,7 @@ value::TagValueMaybeOwned ByteCode::topOrBottomImpl(ArityType arity, TopBottomSe
         }
 
         return best_element.copy();
-    } else if (input.tagIn(value::TypeTags::bsonArray, value::TypeTags::ArraySet)) {
+    } else if (input.tagIn(value::TypeTags::bsonArray, value::TypeTags::InternalHashSet)) {
         value::ArrayEnumerator enumerator{input.tag, input.value};
 
         if (enumerator.atEnd()) {
@@ -878,7 +878,7 @@ value::TagValueMaybeOwned ByteCode::topOrBottomImpl(ArityType arity, TopBottomSe
         return best_element.copy();
     } else {
         // Earlier in this function we bailed out if the 'inputType' wasn't
-        // Array, ArraySet or bsonArray, so it should be impossible to reach
+        // Array, InternalHashSet or bsonArray, so it should be impossible to reach
         // this point.
         MONGO_UNREACHABLE_TASSERT(1127465);
     }
@@ -935,19 +935,19 @@ value::TagValueMaybeOwned ByteCode::topOrBottomNImpl(ArityType arity, TopBottomS
         extractTopOrBottomN(sortVector, static_cast<size_t>(n), resultView, cmp, sense);
 
         return result;
-    } else if (input.tagIn(value::TypeTags::bsonArray, value::TypeTags::ArraySet)) {
+    } else if (input.tagIn(value::TypeTags::bsonArray, value::TypeTags::InternalHashSet)) {
         value::ArrayEnumerator enumerator{input.tag, input.value};
         if (enumerator.atEnd()) {
             return result;
         }
-        // Using intermediate vector since bsonArray and ArraySet don't
+        // Using intermediate vector since bsonArray and InternalHashSet don't
         // support reverse iteration.
         std::vector<std::pair<value::TypeTags, value::Value>> inputContents;
 
-        if (input.tag == value::TypeTags::ArraySet) {
+        if (input.tag == value::TypeTags::InternalHashSet) {
             // Reserve space to avoid resizing on push_back calls.
-            auto arraySetView = value::getArraySetView(input.value);
-            inputContents.reserve(arraySetView->size());
+            auto internalHashSetView = value::getInternalHashSetView(input.value);
+            inputContents.reserve(internalHashSetView->size());
         }
 
         while (!enumerator.atEnd()) {
@@ -964,7 +964,7 @@ value::TagValueMaybeOwned ByteCode::topOrBottomNImpl(ArityType arity, TopBottomS
         return result;
     } else {
         // Earlier in this function we bailed out if the 'inputType' wasn't
-        // Array, ArraySet or bsonArray, so it should be impossible to reach
+        // Array, InternalHashSet or bsonArray, so it should be impossible to reach
         // this point.
         MONGO_UNREACHABLE_TASSERT(1127468);
     }
@@ -1172,8 +1172,8 @@ value::TagValueMaybeOwned ByteCode::builtinArrayToSet(ArityType arity) {
         return value::TagValueMaybeOwned::nothing();
     }
 
-    auto result = value::TagValueOwned::fromRaw(value::makeNewArraySet());
-    value::ArraySet* arrSet = value::getArraySetView(result.value());
+    auto result = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
+    value::InternalHashSet* arrSet = value::getInternalHashSetView(result.value());
 
     auto sizeView = getArraySize(arr);
     tassert(11086810, "Unexpected type of size", sizeView.tag == value::TypeTags::NumberInt64);
@@ -1204,8 +1204,8 @@ value::TagValueMaybeOwned ByteCode::builtinCollArrayToSet(ArityType arity) {
     }
 
     auto result = value::TagValueOwned::fromRaw(
-        value::makeNewArraySet(value::getCollatorView(collView.value)));
-    value::ArraySet* arrSet = value::getArraySetView(result.value());
+        value::makeNewInternalHashSet(value::getCollatorView(collView.value)));
+    value::InternalHashSet* arrSet = value::getInternalHashSetView(result.value());
 
     auto sizeView = getArraySize(arr);
     tassert(11086809, "Unexpected type of size", sizeView.tag == value::TypeTags::NumberInt64);

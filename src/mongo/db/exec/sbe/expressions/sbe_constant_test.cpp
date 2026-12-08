@@ -63,7 +63,7 @@ TEST_F(SBEConstantTest, SbeConstants) {
         os, value::makeCopyObjectId(std::array<uint8_t, 12>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}));
 
     verifyConstantExpression(os, makeArray(BSON_ARRAY(1 << 2 << 3)));
-    verifyConstantExpression(os, makeArraySet(BSON_ARRAY(2 << 1 << 3)));
+    verifyConstantExpression(os, makeInternalHashSet(BSON_ARRAY(2 << 1 << 3)));
     verifyConstantExpression(os, makeObject(BSON("a"sv << 1 << "b"sv << 2)));
 }
 

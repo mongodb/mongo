@@ -189,7 +189,7 @@ std::vector<BSONObj> corpus() {
 
 TEST(NdvHashingTest, HashesNativeArrays) {
     const auto array = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArray());
-    const auto set = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet());
+    const auto set = sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewInternalHashSet());
 
     const BSONObj doc = BSON("a" << BSONArray());
     const auto expectedHash = hashValueForNdv(doc.firstElement());

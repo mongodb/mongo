@@ -12,10 +12,10 @@
 namespace mongo::sbe::bson {
 namespace {
 
-TEST(SbeBsonTest, MaterializesArraySetWhenArraySetExpressionsDisabled) {
+TEST(SbeBsonTest, MaterializesInternalHashSetWhenInternalHashSetExpressionsDisabled) {
     unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", false);
-    auto set = value::TagValueOwned::fromRaw(value::makeNewArraySet());
-    value::getArraySetView(set.value())->push_back(value::TagValueOwned::numberInt32(1));
+    auto set = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
+    value::getInternalHashSetView(set.value())->push_back(value::TagValueOwned::numberInt32(1));
 
     BSONArrayBuilder arrayBuilder;
     appendValueToBsonArr(arrayBuilder, set.tag(), set.value());
@@ -26,52 +26,52 @@ TEST(SbeBsonTest, MaterializesArraySetWhenArraySetExpressionsDisabled) {
     ASSERT_TRUE(BSON("set" << BSON_ARRAY(1)).binaryEqual(objectBuilder.obj()));
 }
 
-DEATH_TEST_REGEX(SbeBsonDeathTest, ArrayRejectsEmptyArraySet, "13990201") {
+DEATH_TEST_REGEX(SbeBsonDeathTest, ArrayRejectsEmptyInternalHashSet, "13990201") {
     unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", true);
-    auto set = value::TagValueOwned::fromRaw(value::makeNewArraySet());
+    auto set = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
     BSONArrayBuilder builder;
     appendValueToBsonArr(builder, set.tag(), set.value());
 }
 
-DEATH_TEST_REGEX(SbeBsonDeathTest, ObjectRejectsEmptyArraySet, "13990202") {
+DEATH_TEST_REGEX(SbeBsonDeathTest, ObjectRejectsEmptyInternalHashSet, "13990202") {
     unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", true);
-    auto set = value::TagValueOwned::fromRaw(value::makeNewArraySet());
+    auto set = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
     BSONObjBuilder builder;
     appendValueToBsonObj(builder, "set", set.tag(), set.value());
 }
 
-DEATH_TEST_REGEX(SbeBsonDeathTest, UniqueArrayRejectsArraySet, "13990201") {
+DEATH_TEST_REGEX(SbeBsonDeathTest, UniqueArrayRejectsInternalHashSet, "13990201") {
     unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", true);
-    auto set = value::TagValueOwned::fromRaw(value::makeNewArraySet());
-    value::getArraySetView(set.value())
+    auto set = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
+    value::getInternalHashSetView(set.value())
         ->push_back_raw(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1));
     UniqueBSONArrayBuilder builder;
     appendValueToBsonArr(builder, set.tag(), set.value());
 }
 
-DEATH_TEST_REGEX(SbeBsonDeathTest, UniqueObjectRejectsArraySet, "13990202") {
+DEATH_TEST_REGEX(SbeBsonDeathTest, UniqueObjectRejectsInternalHashSet, "13990202") {
     unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", true);
-    auto set = value::TagValueOwned::fromRaw(value::makeNewArraySet());
-    value::getArraySetView(set.value())
+    auto set = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
+    value::getInternalHashSetView(set.value())
         ->push_back_raw(value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1));
     UniqueBSONObjBuilder builder;
     appendValueToBsonObj(builder, "set", set.tag(), set.value());
 }
 
-DEATH_TEST_REGEX(SbeBsonDeathTest, RejectsArraySetNestedInArray, "13990201") {
+DEATH_TEST_REGEX(SbeBsonDeathTest, RejectsInternalHashSetNestedInArray, "13990201") {
     unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", true);
     auto array = value::TagValueOwned::fromRaw(value::makeNewArray());
     value::getArrayView(array.value())
-        ->push_back(value::TagValueOwned::fromRaw(value::makeNewArraySet()));
+        ->push_back(value::TagValueOwned::fromRaw(value::makeNewInternalHashSet()));
     BSONObjBuilder builder;
     appendValueToBsonObj(builder, "array", array.tag(), array.value());
 }
 
-DEATH_TEST_REGEX(SbeBsonDeathTest, RejectsArraySetNestedInObject, "13990202") {
+DEATH_TEST_REGEX(SbeBsonDeathTest, RejectsInternalHashSetNestedInObject, "13990202") {
     unittest::ServerParameterGuard flag("featureFlagSbeArraySetExpressions", true);
     auto object = value::TagValueOwned::fromRaw(value::makeNewObject());
     value::getObjectView(object.value())
-        ->push_back("set", value::TagValueOwned::fromRaw(value::makeNewArraySet()));
+        ->push_back("set", value::TagValueOwned::fromRaw(value::makeNewInternalHashSet()));
     BSONArrayBuilder builder;
     appendValueToBsonArr(builder, object.tag(), object.value());
 }

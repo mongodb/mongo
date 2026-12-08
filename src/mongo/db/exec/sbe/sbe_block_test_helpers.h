@@ -156,7 +156,7 @@ static TypedValues makeInterestingValues() {
 
     vals.push_back(makeBsonArray(BSON_ARRAY(2 << 3 << 4 << 4)));
     vals.push_back(makeArray(BSON_ARRAY(3 << 3 << 4 << 5)));
-    vals.push_back(makeArraySet(BSON_ARRAY(4 << 5 << 6)));
+    vals.push_back(makeInternalHashSet(BSON_ARRAY(4 << 5 << 6)));
     vals.push_back(makeBsonObject(BSON("b" << 7)));
     vals.push_back(makeObject(BSON("b" << 8)));
 

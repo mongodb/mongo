@@ -164,9 +164,9 @@ value::TagValueOwned renderArrayValue(const BSONObj& document) {
     return array;
 }
 
-value::TagValueOwned renderArraySetValue(const BSONObj& document) {
-    auto set = value::TagValueOwned::fromRaw(value::makeNewArraySet());
-    auto* view = value::getArraySetView(set.value());
+value::TagValueOwned renderInternalHashSetValue(const BSONObj& document) {
+    auto set = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
+    auto* view = value::getInternalHashSetView(set.value());
     for (const auto& element : document) {
         view->push_back(bson::convertToOwned(element));
     }

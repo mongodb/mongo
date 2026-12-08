@@ -963,8 +963,8 @@ public:
         auto pcreArr = sbe::value::getArrayView(pcreRegexes.value());
 
         sbe::value::TagValueOwned regexSet =
-            sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewArraySet());
-        auto regexArrSet = sbe::value::getArraySetView(regexSet.value());
+            sbe::value::TagValueOwned::fromRaw(sbe::value::makeNewInternalHashSet());
+        auto regexArrSet = sbe::value::getInternalHashSetView(regexSet.value());
 
         if (auto& regexes = expr->getRegexes(); regexes.size() > 0) {
             pcreArr->reserve(regexes.size());

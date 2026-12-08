@@ -246,7 +246,7 @@ protected:
         switch (tag) {
             case value::TypeTags::StringBig:
             case value::TypeTags::Array:
-            case value::TypeTags::ArraySet:
+            case value::TypeTags::InternalHashSet:
             case value::TypeTags::Object:
             case value::TypeTags::ObjectId:
             case value::TypeTags::RecordId:

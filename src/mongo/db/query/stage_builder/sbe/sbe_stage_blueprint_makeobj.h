@@ -22,7 +22,7 @@ namespace mongo::stage_builder {
  *   getField() it replaces.
  * - A set or added field is only read when the spec uses NewObj at traversal depth zero.
  * - LambdaArg and MakeObj actions are not handled.
- * - makeBsonObj() calls are not handled, because they convert ArraySets to arrays.
+ * - makeBsonObj() calls are not handled, because they convert InternalHashSets to arrays.
  *   TODO SERVER-139018: Handle makeBsonObj() calls once sets never reach them.
  *
  * Results are not guaranteed to be the same when duplicate fields are present.
@@ -39,8 +39,8 @@ std::unique_ptr<SbBlueprintRewriteRule> makeReadFieldThroughMakeObjRule();
  * constants. Every call before the last must be makeObj() with kNewObj behavior and traversal depth
  * zero.
  *
- * For now, earlier makeBsonObj() calls are declined because their conversion can change ArraySet
- * values (TODO SERVER-139018).
+ * For now, earlier makeBsonObj() calls are declined because their conversion can change
+ * InternalHashSet values (TODO SERVER-139018).
  *
  * We give up on Set(slot)/Add(slot) followed by Set, because the slot might hold Nothing. In that
  * case the second Set appends the field instead of replacing it in place.

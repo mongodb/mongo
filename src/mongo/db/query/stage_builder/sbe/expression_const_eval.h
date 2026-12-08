@@ -71,7 +71,7 @@ private:
 
     void swapAndUpdate(abt::ABT& n, abt::ABT newN);
 
-    // Converts the constant array arguments starting at 'firstArg' to ArraySets.
+    // Converts the constant array arguments starting at 'firstArg' to InternalHashSets.
     void prepareSetConstants(std::vector<abt::ABT>& args,
                              size_t firstArg,
                              const CollatorInterface* collator);

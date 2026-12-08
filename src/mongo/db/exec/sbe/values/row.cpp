@@ -108,13 +108,13 @@ static std::pair<TypeTags, Value> deserializeValue(BufReader& buf,
             val = arrVal;
             break;
         }
-        case TypeTags::ArraySet: {
-            // The first byte is a flag to tell us whether the ArraySet had a collation prior to
-            // serialization.
+        case TypeTags::InternalHashSet: {
+            // The first byte is a flag to tell us whether the InternalHashSet had a collation prior
+            // to serialization.
             auto collated = buf.read<char>();
-            auto [arrTag, arrVal] = makeNewArraySet(collated ? collator : nullptr);
+            auto [arrTag, arrVal] = makeNewInternalHashSet(collated ? collator : nullptr);
             auto cnt = buf.read<LittleEndian<size_t>>();
-            auto arr = getArraySetView(arrVal);
+            auto arr = getInternalHashSetView(arrVal);
             if (cnt) {
                 arr->reserve(cnt);
                 for (size_t idx = 0; idx < cnt; ++idx) {
@@ -220,8 +220,8 @@ static std::pair<TypeTags, Value> deserializeValue(BufReader& buf,
 
 static void serializeValue(BufBuilder& buf, TypeTags tag, Value val);
 
-static void serializeArraySetValue(BufBuilder& buf, ArraySet* array) {
-    // If an ArraySet has a collation, we serialize a byte which acts as a flag
+static void serializeInternalHashSetValue(BufBuilder& buf, InternalHashSet* array) {
+    // If an InternalHashSet has a collation, we serialize a byte which acts as a flag
     // as to whether the set should be created with a collation upon deserialization. Also, we
     // assume that the caller which does deserialization will have the context about what
     // the collation is, and therefore we can save space by not serializing the full
@@ -294,8 +294,8 @@ static void serializeValue(BufBuilder& buf, TypeTags tag, Value val) {
             }
             break;
         }
-        case TypeTags::ArraySet: {
-            serializeArraySetValue(buf, getArraySetView(val));
+        case TypeTags::InternalHashSet: {
+            serializeInternalHashSetValue(buf, getInternalHashSetView(val));
             break;
         }
         case TypeTags::Object: {
@@ -482,7 +482,7 @@ static void serializeValueIntoKeyString(key_string::Builder& buf,
             buf.appendSymbol(getStringOrSymbolView(tag, val));
             break;
         }
-        case TypeTags::ArraySet:
+        case TypeTags::InternalHashSet:
         case TypeTags::Array: {
             // TODO SERVER-61629: convert this to serialize the 'arr' directly instead of
             // constructing a BSONArray.

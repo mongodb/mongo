@@ -97,7 +97,8 @@ value::TagValueView ByteCode::getElement(value::TagValueView arr, value::TagValu
         }
 
         return arrayView->getAt(convertedIdx);
-    } else if (value::tagIn(arr.tag, value::TypeTags::bsonArray, value::TypeTags::ArraySet)) {
+    } else if (value::tagIn(
+                   arr.tag, value::TypeTags::bsonArray, value::TypeTags::InternalHashSet)) {
         value::ArrayEnumerator enumerator(arr.tag, arr.value);
 
         if (!isNegative) {
@@ -145,7 +146,7 @@ value::TagValueView ByteCode::getElement(value::TagValueView arr, value::TagValu
 
         return windowEndEnumerator.getViewOfValue();
     } else {
-        // Earlier in this function we bailed out if the 'arr.tag' wasn't Array, ArraySet or
+        // Earlier in this function we bailed out if the 'arr.tag' wasn't Array, InternalHashSet or
         // bsonArray, so it should be impossible to reach this point.
         MONGO_UNREACHABLE_TASSERT(11122951);
     }
@@ -397,8 +398,8 @@ value::TagValueView ByteCode::getArraySize(value::TagValueView arr) {
             result = value::getArrayView(arr.value)->size();
             break;
         }
-        case value::TypeTags::ArraySet: {
-            result = value::getArraySetView(arr.value)->size();
+        case value::TypeTags::InternalHashSet: {
+            result = value::getInternalHashSetView(arr.value)->size();
             break;
         }
         case value::TypeTags::bsonArray: {
@@ -557,7 +558,7 @@ value::TagValueMaybeOwned ByteCode::addToSetCappedImpl(value::TagValueOwned accu
         accumulatorStateTagVal = value::TagValueOwned::fromRaw(value::makeNewArray());
         auto accumulatorState = value::getArrayView(accumulatorStateTagVal.value());
 
-        auto [tagAccSet, valAccSet] = value::makeNewArraySet(collator);
+        auto [tagAccSet, valAccSet] = value::makeNewInternalHashSet(collator);
 
         // The order is important! The accumulated array should be at index
         // AggArrayWithSize::kValues, and the size should be at index
@@ -582,15 +583,15 @@ value::TagValueMaybeOwned ByteCode::addToSetCappedImpl(value::TagValueOwned accu
     // and if so, add the value.
     auto accSetTagVal = accumulatorState->getAt(static_cast<size_t>(AggArrayWithSize::kValues));
     tassert(10936802,
-            "Expected ArraySet in accumulator state",
-            accSetTagVal.tag == value::TypeTags::ArraySet);
-    auto accSet = value::getArraySetView(accSetTagVal.value);
+            "Expected InternalHashSet in accumulator state",
+            accSetTagVal.tag == value::TypeTags::InternalHashSet);
+    auto accSet = value::getInternalHashSetView(accSetTagVal.value);
     if (!accSet->values().contains(newElem.raw())) {
         auto elemSize = value::getApproximateSize(newElem.tag(), newElem.value());
         auto accSizeTagVal =
             accumulatorState->getAt(static_cast<size_t>(AggArrayWithSize::kSizeOfValues));
         tassert(10936803,
-                "Expected integer value for ArraySet size",
+                "Expected integer value for InternalHashSet size",
                 accSizeTagVal.tag == value::TypeTags::NumberInt64);
         const int64_t currentSize = value::bitcastTo<int64_t>(accSizeTagVal.value);
         int64_t newSize = currentSize + elemSize;
@@ -626,7 +627,7 @@ value::TagValueMaybeOwned ByteCode::setUnionAccumImpl(value::TagValueOwned accum
     // demand when the first value gets added. Once initialized, the state is a two-element array
     // containing the set and its size in bytes, which is necessary to enforce the memory cap.
     if (accumulatorStateTagVal.tag() == value::TypeTags::Nothing) {
-        auto [tagAccSet, valAccSet] = value::makeNewArraySet(collator);
+        auto [tagAccSet, valAccSet] = value::makeNewInternalHashSet(collator);
 
         accumulatorStateTagVal = value::TagValueOwned::fromRaw(value::makeNewArray());
         auto accumulatorState = value::getArrayView(accumulatorStateTagVal.value());
@@ -653,9 +654,9 @@ value::TagValueMaybeOwned ByteCode::setUnionAccumImpl(value::TagValueOwned accum
 
     auto accSetTagVal = accumulatorState->getAt(static_cast<size_t>(AggArrayWithSize::kValues));
     tassert(7039523,
-            "Expected ArraySet in accumulator state",
-            accSetTagVal.tag == value::TypeTags::ArraySet);
-    auto accSet = value::getArraySetView(accSetTagVal.value);
+            "Expected InternalHashSet in accumulator state",
+            accSetTagVal.tag == value::TypeTags::InternalHashSet);
+    auto accSet = value::getInternalHashSetView(accSetTagVal.value);
 
     // Extract the current size of the accumulator. As we add elements to the set, we will increment
     // the current size accordingly and throw an exception if we ever exceed the size limit. We

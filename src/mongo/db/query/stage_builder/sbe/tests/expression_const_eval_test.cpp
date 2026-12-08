@@ -602,12 +602,12 @@ TEST(ConstEvalTest, CollSetFunctionsBuildCollatedSets) {
         evaluator.optimize(abt);
 
         auto [setTag, setVal] = abt.cast<FunctionCall>()->nodes()[1].cast<Constant>()->get();
-        ASSERT_EQ(setTag, TypeTags::ArraySet) << fnName;
-        ASSERT_EQ(sbe::value::getArraySetView(setVal)->size(), 1) << fnName;
+        ASSERT_EQ(setTag, TypeTags::InternalHashSet) << fnName;
+        ASSERT_EQ(sbe::value::getInternalHashSetView(setVal)->size(), 1) << fnName;
     }
 }
 
-TEST(ConstEvalTest, ArraySetFunctionsPrepareConstants) {
+TEST(ConstEvalTest, InternalHashSetFunctionsPrepareConstants) {
     using sbe::EFn;
     const CollatorInterfaceMock collator{CollatorInterfaceMock::MockType::kToLowerString};
 
@@ -627,8 +627,8 @@ TEST(ConstEvalTest, ArraySetFunctionsPrepareConstants) {
     // Prepared sets must only reference the query-owned collator, which outlives the ABT.
     auto assertSet = [](const ABT& tree, size_t idx, const CollatorInterface* expectedCollator) {
         auto [tag, val] = tree.cast<FunctionCall>()->nodes()[idx].cast<Constant>()->get();
-        ASSERT_EQ(tag, TypeTags::ArraySet);
-        ASSERT_EQ(sbe::value::getArraySetView(val)->getCollator(), expectedCollator);
+        ASSERT_EQ(tag, TypeTags::InternalHashSet);
+        ASSERT_EQ(sbe::value::getInternalHashSetView(val)->getCollator(), expectedCollator);
     };
 
     // Difference and subset only prepare the RHS, keeping the LHS in its original order. Nothing
