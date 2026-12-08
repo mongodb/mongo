@@ -128,14 +128,22 @@ std::string _describeBSONValidationError(const Status& status,
         description.value_or("uncategorized validation failure"));
 }
 
-const char* _describeDocumentValidationResult(Collection::DocumentValidationResult cvr) {
+// True when the document itself failed the schema, vs. a malformed or API-incompatible validator.
+bool _isDocumentSchemaViolation(Collection::DocumentValidationResult cvr) {
+    using NCR = Collection::DocumentValidationResult::NonComplianceReason;
+    return cvr.reason == NCR::kSchemaViolation ||
+        cvr.reason == NCR::kSchemaViolationWarnConstraintLevel;
+}
+
+const char* _describeDocumentValidationResult(Collection::DocumentValidationResult cvr,
+                                              bool constraintViolationIsError) {
     using NCR = Collection::DocumentValidationResult::NonComplianceReason;
     using SVR = Collection::SchemaValidationResult;
     // The log ID embedded in each message must match the LOGV2 call site that actually emits
-    // the per-document entry: 11634800 for timeseries collections, 5363500 for all others.
-    // Timeseries collections do not support user-defined validators, validationLevel, or
-    // validationAction, so the only reachable timeseries reasons are kBypassProhibitedForTimeseries
-    // and kTimeseriesSchemaViolation.
+    // the per-document entry: 11634800 for timeseries collections, 13475800 for constraint-level
+    // errors, and 5363500 for all others. Timeseries collections do not support user-defined
+    // validators, validationLevel, or validationAction, so the only reachable timeseries reasons
+    // are kBypassProhibitedForTimeseries and kTimeseriesSchemaViolation.
     switch (cvr.reason) {
         case NCR::kNone:
             return "Valid";
@@ -160,10 +168,18 @@ const char* _describeDocumentValidationResult(Collection::DocumentValidationResu
                    "because the validator uses expressions incompatible with the current API "
                    "version. Check logs for log id 5363500.";
         case NCR::kSchemaViolationWarnConstraintLevel:
+            if (constraintViolationIsError) {
+                return "Detected one or more documents not compliant with the collection's schema "
+                       "at 'constraint' validationLevel. Check logs for log id 13475800.";
+            }
             return "Detected one or more documents not compliant with the collection's schema "
                    "with 'warn' validation action, escalated to error because validationLevel is "
                    "'constraint'. Check logs for log id 5363500.";
         case NCR::kSchemaViolation:
+            if (constraintViolationIsError) {
+                return "Detected one or more documents not compliant with the collection's schema "
+                       "at 'constraint' validationLevel. Check logs for log id 13475800.";
+            }
             if (cvr.result == SVR::kWarn)
                 return "Detected one or more documents not compliant with the collection's schema "
                        "with 'warn' validation action. Check logs for log id 5363500.";
@@ -808,12 +824,8 @@ auto ValidateAdaptor::traverseRecordStoreImpl(OperationContext* opCtx,
         const auto& coll = _validateState->getCollection();
         const auto rs = coll->getRecordStore();
 
-        // At 'constraint' validationLevel, bypassDocumentValidation and validator changes are
-        // prohibited, so every document a primary accepts must satisfy the validator. A
-        // non-compliant document therefore represents data corruption rather than a benign
-        // bypassed write, so such documents are reported as errors (which fails validation) instead
-        // of warnings. This is only enforced on primaries (or standalones), since a secondary may
-        // transiently observe non-compliant documents while applying oplog entries.
+        // At 'constraint' validationLevel a non-compliant document on a primary is data
+        // corruption; secondaries may observe such documents while applying oplog entries.
         const auto* const replCoord = repl::ReplicationCoordinator::get(opCtx);
         const bool constraintViolationIsError =
             validationLevelOrDefault(coll->getValidationLevel()) ==
@@ -1066,8 +1078,8 @@ auto ValidateAdaptor::traverseRecordStoreImpl(OperationContext* opCtx,
                         // intended to scale with the number of documents. Document-specific
                         // data is logged.
                         results.validateResults.incrementNumNonCompliantDocuments(1);
-                        const char* description =
-                            _describeDocumentValidationResult(checkValidationResult);
+                        const char* description = _describeDocumentValidationResult(
+                            checkValidationResult, constraintViolationIsError);
                         if (isTimeseries) {
                             LOGV2_WARNING_OPTIONS(
                                 11634800,
@@ -1081,7 +1093,10 @@ auto ValidateAdaptor::traverseRecordStoreImpl(OperationContext* opCtx,
                                 "reason"_attr = description,
                                 "status"_attr = schemaValidationStatus);
                             results.validateResults.addError(description);
-                        } else if (constraintViolationIsError) {
+                        } else if (constraintViolationIsError &&
+                                   _isDocumentSchemaViolation(checkValidationResult)) {
+                            // A malformed or API-incompatible validator fails every document, so
+                            // only genuine schema violations count as corruption.
                             LOGV2_ERROR_OPTIONS(
                                 13475800,
                                 {logv2::LogTruncation::Disabled},

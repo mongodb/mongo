@@ -1609,7 +1609,12 @@ TEST_F(CollectionValidationTest, SchemaViolationAtConstraintLevelIsError) {
         NamespaceString::createNamespaceString_forTest("test.constraint_violation");
     insertNonCompliantDocAtConstraintLevel(opCtx, storageInterface(), constraintNss);
 
-    foregroundValidate(constraintNss, opCtx, {.valid = false, .numRecords = 1, .numErrors = 1});
+    const auto results =
+        foregroundValidate(constraintNss, opCtx, {.valid = false, .numRecords = 1, .numErrors = 1});
+    for (const auto& result : results) {
+        ASSERT_EQ(1, result.getErrors().size());
+        ASSERT_STRING_CONTAINS(*result.getErrors().begin(), "log id 13475800");
+    }
 }
 
 // A secondary may transiently observe non-compliant documents while applying oplog entries, so at
@@ -1624,6 +1629,55 @@ TEST_F(CollectionValidationTest, SchemaViolationAtConstraintLevelOnSecondaryIsWa
         repl::ReplicationCoordinator::get(opCtx)->setFollowerMode(repl::MemberState::RS_SECONDARY));
 
     foregroundValidate(constraintNss, opCtx, {.valid = true, .numRecords = 1, .numWarnings = 1});
+}
+
+// A malformed or API-incompatible validator fails every document for reasons unrelated to the
+// data, so it is only a warning even at 'constraint' validationLevel on a primary.
+TEST_F(CollectionValidationTest, MalformedValidatorAtConstraintLevelIsWarning) {
+    auto opCtx = operationContext();
+    const auto constraintNss =
+        NamespaceString::createNamespaceString_forTest("test.constraint_violation");
+
+    // Persist a validator that fails to parse, the way an older binary might have written it.
+    FailPointEnableBlock allowMalformedValidator("allowSettingMalformedCollectionValidators",
+                                                 BSON("parseValidator" << true));
+    ASSERT_OK(storageInterface()->createCollection(
+        opCtx,
+        constraintNss,
+        {.validator = fromjson("{a: {$nonexistentOperator: 1}}"),
+         .validationLevel = ValidationLevelEnum::constraint}));
+
+    // The malformed validator rejects writes (fail closed), so insert the document directly
+    // into the record store.
+    {
+        AutoGetCollection coll(opCtx, constraintNss, MODE_IX);
+        WriteUnitOfWork wuow(opCtx);
+        const auto doc = BSON("_id" << "x");
+        ASSERT_OK(coll->getRecordStore()
+                      ->insertRecord(opCtx,
+                                     *shard_role_details::getRecoveryUnit(opCtx),
+                                     doc.objdata(),
+                                     doc.objsize(),
+                                     Timestamp::min())
+                      .getStatus());
+        wuow.commit();
+    }
+
+    // Assert on classification rather than exact counts: the raw insert skips index
+    // maintenance, and the validator failure must be a warning, not corruption.
+    ValidateResults validateResults;
+    ASSERT_EQ(ErrorCodes::OK,
+              collection_validation::validate(
+                  opCtx,
+                  constraintNss,
+                  collection_validation::ValidationOptions{
+                      .validateMode = collection_validation::ValidateMode::kForeground},
+                  validateResults));
+    ASSERT_THAT(validateResults.getWarnings(),
+                testing::Contains(testing::HasSubstr("validator expression is invalid")));
+    ASSERT_THAT(
+        validateResults.getErrors(),
+        testing::Not(testing::Contains(testing::HasSubstr("'constraint' validationLevel"))));
 }
 
 template <class T = BSONObj>
