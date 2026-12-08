@@ -10,7 +10,7 @@
  * Tests for the Live Restore file system's fs_file_exist function. [live_restore_file_exist]
  */
 
-#include "../utils_live_restore.h"
+#include "live_restore/utils_live_restore.h"
 
 using namespace utils;
 

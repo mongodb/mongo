@@ -9,8 +9,8 @@
 #include <catch2/catch.hpp>
 
 #include "wt_internal.h"
-#include "../../utils.h"
-#include "../../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * [test_session_prefetch_check]: session_prefetch.c

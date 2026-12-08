@@ -11,8 +11,8 @@
 #include <filesystem>
 
 #include "wiredtiger.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 #include "wt_internal.h"
 
 static constexpr const char *k_db1 = "test_db_ckpt_log_stop_1";

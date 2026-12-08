@@ -16,7 +16,7 @@
 #include <cstring>
 #include <vector>
 
-#include "../wrappers/mock_session.h"
+#include "wrappers/mock_session.h"
 
 extern "C" {
 #include "wt_internal.h"

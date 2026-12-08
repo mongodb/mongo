@@ -10,9 +10,9 @@
  * Test the live restore bitmap encode and decode functionality. [live_restore_bitmap]
  */
 
-#include "../utils_live_restore.h"
-#include "../../wrappers/mock_session.h"
-#include "../../wrappers/item_wrapper.h"
+#include "live_restore/utils_live_restore.h"
+#include "wrappers/mock_session.h"
+#include "wrappers/item_wrapper.h"
 
 using namespace utils;
 

@@ -12,7 +12,7 @@
 #include "wt_internal.h"
 
 #include "connection_wrapper.h"
-#include "../utils.h"
+#include "utils.h"
 
 connection_wrapper::connection_wrapper(
   const std::string &db_home, const char *cfg_str, WT_EVENT_HANDLER *event_handler)

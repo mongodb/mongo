@@ -10,7 +10,7 @@
 
 #include "mock_session.h"
 #include "mock_connection.h"
-#include "../utils.h"
+#include "utils.h"
 
 mock_session::mock_session(
   WT_SESSION_IMPL *session, std::shared_ptr<mock_connection> mock_connection)

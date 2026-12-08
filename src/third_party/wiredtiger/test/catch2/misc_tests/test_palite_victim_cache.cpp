@@ -18,8 +18,8 @@
 #include "wiredtiger.h"
 #include "wt_internal.h"
 #include "src/cursor/cur_layered_private.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 #include "layered_disagg_utils.h"
 
 static std::string

@@ -13,8 +13,8 @@
  * require minimal testing.
  */
 
-#include "../utils_live_restore.h"
-#include "../../wrappers/mock_session.h"
+#include "live_restore/utils_live_restore.h"
+#include "wrappers/mock_session.h"
 
 using namespace utils;
 

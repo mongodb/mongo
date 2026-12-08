@@ -10,8 +10,8 @@
 #include <filesystem>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
-#include "../wrappers/mock_session.h"
+#include "wrappers/connection_wrapper.h"
+#include "wrappers/mock_session.h"
 
 static constexpr auto test_home = "WT_TEST.ref_addr_discard";
 

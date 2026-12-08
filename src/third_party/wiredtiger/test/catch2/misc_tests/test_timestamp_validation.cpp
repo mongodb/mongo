@@ -8,7 +8,7 @@
 
 #include <catch2/catch.hpp>
 #include <string>
-#include "../wrappers/mock_session.h"
+#include "wrappers/mock_session.h"
 
 static constexpr wt_timestamp_t stable_timestamp = 5;
 static constexpr wt_timestamp_t oldest_timestamp = 3;

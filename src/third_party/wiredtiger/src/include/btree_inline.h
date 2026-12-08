@@ -31,6 +31,9 @@ __wt_btree_disable_bulk(WT_SESSION_IMPL *session)
      * is disabled when an empty tree is opened, and it must only be enabled once.
      */
     if (__wt_atomic_cas_uint8_relaxed(&btree->original, 1, 0)) {
+        /* A cache-resident tree keeps the eviction-disable reference taken at open. */
+        if (F_ISSET(btree, WT_BTREE_NO_EVICT))
+            return;
         btree->evict_disabled_open = false;
         __wt_evict_file_exclusive_off(session);
     }

@@ -9,7 +9,7 @@
 #include <catch2/catch.hpp>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 TEST_CASE("Eviction walk budget scales with cache share", "[evict_walk_budget]")
 {

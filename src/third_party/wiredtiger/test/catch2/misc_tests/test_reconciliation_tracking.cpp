@@ -10,12 +10,12 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
-#include "../utils.h"
+#include "wrappers/connection_wrapper.h"
+#include "utils.h"
 
 extern "C" {
-#include "../../../src/reconcile/reconcile_private.h"
-#include "../../../src/reconcile/reconcile_inline.h"
+#include "src/reconcile/reconcile_private.h"
+#include "src/reconcile/reconcile_inline.h"
 }
 
 /*

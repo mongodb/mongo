@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * A disaggregated read is handed a base page and the deltas written on top of it, and must decide

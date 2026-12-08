@@ -454,6 +454,10 @@ __clayered_skip_stable(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
     if (mode == WTI_CLAYERED_MODE_SEARCH)
         return (true);
 
+    /* A write under the step-down timestamp always checks stable for write conflicts. */
+    if (WTI_CLAYERED_MODE_IS_WRITE(mode) && F_ISSET(session->txn, WT_TXN_STEPDOWN_TS_SET))
+        return (false);
+
     /* A follower blind remove never reads stable. */
     if (follower_blind_remove)
         return (true);
@@ -489,10 +493,12 @@ __clayered_enter_flags(
 
     /*
      * A slow follower truncate only removes keys its cursor is positioned on, so it never looks up
-     * a key and the blind path gains nothing.
+     * a key and the blind path gains nothing. A transaction with the step-down timestamp set
+     * ignores the blind setting so the remove is checked against stable for write conflicts.
      */
     bool follower_blind_remove = mode == WTI_CLAYERED_MODE_REMOVE &&
-      role == WTI_CLAYERED_ROLE_FOLLOWER && F_ISSET(&clayered->iface, WT_CURSTD_BLIND_REMOVE);
+      role == WTI_CLAYERED_ROLE_FOLLOWER && F_ISSET(&clayered->iface, WT_CURSTD_BLIND_REMOVE) &&
+      !F_ISSET(session->txn, WT_TXN_STEPDOWN_TS_SET);
     if (follower_blind_remove)
         LF_SET(CLAYERED_ENTER_FOLLOWER_BLIND_REMOVE);
 

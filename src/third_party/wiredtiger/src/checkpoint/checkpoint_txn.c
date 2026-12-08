@@ -2123,6 +2123,12 @@ err:
 
     WT_TRET(__checkpoint_teardown(session, failed, saved_isolation));
 
+    /* The history store handles are acquired outside the checkpoint handle list. */
+    if (hs_dhandle != NULL)
+        WT_WITH_DHANDLE(session, hs_dhandle, WT_TRET(__wt_session_release_dhandle(session)));
+    if (hs_dhandle_shared != NULL)
+        WT_WITH_DHANDLE(session, hs_dhandle_shared, WT_TRET(__wt_session_release_dhandle(session)));
+
     return (ret);
 }
 

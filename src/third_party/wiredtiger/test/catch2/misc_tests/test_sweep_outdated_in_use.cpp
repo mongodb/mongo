@@ -12,9 +12,9 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
-#include "../../utility/test_util.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
+#include "test_util.h"
 #include "layered_disagg_utils.h"
 
 static const std::string HOME = "WT_TEST.sweep_outdated_in_use";

@@ -10,7 +10,7 @@
 
 #include <catch2/catch.hpp>
 
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 extern "C" {
 #include "wt_internal.h"

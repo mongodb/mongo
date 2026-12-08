@@ -17,8 +17,8 @@
 #include <catch2/catch.hpp>
 
 #include "wt_internal.h"
-#include "../util_block.h"
-#include "../../wrappers/mock_session.h"
+#include "block/util_block.h"
+#include "wrappers/mock_session.h"
 
 TEST_CASE("Block session: __block_size_alloc", "[block_session_size]")
 {

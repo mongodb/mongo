@@ -10,8 +10,8 @@
 #include <catch2/catch.hpp>
 
 #include "wiredtiger.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 #include "wt_internal.h"
 
 /*

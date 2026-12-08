@@ -22,7 +22,7 @@
 #include <catch2/catch.hpp>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 TEST_CASE("session->dhandle is unchanged after a cached history store lookup", "[dhandle]")
 {

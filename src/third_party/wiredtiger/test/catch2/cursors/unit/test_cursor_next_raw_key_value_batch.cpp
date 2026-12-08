@@ -11,9 +11,9 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../../utils.h"
-#include "../../wrappers/connection_wrapper.h"
-#include "../../wrappers/item_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
+#include "wrappers/item_wrapper.h"
 
 static int
 insert_key_value(WT_CURSOR *cursor, const char *key, const char *value)
@@ -186,7 +186,7 @@ TEST_CASE("next_raw_key_value_batch_file_multiple_results", "[cursor]")
 }
 
 #ifndef _WIN32
-#include "../../misc_tests/layered_disagg_utils.h"
+#include "misc_tests/layered_disagg_utils.h"
 
 TEST_CASE("next_raw_key_value_batch_layered", "[cursor]")
 {

@@ -21,8 +21,8 @@
 #include <vector>
 
 #include "wt_internal.h"
-#include "../utils_extlist.h"
-#include "../../wrappers/mock_session.h"
+#include "block/utils_extlist.h"
+#include "wrappers/mock_session.h"
 
 using namespace utils;
 

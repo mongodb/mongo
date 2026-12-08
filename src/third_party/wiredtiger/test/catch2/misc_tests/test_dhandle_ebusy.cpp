@@ -17,9 +17,9 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
-#include "../../utility/test_util.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
+#include "test_util.h"
 
 TEST_CASE("session->dhandle is NULL after EBUSY from get_dhandle", "[dhandle][dhandle_ebusy]")
 {

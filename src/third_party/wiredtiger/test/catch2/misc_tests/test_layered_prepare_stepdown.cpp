@@ -15,10 +15,10 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 #include "layered_disagg_utils.h"
-#include "../../utility/test_util.h"
+#include "test_util.h"
 
 /*
  * A transaction prepared before the step-down timestamp is set, and resolved after it, can no

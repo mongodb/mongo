@@ -12,7 +12,7 @@
 #include <string>
 
 #include "wiredtiger.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 #include "wt_internal.h"
 
 static constexpr const char *k_db = "WT_TEST.checkpoint_session_flag";

@@ -11,7 +11,7 @@
 #include <string>
 
 #include "wt_internal.h"
-#include "../../utility/test_util.h"
+#include "test_util.h"
 #include <catch2/catch.hpp>
 
 /*

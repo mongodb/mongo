@@ -22,8 +22,8 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../../utils.h"
-#include "../../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * Pull in the file-static helpers under test. The exported functions in cur_layered.c are declared

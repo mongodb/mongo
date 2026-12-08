@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * These tests exercise the gate that decides whether a page may enter the victim cache and, if so,

@@ -15,9 +15,9 @@
 
 #include <catch2/catch.hpp>
 
-#include "../utils_extlist.h"
+#include "block/utils_extlist.h"
 #include "wt_internal.h"
-#include "../../wrappers/mock_session.h"
+#include "wrappers/mock_session.h"
 
 using namespace utils;
 

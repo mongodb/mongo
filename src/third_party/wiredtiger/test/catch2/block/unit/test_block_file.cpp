@@ -19,8 +19,8 @@
 #include <iostream>
 
 #include "wt_internal.h"
-#include "../../wrappers/mock_session.h"
-#include "../../wrappers/config_parser.h"
+#include "wrappers/mock_session.h"
+#include "wrappers/config_parser.h"
 
 const std::string ALLOCATION_SIZE = "512";
 const std::string BLOCK_ALLOCATION = "best";

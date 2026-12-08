@@ -9,8 +9,8 @@
 #include <catch2/catch.hpp>
 #include "wt_internal.h"
 
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * The pinned-timestamp lag statistics are computed as unsigned timestamp subtractions. When the

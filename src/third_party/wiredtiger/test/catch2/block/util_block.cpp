@@ -9,8 +9,8 @@
 #include <catch2/catch.hpp>
 
 #include "util_block.h"
-#include "../wrappers/config_parser.h"
-#include "../wrappers/mock_session.h"
+#include "wrappers/config_parser.h"
+#include "wrappers/mock_session.h"
 
 void
 validate_ext_block(WT_EXT *ext)

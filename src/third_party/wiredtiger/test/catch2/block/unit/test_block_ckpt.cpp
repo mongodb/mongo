@@ -9,8 +9,8 @@
 #include <catch2/catch.hpp>
 
 #include "wt_internal.h"
-#include "../../wrappers/block_mods.h"
-#include "../../wrappers/mock_session.h"
+#include "wrappers/block_mods.h"
+#include "wrappers/mock_session.h"
 
 TEST_CASE("Block manager: helper function __wt_rduppo2", "[block]")
 {

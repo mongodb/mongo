@@ -12,8 +12,8 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../../utils.h"
-#include "../../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 
 TEST_CASE("next_raw_key_value_batch_column_store", "[cursor]")
 {

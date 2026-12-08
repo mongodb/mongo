@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * Before the eviction server sleeps it releases the walk points it holds. These tests call that

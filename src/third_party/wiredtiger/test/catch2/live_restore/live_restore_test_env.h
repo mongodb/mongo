@@ -9,15 +9,15 @@
 #pragma once
 
 #include <catch2/catch.hpp>
-#include "../utils.h"
+#include "utils.h"
 
 extern "C" {
 #include "wt_internal.h"
 #include "test_util.h"
-#include "../../../../src/live_restore/live_restore_private.h"
+#include "src/live_restore/live_restore_private.h"
 }
 
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 namespace utils {
 

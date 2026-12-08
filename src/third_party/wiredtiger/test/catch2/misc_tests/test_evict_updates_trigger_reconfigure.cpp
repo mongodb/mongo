@@ -12,7 +12,7 @@
 #include <catch2/catch.hpp>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * Reconfiguring without naming eviction_updates_trigger must never make concurrent readers of

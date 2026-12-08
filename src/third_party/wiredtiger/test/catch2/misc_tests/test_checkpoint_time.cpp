@@ -9,8 +9,8 @@
 #include <catch2/catch.hpp>
 #include "wt_internal.h"
 
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 
 TEST_CASE("meta_ckpt: optional checkpoint_time missing in metadata", "[meta][checkpoint]")
 {

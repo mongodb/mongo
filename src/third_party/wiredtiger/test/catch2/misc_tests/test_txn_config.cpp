@@ -9,7 +9,7 @@
 #include <catch2/catch.hpp>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 TEST_CASE("operation_timeout_us is cleared after a failed begin_transaction", "[txn_config]")
 {

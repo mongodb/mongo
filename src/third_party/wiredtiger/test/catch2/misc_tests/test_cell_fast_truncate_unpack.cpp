@@ -10,7 +10,7 @@
 #include <catch2/catch.hpp>
 #include <cstring>
 #include <tuple>
-#include "../wrappers/mock_session.h"
+#include "wrappers/mock_session.h"
 #include "wt_internal.h"
 
 /*

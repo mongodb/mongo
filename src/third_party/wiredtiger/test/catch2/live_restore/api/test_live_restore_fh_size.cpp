@@ -10,7 +10,7 @@
  * Tests for the Live Restore file handle's fh_size function. [live_restore_fh_size]
  */
 
-#include "../utils_live_restore.h"
+#include "live_restore/utils_live_restore.h"
 
 using namespace utils;
 

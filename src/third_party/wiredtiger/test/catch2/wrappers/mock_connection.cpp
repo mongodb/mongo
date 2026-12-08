@@ -6,7 +6,7 @@
  * See the file LICENSE for redistribution information.
  */
 #include "mock_connection.h"
-#include "../utils.h"
+#include "utils.h"
 
 const int DEFAULT_HASH_SIZE = 512;
 

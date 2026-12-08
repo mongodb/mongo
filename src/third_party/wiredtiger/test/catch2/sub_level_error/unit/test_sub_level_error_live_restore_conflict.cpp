@@ -10,10 +10,10 @@
 #include <catch2/catch.hpp>
 
 #include "wt_internal.h"
-#include "../../wrappers/connection_wrapper.h"
-#include "../utils_sub_level_error.h"
-#include "../../../utility/test_util.h"
-#include "../../live_restore/live_restore_test_env.h"
+#include "wrappers/connection_wrapper.h"
+#include "sub_level_error/utils_sub_level_error.h"
+#include "test_util.h"
+#include "live_restore/live_restore_test_env.h"
 
 /*
  * [sub_level_error_live_restore_conflict]: test_sub_level_error_live_restore_conflict.cpp

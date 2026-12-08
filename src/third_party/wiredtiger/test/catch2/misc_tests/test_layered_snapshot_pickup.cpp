@@ -15,10 +15,10 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 #include "layered_disagg_utils.h"
-#include "../../utility/test_util.h"
+#include "test_util.h"
 
 /*
  * test_layered_snapshot_pickup.cpp

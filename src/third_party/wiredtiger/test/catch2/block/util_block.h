@@ -11,7 +11,7 @@
 #include <memory>
 
 #include "wt_internal.h"
-#include "../wrappers/mock_session.h"
+#include "wrappers/mock_session.h"
 
 /* Extent validation functions. */
 void validate_and_free_ext_block(WT_EXT *ext);

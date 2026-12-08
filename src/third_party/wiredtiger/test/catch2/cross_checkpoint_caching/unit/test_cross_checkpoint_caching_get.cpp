@@ -8,7 +8,7 @@
 
 // Test the cross-checkpoint cache get function. [cross_checkpoint_caching_get]
 
-#include "../cross_checkpoint_caching_test_env.h"
+#include "cross_checkpoint_caching/cross_checkpoint_caching_test_env.h"
 
 using namespace utils;
 

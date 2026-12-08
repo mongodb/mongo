@@ -18,9 +18,9 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
-#include "../../utility/test_util.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
+#include "test_util.h"
 
 /*
  * test_layered_missing_stable.cpp

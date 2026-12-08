@@ -11,7 +11,7 @@
 #include <filesystem>
 
 #include "wiredtiger.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 #include "wt_internal.h"
 
 /*

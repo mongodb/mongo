@@ -8,8 +8,8 @@
 
 #include <catch2/catch.hpp>
 #include "wt_internal.h"
-#include "../../wrappers/connection_wrapper.h"
-#include "../utils_sub_level_error.h"
+#include "wrappers/connection_wrapper.h"
+#include "sub_level_error/utils_sub_level_error.h"
 
 /*
  * [sub_level_error_msg_macros]: test_sub_level_error_msg_macros.cpp

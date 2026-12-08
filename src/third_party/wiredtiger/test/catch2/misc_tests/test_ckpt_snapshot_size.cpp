@@ -11,8 +11,8 @@
 #include <filesystem>
 
 #include "wiredtiger.h"
-#include "../utils.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 #include "wt_internal.h"
 
 static constexpr const char *k_db = "WT_TEST.ckpt_snapshot_size";

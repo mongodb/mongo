@@ -11,7 +11,7 @@
 #include <catch2/catch.hpp>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 /* Turning a boolean eviction option on and then off with reconfigure must leave it off. */
 TEST_CASE("Boolean eviction options can be reconfigured on and off", "[evict]")

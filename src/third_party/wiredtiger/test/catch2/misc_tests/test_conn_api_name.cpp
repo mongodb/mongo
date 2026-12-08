@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "wt_internal.h"
-#include "../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * Verify that connection API messages identify the active method during nested and concurrent

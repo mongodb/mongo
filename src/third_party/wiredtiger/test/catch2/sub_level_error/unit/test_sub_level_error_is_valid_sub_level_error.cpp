@@ -8,7 +8,7 @@
 
 #include <catch2/catch.hpp>
 #include "wt_internal.h"
-#include "../../wrappers/connection_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 /*
  * [sub_level_error_is_valid_sub_level_error]: test_sub_level_error_is_valid_sub_level_error.c

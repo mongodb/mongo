@@ -13,9 +13,9 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../utils.h"
-#include "../wrappers/item_wrapper.h"
-#include "../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/item_wrapper.h"
+#include "wrappers/connection_wrapper.h"
 
 namespace {
 

@@ -11,7 +11,7 @@
  * Test the remove and rename file system APIs.
  */
 
-#include "../utils_live_restore.h"
+#include "live_restore/utils_live_restore.h"
 
 using namespace utils;
 

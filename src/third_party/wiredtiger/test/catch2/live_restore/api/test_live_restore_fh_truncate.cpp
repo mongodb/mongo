@@ -10,7 +10,7 @@
  * Tests for the Live Restore file handle's fh_truncate function. [live_restore_fh_truncate]
  */
 
-#include "../utils_live_restore.h"
+#include "live_restore/utils_live_restore.h"
 
 using namespace utils;
 

@@ -10,7 +10,7 @@
 #include <string>
 
 #include "wt_internal.h"
-#include "../wrappers/mock_session.h"
+#include "wrappers/mock_session.h"
 
 /*
  * [layered_ingest_uri]: Unit tests for __layered_derive_layered_uri.

@@ -15,8 +15,8 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../../utils.h"
-#include "../../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 
 constexpr size_t first_modify_offset = 12;
 constexpr size_t modify_len = 4;

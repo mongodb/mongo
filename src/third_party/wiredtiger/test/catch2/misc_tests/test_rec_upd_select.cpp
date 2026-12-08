@@ -9,11 +9,11 @@
 /* Unit tests for __rec_upd_select function */
 #include <catch2/catch.hpp>
 #include <vector>
-#include "../wrappers/mock_session.h"
+#include "wrappers/mock_session.h"
 extern "C" {
 #include "wt_internal.h"
-#include "../../../src/reconcile/reconcile_private.h"
-#include "../../../src/reconcile/reconcile_inline.h"
+#include "src/reconcile/reconcile_private.h"
+#include "src/reconcile/reconcile_inline.h"
 }
 /*
  * Helper function to create a test update with specific properties

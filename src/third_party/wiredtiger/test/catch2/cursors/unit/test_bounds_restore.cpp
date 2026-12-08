@@ -10,8 +10,8 @@
 
 #include "wiredtiger.h"
 #include "wt_internal.h"
-#include "../../utils.h"
-#include "../../wrappers/connection_wrapper.h"
+#include "utils.h"
+#include "wrappers/connection_wrapper.h"
 
 static bool
 validate_cursor_bounds_restore(WT_CURSOR *cursor, uint64_t original_cursor_flags)

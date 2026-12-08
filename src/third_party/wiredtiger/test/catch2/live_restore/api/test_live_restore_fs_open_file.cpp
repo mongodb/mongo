@@ -10,7 +10,7 @@
  * Tests for the Live Restore file system's fs_open_file function. [live_restore_open_file]
  */
 
-#include "../utils_live_restore.h"
+#include "live_restore/utils_live_restore.h"
 
 using namespace utils;
 
