@@ -6,7 +6,11 @@ mongo_cc_library(
     name = "partitioned_bucket_id_allocator",
     srcs = ["partitioned_bucket_id_allocator.cpp"],
     hdrs = ["partitioned_bucket_id_allocator.h"],
-    deps = ["//src/mongo:base"],
+    deps = [
+        ":partitioned_bucket_id",
+        ":time_partition",
+        "//src/mongo:base",
+    ],
 )
 
 mongo_cc_library(
@@ -34,7 +38,10 @@ mongo_cc_unit_test(
     name = "partitioned_bucket_id_allocator_test",
     srcs = ["partitioned_bucket_id_allocator_test.cpp"],
     tags = ["mongo_unittest_seventh_group"],
-    deps = [":partitioned_bucket_id_allocator"],
+    deps = [
+        ":partitioned_bucket_id",
+        ":partitioned_bucket_id_allocator",
+    ],
 )
 
 mongo_cc_unit_test(

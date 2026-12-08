@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 [[MONGO_MOD_PUBLIC]];
 
@@ -67,12 +68,23 @@ public:
 
 private:
     struct TimePartitionState {
-        // The bytes of the normalized metadata object to its assigned index.
+        // Key: bytes of the normalized metadata object.
+        // Value: its assigned metadata index.
         stdx::unordered_map<std::string, uint32_t> indexByMetadata;
         uint32_t nextMetadataIndex = 0;
+        // Key: (metadata index, time bucket index), identifying a series and window.
+        // Value: the next bucket counter for it. 16 bits, not 8, so it can hold 256 (one past the
+        // max counter) instead of wrapping to 0 and reusing an ID.
+        stdx::unordered_map<std::pair<uint32_t, uint32_t>, uint16_t> nextBucketCounter;
     };
 
-    stdx::unordered_map<UUID, stdx::unordered_map<uint32_t, TimePartitionState>> _metaIndexes;
+    // Returns the state for a collection and time partition, or nullptr if there is none.
+    TimePartitionState* _findTimePartitionState(const UUID& collectionUUID, uint32_t timePartition);
+
+    // Key: collection UUID, then time partition.
+    // Value: the allocation state for that partition.
+    stdx::unordered_map<UUID, stdx::unordered_map<uint32_t, TimePartitionState>>
+        _bucketIdAllocationStates;
 };
 
 }  // namespace mongo::timeseries::storage
