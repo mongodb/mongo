@@ -1636,7 +1636,8 @@ void InitialSyncer::_fcvFetcherCallback(const StatusWith<Fetcher::QueryResponse>
         _syncSource,
         config,
         initialSyncOplogFetcherBatchSize.load(),
-        OplogFetcher::RequireFresherSyncSource::kDontRequireFresherSyncSource);
+        OplogFetcher::RequireFresherSyncSource::kDontRequireFresherSyncSource,
+        &_connectionTracker);
     oplogFetcherConfig.startingPoint = OplogFetcher::StartingPoint::kEnqueueFirstDoc;
     _oplogFetcher = (*_createOplogFetcherFn)(
         *_attemptExec,
@@ -1732,6 +1733,7 @@ void InitialSyncer::_fcvFetcherCallback(const StatusWith<Fetcher::QueryResponse>
 void InitialSyncer::_oplogFetcherCallback(const Status& oplogFetcherFinishStatus,
                                           std::shared_ptr<OnCompletionGuard> onCompletionGuard) {
     std::lock_guard<std::mutex> lock(_mutex);
+    _connectionTracker.stopClock();
     LOGV2(21181,
           "Finished fetching oplog during initial sync",
           "oplogFetcherFinishStatus"_attr = redact(oplogFetcherFinishStatus),

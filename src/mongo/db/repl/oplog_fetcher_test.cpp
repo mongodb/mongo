@@ -34,6 +34,8 @@
 #include "mongo/executor/task_executor_test_fixture.h"
 #include "mongo/executor/thread_pool_mock.h"
 #include "mongo/executor/thread_pool_task_executor_test_fixture.h"
+#include "mongo/otel/metrics/metric_names.h"
+#include "mongo/otel/metrics/metrics_test_util.h"
 #include "mongo/platform/atomic.h"
 #include "mongo/rpc/message.h"
 #include "mongo/rpc/metadata.h"
@@ -272,6 +274,14 @@ void simulateNetworkDisconnect(DBClientConnection* conn) {
     mockConn->shutdown();
 }
 
+void assertOplogConnectionResets(otel::metrics::OtelMetricsCapturer& capturer, int64_t expected) {
+    if (otel::metrics::OtelMetricsCapturer::canReadMetrics()) {
+        ASSERT_EQ(capturer.readInt64Counter(
+                      otel::metrics::MetricNames::kReplNetworkOplogConnectionResets),
+                  expected);
+    }
+}
+
 class ShutdownState {
     ShutdownState(const ShutdownState&) = delete;
     ShutdownState& operator=(const ShutdownState&) = delete;
@@ -321,6 +331,10 @@ protected:
     const int defaultBatchSize = (16 * 1024 * 1024) / 12 * 10;
 
     void setUp() override;
+
+    OplogDroppedConnectionTracker _connectionTracker{globalSystemTickSource()};
+
+    void runExhaustStreamErrorTest(Status injectedError, int64_t expectedConnectionResets);
 
     std::unique_ptr<OplogFetcher> makeOplogFetcher();
     std::unique_ptr<OplogFetcher> makeOplogFetcherWithDifferentExecutor(
@@ -496,6 +510,7 @@ std::unique_ptr<OplogFetcher> OplogFetcherTest::makeOplogFetcherWithDifferentExe
     oplogFetcherConfig.queryFilter = filter;
     oplogFetcherConfig.queryReadConcern = readConcern;
     oplogFetcherConfig.requestResumeToken = requestResumeToken;
+    oplogFetcherConfig.connectionTracker = &_connectionTracker;
     auto oplogFetcher = std::make_unique<OplogFetcher>(
         executor,
         std::make_unique<OplogFetcher::OplogFetcherRestartDecisionDefault>(numRestarts),
@@ -716,6 +731,7 @@ TEST_F(OplogFetcherTest, OplogFetcherShutsDownConnectionIfShutdownWhileBlockedOn
     // connection as well.
 
     ShutdownState shutdownState;
+    otel::metrics::OtelMetricsCapturer capturer;
 
     // This will also ensure that _runQuery was scheduled before returning.
     auto oplogFetcher = getOplogFetcherAfterConnectionCreated(std::ref(shutdownState));
@@ -736,6 +752,8 @@ TEST_F(OplogFetcherTest, OplogFetcherShutsDownConnectionIfShutdownWhileBlockedOn
     // network.
     ASSERT_EQUALS(ErrorCodes::CallbackCanceled, shutdownState.getStatus());
     ASSERT_STRING_CONTAINS(shutdownState.getStatus().reason(), "Socket was shut down");
+    // Losing the connection because the fetcher shut down is not a reset.
+    assertOplogConnectionResets(capturer, 0);
 }
 
 TEST_F(OplogFetcherTest,
@@ -1306,6 +1324,7 @@ TEST_F(OplogFetcherTest,
 
 TEST_F(OplogFetcherTest, DontRecreateNewCursorAfterFailedBatchNoRetries) {
     ShutdownState shutdownState;
+    otel::metrics::OtelMetricsCapturer capturer;
 
     // Create an oplog fetcher without any retries.
     auto oplogFetcher = getOplogFetcherAfterConnectionCreated(std::ref(shutdownState));
@@ -1339,6 +1358,8 @@ TEST_F(OplogFetcherTest, DontRecreateNewCursorAfterFailedBatchNoRetries) {
     oplogFetcher->join();
 
     ASSERT_EQUALS(ErrorCodes::NetworkTimeout, shutdownState.getStatus());
+    // The mock delivers the error without failing the connection, so it is not a reset.
+    assertOplogConnectionResets(capturer, 0);
 }
 
 TEST_F(OplogFetcherTest, DontRecreateNewCursorAfterFailedBatchWhenSyncSourceChangeIsExpected) {
@@ -2601,6 +2622,7 @@ TEST_F(OplogFetcherTest, OplogFetcherResetsNumRestartsOnSuccessfulConnection) {
 TEST_F(OplogFetcherTest, OplogFetcherCanAutoReconnect) {
     // Test that the OplogFetcher can autoreconnect after a broken connection.
     ShutdownState shutdownState;
+    otel::metrics::OtelMetricsCapturer capturer;
 
     // Create an oplog fetcher with one retry.
     auto oplogFetcher = getOplogFetcherAfterConnectionCreated(std::ref(shutdownState), 1);
@@ -2619,11 +2641,13 @@ TEST_F(OplogFetcherTest, OplogFetcherCanAutoReconnect) {
     oplogFetcher->join();
 
     ASSERT_OK(shutdownState.getStatus());
+    assertOplogConnectionResets(capturer, 1);
 }
 
 TEST_F(OplogFetcherTest, OplogFetcherAutoReconnectsButFails) {
     // Test that the OplogFetcher fails an autoreconnect after a broken connection.
     ShutdownState shutdownState;
+    otel::metrics::OtelMetricsCapturer capturer;
 
     // Create an oplog fetcher with one retry.
     auto oplogFetcher = getOplogFetcherAfterConnectionCreated(std::ref(shutdownState), 1);
@@ -2648,12 +2672,16 @@ TEST_F(OplogFetcherTest, OplogFetcherAutoReconnectsButFails) {
 
     // AutoReconnect should also fail because the server is shut down.
     ASSERT_EQUALS(ErrorCodes::HostUnreachable, shutdownState.getStatus());
+    // The failed reconnect belongs to the same outage, so it is not a second reset.
+    assertOplogConnectionResets(capturer, 1);
 }
 
-TEST_F(OplogFetcherTest, DisconnectsOnErrorsDuringExhaustStream) {
+void OplogFetcherTest::runExhaustStreamErrorTest(Status injectedError,
+                                                 int64_t expectedConnectionResets) {
     // Test that the connection disconnects if we get errors after successfully receiving a batch
     // from the exhaust stream.
     ShutdownState shutdownState;
+    otel::metrics::OtelMetricsCapturer capturer;
 
     // Create an oplog fetcher with one retry.
     auto oplogFetcher = getOplogFetcherAfterConnectionCreated(std::ref(shutdownState), 1);
@@ -2672,10 +2700,9 @@ TEST_F(OplogFetcherTest, DisconnectsOnErrorsDuringExhaustStream) {
 
     // Temporarily override the metatdata reader to introduce failure after successfully receiving a
     // batch from the first getMore. And the exhaust stream is now established.
-    conn->setReplyMetadataReader(
-        [&](OperationContext* opCtx, const BSONObj& metadataObj, std::string_view target) {
-            return Status(ErrorCodes::FailedToParse, "Fake error");
-        });
+    conn->setReplyMetadataReader([&](OperationContext* opCtx,
+                                     const BSONObj& metadataObj,
+                                     std::string_view target) { return injectedError; });
     processSingleRequestResponse(
         conn, makeSubsequentBatch(cursorId, {secondEntry}, metadataObj, /*moreToCome=*/true));
 
@@ -2697,6 +2724,20 @@ TEST_F(OplogFetcherTest, DisconnectsOnErrorsDuringExhaustStream) {
     oplogFetcher->join();
 
     ASSERT_OK(shutdownState.getStatus());
+    assertOplogConnectionResets(capturer, expectedConnectionResets);
+}
+
+TEST_F(OplogFetcherTest, DisconnectsOnErrorsDuringExhaustStream) {
+    // The fetcher closes the connection itself after a non-network error. That isn't a lost
+    // connection, so it is not a reset.
+    runExhaustStreamErrorTest(Status(ErrorCodes::FailedToParse, "Fake error"),
+                              /*expectedConnectionResets=*/0);
+}
+
+TEST_F(OplogFetcherTest, DisconnectsOnNetworkErrorsDuringExhaustStream) {
+    // A network error while the exhaust stream is established is a lost connection.
+    runExhaustStreamErrorTest(Status(ErrorCodes::HostUnreachable, "Fake network error"),
+                              /*expectedConnectionResets=*/1);
 }
 
 TEST_F(OplogFetcherTest, GetMoreEmptyBatch) {

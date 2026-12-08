@@ -42,21 +42,21 @@ protected:
 };
 
 TEST_F(OplogDroppedConnectionTrackerTest, LostOnClosedClockCountsReset) {
-    _tracker.connectionLost();
+    _tracker.startClock();
     ASSERT_EQ(getResetsCount(), 1);
     ASSERT_EQ(getDisconnectedMillis(), 0);
 }
 
 TEST_F(OplogDroppedConnectionTrackerTest, LostOnOpenClockOnlyAccrues) {
-    _tracker.connectionLost();
+    _tracker.startClock();
     _tickSource.advance(Milliseconds(30));
-    _tracker.connectionLost();
+    _tracker.startClock();
     ASSERT_EQ(getResetsCount(), 1);
     ASSERT_EQ(getDisconnectedMillis(), 30);
 }
 
 TEST_F(OplogDroppedConnectionTrackerTest, StopClockAccruesElapsedTimeAndCloses) {
-    _tracker.connectionLost();
+    _tracker.startClock();
     _tickSource.advance(Milliseconds(100));
     _tracker.stopClock();
     ASSERT_EQ(getDisconnectedMillis(), 100);
@@ -68,12 +68,12 @@ TEST_F(OplogDroppedConnectionTrackerTest, StopClockAccruesElapsedTimeAndCloses) 
     ASSERT_EQ(getResetsCount(), 1);
 
     // The next loss is a new reset.
-    _tracker.connectionLost();
+    _tracker.startClock();
     ASSERT_EQ(getResetsCount(), 2);
 }
 
 TEST_F(OplogDroppedConnectionTrackerTest, AccrueFlushesPartialTime) {
-    _tracker.connectionLost();
+    _tracker.startClock();
     _tickSource.advance(Milliseconds(10));
     _tracker.accrue();
     ASSERT_EQ(getDisconnectedMillis(), 10);
@@ -88,7 +88,7 @@ TEST_F(OplogDroppedConnectionTrackerTest, AccrueFlushesPartialTime) {
 TEST_F(OplogDroppedConnectionTrackerTest, AccrualFrequencyDoesNotLoseFractionalMillis) {
     TickSourceMock<Microseconds> tickSource;
     OplogDroppedConnectionTracker tracker(&tickSource);
-    tracker.connectionLost();
+    tracker.startClock();
     for (int i = 0; i < 4; ++i) {
         tickSource.advance(Microseconds(500));
         tracker.accrue();

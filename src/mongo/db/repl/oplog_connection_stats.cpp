@@ -39,7 +39,7 @@ void addDisconnectedTime(TickSource* tickSource, TickSource::Tick from, TickSour
 
 }  // namespace
 
-void OplogDroppedConnectionTracker::connectionLost() {
+void OplogDroppedConnectionTracker::startClock() {
     std::lock_guard lk(_mutex);
     const auto now = _tickSource->getTicks();
     if (_lastAccruedAt) {

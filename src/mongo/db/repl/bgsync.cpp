@@ -199,6 +199,8 @@ void BackgroundSync::shutdown(OperationContext* opCtx) {
         _rollback->shutdown();
     }
 
+    // Stop the clock in case it's still running so that we don't overcount dropped connections.
+    _connectionTracker.stopClock();
     _inShutdown = true;
 }
 
@@ -274,6 +276,8 @@ void BackgroundSync::_runProducer() {
 }
 
 void BackgroundSync::_produce() {
+    _connectionTracker.accrue();
+
     if (MONGO_unlikely(stopReplProducer.shouldFail())) {
         // This log output is used in js tests so please leave it.
         LOGV2(21079,
@@ -498,7 +502,9 @@ void BackgroundSync::_produce() {
             OplogFetcher::Config(lastOpTimeFetched,
                                  source,
                                  _replCoord->getConfig(),
-                                 bgSyncOplogFetcherBatchSize.load()));
+                                 bgSyncOplogFetcherBatchSize.load(),
+                                 OplogFetcher::RequireFresherSyncSource::kRequireFresherSyncSource,
+                                 &_connectionTracker));
         std::lock_guard lock(_mutex);
         if (_state != ProducerState::Running) {
             return;
@@ -860,6 +866,8 @@ void BackgroundSync::_stop(WithLock lock, bool resetLastFetchedOptime) {
     if (_oplogFetcher) {
         _oplogFetcher->shutdown();
     }
+    // Stop the clock in case it's still running so that we don't overcount dropped connections.
+    _connectionTracker.stopClock();
 }
 
 void BackgroundSync::stop(bool resetLastFetchedOptime) {

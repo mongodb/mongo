@@ -144,6 +144,7 @@ mongo_cc_library(
         "//src/mongo/db/repl:oplog",
         "//src/mongo/db/repl:oplog_application_interface",
         "//src/mongo/db/repl:oplog_buffer_blocking_queue",
+        "//src/mongo/db/repl:oplog_connection_stats",
         "//src/mongo/db/repl:oplog_entry",
         "//src/mongo/db/repl:oplog_fetcher",
         "//src/mongo/db/repl:optime",

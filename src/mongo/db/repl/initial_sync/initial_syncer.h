@@ -22,6 +22,7 @@
 #include "mongo/db/repl/multiapplier.h"
 #include "mongo/db/repl/oplog_applier.h"
 #include "mongo/db/repl/oplog_buffer.h"
+#include "mongo/db/repl/oplog_connection_stats.h"
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/repl/oplog_fetcher.h"
 #include "mongo/db/repl/optime.h"
@@ -40,6 +41,7 @@
 #include "mongo/util/fail_point.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/net/hostandport.h"
+#include "mongo/util/system_tick_source.h"
 #include "mongo/util/time_support.h"
 
 #include <cstddef>
@@ -941,6 +943,9 @@ private:
 
     // The operation, if any, currently being retried because of a network error.
     InitialSyncSharedData::RetryableOperation _retryingOperation;  // (M)
+
+    // Tracks oplog connection drops across the initial sync's oplog fetchers.
+    OplogDroppedConnectionTracker _connectionTracker{globalSystemTickSource()};  // (S)
 
     std::unique_ptr<InitialSyncState> _initialSyncState;         // (M)
     std::unique_ptr<OplogFetcher> _oplogFetcher;                 // (S)

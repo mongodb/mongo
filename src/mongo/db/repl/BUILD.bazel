@@ -1174,6 +1174,7 @@ mongo_cc_library(
     ],
     deps = [
         ":abstract_async_component",
+        ":oplog_connection_stats",
         ":repl_coordinator_interface",
         ":repl_network_traffic_stats",
         ":repl_server_parameters",
@@ -1493,6 +1494,7 @@ mongo_cc_library(
         ":abstract_async_component",
         ":data_replicator_external_state_impl",
         ":oplog",
+        ":oplog_connection_stats",
         ":oplog_fetcher",
         ":oplog_interface_local",
         ":oplog_interface_remote",
@@ -2327,6 +2329,7 @@ mongo_cc_unit_test(
         "//src/mongo/db:server_base",
         "//src/mongo/dbtests:mocklib",
         "//src/mongo/executor:thread_pool_task_executor_test_fixture",
+        "//src/mongo/otel/metrics:metrics_test_util",
     ],
 )
 

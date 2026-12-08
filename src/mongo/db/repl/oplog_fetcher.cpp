@@ -417,6 +417,9 @@ void OplogFetcher::_runQuery(const executor::TaskExecutor::CallbackArgs& callbac
         }
     }
 
+    if (_config.connectionTracker) {
+        _config.connectionTracker->stopClock();
+    }
     _setMetadataWriterAndReader();
     auto cursorStatus = _createNewCursor(/*initialFind=*/true);
     while (true) {
@@ -438,6 +441,16 @@ void OplogFetcher::_runQuery(const executor::TaskExecutor::CallbackArgs& callbac
         }
 
         auto batchResult = _getNextBatch();
+        if (_config.connectionTracker) {
+            if (!_conn->isFailed()) {
+                _config.connectionTracker->stopClock();
+            } else if (ErrorCodes::isNetworkError(batchResult.getStatus())) {
+                std::lock_guard lock(_mutex);
+                if (!_isShuttingDown(lock)) {
+                    _config.connectionTracker->startClock();
+                }
+            }
+        }
         if (!batchResult.isOK()) {
             auto brStatus = batchResult.getStatus();
             // Determine if we should stop syncing from our current sync source. If we're going

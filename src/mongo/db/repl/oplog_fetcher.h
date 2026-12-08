@@ -14,6 +14,7 @@
 #include "mongo/db/query/find_command.h"
 #include "mongo/db/repl/abstract_async_component.h"
 #include "mongo/db/repl/data_replicator_external_state.h"
+#include "mongo/db/repl/oplog_connection_stats.h"
 #include "mongo/db/repl/optime.h"
 #include "mongo/db/repl/read_concern_args.h"
 #include "mongo/db/repl/repl_set_config.h"
@@ -165,12 +166,14 @@ public:
                ReplSetConfig replSetConfigIn,
                int batchSizeIn,
                RequireFresherSyncSource requireFresherSyncSourceIn =
-                   RequireFresherSyncSource::kRequireFresherSyncSource)
+                   RequireFresherSyncSource::kRequireFresherSyncSource,
+               OplogDroppedConnectionTracker* connectionTrackerIn = nullptr)
             : initialLastFetched(initialLastFetchedIn),
               source(sourceIn),
               replSetConfig(replSetConfigIn),
               batchSize(batchSizeIn),
-              requireFresherSyncSource(requireFresherSyncSourceIn) {}
+              requireFresherSyncSource(requireFresherSyncSourceIn),
+              connectionTracker(connectionTrackerIn) {}
         // The OpTime, last oplog entry fetched in a previous run, or the optime to start fetching
         // from, depending on the startingPoint (below.).  If the startingPoint is kSkipFirstDoc,
         // this entry will be verified to exist, then discarded. If it is kEnqueueFirstDoc, it will
@@ -203,6 +206,11 @@ public:
         // Specifies if the oplog fetcher should request a resume token and provide it to
         // _enqueueDocumentsFn.
         bool requestResumeToken = false;
+
+        // Tracks this fetcher's connection drops. Owned by whoever owns the connection's lifetime
+        // (e.g. BackgroundSync, InitialSyncer) so that an outage can span successive fetchers.
+        // Must outlive the fetcher. Optional.
+        OplogDroppedConnectionTracker* connectionTracker = nullptr;
 
         std::string name = "oplog fetcher";
     };

@@ -8,6 +8,7 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/repl/oplog_applier.h"
 #include "mongo/db/repl/oplog_buffer.h"
+#include "mongo/db/repl/oplog_connection_stats.h"
 #include "mongo/db/repl/oplog_fetcher.h"
 #include "mongo/db/repl/oplog_interface.h"
 #include "mongo/db/repl/oplog_interface_remote.h"
@@ -25,6 +26,7 @@
 #include "mongo/util/modules.h"
 #include "mongo/util/net/hostandport.h"
 #include "mongo/util/observable_mutex.h"
+#include "mongo/util/system_tick_source.h"
 
 #include <functional>
 #include <memory>
@@ -262,6 +264,9 @@ private:
     // Pointer may be read on any thread that locks _mutex or unlocked on the BGSync thread. It can
     // only be written to by the BGSync thread while holding _mutex.
     std::unique_ptr<SyncSourceResolver> _syncSourceResolver;  // (M)
+
+    // Tracks oplog connection drops across successive oplog fetchers. Outlives all of them.
+    OplogDroppedConnectionTracker _connectionTracker{globalSystemTickSource()};  // (S)
 
     // Current oplog fetcher tailing the oplog on the sync source.
     std::unique_ptr<OplogFetcher> _oplogFetcher;

@@ -25,7 +25,7 @@ public:
     /**
      * Starts the clock to measure disconnection time.
      */
-    void connectionLost();
+    void startClock();
 
     /**
      * Records any elapsed disconnected time and stops the clock. No-op if the clock is stopped.
