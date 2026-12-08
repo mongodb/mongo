@@ -219,24 +219,8 @@ class MongoDFixture(interface.Fixture, interface._DockerComposeInterface):
             self.mongod_options["priorityPort"] = self.priority_port
 
         self.anpl = None
-        if use_anpl:
-            # The sidecar is not mirrored to the public repo.
-            try:
-                from buildscripts.modules.monguard.fixtures.sidecar import (
-                    AnplSidecar,
-                    default_anpl_executable,
-                )
-            except ImportError as err:
-                raise ValueError("use_anpl requires the private resmoke module") from err
-            self.anpl = AnplSidecar(
-                self.logger,
-                job_num,
-                fixturelib,
-                executable=anpl_executable or default_anpl_executable(self.config),
-                config_dir=self._dbpath,
-                upstream_uds_path=self.uds_path,
-                anpl_config=anpl_config,
-            )
+        if use_anpl and self.anpl is None:
+            raise ValueError("use_anpl requires the private resmoke module")
 
         if "featureFlagGRPC" in self.config.ENABLED_FEATURE_FLAGS or self.mongod_options[
             "set_parameters"

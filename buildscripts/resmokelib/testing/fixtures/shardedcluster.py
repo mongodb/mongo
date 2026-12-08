@@ -1127,26 +1127,8 @@ class _MongoSFixture(interface.Fixture, interface._DockerComposeInterface):
         self._dbpath_prefix = dbpath_prefix
 
         self.anpl = None
-        if use_anpl:
-            # The sidecar is not mirrored to the public repo.
-            try:
-                from buildscripts.modules.monguard.fixtures.sidecar import (
-                    AnplSidecar,
-                    default_anpl_executable,
-                )
-            except ImportError as err:
-                raise ValueError("use_anpl requires the private resmoke module") from err
-            # Every mongos shares dbpath_prefix, so each sidecar gets its own directory for its
-            # config and diagnostic data.
-            self.anpl = AnplSidecar(
-                self.logger,
-                job_num,
-                fixturelib,
-                executable=anpl_executable or default_anpl_executable(self.config),
-                config_dir=os.path.join(dbpath_prefix, f"anpl-mongos-{self.port}"),
-                upstream_uds_path=self.uds_path,
-                anpl_config=anpl_config,
-            )
+        if use_anpl and self.anpl is None:
+            raise ValueError("use_anpl requires the private resmoke module")
 
     def setup(self):
         """Set up the sharded cluster."""

@@ -57,6 +57,3 @@ bazel-*
 src/third_party/private/mongocxx/dist
 # asp-js-engine is an external module copied during Docker builds
 asp-js-engine
-
-# Ignore monguard directory due to not being part of regular build
-monguard

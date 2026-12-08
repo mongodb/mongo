@@ -255,7 +255,7 @@ class SelectionTest(unittest.TestCase):
     def test_aspio_java_files_select_the_formatting_check(self):
         cases = {
             "src/mongo/db/modules/enterprise/src/streams/aspio/src/main/java/Service.java": True,
-            "monguard/driver_tests/java/Test.java": False,
+            "other/driver_tests/java/Test.java": False,
             "src/mongo/db/modules/enterprise/src/streams/exec/planner.cpp": False,
         }
         for path, expected in cases.items():

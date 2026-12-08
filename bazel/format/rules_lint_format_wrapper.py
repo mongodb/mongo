@@ -113,7 +113,6 @@ def run_prettier(
         "!./bazel-mongo",
         "!./external",
         "!./.compiledb",
-        "!./monguard",
     }
     for path in pathlib.Path(".").iterdir():
         if path.is_symlink():

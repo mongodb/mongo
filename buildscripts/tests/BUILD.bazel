@@ -682,15 +682,6 @@ py_test(
 )
 
 py_test(
-    name = "test_todo_check",
-    srcs = ["test_todo_check.py"],
-    visibility = ["//visibility:public"],
-    deps = [
-        "//buildscripts:todo_check",
-    ],
-)
-
-py_test(
     name = "test_todo_linter",
     srcs = ["test_todo_linter.py"],
     visibility = ["//visibility:public"],
@@ -717,19 +708,6 @@ py_test(
         dependency(
             "mock",
             group = "testing",
-        ),
-    ],
-)
-
-py_test(
-    name = "test_validate_rebase_merge",
-    srcs = ["test_validate_rebase_merge.py"],
-    visibility = ["//visibility:public"],
-    deps = [
-        "//buildscripts:validate_rebase_merge",
-        dependency(
-            "gitpython",
-            group = "evergreen",
         ),
     ],
 )

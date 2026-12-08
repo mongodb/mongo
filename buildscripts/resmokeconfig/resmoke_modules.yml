@@ -4,9 +4,6 @@ enterprise:
 streams:
   suite_dirs:
     - buildscripts/modules/streams/suites
-anpl:
-  suite_dirs:
-    - buildscripts/modules/monguard/suites
 atlas:
   fixture_dirs:
     - buildscripts/modules/atlas/fixtures

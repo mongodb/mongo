@@ -38,11 +38,17 @@ DEFAULT_COMMON_EXCLUDED_PATTERNS = [
     "buildscripts/copybara/**",
     "buildscripts/modules/**",
     "etc/evergreen_yml_components/**",
-    "monguard/**",
+    "privmod/**",
     "sbom.private.json",
     "src/mongo/db/modules/**",
     "src/third_party/private/**",
 ]
+
+# This file is synced, and a synced file may only have a line that starts with one of these markers
+# when it is listed in `private_block_files`. The tests build their marker lines from these names,
+# so that no line of this file starts with a marker.
+PRIVATE_BLOCK_BEGIN = "# BEGIN COPYBARA PRIVATE BLOCK"
+PRIVATE_BLOCK_END = "# END COPYBARA PRIVATE BLOCK"
 
 DEFAULT_TEST_COPYBARA_PATH_RULES_INCLUDES = ("**",)
 DEFAULT_TEST_COPYBARA_PATH_RULES_EXCLUDES = tuple(DEFAULT_COMMON_EXCLUDED_PATTERNS)
@@ -3401,7 +3407,7 @@ class TestSkyExclusionChecks(CopybaraTestCase):
             sync_repo_with_copybara.check_branch_top_level_paths_are_labeled(
                 str(sky_path),
                 "master",
-                {"README.md", "docs", "monguard", "sbom.private.json"},
+                {"README.md", "docs", "privmod", "sbom.private.json"},
             )
 
     def test_check_branch_top_level_paths_are_labeled_supports_sync_tag(self):
@@ -3416,7 +3422,7 @@ class TestSkyExclusionChecks(CopybaraTestCase):
             sync_repo_with_copybara.check_branch_top_level_paths_are_labeled(
                 str(sky_path),
                 "v8.2.7",
-                {"README.md", "docs", "monguard", "sbom.private.json"},
+                {"README.md", "docs", "privmod", "sbom.private.json"},
             )
 
     def test_check_branch_top_level_paths_are_labeled_fails_for_unlabeled_path(self):
@@ -8297,6 +8303,7 @@ class TestValidatePreviewExclusions(CopybaraTestCase):
         files: list[str],
         branch: str = "master",
         branch_excluded_patterns: list[str] | None = None,
+        private_block_files: tuple[str, ...] = (),
     ) -> sync_repo_with_copybara.PreparedBranchSync:
         tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmpdir)
@@ -8332,6 +8339,7 @@ class TestValidatePreviewExclusions(CopybaraTestCase):
             config_file=config_path,
             preview_dir=root / "preview",
             docker_command=("echo",),
+            private_block_files=private_block_files,
         )
 
     def test_passes_when_no_excluded_files_present(self):
@@ -8386,20 +8394,73 @@ class TestValidatePreviewExclusions(CopybaraTestCase):
         with self.assertRaises(sync_repo_with_copybara.BranchSyncError):
             sync_repo_with_copybara.validate_preview_exclusions(sync)
 
-    def test_fails_when_monguard_present(self):
+    def test_fails_when_private_module_present(self):
         sync = self._make_sync_with_preview(
             [
-                "monguard/config.yaml",
+                "privmod/config.yaml",
             ]
         )
         with self.assertRaises(sync_repo_with_copybara.BranchSyncError):
             sync_repo_with_copybara.validate_preview_exclusions(sync)
 
+    def test_fails_when_private_block_marker_survives_in_listed_file(self):
+        sync = self._make_sync_with_preview(["README.md"], private_block_files=(".bazelignore",))
+        (sync.preview_dir / "checkout" / ".bazelignore").write_text(
+            f"keep\n{PRIVATE_BLOCK_BEGIN}\nsecret\n"
+        )
+
+        with self.assertRaises(sync_repo_with_copybara.BranchSyncError) as ctx:
+            sync_repo_with_copybara.validate_preview_exclusions(sync)
+        self.assertIn("preview validation", ctx.exception.stage)
+
+    def test_passes_when_private_blocks_were_removed_from_listed_file(self):
+        sync = self._make_sync_with_preview(["README.md"], private_block_files=(".bazelignore",))
+        (sync.preview_dir / "checkout" / ".bazelignore").write_text("keep\nnode_modules\n")
+
+        sync_repo_with_copybara.validate_preview_exclusions(sync)
+
+    def test_fails_when_private_block_marker_is_in_an_unlisted_file(self):
+        # copy.bara.sky only removes regions from listed files, so this one would be published.
+        sync = self._make_sync_with_preview(["README.md"], private_block_files=(".bazelignore",))
+        (sync.preview_dir / "checkout" / "README.md").write_text(
+            f"keep\n  {PRIVATE_BLOCK_BEGIN}\nsecret\n  {PRIVATE_BLOCK_END}\n"
+        )
+
+        output = io.StringIO()
+        with self.assertRaises(sync_repo_with_copybara.BranchSyncError) as ctx:
+            with redirect_stdout(output):
+                sync_repo_with_copybara.validate_preview_exclusions(sync)
+        self.assertIn("preview validation", ctx.exception.stage)
+        self.assertIn("private_block_files", output.getvalue())
+
+    def test_a_private_block_marker_that_does_not_start_its_line_is_ignored(self):
+        sync = self._make_sync_with_preview(["README.md"], private_block_files=(".bazelignore",))
+        (sync.preview_dir / "checkout" / "README.md").write_text(
+            f"Explains the {PRIVATE_BLOCK_BEGIN} convention.\n"
+        )
+
+        sync_repo_with_copybara.validate_preview_exclusions(sync)
+
+    def test_fails_when_a_previewed_file_cannot_be_read(self):
+        # A file that cannot be checked for markers must not count as clean.
+        sync = self._make_sync_with_preview(["README.md"], private_block_files=(".bazelignore",))
+
+        output = io.StringIO()
+        with self.assertRaises(sync_repo_with_copybara.BranchSyncError) as ctx:
+            with (
+                patch.object(Path, "read_bytes", side_effect=OSError("unreadable")),
+                redirect_stdout(output),
+            ):
+                sync_repo_with_copybara.validate_preview_exclusions(sync)
+        self.assertIn("preview validation", ctx.exception.stage)
+        self.assertIn("README.md", output.getvalue())
+        self.assertIn("unreadable", output.getvalue())
+
     def test_fails_when_module_bazel_includes_file_missing_from_preview(self):
         sync = self._make_sync_with_preview(["README.md"])
         module_path = sync.preview_dir / "checkout" / "MODULE.bazel"
         module_path.write_text(
-            'module(name = "mongo")\n\ninclude("//monguard/bazel:monguard.MODULE.bazel")\n'
+            'module(name = "mongo")\n\ninclude("//privmod/bazel:privmod.MODULE.bazel")\n'
         )
 
         with self.assertRaises(sync_repo_with_copybara.BranchSyncError) as ctx:
@@ -8411,7 +8472,7 @@ class TestValidatePreviewExclusions(CopybaraTestCase):
         module_path = sync.preview_dir / "checkout" / "MODULE.bazel"
         module_path.write_text(
             'module(name = "mongo")\n\ninclude("//bazel:rust.MODULE.bazel")\n'
-            '# include("//monguard/bazel:monguard.MODULE.bazel")\n'
+            '# include("//privmod/bazel:privmod.MODULE.bazel")\n'
         )
 
         sync_repo_with_copybara.validate_preview_exclusions(sync)
@@ -8685,9 +8746,9 @@ class TestMatchesExcludedPattern(CopybaraTestCase):
         )
 
     def test_directory_pattern_does_not_match_prefix_overlap(self):
-        """monguard/ should not match monguard_extra/."""
+        """privmod/ should not match privmod_extra/."""
         self.assertFalse(
-            sync_repo_with_copybara.matches_excluded_pattern("monguard_extra/file.txt", "monguard/")
+            sync_repo_with_copybara.matches_excluded_pattern("privmod_extra/file.txt", "privmod/")
         )
 
 
@@ -8696,14 +8757,14 @@ class TestCanonicalizeExcludedPattern(CopybaraTestCase):
 
     def test_trailing_slash_becomes_directory_pattern(self):
         self.assertEqual(
-            sync_repo_with_copybara.canonicalize_excluded_pattern("monguard/"),
-            "monguard/",
+            sync_repo_with_copybara.canonicalize_excluded_pattern("privmod/"),
+            "privmod/",
         )
 
     def test_glob_suffix_becomes_directory_pattern(self):
         self.assertEqual(
-            sync_repo_with_copybara.canonicalize_excluded_pattern("monguard/**"),
-            "monguard/",
+            sync_repo_with_copybara.canonicalize_excluded_pattern("privmod/**"),
+            "privmod/",
         )
 
     def test_exact_file_stays_exact(self):
@@ -8864,6 +8925,7 @@ class TestRealCopybaraSkyConfiguration(CopybaraTestCase):
         self.assertIn('load("copybara_path_rules"', contents)
         self.assertIn('"common_files_to_include"', contents)
         self.assertIn('"common_files_to_exclude"', contents)
+        self.assertIn('"private_block_files"', contents)
 
     @unittest.skipUnless(
         REAL_SKY_PATH.is_file(),
@@ -8913,7 +8975,7 @@ class TestRealCopybaraSkyConfiguration(CopybaraTestCase):
 
             # BEGIN PRIVATE MODULE FILES
             # A comment.
-            include("//monguard/bazel:monguard.MODULE.bazel")
+            include("//privmod/bazel:privmod.MODULE.bazel")
             include("//release-container:release.MODULE.bazel")
             # END PRIVATE MODULE FILES
             #################### END RUST DEPS ####################
@@ -8932,6 +8994,121 @@ class TestRealCopybaraSkyConfiguration(CopybaraTestCase):
 
         unmarked_text = 'use_repo(crate, "crates")\n\nbazel_dep(name = "rules_cc")\n'
         self.assertEqual(pattern.sub("", unmarked_text), unmarked_text)
+
+    def _real_private_block_pattern(self) -> re.Pattern[str]:
+        """Return the regex copy.bara.sky uses to remove COPYBARA PRIVATE BLOCK regions."""
+        assignment = re.search(
+            r"^private_block_regex = (?P<literal>\".*\")$",
+            self.REAL_SKY_PATH.read_text(),
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(assignment, "private_block_regex not found in copy.bara.sky")
+        # core.replace(..., multiline = True) makes ^ match at every line start.
+        return re.compile(ast.literal_eval(assignment.group("literal")), re.MULTILINE)
+
+    @unittest.skipUnless(
+        REAL_SKY_PATH.is_file(),
+        "checked-in copy.bara.sky not found at expected path",
+    )
+    def test_real_base_config_removes_private_blocks(self):
+        contents = self.REAL_SKY_PATH.read_text()
+        self.assertIn('"private_block": private_block_regex', contents)
+        self.assertIn("paths = glob(private_block_files)", contents)
+
+        pattern = self._real_private_block_pattern()
+        text = textwrap.dedent(f"""\
+            keep
+            {PRIVATE_BLOCK_BEGIN}
+
+            # Comment about the private thing.
+            private/thing
+            {PRIVATE_BLOCK_END}
+            keep too
+            def f():
+                {PRIVATE_BLOCK_BEGIN}
+                import private
+                {PRIVATE_BLOCK_END}
+                return 1
+            """)
+        self.assertEqual(
+            pattern.sub("", text),
+            textwrap.dedent("""\
+                keep
+                keep too
+                def f():
+                    return 1
+                """),
+        )
+        # An unterminated region is left alone; the preview validation reports the marker.
+        unterminated = f"keep\n{PRIVATE_BLOCK_BEGIN}\nprivate\n"
+        self.assertEqual(pattern.sub("", unterminated), unterminated)
+        unmarked = "keep\nprivate_block_files\n"
+        self.assertEqual(pattern.sub("", unmarked), unmarked)
+
+    @unittest.skipUnless(
+        REAL_SKY_PATH.is_file() and REAL_PATH_RULES_PATH.is_file(),
+        "checked-in copy.bara.sky or path rules JSON not found at expected paths",
+    )
+    def test_real_private_block_files_are_clean_once_blocks_are_removed(self):
+        rules = sync_repo_with_copybara.load_copybara_path_rules(self.REAL_PATH_RULES_PATH)
+        includes, excludes = forbidden_text_check.compile_path_rules(rules)
+        pattern = self._real_private_block_pattern()
+        repo_root = self.REAL_PATH_RULES_PATH.parents[2]
+
+        self.assertTrue(rules.private_block_files)
+        for path in rules.private_block_files:
+            with self.subTest(path=path):
+                self.assertTrue(
+                    forbidden_text_check.is_synced_path(path, includes, excludes),
+                    f"{path} is listed in private_block_files but is not synced",
+                )
+                original = (repo_root / path).read_text()
+                begins = len(
+                    re.findall(r"^[ \t]*# BEGIN COPYBARA PRIVATE BLOCK", original, re.MULTILINE)
+                )
+                self.assertGreater(
+                    begins, 0, f"{path} has no COPYBARA PRIVATE BLOCK region; unlist it"
+                )
+                public_text = pattern.sub("", original)
+                self.assertNotRegex(public_text, r"COPYBARA PRIVATE BLOCK")
+                for forbidden in forbidden_text_check.FORBIDDEN_TEXTS:
+                    self.assertNotIn(forbidden, public_text.lower())
+
+    @unittest.skipUnless(
+        REAL_PATH_RULES_PATH.is_file() and shutil.which("git"),
+        "checked-in Copybara path rules JSON or git not found",
+    )
+    def test_every_synced_file_with_a_private_block_is_listed(self):
+        repo_root = self.REAL_PATH_RULES_PATH.parents[2]
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "grep",
+                "-I",
+                "-l",
+                "-E",
+                r"^[ \t]*# BEGIN COPYBARA PRIVATE BLOCK",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode not in (0, 1):
+            self.skipTest(f"git grep is unavailable here: {result.stderr.strip()}")
+        rules = sync_repo_with_copybara.load_copybara_path_rules(self.REAL_PATH_RULES_PATH)
+        includes, excludes = forbidden_text_check.compile_path_rules(rules)
+        for path in result.stdout.split():
+            if not forbidden_text_check.is_synced_path(path, includes, excludes):
+                continue
+            with self.subTest(path=path):
+                self.assertIn(
+                    path,
+                    rules.private_block_files,
+                    f"{path} has a COPYBARA PRIVATE BLOCK region but is not listed in "
+                    "private_block_files in copybara_path_rules.json, so Copybara would "
+                    "publish it unchanged.",
+                )
 
     @unittest.skipUnless(
         REAL_SKY_PATH.is_file() and REAL_PATH_RULES_PATH.is_file() and REAL_MODULE_PATH.is_file(),

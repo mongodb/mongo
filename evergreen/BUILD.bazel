@@ -684,11 +684,6 @@ sh_binary(
 )
 
 sh_binary(
-    name = "todos_check",
-    srcs = ["todos_check.sh"],
-)
-
-sh_binary(
     name = "verify_build_output_present",
     srcs = ["verify_build_output_present.sh"],
 )
