@@ -184,12 +184,16 @@ PlanState BatchedSimpleIndexScanStage::getNext() {
             return {};
         }
     }();
-    recordIds.reserve(_maxIndexKeyBatchCount);
+    // During trial execution, let downstream stages see rows before read-ahead can exhaust the
+    // trial budget. Resume batching when the tracker is detached.
+    // TODO SERVER-140906: Avoid forcing sequential scan+fetch during trial run tracking.
+    const auto batchLimit = hasTrialRunTracker() ? 1 : _maxIndexKeyBatchCount;
+    recordIds.reserve(batchLimit);
 
     auto& ru = *shard_role_details::getRecoveryUnit(_opCtx);
     auto batchSnapshotId = _latestSnapshotId;
 
-    while (recordIds.size() < _maxIndexKeyBatchCount && advanceToNextKey(ru)) {
+    while (recordIds.size() < batchLimit && advanceToNextKey(ru)) {
         // We do not yield within an index key batch, so that all the batch's keys are read from the
         // same snapshot.
         checkForInterruptNoYield(_opCtx);

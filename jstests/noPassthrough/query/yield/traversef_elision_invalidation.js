@@ -10,23 +10,32 @@ import {getEngine, getQueryPlanners} from "jstests/libs/query/analyze_plan.js";
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
 
+const collName = jsTestName();
+
+const makeSelfLookup = (fromName) => [
+    {
+        $lookup: {from: fromName, localField: "_id", foreignField: "_id", as: "joined"},
+    },
+    {$project: {_id: 1}},
+];
+
 const fetchCase = {
     mode: "fetch",
-    pipeline: [{$match: {"a.b": 2, "a.c": 1}}, {$group: {_id: "$_id"}}],
+    pipeline: [{$match: {"a.b": 2, "a.c": 1}}, ...makeSelfLookup(collName)],
     aggOptions: {hint: {"a.b": 1}},
     requiredStage: "fetch",
 };
 
 const collScanCase = {
     mode: "collscan",
-    pipeline: [{$match: {"a.b": 2, "a.c": 1}}, {$group: {_id: "$_id"}}],
+    pipeline: [{$match: {"a.b": 2, "a.c": 1}}, ...makeSelfLookup(collName)],
     aggOptions: {hint: {$natural: 1}},
     requiredStage: "scan",
 };
 
 const clusteredCollScanCase = {
     mode: "clusteredCollscan",
-    pipeline: [{$match: {_id: {$gte: 0}, "a.b": 2, "a.c": 1}}, {$group: {_id: "$_id"}}],
+    pipeline: [{$match: {_id: {$gte: 0}, "a.b": 2, "a.c": 1}}, ...makeSelfLookup(collName)],
     aggOptions: {hint: {$natural: 1}},
     requiredStage: "scan",
     requireClusteredBounds: true,
@@ -47,7 +56,7 @@ function runTest({testCase, setParameters, expect}) {
     assert.neq(null, conn, "mongod was unable to start up");
 
     const testDb = conn.getDB("test");
-    const coll = testDb.traversef_elision_yield;
+    const coll = testDb[collName];
 
     coll.drop();
 
@@ -211,13 +220,13 @@ function runElemMatchObjectCase(setParameters) {
     assert.commandWorked(coll.insert({_id: 0, b: 1, arr: [{b: [1, 2]}]}));
     assert.commandWorked(coll.createIndex({b: 1}));
 
-    // The trailing $group makes the $match run in SBE under trySbeRestricted.
-    const pipeline = [{$match: {arr: {$elemMatch: {b: 2}}}}, {$group: {_id: null}}];
+    // The trailing $lookup makes the $match run in SBE under trySbeRestricted.
+    const pipeline = [{$match: {arr: {$elemMatch: {b: 2}}}}, ...makeSelfLookup(coll.getName())];
     assert.eq(getEngine(coll.explain().aggregate(pipeline)), "sbe", "Expected SBE engine");
 
     assert.sameMembers(
         coll.aggregate(pipeline).toArray(),
-        [{_id: null}],
+        [{_id: 0}],
         "Element whose 'b' is an array must match inside object $elemMatch",
     );
 

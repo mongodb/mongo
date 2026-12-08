@@ -177,6 +177,9 @@ void UnorderedFetchStage::open(bool reOpen) {
 void UnorderedFetchStage::fillBatch() {
     _recordIdBatch.clear();
     _numIdsConsumedFromBatch = 0;
+    // TODO SERVER-140906: Avoid forcing sequential scan+fetch during trial run tracking.
+    // Match the index scan's trial-run behavior even when this fetch has a scalar child.
+    const auto batchLimit = hasTrialRunTracker() ? 1 : _maxRecordIdBatchCount;
 
     // Record the id of the snapshot that we expect to read record ids from. If we see record ids
     // from any other snapshot, we set this value to 'boost::none' to indicate that the batch of ids
@@ -202,7 +205,7 @@ void UnorderedFetchStage::fillBatch() {
             if (incomingSnapshotId != _batchSnapshotId) {
                 _batchSnapshotId = _recordIdBatch.empty() ? incomingSnapshotId : boost::none;
             }
-            const auto count = std::min(_maxRecordIdBatchCount - _recordIdBatch.size(),
+            const auto count = std::min(batchLimit - _recordIdBatch.size(),
                                         incomingRecordIds->size() - numIncomingIdsConsumed);
             _recordIdBatch.insert(_recordIdBatch.end(),
                                   incomingRecordIds->begin() + numIncomingIdsConsumed,
@@ -211,7 +214,7 @@ void UnorderedFetchStage::fillBatch() {
         }
 
         // Stop once we've filled the batch.
-        if (_recordIdBatch.size() >= _maxRecordIdBatchCount) {
+        if (_recordIdBatch.size() >= batchLimit) {
             break;
         }
 

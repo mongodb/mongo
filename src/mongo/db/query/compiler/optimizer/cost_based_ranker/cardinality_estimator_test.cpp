@@ -420,16 +420,19 @@ TEST(CardinalityEstimator, IntersectionOfUnionsFallback) {
     }
 }
 
-TEST(CardinalityEstimator, FetchWithBatchingHintFallsBack) {
-    const auto testNss = NamespaceString::createNamespaceString_forTest("testdb.coll");
-    auto scan = makeIndexScan(testNss, makePointIntervalBounds(5.0, "a"), {"a"});
-    QuerySolution plan;
-    plan.setRoot(std::make_unique<FetchNode>(
-        std::move(scan), testNss, FetchNode::BatchingHint::kAllowBatching));
+TEST(CardinalityEstimator, FetchWithBatchingHintHasSameEstimateAsScalarFetch) {
+    const auto staleKeyFilter = BSON("a" << 5);
+    QuerySolution scalarPlan;
+    scalarPlan.setRoot(std::make_unique<FetchNode>(
+        makeIndexScan(kTestNss, makePointIntervalBounds(5.0, "a"), {"a"}), kTestNss));
+    auto batchedFetch = scalarPlan.root()->clone();
+    auto& fetch = static_cast<FetchNode&>(*batchedFetch);
+    fetch.batchingHint = FetchNode::BatchingHint::kAllowBatching;
+    fetch.staleKeyFilter = parse(staleKeyFilter);
+    QuerySolution batchedPlan;
+    batchedPlan.setRoot(std::move(batchedFetch));
 
-    const auto collInfo = buildCollectionInfo({}, makeCollStats(1000.0));
-    const auto ceRes = getPlanCE(plan, collInfo, QueryCBRCEModeEnum::kHeuristicCE);
-    ASSERT_EQ(ceRes.getStatus(), ErrorCodes::UnsupportedCbrNode);
+    ASSERT_EQ(getPlanHeuristicCE(batchedPlan, 1000.0), getPlanHeuristicCE(scalarPlan, 1000.0));
 }
 
 TEST(CardinalityEstimator, TopLevelUnionIsCosted) {

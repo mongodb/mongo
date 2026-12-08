@@ -492,6 +492,10 @@ protected:
             : IntermediateTrackingBehavior::kNone;
     }
 
+    bool hasTrialRunTracker() const {
+        return _tracker != nullptr;
+    }
+
     /**
      * If trial run tracker is attached, increments the read metric and terminates the trial run
      * with a special exception if metric has reached the limit.

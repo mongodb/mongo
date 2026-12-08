@@ -84,14 +84,22 @@ describe("pathArrayness metrics", function () {
         }
     });
 
-    it("doesn't increment leadingFilterSimplified for a $match + $group with a residual filter on an unindexed field", function () {
+    it("doesn't increment leadingFilterSimplified for a $match + $lookup with a residual filter on an unindexed field", function () {
         const before = getCounters(db);
-        const explainResult = coll
-            .explain()
-            .aggregate([{$match: {x: 1, y: 1}}, {$group: {_id: "$y"}}]);
+        const explainResult = coll.explain().aggregate([
+            {$match: {x: 1, y: 1}},
+            {
+                $lookup: {
+                    from: other.getName(),
+                    localField: "z",
+                    foreignField: "z",
+                    as: "joined",
+                },
+            },
+        ]);
         const after = getCounters(db);
 
-        // Check counters.
+        // Check counters. The residual predicate on 'y' cannot be simplified.
         assert.eq(after.leadingFilter - before.leadingFilter, 1);
         assert.eq(after.leadingFilterSimplified - before.leadingFilterSimplified, 0);
 

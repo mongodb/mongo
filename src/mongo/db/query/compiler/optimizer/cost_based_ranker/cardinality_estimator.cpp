@@ -868,11 +868,9 @@ CEResult CardinalityEstimator::estimateIXScanNode(const IndexScanNode* node) {
 }
 
 CEResult CardinalityEstimator::estimate(const FetchNode* node) {
-    // TODO SERVER-136666: Support estimation for batched fetches.
-    if (node->batchingHint == FetchNode::BatchingHint::kAllowBatching) {
-        return Status(ErrorCodes::UnsupportedCbrNode, "encountered a fetch with a batching hint");
-    }
-
+    // Batched and scalar fetches have the same cardinality. Use the residual filter;
+    // the stale-key predicate rechecks conditions already accounted for by the index scan.
+    // TODO SERVER-136666: Add dedicated estimation for batched fetches.
     QSNEstimate est;
 
     tassert(
