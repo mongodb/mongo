@@ -586,11 +586,13 @@ StatusWith<int> BSONElement::parseIntegerElementToNonNegativeInt() const {
 }
 
 BSONObj BSONElement::_embeddedObjectUnchecked() const {
-    return BSONObj(value(), BSONObj::LargeSizeTrait{});
+    return BSONObj(BSONObj::skipCheck, value(), BSONObj::LargeSizeTrait{});
 }
 
 BSONObj BSONElement::_codeWScopeObjectUnchecked() const {
-    return BSONObj(value() + kCodeWScopeHeaderSize + _codeWScopeCodeLenUnchecked());
+    return BSONObj(BSONObj::skipCheck,
+                   value() + kCodeWScopeHeaderSize + _codeWScopeCodeLenUnchecked(),
+                   BSONObj::LargeSizeTrait{});
 }
 
 BSONObj BSONElement::embeddedObjectUserCheck() const {
