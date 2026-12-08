@@ -1177,6 +1177,7 @@ replication.replication_coordinator:
     - src/mongo/db/repl/*topology_coordinator*
     - src/mongo/db/repl/*check_quorum_for_config_change*
     - src/mongo/db/repl/*auto_get_rstl_for_stepup_stepdown*
+    - src/mongo/db/repl/*new_primary_noop*
     - src/mongo/db/repl/*repl_set_heartbeat*
     - src/mongo/db/repl/*vote_requester*
     - src/mongo/db/repl/*last_vote*

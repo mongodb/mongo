@@ -38,19 +38,13 @@ assert.eq(paramDetails.featureFlagRecordIdsReplicated.settableAtStartup, true);
 const markerCollExists = (node) =>
     node.getDB("local").getCollectionInfos({name: markerCollName}).length > 0;
 
-// Startup with the flag on creates the empty marker collection. Seed a marker directly,
-// standing in for one minted by a flag-on primary.
+// Startup with the flag on creates the marker collection, and the step-up no-op mints a groupId
+// into it.
 assert(markerCollExists(primary), "flag-on startup must create the recordIdsGroupId collection");
 let markerColl = primary.getDB("local").getCollection(markerCollName);
-assert.eq(markerColl.count(), 0);
-assert.commandWorked(
-    markerColl.insert({
-        _id: "recordIdsGroupId",
-        groupId: UUID(),
-        foundingOpTime: {ts: Timestamp(100, 1), t: NumberLong(1)},
-    }),
-);
-assert.eq(markerColl.count(), 1);
+const mintedDocs = markerColl.find().toArray();
+assert.eq(mintedDocs.length, 1, "step-up must mint a recordIdsGroupId", {mintedDocs});
+const originalGroupId = mintedDocs[0].groupId;
 
 // A flag-off restart drops the marker collection before joining replication.
 rst.restart(rst.getNodeId(primary), {setParameter: {featureFlagRecordIdsReplicated: false}});
@@ -63,12 +57,19 @@ assert.commandFailedWithCode(
     ErrorCodes.IllegalOperation,
 );
 
-// A flag-on restart recreates the collection, empty: the dropped membership does not
-// resurface, only a fresh mint can make the node a group member again.
+// A flag-on restart recreates the collection. The dropped membership does not resurface: the
+// node is groupless, so its step-up mints a fresh groupId.
 rst.restart(rst.getNodeId(primary), {setParameter: {featureFlagRecordIdsReplicated: true}});
 primary = rst.getPrimary();
 assert(markerCollExists(primary), "flag-on startup must recreate the recordIdsGroupId collection");
 markerColl = primary.getDB("local").getCollection(markerCollName);
-assert.eq(markerColl.count(), 0, "the recreated collection must be empty");
+const remintedDocs = markerColl.find().toArray();
+assert.eq(remintedDocs.length, 1, "step-up must mint a fresh recordIdsGroupId", {remintedDocs});
+assert.neq(
+    remintedDocs[0].groupId,
+    originalGroupId,
+    "the dropped groupId must not resurface after a flag-off restart",
+    {originalGroupId, remintedDocs},
+);
 
 rst.stopSet();

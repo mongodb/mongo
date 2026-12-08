@@ -34,6 +34,7 @@
 #include "mongo/db/repl/isself.h"
 #include "mongo/db/repl/last_vote.h"
 #include "mongo/db/repl/local_oplog_info.h"
+#include "mongo/db/repl/new_primary_noop.h"
 #include "mongo/db/repl/noop_writer.h"
 #include "mongo/db/repl/oplog.h"
 #include "mongo/db/repl/oplog_applier_impl.h"
@@ -664,14 +665,9 @@ OpTime ReplicationCoordinatorExternalStateImpl::onTransitionToPrimary(OperationC
     _replicationProcess->getConsistencyMarkers()->clearAppliedThrough(opCtx);
 
     LOGV2(6015309, "Logging transition to primary to oplog on stepup");
-    writeConflictRetry(
-        opCtx, "logging transition to primary to oplog", NamespaceString::kRsOplogNamespace, [&] {
-            AutoGetOplogFastPath oplogWrite(opCtx, OplogAccessMode::kWrite);
-            WriteUnitOfWork wuow(opCtx);
-            opCtx->getClient()->getServiceContext()->getOpObserver()->onOpMessage(
-                opCtx, BSON(kNewPrimaryMsgField << kNewPrimaryMsg));
-            wuow.commit();
-        });
+    // The new-primary no-op also re-announces this node's Replicated RecordIds groupId, or mints
+    // one if the node is groupless and the feature is enabled.
+    writeNewPrimaryNoopAndPossiblyMintGroupId(opCtx, _replicationProcess->getConsistencyMarkers());
     // As far as the storage system is concerned, we're still secondary here, and will be until we
     // change readWriteAbility.  So new and resumed lock-free reads will read from lastApplied.  We
     // just advanced lastApplied by writing the no-op, so we need to signal oplog waiters.
