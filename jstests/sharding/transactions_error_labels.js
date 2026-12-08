@@ -29,15 +29,13 @@ const startTransaction = function (mongosSession, dbName, collName) {
     });
 };
 
-const abortTransactionDirectlyOnParticipant = function (rst, lsid, txnNumber) {
-    assert.commandWorked(
-        rst.getPrimary().adminCommand({
-            abortTransaction: 1,
-            lsid: lsid,
-            txnNumber: NumberLong(txnNumber),
-            autocommit: false,
-        }),
-    );
+const abortTransactionDirectlyOnParticipant = function (rst, session) {
+    return rst.getPrimary().adminCommand({
+        abortTransaction: 1,
+        lsid: session.getSessionId(),
+        txnNumber: NumberLong(session.getTxnNumber_forTesting()),
+        autocommit: false,
+    });
 };
 
 const checkMongosResponse = function (
@@ -71,7 +69,19 @@ const checkMongosResponse = function (
     }
 };
 
-const runCommitTests = function (commandSentToShard) {
+const runCommitTests = function (commandSentToShard, participants) {
+    const [firstParticipant, ...otherParticipants] = participants;
+    // A failed commit can leave participants holding locks through shutdown validation.
+    // Abort directly: from the shell session's perspective commit has already been attempted.
+    const abortIfStillOpen = (shards) => {
+        for (const shard of shards) {
+            assert.commandWorkedOrFailedWithCode(
+                abortTransactionDirectlyOnParticipant(shard, mongosSession),
+                ErrorCodes.NoSuchTransaction,
+            );
+        }
+    };
+
     jsTest.log(
         "Mongos does not attach any error label if " + commandSentToShard + " returns success.",
     );
@@ -96,14 +106,11 @@ const runCommitTests = function (commandSentToShard) {
             " returns NoSuchTransaction.",
     );
     assert.commandWorked(startTransaction(mongosSession, dbName, collName));
-    abortTransactionDirectlyOnParticipant(
-        st.rs0,
-        mongosSession.getSessionId(),
-        mongosSession.getTxnNumber_forTesting(),
-    );
+    assert.commandWorked(abortTransactionDirectlyOnParticipant(firstParticipant, mongosSession));
     res = mongosSession.commitTransaction_forTesting();
     checkMongosResponse(res, ErrorCodes.NoSuchTransaction, "TransientTransactionError", null);
     turnOffFailCommand(st.rs0);
+    abortIfStillOpen(otherParticipants);
 
     jsTest.log(
         "failCommand with errorLabels but without errorCode or writeConcernError should " +
@@ -117,14 +124,11 @@ const runCommitTests = function (commandSentToShard) {
         }),
     );
     assert.commandWorked(startTransaction(mongosSession, dbName, collName));
-    abortTransactionDirectlyOnParticipant(
-        st.rs0,
-        mongosSession.getSessionId(),
-        mongosSession.getTxnNumber_forTesting(),
-    );
+    assert.commandWorked(abortTransactionDirectlyOnParticipant(firstParticipant, mongosSession));
     res = mongosSession.commitTransaction_forTesting();
     checkMongosResponse(res, ErrorCodes.NoSuchTransaction, "TransientTransactionError", null);
     assert.commandWorked(st.s.adminCommand({configureFailPoint: "failCommand", mode: "off"}));
+    abortIfStillOpen(otherParticipants);
 
     jsTest.log(
         "Mongos does not attach any error label if " +
@@ -133,14 +137,11 @@ const runCommitTests = function (commandSentToShard) {
     );
     failCommandWithWriteConcernError(st.rs0, commandSentToShard);
     assert.commandWorked(startTransaction(mongosSession, dbName, collName));
-    abortTransactionDirectlyOnParticipant(
-        st.rs0,
-        mongosSession.getSessionId(),
-        mongosSession.getTxnNumber_forTesting(),
-    );
+    assert.commandWorked(abortTransactionDirectlyOnParticipant(firstParticipant, mongosSession));
     res = mongosSession.commitTransaction_forTesting();
     checkMongosResponse(res, ErrorCodes.NoSuchTransaction, null, true);
     turnOffFailCommand(st.rs0);
+    abortIfStillOpen(otherParticipants);
 
     jsTest.log(
         "No error label for network error if " + commandSentToShard + " returns network error",
@@ -162,6 +163,7 @@ const runCommitTests = function (commandSentToShard) {
         null,
     );
     turnOffFailCommand(st.rs0);
+    abortIfStillOpen(participants);
 };
 
 let st = new ShardingTest({shards: 2, mongosOptions: {verbose: 3}});
@@ -278,11 +280,11 @@ assert.commandFailedWithCode(
 );
 
 // commitTransaction for single-shard transaction (mongos sends commitTransaction)
-runCommitTests("commitTransaction");
+runCommitTests("commitTransaction", [st.rs0]);
 
 // commitTransaction for multi-shard transaction (mongos sends coordinateCommitTransaction)
 assert.commandWorked(st.s.adminCommand({moveChunk: ns, find: {_id: 0}, to: st.shard1.shardName}));
 flushRoutersAndRefreshShardMetadata(st, {ns});
-runCommitTests("coordinateCommitTransaction");
+runCommitTests("coordinateCommitTransaction", [st.rs0, st.rs1]);
 
 st.stop();
