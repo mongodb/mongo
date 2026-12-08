@@ -518,10 +518,8 @@ bool isIndexScanSupported(const IndexScanNode& node,
                           IncrementalFeatureRolloutContext& ifrContext) {
     const auto& indexEntry = node.index;
     const bool isSparse = indexEntry.sparse && indexEntry.type != IndexType::INDEX_WILDCARD;
-    if (isSparse ||
-        (indexEntry.filterExpr != nullptr &&
-         (ceMode != QueryCBRCEModeEnum::kSamplingCE ||
-          !ifrContext.getSavedFlagValue(feature_flags::gFeatureFlagSamplingCEPartialIndexes))) ||
+    // Sparse and partial indices as well as older index versions are not supported.
+    if (isSparse || indexEntry.filterExpr != nullptr ||
         indexEntry.version != IndexDescriptor::IndexVersion::kV2) {
         return false;
     }
@@ -755,9 +753,8 @@ CEResult CardinalityEstimator::estimateIXScanNode(const IndexScanNode* node) {
 
     if (_inputCard == zeroCE ||
         // TODO SERVER-96816: Implement support for estimation of simple ranges
-        (!node->index.multikey && !node->index.filterExpr && !node->filter &&
-         !node->bounds.isSimpleRange && node->bounds.isUnbounded() &&
-         node->index.type != IndexType::INDEX_WILDCARD)) {
+        (!node->index.multikey && !node->filter && !node->bounds.isSimpleRange &&
+         node->bounds.isUnbounded() && node->index.type != IndexType::INDEX_WILDCARD)) {
         est.inCE = _inputCard;
         est.outCE = _inputCard;
         _qsnEstimates.emplace(node, std::make_unique<QSNEstimate>(std::move(est)));
@@ -769,13 +766,13 @@ CEResult CardinalityEstimator::estimateIXScanNode(const IndexScanNode* node) {
 
     auto ridsEstFunct = [&](const IndexBounds& bounds,
                             const std::unique_ptr<MatchExpression>& filter) -> CardinalityEstimate {
-        if (!bounds.size() && !filter && !node->index.filterExpr) {
+        if (!bounds.size() && !filter) {
             return _collCard;
         }
 
         if (totalIntervalCount(bounds) <= kMaxNumIntervalsCached) {
             // TODO(SERVER-105939): This is wrong for some index bounds.
-            auto matchExpr = getMatchExpressionFromBounds(bounds, filter.get(), &node->index);
+            auto matchExpr = getMatchExpressionFromBounds(bounds, filter.get());
             if (matchExpr) {
                 return _ceCache.getOrCompute(std::move(matchExpr), [&] {
                     return _samplingEstimator->estimateRIDs(bounds, filter.get(), node->index);
@@ -920,8 +917,7 @@ CEResult CardinalityEstimator::estimate(const FetchNode* node) {
             auto ce = [&]() -> CardinalityEstimate {
                 if (totalIntervalCount(bounds) <= kMaxNumIntervalsCached) {
                     // TODO(SERVER-105939): This is wrong for some index bounds.
-                    auto matchExpr =
-                        getMatchExpressionFromBounds(bounds, combinedFilter.get(), &index);
+                    auto matchExpr = getMatchExpressionFromBounds(bounds, combinedFilter.get());
                     if (matchExpr) {
                         return _ceCache.getOrCompute(std::move(matchExpr), [&] {
                             return _samplingEstimator->estimateRIDs(
@@ -1521,9 +1517,8 @@ CEResult CardinalityEstimator::estimate(const IndexBounds* bounds, const IndexEn
     }
 
     if (_ceMode == QueryCBRCEModeEnum::kSamplingCE) {
-        return _ceCache.getOrCompute(bounds, &indexEntry, [&] {
-            return _samplingEstimator->estimateKeysScanned(*bounds, indexEntry);
-        });
+        return _ceCache.getOrCompute(
+            bounds, [&] { return _samplingEstimator->estimateKeysScanned(*bounds, indexEntry); });
     }
 
     // Iterate over all intervals over individual index fields (OILs). These intervals are

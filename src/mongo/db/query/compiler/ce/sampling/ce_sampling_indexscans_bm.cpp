@@ -414,11 +414,6 @@ enum class IndexTypeBM {
     kWildcard = 4,
 };
 
-enum class IndexDensityBM {
-    kDense = 0,
-    kPartial = 1,
-};
-
 /**
  * Translates the bounds built by 'getIndexBounds' for the benchmarked index type.
  */
@@ -465,7 +460,6 @@ IndexBounds translateIndexBoundsForIndexType(IndexTypeBM indexType,
 }
 
 IndexEntry createIndex(IndexTypeBM indexType,
-                       IndexDensityBM indexDensity,
                        const std::vector<CollectionFieldConfiguration>& fieldsConfig,
                        OperationContext* opCtx,
                        const NamespaceString& nss) {
@@ -507,13 +501,6 @@ IndexEntry createIndex(IndexTypeBM indexType,
             spec = BSON("name" << indexName << "key" << keyBob.done() << "v" << 2);
             break;
     }
-    BSONObjBuilder specBob;
-    specBob.appendElements(spec);
-    if (indexDensity == IndexDensityBM::kPartial) {
-        // f0 exists in all field configs, so this does not change results.
-        specBob.append("partialFilterExpression", BSON("f0" << BSON("$exists" << true)));
-    }
-    spec = specBob.obj();
     ASSERT_OK(createIndexFromSpec(opCtx, nss.ns_forTest(), spec));
 
     auto indexAcq = acquireCollection(
@@ -566,7 +553,6 @@ void estimatesSanityCheck(
         case IndexTypeBM::kHashed:
         case IndexTypeBM::kWildcard:
         case IndexTypeBM::kRegularKeystring:
-        case IndexTypeBM::kRegular:
             ASSERT_EQUALS(regularEstimate.toDouble(), keyStringEstimate.toDouble());
             break;
         case IndexTypeBM::kCollated:
@@ -580,6 +566,8 @@ void estimatesSanityCheck(
                 ASSERT_GTE(keyStringEstimate.toDouble(), regularEstimate.toDouble());
             }
             break;
+        case IndexTypeBM::kRegular:
+            MONGO_UNREACHABLE;
     }
 }
 
@@ -595,7 +583,6 @@ void BM_RunCardinalityEstimationOnSampleWithIndexBounds(benchmark::State& state)
     // Setup query types.
     WorkloadConfiguration& workloadConfig = queryFieldsConfigurations[state.range(4)];
     const auto indexType = static_cast<IndexTypeBM>(state.range(5));
-    const auto indexDensity = static_cast<IndexDensityBM>(state.range(6));
 
     // Cannot use hashed indices if the first field has a range predicate.
     if (indexType == IndexTypeBM::kHashed && workloadConfig.queryConfig.queryTypes[0] == kRange) {
@@ -609,13 +596,6 @@ void BM_RunCardinalityEstimationOnSampleWithIndexBounds(benchmark::State& state)
     // we construct ($**) only supports one.
     if (indexType == IndexTypeBM::kWildcard && workloadConfig.queryConfig.queryTypes.size() > 1) {
         state.SkipWithError("Wildcard indices with multi-field workloads not supported.");
-        return;
-    }
-
-    // Only benchmark partial filter for b-tree and wildcard indices.
-    if (indexDensity == IndexDensityBM::kPartial &&
-        !(indexType == IndexTypeBM::kRegular || indexType == IndexTypeBM::kWildcard)) {
-        state.SkipWithError("Skipping partial benchmark except with b-tree or wildcard index.");
         return;
     }
 
@@ -633,7 +613,7 @@ void BM_RunCardinalityEstimationOnSampleWithIndexBounds(benchmark::State& state)
         opCtx, "internalQuerySamplingCEMaxKeystringsPerDocument", std::numeric_limits<int>::max()};
 
     const NamespaceString nss = samplingEstimatorTest._kTestNss;
-    auto indexEntry = createIndex(indexType, indexDensity, fieldsConfig, opCtx, nss);
+    auto indexEntry = createIndex(indexType, fieldsConfig, opCtx, nss);
 
     auto acquisition = acquireCollection(
         opCtx,
@@ -669,12 +649,14 @@ void BM_RunCardinalityEstimationOnSampleWithIndexBounds(benchmark::State& state)
     std::vector<std::vector<std::pair<stats::SBEValue, stats::SBEValue>>> allQueryIntervals =
         generateMultiFieldIntervals(workloadConfig);
 
-    estimatesSanityCheck(samplingEstimatorTest.getOperationContext(),
-                         workloadConfig,
-                         allQueryIntervals,
-                         indexType,
-                         indexEntry,
-                         samplingEstimator);
+    if (indexType != IndexTypeBM::kRegular) {
+        estimatesSanityCheck(samplingEstimatorTest.getOperationContext(),
+                             workloadConfig,
+                             allQueryIntervals,
+                             indexType,
+                             indexEntry,
+                             samplingEstimator);
+    }
 
     size_t i = 0;
     for (auto _ : state) {
@@ -778,7 +760,6 @@ BENCHMARK(BM_RunCardinalityEstimationOnSampleWithIndexBounds)
         "samplingAlgo-numChunks",
         "queryFieldConfig",
         "indexType",
-        "indexDensity",
     })
     ->ArgsProduct({/*dataSize*/ {10000},
                    /*dataFieldsConfiguration*/ {1, 2},
@@ -791,10 +772,7 @@ BENCHMARK(BM_RunCardinalityEstimationOnSampleWithIndexBounds)
                    {static_cast<int>(IndexTypeBM::kRegular),
                     static_cast<int>(IndexTypeBM::kRegularKeystring),
                     static_cast<int>(IndexTypeBM::kHashed),
-                    static_cast<int>(IndexTypeBM::kWildcard)},
-                   /*indexDensity*/
-                   {static_cast<int>(IndexDensityBM::kDense),
-                    static_cast<int>(IndexDensityBM::kPartial)}})
+                    static_cast<int>(IndexTypeBM::kWildcard)}})
     ->Unit(benchmark::kMillisecond);
 
 // Multiple int fields in the docs.
@@ -806,7 +784,6 @@ BENCHMARK(BM_RunCardinalityEstimationOnSampleWithIndexBounds)
         "samplingAlgo-numChunks",
         "queryFieldConfig",
         "indexType",
-        "indexDensity",
     })
     ->ArgsProduct({/*dataSize*/ {10000},
                    /*dataFieldsConfiguration*/ {3, 4},
@@ -819,9 +796,7 @@ BENCHMARK(BM_RunCardinalityEstimationOnSampleWithIndexBounds)
                    {static_cast<int>(IndexTypeBM::kRegular),
                     static_cast<int>(IndexTypeBM::kRegularKeystring),
                     static_cast<int>(IndexTypeBM::kHashed),
-                    static_cast<int>(IndexTypeBM::kWildcard)},
-                   /*indexDensity*/
-                   {static_cast<int>(IndexDensityBM::kDense)}})
+                    static_cast<int>(IndexTypeBM::kWildcard)}})
     ->Unit(benchmark::kMillisecond);
 
 // Single string field.
@@ -833,7 +808,6 @@ BENCHMARK(BM_RunCardinalityEstimationOnSampleWithIndexBounds)
         "samplingAlgo-numChunks",
         "queryFieldConfig",
         "indexType",
-        "indexDensity",
     })
     ->ArgsProduct({/*dataSize*/ {10000},
                    /*dataFieldsConfiguration*/ {5},
@@ -847,9 +821,7 @@ BENCHMARK(BM_RunCardinalityEstimationOnSampleWithIndexBounds)
                     static_cast<int>(IndexTypeBM::kRegularKeystring),
                     static_cast<int>(IndexTypeBM::kHashed),
                     static_cast<int>(IndexTypeBM::kCollated),
-                    static_cast<int>(IndexTypeBM::kWildcard)},
-                   /*indexDensity*/
-                   {static_cast<int>(IndexDensityBM::kDense)}})
+                    static_cast<int>(IndexTypeBM::kWildcard)}})
     ->Unit(benchmark::kMillisecond);
 
 // Five string fields in the docs.
@@ -861,7 +833,6 @@ BENCHMARK(BM_RunCardinalityEstimationOnSampleWithIndexBounds)
         "samplingAlgo-numChunks",
         "queryFieldConfig",
         "indexType",
-        "indexDensity",
     })
     ->ArgsProduct({/*dataSize*/ {10000},
                    /*dataFieldsConfiguration*/ {6},
@@ -875,9 +846,7 @@ BENCHMARK(BM_RunCardinalityEstimationOnSampleWithIndexBounds)
                     static_cast<int>(IndexTypeBM::kRegularKeystring),
                     static_cast<int>(IndexTypeBM::kHashed),
                     static_cast<int>(IndexTypeBM::kCollated),
-                    static_cast<int>(IndexTypeBM::kWildcard)},
-                   /*indexDensity*/
-                   {static_cast<int>(IndexDensityBM::kDense)}})
+                    static_cast<int>(IndexTypeBM::kWildcard)}})
     ->Unit(benchmark::kMillisecond);
 
 BENCHMARK(BM_RunCardinalityEstimationOnSampleWithMatchExpressions)

@@ -7,7 +7,6 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/bson/json.h"
 #include "mongo/db/hasher.h"
-#include "mongo/db/index_builds/index_build_test_helpers.h"
 #include "mongo/db/matcher/expression_leaf.h"
 #include "mongo/db/matcher/expression_tree.h"
 #include "mongo/db/namespace_string.h"
@@ -40,17 +39,6 @@ namespace mongo::ce {
 using namespace std::literals::string_view_literals;
 
 namespace {
-// Exercise the public NDV dispatcher on the same index's multikey path, including for scalar
-// fixtures whose membership and keys also have a well-defined multikey estimate.
-CardinalityEstimate estimateMultikeyNDV(
-    const SamplingEstimator& estimator,
-    const std::vector<FieldPathAndEqSemantics>& fields,
-    boost::optional<std::span<const OrderedIntervalList>> bounds,
-    IndexEntry index) {
-    index.multikey = true;
-    return estimator.estimateNDV(fields, bounds, &index);
-}
-
 /**
  * Returns true if 'doc' has an '_id' field and shardHash(_id) % modulus == 0.
  * Mirrors the hash-mod filter used by stride sampling in SamplingEstimatorImpl.
@@ -141,127 +129,6 @@ TEST_F(SamplingEstimatorTest, RandomSamplingProcess) {
 
     auto sample = samplingEstimator.getSample();
     ASSERT_EQUALS(sample.size(), kSampleSize);
-}
-
-TEST_F(SamplingEstimatorTest, PartialIndexEstimates) {
-    const std::vector<BSONObj> docs = {fromjson("{_id: 0, a: null, included: true, keep: true}"),
-                                       fromjson("{_id: 1, a: 1, included: true, keep: false}"),
-                                       fromjson("{_id: 2, a: 2, included: false, keep: true}"),
-                                       fromjson("{_id: 3, included: false, keep: true}")};
-    insertDocuments(kTestNss, docs);
-    ASSERT_OK(createIndexFromSpec(
-        operationContext(),
-        kTestNss.ns_forTest(),
-        fromjson(
-            "{name: 'partial', key: {a: 1}, partialFilterExpression: {included: true}, v: 2}")));
-    ASSERT_OK(createIndexFromSpec(operationContext(),
-                                  kTestNss.ns_forTest(),
-                                  fromjson("{name: 'partial_hashed', key: {a: 'hashed'}, "
-                                           "partialFilterExpression: {included: true}, v: 2}")));
-
-    auto coll = acquireCollection(operationContext(), kTestNss);
-    auto colls =
-        MultipleCollectionAccessor(coll, {}, /*isAnySecondaryNamespaceAViewOrNotFullyLocal=*/false);
-    auto entries = {makeIndexEntry(operationContext(), coll.getCollectionPtr(), "partial"),
-                    makeIndexEntry(operationContext(), coll.getCollectionPtr(), "partial_hashed")};
-    for (const auto& entry : entries) {
-        SamplingEstimatorForTesting estimator(operationContext(),
-                                              colls,
-                                              kTestNss,
-                                              PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                                              docs.size(),
-                                              SamplingCEMethodEnum::kRandom,
-                                              /*numChunks=*/boost::none,
-                                              /*collectionCard=*/makeCardinalityEstimate(40),
-                                              /*customerQueryExpCtx=*/nullptr);
-        estimator.setSampleForTesting(docs);
-        IndexBounds bounds;
-        bounds.fields.emplace_back("a");
-        IndexBoundsBuilder::allValuesForField(BSON("a" << 1).firstElement(), &bounds.fields.back());
-        const auto residualBson = fromjson("{keep: true}");
-        auto residual = parse(residualBson);
-        auto noMatchBounds = bounds;
-        noMatchBounds.fields[0].intervals = {IndexBoundsBuilder::makePointInterval(999.0)};
-        const auto noMatchOils = std::span<const OrderedIntervalList>(noMatchBounds.fields);
-
-        // The sample has 2/4 docs included in the index.
-        const double indexCard = 20;
-        ASSERT_EQ(estimator.estimateKeysScanned(bounds, entry).toDouble(), indexCard);
-        ASSERT_EQ(estimator.estimateRIDs(bounds, nullptr, entry).toDouble(), indexCard);
-        // Among those included in the index, 1/2 also satisfies the residual filter.
-        ASSERT_EQ(estimator.estimateRIDs(bounds, residual.get(), entry).toDouble(), indexCard / 2);
-        // All matching keys are unique, so these trigger the fast path.
-        ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, boost::none, &entry).toDouble(),
-                  indexCard);
-        ASSERT_EQ(estimator
-                      .estimateNDV({{.path = "a"}},
-                                   std::span<const OrderedIntervalList>(bounds.fields),
-                                   &entry)
-                      .toDouble(),
-                  indexCard);
-        ASSERT_EQ(estimateMultikeyNDV(estimator, {{.path = "a"}}, boost::none, entry).toDouble(),
-                  indexCard);
-        // Membership is nonempty, but these bounds match no keys. In particular, 0 distinct
-        // matching keys == 0 matching keys must not trigger the uniqueness fast path.
-        ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, noMatchOils, &entry).toDouble(), 0);
-        ASSERT_EQ(estimateMultikeyNDV(estimator, {{.path = "a"}}, noMatchOils, entry).toDouble(),
-                  0);
-
-        // No samples matching the index filter.
-        estimator.setSampleForTesting({fromjson("{_id: 0, included: false}")});
-        ASSERT_EQ(estimator.estimateKeysScanned(bounds, entry).toDouble(), 0);
-        ASSERT_EQ(estimator.estimateRIDs(bounds, nullptr, entry).toDouble(), 0);
-        ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, /*bounds=*/boost::none, &entry).toDouble(),
-                  0);
-        ASSERT_EQ(estimator
-                      .estimateNDV({{.path = "a"}},
-                                   /*bounds=*/std::span<const OrderedIntervalList>(bounds.fields),
-                                   &entry)
-                      .toDouble(),
-                  0);
-        ASSERT_EQ(estimateMultikeyNDV(estimator, {{.path = "a"}}, /*bounds=*/boost::none, entry)
-                      .toDouble(),
-                  0);
-        ASSERT_EQ(
-            estimateMultikeyNDV(estimator,
-                                {{.path = "a"}},
-                                /*bounds=*/std::span<const OrderedIntervalList>(bounds.fields),
-                                entry)
-                .toDouble(),
-            0);
-
-        // These test method-of-moments.
-        estimator.setSampleForTesting({fromjson("{_id: 0, a: 0, included: true}"),
-                                       fromjson("{_id: 1, a: 0, included: true}")});
-        const auto duplicateEstimate =
-            estimator.estimateNDV({{.path = "a"}}, boost::none, &entry).toDouble();
-        ASSERT_GT(duplicateEstimate, 1);
-        ASSERT_LT(duplicateEstimate, 2);
-        ASSERT_EQ(duplicateEstimate,
-                  estimateMultikeyNDV(estimator, {{.path = "a"}}, boost::none, entry).toDouble());
-        ASSERT_EQ(estimator
-                      .estimateNDV({{.path = "a"}},
-                                   std::span<const OrderedIntervalList>(bounds.fields),
-                                   &entry)
-                      .toDouble(),
-                  duplicateEstimate);
-    }
-}
-
-TEST(SamplingSample, UniqueDocCountUsesFullUnfilteredSample) {
-    const auto repeated = fromjson("{_id:1,a:10,included:true}");
-    auto sample = Sample::makeOnTheFly(
-        {repeated, repeated, fromjson("{_id:2,a:20}"), fromjson("{_id:3,a:30,included:true}")},
-        SamplingTechniqueEnum::kRandom);
-    auto partial = buildSimpleIndexEntry({"a"});
-    ExistsMatchExpression filter("included"sv);
-    partial.filterExpr = &filter;
-
-    ASSERT_EQ(sample.uniqueDocCount(), 3u);
-    ASSERT_EQ(sample.getSampleForIndex(&partial).size(), 3u);
-    ASSERT_EQ(countUniqueDocuments(sample.getSampleForIndex(&partial)), 2u);
-    ASSERT_EQ(sample.uniqueDocCount(), 3u);
-    ASSERT_EQ(sample.getSampleForIndex(&partial).size(), 3u);
 }
 
 TEST_F(SamplingEstimatorTest, HashModStrideSampling) {
@@ -2006,80 +1873,6 @@ TEST_F(SamplingEstimatorTest, EstimateNDVForFieldsSampleSizeTenPercent) {
     makeNDVAssertions(estimator, sampleSize);
 }
 
-TEST_F(SamplingEstimatorTest, EstimateNDVMultiKeyUsesBoundsMatchingPopulation) {
-    const std::vector<BSONObj> docs = {
-        BSON("_id" << 0 << "a" << BSON_ARRAY(0 << 1 << 10 << 11)),
-        BSON("_id" << 1 << "a" << BSON_ARRAY(2 << 3 << 12 << 13)),
-    };
-    insertDocuments(kTestNss, docs);
-    ASSERT_OK(createIndexFromSpec(
-        operationContext(), kTestNss.ns_forTest(), fromjson("{name: 'a_1', key: {a: 1}, v: 2}")));
-    auto coll = acquireCollection(operationContext(), kTestNss);
-    auto colls =
-        MultipleCollectionAccessor(coll, {}, /*isAnySecondaryNamespaceAViewOrNotFullyLocal=*/false);
-    const auto bounds = makeRangeIntervalBounds(
-        BSON("" << 0 << "" << 3), BoundInclusion::kIncludeBothStartAndEndKeys, "a");
-    const auto oils = std::span<const OrderedIntervalList>(bounds.fields);
-    const auto noMatchBounds = makePointIntervalBounds(999.0, "a");
-
-    const auto index = makeIndexEntry(operationContext(), coll.getCollectionPtr(), "a_1");
-    ASSERT_TRUE(index.multikey);
-
-    {
-        const size_t collCard = 100;
-        SamplingEstimatorForTesting estimator(operationContext(),
-                                              colls,
-                                              kTestNss,
-                                              PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                                              docs.size(),
-                                              SamplingCEMethodEnum::kRandom,
-                                              boost::none,
-                                              makeCardinalityEstimate(collCard),
-                                              nullptr);
-        estimator.setSampleForTesting(docs);
-        // Fast path: all matching keys are unique.
-        ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, boost::none, &index).toDouble(),
-                  collCard * 4);
-        // Eight unique keys in total, but only four satisfy the bounds.
-        ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, oils, &index).toDouble(), collCard * 2);
-        ASSERT_EQ(estimator
-                      .estimateNDV({{.path = "a"}},
-                                   std::span<const OrderedIntervalList>(noMatchBounds.fields),
-                                   &index)
-                      .toDouble(),
-                  0);
-    }
-
-    // Use different collection sizes to test estimate clipping.
-    for (const size_t collCard : {2, 100}) {
-        SamplingEstimatorForTesting estimator(operationContext(),
-                                              colls,
-                                              kTestNss,
-                                              PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                                              docs.size(),
-                                              SamplingCEMethodEnum::kRandom,
-                                              boost::none,
-                                              makeCardinalityEstimate(collCard),
-                                              nullptr);
-
-        // There are duplicate matching keys in the sample, so no fast path.
-        estimator.setSampleForTesting({BSON("_id" << 0 << "a" << BSON_ARRAY(0 << 1 << 10 << 11)),
-                                       BSON("_id" << 1 << "a" << BSON_ARRAY(1 << 2 << 12 << 13))});
-        // Three distinct keys among four matching occurrences: NR(3, 4) is about 6.6.
-        // Make sure it is capped to the estimated number of matching keys.
-        const auto ndv = estimator.estimateNDV({{.path = "a"}}, oils, &index).toDouble();
-        if (collCard == 2) {
-            const double estimatedNumMatchingKeys = 4 * collCard / 2;
-            // NDV is capped because 6.6 > estimatedNumMatchingKeys
-            ASSERT_EQ(ndv, estimatedNumMatchingKeys);
-        } else {
-            // NDV not capped.
-            ASSERT_GT(ndv, 6);
-            ASSERT_LT(ndv, 7);
-        }
-    }
-}
-
 // Parameterized test: validate that estimateNDV() over a multikey index is consistent with the
 // single-key estimate when the array-valued field has elements drawn from a fixed set of unique
 // values.
@@ -2539,57 +2332,8 @@ TEST_F(SamplingEstimatorTest, EstimateNDVUsesNRWhenFieldGenuinelyNonUnique) {
     ASSERT_LT(ndv.toDouble(), static_cast<double>(card));
 }
 
-TEST_F(SamplingEstimatorTest, EstimateNDVUniqueFastPathWithBounds) {
-    auto coll = acquireCollection(operationContext(), kTestNss);
-    auto colls =
-        MultipleCollectionAccessor(coll, {}, /*isAnySecondaryNamespaceAViewOrNotFullyLocal=*/false);
-    SamplingEstimatorForTesting estimator(operationContext(),
-                                          colls,
-                                          kTestNss,
-                                          PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                                          kSampleSize,
-                                          SamplingCEMethodEnum::kRandom,
-                                          numChunks,
-                                          makeCardinalityEstimate(100),
-                                          nullptr);
-    const std::vector<BSONObj> docs = {
-        BSON("_id" << 0 << "a" << 0 << "included" << true),
-        BSON("_id" << 1 << "a" << 1 << "included" << true),
-        BSON("_id" << 2 << "a" << 2),
-        BSON("_id" << 3 << "a" << 3),
-    };
-    const auto allBounds = makeRangeIntervalBounds(
-        BSON("" << 0 << "" << 3), BoundInclusion::kIncludeBothStartAndEndKeys, "a");
-    const auto allOils = std::span<const OrderedIntervalList>(allBounds.fields);
-    const auto selectiveBounds = makePointIntervalBounds(0.0, "a");
-    const auto selectiveOils = std::span<const OrderedIntervalList>(selectiveBounds.fields);
-    const auto noMatchBounds = makePointIntervalBounds(999.0, "a");
-    const auto noMatchOils = std::span<const OrderedIntervalList>(noMatchBounds.fields);
-
-    for (bool emptySample : {false, true}) {
-        estimator.setSampleForTesting(emptySample ? std::vector<BSONObj>{} : docs);
-        for (bool partial : {false, true}) {
-            auto index = buildSimpleIndexEntry({"a"});
-            ExistsMatchExpression filter("included"sv);
-            if (partial) {
-                index.filterExpr = &filter;
-            }
-
-            const double indexCard = emptySample || !partial ? 100 : 50;
-            ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, boost::none, &index).toDouble(),
-                      indexCard);
-            ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, allOils, &index).toDouble(),
-                      indexCard);
-            ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, selectiveOils, &index).toDouble(),
-                      emptySample ? 100 : 25);
-            ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, noMatchOils, &index).toDouble(),
-                      emptySample ? 100 : 0);
-        }
-    }
-}
-
 TEST_F(SamplingEstimatorTest, EstimateKeysScannedEmptySampleReturnsZero) {
-    // An empty source sample must not cause division by zero. estimateKeysScanned should report
+    // An empty sample must not divide by its size (== 0). estimateKeysScanned should report
     // zero keys scanned (mirroring estimateCardinality's empty-sample handling) rather than
     // producing NaN/inf and tripping assertValid().
     auto coll = acquireCollection(operationContext(), kTestNss);

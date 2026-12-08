@@ -240,13 +240,13 @@ try {
     // ---------------------------------------------------------------------------
     // Path 3: CBR can't decide (no results in capped trial; CBR returns multiple solutions).
     //
-    // Create a sparse index {c:1}, which is uncostable by CBR's CE, so CBR returns multiple
-    // solutions and resumes multiplanning.
+    // Create a partial index {c:1} with partialFilterExpression:{c:{$gte:0}}, which is uncostable by
+    // CBR's CE, so CBR returns multiple solutions and resumes multiplanning.
     // InternalQueryPlanEvaluationWorks is set low so the capped trial stays well below EOF.
     // ---------------------------------------------------------------------------
     {
-        // Sparse index: CBR cannot estimate the cost of plans using this index.
-        assert.commandWorked(coll.createIndex({c: 1}, {sparse: true}));
+        // Partial index: CBR cannot estimate the cost of plans using this index.
+        assert.commandWorked(coll.createIndex({c: 1}, {partialFilterExpression: {c: {$gt: 0}}}));
 
         // Keep the capped-trial work count low enough that no plan scans to EOF (1000 docs > 33
         // works per plan ( 100 works / 3 plans).
@@ -274,7 +274,7 @@ try {
             const planningAfter = getPlanningMetrics(db);
 
             // CBR was invoked (it tried to rank the plans) but could not choose a single winner
-            // because the sparse-index plan is uncostable.
+            // because the partial-index plan is uncostable.
             assert.eq(
                 cbrAfter.count,
                 cbrBefore.count + 1,

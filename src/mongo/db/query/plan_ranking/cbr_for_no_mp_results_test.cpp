@@ -290,9 +290,10 @@ TEST_F(CBRForNoMPResultsTest, NoResultsMultiPlannerUsesCBRWithoutExplain) {
 TEST_F(CBRForNoMPResultsTest, CBRCannotDecideUsesMultiPlanner) {
     createIndexOnEmptyCollection(operationContext(), BSON("a" << 1), "a_1");
     createIndexOnEmptyCollection(operationContext(), BSON("b" << 1), "b_1");
-    createIndexOnEmptyCollection(operationContext(), BSON("c" << 1), "c_1");
-    // Mark only the planner entry V1 so CBR cannot cost c_1, while MP can execute the real index.
-    indices.back().version = IndexDescriptor::IndexVersion::kV1;
+    createIndexOnEmptyCollection(operationContext(),
+                                 BSON("c" << 1),
+                                 "c_1",
+                                 BSON("partialFilterExpression" << BSON("b" << GTE << 0)));
 
     // Insert documents into the collection
     // Note that this makes b_1 the CBR loser

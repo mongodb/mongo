@@ -8,7 +8,6 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
-#include "mongo/bson/json.h"
 #include "mongo/db/index_builds/index_build_test_helpers.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/query/collation/collation_spec.h"
@@ -326,28 +325,6 @@ TEST_F(PersistentNDVTest, DoesNotServePersistedNDVForHashedCollatedIndex) {
                   kPersistedNDV);
 
         // Only the control consumed the persisted statistics.
-        ASSERT_EQ(estimator.getNumPersistedNDVStatsUsed(), 1u);
-    });
-}
-
-TEST_F(PersistentNDVTest, DoesNotServePersistedNDVForPartialIndex) {
-    persistNDV(kPersistedNDV);
-    ASSERT_OK(createIndexFromSpec(operationContext(),
-                                  _kTestNss.ns_forTest(),
-                                  fromjson("{name: 'regular', key: {a: 1}, v: 2}")));
-    ASSERT_OK(createIndexFromSpec(
-        operationContext(),
-        _kTestNss.ns_forTest(),
-        fromjson("{name: 'partial', key: {a: 1}, partialFilterExpression: {a: {$gte: 3}}, v: 2}")));
-    auto coll = acquireTestCollection();
-    auto entryPartial = makeIndexEntry(operationContext(), coll.getCollectionPtr(), "partial");
-    auto entryRegular = makeIndexEntry(operationContext(), coll.getCollectionPtr(), "regular");
-    withEstimator([&](SamplingEstimatorForTesting& estimator) {
-        ASSERT_NE(estimator.estimateNDV({{.path = "a"}}, boost::none, &entryPartial).toDouble(),
-                  kPersistedNDV);
-        ASSERT_EQ(estimator.getNumPersistedNDVStatsUsed(), 0u);
-        ASSERT_EQ(estimator.estimateNDV({{.path = "a"}}, boost::none, &entryRegular).toDouble(),
-                  kPersistedNDV);
         ASSERT_EQ(estimator.getNumPersistedNDVStatsUsed(), 1u);
     });
 }

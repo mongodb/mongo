@@ -159,24 +159,6 @@ TEST(CBRRewrites, AdditionalFilterTypeInteger) {
     ASSERT_EXPR(*parse(fromjson("{ $and: [ { a: { $lte: 5 } }, { a: { $type: [ 16 ] } } ] }")), me);
 }
 
-TEST(CBRRewrites, PartialIndexFilterIsConjoinedWithBoundsAndResidual) {
-    const auto bounds = makePointIntervalBounds(5.0, "a");
-    const auto partialFilterBson = fromjson("{included: true}");
-    const auto partialFilter = parse(partialFilterBson);
-    auto index = buildSimpleIndexEntry({"a"});
-    index.filterExpr = partialFilter.get();
-
-    const auto withoutResidual = getMatchExpressionFromBounds(bounds, nullptr, &index);
-    ASSERT_TRUE(withoutResidual);
-    ASSERT_EXPR("{$and: [{a: 5.0}, {included: true}]}", withoutResidual);
-
-    const auto residualFilterBson = fromjson("{keep: true}");
-    const auto residualFilter = parse(residualFilterBson);
-    const auto withResidual = getMatchExpressionFromBounds(bounds, residualFilter.get(), &index);
-    ASSERT_TRUE(withResidual);
-    ASSERT_EXPR("{$and: [{a: 5.0}, {included: true}, {keep: true}]}", withResidual);
-}
-
 TEST(CBRRewrites, NumberSemiOpenRange) {
     const auto query = fromjson("{a: {$lte: 5}}");
     const auto expected = parse(query);

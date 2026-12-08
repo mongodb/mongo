@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "mongo/db/query/compiler/metadata/index_entry.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/estimates.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/query_solution.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/stage_types.h"
@@ -31,7 +30,7 @@ SelectivityEstimate conjExponentialBackoff(std::span<SelectivityEstimate> conjSe
  */
 SelectivityEstimate disjExponentialBackoff(std::span<SelectivityEstimate> disjSelectivities);
 
-void addFieldsToRelevantIndexOutput(const IndexEntry& index, StringSet& relevantIndexOutput);
+void addFieldsToRelevantIndexOutput(const BSONObj& keyPattern, StringSet& relevantIndexOutput);
 
 /**
  * Returns true if the CE/costing of the given StageType is not yet supported by CBR.

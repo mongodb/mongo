@@ -414,6 +414,9 @@ protected:
     // of the SamplingEstimator instance or when a re-sample is requested. A new sample will replace
     // this.
     boost::optional<Sample> _sample;
+    // Lazily computed on the first estimateNDV() call. Counts the number of documents with
+    // distinct _id values in the sample to detect duplicates from sampling with replacement.
+    mutable boost::optional<size_t> _uniqueDocCount;
     // Lazily computed on the first estimateNDV() call: whether persisted NDV statistics may be
     // served (feature flag and knob).
     mutable boost::optional<bool> _persistentNDVEnabled;

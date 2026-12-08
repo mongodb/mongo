@@ -71,17 +71,8 @@ struct FieldPathAndEqSemantics {
     BSONObj toBSON() const;
 };
 
-struct KeyCountResult {
-    // Total number of keys projected from eligible documents, before applying bounds.
-    size_t totalSampleKeys;
-    // Number of keys that satisfy the bounds.
-    size_t uniqueMatchingKeys;
-    // Number of distinct key tuples that satisfy the bounds.
-    size_t sampleUniqueKeys;
-};
-
 /**
- * Counts keys and distinct tuples of the given field names in the input documents.
+ * Returns the number of distinct values of tuples of the given field names in the input documents.
  * For example, given documents [{a: 1, b: 1}, {a: 1, b: 2}, {a: 2, b: 2}, {a: 2, b: 2}], the NDV of
  * ["a","b"] is 3.
  *
@@ -102,9 +93,18 @@ struct KeyCountResult {
  * 'fields' are array-valued in 'docs', as this implies the underlying index's multikeyness
  * changed since planning.
  */
-KeyCountResult countNDV(const std::vector<FieldPathAndEqSemantics>& fields,
-                        const std::vector<BSONObj>& docs,
-                        boost::optional<std::span<const OrderedIntervalList>> bounds = boost::none);
+size_t countNDV(const std::vector<FieldPathAndEqSemantics>& fields,
+                const std::vector<BSONObj>& docs,
+                boost::optional<std::span<const OrderedIntervalList>> bounds = boost::none);
+
+struct KeyCountResult {
+    // Total number of keys projected from the sample (>= number of documents for multikey fields).
+    size_t totalSampleKeys;
+    // Number of keys that satisfy the filter (e.g. fall within the index bounds).
+    size_t uniqueMatchingKeys;
+    // Number of distinct key tuples among all projected keys (regardless of filter).
+    size_t sampleUniqueKeys;
+};
 
 
 /**
@@ -119,7 +119,6 @@ public:
 /**
  * Version of countNDV which handles array-valued fields by flattening into multiple values, before
  * determining the count of distinct values.
- * The caller selects eligible documents before counting keys.
  */
 KeyCountResult countNDVMultiKey(
     const std::vector<FieldPathAndEqSemantics>& fields,

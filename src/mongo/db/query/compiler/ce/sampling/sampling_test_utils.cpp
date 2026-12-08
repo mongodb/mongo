@@ -548,7 +548,7 @@ void SamplingAccuracyTest::runNDVSamplingEstimatorTestConfiguration(
                     samplingEstimator.generateSample(ce::NoProjection{});
 
 
-                    auto actualNDV = countNDV({{.path = fieldName}}, dataBSON).sampleUniqueKeys;
+                    auto actualNDV = countNDV({{.path = fieldName}}, dataBSON);
                     auto estimatedNDV = samplingEstimator.estimateNDV({{.path = fieldName}});
 
                     errors.push_back({.actualNDV = actualNDV,

@@ -8084,9 +8084,9 @@
     "rows" :      4},
 
 {">>>pipeline": [{"$match":{"$and":[{"d_idx":{"$lte":20}},{"k_compound":{"$in":[17,16,14]}},{"a_compound":{"$elemMatch":{"$in":[14,18],"$lt":15}}}],"a_compound":{"$exists":true}}},{"$sort":{"d_idx":1}},{"$project":{"a_noidx":1}}],
-    "winningPlan": {"stage":"PROJECTION_SIMPLE","inputStage":{"stage":"SORT","inputStage":{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"k_compound_1_a_compound_1","indexBounds":{"k_compound":["[14.0, 14.0]","[16.0, 16.0]","[17.0, 17.0]"],"a_compound":["[14.0, 14.0]"]}}}}},
-    "keys" :    105,
-    "docs" :    100,
+    "winningPlan": {"stage":"PROJECTION_SIMPLE","inputStage":{"stage":"SORT","inputStage":{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"k_compound_1","indexBounds":{"k_compound":["[14.0, 14.0]","[16.0, 16.0]","[17.0, 17.0]"]}}}}},
+    "keys" :    302,
+    "docs" :    300,
     "sorts":    561,
     "plans":      7,
     "rows" :    100},
@@ -8380,7 +8380,7 @@
     "rows" :  20000}
 
 ],
-">>>totals": {"pipelines": 1043, "plans": 10395, "keys": 85038991, "docs": 52976515, "sorts": 78897837, "rows": 38020022, "errors":      0},
+">>>totals": {"pipelines": 1043, "plans": 10395, "keys": 85039188, "docs": 52976715, "sorts": 78897837, "rows": 38020022, "errors":      0},
 ">>>parameters": {"featureFlagCostBasedRanker":{"value":true,"fcv_gated":false,"currentlyEnabled":true},"internalQueryPlanRanker":"costBased","internalQueryCBRCEMode":"samplingCE","samplingMarginOfError":5,"samplingConfidenceInterval":"95","internalQuerySamplingCEMethod":"chunk","internalQuerySamplingBySequentialScan":false,"internalQuerySamplingByStrides":true}}
 
 

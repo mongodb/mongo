@@ -4,7 +4,6 @@
 #pragma once
 
 #include "mongo/db/matcher/expression.h"
-#include "mongo/db/query/compiler/metadata/index_entry.h"
 #include "mongo/db/query/compiler/physical_model/index_bounds/index_bounds.h"
 #include "mongo/util/modules.h"
 
@@ -22,7 +21,6 @@ namespace mongo::cost_based_ranker {
  *          or a filter expression in the parent FetchNode.
  * If the 'filterExpr' is not null, create a conjunction of the index-bounds expression
  * and the filter expression.
- * If 'index' is provided, also include its partial membership filter.
  * The function returns nullptr if it encounters an interval in the index bounds for which
  * the transformation to match expression is not supported. The nullptr notifies the
  * caller to use an alternative implementation.
@@ -32,6 +30,5 @@ namespace mongo::cost_based_ranker {
  * will be detected as equivalent by the CE cache.
  */
 std::unique_ptr<MatchExpression> getMatchExpressionFromBounds(const IndexBounds& bounds,
-                                                              const MatchExpression* filterExpr,
-                                                              const IndexEntry* index = nullptr);
+                                                              const MatchExpression* filterExpr);
 }  // namespace mongo::cost_based_ranker

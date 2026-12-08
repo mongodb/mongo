@@ -9,8 +9,6 @@
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/cbr_test_utils.h"
 #include "mongo/db/query/compiler/optimizer/cost_based_ranker/ce_utils.h"
 #include "mongo/db/query/compiler/optimizer/index_bounds_builder/index_bounds_builder.h"
-#include "mongo/unittest/death_test.h"
-#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 
 #include <limits>
@@ -1149,17 +1147,15 @@ TEST(CardinalityEstimator, SamplingCECompareIndexWithSample) {
     }
 }
 
-// Mock sampling estimator that counts scalar calls to estimateRIDs and estimateKeysScanned.
+// Mock sampling estimator that counts calls to estimateRIDs.
 class CountingEstimator : public ce::SamplingEstimator {
 public:
     mutable size_t estimateRIDsCallCount = 0;
-    mutable size_t estimateKeysScannedCallCount = 0;
 
     CardinalityEstimate estimateCardinality(const MatchExpression*) const override {
         return makeCard(10.0);
     }
     CardinalityEstimate estimateKeysScanned(const IndexBounds&, const IndexEntry&) const override {
-        ++estimateKeysScannedCallCount;
         return makeCard(10.0);
     }
     std::vector<CardinalityEstimate> estimateKeysScanned(const std::vector<const IndexBounds*>&,
@@ -1258,143 +1254,6 @@ TEST(CardinalityEstimator, DoesNotCacheEstimateWhenTotalIntervalsAboveLimit) {
 
     // Cache is never used: estimateRIDs called on every invocation.
     ASSERT_EQ(mockEstimator.estimateRIDsCallCount, 4u);
-}
-
-TEST(CardinalityEstimator, PartialIndexSupportRequiresFeatureFlag) {
-    const auto collInfo = buildCollectionInfo({}, makeCollStats(100.0));
-    const auto partialBson = fromjson("{included: true}");
-    const auto partialFilter = parse(partialBson);
-    for (bool enabled : {false, true}) {
-        unittest::ServerParameterGuard flag{"featureFlagSamplingCEPartialIndexes", enabled};
-        for (auto mode : {QueryCBRCEModeEnum::kSamplingCE, QueryCBRCEModeEnum::kHeuristicCE}) {
-            for (bool partial : {false, true}) {
-                auto scan = makeIndexScan(kTestNss, makePointIntervalBounds(5.0, "a"), {"a"});
-                scan->index.filterExpr = partial ? partialFilter.get() : nullptr;
-                QuerySolution plan;
-                plan.setRoot(std::move(scan));
-                CountingEstimator sampling;
-                EstimateMap estimates;
-                IncrementalFeatureRolloutContext ifrContext;
-                CardinalityEstimator estimator{collInfo, &sampling, estimates, mode, ifrContext};
-                const auto result = estimator.estimatePlan(plan);
-                if (partial && (!enabled || mode != QueryCBRCEModeEnum::kSamplingCE)) {
-                    ASSERT_EQ(result.getStatus().code(), ErrorCodes::UnsupportedCbrNode);
-                } else {
-                    ASSERT_OK(result.getStatus());
-                }
-            }
-        }
-    }
-}
-
-TEST(CardinalityEstimator, PartialIndexesDoNotReuseDenseIndexEstimates) {
-    auto testNss = NamespaceString::createNamespaceString_forTest("testdb.coll");
-
-    std::vector<BSONObj> docs = {
-        BSON("_id" << 0 << "a" << 0 << "included" << true),
-        BSON("_id" << 1 << "a" << 0 << "included" << false),
-    };
-    size_t collCard = docs.size();
-    // Sample the full collection so that the plan estimate is exact.
-    ce::SamplingEstimatorTest samplingEstimatorTest;
-    samplingEstimatorTest.setUp();
-    auto ifrCtx =
-        IncrementalFeatureRolloutContext::get(samplingEstimatorTest.getOperationContext());
-    auto samplingEstimator = samplingEstimatorTest.createSamplingEstimatorForTesting(
-        /*collCard=*/collCard, /*sampleSize=*/collCard, ce::NoProjection{}, std::move(docs));
-    const auto collInfo = buildCollectionInfo({}, makeCollStats(collCard));
-    const auto partialBson = fromjson("{included: true}");
-    const auto partialFilter = parse(partialBson);
-    const auto fetchFilterBson = fromjson("{_id: {$gte: 0}}");
-    const auto fetchFilter = parse(fetchFilterBson);
-    // Multikey scans also exercise the keys-scanned cache.
-    // Non-multikey indices set inCE = outCE.
-    for (bool multikey : {false, true}) {
-        for (bool fetchHasFilter : {false, true}) {
-            // Estimates are keyed by plan-node addresses, so keep both plans alive.
-            std::vector<std::unique_ptr<QuerySolution>> plans;
-            EstimateMap estimates;
-            // We cannot use getPlanSamplingCE here - we need to call into the same
-            // CardinalityEstimator twice.
-            CardinalityEstimator estimator{
-                collInfo, &samplingEstimator, estimates, QueryCBRCEModeEnum::kSamplingCE, *ifrCtx};
-            // Populate the ceCache with a dense index, then estimate a partial index.
-            for (bool filtered : {false, true}) {
-                auto scan = makeIndexScan(testNss, makePointIntervalBounds(0, "a"), {"a"});
-                scan->index.multikey = multikey;
-                scan->index.identifier = IndexEntry::Identifier(filtered ? "partial" : "dense");
-                if (filtered) {
-                    scan->index.filterExpr = partialFilter.get();
-                }
-                const auto* scanPtr = scan.get();
-                auto fetch = std::make_unique<FetchNode>(std::move(scan), testNss);
-                if (fetchHasFilter) {
-                    fetch->filter = fetchFilter->clone();
-                }
-                auto plan = std::make_unique<QuerySolution>();
-                plan->setRoot(std::move(fetch));
-                auto res = estimator.estimatePlan(*plan);
-                ASSERT_OK(res.getStatus());
-                const double expected = filtered ? 1 : 2;
-                ASSERT_EQ(res.getValue().toDouble(), expected);
-                ASSERT_EQ(estimates.at(scanPtr)->inCE->toDouble(), expected);
-                plans.push_back(std::move(plan));
-            }
-        }
-    }
-}
-
-TEST(CardinalityEstimator, PartialIndexSampleIncludesFilterFields) {
-    auto index = buildSimpleIndexEntry({"a"});
-    const auto filterBson = fromjson("{'other.nested': {$exists: true}, included: true}");
-    auto filter = parse(filterBson);
-    index.filterExpr = filter.get();
-    StringSet fields;
-    addFieldsToRelevantIndexOutput(index, fields);
-    ASSERT_EQ(fields, (StringSet{"a", "other", "included"}));
-}
-
-DEATH_TEST(CardinalityEstimatorDeathTest,
-           PartialIndexFilterCannotRequireWholeDocument,
-           "13463300") {
-    auto index = buildSimpleIndexEntry({"a"});
-    // Such a filter is invalid for a partial index; construct it directly to test the invariant.
-    const auto filterBson = fromjson("{$expr: {$eq: ['$$ROOT', {$literal: {a: 1}}]}}");
-    const auto filter = parse(filterBson);
-    index.filterExpr = filter.get();
-    StringSet fields;
-    addFieldsToRelevantIndexOutput(index, fields);
-}
-
-TEST(CardinalityEstimator, UnboundedPartialIndexDoesNotUseCollectionCardinality) {
-    const auto testNss = NamespaceString::createNamespaceString_forTest("testdb.coll");
-    const int collCard = 100;
-    const auto collInfo = buildCollectionInfo({}, makeCollStats(collCard));
-    const auto partialBson = fromjson("{included: true}");
-    const auto partialFilter = parse(partialBson);
-    IndexBounds bounds;
-    bounds.fields.emplace_back("a");
-    IndexBoundsBuilder::allValuesForField(BSON("a" << 1).firstElement(), &bounds.fields.back());
-    for (auto partial : {false, true}) {
-        auto scan = makeIndexScan(testNss, bounds, {"a"});
-        if (partial) {
-            scan->index.filterExpr = partialFilter.get();
-        }
-
-        QuerySolution plan;
-        plan.setRoot(std::move(scan));
-        CountingEstimator mockEstimator;
-        EstimateMap estimates;
-        CardinalityEstimator estimator{
-            collInfo, &mockEstimator, estimates, QueryCBRCEModeEnum::kSamplingCE, testIFRContext()};
-        const auto result = estimator.estimatePlan(plan);
-        ASSERT_OK(result.getStatus());
-        ASSERT_EQ(result.getValue().toDouble(), partial ? 10 : collCard);
-        const auto& scanEst = estimates.at(plan.root());
-        ASSERT_EQ(scanEst->inCE->toDouble(), result.getValue().toDouble());
-        ASSERT_EQ(mockEstimator.estimateRIDsCallCount, partial ? 1u : 0u);
-        ASSERT_EQ(mockEstimator.estimateKeysScannedCallCount, 0u);
-    }
 }
 
 // Helpers shared by EqualityPrefixHeuristicCETest and EqualityPrefixSamplingCETest.

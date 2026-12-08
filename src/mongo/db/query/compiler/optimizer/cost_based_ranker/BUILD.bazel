@@ -77,8 +77,6 @@ mongo_cc_library(
     ],
     deps = [
         "estimates",
-        "//src/mongo/db/query/compiler/dependency_analysis",
-        "//src/mongo/db/query/compiler/metadata:query_metadata",
         "//src/mongo/db/query/compiler/physical_model/query_solution",
     ],
 )

@@ -38,6 +38,14 @@ public:
         return _sample->docs();
     }
 
+    boost::optional<size_t> getUniqueDocCountForTesting() const {
+        return _uniqueDocCount;
+    }
+
+    void setUniqueDocCountForTesting(size_t count) {
+        _uniqueDocCount = count;
+    }
+
     /**
      * Directly sets the sample data, bypassing query execution. This allows tests to inject
      * specific samples (including duplicate documents that simulate sampling with replacement)
@@ -54,10 +62,8 @@ public:
                                                        sampleTechnique,
                                                        Date_t::now(),
                                                        /*numPagesInFullSample=*/1)
-                               : Sample::makeOnTheFly(std::move(sample),
-                                                      sampleTechnique,
-                                                      /*numChunks=*/boost::none,
-                                                      _spec.topLevelSampleFieldNames);
+                               : Sample::makeOnTheFly(std::move(sample), sampleTechnique);
+        _uniqueDocCount = boost::none;
     }
 
     static bool matches(const OrderedIntervalList& oil, BSONElement val) {

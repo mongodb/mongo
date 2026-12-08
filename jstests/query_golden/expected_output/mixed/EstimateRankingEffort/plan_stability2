@@ -3974,9 +3974,9 @@
     "rows" :      9},
 
 {">>>pipeline": [{"$match":{"$or":[{"$and":[{"field31_list_idx":{"$gte":46},"field19_datetime_idx":{"$ne":"2024-01-22T00:00:00.000Z"}},{"field0_bool_idx":{"$type":"bool"},"field6_mixed_idx":{"$regex":{"$regex":"^j","$options":""}},"field1_datetime_idx":{"$lte":"2024-02-23T00:00:00.000Z"}},{"field23_dict_idx":{"$gte":{"c":1,"b":3}},"field24_mixed_idx":{"$regex":{"$regex":"h","$options":""}},"field22_list_idx":13}]},{"field22_list_idx":{"$ne":68},"field6_mixed_idx":"h"},{"field47_Timestamp":{"$eq":{"$timestamp":{"t":1746533890,"i":0}}},"field42_mixed":{"$lt":true},"field28_datetime_idx":{"$lt":"2024-01-20T00:00:00.000Z"}}],"field7_str_idx":{"$gt":"bO"},"field19_datetime_idx":{"$lt":"2024-01-28T00:00:00.000Z"}}}],
-    "winningPlan": {"stage":"FETCH","filter":true,"inputStage":{"stage":"OR","inputStages":[{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field6_mixed_idx_1","indexBounds":{"field6_mixed_idx":["[\"j\", \"k\")","[/^j/, /^j/]"]}}},{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field7_str_idx_1_field20_Timestamp_idx_-1_field6_mixed_idx_-1","indexBounds":{"field7_str_idx":["(\"bO\", {})"],"field20_Timestamp_idx":["[MaxKey, MinKey]"],"field6_mixed_idx":["[\"h\", \"h\"]"]}}},{"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field28_datetime_idx_1_field23_dict_idx_1","indexBounds":{"field28_datetime_idx":["[new Date(-9223372036854775808), new Date(1705708800000))"],"field23_dict_idx":["[MinKey, MaxKey]"]}}}]}},
-    "keys" :  51644,
-    "docs" :   4800,
+    "winningPlan": {"stage":"FETCH","filter":true,"inputStage":{"stage":"IXSCAN","indexName":"field7_str_idx_1_field20_Timestamp_idx_-1_field6_mixed_idx_-1","indexBounds":{"field7_str_idx":["(\"bO\", {})"],"field20_Timestamp_idx":["[MaxKey, MinKey]"],"field6_mixed_idx":["[MaxKey, MinKey]"]}}},
+    "keys" :  47592,
+    "docs" :  46864,
     "sorts":      0,
     "plans":     11,
     "rows" :     38},
@@ -8262,7 +8262,7 @@
     "rows" :  96224}
 
 ],
-">>>totals": {"pipelines": 1032, "plans": 7958, "keys": 29895105, "docs": 29344693, "sorts": 7647958, "rows": 10011323, "errors":      0},
+">>>totals": {"pipelines": 1032, "plans": 7958, "keys": 29891053, "docs": 29386757, "sorts": 7647958, "rows": 10011323, "errors":      0},
 ">>>parameters": {"featureFlagCostBasedRanker":{"value":true,"fcv_gated":false,"currentlyEnabled":true},"internalQueryPlanRanker":"mixed","internalQueryCBRCEMode":"samplingCE","internalQueryMixedPlanRankingStrategy":"EstimateRankingEffort","samplingMarginOfError":5,"samplingConfidenceInterval":"95","internalQuerySamplingCEMethod":"chunk","internalQuerySamplingBySequentialScan":false,"internalQuerySamplingByStrides":true}}
 
 

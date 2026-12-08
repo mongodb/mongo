@@ -143,31 +143,13 @@ TEST_F(SamplingEstimatorTest, SampleManagerGeneratesChunkSample) {
     ASSERT_TRUE(sample.technique() == SamplingTechniqueEnum::kChunk);
 }
 
-TEST_F(SamplingEstimatorTest, SampleManagerProjectedSampleOwnsFields) {
-    insertDocuments(_kTestNss,
-                    {BSON("_id" << 1 << "a" << 10 << "included" << true << "other" << 1),
-                     BSON("_id" << 2 << "a" << 20 << "other" << 2)});
-    auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
-    MultipleCollectionAccessor colls(std::move(coll));
-    SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          /*customerQueryExpCtx=*/nullptr,
-                          PSAMEQueue::get(getServiceContext()));
-    auto sample = [&] {
-        auto spec = makeSpec(
-            _kTestNss, 10, SamplingCEMethodEnum::kRandom, SamplingSourceEnum::kOnTheFlySample);
-        spec.topLevelSampleFieldNames = {"_id", "a", "included"};
-        return manager.load(operationContext(), colls, spec);
-    }();
-    ASSERT_EQ(sample.topLevelFieldNames(), (StringSet{"_id", "a", "included"}));
-}
-
 TEST_F(SamplingEstimatorTest, SampleManagerMoreChunksThanSampleSize) {
     insertDocuments(_kTestNss, {BSON("_id" << 1), BSON("_id" << 2)});
 
     auto coll = acquireCollectionForSampling(operationContext(), _kTestNss);
     MultipleCollectionAccessor colls(std::move(coll));
     SampleManager manager(PlanYieldPolicy::YieldPolicy::YIELD_AUTO,
-                          /*customerQueryExpCtx=*/nullptr,
+                          nullptr /*customerQueryExpCtx*/,
                           PSAMEQueue::get(getServiceContext()));
     auto sample = manager.load(operationContext(),
                                colls,

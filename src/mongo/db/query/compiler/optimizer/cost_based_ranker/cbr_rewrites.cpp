@@ -286,8 +286,7 @@ std::unique_ptr<MatchExpression> getMatchExpressionFromOIL(const OrderedInterval
 }  // namespace
 
 std::unique_ptr<MatchExpression> getMatchExpressionFromBounds(const IndexBounds& bounds,
-                                                              const MatchExpression* filterExpr,
-                                                              const IndexEntry* index) {
+                                                              const MatchExpression* filterExpr) {
     std::vector<std::unique_ptr<MatchExpression>> expressions;
 
     for (auto& oil : bounds.fields) {
@@ -302,9 +301,6 @@ std::unique_ptr<MatchExpression> getMatchExpressionFromBounds(const IndexBounds&
 
     if (filterExpr) {
         expressions.push_back(filterExpr->clone());
-    }
-    if (index && index->filterExpr) {
-        expressions.push_back(index->filterExpr->clone());
     }
 
     if (expressions.size() == 0) {
