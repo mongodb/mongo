@@ -68,6 +68,7 @@ void CursorManagerMock::openCursorsOnDataShards(
             Status(ErrorCodes::ShardNotFound, "shard not found"));
     }
     throwShardNotFoundExceptionIfRequired();
+    _lastDataShardOpenAtClusterTime = atClusterTime;
     std::for_each(shardIds.begin(), shardIds.end(), [&](const ShardId& shardId) {
         _currentlyTargetedDataShards.insert(shardId);
     });
@@ -170,6 +171,10 @@ bool CursorManagerMock::isInitialized() const {
 
 ResumeToken CursorManagerMock::getResumeToken() const {
     return *_resumeToken;
+}
+
+boost::optional<Timestamp> CursorManagerMock::getLastDataShardOpenAtClusterTime() const {
+    return _lastDataShardOpenAtClusterTime;
 }
 
 bool CursorManagerMock::cursorOpenedOnConfigServer() const {

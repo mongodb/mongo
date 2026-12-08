@@ -89,7 +89,12 @@ NamespacePlacementChangedControlEvent NamespacePlacementChangedControlEvent::cre
         return NamespaceString::kEmpty;
     }();
 
-    return NamespacePlacementChangedControlEvent{clusterTime, nss};
+    return NamespacePlacementChangedControlEvent{
+        clusterTime,
+        nss,
+        event.metadata().hasChangeStreamResumeGapTimestamp()
+            ? boost::optional<Timestamp>{event.metadata().getChangeStreamResumeGapTimestamp()}
+            : boost::none};
 }
 
 DatabaseCreatedControlEvent DatabaseCreatedControlEvent::createFromDocument(const Document& event) {

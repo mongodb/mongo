@@ -13,9 +13,13 @@
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {describe, it, before, after} from "jstests/libs/mochalite.js";
 import {assertCreateCollection} from "jstests/libs/collection_drop_recreate.js";
-import {ChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
+import {ChangeStreamTest, withChangeStreamTest} from "jstests/libs/query/change_stream_util.js";
 import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 import {getDBNameAndCollNameFromFullNamespace} from "jstests/libs/namespace_utils.js";
+import {
+    readShardTargetingDelta,
+    ServerStatusMetrics,
+} from "jstests/libs/query/change_stream_metrics_util.js";
 
 describe("$changeStream", function () {
     const numShards = 2;
@@ -324,6 +328,155 @@ describe("$changeStream", function () {
                 fullDocument: invalidShardDoc,
             };
             assertChangeStreamShouldThrowForV1(testProjection, ErrorCodes.TypeMismatch);
+        });
+    });
+
+    describe("returns projected resume-gap error events without retargeting the stream", function () {
+        // Compares only 'operationType' and the 'error' details of a projected (forged) resume gap:
+        // the forged body is data-shaped, so the other fields of the event are not meaningful.
+        function canonicalizeFakeResumeGap(event) {
+            return {operationType: event.operationType, error: event.error};
+        }
+
+        function isMultiversionOrErrorEventsDisabled() {
+            if (
+                TestData.useRandomBinVersionsWithinReplicaSet ||
+                TestData.mixedBinVersions ||
+                TestData.mongosBinVersion ||
+                !FeatureFlagUtil.isPresentAndEnabled(st.s, "ChangeStreamEmitErrorEvents")
+            ) {
+                return true;
+            }
+            return false;
+        }
+
+        it("for a v2 stream which shows errors as events", function () {
+            if (isMultiversionOrErrorEventsDisabled()) {
+                return;
+            }
+
+            // A fake resume gap whose earliest oplog timestamp predates the placement history. A
+            // stream which retargeted on it would refresh its placement at that time.
+            const fakeResumeGap = {
+                operationType: "error",
+                error: {
+                    source: "resume-gap",
+                    code: ErrorCodes.ChangeStreamHistoryLost,
+                    earliestOplogTimestamp: Timestamp(1, 1),
+                },
+            };
+            const commentID = `${Math.random()}`;
+            const expectedEvents = Array(5).fill(fakeResumeGap);
+
+            withChangeStreamTest(
+                testColl.getDB(),
+                (cst) => {
+                    // A stream which retargeted on the fake gap would fail on 'Timestamp(1, 1)'
+                    // ('earliestOplogTimestamp') predating the placement history. It must instead
+                    // deliver every insert as the user shaped it.
+                    const csCursor = cst.startWatchingChanges({
+                        pipeline: [
+                            {
+                                $changeStream: {
+                                    version: "v2",
+                                    showErrorsAsEvents: true,
+                                    startAtOperationTime,
+                                },
+                            },
+                            {$addFields: fakeResumeGap},
+                        ],
+                        collection: testColl,
+                        aggregateOptions: {comment: commentID},
+                    });
+                    // The pipeline pins 'version: "v2"', and the implicit-v1 override never clobbers
+                    // an explicitly-set version, so the stream must be v2 here. Assert rather than
+                    // silently bail so a future change that downgrades it fails loudly.
+                    assert.eq(csCursor._changeStreamVersion, "v2", "expected a v2 change stream", {
+                        csCursor,
+                    });
+
+                    // The first events read also carry the stream's own initialization (control
+                    // events queued while it was starting up), which themselves consult the
+                    // placement history. Let those settle first.
+                    cst.assertNextChangesEqual({cursor: csCursor, expectedChanges: expectedEvents});
+
+                    // Reading the forged events must not consult the placement history nor change
+                    // the targeter state: the fake gap must not trigger a retarget, only be
+                    // delivered.
+                    for (let i = 0; i < expectedEvents.length; i++) {
+                        assert.commandWorked(testColl.insert({_id: `post-init-${i}`}));
+                    }
+                    const metricsDelta = ServerStatusMetrics.withServerStatusMetrics(
+                        testColl.getDB(),
+                        () =>
+                            cst.assertNextChangesEqual({
+                                cursor: csCursor,
+                                expectedChanges: expectedEvents,
+                            }),
+                    );
+                    const metrics = readShardTargetingDelta(metricsDelta);
+                    assert.eq(metrics.placementHistoryLookup.ok || 0, 0, {metrics});
+                    assert.eq(metrics.placementHistoryLookup.futureClusterTime || 0, 0, {metrics});
+                    assert.eq(metrics.placementHistoryLookup.notAvailable || 0, 0, {metrics});
+                    assert.eq(metrics.targeterScope.collection.dbAbsent || 0, 0, {metrics});
+                    assert.eq(metrics.targeterScope.collection.dbPresent || 0, 0, {metrics});
+                    for (const stateCount of Object.values(metrics.topologyState)) {
+                        assert.eq(stateCount, 0, {metrics});
+                    }
+
+                    // The stream still reads from the single shard which owns the collection.
+                    const openCursors = adminDB
+                        .aggregate([
+                            {$currentOp: {idleCursors: true}},
+                            {$match: {"cursor.originatingCommand.comment": commentID}},
+                            {$group: {_id: "$shard"}},
+                        ])
+                        .toArray();
+                    assert.eq(openCursors.length, 1, {openCursors});
+                },
+                {eventModifier: canonicalizeFakeResumeGap},
+            );
+        });
+
+        it("for a v1 stream which shows errors as events, with a malformed error.source", function () {
+            if (isMultiversionOrErrorEventsDisabled()) {
+                return;
+            }
+
+            // A fake resume gap whose 'error.source' is not a string. Before the v1 topology stage
+            // type-checked the source, a forged non-string source would fail getStringData() and
+            // kill the user's own stream. The source is also forged, so the stream must not retarget
+            // (i.e. reload the shard registry) on it.
+            const fakeResumeGap = {
+                operationType: "error",
+                error: {
+                    source: 42,
+                    code: ErrorCodes.ChangeStreamHistoryLost,
+                },
+            };
+            const expectedEvents = Array(5).fill(fakeResumeGap);
+
+            // The stream delivers all inserts as the user shaped them, without throwing.
+            withChangeStreamTest(
+                testColl.getDB(),
+                (cst) => {
+                    const csCursor = cst.startWatchingChanges({
+                        pipeline: [
+                            {
+                                $changeStream: {
+                                    version: "v1",
+                                    showErrorsAsEvents: true,
+                                    startAtOperationTime,
+                                },
+                            },
+                            {$addFields: fakeResumeGap},
+                        ],
+                        collection: testColl,
+                    });
+                    cst.assertNextChangesEqual({cursor: csCursor, expectedChanges: expectedEvents});
+                },
+                {eventModifier: canonicalizeFakeResumeGap},
+            );
         });
     });
 

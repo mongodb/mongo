@@ -45,6 +45,9 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::getNext(
     if (_shouldRecordEventIdentity) {
         change_stream::clearActiveErrorState(_expCtx);
     }
+    if (!_mergeStage) {
+        _mergeStage = _findMergeStage(source);
+    }
     auto result = _next(source, getHighWaterMarkClusterTime);
     _recordIdentityOrBypass(result);
     return result;
@@ -66,7 +69,7 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_next(
 
     // Positioning: swallow the events up to the resume point, answering failures and an absent
     // token with gap events, until one is forwarded.
-    _acquireUndoMode(source);
+    _acquireUndoMode();
     for (;;) {
         auto input = _tryGetNext(source);
         switch (_classifyPositioningStep(input)) {
@@ -237,6 +240,17 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_tryGetNext(Stage& source) {
         if (!gap) {
             throw;
         }
+        // The gap's boundary is the stream's new position: the events between the pruned resume
+        // point and the boundary are gone, so the merger's high water mark moves to the boundary,
+        // and reading (and any subsequent resume) continues from there instead of from the
+        // cursors' stale positions.
+        if (_mergeStage && gap->metadata().hasChangeStreamResumeGapTimestamp()) {
+            _mergeStage->setHighWaterMark(ResumeToken::makeHighWaterMarkToken(
+                                              gap->metadata().getChangeStreamResumeGapTimestamp(),
+                                              ResumeTokenData::kDefaultTokenVersion)
+                                              .toDocument()
+                                              .toBson());
+        }
         return std::move(*gap);
     } catch (const DBException& ex) {
         // A recoverable failure from below: build the error event, labelled by the source
@@ -251,34 +265,36 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_tryGetNext(Stage& source) {
     }
 }
 
-void ChangeStreamErrorEventsResumeHandler::_acquireUndoMode(Stage& source) {
+void ChangeStreamErrorEventsResumeHandler::_acquireUndoMode() {
     if (_undoModeResolved) {
         return;
     }
     _undoModeResolved = true;
 
     // A high-water-mark start names no event, so it never builds a filtered-token gap.
-    if (_hasSeenResumeToken) {
+    if (_hasSeenResumeToken || !_mergeStage) {
         return;
     }
+    _mergeStage->enableUndoNextMode();
+    _undoModeHeld = true;
+}
 
-    auto* merge = dynamic_cast<MergeCursorsStage*>(&source);
-    if (!merge) {
-        source.forEachSourceStage([&](Stage& stage) {
-            merge = dynamic_cast<MergeCursorsStage*>(&stage);
-            return !merge;
-        });
+MergeCursorsStage* ChangeStreamErrorEventsResumeHandler::_findMergeStage(Stage& source) {
+    if (auto* merge = dynamic_cast<MergeCursorsStage*>(&source)) {
+        return merge;
     }
-    if (merge) {
-        merge->enableUndoNextMode();
-        _mergeStageInUndoMode = merge;
-    }
+    MergeCursorsStage* merge = nullptr;
+    source.forEachSourceStage([&](Stage& stage) {
+        merge = dynamic_cast<MergeCursorsStage*>(&stage);
+        return !merge;
+    });
+    return merge;
 }
 
 void ChangeStreamErrorEventsResumeHandler::_releaseUndoMode() {
-    if (_mergeStageInUndoMode) {
-        _mergeStageInUndoMode->disableUndoNextMode();
-        _mergeStageInUndoMode = nullptr;
+    if (_undoModeHeld) {
+        _mergeStage->disableUndoNextMode();
+        _undoModeHeld = false;
     }
 }
 
@@ -317,8 +333,8 @@ GetNextResult ChangeStreamErrorEventsResumeHandler::_emitFilteredTokenGap(GetNex
     // a client resuming from it does not skip it. The next pull reads the event again. On a single
     // node the post-batch resume token is the gap's own sort key, the client's token. Otherwise
     // the event is held and delivered after the gap, when its identity is recorded again.
-    if (_mergeStageInUndoMode) {
-        _mergeStageInUndoMode->undoNext();
+    if (_undoModeHeld) {
+        _mergeStage->undoNext();
         _releaseUndoMode();
     } else {
         _inputDisplacedByGap = std::move(input);

@@ -112,6 +112,11 @@ std::vector<BSONObj> buildPipelineForConfigServerV2(
     spec.setStartAtOperationTime(atClusterTime);
     spec.setSupportedEvents(
         std::vector<std::string>(controlEventTypes.begin(), controlEventTypes.end()));
+    // Inherit the opt-in, so a config server oplog rollover is reported as a resume gap instead
+    // of failing the stream.
+    if (change_stream::changeStreamShowsErrorsAsEvents(expCtx)) {
+        spec.setShowErrorsAsEvents(true);
+    }
 
     // Create a fresh ExpressionContext for building the pipeline, because some change stream
     // pipeline stages modify the ExpressionContext in their constructors.

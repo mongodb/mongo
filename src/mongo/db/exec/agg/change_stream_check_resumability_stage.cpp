@@ -10,6 +10,7 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/str.h"
 
+#include <algorithm>
 #include <compare>
 #include <string_view>
 
@@ -148,15 +149,20 @@ void ChangeStreamCheckResumabilityStage::_signalResumeGap(
     const auto floor = *pExpCtx->getChangeStreamOplogFloorAfterRollover();
     const auto scanStart = _scanStartTimestamp();
     const bool lookback = isBackfillingScan(pExpCtx);
+    // The floor can sit before the resume point when only the scan's lookback start rolled off:
+    // retargeting at it would replay events the client already saw, so clamp the boundary at the
+    // resume point. The reported skipped range ends there too, so it never runs backwards.
+    const Timestamp boundary = std::max(floor, _tokenFromClient.clusterTime);
     pExpCtx->setPendingChangeStreamResumeGap(change_stream::makeResumeGapEvent(
         _tokenFromClient,
         ErrorCodes::ChangeStreamHistoryLost,
         "resume point predates the earliest available oplog entry",
-        floor /* skippedTo */,
+        boundary /* skippedTo */,
         floor /* earliestOplogTimestamp */,
         scanStart,
         pExpCtx->getMongoProcessInterface()->getShardId(pExpCtx->getOperationContext()),
-        lookback));
+        lookback,
+        boundary /* resumeGapTimestamp: the retargeting boundary */));
     _resumePointAccountedFor = true;
     _inputDisplacedByGap = std::move(displacedInput);
     LOGV2_DEBUG(13732401,

@@ -59,6 +59,9 @@ struct [[MONGO_MOD_PRIVATE]] NamespacePlacementChangedControlEvent {
 
     Timestamp clusterTime;
     NamespaceString nss;
+    // Set only when the event carries a resume gap: the gap hides the placement changes, so
+    // handlers re-derive the placement at this boundary instead of at 'clusterTime'.
+    boost::optional<Timestamp> resumeGapTimestamp;
 };
 
 /**

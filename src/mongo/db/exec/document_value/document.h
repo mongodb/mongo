@@ -111,6 +111,8 @@ public:
         "$timeseriesBucketMinTime"sv;
     static constexpr std::string_view metaFieldTimeseriesBucketMaxTime =
         "$timeseriesBucketMaxTime"sv;
+    static constexpr std::string_view metaFieldChangeStreamResumeGapTimestamp =
+        "$changeStreamResumeGapTimestamp"sv;
     static constexpr std::array kAllMetadataFields = {metaFieldTextScore,
                                                       metaFieldRandVal,
                                                       metaFieldSortKey,
@@ -129,7 +131,8 @@ public:
                                                       metaFieldStream,
                                                       metaFieldChangeStreamControlEvent,
                                                       metaFieldTimeseriesBucketMinTime,
-                                                      metaFieldTimeseriesBucketMaxTime};
+                                                      metaFieldTimeseriesBucketMaxTime,
+                                                      metaFieldChangeStreamResumeGapTimestamp};
 
 private:
     static bool isMetadataFieldName_cold(std::string_view fieldName);

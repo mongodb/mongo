@@ -1880,6 +1880,25 @@ TEST(MetaFields, ToAndFromBson) {
     ASSERT_TRUE(fromBson.metadata().isChangeStreamControlEvent());
 }
 
+TEST(MetaFields, ChangeStreamResumeGapTimestampRoundTripsThroughBson) {
+    const Timestamp ts(12345, 67890);
+
+    MutableDocument docBuilder;
+    docBuilder.metadata().setChangeStreamResumeGapTimestamp(ts);
+    Document doc = docBuilder.freeze();
+
+    BSONObj obj = doc.toBsonWithMetaData();
+    ASSERT_EQ(ts, obj[Document::metaFieldChangeStreamResumeGapTimestamp].timestamp());
+
+    Document fromBson = Document::fromBsonWithMetaData(obj);
+    ASSERT_TRUE(fromBson.metadata().hasChangeStreamResumeGapTimestamp());
+    ASSERT_EQ(ts, fromBson.metadata().getChangeStreamResumeGapTimestamp());
+
+    // A document without the field parses with it unset.
+    Document noGap = Document::fromBsonWithMetaData(BSON("a" << 1));
+    ASSERT_FALSE(noGap.metadata().hasChangeStreamResumeGapTimestamp());
+}
+
 TEST(MetaFields, ChangeStreamControlEventTypeBasics) {
     using Type = DocumentMetadataFields::ChangeStreamControlEventType;
     DocumentMetadataFields metadata;

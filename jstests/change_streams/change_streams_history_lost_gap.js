@@ -19,6 +19,8 @@
  * ]
  */
 import {assertDropAndRecreateCollection} from "jstests/libs/collection_drop_recreate.js";
+import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
+import {isClusterNode} from "jstests/concurrency/fsm_workload_helpers/server_types.js";
 import {after, afterEach, before, describe, it} from "jstests/libs/mochalite.js";
 import {
     isDisagg,
@@ -153,6 +155,15 @@ describe("A change stream which shows errors as events", function () {
                         // An ordinary resume scans from the resume point and is not a lookback.
                         scanStartTimestamp: positionEvent.clusterTime,
                         lookback: false,
+                        // A node of a sharded cluster (e.g. a direct shard connection)
+                        // identifies the shard in the event. A plain replica set has no
+                        // shard, so there is no 'shardId'.
+                        ...(isClusterNode(db)
+                            ? {
+                                  shardId: assert.commandWorked(db.adminCommand({shardingState: 1}))
+                                      .shardName,
+                              }
+                            : {}),
                         skippedClusterTimeRange: {
                             from: positionEvent.clusterTime,
                             to: earliestOplogTimestamp,

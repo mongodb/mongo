@@ -17,9 +17,10 @@ public:
     }
 
     /**
-     * Handles DatabaseCreatedControlEvent by fetching the placement history, closing the cursor on
-     * the configsvr and opening a cursor on the data shard. Tasserts for other control events, as
-     * it violates a design invariant.
+     * Handles NamespacePlacementChangedControlEvent and DatabaseCreatedControlEvent by fetching
+     * the placement history, closing the cursor on the configsvr and opening a cursor on the data
+     * shards. A gap-driven placement change re-derives the placement at the gap's boundary.
+     * Tasserts for other control events, as it violates a design invariant.
      */
     ShardTargeterDecision handleEvent(OperationContext* opCtx,
                                       const ControlEvent& event,
@@ -42,6 +43,29 @@ public:
      */
     virtual std::unique_ptr<ChangeStreamShardTargeterStateEventHandler>
     buildDbPresentStateEventHandler() const = 0;
+
+    /**
+     * Adopts the placement as of 'atClusterTime' after consuming the control event which carried
+     * it: fetches the placement and opens the data shards' cursors after 'atClusterTime'.
+     */
+    ShardTargeterDecision adoptPlacementAfterEventAt(
+        OperationContext* opCtx,
+        Timestamp atClusterTime,
+        ChangeStreamShardTargeterStateEventHandlingContext& ctx,
+        ChangeStreamReaderContext& readerCtx);
+
+private:
+    /**
+     * Fetches the placement as of 'atClusterTime' and adopts it: closes the config server cursor
+     * and opens the data shards' cursors at 'atClusterTime + 1', transitioning to the DbPresent
+     * state. Returns kSwitchToV1 when the placement history is not available; stays DbAbsent when
+     * nothing is placed at that time and 'allowEmptyPlacement' is set.
+     */
+    ShardTargeterDecision adoptPlacement(OperationContext* opCtx,
+                                         Timestamp atClusterTime,
+                                         ChangeStreamShardTargeterStateEventHandlingContext& ctx,
+                                         ChangeStreamReaderContext& readerCtx,
+                                         bool allowEmptyPlacement);
 };
 
 }  // namespace mongo

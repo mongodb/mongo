@@ -101,7 +101,7 @@ DEATH_TEST_F(SpillableDequeTestDeathTest,
              RemovesDocumentsWhenExpired,
              "Requested expired document") {
     _expCtx->setAllowDiskUse(false);
-    auto cache = createSpillableDeque(2000);
+    auto cache = createSpillableDeque(2200);
     buildAndLoadDocumentSet(4, cache.get());
     cache->freeUpTo(0);
     verifyDocsInCache(1, 4, cache.get());
@@ -110,7 +110,7 @@ DEATH_TEST_F(SpillableDequeTestDeathTest,
 
 TEST_F(SpillableDequeTest, ReturnsCorrectDocumentsIfSomeHaveBeenRemovedMemOnly) {
     _expCtx->setAllowDiskUse(false);
-    auto cache = createSpillableDeque(5000);
+    auto cache = createSpillableDeque(5500);
     buildAndLoadDocumentSet(10, cache.get());
     cache->freeUpTo(4);
     verifyDocsInCache(5, 10, cache.get());

@@ -275,6 +275,7 @@ protected:
     void setUp() override {
         CheckResumabilityTranslationTest::setUp();
         setShowErrorsAsEvents(true);
+        getExpCtx()->setChangeStreamOplogFloorAfterRollover(kFloor);
         setShardId(boost::none);
     }
 
@@ -312,7 +313,6 @@ TEST_F(CheckResumabilityGapBuildTest, GapBuildLogsDebugMessage) {
 }
 
 TEST_F(CheckResumabilityGapBuildTest, GapBuildStashesGapAndSignals) {
-    getExpCtx()->setChangeStreamOplogFloorAfterRollover(kFloor);
     auto stage = makeStage();
     _source->push_back(makeEvent("1"));
     _source->push_back(makeEvent("3"));
@@ -334,6 +334,35 @@ TEST_F(CheckResumabilityGapBuildTest, GapBuildStashesGapAndSignals) {
     ASSERT_EQ(error["skippedClusterTimeRange"]["from"].getTimestamp(), makeToken("2").clusterTime);
     ASSERT_EQ(error["skippedClusterTimeRange"]["to"].getTimestamp(), kFloor);
     ASSERT_TRUE(error["shardId"].missing());
+    // The router-side retargeting trusts this metadata over the body fields, which user reshaping
+    // stages could forge.
+    ASSERT_TRUE(gap->metadata().hasChangeStreamResumeGapTimestamp());
+    ASSERT_EQ(gap->metadata().getChangeStreamResumeGapTimestamp(), kFloor);
+}
+
+TEST_F(CheckResumabilityGapBuildTest, GapBuildClampsBoundaryAtResumePoint) {
+    // A lookback scan's start can roll off while the resume point survives: the floor then sits
+    // before the resume token. Retargeting at it would replay events the client already saw, so
+    // the retargeting boundary and the reported skipped range are clamped at the resume point,
+    // while 'earliestOplogTimestamp' still reports the earliest surviving entry.
+    const Timestamp kEarlyFloor{50, 1};
+    ASSERT_LT(kEarlyFloor, makeToken("2").clusterTime);
+    getExpCtx()->setChangeStreamOplogFloorAfterRollover(kEarlyFloor);
+
+    auto stage = makeStage();
+    _source->push_back(makeEvent("1"));
+    _source->push_back(makeEvent("3"));
+
+    ASSERT_EQ(getSignalCode(stage), ErrorCodes::ChangeStreamHistoryLost);
+
+    const auto& gap = getExpCtx()->getPendingChangeStreamResumeGap();
+    ASSERT_TRUE(gap.has_value());
+    const auto error = (*gap)["error"].getDocument();
+    ASSERT_EQ(error["earliestOplogTimestamp"].getTimestamp(), kEarlyFloor);
+    ASSERT_EQ(error["skippedClusterTimeRange"]["from"].getTimestamp(), makeToken("2").clusterTime);
+    ASSERT_EQ(error["skippedClusterTimeRange"]["to"].getTimestamp(), makeToken("2").clusterTime);
+    ASSERT_TRUE(gap->metadata().hasChangeStreamResumeGapTimestamp());
+    ASSERT_EQ(gap->metadata().getChangeStreamResumeGapTimestamp(), makeToken("2").clusterTime);
 }
 
 TEST_F(CheckResumabilityGapBuildTest, GapBuildStashesLookbackFields) {
@@ -357,7 +386,6 @@ TEST_F(CheckResumabilityGapBuildTest, GapBuildStashesLookbackFields) {
 }
 
 TEST_F(CheckResumabilityGapBuildTest, GapBuildOneGapPerStream) {
-    getExpCtx()->setChangeStreamOplogFloorAfterRollover(kFloor);
     auto stage = makeStage();
     _source->push_back(makeEvent("3"));
     _source->push_back(makeEvent("4"));
@@ -372,7 +400,6 @@ TEST_F(CheckResumabilityGapBuildTest, GapBuildOneGapPerStream) {
 }
 
 TEST_F(CheckResumabilityGapBuildTest, GapBuildShardIdOnShard) {
-    getExpCtx()->setChangeStreamOplogFloorAfterRollover(kFloor);
     setShardId(ShardId("shardA"));
     auto stage = makeStage();
     _source->push_back(makeEvent("3"));
@@ -384,7 +411,6 @@ TEST_F(CheckResumabilityGapBuildTest, GapBuildShardIdOnShard) {
 }
 
 TEST_F(CheckResumabilityGapBuildTest, GapBuildNotWhenTokenFound) {
-    getExpCtx()->setChangeStreamOplogFloorAfterRollover(kFloor);
     auto stage = makeStage();
     _source->push_back(makeEvent("2"));
     _source->push_back(makeEvent("3"));
@@ -422,7 +448,6 @@ TEST_F(CheckResumabilityGapBuildTest, GapBuildNotWithoutFloorOrOptIn) {
 }
 
 TEST_F(CheckResumabilityGapBuildTest, GapBuildConvertErrorsStageDeliversGapWithoutError) {
-    getExpCtx()->setChangeStreamOplogFloorAfterRollover(kFloor);
     auto stage = makeStage();
     _source->push_back(makeEvent("3"));
 
@@ -439,7 +464,6 @@ TEST_F(CheckResumabilityGapBuildTest, GapBuildConvertErrorsStageDeliversGapWitho
 }
 
 TEST_F(CheckResumabilityGapBuildTest, GapEofBuildsGapAtEndOfStream) {
-    getExpCtx()->setChangeStreamOplogFloorAfterRollover(kFloor);
     auto stage = makeStage();
     _source->push_back(makeEvent("1"));
 
@@ -807,6 +831,15 @@ private:
  */
 class EnsureResumeTokenPresentTest : public CheckResumabilityGapBuildTest {
 protected:
+    void setUp() override {
+        // The Ensure-stage tests' absence-proof is the surpass or the high-water mark, not the
+        // oplog floor: skip the GapBuild fixture's floor (and its 'showErrorsAsEvents' default is
+        // re-applied here) so the base machine never mints a history-lost gap in these tests.
+        CheckResumabilityTranslationTest::setUp();
+        setShowErrorsAsEvents(true);
+        setShardId(boost::none);
+    }
+
     // Builds an Ensure stage resuming from 'token' over a fresh source, available as '_source'.
     intrusive_ptr<exec::agg::ChangeStreamEnsureResumeTokenPresentStage> makeEnsureStage(
         ResumeTokenData token) {

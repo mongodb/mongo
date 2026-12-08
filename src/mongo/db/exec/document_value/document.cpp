@@ -557,6 +557,13 @@ void DocumentStorage::loadLazyMetadata() const {
                     _metadataFields.setChangeStreamControlEvent(
                         DocumentMetadataFields::ChangeStreamControlEventType::kTopology);
                 }
+            } else if (fieldName == Document::metaFieldChangeStreamResumeGapTimestamp) {
+                uassert(13924601,
+                        str::stream() << "$changeStreamResumeGapTimestamp must be a timestamp, "
+                                         "found "
+                                      << typeName(elem.type()),
+                        elem.type() == BSONType::timestamp);
+                _metadataFields.setChangeStreamResumeGapTimestamp(elem.timestamp());
             }
         }
     }
@@ -717,6 +724,10 @@ void Document::toBsonWithMetaDataOnly(BSONObjBuilder* builder) const {
         builder->append(metaFieldChangeStreamControlEvent,
                         DocumentMetadataFields::serializeChangeStreamControlEventType(
                             metadata().getChangeStreamControlEventType()));
+    }
+    if (metadata().hasChangeStreamResumeGapTimestamp()) {
+        builder->appendTimestamp(metaFieldChangeStreamResumeGapTimestamp,
+                                 metadata().getChangeStreamResumeGapTimestamp().asULL());
     }
 }
 

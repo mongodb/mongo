@@ -82,8 +82,11 @@ private:
     // needs to put the event it displaced back into the merger. Only a stream resuming from an
     // event can need such a gap, and the merger must be in undo mode before it hands that event
     // over, so this runs on the first positioning pull.
-    void _acquireUndoMode(Stage& source);
+    void _acquireUndoMode();
     void _releaseUndoMode();
+
+    // Finds the merger stage below 'source', or returns null when there is none.
+    static MergeCursorsStage* _findMergeStage(Stage& source);
 
     // Builds the gap which reports the client's token as filtered out of the stream, with
     // 'skippedTo' as the end of the skipped range.
@@ -139,9 +142,11 @@ private:
     // Whether '_acquireUndoMode()' has run.
     bool _undoModeResolved = false;
 
-    // The merger stage below the stage on a router, while this handler holds a use of its undo
-    // mode; null otherwise.
-    MergeCursorsStage* _mergeStageInUndoMode = nullptr;
+    // The merger stage below the stage on a router; null until first found.
+    MergeCursorsStage* _mergeStage = nullptr;
+
+    // Whether this handler holds the merger's undo mode (see '_acquireUndoMode()').
+    bool _undoModeHeld = false;
 };
 
 }  // namespace mongo::exec::agg

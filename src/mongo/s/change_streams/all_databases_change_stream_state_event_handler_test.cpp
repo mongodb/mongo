@@ -137,6 +137,30 @@ DEATH_TEST_REGEX_F(
 
 TEST_F(
     AllDatabasesEventHandlerStrictModeFixture,
+    Given_ResumeGapDrivenPlacementChange_When_HandleEventIsCalled_Then_RefreshesTargetedShardsAtBoundary) {
+    // The all-databases targeter targets all shards that have data, so a shard added while the
+    // gap hid the data's movement to it must be picked up: the gap-carrier event's clusterTime is
+    // the gap boundary, and the per-event placement refresh adopts the placement at it,
+    // inclusively.
+    const Timestamp gapBoundary(10, 5);
+    NamespacePlacementChangedControlEvent event{
+        gapBoundary, NamespaceString::createNamespaceString_forTest(""), gapBoundary};
+    std::vector<ShardId> shards = {ShardId("shardA"), ShardId("newShard")};
+    stdx::unordered_set<ShardId> shardSet(shards.begin(), shards.end());
+
+    std::vector<HistoricalPlacementFetcherMock::Response> responses{
+        {gapBoundary, HistoricalPlacement(shards, HistoricalPlacementStatus::OK)}};
+    fetcher().bufferResponses(responses);
+
+    auto result = handler().handleEvent(opCtx(), event, ctx(), readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kContinue);
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls.size(), 1);
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].atClusterTime, gapBoundary + 1);
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].shardSet, shardSet);
+}
+
+TEST_F(
+    AllDatabasesEventHandlerStrictModeFixture,
     Given_DatabaseCreatedControlEventWithShards_When_HandleEventIsCalled_Then_ConfigsvrCursorOpenDataShardCursorsOpened) {
     Timestamp clusterTime(77, 0);
     DatabaseCreatedControlEvent event;

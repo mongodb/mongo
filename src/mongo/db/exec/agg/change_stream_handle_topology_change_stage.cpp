@@ -114,7 +114,56 @@ GetNextResult ChangeStreamHandleTopologyChangeStage::doGetNext() {
         // For shard removal or update, we do nothing.
         childResult = pSource->getNext();
     }
+
+    // A resume-gap error event reports a rolled-over oplog range. Shard additions are normally
+    // detected by the monitoring cursor over 'config.shards' on the config server, which is
+    // unaffected by that rollover; but if the monitor missed an addition (e.g. its own history
+    // was lost), react to the gap by refreshing the set of shards, so the stream reads the shards
+    // registered now. Opted-in streams only, as only they receive resume-gap events.
+    if (childResult.isAdvanced() && isResumeGapEvent(childResult.getDocument()) &&
+        change_stream::changeStreamShowsErrorsAsEvents(getContext())) {
+        refreshShardCursors(
+            childResult.getDocument().metadata().getChangeStreamResumeGapTimestamp());
+    }
     return childResult;
+}
+
+void ChangeStreamHandleTopologyChangeStage::refreshShardCursors(Timestamp earliestOplogTimestamp) {
+    // A resume gap may hide the discovery of shards added while the stream was open. Reload the
+    // shard registry and open cursors on any registered shard which does not have one yet.
+    //
+    // The new cursors must open exactly at 'earliestOplogTimestamp': everything before it is
+    // reported as lost by the gap event, and nothing at it has been read yet, so opening later
+    // would silently skip the event at 'earliestOplogTimestamp', and opening earlier would emit
+    // events older than the gap event's PBRT and break the stream's monotonicity invariant.
+    auto* opCtx = pExpCtx->getOperationContext();
+    Grid::get(opCtx)->shardRegistry()->reload(opCtx);
+
+    for (const auto& shardId : Grid::get(opCtx)->shardRegistry()->getAllShardIds(opCtx)) {
+        if (_mergeCursors->hasShardId(shardId.toString())) {
+            continue;
+        }
+        auto shard = uassertStatusOK(Grid::get(opCtx)->shardRegistry()->getShard(opCtx, shardId));
+        const auto newShardDetectedObj =
+            Document{{DocumentSourceChangeStream::kFullDocumentField,
+                      Document{
+                          {"_id", shardId.toString()},
+                          {"host", shard->getConnString().toString()},
+                      }},
+                     {DocumentSourceChangeStream::kClusterTimeField, earliestOplogTimestamp}};
+        const Timestamp cursorStartTime =
+            std::max(earliestOplogTimestamp, _originalResumeTokenClusterTime);
+        _mergeCursors->addNewShardCursors(
+            establishShardCursorsOnNewShards(newShardDetectedObj, cursorStartTime),
+            ShardTag::kDefault);
+    }
+}
+
+bool ChangeStreamHandleTopologyChangeStage::isResumeGapEvent(const Document& eventDoc) {
+    // Trust only the metadata, never the body: user reshaping stages can rewrite the body but
+    // cannot forge or strip metadata. Only the server-internal stage synthesizing a resume gap
+    // sets this timestamp, so its presence identifies a genuine gap.
+    return eventDoc.metadata().hasChangeStreamResumeGapTimestamp();
 }
 
 void ChangeStreamHandleTopologyChangeStage::addNewShardCursors(
@@ -122,12 +171,22 @@ void ChangeStreamHandleTopologyChangeStage::addNewShardCursors(
     // This stage is only used by v1 change stream readers, which does not close any existing remote
     // cursors. Because cursors are never closed, we can always go with the default shard tag for
     // all cursors.
-    _mergeCursors->addNewShardCursors(establishShardCursorsOnNewShards(newShardDetectedObj),
-                                      ShardTag::kDefault);
+    // The detection event at 'shardAddedTime' was already consumed, so the new cursor starts one
+    // past it. Starting at max() with the original resume token keeps the PBRT from regressing:
+    // without it, opening a stream at a future startAtOperationTime and then adding a shard would
+    // open the new cursor at the shard-added time, causing the PBRT to regress and pre-future
+    // events to leak through.
+    const Timestamp shardAddedTime =
+        newShardDetectedObj[DocumentSourceChangeStream::kClusterTimeField].getTimestamp();
+    const LogicalTime shardAddedLogicalTime{shardAddedTime};
+    const Timestamp cursorStartTime =
+        std::max(shardAddedLogicalTime.addTicks(1).asTimestamp(), _originalResumeTokenClusterTime);
+    _mergeCursors->addNewShardCursors(
+        establishShardCursorsOnNewShards(newShardDetectedObj, cursorStartTime), ShardTag::kDefault);
 }
 
 std::vector<RemoteCursor> ChangeStreamHandleTopologyChangeStage::establishShardCursorsOnNewShards(
-    const Document& newShardDetectedObj) {
+    const Document& newShardDetectedObj, Timestamp cursorStartTime) {
     // Reload the shard registry to see the new shard.
     auto* opCtx = pExpCtx->getOperationContext();
     Grid::get(opCtx)->shardRegistry()->reload(opCtx);
@@ -141,16 +200,9 @@ std::vector<RemoteCursor> ChangeStreamHandleTopologyChangeStage::establishShardC
         return {};
     }
 
-    // Start the new cursor at max of (shardAddedTime + 1) and '_originalResumeTokenClusterTime'.
-    // Without this, opening a stream at a future startAtOperationTime and then adding a shard would
-    // open the new cursor at the shard-added time, causing the PBRT to regress and pre-future
-    // events to leak through.
-    const Timestamp shardAddedTime =
-        newShardDetectedObj[DocumentSourceChangeStream::kClusterTimeField].getTimestamp();
-    const LogicalTime shardAddedLogicalTime{shardAddedTime};
-    const Timestamp shardAddedTimePlusOne = shardAddedLogicalTime.addTicks(1).asTimestamp();
-    const Timestamp cursorStartTime =
-        std::max(shardAddedTimePlusOne, _originalResumeTokenClusterTime);
+    // The caller decides the cursor start time: the shard-added path starts one past the
+    // detection time, whose event was already consumed, and the resume gap path starts at the
+    // gap boundary itself, whose event survived the rollover and must be delivered.
     auto cmdObj = change_stream::topology_helpers::createUpdatedCommandForNewShard(
         pExpCtx,
         cursorStartTime,

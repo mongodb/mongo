@@ -1230,6 +1230,136 @@ void ChangeStreamHandleTopologyChangeV2Stage::_ensureShardTargeter() {
     }
 }
 
+void ChangeStreamHandleTopologyChangeV2Stage::_retargetIfResumeGap(const GetNextResult& input) {
+    // Only streams opted into showErrorsAsEvents ever produce a resume gap, so other streams exit
+    // here.
+    if (!change_stream::changeStreamShowsErrorsAsEvents(pExpCtx) || !input.isAdvanced()) {
+        return;
+    }
+    // Trust only the metadata, never the body: user stages can rewrite the body of a genuine
+    // error event but cannot forge or strip metadata. The resume-gap timestamp is set only by the
+    // server-internal stage synthesizing the gap, so its presence identifies a genuine gap and
+    // its value says where to retarget.
+    const Document& event = input.getDocument();
+    if (!event.metadata().hasChangeStreamResumeGapTimestamp()) {
+        return;
+    }
+    const Timestamp earliestOplogTimestamp = event.metadata().getChangeStreamResumeGapTimestamp();
+
+    // The targeter opens new cursors one past a placement change's cluster time, but the gap
+    // boundary is inclusive (nothing at it has been read yet), so report the gap one tick before
+    // it. Resume-gap events only: real placement changes report their own cluster time.
+    const Timestamp gapEventReportTime = earliestOplogTimestamp - 1;
+    MutableDocument placementChangeEvent;
+    placementChangeEvent[DocumentSourceChangeStream::kOperationTypeField] =
+        Value(DocumentSourceChangeStream::kNamespacePlacementChangedOpType);
+    placementChangeEvent[DocumentSourceChangeStream::kClusterTimeField] = Value(gapEventReportTime);
+    placementChangeEvent[DocumentSourceChangeStream::kNamespaceField] = Value(Document{});
+    placementChangeEvent.metadata().setChangeStreamResumeGapTimestamp(earliestOplogTimestamp);
+    _handlePlacementChange(
+        placementChangeEvent.freeze(), earliestOplogTimestamp, "handleEvent (resume gap)");
+}
+
+boost::optional<GetNextResult> ChangeStreamHandleTopologyChangeV2Stage::_handlePlacementChange(
+    const Document& event,
+    boost::optional<Timestamp> placementChangeTime,
+    std::string_view context) {
+    // Shard targeter should always be already present here in non-testing mode, but it may be
+    // missing when unit testing the individual states.
+    _ensureShardTargeter();
+
+    ON_BLOCK_EXIT([&]() {
+        // Turn on undo buffering in the results merger if we are entering the degraded fetching
+        // state.
+        if (_state == State::kFetchingDegradedGettingChangeEvent) {
+            _params->cursorManager->enableUndoNextMode();
+        }
+    });
+
+    V2StageReaderContext readerContext(getContext(),
+                                       getContext()->getOperationContext(),
+                                       *_params->cursorManager,
+                                       /*degradedMode=*/false);
+
+    auto shardTargeterDecision =
+        _shardTargeter->handleEvent(getContext()->getOperationContext(), event, readerContext);
+
+    _logShardTargeterDecision(context, shardTargeterDecision, event);
+
+    switch (shardTargeterDecision) {
+        case ShardTargeterDecision::kContinue:
+            // Opens and closes the cursors as requested in the reader context. In strict mode any
+            // exception bubbles up and we go into the kFinal state. Otherwise, if we catch a
+            // 'ShardNotFound' exception, we go into degraded mode.
+            try {
+                readerContext.executeCursorRequests();
+            } catch (const ExceptionFor<ErrorCodes::ShardNotFound>& ex) {
+                if (_params->changeStream.getReadMode() == ChangeStreamReadMode::kStrict) {
+                    throw;
+                }
+                const Timestamp changeTime = placementChangeTime.value_or_eval(
+                    [&] { return extractTimestampFromDocument(event); });
+                if (!_params->cursorManager->isCursorOnConfigServerOpen() &&
+                    _params->cursorManager->getCurrentlyTargetedDataShards().empty()) {
+                    // No cursor is open, so we cannot proceed with fetching from the $mergeCursors
+                    // stage. Instead, start a new segment at the placement change to open the
+                    // required cursors from this point onwards.
+                    _segmentStartTimestamp = changeTime;
+                    LOGV2_DEBUG(12013811,
+                                3,
+                                STAGE_LOG_PREFIX
+                                "Encountered 'ShardNotFound' error and not having any cursors "
+                                "open. Adjusting start timestamp for "
+                                "segment and transitioning to starting new segment",
+                                "state"_attr = stateToString(_state),
+                                "error"_attr = redact(ex.toStatus()),
+                                "startTimestamp"_attr = _segmentStartTimestamp.value(),
+                                "isCursorOnConfigServerOpen"_attr =
+                                    _params->cursorManager->isCursorOnConfigServerOpen(),
+                                "currentlyTargetedDataShards"_attr =
+                                    _params->cursorManager->getCurrentlyTargetedDataShards(),
+                                "changeStream"_attr = _params->changeStream,
+                                "resumeTokenClusterTime"_attr = _params->resumeToken.clusterTime);
+                    _setState(State::kFetchingStartingChangeStreamSegment);
+                } else {
+                    // Adjust end timestamp of the current segment and transition to degraded mode.
+                    // Nothing at a resume gap's 'placementChangeTime' has been read yet.
+                    _segmentEndTimestamp =
+                        placementChangeTime ? *placementChangeTime : changeTime + 1;
+
+                    // This segment is now bounded, so shard promises may point beyond its end. Do
+                    // not let them advance the client-visible high water mark.
+                    _params->cursorManager->setPromisedSortKeyHighWaterMarkAdvancement(false);
+
+                    LOGV2_DEBUG(10657543,
+                                3,
+                                STAGE_LOG_PREFIX
+                                "Encountered 'ShardNotFound' error. Adjusting end timestamp for "
+                                "segment and transitioning to degraded mode",
+                                "state"_attr = stateToString(_state),
+                                "error"_attr = redact(ex.toStatus()),
+                                "endTimestamp"_attr = _segmentEndTimestamp.value(),
+                                "isCursorOnConfigServerOpen"_attr =
+                                    _params->cursorManager->isCursorOnConfigServerOpen(),
+                                "currentlyTargetedDataShards"_attr =
+                                    _params->cursorManager->getCurrentlyTargetedDataShards(),
+                                "changeStream"_attr = _params->changeStream,
+                                "resumeTokenClusterTime"_attr = _params->resumeToken.clusterTime);
+
+                    _setState(State::kFetchingDegradedGettingChangeEvent);
+                }
+                // Note: a control event is consumed here and will not be processed again. A
+                // resume-gap event is still returned by the caller.
+            }
+            return boost::none;
+        case ShardTargeterDecision::kSwitchToV1:
+            _setState(State::kDowngrading);
+            return DocumentSource::GetNextResult::makeEOF();
+    }
+
+    MONGO_UNREACHABLE_TASSERT(10657520);
+}
+
 void ChangeStreamHandleTopologyChangeV2Stage::_logShardTargeterDecision(
     std::string_view context, ShardTargeterDecision targeterDecision) const {
     LOGV2_DEBUG(10657549,
@@ -1461,7 +1591,9 @@ ChangeStreamHandleTopologyChangeV2Stage::_handleStateFetchingGettingChangeEvent(
 
     auto input = pSource->getNext();
     if (!input.isAdvancedControlDocument()) {
-        // Intentionally no state change here.
+        // Intentionally no state change here, unless a resume gap requires refreshing the targeted
+        // shards. The event is returned either way.
+        _retargetIfResumeGap(input);
         return input;
     }
 
@@ -1472,33 +1604,7 @@ ChangeStreamHandleTopologyChangeV2Stage::_handleStateFetchingGettingChangeEvent(
     }
 
     // Topology control document found.
-
-    // Shard targeter should always be already present here in non-testing mode, but it may be
-    // missing when unit testing the individual states.
-    _ensureShardTargeter();
-
-    V2StageReaderContext readerContext(getContext(),
-                                       getContext()->getOperationContext(),
-                                       *_params->cursorManager,
-                                       /*degradedMode=*/false);
-
-    auto shardTargeterDecision = _shardTargeter->handleEvent(
-        getContext()->getOperationContext(), input.getDocument(), readerContext);
-
-    _logShardTargeterDecision("handleEvent", shardTargeterDecision, input.getDocument());
-
-    switch (shardTargeterDecision) {
-        case ShardTargeterDecision::kContinue:
-            // Opens and closes the cursors as requested in the reader context. If this throws, the
-            // exception bubbles up and we go into the kFinal state.
-            readerContext.executeCursorRequests();
-            return boost::none;
-        case ShardTargeterDecision::kSwitchToV1:
-            _setState(State::kDowngrading);
-            return DocumentSource::GetNextResult::makeEOF();
-    }
-
-    MONGO_UNREACHABLE_TASSERT(10657514);
+    return _handlePlacementChange(input.getDocument(), boost::none, "handleEvent");
 }
 
 boost::optional<DocumentSource::GetNextResult>
@@ -1619,7 +1725,9 @@ ChangeStreamHandleTopologyChangeV2Stage::_handleStateFetchingNormalGettingChange
 
     auto input = pSource->getNext();
     if (!input.isAdvancedControlDocument()) {
-        // Intentionally no state change here.
+        // Intentionally no state change here, unless a resume gap requires refreshing the targeted
+        // shards. The event is returned either way.
+        _retargetIfResumeGap(input);
         return input;
     }
 
@@ -1630,93 +1738,8 @@ ChangeStreamHandleTopologyChangeV2Stage::_handleStateFetchingNormalGettingChange
     }
 
     // Topology control document found.
-
-    // Shard targeter should always be already present here in non-testing mode, but it may be
-    // missing when unit testing the individual states.
-    _ensureShardTargeter();
-
-    ON_BLOCK_EXIT([&]() {
-        // Turn on undo buffering in the results merger if we are entering the degraded fetching
-        // state.
-        if (_state == State::kFetchingDegradedGettingChangeEvent) {
-            _params->cursorManager->enableUndoNextMode();
-        }
-    });
-
-    V2StageReaderContext readerContext(getContext(),
-                                       getContext()->getOperationContext(),
-                                       *_params->cursorManager,
-                                       /*degradedMode=*/false);
-
-    auto shardTargeterDecision = _shardTargeter->handleEvent(
-        getContext()->getOperationContext(), input.getDocument(), readerContext);
-
-    _logShardTargeterDecision(
-        "Handle event (fetching normal)", shardTargeterDecision, input.getDocument());
-
-    switch (shardTargeterDecision) {
-        case ShardTargeterDecision::kContinue:
-            // Opens and closes the cursors as requested in the reader context. If we catch a
-            // 'ShardNotFound' exception, we go into degraded mode.
-            try {
-                readerContext.executeCursorRequests();
-            } catch (const ExceptionFor<ErrorCodes::ShardNotFound>& ex) {
-                if (!_params->cursorManager->isCursorOnConfigServerOpen() &&
-                    _params->cursorManager->getCurrentlyTargetedDataShards().empty()) {
-                    // No cursor is open, so we cannot proceed with fetching from the $mergeCursors
-                    // stage. Instead, start a new segment at the current event's timestamp to open
-                    // the required cursors from this point onwards.
-                    _segmentStartTimestamp = extractTimestampFromDocument(input.getDocument());
-                    LOGV2_DEBUG(12013811,
-                                3,
-                                STAGE_LOG_PREFIX
-                                "Encountered 'ShardNotFound' error and not having any cursors "
-                                "open. Adjusting start timestamp for "
-                                "segment and transitioning to starting new segment",
-                                "state"_attr = stateToString(_state),
-                                "error"_attr = redact(ex.toStatus()),
-                                "startTimestamp"_attr = _segmentStartTimestamp.value(),
-                                "isCursorOnConfigServerOpen"_attr =
-                                    _params->cursorManager->isCursorOnConfigServerOpen(),
-                                "currentlyTargetedDataShards"_attr =
-                                    _params->cursorManager->getCurrentlyTargetedDataShards(),
-                                "changeStream"_attr = _params->changeStream,
-                                "resumeTokenClusterTime"_attr = _params->resumeToken.clusterTime);
-                    _setState(State::kFetchingStartingChangeStreamSegment);
-                } else {
-                    // Adjust end timestamp of the current segment and transition to degraded mode.
-                    _segmentEndTimestamp = extractTimestampFromDocument(input.getDocument()) + 1;
-
-                    // This segment is now bounded, so shard promises may point beyond its end. Do
-                    // not let them advance the client-visible high water mark.
-                    _params->cursorManager->setPromisedSortKeyHighWaterMarkAdvancement(false);
-
-                    LOGV2_DEBUG(10657543,
-                                3,
-                                STAGE_LOG_PREFIX
-                                "Encountered 'ShardNotFound' error. Adjusting end timestamp for "
-                                "segment and transitioning to degraded mode",
-                                "state"_attr = stateToString(_state),
-                                "error"_attr = redact(ex.toStatus()),
-                                "endTimestamp"_attr = _segmentEndTimestamp.value(),
-                                "isCursorOnConfigServerOpen"_attr =
-                                    _params->cursorManager->isCursorOnConfigServerOpen(),
-                                "currentlyTargetedDataShards"_attr =
-                                    _params->cursorManager->getCurrentlyTargetedDataShards(),
-                                "changeStream"_attr = _params->changeStream,
-                                "resumeTokenClusterTime"_attr = _params->resumeToken.clusterTime);
-
-                    _setState(State::kFetchingDegradedGettingChangeEvent);
-                }
-                // Note: the current control event is lost here and will not be processed again.
-            }
-            return boost::none;
-        case ShardTargeterDecision::kSwitchToV1:
-            _setState(State::kDowngrading);
-            return DocumentSource::GetNextResult::makeEOF();
-    }
-
-    MONGO_UNREACHABLE_TASSERT(10657520);
+    return _handlePlacementChange(
+        input.getDocument(), boost::none, "Handle event (fetching normal)");
 }
 
 boost::optional<DocumentSource::GetNextResult>

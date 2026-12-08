@@ -118,6 +118,9 @@ public:
     // 'openCursorOnConfigServer()'.
     bool opensDataShardsInSameBatchOnConfigServerOpen() const;
 
+    // The 'atClusterTime' of the last call to 'openCursorsOnDataShards()'.
+    boost::optional<Timestamp> getLastDataShardOpenAtClusterTime() const;
+
     // Mirrors the real cursor manager's 'openedConfigServerCursor' state: true while the stream has
     // no initial data shard set because the config server cursor is its only cursor set. Set when
     // the config server cursor opens without data shard cursors in the same batch, and never
@@ -148,6 +151,9 @@ private:
     // If set, this many attempts to open a config server cursor will throw a 'RetryChangeStream'
     // exception.
     int _throwRetryChangeStreamExceptions = 0;
+
+    // The 'atClusterTime' of the last call to 'openCursorsOnDataShards()'.
+    boost::optional<Timestamp> _lastDataShardOpenAtClusterTime;
 
     // Will be set to true if a request was made to open a cursor on the config server.
     bool _cursorOpenedOnConfigServer = false;

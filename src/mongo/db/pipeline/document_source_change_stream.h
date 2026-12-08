@@ -246,6 +246,8 @@ public:
     static constexpr std::string_view kErrorMessageField{"message"};
     // Shard that reported the failure; set only on sharded clusters.
     static constexpr std::string_view kShardIdField{"shardId"};
+    // Earliest oplog entry still available where a resume gap was detected.
+    static constexpr std::string_view kEarliestOplogTimestampField{"earliestOplogTimestamp"};
 
     // Throws QueryFeatureNotAllowed if 'spec' opts into 'showErrorsAsEvents' while the feature
     // flag is disabled at the current FCV. Checked where the user's $changeStream is parsed and

@@ -305,6 +305,22 @@ export function assertChangeStreamEventEq(actualEvent, expectedEvent, eventModif
 }
 
 /**
+ * Helper to check that the given change events match the expected ones, in order. Throws assertion
+ * failure if they do not.
+ */
+export function assertChangeStreamEventsEq(actualChanges, expectedChanges, eventModifier) {
+    assert.eq(
+        actualChanges.length,
+        expectedChanges.length,
+        `Expected ${expectedChanges.length} change events, got ${actualChanges.length}`,
+        {actualChanges, expectedChanges},
+    );
+    for (let i = 0; i < expectedChanges.length; i++) {
+        assertChangeStreamEventEq(actualChanges[i], expectedChanges[i], eventModifier);
+    }
+}
+
+/**
  * Asserts that 'actualChanges' and 'expectedChanges' contain the same change events, in any order.
  *
  * This is a multiset comparison: each actual event must match a distinct expected event (per
@@ -571,6 +587,33 @@ export function rollOplogPast(primary, coll, ts, timeoutMS = 10 * 60 * 1000) {
         "Timeout waiting for oplog to roll over on primary",
         timeoutMS,
     );
+}
+
+/**
+ * Time-based oplog retention would prevent 'rollOplogPast()' from converging (disaggregated
+ * storage retains 24h of oplog by default). This lowers the retention of 'primary' to a
+ * negligible value when needed and returns a zero-argument function restoring the original
+ * retention; call it once the test is done rolling the oplog. Works on both regular and
+ * disaggregated storage: it lowers the retention whenever any is configured, regardless of the
+ * storage flavor.
+ */
+export function lowerOplogRetentionForRollover(primary) {
+    const res = assert.commandWorked(primary.adminCommand({serverStatus: 1}));
+    const originalRetentionHours = res.oplogTruncation?.oplogMinRetentionHours ?? 0;
+    if (originalRetentionHours === 0) {
+        return () => {};
+    }
+    assert.commandWorked(
+        primary.adminCommand({replSetResizeOplog: 1, minRetentionHours: 0.000001}),
+    );
+    return function () {
+        assert.commandWorked(
+            primary.adminCommand({
+                replSetResizeOplog: 1,
+                minRetentionHours: originalRetentionHours,
+            }),
+        );
+    };
 }
 
 export function isResumableChangeStreamError(error) {
@@ -1709,8 +1752,8 @@ export function ChangeStreamTest(_db, options) {
     };
 }
 
-export function withChangeStreamTest(db, fn) {
-    const cst = new ChangeStreamTest(db);
+export function withChangeStreamTest(db, fn, options) {
+    const cst = new ChangeStreamTest(db, options);
     try {
         return fn(cst);
     } finally {

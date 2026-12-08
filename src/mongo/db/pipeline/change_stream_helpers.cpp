@@ -277,7 +277,8 @@ Document makeResumeGapEvent(const ResumeTokenData& requested,
                             boost::optional<Timestamp> earliestOplogTimestamp,
                             boost::optional<Timestamp> scanStartTimestamp,
                             boost::optional<ShardId> shardId,
-                            boost::optional<bool> lookback) {
+                            boost::optional<bool> lookback,
+                            boost::optional<Timestamp> resumeGapTimestamp) {
     const Value token(ResumeToken(requested).toDocument());
 
     MutableDocument errorDoc;
@@ -311,6 +312,13 @@ Document makeResumeGapEvent(const ResumeTokenData& requested,
 
     constexpr bool isSingleElementKey = true;
     event.metadata().setSortKey(token, isSingleElementKey);
+    // The resume-gap retargeting trusts only this forge-proof metadata: user stages can rewrite
+    // the event's body but not its metadata, so its presence identifies a server-synthesized
+    // resume gap whose boundary drives the retargeting. Only callers whose gap event should
+    // trigger the retargeting set it.
+    if (resumeGapTimestamp) {
+        event.metadata().setChangeStreamResumeGapTimestamp(*resumeGapTimestamp);
+    }
     return event.freeze();
 }
 

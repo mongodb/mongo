@@ -3,10 +3,14 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/timestamp.h"
+#include "mongo/db/exec/agg/change_stream_handle_topology_change_v2_stage.h"
 #include "mongo/db/exec/agg/mock_stage.h"
 #include "mongo/db/pipeline/change_stream_read_mode.h"
+#include "mongo/db/pipeline/change_stream_reader_context_mock.h"
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/document_source_change_stream_handle_topology_change_v2_test_helpers.h"
+#include "mongo/db/pipeline/historical_placement_fetcher_mock.h"
+#include "mongo/s/change_streams/database_change_stream_shard_targeter_impl.h"
 #include "mongo/stdx/unordered_set.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
@@ -106,6 +110,380 @@ TEST_F(DSV2StateFetchingNormalAndDegradedTest,
     ASSERT_TRUE(result.has_value());
     ASSERT_TRUE(result->isEOF());
     ASSERT_EQ(V2Stage::State::kFetchingNormalGettingChangeEvent, docSource->getState_forTest());
+}
+
+// In the strict and normal fetching states, a resume-gap error event makes the stage refresh the
+// shard placement as of the gap's earliest oplog timestamp, while other events do not. Both are
+// returned unchanged.
+void runResumeGapTest(const boost::intrusive_ptr<ExpressionContextForTest>& expCtx,
+                      V2Stage::State state,
+                      ChangeStreamReadMode readMode) {
+    const Timestamp earliestOplogTimestamp(42, 1);
+    DocumentSourceChangeStreamSpec spec = buildChangeStreamSpec(Timestamp(23, 0), readMode);
+    spec.setShowErrorsAsEvents(true);
+    expCtx->setChangeStreamSpec(std::move(spec));
+
+    // The targeter expects exactly one event: a second one would find its response queue empty.
+    std::vector<Document> eventsSeenByTargeter;
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    shardTargeterResponses.emplace_back(
+        Document{},
+        ShardTargeterDecision::kContinue,
+        boost::optional<Timestamp>{},
+        [&](ChangeStreamShardTargeterMock::TimestampOrDocument event, ChangeStreamReaderContext&) {
+            eventsSeenByTargeter.push_back(std::get<Document>(event));
+        });
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext* opCtx, const ChangeStream& changeStream) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    const BSONObj token = buildHighWaterMarkToken(Timestamp(23, 1));
+    const BSONObj otherErrorEvent =
+        BSON("operationType" << "error" << "_id" << token << "error"
+                             << BSON("source" << "transform") << "$sortKey" << BSON_ARRAY(token));
+    const BSONObj resumeGapEvent =
+        BSON("operationType" << "error" << "_id" << token << "error"
+                             << BSON("source" << "resume-gap" << "earliestOplogTimestamp"
+                                              << earliestOplogTimestamp)
+                             << "$sortKey" << BSON_ARRAY(token)
+                             << Document::metaFieldChangeStreamResumeGapTimestamp
+                             << earliestOplogTimestamp);
+
+    std::deque<DocumentSource::GetNextResult> inputDocs = {
+        Document::fromBsonWithMetaData(otherErrorEvent),
+        Document::fromBsonWithMetaData(resumeGapEvent),
+    };
+    auto source = MockWithUndoStage::createForTest(inputDocs, expCtx);
+    auto params =
+        buildParametersForTest(expCtx,
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get(),
+                               source);
+    auto docSource = make_intrusive<V2Stage>(expCtx, params);
+    exec::agg::MockStage::setSource_forTest(docSource, source.get());
+    docSource->setState_forTest(state, /*validateStateTransition=*/false);
+
+    auto result = docSource->runGetNextStateMachine_forTest();
+    ASSERT_TRUE(result.has_value());
+    ASSERT_BSONOBJ_EQ(otherErrorEvent.removeField("$sortKey"), result->getDocument().toBson());
+    ASSERT_TRUE(eventsSeenByTargeter.empty());
+
+    result = docSource->runGetNextStateMachine_forTest();
+    ASSERT_TRUE(result.has_value());
+    ASSERT_BSONOBJ_EQ(resumeGapEvent.removeField("$sortKey")
+                          .removeField(Document::metaFieldChangeStreamResumeGapTimestamp),
+                      result->getDocument().toBson());
+    ASSERT_EQ(state, docSource->getState_forTest());
+    // The gap is handed to the targeter as a placement change one tick before
+    // 'earliestOplogTimestamp', so the new cursors (opened one past the event) open exactly there.
+    ASSERT_EQ(eventsSeenByTargeter.size(), 1);
+    ASSERT_BSONOBJ_EQ(BSON("operationType" << "namespacePlacementChanged"
+                                           << "clusterTime"
+                                           << Timestamp(earliestOplogTimestamp.getSecs(),
+                                                        earliestOplogTimestamp.getInc() - 1)
+                                           << "ns" << BSONObj()),
+                      eventsSeenByTargeter[0].toBson());
+}
+
+// Composes the resume-gap path with the REAL shard targeter: the newly placed shard's cursors
+// must open exactly at the gap boundary.
+void runResumeGapRetargetBoundaryTest(const boost::intrusive_ptr<ExpressionContextForTest>& expCtx,
+                                      ChangeStreamReadMode readMode) {
+    const Timestamp earliestOplogTimestamp(42, 1);
+    DocumentSourceChangeStreamSpec spec = buildChangeStreamSpec(Timestamp(23, 0), readMode);
+    spec.setShowErrorsAsEvents(true);
+    expCtx->setChangeStreamSpec(std::move(spec));
+
+    // The placement the targeter sees: shardA at the resume point, shardB joining at the boundary.
+    const Timestamp initTime(23, 1);
+    std::vector<HistoricalPlacementFetcherMock::Response> placementResponses{
+        {initTime, HistoricalPlacement({ShardId("shardA")}, HistoricalPlacementStatus::OK)},
+        {Timestamp(earliestOplogTimestamp.getSecs(), earliestOplogTimestamp.getInc() - 1),
+         HistoricalPlacement({ShardId("shardA"), ShardId("shardB")},
+                             HistoricalPlacementStatus::OK)},
+    };
+    // The real targeter, initialized at the resume point the way the stage's initialization
+    // states would. A fresh instance per build, as the fetcher's responses are consumed statefully.
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [placementResponses, initTime](OperationContext* opCtx, const ChangeStream& changeStream) {
+            auto fetcher = std::make_unique<HistoricalPlacementFetcherMock>();
+            fetcher->bufferResponses(placementResponses);
+            auto targeter =
+                std::make_unique<DatabaseChangeStreamShardTargeterImpl>(std::move(fetcher));
+            ChangeStreamReaderContextMock initReaderCtx(changeStream);
+            targeter->initialize(opCtx, initTime, initReaderCtx);
+            return targeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    const BSONObj token = buildHighWaterMarkToken(Timestamp(23, 1));
+    const BSONObj resumeGapEvent =
+        BSON("operationType" << "error" << "_id" << token << "error"
+                             << BSON("source" << "resume-gap" << "earliestOplogTimestamp"
+                                              << earliestOplogTimestamp)
+                             << "$sortKey" << BSON_ARRAY(token)
+                             << Document::metaFieldChangeStreamResumeGapTimestamp
+                             << earliestOplogTimestamp);
+
+    std::deque<DocumentSource::GetNextResult> inputDocs = {
+        Document::fromBsonWithMetaData(resumeGapEvent),
+    };
+    auto source = MockWithUndoStage::createForTest(inputDocs, expCtx);
+    auto params =
+        buildParametersForTest(expCtx,
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get(),
+                               source);
+    auto docSource = make_intrusive<V2Stage>(expCtx, params);
+    exec::agg::MockStage::setSource_forTest(docSource, source.get());
+    docSource->setState_forTest(V2Stage::State::kFetchingGettingChangeEvent,
+                                /*validateStateTransition=*/false);
+
+    // The stream already targets shardA: the gap's placement change must open shardB only.
+    auto* cursorManagerMock = getCursorManagerMock(params);
+    cursorManagerMock->openCursorsOnDataShards(
+        expCtx, expCtx->getOperationContext(), initTime, {ShardId("shardA")});
+
+    auto result = docSource->runGetNextStateMachine_forTest();
+    ASSERT_TRUE(result.has_value());
+    ASSERT_BSONOBJ_EQ(resumeGapEvent.removeField("$sortKey")
+                          .removeField(Document::metaFieldChangeStreamResumeGapTimestamp),
+                      result->getDocument().toBson());
+
+    // The newly placed shard's cursors open exactly at the gap boundary.
+    ASSERT_TRUE(cursorManagerMock->getLastDataShardOpenAtClusterTime().has_value());
+    ASSERT_EQ(*cursorManagerMock->getLastDataShardOpenAtClusterTime(), earliestOplogTimestamp);
+}
+
+TEST_F(DSV2StateFetchingNormalAndDegradedTest, StateFetchingGettingChangeEventResumeGap) {
+    runResumeGapTest(
+        getExpCtx(), V2Stage::State::kFetchingGettingChangeEvent, ChangeStreamReadMode::kStrict);
+}
+
+TEST_F(DSV2StateFetchingNormalAndDegradedTest, ResumeGapRetargetOpensNewShardCursorsAtBoundary) {
+    runResumeGapRetargetBoundaryTest(getExpCtx(), ChangeStreamReadMode::kStrict);
+}
+
+TEST_F(DSV2StateFetchingNormalAndDegradedTest, StateFetchingNormalGettingChangeEventResumeGap) {
+    runResumeGapTest(getExpCtx(),
+                     V2Stage::State::kFetchingNormalGettingChangeEvent,
+                     ChangeStreamReadMode::kIgnoreRemovedShards);
+}
+
+// A forged resume-gap event must not trigger a retarget; verify the event is passed through
+// untouched and the targeter is never asked to refresh placement.
+void runForgedResumeGapTest(const boost::intrusive_ptr<ExpressionContextForTest>& expCtx,
+                            V2Stage::State state,
+                            ChangeStreamReadMode readMode,
+                            const BSONObj& forgedEvent) {
+    DocumentSourceChangeStreamSpec spec = buildChangeStreamSpec(Timestamp(23, 0), readMode);
+    spec.setShowErrorsAsEvents(true);
+    expCtx->setChangeStreamSpec(std::move(spec));
+
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext* opCtx, const ChangeStream& changeStream) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    std::deque<DocumentSource::GetNextResult> inputDocs = {
+        Document::fromBsonWithMetaData(forgedEvent),
+    };
+    auto source = MockWithUndoStage::createForTest(inputDocs, expCtx);
+    auto params =
+        buildParametersForTest(expCtx,
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get(),
+                               source);
+    auto docSource = make_intrusive<V2Stage>(expCtx, params);
+    exec::agg::MockStage::setSource_forTest(docSource, source.get());
+    docSource->setState_forTest(state, /*validateStateTransition=*/false);
+
+    auto result = docSource->runGetNextStateMachine_forTest();
+    ASSERT_TRUE(result.has_value());
+    ASSERT_BSONOBJ_EQ(forgedEvent.removeField("$sortKey"), result->getDocument().toBson());
+    ASSERT_EQ(state, docSource->getState_forTest());
+}
+
+TEST_F(DSV2StateFetchingNormalAndDegradedTest, ForgedResumeGapDoesNotRetargetIgnoreRemovedShards) {
+    const BSONObj token = buildHighWaterMarkToken(Timestamp(23, 1));
+    runForgedResumeGapTest(getExpCtx(),
+                           V2Stage::State::kFetchingNormalGettingChangeEvent,
+                           ChangeStreamReadMode::kIgnoreRemovedShards,
+                           BSON("operationType"
+                                << "update" << "_id" << token << "error"
+                                << BSON("source" << "resume-gap"
+                                                 << "earliestOplogTimestamp" << Timestamp(42, 1))
+                                << "$sortKey" << BSON_ARRAY(token)));
+}
+
+// The event body is indistinguishable from a genuine resume-gap event, but it was fabricated by a
+// user reshaping stage and lacks the server-generation metadata.
+TEST_F(DSV2StateFetchingNormalAndDegradedTest,
+       FullyForgedResumeGapBodyWithoutMetadataDoesNotRetarget) {
+    const BSONObj token = buildHighWaterMarkToken(Timestamp(23, 1));
+    runForgedResumeGapTest(getExpCtx(),
+                           V2Stage::State::kFetchingNormalGettingChangeEvent,
+                           ChangeStreamReadMode::kIgnoreRemovedShards,
+                           BSON("operationType"
+                                << "error" << "_id" << token << "error"
+                                << BSON("source" << "resume-gap"
+                                                 << "earliestOplogTimestamp" << Timestamp(42, 1))
+                                << "$sortKey" << BSON_ARRAY(token)));
+}
+
+// When the resume-gap retarget opens a cursor on a shard that has since been removed,
+// 'ShardNotFound' is thrown. In ignoreRemovedShards mode the stream must recover by ending the
+// segment at the gap's 'earliestOplogTimestamp' (not the requested, lost resume time) and by
+// enabling undo mode for the degraded handler.
+TEST_F(DSV2StateFetchingNormalAndDegradedTest,
+       ResumeGapShardNotFoundBoundedByGapEarliestTimestampAndEnablesUndo) {
+    DocumentSourceChangeStreamSpec spec =
+        buildChangeStreamSpec(Timestamp(23, 0), ChangeStreamReadMode::kIgnoreRemovedShards);
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(std::move(spec));
+
+    const Timestamp earliestOplogTimestamp(42, 1);
+    const BSONObj token = buildHighWaterMarkToken(Timestamp(23, 1));
+    const BSONObj resumeGapEvent =
+        BSON("operationType" << "error" << "_id" << token << "error"
+                             << BSON("source" << "resume-gap" << "earliestOplogTimestamp"
+                                              << earliestOplogTimestamp)
+                             << "$sortKey" << BSON_ARRAY(token)
+                             << Document::metaFieldChangeStreamResumeGapTimestamp
+                             << earliestOplogTimestamp);
+
+    // The targeter returns kContinue and opens a cursor on a (now-removed) data shard.
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    shardTargeterResponses.emplace_back(
+        Document{},
+        ShardTargeterDecision::kContinue,
+        boost::optional<Timestamp>{},
+        [](ChangeStreamShardTargeterMock::TimestampOrDocument, ChangeStreamReaderContext& rc) {
+            rc.openCursorsOnDataShards(Timestamp(42, 1), stdx::unordered_set<ShardId>{{"shardA"}});
+        });
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext* opCtx, const ChangeStream& changeStream) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    std::deque<DocumentSource::GetNextResult> inputDocs = {
+        Document::fromBsonWithMetaData(resumeGapEvent),
+    };
+    auto source = MockWithUndoStage::createForTest(inputDocs, getExpCtx());
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get(),
+                               source);
+
+    // Fake an existing config-server cursor so the "cursor already open" (degraded) branch is
+    // taken.
+    getCursorManagerMock(params)->openCursorOnConfigServer(
+        getExpCtx(), getOpCtx(), Timestamp(23, 0), /*opensDataShardsInSameBatch=*/false);
+    // Opening the next cursor on the removed shard throws 'ShardNotFound'.
+    getCursorManagerMock(params)->setThrowShardNotFoundExceptions(1);
+
+    auto docSource = make_intrusive<V2Stage>(getExpCtx(), params);
+    exec::agg::MockStage::setSource_forTest(docSource, source.get());
+    docSource->setState_forTest(V2Stage::State::kFetchingNormalGettingChangeEvent,
+                                /*validateStateTransition=*/false);
+
+    auto result = docSource->runGetNextStateMachine_forTest();
+    ASSERT_TRUE(result.has_value());
+    ASSERT_BSONOBJ_EQ(resumeGapEvent.removeField("$sortKey")
+                          .removeField(Document::metaFieldChangeStreamResumeGapTimestamp),
+                      result->getDocument().toBson());
+    ASSERT_EQ(V2Stage::State::kFetchingDegradedGettingChangeEvent, docSource->getState_forTest());
+    // The segment must end at the gap's earliest oplog timestamp, so that the next segment reads
+    // it, and undo buffering must be enabled for the degraded handler.
+    ASSERT_EQ(earliestOplogTimestamp, *docSource->getSegmentEndTimestamp_forTest());
+    ASSERT_TRUE(getCursorManagerMock(params)->getUndoNextMode().value_or(false));
+}
+
+// When placement history is unavailable, 'handleEvent' returns 'kSwitchToV1' and the stage
+// transitions to 'kDowngrading', mirroring the control-event path. The resume-gap event itself is
+// still returned before the downgrade.
+TEST_F(DSV2StateFetchingNormalAndDegradedTest,
+       ResumeGapShardTargeterReturnsSwitchToV1TransitionsToDowngrading) {
+    DocumentSourceChangeStreamSpec spec =
+        buildChangeStreamSpec(Timestamp(23, 0), ChangeStreamReadMode::kIgnoreRemovedShards);
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(std::move(spec));
+
+    const Timestamp earliestOplogTimestamp(42, 1);
+    const BSONObj token = buildHighWaterMarkToken(Timestamp(23, 1));
+    const BSONObj resumeGapEvent =
+        BSON("operationType" << "error" << "_id" << token << "error"
+                             << BSON("source" << "resume-gap" << "earliestOplogTimestamp"
+                                              << earliestOplogTimestamp)
+                             << "$sortKey" << BSON_ARRAY(token)
+                             << Document::metaFieldChangeStreamResumeGapTimestamp
+                             << earliestOplogTimestamp);
+
+    // The targeter returns kSwitchToV1, meaning placement history is not available.
+    std::vector<ChangeStreamShardTargeterMock::Response> shardTargeterResponses;
+    shardTargeterResponses.emplace_back(Document{},
+                                        ShardTargeterDecision::kSwitchToV1,
+                                        boost::optional<Timestamp>{},
+                                        V2StageTestHelpers::kEmptyShardTargeterCallback);
+
+    auto changeStreamReaderBuilder = std::make_shared<ChangeStreamReaderBuilderMock>(
+        [=](OperationContext* opCtx, const ChangeStream& changeStream) {
+            auto shardTargeter = std::make_unique<ChangeStreamShardTargeterMock>();
+            shardTargeter->bufferResponses(shardTargeterResponses);
+            return shardTargeter;
+        });
+    auto dataToShardsAllocationQueryService =
+        std::make_unique<DataToShardsAllocationQueryServiceMock>();
+
+    std::deque<DocumentSource::GetNextResult> inputDocs = {
+        Document::fromBsonWithMetaData(resumeGapEvent),
+    };
+    auto source = MockWithUndoStage::createForTest(inputDocs, getExpCtx());
+    auto params =
+        buildParametersForTest(getExpCtx(),
+                               V2StageTestHelpers::kDefaultMinAllocationToShardsPollPeriodSecs,
+                               changeStreamReaderBuilder.get(),
+                               dataToShardsAllocationQueryService.get(),
+                               source);
+    auto docSource = make_intrusive<V2Stage>(getExpCtx(), params);
+    exec::agg::MockStage::setSource_forTest(docSource, source.get());
+    docSource->setState_forTest(V2Stage::State::kFetchingNormalGettingChangeEvent,
+                                /*validateStateTransition=*/false);
+
+    auto result = docSource->runGetNextStateMachine_forTest();
+    // The resume-gap event is still returned to the client before downgrading.
+    ASSERT_TRUE(result.has_value());
+    ASSERT_BSONOBJ_EQ(resumeGapEvent.removeField("$sortKey")
+                          .removeField(Document::metaFieldChangeStreamResumeGapTimestamp),
+                      result->getDocument().toBson());
+    ASSERT_EQ(V2Stage::State::kDowngrading, docSource->getState_forTest());
+
+    // Downgrading fails the stream with a resumable error on the next invocation.
+    ASSERT_THROWS_CODE(docSource->runGetNextStateMachine_forTest(),
+                       AssertionException,
+                       ErrorCodes::RetryChangeStream);
+    ASSERT_EQ(V2Stage::State::kFinal, docSource->getState_forTest());
 }
 
 // Tests state machine for input state kFetching for a control event.

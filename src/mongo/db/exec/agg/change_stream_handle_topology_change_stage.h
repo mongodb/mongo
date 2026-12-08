@@ -37,9 +37,23 @@ private:
     void addNewShardCursors(const Document& newShardDetectedObj);
 
     /**
+     * Reacts to a resume-gap error event: reloads the shard registry and opens cursors on any
+     * registered shard which does not have one yet, so a shard added inside the lost range is
+     * still read. The new cursors open at 'earliestOplogTimestamp', the first entry which survived
+     * the gap.
+     */
+    void refreshShardCursors(Timestamp earliestOplogTimestamp);
+
+    /**
+     * Returns true if 'eventDoc' is a resume-gap error event.
+     */
+    static bool isResumeGapEvent(const Document& eventDoc);
+
+    /**
      * Open the cursors on the new shards.
      */
-    std::vector<RemoteCursor> establishShardCursorsOnNewShards(const Document& newShardDetectedObj);
+    std::vector<RemoteCursor> establishShardCursorsOnNewShards(const Document& newShardDetectedObj,
+                                                               Timestamp cursorStartTime);
 
     boost::intrusive_ptr<MergeCursorsStage> _mergeCursors;
     BSONObj _originalAggregateCommand;

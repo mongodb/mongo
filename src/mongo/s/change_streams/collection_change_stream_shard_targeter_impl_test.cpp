@@ -103,6 +103,43 @@ DEATH_TEST_REGEX_F(CollectionChangeStreamShardTargeterImplStrictModeFixtureDeath
 }
 
 TEST_F(CollectionChangeStreamShardTargeterImplStrictModeFixture,
+       Given_ResumeGapDrivenPlacementChangeInDbAbsent_When_HandleEvent_Then_AdoptsPlacement) {
+    // Initialize into DbAbsent: the collection does not exist at the resume point, so the stream
+    // waits on the config server.
+    Timestamp initTime(11, 1);
+    std::vector<HistoricalPlacementFetcherMock::Response> initResponses{
+        {initTime, HistoricalPlacement({}, HistoricalPlacementStatus::OK)}};
+    fetcher().bufferResponses(initResponses);
+    ASSERT_EQ(targeter().initialize(opCtx(), initTime, readerCtx()),
+              ShardTargeterDecision::kContinue);
+    ASSERT_TRUE(isInDbAbsentState());
+
+    // The stage reports the gap as a placement change one tick before the boundary, with the
+    // boundary in its metadata. The adoption fetches the placement just before the boundary and
+    // opens the cursors at it, inclusively: the boundary is the earliest surviving oplog entry,
+    // and its events are part of the surviving history.
+    const Timestamp gapBoundary(23, 7);
+    std::vector<ShardId> shards{ShardId("shardA")};
+    std::vector<HistoricalPlacementFetcherMock::Response> responses{
+        {gapBoundary - 1, HistoricalPlacement(shards, HistoricalPlacementStatus::OK)}};
+    fetcher().bufferResponses(responses);
+
+    auto gapDrivenPlacementChange = Document::fromBsonWithMetaData(
+        BSON("operationType" << NamespacePlacementChangedControlEvent::opType << "clusterTime"
+                             << Timestamp(gapBoundary.getSecs(), gapBoundary.getInc() - 1) << "ns"
+                             << BSONObj() << Document::metaFieldChangeStreamResumeGapTimestamp
+                             << gapBoundary));
+    auto result = targeter().handleEvent(opCtx(), gapDrivenPlacementChange, readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kContinue);
+    ASSERT_EQ(readerCtx().closeCursorOnConfigServerCount, 1);
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls.size(), 1);
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].atClusterTime, gapBoundary);
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].shardSet,
+              stdx::unordered_set<ShardId>{ShardId("shardA")});
+    ASSERT_TRUE(isInDbPresentState());
+}
+
+TEST_F(CollectionChangeStreamShardTargeterImplStrictModeFixture,
        Given_PlacementNotAvailable_When_Initialize_Then_ReturnsSwitchToV1AndDoesNotOpenCursors) {
     Timestamp clusterTime(10, 1);
     std::vector<HistoricalPlacementFetcherMock::Response> responses{

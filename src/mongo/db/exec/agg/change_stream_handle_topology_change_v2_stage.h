@@ -415,6 +415,27 @@ private:
     void _ensureShardTargeter();
 
     /**
+     * If 'input' is a resume-gap error event built by the server, refreshes the targeted shards as
+     * of the earliest oplog timestamp after the gap, since the placement change control events
+     * inside the gap may be lost. Called in the strict and normal fetching states. The caller
+     * always returns 'input'. If the stream must be downgraded to v1, the state becomes
+     * 'kDowngrading' and the next call to getNext() triggers the downgrade.
+     */
+    void _retargetIfResumeGap(const DocumentSource::GetNextResult& input);
+
+    /**
+     * Passes the placement change 'event' to the shard targeter in the strict or normal fetching
+     * state, and opens and closes the cursors it requests. 'placementChangeTime' is the cluster
+     * time of the change, read from the sort key of 'event' if not set; it is only needed when a
+     * 'ShardNotFound' error moves the stream to a new or degraded segment. Returns EOF if the
+     * stream must be downgraded to v1, and none otherwise.
+     */
+    boost::optional<DocumentSource::GetNextResult> _handlePlacementChange(
+        const Document& event,
+        boost::optional<Timestamp> placementChangeTime,
+        std::string_view context);
+
+    /**
      * Logs the decision result of a ShardTargeter invocation for a specific context.
      * There are 3 variants of this function supporting slightly different additional parameters to
      * be logged.

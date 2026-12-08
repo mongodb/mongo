@@ -5,6 +5,7 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/oid.h"
+#include "mongo/bson/timestamp.h"
 #include "mongo/bson/util/builder.h"
 #include "mongo/bson/util/builder_fwd.h"
 #include "mongo/db/exec/document_value/value.h"
@@ -62,6 +63,7 @@ public:
         kStream,
         kChangeStreamControlEvent,
         kSearchRootDocumentId,
+        kChangeStreamResumeGapTimestamp,
 
         // New fields must be added before the kNumFields sentinel.
         kNumFields
@@ -509,6 +511,28 @@ public:
         _holder->changeStreamControlEventType = type;
     }
 
+    bool hasChangeStreamResumeGapTimestamp() const {
+        return _holder && _holder->metaFields.test(MetaType::kChangeStreamResumeGapTimestamp);
+    }
+
+    /**
+     * The earliest surviving oplog timestamp of a server-synthesized resume-gap error event, set
+     * only by the server-internal stage which synthesizes the gap. Router-side topology stages
+     * retarget at this timestamp; user reshaping stages cannot forge or strip it. Not settable
+     * via $setMetadata.
+     */
+    Timestamp getChangeStreamResumeGapTimestamp() const {
+        tassert(13924600,
+                "change stream resume gap timestamp must be present in metadata",
+                hasChangeStreamResumeGapTimestamp());
+        return _holder->changeStreamResumeGapTimestamp;
+    }
+
+    void setChangeStreamResumeGapTimestamp(Timestamp timestamp) {
+        _setCommon(MetaType::kChangeStreamResumeGapTimestamp);
+        _holder->changeStreamResumeGapTimestamp = timestamp;
+    }
+
     void serializeForSorter(BufBuilder& buf) const;
 
     bool isModified() const {
@@ -571,6 +595,10 @@ private:
         // 'kChangeStreamControlEvent' is set in 'metaFields'.
         ChangeStreamControlEventType changeStreamControlEventType{
             ChangeStreamControlEventType::kTopology};
+
+        // Earliest surviving oplog timestamp of a server-synthesized resume-gap error event. Only
+        // meaningful when 'kChangeStreamResumeGapTimestamp' is set in 'metaFields'.
+        Timestamp changeStreamResumeGapTimestamp;
 
         bool operator==(const MetadataHolder& other) const;
     };

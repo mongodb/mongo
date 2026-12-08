@@ -22,6 +22,7 @@
 #include "mongo/db/logical_time.h"
 #include "mongo/db/pipeline/aggregate_command_gen.h"
 #include "mongo/db/pipeline/aggregation_request_helper.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source.h"
 #include "mongo/db/pipeline/document_source_change_stream.h"
 #include "mongo/db/pipeline/document_source_change_stream_gen.h"
@@ -2087,13 +2088,24 @@ boost::optional<RemoteCursor> openChangeStreamCursorOnConfigsvrIfNeeded(
     const auto& configShard =
         Grid::get(expCtx->getOperationContext())->shardRegistry()->getConfigShard();
 
-    // Pipeline: {$changeStream: {startAtOperationTime: [now], allowToRunOnConfigDB: true}}
+    // Pipeline: {$changeStream: {startAtOperationTime: [now], allowToRunOnConfigDB: true}}.
+    // The monitoring stream inherits the parent's 'showErrorsAsEvents': when the config server's
+    // oplog rolls over past the monitor's position, the config server's check-resumability stage
+    // then converts the rollover into a resumable 'RetryChangeStream' error, which the driver
+    // recovers from by reopening the stream, instead of a raw 'CappedPositionLost' which fails
+    // the stream for good. The router consumes every 'config.shards' event; a resume-gap event
+    // carries no 'ns', so a gap of the monitor's own would reach the client. The monitor starts at
+    // the router's current cluster time, so its start point is effectively never already off the
+    // config server's oplog.
+    const bool showsErrorsAsEvents = change_stream::changeStreamShowsErrorsAsEvents(expCtx);
     AggregateCommandRequest aggReq(
         NamespaceString::kConfigsvrShardsNamespace,
         {BSON(DocumentSourceChangeStream::kStageName
               << BSON(DocumentSourceChangeStreamSpec::kStartAtOperationTimeFieldName
                       << startMonitoringAtTime
-                      << DocumentSourceChangeStreamSpec::kAllowToRunOnConfigDBFieldName << true))});
+                      << DocumentSourceChangeStreamSpec::kAllowToRunOnConfigDBFieldName << true
+                      << DocumentSourceChangeStreamSpec::kShowErrorsAsEventsFieldName
+                      << showsErrorsAsEvents))});
     aggregation_request_helper::setFromRouter(
         VersionContext::getDecoration(expCtx->getOperationContext()), aggReq, true);
     aggReq.setNeedsMerge(true);

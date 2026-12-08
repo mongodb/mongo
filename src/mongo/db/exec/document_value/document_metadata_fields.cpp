@@ -360,6 +360,9 @@ void DocumentMetadataFields::mergeWith(const DocumentMetadataFields& other) {
     if (!isChangeStreamControlEvent() && other.isChangeStreamControlEvent()) {
         setChangeStreamControlEvent(other.getChangeStreamControlEventType());
     }
+    if (!hasChangeStreamResumeGapTimestamp() && other.hasChangeStreamResumeGapTimestamp()) {
+        setChangeStreamResumeGapTimestamp(other.getChangeStreamResumeGapTimestamp());
+    }
 }
 
 void DocumentMetadataFields::copyFrom(const DocumentMetadataFields& other) {
@@ -419,6 +422,9 @@ void DocumentMetadataFields::copyFrom(const DocumentMetadataFields& other) {
     }
     if (other.isChangeStreamControlEvent()) {
         setChangeStreamControlEvent(other.getChangeStreamControlEventType());
+    }
+    if (other.hasChangeStreamResumeGapTimestamp()) {
+        setChangeStreamResumeGapTimestamp(other.getChangeStreamResumeGapTimestamp());
     }
 }
 
@@ -534,6 +540,10 @@ void DocumentMetadataFields::serializeForSorter(BufBuilder& buf) const {
         buf.appendNum(static_cast<char>(MetaType::kChangeStreamControlEvent + 1));
         buf.appendNum(static_cast<char>(getChangeStreamControlEventType()));
     }
+    if (hasChangeStreamResumeGapTimestamp()) {
+        buf.appendNum(static_cast<char>(MetaType::kChangeStreamResumeGapTimestamp + 1));
+        buf.appendNum(getChangeStreamResumeGapTimestamp().asULL());
+    }
 
     buf.appendNum(static_cast<char>(0));
 }
@@ -599,6 +609,9 @@ void DocumentMetadataFields::deserializeForSorter(BufReader& buf, DocumentMetada
                             static_cast<char>(ChangeStreamControlEventType::kAccounting));
             out->setChangeStreamControlEvent(
                 static_cast<DocumentMetadataFields::ChangeStreamControlEventType>(rawCategory));
+        } else if (marker == static_cast<char>(MetaType::kChangeStreamResumeGapTimestamp) + 1) {
+            out->setChangeStreamResumeGapTimestamp(
+                Timestamp(buf.read<LittleEndian<unsigned long long>>()));
         } else {
             uasserted(28744, "Unrecognized marker, unable to deserialize buffer");
         }
@@ -651,7 +664,8 @@ bool DocumentMetadataFields::MetadataHolder::operator==(const MetadataHolder& ot
         vectorSearchScore == other.vectorSearchScore &&
         equalTo(searchSequenceToken, other.searchSequenceToken) && score == other.score &&
         equalTo(scoreDetails, other.scoreDetails) && equalTo(stream, other.stream) &&
-        changeStreamControlEventType == other.changeStreamControlEventType;
+        changeStreamControlEventType == other.changeStreamControlEventType &&
+        changeStreamResumeGapTimestamp == other.changeStreamResumeGapTimestamp;
 }
 
 bool operator==(const DocumentMetadataFields& lhs, const DocumentMetadataFields& rhs) {
@@ -713,6 +727,8 @@ const char* DocumentMetadataFields::typeNameToDebugString(DocumentMetadataFields
             return "stream processing metadata";
         case DocumentMetadataFields::kChangeStreamControlEvent:
             return "change stream control event";
+        case DocumentMetadataFields::kChangeStreamResumeGapTimestamp:
+            return "change stream resume gap timestamp";
         default:
             MONGO_UNREACHABLE;
     }

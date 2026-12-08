@@ -154,6 +154,10 @@ bool isErrorEvent(const Document& doc);
  * 'scanStartTimestamp' is the timestamp the oplog scan started from (the lookback floor F for a
  * rebuilt stream, otherwise the resume point) and 'lookback' says whether the scan was a lookback;
  * both are recorded when set. The scan start is the timestamp that actually rolled off.
+ *
+ * 'resumeGapTimestamp' marks the event as a server-synthesized resume gap whose boundary drives
+ * the retargeting: the metadata is forge-proof, so its presence is what the v1/v2 topology stages
+ * trust. Leave unset for gap events which must not retarget the stream.
  */
 Document makeResumeGapEvent(const ResumeTokenData& requested,
                             ErrorCodes::Error code,
@@ -162,7 +166,8 @@ Document makeResumeGapEvent(const ResumeTokenData& requested,
                             boost::optional<Timestamp> earliestOplogTimestamp = boost::none,
                             boost::optional<Timestamp> scanStartTimestamp = boost::none,
                             boost::optional<ShardId> shardId = boost::none,
-                            boost::optional<bool> lookback = boost::none);
+                            boost::optional<bool> lookback = boost::none,
+                            boost::optional<Timestamp> resumeGapTimestamp = boost::none);
 
 // Builds an operationType:"error" event for a recoverable failure, using the identity and error
 // source recorded on 'expCtx'. Returns boost::none when the stream is not opted in, no identity is
