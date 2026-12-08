@@ -55,6 +55,9 @@ public:
         }
 
         AdditiveMetrics& operator=(const AdditiveMetrics& other) {
+            if (this == &other) {
+                return *this;
+            }
             reset();
             add(other);
             return *this;
@@ -216,6 +219,8 @@ public:
 
         boost::optional<uint64_t> numInterruptChecks;
         boost::optional<Milliseconds> overdueInterruptApproxMax;
+        // Full CPU duration of the interval supplying overdueInterruptApproxMax.
+        boost::optional<Microseconds> cpuTimeAtMaxInterruptDelinquency;
 
         // If query stats are being collected for this operation, stores the execution control
         // statistics.

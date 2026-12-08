@@ -361,6 +361,21 @@ TEST(CursorResponseTest, parseFromBSONCursorMetrics) {
     ASSERT_EQ(metrics.getClusterPeakTrackedMemBytes(), 4096);
 }
 
+TEST(CursorResponseTest, InterruptCPUAttributionIsOptional) {
+    auto metrics = CursorMetrics::parse(basicMetricsObj);
+    ASSERT_FALSE(metrics.getCpuTimeAtMaxInterruptDelinquencyMicros());
+    metrics.setCpuTimeAtMaxInterruptDelinquencyMicros(0);
+    ASSERT_THAT(CursorMetrics::parse(metrics.toBSON()).getCpuTimeAtMaxInterruptDelinquencyMicros(),
+                testing::Optional(0));
+}
+
+TEST(CursorResponseTest, InterruptCPUAttributionRejectsNegativeValues) {
+    BSONObjBuilder invalidBuilder(basicMetricsObj);
+    invalidBuilder.append("cpuTimeAtMaxInterruptDelinquencyMicros", -1LL);
+    const auto invalid = invalidBuilder.obj();
+    ASSERT_THROWS(CursorMetrics::parse(invalid), DBException);
+}
+
 TEST(CursorResponseTest, parseFromBSONCursorMetricsWrongType) {
     // Start with a valid cursor
     auto cursor = makeCursorBSON();

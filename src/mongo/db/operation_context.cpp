@@ -255,11 +255,95 @@ Status OperationContext::checkForInterruptNoAssert() noexcept {
     return Status::OK();
 }
 
+OperationContext::OverdueInterruptCheckStats::Interval
+OperationContext::OverdueInterruptCheckStats::pendingOverdue(
+    Milliseconds wallGap,
+    Milliseconds threshold,
+    bool exempt,
+    boost::optional<Nanoseconds> cpuNow) const {
+    if (exempt) {
+        return {Milliseconds{0}, boost::none};
+    }
+    boost::optional<Microseconds> cpuElapsed;
+    if (wallGap > threshold && cpuNow && _lastCPU) {
+        cpuElapsed = std::min(duration_cast<Microseconds>(*cpuNow - *_lastCPU),
+                              duration_cast<Microseconds>(wallGap));
+    }
+    return {std::max(Milliseconds{0}, wallGap - threshold), cpuElapsed};
+}
+
+OperationContext::OverdueInterruptCheckStats::Interval
+OperationContext::OverdueInterruptCheckStats::maxOverdue() const {
+    return _maxOverdue.get();
+}
+
+void OperationContext::OverdueInterruptCheckStats::setMaxOverdueForTest(Interval interval) {
+    _maxOverdue = std::move(interval);
+}
+
+void OperationContext::OverdueInterruptCheckStats::resetCPUBaseline(
+    boost::optional<Nanoseconds> cpuNow) {
+    _lastCPU = cpuNow;
+}
+
+void OperationContext::OverdueInterruptCheckStats::update(Milliseconds wallGap,
+                                                          Milliseconds threshold,
+                                                          bool exempt,
+                                                          boost::optional<Nanoseconds> cpuNow) {
+    const auto previousCPU = _lastCPU;
+    // An unreadable boundary must not leave the previous baseline in place. The next readable
+    // update would otherwise attribute CPU accumulated during the unread gap.
+    if (cpuNow) {
+        resetCPUBaseline(*cpuNow);
+    } else {
+        _lastCPU = boost::none;
+    }
+    if (exempt) {
+        return;
+    }
+
+    const auto overdue = wallGap - threshold;
+    if (overdue <= Milliseconds{0}) {
+        return;
+    }
+
+    overdueInterruptChecks.fetchAndAddRelaxed(1);
+    overdueAccumulator.storeRelaxed(overdueAccumulator.loadRelaxed() + overdue);
+
+    boost::optional<Microseconds> cpuElapsed;
+    if (cpuNow && previousCPU) {
+        cpu.measured.storeRelaxed(true);
+        if (*cpuNow - *previousCPU > threshold) {
+            cpu.overdue.storeRelaxed(true);
+        }
+        cpuElapsed = std::min(duration_cast<Microseconds>(*cpuNow - *previousCPU),
+                              duration_cast<Microseconds>(wallGap));
+        cpu.total.storeRelaxed(cpu.total.loadRelaxed() + *cpuElapsed);
+        cpu.max.storeRelaxed(std::max(cpu.max.loadRelaxed(), *cpuElapsed));
+    }
+    auto max = _maxOverdue.synchronize();
+    // A missing companion sorts above every measured value in boost::optional. Compare
+    // initialized values explicitly so equal wall durations prefer any measurement, then more CPU.
+    const bool measuredReplacesMissing =
+        overdue == max->overdue && cpuElapsed.has_value() && !max->cpuElapsed.has_value();
+    if (overdue > max->overdue || measuredReplacesMissing ||
+        (overdue == max->overdue && cpuElapsed > max->cpuElapsed)) {
+        *max = Interval{overdue, cpuElapsed};
+    }
+}
+
 void OperationContext::trackOverdueInterruptChecks(TickSource::Tick startTime) {
     tassert(10988600,
             "OperationContext::trackOverdueInterruptChecks may be called at most once",
             !_overdueInterruptCheckStats);
+    auto* timers = OperationCPUTimers::get(this);
     _overdueInterruptCheckStats = std::make_unique<OverdueInterruptCheckStats>(startTime);
+    if (timers) {
+        auto& stats = *_overdueInterruptCheckStats;
+        stats.cpuTimer = timers->makeTimer();
+        stats.cpuTimer->start();
+        stats.resetCPUBaseline(stats.cpuTimer->getElapsedIfReadable());
+    }
 }
 
 void OperationContext::updateInterruptCheckCounters() {
@@ -270,19 +354,17 @@ void OperationContext::updateInterruptCheckCounters() {
     const TickSource::Tick prevStart =
         std::exchange(_overdueInterruptCheckStats->interruptCheckWindowStartTime, now);
 
-    if (_ignoreInterrupts || isWaitingForConditionOrInterrupt()) {
-        // If we're ignoring interrupts or we're in an interruptible wait, we update the time of
-        // the last interrupt check, but we do not bump the overdue counters.
-        return;
+    auto& stats = *_overdueInterruptCheckStats;
+    boost::optional<Nanoseconds> cpuNow;
+    // Interrupt checks can run on a different thread. Only read the CPU timer when it is attached
+    // to this thread or is fully detached.
+    if (stats.cpuTimer) {
+        cpuNow = stats.cpuTimer->getElapsedIfReadable();
     }
-
-    if (auto overdue = tickSource().ticksTo<Milliseconds>(now - prevStart) - interruptCheckPeriod();
-        overdue > Milliseconds{0}) {
-        auto& stats = *_overdueInterruptCheckStats;
-        stats.overdueInterruptChecks.fetchAndAddRelaxed(1);
-        stats.overdueAccumulator.storeRelaxed(stats.overdueAccumulator.loadRelaxed() + overdue);
-        stats.overdueMaxTime.storeRelaxed(std::max(stats.overdueMaxTime.loadRelaxed(), overdue));
-    }
+    stats.update(tickSource().ticksTo<Milliseconds>(now - prevStart),
+                 interruptCheckPeriod(),
+                 _ignoreInterrupts || isWaitingForConditionOrInterrupt(),
+                 cpuNow);
 }
 
 bool OperationContext::beginOverdueInterruptCheckAccountingPause() {
@@ -299,6 +381,9 @@ void OperationContext::endOverdueInterruptCheckAccountingPause() {
     invariant(stats.overdueInterruptCheckPauseDepth > 0);
     if (--stats.overdueInterruptCheckPauseDepth == 0) {
         stats.interruptCheckWindowStartTime = tickSource().getTicks();
+        if (stats.cpuTimer) {
+            stats.resetCPUBaseline(stats.cpuTimer->getElapsedIfReadable());
+        }
     }
 }
 
@@ -330,7 +415,11 @@ void OverdueInterruptCheckAccountingPause::release() {
 
 void OperationContext::resetInterruptCheckWindow() {
     if (_overdueInterruptCheckStats) {
-        _overdueInterruptCheckStats->interruptCheckWindowStartTime = tickSource().getTicks();
+        auto& stats = *_overdueInterruptCheckStats;
+        stats.interruptCheckWindowStartTime = tickSource().getTicks();
+        if (stats.cpuTimer) {
+            stats.resetCPUBaseline(stats.cpuTimer->getElapsedIfReadable());
+        }
     }
 }
 

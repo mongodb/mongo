@@ -139,6 +139,38 @@ TEST_F(OperationCPUTimerTest, TestTimerDetachAndAttachHandlers) {
     ASSERT_GT(timer2->getElapsed(), Nanoseconds(0));
 }
 
+// Detaching the client freezes operation CPU accounting. busyWait() consumes current-thread CPU,
+// unlike sleepFor(), which advances wall time without necessarily consuming CPU, so unchanged
+// readings prove that the timer is frozen. After reattachment, another busyWait() verifies that
+// timing resumes.
+TEST_F(OperationCPUTimerTest, ElapsedTimeIsFrozenWhileClientIsDetached) {
+    auto timer = makeTimer();
+    timer->start();
+    Nanoseconds paused;
+    {
+        auto client = makeClient();
+        AlternativeClientRegion region(client);
+        paused = timer->getElapsed();
+        busyWait(Milliseconds{2});
+        ASSERT_EQ(timer->getElapsed(), paused);
+    }
+    busyWait(Milliseconds{2});
+    ASSERT_GT(timer->getElapsed(), paused);
+}
+
+TEST_F(OperationCPUTimerTest, ElapsedTimeReadFromAnotherThreadReturnsNone) {
+    auto timer = makeTimer();
+    timer->start();
+
+    boost::optional<Nanoseconds> elapsed;
+    stdx::thread reader([&] { elapsed = timer->getElapsedIfReadable(); });
+    reader.join();
+
+    ASSERT_FALSE(elapsed.has_value());
+    ASSERT_TRUE(timer->getElapsedIfReadable().has_value());
+    timer->stop();
+}
+
 TEST_F(OperationCPUTimerTest, MultipleTimers) {
     auto timer1 = makeTimer();
     timer1->start();
@@ -236,15 +268,6 @@ DEATH_TEST_F(OperationCPUTimerTestDeathTest,
     timer->start();
     auto client = Client::releaseCurrent();
     getTimers()->onThreadDetach();
-}
-
-DEATH_TEST_F(OperationCPUTimerTestDeathTest,
-             GetElapsedForPausedTimer,
-             "PosixOperationCPUTimers is not attached to current thread") {
-    auto timer = makeTimer();
-    timer->start();
-    auto client = Client::releaseCurrent();
-    timer->getElapsed();
 }
 
 TEST_F(OperationCPUTimerTest, TimerPausesOnBlockingSleep) {

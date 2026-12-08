@@ -190,6 +190,12 @@ structs:
                 type: long
                 stability: unstable
                 default: 0
+            cpuTimeAtMaxInterruptDelinquencyMicros:
+                description: "Full CPU duration, in microseconds, of the interval supplying overdueInterruptApproxMaxMillis, capped by the interval's wall-clock duration. Absent when that interval has no CPU measurement."
+                type: long
+                optional: true
+                stability: unstable
+                validator: {gte: 0}
             nMatched:
                 description: "The number of documents selected for update."
                 type: long

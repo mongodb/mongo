@@ -118,6 +118,10 @@ void QueryExecEntry::toBSON(BSONObjBuilder& queryStatsBuilder, bool buildAsSubse
 
     numInterruptChecksPerSec.appendTo(*builder, "numInterruptChecksPerSec");
     overdueInterruptApproxMaxMillis.appendTo(*builder, "overdueInterruptApproxMaxMillis");
+    if (cpuTimeAtMaxInterruptDelinquency) {
+        builder->append("cpuTimeAtMaxInterruptDelinquencyMicros",
+                        durationCount<Microseconds>(*cpuTimeAtMaxInterruptDelinquency));
+    }
 
     peakTrackedMemBytes.appendTo(*builder, "peakTrackedMemBytes");
     clusterPeakTrackedMemBytes.appendTo(*builder, "clusterPeakTrackedMemBytes");

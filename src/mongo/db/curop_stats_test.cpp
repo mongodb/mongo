@@ -5,6 +5,7 @@
 #include "mongo/db/admission/ingress_admission_context.h"
 #include "mongo/db/admission/ingress_request_admission_context.h"
 #include "mongo/db/admission/write_throttler_admission_context.h"
+#include "mongo/db/commands/server_status/server_status_metric.h"
 #include "mongo/db/curop.h"
 #include "mongo/db/operation_context_options_gen.h"
 #include "mongo/db/query/query_test_service_context.h"
@@ -16,6 +17,7 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/tick_source_mock.h"
 
+#include <initializer_list>
 #include <mutex>
 namespace mongo {
 
@@ -758,6 +760,160 @@ TEST(CurOpTest, OpWhichNeverChecksForInterruptBumpsDelinquentCounter) {
 
     ASSERT_EQ(opsWithOverdueInterruptCheck.get() - overdueOpsAtStart, 1);
 }
+
+class CPUOverdueOperationCountersTest : public unittest::Test {
+protected:
+    static constexpr Milliseconds kThreshold{30};
+
+    struct Interval {
+        Milliseconds wall;
+        boost::optional<Nanoseconds> cpu;
+        bool exempt = false;
+    };
+
+    static BSONObj readCounters() {
+        BSONObjBuilder builder;
+        const auto& metrics =
+            globalMetricTreeSet()[ClusterRole::None].children().at("metrics").getSubtree();
+        const auto& operation = metrics->children().at("operation").getSubtree();
+        operation->children().at("interrupt").getSubtree()->appendTo(builder);
+        return builder.obj();
+    }
+
+    void checkOperation(std::initializer_list<Interval> intervals,
+                        int64_t expectedOverdueOpsWithCpuMeasurement,
+                        int64_t expectedCPUOverdueOps) {
+        const auto before = readCounters();
+        ASSERT(before.hasField("overdueOpsWithCpuMeasurementFromSample"));
+        ASSERT(before.hasField("cpuOverdueOpsFromSample"));
+        QueryTestServiceContext serviceContext;
+        auto opCtx = serviceContext.makeOperationContext();
+        auto* curop = CurOp::get(*opCtx);
+        curop->setTickSource_forTest(serviceContext.tickSource());
+        curop->ensureStarted();
+        auto* stats = const_cast<OperationContext::OverdueInterruptCheckStats*>(
+            opCtx->overdueInterruptCheckStats());
+        ASSERT(stats);
+        // Supply deterministic CPU readings instead of mixing them with the live timer.
+        stats->cpuTimer.reset();
+        stats->resetCPUBaseline(Nanoseconds{0});
+        Nanoseconds cpuNow{0};
+        for (const auto& interval : intervals) {
+            if (interval.cpu) {
+                cpuNow += *interval.cpu;
+            }
+            stats->update(interval.wall,
+                          kThreshold,
+                          interval.exempt,
+                          interval.cpu ? boost::make_optional(cpuNow) : boost::none);
+        }
+        curop->completeAndLogOperation({logv2::LogComponent::kTest}, nullptr);
+        const auto after = readCounters();
+        ASSERT_EQ(after["overdueOpsWithCpuMeasurementFromSample"].safeNumberLong() -
+                      before["overdueOpsWithCpuMeasurementFromSample"].safeNumberLong(),
+                  expectedOverdueOpsWithCpuMeasurement);
+        ASSERT_EQ(after["cpuOverdueOpsFromSample"].safeNumberLong() -
+                      before["cpuOverdueOpsFromSample"].safeNumberLong(),
+                  expectedCPUOverdueOps);
+    }
+
+private:
+    unittest::ServerParameterGuard _enableDelinquentTracking{"featureFlagRecordDelinquentMetrics",
+                                                             true};
+    unittest::ServerParameterGuard _alwaysTrackInterrupts{"overdueInterruptCheckSamplingRate", 1};
+    unittest::ServerParameterGuard _threshold{"overdueInterruptCheckIntervalMillis",
+                                              durationCount<Milliseconds>(kThreshold)};
+};
+
+TEST_F(CPUOverdueOperationCountersTest, OffCPUDelayIsMeasuredButNotCPUOverdue) {
+    checkOperation({{Milliseconds{1000}, Nanoseconds{Milliseconds{2}}}}, 1, 0);
+}
+
+TEST_F(CPUOverdueOperationCountersTest, MultipleCPUOverdueIntervalsCountOperationOnce) {
+    checkOperation({{Milliseconds{1000}, Nanoseconds{Milliseconds{40}}},
+                    {Milliseconds{100}, Nanoseconds{Milliseconds{50}}}},
+                   1,
+                   1);
+}
+
+TEST_F(CPUOverdueOperationCountersTest, CPUDelinquencyIsNotSummedAcrossIntervals) {
+    checkOperation({{Milliseconds{40}, Nanoseconds{Milliseconds{20}}},
+                    {Milliseconds{40}, Nanoseconds{Milliseconds{20}}}},
+                   1,
+                   0);
+}
+
+TEST_F(CPUOverdueOperationCountersTest, ShorterWallIntervalCanEstablishCPUDelinquency) {
+    checkOperation({{Milliseconds{1000}, Nanoseconds{Milliseconds{2}}},
+                    {Milliseconds{200}, Nanoseconds{Milliseconds{190}}}},
+                   1,
+                   1);
+}
+
+TEST_F(CPUOverdueOperationCountersTest, CPUDelinquencyUsesStrictThreshold) {
+    checkOperation({{Milliseconds{40}, Nanoseconds{Milliseconds{30}}}}, 1, 0);
+    checkOperation({{Milliseconds{40}, Nanoseconds{30'000'001}}}, 1, 1);
+}
+
+TEST_F(CPUOverdueOperationCountersTest, MeasuredZeroCountsButMissingCPUDoesNot) {
+    checkOperation({{Milliseconds{40}, Nanoseconds{0}}}, 1, 0);
+    checkOperation({{Milliseconds{40}, boost::none}}, 0, 0);
+}
+
+TEST_F(CPUOverdueOperationCountersTest, UnreadableIntervalClearsCPUBaseline) {
+    // 100 ms of CPU occurs during the unreadable gap. The following healthy interval must not
+    // inherit that baseline and report CPU overdue.
+    checkOperation({{Milliseconds{200}, boost::none}, {Milliseconds{10}, Nanoseconds{0}}}, 0, 0);
+}
+
+TEST_F(CPUOverdueOperationCountersTest, ExemptIntervalDoesNotContributeToCPUCounters) {
+    checkOperation({{Milliseconds{40}, Nanoseconds{Milliseconds{40}}, true}}, 0, 0);
+}
+
+TEST_F(CPUOverdueOperationCountersTest, HealthyWallIntervalDoesNotContributeToCPUCounters) {
+    checkOperation({{Milliseconds{30}, Nanoseconds{Milliseconds{30}}}}, 0, 0);
+}
+
+#if defined(__linux__)
+TEST_F(CPUOverdueOperationCountersTest, ReportsCPUTimeTotalsAndMaximum) {
+    const auto before = readCounters();
+    QueryTestServiceContext serviceContext;
+    auto opCtx = serviceContext.makeOperationContext();
+    auto* curop = CurOp::get(*opCtx);
+    curop->setTickSource_forTest(serviceContext.tickSource());
+    curop->ensureStarted();
+    auto* stats = const_cast<OperationContext::OverdueInterruptCheckStats*>(
+        opCtx->overdueInterruptCheckStats());
+    ASSERT(stats);
+    ASSERT(stats->cpuTimer);
+
+    // Use a candidate above the existing global maximum so this test remains meaningful on
+    // repeated runs. The second interval contributes another 20ms of CPU time.
+    const auto firstCPU =
+        Microseconds{before["maxInterruptDelinquencyCpuMicrosFromSample"].safeNumberLong() + 1000};
+    const auto secondCPU = firstCPU + Microseconds{20000};
+    const auto firstWall = std::max(duration_cast<Milliseconds>(firstCPU) + Milliseconds{1},
+                                    kThreshold + Milliseconds{1});
+    const auto secondWall = std::max(duration_cast<Milliseconds>(secondCPU) + Milliseconds{1},
+                                     kThreshold + Milliseconds{1});
+    stats->resetCPUBaseline(Nanoseconds{0});
+    stats->update(firstWall, kThreshold, false, Nanoseconds{firstCPU});
+    stats->update(secondWall, kThreshold, false, Nanoseconds{secondCPU});
+
+    // Prevent completion from adding another wall-delinquent interval to the deterministic inputs.
+    stats->interruptCheckWindowStartTime = serviceContext.tickSource()->getTicks();
+    curop->completeAndLogOperation({logv2::LogComponent::kTest}, nullptr);
+
+    const auto after = readCounters();
+    ASSERT_EQ(after["cpuSampledOps"].safeNumberLong() - before["cpuSampledOps"].safeNumberLong(),
+              1);
+    ASSERT_EQ(after["interruptDelinquencyCpuMicrosFromSample"].safeNumberLong() -
+                  before["interruptDelinquencyCpuMicrosFromSample"].safeNumberLong(),
+              durationCount<Microseconds>(firstCPU + Microseconds{20000}));
+    ASSERT_EQ(after["maxInterruptDelinquencyCpuMicrosFromSample"].safeNumberLong(),
+              durationCount<Microseconds>(std::max(firstCPU, Microseconds{20000})));
+}
+#endif
 
 TEST(CurOpTest, InterruptChecksSamplingRespectsFeatureFlag) {
     // When the feature flag is set to false, we should never sample an operation, even if the

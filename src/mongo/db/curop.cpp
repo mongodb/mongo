@@ -108,6 +108,24 @@ auto& overdueInterruptTotalTimeMillis =
 auto& overdueInterruptApproxMaxTimeMillis =
     *MetricBuilder<Atomic64Metric>("operation.interrupt.overdueInterruptApproxMaxMillisFromSample");
 
+// Counts how many sampled operations had CPU tracking available.
+auto& cpuSampledOps = *MetricBuilder<Counter64>("operation.interrupt.cpuSampledOps");
+
+// Counts sampled operations with a CPU measurement for at least one wall-delinquent interval.
+auto& overdueOpsWithCpuMeasurement =
+    *MetricBuilder<Counter64>("operation.interrupt.overdueOpsWithCpuMeasurementFromSample");
+
+// Counts sampled operations with an interval delinquent in both wall time and CPU time.
+auto& cpuOverdueOps = *MetricBuilder<Counter64>("operation.interrupt.cpuOverdueOpsFromSample");
+
+// Accumulates full CPU time in microseconds for wall-delinquent interrupt intervals across samples.
+auto& delinquentInterruptCPUMicros =
+    *MetricBuilder<Counter64>("operation.interrupt.interruptDelinquencyCpuMicrosFromSample");
+
+// Approximate max CPU time in microseconds for a wall-delinquent interrupt interval across samples.
+auto& maxDelinquentInterruptCPUMicros = *MetricBuilder<Atomic64Metric>(
+    "operation.interrupt.maxInterruptDelinquencyCpuMicrosFromSample");
+
 // The total number of slow queries logged.
 auto& totalSlowQueryLogs = *MetricBuilder<Counter64>("query.totalSlowQueryLogs");
 
@@ -133,6 +151,19 @@ void reportCheckForInterruptSampledOperation(
     int64_t numInterruptChecks, const OperationContext::OverdueInterruptCheckStats& stats) {
     totalInterruptChecksFromSampledOps.increment(numInterruptChecks);
     numSampledOps.increment();
+    if (stats.cpu.measured.loadRelaxed()) {
+        overdueOpsWithCpuMeasurement.increment();
+    }
+    if (stats.cpu.overdue.loadRelaxed()) {
+        cpuOverdueOps.increment();
+    }
+    if (stats.cpuTimer) {
+        cpuSampledOps.increment();
+        delinquentInterruptCPUMicros.increment(
+            durationCount<Microseconds>(stats.cpu.total.loadRelaxed()));
+        maxDelinquentInterruptCPUMicros.setToMax(
+            durationCount<Microseconds>(stats.cpu.max.loadRelaxed()));
+    }
 
     if (stats.overdueInterruptChecks.loadRelaxed() > 0) {
         opsWithOverdueInterruptCheck.increment();
@@ -146,7 +177,7 @@ void reportCheckForInterruptSampledOperation(
         // good enough though.
         overdueInterruptApproxMaxTimeMillis.set(std::max(
             overdueInterruptApproxMaxTimeMillis.get(),
-            static_cast<int64_t>(durationCount<Milliseconds>(stats.overdueMaxTime.loadRelaxed()))));
+            static_cast<int64_t>(durationCount<Milliseconds>(stats.maxOverdue().overdue))));
     }
 }
 
@@ -504,7 +535,22 @@ void CurOp::_fetchStorageStatsIfNecessary(Date_t deadline, bool isFinal) {
     }
 }
 
-void CurOp::_setEndOfOpMetrics(OpDebug::AdditiveMetrics& metrics, Nanoseconds cpuTime) {
+namespace {
+OperationContext::OverdueInterruptCheckStats::Interval getPendingInterruptDelinquency(
+    const OperationContext* opCtx, const OperationContext::OverdueInterruptCheckStats& stats) {
+    auto&& ts = opCtx->tickSource();
+    return stats.pendingOverdue(
+        ts.ticksTo<Milliseconds>(ts.getTicks() - stats.interruptCheckWindowStartTime),
+        Milliseconds{gOverdueInterruptCheckIntervalMillis.loadRelaxed()},
+        opCtx->isIgnoringInterrupts() || opCtx->isWaitingForConditionOrInterrupt(),
+        stats.cpuTimer ? stats.cpuTimer->getElapsedIfReadable() : boost::none);
+}
+}  // namespace
+
+void CurOp::_setEndOfOpMetrics(
+    OpDebug::AdditiveMetrics& metrics,
+    Nanoseconds cpuTime,
+    boost::optional<OperationContext::OverdueInterruptCheckStats::Interval> pending) {
     auto elapsed = elapsedTimeExcludingPauses();
     // We don't strictly need to record executionTime unless keyHash is non-none, but there's
     // no harm in recording it since we've already computed the value.
@@ -561,11 +607,29 @@ void CurOp::_setEndOfOpMetrics(OpDebug::AdditiveMetrics& metrics, Nanoseconds cp
 
     if (!parent()) {
         metrics.numInterruptChecks = opCtx()->numInterruptChecks();
-        if (const auto* stats = opCtx()->overdueInterruptCheckStats();
-            stats && stats->overdueInterruptChecks.loadRelaxed() > 0) {
-            metrics.overdueInterruptApproxMax =
-                std::max(metrics.overdueInterruptApproxMax.value_or(Milliseconds(0)),
-                         stats->overdueMaxTime.loadRelaxed());
+        if (const auto* stats = opCtx()->overdueInterruptCheckStats()) {
+            // Query/cursor metrics are collected before completeAndLogOperation() accounts for
+            // the final interrupt interval. Inspect it without advancing the baselines so that
+            // final accounting still sees the full interval.
+            const auto currentPending =
+                pending ? *pending : getPendingInterruptDelinquency(opCtx(), *stats);
+            const auto recordedMax = stats->maxOverdue();
+            auto wall = recordedMax.overdue;
+            auto cpu = recordedMax.cpuElapsed;
+            if (query_stats::shouldReplaceInterruptDelinquency(
+                    wall, cpu, currentPending.overdue, currentPending.cpuElapsed)) {
+                wall = currentPending.overdue;
+                cpu = currentPending.cpuElapsed;
+            }
+            if (!metrics.overdueInterruptApproxMax ||
+                query_stats::shouldReplaceInterruptDelinquency(
+                    metrics.overdueInterruptApproxMax.value_or(Milliseconds{0}),
+                    metrics.cpuTimeAtMaxInterruptDelinquency,
+                    wall,
+                    cpu)) {
+                metrics.overdueInterruptApproxMax = wall;
+                metrics.cpuTimeAtMaxInterruptDelinquency = cpu;
+            }
         }
     }
 
@@ -617,11 +681,18 @@ void CurOp::setEndOfOpMetrics(long long nreturned) {
 
 void CurOp::setEndOfOpMetricsForBatchWrites() {
     if (_debug.hasBatchWriteMetrics()) {
-        // Read the CPU timer once for the whole batch rather than once per write for performance.
+        // Read the CPU timer and pending interrupt interval once for the whole batch rather than
+        // once per write for performance.
         const auto cpuTime = calculateCpuTime();
+        boost::optional<OperationContext::OverdueInterruptCheckStats::Interval> pending;
+        if (!parent()) {
+            if (const auto* stats = opCtx()->overdueInterruptCheckStats()) {
+                pending = getPendingInterruptDelinquency(opCtx(), *stats);
+            }
+        }
         _debug.forEachQueryStatsInfoForBatchWrites(
             [&](size_t opIndex, OpDebug::QueryStatsInfo& qsi) {
-                _setEndOfOpMetrics(qsi.additiveMetrics, cpuTime);
+                _setEndOfOpMetrics(qsi.additiveMetrics, cpuTime, pending);
             });
     }
 }
@@ -1276,6 +1347,9 @@ void CurOp::reportState(BSONObjBuilder* builder,
     }
 
     if (!parent() && isStarted()) {
+        if (const auto* cpuStats = opCtx->overdueInterruptCheckStats()) {
+            builder->append("cpuTrackingEnabled", bool(cpuStats->cpuTimer));
+        }
         builder->append("numInterruptChecks", opCtx->numInterruptChecks());
         const auto& admCtx = ExecutionAdmissionContext::get(opCtx);
 

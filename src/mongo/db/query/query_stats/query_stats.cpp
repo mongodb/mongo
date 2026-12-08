@@ -197,7 +197,8 @@ bool isQueryStatsStoreEnabled(const ServiceContext* serviceCtx) {
 }
 
 void updateCursorStatistics(CursorEntry& cursorEntryToUpdate, const QueryStatsSnapshot& snapshot) {
-    cursorEntryToUpdate.firstResponseExecMicros.aggregate(snapshot.firstResponseExecMicros);
+    cursorEntryToUpdate.firstResponseExecMicros.aggregate(
+        durationCount<Microseconds>(snapshot.firstResponseExec));
 }
 
 void updateQueryExecStatistics(QueryExecEntry& queryExecEntryToUpdate,
@@ -207,15 +208,16 @@ void updateQueryExecStatistics(QueryExecEntry& queryExecEntryToUpdate,
     queryExecEntryToUpdate.keysExamined.aggregate(snapshot.keysExamined);
     queryExecEntryToUpdate.docsExamined.aggregate(snapshot.docsExamined);
     queryExecEntryToUpdate.bytesRead.aggregate(snapshot.bytesRead);
-    queryExecEntryToUpdate.readTimeMicros.aggregate(snapshot.readTimeMicros);
+    queryExecEntryToUpdate.readTimeMicros.aggregate(durationCount<Microseconds>(snapshot.readTime));
 
     queryExecEntryToUpdate.delinquentAcquisitions.aggregate(snapshot.delinquentAcquisitions);
     queryExecEntryToUpdate.totalAcquisitionDelinquencyMillis.aggregate(
-        snapshot.totalAcquisitionDelinquencyMillis);
+        durationCount<Milliseconds>(snapshot.totalAcquisitionDelinquency));
     queryExecEntryToUpdate.maxAcquisitionDelinquencyMillis.aggregate(
-        snapshot.maxAcquisitionDelinquencyMillis);
+        durationCount<Milliseconds>(snapshot.maxAcquisitionDelinquency));
 
-    queryExecEntryToUpdate.totalTimeQueuedMicros.aggregate(snapshot.totalTimeQueuedMicros);
+    queryExecEntryToUpdate.totalTimeQueuedMicros.aggregate(
+        durationCount<Microseconds>(snapshot.totalTimeQueued));
     queryExecEntryToUpdate.totalAdmissions.aggregate(snapshot.totalAdmissions);
     queryExecEntryToUpdate.wasLoadShed.aggregate(snapshot.wasLoadShed);
     queryExecEntryToUpdate.wasDeprioritized.aggregate(snapshot.wasDeprioritized);
@@ -225,12 +227,21 @@ void updateQueryExecStatistics(QueryExecEntry& queryExecEntryToUpdate,
     // Store the number of interrupt checks per second as a rate, this can give us a better sense of
     // how often interrupts are being checked relative to the total execution time across multiple
     // query runs.
-    auto secondCount = durationCount<Seconds>(Milliseconds{snapshot.workingTimeMillis});
+    auto secondCount = durationCount<Seconds>(snapshot.workingTime);
     auto numInterruptChecksPerSec =
         secondCount <= 0 ? 0 : snapshot.numInterruptChecks / (static_cast<double>(secondCount));
     queryExecEntryToUpdate.numInterruptChecksPerSec.aggregate(numInterruptChecksPerSec);
+    const auto previousMaxInterruptDelinquency =
+        Milliseconds{queryExecEntryToUpdate.overdueInterruptApproxMaxMillis.getMax()};
     queryExecEntryToUpdate.overdueInterruptApproxMaxMillis.aggregate(
-        snapshot.overdueInterruptApproxMaxMillis);
+        durationCount<Milliseconds>(snapshot.overdueInterruptApproxMax));
+    if (shouldReplaceInterruptDelinquency(previousMaxInterruptDelinquency,
+                                          queryExecEntryToUpdate.cpuTimeAtMaxInterruptDelinquency,
+                                          snapshot.overdueInterruptApproxMax,
+                                          snapshot.cpuTimeAtMaxInterruptDelinquency)) {
+        queryExecEntryToUpdate.cpuTimeAtMaxInterruptDelinquency =
+            snapshot.cpuTimeAtMaxInterruptDelinquency;
+    }
 
     queryExecEntryToUpdate.peakTrackedMemBytes.aggregate(snapshot.peakTrackedMemBytes);
     queryExecEntryToUpdate.clusterPeakTrackedMemBytes.aggregate(
@@ -243,7 +254,8 @@ void updateQueryPlannerStatistics(QueryPlannerEntry& queryPlannerEntryToUpdate,
     queryPlannerEntryToUpdate.usedDisk.aggregate(snapshot.usedDisk);
     queryPlannerEntryToUpdate.fromMultiPlanner.aggregate(snapshot.fromMultiPlanner);
     queryPlannerEntryToUpdate.fromPlanCache.aggregate(snapshot.fromPlanCache);
-    queryPlannerEntryToUpdate.planningTimeMicros.aggregate(snapshot.planningTimeMicros);
+    queryPlannerEntryToUpdate.planningTimeMicros.aggregate(
+        durationCount<Microseconds>(snapshot.planningTime));
     queryPlannerEntryToUpdate.costBasedRankerStats.cardinalityEstimationMethods.aggregate(
         snapshot.cardinalityEstimationMethods);
     queryPlannerEntryToUpdate.costBasedRankerStats.nDocsSampled.aggregate(snapshot.nDocsSampled);
@@ -279,11 +291,11 @@ void updateStatistics(const QueryStatsStore::Partition& proofOfLock,
         return;
     }
 
-    toUpdate.lastExecutionMicros = snapshot.queryExecMicros;
+    toUpdate.lastExecutionMicros = durationCount<Microseconds>(snapshot.queryExec);
     toUpdate.execCount++;
-    toUpdate.workingTimeMillis.aggregate(snapshot.workingTimeMillis);
-    toUpdate.cpuNanos.aggregate(snapshot.cpuNanos);
-    toUpdate.totalExecMicros.aggregate(snapshot.queryExecMicros);
+    toUpdate.workingTimeMillis.aggregate(durationCount<Milliseconds>(snapshot.workingTime));
+    toUpdate.cpuNanos.aggregate(durationCount<Nanoseconds>(snapshot.cpuTime));
+    toUpdate.totalExecMicros.aggregate(durationCount<Microseconds>(snapshot.queryExec));
 
     updateCursorStatistics(toUpdate.cursorStats, snapshot);
     updateQueryExecStatistics(toUpdate.queryExecStats, snapshot);
@@ -631,29 +643,29 @@ QueryStatsSnapshot captureMetrics(const OperationContext* opCtx,
                                   int64_t firstResponseExecutionTime,
                                   const OpDebug::AdditiveMetrics& metrics,
                                   boost::optional<QErrorHistograms> qErrorHistograms) {
+    const auto cpuTime = metrics.cpuNanos.value_or(Nanoseconds{-1});
     QueryStatsSnapshot snapshot{
-        .queryExecMicros = microsecondsToUint64(metrics.executionTime),
-        .firstResponseExecMicros = static_cast<uint64_t>(firstResponseExecutionTime),
+        .queryExec = metrics.executionTime.value_or(Microseconds{0}),
+        .firstResponseExec = Microseconds{firstResponseExecutionTime},
         .docsReturned = static_cast<uint64_t>(metrics.nreturned.value_or(0)),
         .keysExamined = static_cast<uint64_t>(metrics.keysExamined.value_or(0)),
         .docsExamined = static_cast<uint64_t>(metrics.docsExamined.value_or(0)),
         .bytesRead = static_cast<uint64_t>(metrics.bytesRead.value_or(0)),
-        .readTimeMicros = metrics.readingTime.value_or(Microseconds(0)).count(),
-        .workingTimeMillis = metrics.clusterWorkingTime.value_or(Milliseconds(0)).count(),
-        .cpuNanos = nanosecondsToInt64(metrics.cpuNanos),
+        .readTime = metrics.readingTime.value_or(Microseconds{0}),
+        .workingTime = metrics.clusterWorkingTime.value_or(Milliseconds{0}),
+        .cpuTime = cpuTime >= Nanoseconds{0} ? cpuTime : Nanoseconds{-1},
         .delinquentAcquisitions = metrics.delinquentAcquisitions.value_or(0),
-        .totalAcquisitionDelinquencyMillis =
-            metrics.totalAcquisitionDelinquency.value_or(Milliseconds(0)).count(),
-        .maxAcquisitionDelinquencyMillis =
-            metrics.maxAcquisitionDelinquency.value_or(Milliseconds(0)).count(),
+        .totalAcquisitionDelinquency =
+            metrics.totalAcquisitionDelinquency.value_or(Milliseconds{0}),
+        .maxAcquisitionDelinquency = metrics.maxAcquisitionDelinquency.value_or(Milliseconds{0}),
         .numInterruptChecks = metrics.numInterruptChecks.value_or(0),
-        .overdueInterruptApproxMaxMillis =
-            metrics.overdueInterruptApproxMax.value_or(Milliseconds(0)).count(),
+        .overdueInterruptApproxMax = metrics.overdueInterruptApproxMax.value_or(Milliseconds{0}),
+        .cpuTimeAtMaxInterruptDelinquency = metrics.cpuTimeAtMaxInterruptDelinquency,
         .hasSortStage = metrics.hasSortStage,
         .usedDisk = metrics.usedDisk,
         .fromMultiPlanner = metrics.fromMultiPlanner,
         .fromPlanCache = metrics.fromPlanCache.value_or(false),
-        .planningTimeMicros = metrics.planningTime.value_or(Microseconds(0)).count(),
+        .planningTime = metrics.planningTime.value_or(Microseconds{0}),
         .cardinalityEstimationMethods = metrics.cardinalityEstimationMethods,
         .nDocsSampled = static_cast<uint64_t>(metrics.nDocsSampled.value_or(0)),
         .planShapeCounts = metrics.planShapeCounts,
@@ -667,7 +679,7 @@ QueryStatsSnapshot captureMetrics(const OperationContext* opCtx,
         .nDeleteOps = static_cast<uint64_t>(metrics.nDeleteOps.value_or(0)),
         .keysInserted = static_cast<uint64_t>(metrics.keysInserted.value_or(0)),
         .keysDeleted = static_cast<uint64_t>(metrics.keysDeleted.value_or(0)),
-        .totalTimeQueuedMicros = metrics.totalTimeQueuedMicros.value_or(Microseconds(0)).count(),
+        .totalTimeQueued = metrics.totalTimeQueuedMicros.value_or(Microseconds{0}),
         .totalAdmissions = static_cast<uint64_t>(metrics.totalAdmissions.value_or(0)),
         .wasLoadShed = metrics.wasLoadShed.value_or(false),
         .wasDeprioritized = metrics.wasDeprioritized.value_or(false),

@@ -10,6 +10,7 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/baton.h"
 #include "mongo/db/client.h"
+#include "mongo/db/operation_cpu_timer.h"
 #include "mongo/db/operation_id.h"
 #include "mongo/db/query/datetime/date_time_support.h"
 #include "mongo/db/service_context.h"
@@ -33,6 +34,7 @@
 #include "mongo/util/lockable_adapter.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/modules_incompletely_marked_header.h"
+#include "mongo/util/synchronized_value.h"
 #include "mongo/util/tick_source.h"
 #include "mongo/util/time_support.h"
 #include "mongo/util/timer.h"
@@ -40,6 +42,7 @@
 #include <algorithm>
 #include <concepts>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 #include <boost/move/utility_core.hpp>
@@ -124,15 +127,73 @@ public:
      *
      * TODO: SERVER-105801 we should consider moving this information up to Interruptible.
      */
-    struct OverdueInterruptCheckStats {
+    class OverdueInterruptCheckStats {
+    public:
+        struct CPUStats {
+            // Whether any non-exempt wall-delinquent interval had a CPU measurement.
+            Atomic<bool> measured{false};
+            // Whether any such interval exceeded the threshold in CPU time alone.
+            Atomic<bool> overdue{false};
+            // Sum of full CPU durations of measured wall-overdue intervals, without threshold
+            // subtraction.
+            Atomic<Microseconds> total{Microseconds{0}};
+            // Independent maximum full CPU duration among measured wall-overdue intervals.
+            Atomic<Microseconds> max{Microseconds{0}};
+        };
+
+        /**
+         * A wall-delinquent interval and its associated CPU measurement.
+         */
+        struct Interval {
+            // Wall-time excess beyond the threshold; zero for healthy or exempt intervals.
+            Milliseconds overdue;
+            // Full CPU duration capped at wall time; absent for unmeasured or non-overdue
+            // intervals.
+            boost::optional<Microseconds> cpuElapsed;
+        };
+
         explicit OverdueInterruptCheckStats(TickSource::Tick startTime)
             : interruptCheckWindowStartTime(std::move(startTime)) {}
 
+        /**
+         * Query/cursor metrics need the pending interval before final accounting. Leave counters
+         * and baselines unchanged so that reading metrics does not split the interval.
+         */
+        Interval pendingOverdue(Milliseconds wallGap,
+                                Milliseconds threshold,
+                                bool exempt,
+                                boost::optional<Nanoseconds> cpuNow) const;
+
+        /**
+         * Returns a coherent snapshot of the maximum wall-delinquent interval and its CPU
+         * companion.
+         */
+        Interval maxOverdue() const;
+
+        /**
+         * Sets the maximum wall-delinquent interval and its CPU companion atomically for
+         * deterministic tests.
+         */
+        void setMaxOverdueForTest(Interval interval);
+
+        /**
+         * Discard CPU accumulated before this boundary without recording an interval.
+         */
+        void resetCPUBaseline(boost::optional<Nanoseconds> cpuNow);
+
+        /**
+         * Account for both clocks at the same check boundary. An exempt boundary only resets
+         * baselines. Explicit CPU readings let tests control the clocks independently.
+         */
+        void update(Milliseconds wallGap,
+                    Milliseconds threshold,
+                    bool exempt,
+                    boost::optional<Nanoseconds> cpuNow);
+
         Atomic<int64_t> overdueInterruptChecks{0};
 
-        // Sum and max time an operation was overdue in checking for interrupts.
+        // Sum of wall-time excess beyond the interrupt-check threshold.
         Atomic<Milliseconds> overdueAccumulator{Milliseconds{0}};
-        Atomic<Milliseconds> overdueMaxTime{Milliseconds{0}};
         // Counts overlapping pauses of overdue interrupt check accounting; the last release
         // restarts the interval used to detect overdue interrupt checks.
         unsigned overdueInterruptCheckPauseDepth = 0;
@@ -140,6 +201,15 @@ public:
         // We only collect interrupt check stats for a small fraction of operations. For this sample
         // we can afford to read the TickSource each checkForInterrupt() call.
         TickSource::Tick interruptCheckWindowStartTime;
+        CPUStats cpu;
+        boost::optional<OperationCPUTimer> cpuTimer;
+
+    private:
+        // Maximum wall-delinquent interval and its CPU companion.
+        synchronized_value<Interval> _maxOverdue{Interval{Milliseconds{0}, boost::none}};
+
+        // Cumulative CPU reading at the previous measured accounting boundary.
+        boost::optional<Nanoseconds> _lastCPU;
     };
 
     static constexpr auto kDefaultOperationContextTimeoutError = ErrorCodes::ExceededTimeLimit;
@@ -868,6 +938,9 @@ public:
                 // the ignore state was the last check for interrupt.
                 if (auto* stats = _overdueInterruptCheckStats.get()) {
                     stats->interruptCheckWindowStartTime = tickSource().getTicks();
+                    if (stats->cpuTimer) {
+                        stats->resetCPUBaseline(stats->cpuTimer->getElapsedIfReadable());
+                    }
                 }
             });
             // Ignore interrupts until the callback completes.
@@ -887,8 +960,9 @@ public:
                         data["overdueInterruptChecks"].numberLong());
                     stats.overdueAccumulator.storeRelaxed(
                         Milliseconds{data["overdueInterruptTotalMillis"].numberLong()});
-                    stats.overdueMaxTime.storeRelaxed(
-                        Milliseconds{data["overdueInterruptApproxMaxMillis"].numberLong()});
+                    stats.setMaxOverdueForTest(
+                        {Milliseconds{data["overdueInterruptApproxMaxMillis"].numberLong()},
+                         boost::none});
                     const auto ticksAgo =
                         data["interruptCheckWindowStartTimeMillisAgo"].numberLong() *
                         tickSource().getTicksPerSecond() * Milliseconds::period::num /

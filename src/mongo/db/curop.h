@@ -858,9 +858,14 @@ private:
 
     /**
      * A helper function that collects end of op metrics into the provided AdditiveMetrics struct.
-     * 'cpuTime' is this operation's CPU time, as returned by calculateCpuTime().
+     * 'cpuTime' is this operation's CPU time, as returned by calculateCpuTime(). If 'pending' is
+     * provided, it is used instead of recomputing the pending interrupt interval, allowing batch
+     * writes to share one snapshot.
      */
-    void _setEndOfOpMetrics(OpDebug::AdditiveMetrics& metrics, Nanoseconds cpuTime);
+    void _setEndOfOpMetrics(OpDebug::AdditiveMetrics& metrics,
+                            Nanoseconds cpuTime,
+                            boost::optional<OperationContext::OverdueInterruptCheckStats::Interval>
+                                pending = boost::none);
 
     /*
      * Checks if the current operation is eligible for long-running query logging and, if so,

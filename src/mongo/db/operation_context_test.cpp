@@ -813,6 +813,17 @@ public:
                                 WaitFn waitFn) {
             auto barrier = std::make_shared<unittest::Barrier>(2);
             task = std::packaged_task<bool()>([=, this] {  // NOLINT
+                auto* timers = OperationCPUTimers::get(opCtx);
+                auto&& stats = opCtx->overdueInterruptCheckStats();
+                bool tracksCPU = stats && stats->cpuTimer;
+                if (tracksCPU) {
+                    timers->onThreadAttach();
+                }
+                ScopeGuard detach = [&] {
+                    if (tracksCPU) {
+                        timers->onThreadDetach();
+                    }
+                };
                 if (maxTime)
                     opCtx->setDeadlineByDate(*maxTime, ErrorCodes::ExceededTimeLimit);
                 std::unique_lock<std::mutex> lk(mutex);
@@ -1189,6 +1200,269 @@ TEST_F(OperationContextTest, CurrentOpExcludesPendingDestructionOperations) {
     }
 }
 
+constexpr Milliseconds kInterruptCheckThreshold{30};
+
+void doUpdate(OperationContext::OverdueInterruptCheckStats& stats,
+              Milliseconds wallGap,
+              Nanoseconds cpu) {
+    stats.update(wallGap, kInterruptCheckThreshold, false, cpu);
+}
+
+TEST(CPUInterruptCheckStats, UpdateSeparatesCPUDurationFromWallTimeExcess) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    Nanoseconds cpu{0};
+    doUpdate(stats, Milliseconds{0}, cpu);
+    cpu += Milliseconds{2};
+    doUpdate(stats, Milliseconds{100}, cpu);
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{2});
+    ASSERT_EQ(stats.overdueAccumulator.loadRelaxed(), Milliseconds{100} - kInterruptCheckThreshold);
+}
+
+TEST(CPUInterruptCheckStats, PendingSnapshotCapsCPUAtWallTime) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+
+    const auto pending = stats.pendingOverdue(
+        Milliseconds{40}, kInterruptCheckThreshold, false, Nanoseconds{Milliseconds{100}});
+
+    ASSERT_EQ(pending.overdue, Milliseconds{40} - kInterruptCheckThreshold);
+    ASSERT_EQ(*pending.cpuElapsed, Milliseconds{40});
+}
+
+TEST(CPUInterruptCheckStats, PendingSnapshotExemptReturnsZeroAndNoCPU) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+
+    const auto pending = stats.pendingOverdue(
+        Milliseconds{100}, kInterruptCheckThreshold, true, Nanoseconds{Milliseconds{100}});
+
+    ASSERT_EQ(pending.overdue, Milliseconds{0});
+    ASSERT_FALSE(pending.cpuElapsed);
+    ASSERT_EQ(stats.overdueInterruptChecks.loadRelaxed(), 0);
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{0});
+}
+
+TEST(CPUInterruptCheckStats, PendingSnapshotHealthyReturnsZeroAndNoCPU) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+
+    const auto pending = stats.pendingOverdue(
+        kInterruptCheckThreshold, kInterruptCheckThreshold, false, Nanoseconds{Milliseconds{100}});
+
+    ASSERT_EQ(pending.overdue, Milliseconds{0});
+    ASSERT_FALSE(pending.cpuElapsed);
+    ASSERT_EQ(stats.overdueInterruptChecks.loadRelaxed(), 0);
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{0});
+}
+
+TEST(CPUInterruptCheckStats, UpdateCapsCPUAtWallTime) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    doUpdate(stats, Milliseconds{40}, Milliseconds{100});
+
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{40});
+    ASSERT_EQ(stats.cpu.max.loadRelaxed(), Milliseconds{40});
+    ASSERT(stats.cpu.overdue.loadRelaxed());
+}
+
+TEST(CPUInterruptCheckStats, UpdateAccumulatesTotalsAcrossIntervals) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    Nanoseconds cpu{0};
+    doUpdate(stats, Milliseconds{0}, cpu);
+    cpu += Milliseconds{2};
+    doUpdate(stats, Milliseconds{100}, cpu);
+    cpu += Milliseconds{50};
+    doUpdate(stats, Milliseconds{50}, cpu);
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{2} + Milliseconds{50});
+    ASSERT_EQ(stats.overdueAccumulator.loadRelaxed(),
+              (Milliseconds{100} - kInterruptCheckThreshold) +
+                  (Milliseconds{50} - kInterruptCheckThreshold));
+}
+
+TEST(CPUInterruptCheckStats, UpdateTracksMaximumCPUDuration) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    Nanoseconds cpu{0};
+    doUpdate(stats, Milliseconds{0}, cpu);
+    cpu += Milliseconds{2};
+    doUpdate(stats, Milliseconds{100}, cpu);
+    cpu += Milliseconds{50};
+    doUpdate(stats, Milliseconds{50}, cpu);
+    ASSERT_EQ(stats.cpu.max.loadRelaxed(), Milliseconds{50});
+}
+
+TEST(CPUInterruptCheckStats, CPUMaximumChangeDoesNotReplaceWallMaximumCompanion) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    const Milliseconds firstWallGap{1000};
+    Nanoseconds cpu{0};
+    doUpdate(stats, Milliseconds{0}, cpu);
+    cpu += Milliseconds{2};
+    doUpdate(stats, firstWallGap, cpu);
+    cpu += Milliseconds{50};
+    doUpdate(stats, Milliseconds{50}, cpu);
+    const auto max = stats.maxOverdue();
+    ASSERT_EQ(max.overdue, firstWallGap - kInterruptCheckThreshold);
+    ASSERT_EQ(*max.cpuElapsed, Milliseconds{2});
+}
+
+TEST(CPUInterruptCheckStats, PendingSnapshotDoesNotMutateStats) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    for (int i = 0; i < 2; ++i) {
+        const auto pending = stats.pendingOverdue(
+            Milliseconds{80}, kInterruptCheckThreshold, false, Nanoseconds{Milliseconds{70}});
+        ASSERT_EQ(pending.overdue, Milliseconds{80} - kInterruptCheckThreshold);
+        ASSERT_EQ(*pending.cpuElapsed, Milliseconds{70});
+        ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{0});
+    }
+}
+
+TEST(CPUInterruptCheckStats, UpdateAfterRepeatedPendingSnapshotsCountsIntervalOnce) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    for (int i = 0; i < 2; ++i) {
+        stats.pendingOverdue(
+            Milliseconds{80}, kInterruptCheckThreshold, false, Nanoseconds{Milliseconds{70}});
+    }
+    doUpdate(stats, Milliseconds{100}, Milliseconds{90});
+    ASSERT_EQ(stats.overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{90});
+}
+
+TEST(CPUInterruptCheckStats, WallMaximumStoresCPUDuration) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    doUpdate(stats, Milliseconds{1000}, Milliseconds{2});
+    ASSERT_EQ(*stats.maxOverdue().cpuElapsed, Milliseconds{2});
+}
+
+TEST(CPUInterruptCheckStats, UnmeasuredWallMaximumClearsCPUCompanion) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    doUpdate(stats, Milliseconds{1000}, Milliseconds{2});
+    stats.update(Milliseconds{1200}, kInterruptCheckThreshold, false, boost::none);
+    ASSERT_FALSE(stats.maxOverdue().cpuElapsed);
+}
+
+TEST(CPUInterruptCheckStats, MeasuredEqualWallMaximumReplacesMissingCPUCompanion) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    const Milliseconds wallGap{1200};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    stats.update(wallGap, kInterruptCheckThreshold, false, boost::none);
+    // The unreadable interval clears the baseline. Restore it without recording overdue time.
+    stats.update(Milliseconds{0}, kInterruptCheckThreshold, false, Nanoseconds{0});
+    doUpdate(stats, wallGap, Nanoseconds{0});
+    ASSERT_EQ(*stats.maxOverdue().cpuElapsed, Microseconds{0});
+}
+
+#if defined(__linux__)
+TEST_F(OperationTestWithMockClock, SampledInterruptCheckWhileClientIsDetached) {
+    auto opCtx = makeOperationContext();
+    opCtx->trackOverdueInterruptChecks(mockTickSource()->getTicks());
+    auto otherClient = getService()->makeClient("alternate");
+    {
+        AlternativeClientRegion alternate(otherClient);
+        ASSERT_OK(opCtx->checkForInterruptNoAssert());
+    }
+    ASSERT_OK(opCtx->checkForInterruptNoAssert());
+}
+
+TEST_F(OperationTestWithMockClock, SampledInterruptCheckFromNonOwnerThread) {
+    auto opCtx = makeOperationContext();
+    opCtx->trackOverdueInterruptChecks(mockTickSource()->getTicks());
+
+    auto status = Status::OK();
+    stdx::thread thread([&] { status = opCtx->checkForInterruptNoAssert(); });
+    thread.join();
+    ASSERT_OK(status);
+}
+#endif
+
+TEST(CPUInterruptCheckStats, FrequentChecksDoNotBecomeDelinquent) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    Nanoseconds cpu{0};
+    doUpdate(stats, Milliseconds{0}, cpu);
+    for (int i = 1; i <= 100; ++i) {
+        cpu += Milliseconds{1};
+        doUpdate(stats, Milliseconds{1}, cpu);
+    }
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{0});
+    ASSERT_EQ(stats.overdueInterruptChecks.loadRelaxed(), 0);
+}
+
+TEST(CPUInterruptCheckStats, PriorHealthyCPUDoesNotInflateLaterOverdueInterval) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    doUpdate(stats, Milliseconds{20}, Milliseconds{20});
+    doUpdate(stats, Milliseconds{40}, Milliseconds{60});
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{60} - Milliseconds{20});
+}
+
+TEST(CPUInterruptCheckStats, HealthyIntervalAfterOverdueIntervalResetsCPUBaseline) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    doUpdate(stats, Milliseconds{100}, Milliseconds{40});
+    doUpdate(stats, Milliseconds{20}, Milliseconds{60});
+    doUpdate(stats, Milliseconds{100}, Milliseconds{80});
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(),
+              Milliseconds{40} + (Milliseconds{80} - Milliseconds{60}));
+}
+
+TEST(CPUInterruptCheckStats, ExemptionResetsBaseline) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    Nanoseconds cpu{0};
+    doUpdate(stats, Milliseconds{0}, cpu);
+    cpu = Milliseconds{100};
+    stats.update(Milliseconds{100}, kInterruptCheckThreshold, true, cpu);
+    cpu += Milliseconds{2};
+    doUpdate(stats, Milliseconds{100}, cpu);
+    ASSERT_EQ(stats.cpu.total.loadRelaxed(), Milliseconds{2});
+    ASSERT_EQ(stats.overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_EQ(stats.overdueAccumulator.loadRelaxed(), Milliseconds{100} - kInterruptCheckThreshold);
+}
+
+TEST(CPUInterruptCheckStats, ZeroCPUTimeIsStillAMeasurement) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    const auto pending =
+        stats.pendingOverdue(Milliseconds{100}, kInterruptCheckThreshold, false, Nanoseconds{0});
+    ASSERT(pending.cpuElapsed);
+    ASSERT_EQ(*pending.cpuElapsed, Milliseconds{0});
+}
+
+TEST(CPUInterruptCheckStats, MissingCPUTimeIsNotAMeasurement) {
+    OperationContext::OverdueInterruptCheckStats stats{0};
+    doUpdate(stats, Milliseconds{0}, Nanoseconds{0});
+    const auto pending =
+        stats.pendingOverdue(Milliseconds{100}, kInterruptCheckThreshold, false, boost::none);
+    ASSERT_FALSE(pending.cpuElapsed);
+}
+
+TEST_F(OperationTestWithMockClock, UnsampledInterruptCheckOmitsCPUTracking) {
+    unittest::ServerParameterGuard enableDelinquentTracking("featureFlagRecordDelinquentMetrics",
+                                                            true);
+    unittest::ServerParameterGuard neverTrackInterrupts("overdueInterruptCheckSamplingRate", 0.0);
+    auto opCtx = makeOperationContext();
+    auto* curop = CurOp::get(*opCtx);
+    curop->ensureStarted();
+    opCtx->checkForInterrupt();
+
+    ASSERT_EQ(opCtx->overdueInterruptCheckStats(), nullptr);
+    BSONObjBuilder builder;
+    curop->reportState(&builder, SerializationContext{});
+    ASSERT_FALSE(builder.obj().hasField("cpuTrackingEnabled"));
+}
+
+#if defined(__linux__)
+TEST_F(OperationTestWithMockClock, CPUInterruptTrackingReportsWallOnlyDelay) {
+    auto opCtx = makeOperationContext();
+    opCtx->trackOverdueInterruptChecks(mockTickSource()->getTicks());
+    mockTickSource()->advance(Seconds{1});
+    opCtx->updateInterruptCheckCounters();
+    const auto* stats = opCtx->overdueInterruptCheckStats();
+    ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
+    ASSERT_LT(stats->cpu.total.loadRelaxed(), kInterruptCheckThreshold);
+}
+#endif
 class OverdueInterruptCheckTest : public OperationTestWithMockClock {
 public:
     void setUp() override {
@@ -1359,7 +1633,7 @@ TEST_F(OperationTestWithMockClock, InterruptCheckOnTime) {
         ASSERT_EQ(opCtx->numInterruptChecks(), 1);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{0});
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), Milliseconds{0});
+        ASSERT_EQ(stats->maxOverdue().overdue, Milliseconds{0});
     }
 
     mockTickSource()->advance(Milliseconds(1));
@@ -1371,7 +1645,7 @@ TEST_F(OperationTestWithMockClock, InterruptCheckOnTime) {
         ASSERT_EQ(opCtx->numInterruptChecks(), 2);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{0});
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), Milliseconds{0});
+        ASSERT_EQ(stats->maxOverdue().overdue, Milliseconds{0});
     }
 }
 
@@ -1390,7 +1664,7 @@ TEST_F(OperationTestWithMockClock, InfrequentInterruptChecks) {
         ASSERT_EQ(opCtx->numInterruptChecks(), 1);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{0});
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), Milliseconds{0});
+        ASSERT_EQ(stats->maxOverdue().overdue, Milliseconds{0});
     }
 
     const Milliseconds interval{gOverdueInterruptCheckIntervalMillis.load()};
@@ -1403,7 +1677,7 @@ TEST_F(OperationTestWithMockClock, InfrequentInterruptChecks) {
         ASSERT_EQ(opCtx->numInterruptChecks(), 2);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), 4 * interval);
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), 4 * interval);
+        ASSERT_EQ(stats->maxOverdue().overdue, 4 * interval);
     }
 }
 
@@ -1424,7 +1698,7 @@ TEST_F(OperationTestWithMockClock, FirstInterruptCheckOverdue) {
         ASSERT_EQ(opCtx->numInterruptChecks(), 1);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), 4 * interval);
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), 4 * interval);
+        ASSERT_EQ(stats->maxOverdue().overdue, 4 * interval);
     }
 }
 
@@ -1445,7 +1719,7 @@ TEST_F(OperationTestWithMockClock, NeverChecksForInterrupt) {
         ASSERT_EQ(opCtx->numInterruptChecks(), 0);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), 4 * interval);
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), 4 * interval);
+        ASSERT_EQ(stats->maxOverdue().overdue, 4 * interval);
     }
 }
 
@@ -1481,7 +1755,7 @@ TEST_F(OperationTestWithMockClock, InterruptedWaitDoesNotCountAsOverdue) {
     ASSERT(stats);
     ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
     ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{0});
-    ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), Milliseconds{0});
+    ASSERT_EQ(stats->maxOverdue().overdue, Milliseconds{0});
 }
 
 TEST_F(OperationTestWithMockClock, KilledOperationWithOverdueInterruptCheck) {
@@ -1504,7 +1778,7 @@ TEST_F(OperationTestWithMockClock, KilledOperationWithOverdueInterruptCheck) {
         ASSERT_EQ(opCtx->numInterruptChecks(), 1);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 1);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), 4 * interval);
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), 4 * interval);
+        ASSERT_EQ(stats->maxOverdue().overdue, 4 * interval);
     }
 }
 
@@ -1526,7 +1800,7 @@ TEST_F(OperationTestWithMockClock, RunWithoutInterruptNotMarkedOverdue) {
             ASSERT_EQ(opCtx->numInterruptChecks(), 1);
             ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
             ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{0});
-            ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), Milliseconds{0});
+            ASSERT_EQ(stats->maxOverdue().overdue, Milliseconds{0});
         }
     });
 
@@ -1536,10 +1810,22 @@ TEST_F(OperationTestWithMockClock, RunWithoutInterruptNotMarkedOverdue) {
         ASSERT_EQ(opCtx->numInterruptChecks(), 1);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{0});
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), Milliseconds{0});
+        ASSERT_EQ(stats->maxOverdue().overdue, Milliseconds{0});
     }
 }
 
+
+[[nodiscard]] auto makeOperationCPUTimersDetachGuard(OperationContext* opCtx) {
+    auto* timers = OperationCPUTimers::get(opCtx);
+    if (timers) {
+        timers->onThreadDetach();
+    }
+    return ScopeGuard([timers] {
+        if (timers) {
+            timers->onThreadAttach();
+        }
+    });
+}
 
 using OverdueInterruptTestWithInterruptibleWait = ThreadedOperationDeadlineTests;
 TEST_F(OverdueInterruptTestWithInterruptibleWait, InterruptibleSleepNotMarkedOverdue) {
@@ -1548,11 +1834,14 @@ TEST_F(OverdueInterruptTestWithInterruptibleWait, InterruptibleSleepNotMarkedOve
     ASSERT_OK(opCtx->checkForInterruptNoAssert());
 
     const Milliseconds interval{gOverdueInterruptCheckIntervalMillis.load()};
-    WaitTestState state;
-    auto fut = state.start(&*opCtx, {}, waitDurationFn(interval * 5));
-    mockTickSource()->advance(interval * 5 + Milliseconds{1});
-    mockClock->advance(interval * 5 + Milliseconds{1});
-    ASSERT_FALSE(fut.get());
+    {
+        auto cpuDetachGuard = makeOperationCPUTimersDetachGuard(opCtx.get());
+        WaitTestState state;
+        auto fut = state.start(&*opCtx, {}, waitDurationFn(interval * 5));
+        mockTickSource()->advance(interval * 5 + Milliseconds{1});
+        mockClock->advance(interval * 5 + Milliseconds{1});
+        ASSERT_FALSE(fut.get());
+    }
 
     // An interrupt check here should not be considered overdue even though a long time
     // passed since the last one. The operation was in an interruptible sleep, so this
@@ -1566,7 +1855,7 @@ TEST_F(OverdueInterruptTestWithInterruptibleWait, InterruptibleSleepNotMarkedOve
         ASSERT_GTE(opCtx->numInterruptChecks(), 2);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{0});
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), Milliseconds{0});
+        ASSERT_EQ(stats->maxOverdue().overdue, Milliseconds{0});
     }
 
     // After the thread wakes up from the sleep, the overdue "timer" resets. The thread should be
@@ -1580,7 +1869,7 @@ TEST_F(OverdueInterruptTestWithInterruptibleWait, InterruptibleSleepNotMarkedOve
         ASSERT_GTE(opCtx->numInterruptChecks(), 2);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{0});
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), Milliseconds{0});
+        ASSERT_EQ(stats->maxOverdue().overdue, Milliseconds{0});
     }
 }
 
@@ -1597,17 +1886,19 @@ TEST_F(OverdueInterruptTestWithInterruptibleWait, KillDuringInterruptibleSleepNo
         [&] { WaitTestState{}.start(&*opCtx, {}, waitDurationFn(interval * 5)).get(); });
 
     auto result = task.get_future();
-    JoinThread thread([&task] { task(); });
-
-    // Advance the clock by an amount shorter than the second thread's wait time, and then kill the
-    // opCtx.
-    mockTickSource()->advance(interval * 2);
-
     {
-        std::lock_guard<Client> clientLock(*opCtx->getClient());
-        opCtx->markKilled();
+        auto cpuDetachGuard = makeOperationCPUTimersDetachGuard(opCtx.get());
+        JoinThread thread([&task] { task(); });
+
+        // Advance the clock by an amount shorter than the second thread's wait time, and then kill
+        // the opCtx.
+        mockTickSource()->advance(interval * 2);
+
+        {
+            std::lock_guard clientLock(*opCtx->getClient());
+            opCtx->markKilled();
+        }
     }
-    thread.join();
 
     ASSERT_THROWS_CODE(result.get(), DBException, ErrorCodes::Interrupted);
     ASSERT_TRUE(opCtx->getCancellationToken().isCanceled());
@@ -1621,7 +1912,7 @@ TEST_F(OverdueInterruptTestWithInterruptibleWait, KillDuringInterruptibleSleepNo
         ASSERT_GT(opCtx->numInterruptChecks(), 0);
         ASSERT_EQ(stats->overdueInterruptChecks.loadRelaxed(), 0);
         ASSERT_EQ(stats->overdueAccumulator.loadRelaxed(), Milliseconds{0});
-        ASSERT_EQ(stats->overdueMaxTime.loadRelaxed(), Milliseconds{0});
+        ASSERT_EQ(stats->maxOverdue().overdue, Milliseconds{0});
     }
 }
 

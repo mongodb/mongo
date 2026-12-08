@@ -71,6 +71,10 @@ public:
         return _runningCount;
     }
 
+    bool canReadFromCurrentThread() const override {
+        return !_threadId || _isAttachedToCurrentThread();
+    }
+
 private:
     Nanoseconds _getOperationThreadTime() const override;
     void _onTimerStart() override;
@@ -154,6 +158,9 @@ void PosixOperationCPUTimers::onThreadDetach() {
 }
 
 Nanoseconds PosixOperationCPUTimers::_getOperationThreadTime() const {
+    if (!_threadId) {
+        return _threadTimeAdjustment;
+    }
     invariant(_isAttachedToCurrentThread(),
               "PosixOperationCPUTimers is not attached to current thread");
     return _getThreadTime() + _threadTimeAdjustment;
@@ -265,6 +272,15 @@ Nanoseconds OperationCPUTimer::getElapsed() const {
     } else {
         return _elapsedAdjustment;
     }
+}
+
+boost::optional<Nanoseconds> OperationCPUTimer::getElapsedIfReadable() const {
+    if (_timerIsRunning) {
+        if (auto timers = getTimers(); timers && !timers->canReadFromCurrentThread()) {
+            return {};
+        }
+    }
+    return getElapsed();
 }
 
 void OperationCPUTimer::start() {

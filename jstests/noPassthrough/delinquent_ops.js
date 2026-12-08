@@ -24,6 +24,7 @@ import {funWithArgs} from "jstests/libs/parallel_shell_helpers.js";
 import {isSlowBuild} from "jstests/libs/query/aggregation_pipeline_utils.js";
 import {getQueryExecMetrics, getQueryStats} from "jstests/libs/query/query_stats_utils.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
+import {isLinux} from "jstests/libs/server_security/os_helpers.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 
@@ -123,9 +124,71 @@ function assertOverdueOps(operationMetrics, previousOperationMetrics) {
         previousInterruptMetrics.overdueInterruptApproxMaxMillisFromSample,
         errorString,
     );
+
+    const cpuMetricNames = [
+        "cpuSampledOps",
+        "overdueOpsWithCpuMeasurementFromSample",
+        "cpuOverdueOpsFromSample",
+        "interruptDelinquencyCpuMicrosFromSample",
+        "maxInterruptDelinquencyCpuMicrosFromSample",
+    ];
+    for (const metricName of cpuMetricNames) {
+        assert(interruptMetrics.hasOwnProperty(metricName), `Missing ${metricName}`, {
+            interruptMetrics,
+        });
+    }
+    assert.lte(interruptMetrics.cpuSampledOps, interruptMetrics.sampledOps, errorString);
+    assert.lte(
+        interruptMetrics.overdueOpsWithCpuMeasurementFromSample,
+        interruptMetrics.overdueOpsFromSample,
+        errorString,
+    );
+    assert.lte(
+        interruptMetrics.cpuOverdueOpsFromSample,
+        interruptMetrics.overdueOpsWithCpuMeasurementFromSample,
+        errorString,
+    );
+
+    if (isLinux()) {
+        assert.gt(
+            interruptMetrics.cpuSampledOps,
+            previousInterruptMetrics.cpuSampledOps,
+            errorString,
+        );
+        assert.gt(
+            interruptMetrics.overdueOpsWithCpuMeasurementFromSample,
+            previousInterruptMetrics.overdueOpsWithCpuMeasurementFromSample,
+            errorString,
+        );
+        assert.gte(
+            interruptMetrics.interruptDelinquencyCpuMicrosFromSample,
+            previousInterruptMetrics.interruptDelinquencyCpuMicrosFromSample,
+            errorString,
+        );
+        assert.gte(
+            interruptMetrics.maxInterruptDelinquencyCpuMicrosFromSample,
+            previousInterruptMetrics.maxInterruptDelinquencyCpuMicrosFromSample,
+            errorString,
+        );
+        assert.lte(
+            interruptMetrics.maxInterruptDelinquencyCpuMicrosFromSample,
+            interruptMetrics.interruptDelinquencyCpuMicrosFromSample,
+            errorString,
+        );
+    } else {
+        for (const metricName of cpuMetricNames) {
+            assert.eq(interruptMetrics[metricName], 0, errorString);
+        }
+    }
 }
 
-function assertOverdueOpsSlowlogAndCurop(operationMetrics, count) {
+function assertOverdueOpsSlowlogAndCurop(operationMetrics, count, isLiveCurrentOp = false) {
+    assert(
+        operationMetrics.hasOwnProperty("cpuTrackingEnabled"),
+        "Missing CPU tracking flag for a sampled operation",
+        {operationMetrics},
+    );
+    assert.eq(operationMetrics.cpuTrackingEnabled, isLinux(), {operationMetrics});
     assert.gte(operationMetrics.numInterruptChecks, count, operationMetrics);
     // Overdue counters are based on wall-clock windows between interrupt checks. Real scheduler
     // and clock behavior can prevent a forced yield from mapping to exactly one overdue check.
@@ -136,6 +199,44 @@ function assertOverdueOpsSlowlogAndCurop(operationMetrics, count) {
         0,
         operationMetrics,
     );
+
+    const cpuFieldNames = [
+        "interruptDelinquencyCpuMicros",
+        "maxInterruptDelinquencyCpuMicros",
+        "cpuTimeAtMaxInterruptDelinquencyMicros",
+    ];
+    if (isLinux()) {
+        for (const fieldName of cpuFieldNames) {
+            assert(
+                operationMetrics.delinquencyInfo.hasOwnProperty(fieldName),
+                `Missing ${fieldName}`,
+                {operationMetrics},
+            );
+            assert.gte(operationMetrics.delinquencyInfo[fieldName], 0, {operationMetrics});
+        }
+        assert.lte(
+            operationMetrics.delinquencyInfo.cpuTimeAtMaxInterruptDelinquencyMicros,
+            operationMetrics.delinquencyInfo.maxInterruptDelinquencyCpuMicros,
+            {operationMetrics},
+        );
+        // Live currentOp reads the independently updated total and max without a lock, so it can
+        // transiently observe a max greater than the total. Completed slow-log snapshots are stable.
+        if (!isLiveCurrentOp) {
+            assert.lte(
+                operationMetrics.delinquencyInfo.maxInterruptDelinquencyCpuMicros,
+                operationMetrics.delinquencyInfo.interruptDelinquencyCpuMicros,
+                {operationMetrics},
+            );
+        }
+    } else {
+        for (const fieldName of cpuFieldNames) {
+            assert(
+                !operationMetrics.delinquencyInfo.hasOwnProperty(fieldName),
+                `Unexpected ${fieldName} on non-Linux`,
+                {operationMetrics},
+            );
+        }
+    }
 }
 
 function setOverdueThreshold(db, thresholdMs) {
@@ -244,7 +345,7 @@ function testDelinquencyOnShard(routerDb, shardDb) {
             "Expected to find exactly one active find() command with the comment " + findComment,
         );
         assertDelinquentStats(curOp.inprog[0].delinquencyInfo, 2, curOp.inprog[0]);
-        assertOverdueOpsSlowlogAndCurop(curOp.inprog[0], 2);
+        assertOverdueOpsSlowlogAndCurop(curOp.inprog[0], 2, true);
     }
 
     // After the find() command, we check that the serverStatus has the delinquent stats
@@ -320,6 +421,24 @@ function testDelinquencyOnShard(routerDb, shardDb) {
             waitPerIterationMs - delinquentIntervalMs,
             queryStatsJson,
         );
+
+        const cpuAtMaxField = "cpuTimeAtMaxInterruptDelinquencyMicros";
+        if (isLinux()) {
+            assert(
+                queryExecMetrics.hasOwnProperty(cpuAtMaxField),
+                "Missing CPU time for the worst interrupt-delinquency interval",
+                {queryExecMetrics},
+            );
+            assert.gte(queryExecMetrics[cpuAtMaxField], 0, queryStatsJson);
+            assert.lte(
+                queryExecMetrics[cpuAtMaxField],
+                (queryExecMetrics.overdueInterruptApproxMaxMillis.max + delinquentIntervalMs) *
+                    1000,
+                queryStatsJson,
+            );
+        } else {
+            assert(!queryExecMetrics.hasOwnProperty(cpuAtMaxField), queryStatsJson);
+        }
     }
 
     {

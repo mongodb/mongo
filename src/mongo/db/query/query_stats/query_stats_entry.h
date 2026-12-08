@@ -87,6 +87,8 @@ struct QueryExecEntry {
      */
     AggregatedMetric<uint64_t> numInterruptChecksPerSec;
     AggregatedMetric<int64_t> overdueInterruptApproxMaxMillis;
+    // CPU companion to the maximum wall-delinquent interval across executions.
+    boost::optional<Microseconds> cpuTimeAtMaxInterruptDelinquency;
 
     /**
      * Aggregates the local peak tracked memory usage in bytes.

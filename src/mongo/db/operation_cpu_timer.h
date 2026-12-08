@@ -11,6 +11,8 @@
 #include <list>
 #include <memory>
 
+#include <boost/optional.hpp>
+
 namespace [[MONGO_MOD_PUBLIC]] mongo {
 
 class OperationContext;
@@ -55,11 +57,18 @@ public:
      */
     virtual size_t runningCount() const = 0;
 
+    /**
+     * Returns whether CPU time can be read from the calling thread. Detached timers can be read,
+     * but timers attached to a different thread cannot.
+     */
+    virtual bool canReadFromCurrentThread() const = 0;
+
 protected:
     /**
      * Returns the cpu thread time accumulated so far for this thread. Excludes the time when the
      * thread is detached.
-     * Must be called from the thread that is currently attached.
+     * May also be read while detached, when the accumulated value is frozen. The caller must
+     * serialize detached reads with attachment changes.
      */
     virtual Nanoseconds _getOperationThreadTime() const = 0;
 
@@ -72,10 +81,11 @@ protected:
  * Implements the CPU timer for platforms that support CPU consumption tracking. Consider the
  * following when using the timer:
  *
- * All methods may only be invoked on the thread associated with the operation.
+ * Methods may only be invoked on the thread associated with the operation, except getElapsed()
+ * may also be invoked while detached when serialized with attachment changes.
  *
  * To access the timer, the operation must be associated with a client, and the client must be
- * attached to the current thread.
+ * attached to the current thread, or detached for a frozen getElapsed() reading.
  *
  * The timer is initially stopped, measures elapsed time between the invocations of `start()`
  * and `stop()`, and resets on consequent invocations of `start()`.
@@ -91,6 +101,10 @@ public:
     ~OperationCPUTimer();
 
     Nanoseconds getElapsed() const;
+
+    // Returns boost::none when a running timer is attached to a different thread. Detached and
+    // stopped timers remain readable.
+    boost::optional<Nanoseconds> getElapsedIfReadable() const;
 
     void start();
     void stop();

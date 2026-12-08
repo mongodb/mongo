@@ -500,6 +500,9 @@ void OpDebug::report(OperationContext* opCtx,
 
     if (!curop.parent()) {
         pAttrs->add("numInterruptChecks", opCtx->numInterruptChecks());
+        if (const auto* cpuStats = opCtx->overdueInterruptCheckStats()) {
+            pAttrs->add("cpuTrackingEnabled", bool(cpuStats->cpuTimer));
+        }
 
         const auto& admCtx = ExecutionAdmissionContext::get(opCtx);
 
@@ -683,6 +686,9 @@ void OpDebug::append(OperationContext* opCtx,
 
     if (!curop.parent()) {
         b.append("numInterruptChecks", opCtx->numInterruptChecks());
+        if (const auto* cpuStats = opCtx->overdueInterruptCheckStats()) {
+            b.append("cpuTrackingEnabled", bool(cpuStats->cpuTimer));
+        }
 
         const bool reportAcquisitions = !opCtx->inMultiDocumentTransaction();
         const auto& admCtx = ExecutionAdmissionContext::get(opCtx);
@@ -891,8 +897,21 @@ void OpDebug::appendDelinquentInfo(OperationContext* opCtx,
     if (auto* stats = opCtx->overdueInterruptCheckStats();
         stats && stats->overdueInterruptChecks.loadRelaxed() > 0) {
         bob.append("overdueInterruptChecks", stats->overdueInterruptChecks.loadRelaxed());
-        bob.append("overdueInterruptTotalMillis", stats->overdueAccumulator.loadRelaxed().count());
-        bob.append("overdueInterruptApproxMaxMillis", stats->overdueMaxTime.loadRelaxed().count());
+        bob.append("overdueInterruptTotalMillis",
+                   durationCount<Milliseconds>(stats->overdueAccumulator.loadRelaxed()));
+        const auto maxOverdue = stats->maxOverdue();
+        bob.append("overdueInterruptApproxMaxMillis",
+                   durationCount<Milliseconds>(maxOverdue.overdue));
+        if (stats->cpuTimer) {
+            bob.append("interruptDelinquencyCpuMicros",
+                       durationCount<Microseconds>(stats->cpu.total.loadRelaxed()));
+            bob.append("maxInterruptDelinquencyCpuMicros",
+                       durationCount<Microseconds>(stats->cpu.max.loadRelaxed()));
+            if (maxOverdue.cpuElapsed) {
+                bob.append("cpuTimeAtMaxInterruptDelinquencyMicros",
+                           durationCount<Microseconds>(*maxOverdue.cpuElapsed));
+            }
+        }
     }
 }
 
@@ -1125,6 +1144,13 @@ std::function<BSONObj(OpDebug::AppendArgs)> OpDebug::appendStaged(OperationConte
     addIfNeeded("numInterruptChecks", [](auto field, auto args, auto& b) {
         if (!args.curop.parent()) {
             b.append(field, args.opCtx->numInterruptChecks());
+        }
+    });
+    addIfNeeded("cpuTrackingEnabled", [](auto field, auto args, auto& b) {
+        if (!args.curop.parent()) {
+            if (const auto* stats = args.opCtx->overdueInterruptCheckStats()) {
+                b.append(field, bool(stats->cpuTimer));
+            }
         }
     });
     addIfNeeded("delinquencyInfo", [](auto field, auto args, auto& b) {
@@ -1505,6 +1531,10 @@ CursorMetrics OpDebug::getCursorMetrics(size_t opIndex) const {
     metrics.setNumInterruptChecks(additiveMetrics.numInterruptChecks.value_or(0));
     metrics.setOverdueInterruptApproxMaxMillis(
         additiveMetrics.overdueInterruptApproxMax.value_or(Milliseconds(0)).count());
+    if (additiveMetrics.cpuTimeAtMaxInterruptDelinquency) {
+        metrics.setCpuTimeAtMaxInterruptDelinquencyMicros(
+            durationCount<Microseconds>(*additiveMetrics.cpuTimeAtMaxInterruptDelinquency));
+    }
 
     metrics.setHasSortStage(additiveMetrics.hasSortStage);
     metrics.setUsedDisk(additiveMetrics.usedDisk);
@@ -1702,8 +1732,15 @@ void OpDebug::AdditiveMetrics::add(const AdditiveMetrics& otherMetrics) {
 
     numInterruptChecks = addOptionals(numInterruptChecks, otherMetrics.numInterruptChecks);
     if (otherMetrics.overdueInterruptApproxMax.has_value()) {
-        overdueInterruptApproxMax = std::max(overdueInterruptApproxMax.value_or(Milliseconds(0)),
-                                             *otherMetrics.overdueInterruptApproxMax);
+        if (!overdueInterruptApproxMax ||
+            query_stats::shouldReplaceInterruptDelinquency(
+                overdueInterruptApproxMax.value_or(Milliseconds{0}),
+                cpuTimeAtMaxInterruptDelinquency,
+                *otherMetrics.overdueInterruptApproxMax,
+                otherMetrics.cpuTimeAtMaxInterruptDelinquency)) {
+            overdueInterruptApproxMax = otherMetrics.overdueInterruptApproxMax;
+            cpuTimeAtMaxInterruptDelinquency = otherMetrics.cpuTimeAtMaxInterruptDelinquency;
+        }
     }
 
     delinquentAcquisitions =
@@ -1804,8 +1841,15 @@ void OpDebug::AdditiveMetrics::aggregateDataBearingNodeMetrics(
         wasMarkedNonDeprioritizable.value_or(false) || metrics.wasMarkedNonDeprioritizable;
 
     numInterruptChecks = numInterruptChecks.value_or(0) + metrics.numInterruptChecks;
-    overdueInterruptApproxMax = std::max(overdueInterruptApproxMax.value_or(Milliseconds(0)),
-                                         metrics.overdueInterruptApproxMax);
+    if (!overdueInterruptApproxMax ||
+        query_stats::shouldReplaceInterruptDelinquency(
+            overdueInterruptApproxMax.value_or(Milliseconds{0}),
+            cpuTimeAtMaxInterruptDelinquency,
+            metrics.overdueInterruptApproxMax,
+            metrics.cpuTimeAtMaxInterruptDelinquency)) {
+        overdueInterruptApproxMax = metrics.overdueInterruptApproxMax;
+        cpuTimeAtMaxInterruptDelinquency = metrics.cpuTimeAtMaxInterruptDelinquency;
+    }
 
     hasSortStage = hasSortStage || metrics.hasSortStage;
     usedDisk = usedDisk || metrics.usedDisk;
@@ -1870,6 +1914,9 @@ void OpDebug::AdditiveMetrics::aggregateCursorMetrics(const CursorMetrics& metri
         .maxAcquisitionDelinquency = Milliseconds(metrics.getMaxAcquisitionDelinquencyMillis()),
         .numInterruptChecks = static_cast<uint64_t>(metrics.getNumInterruptChecks()),
         .overdueInterruptApproxMax = Milliseconds(metrics.getOverdueInterruptApproxMaxMillis()),
+        .cpuTimeAtMaxInterruptDelinquency =
+            query_stats::map(metrics.getCpuTimeAtMaxInterruptDelinquencyMicros(),
+                             &query_stats::coerce<Microseconds>),
         .hasSortStage = metrics.getHasSortStage(),
         .usedDisk = metrics.getUsedDisk(),
         .fromMultiPlanner = metrics.getFromMultiPlanner(),
@@ -1906,6 +1953,8 @@ void OpDebug::AdditiveMetrics::aggregateStorageStats(const StorageStats& stats) 
 
 // TODO SERVER-130797 investigate if all metrics need to be reset in AdditiveMetrics::reset
 void OpDebug::AdditiveMetrics::reset() {
+    overdueInterruptApproxMax = boost::none;
+    cpuTimeAtMaxInterruptDelinquency = boost::none;
     keysExamined = boost::none;
     docsExamined = boost::none;
     nMatched = boost::none;

@@ -8,8 +8,44 @@
 #include "mongo/util/modules.h"
 
 #include <cstdint>
+#include <utility>
 
 namespace mongo::query_stats {
+
+/**
+ * Applies `f` to the contents of an engaged optional.
+ */
+template <typename T, typename F>
+auto map(const boost::optional<T>& opt, F&& f) {
+    return opt.map(std::forward<F>(f));
+}
+
+/**
+ * Constructs `T` from an integer count.
+ */
+template <typename T>
+T coerce(int64_t n) {
+    return T{n};
+}
+
+/**
+ * Returns whether the candidate interval should replace the current maximum. Larger wall durations
+ * win; equal wall durations prefer a measured interval, then the larger CPU duration.
+ */
+inline bool shouldReplaceInterruptDelinquency(Milliseconds wall,
+                                              boost::optional<Microseconds> cpu,
+                                              Milliseconds candidateWall,
+                                              boost::optional<Microseconds> candidateCPU) {
+    if (candidateWall != wall) {
+        return candidateWall > wall;
+    }
+    // A missing companion sorts above every measured value in boost::optional, so compare
+    // initialized values explicitly. Equal wall durations prefer any measurement, then more CPU.
+    if (candidateCPU.has_value() != cpu.has_value()) {
+        return candidateCPU.has_value();
+    }
+    return candidateCPU > cpu;
+}
 
 /**
  * Represents query stats that are only (directly) available on data-bearing nodes. These metrics
@@ -32,6 +68,7 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
 
     uint64_t numInterruptChecks{0};
     Milliseconds overdueInterruptApproxMax{0};
+    boost::optional<Microseconds> cpuTimeAtMaxInterruptDelinquency;
 
     bool hasSortStage : 1 = false;
     bool usedDisk : 1 = false;
@@ -77,8 +114,13 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
         maxAcquisitionDelinquency =
             std::max(maxAcquisitionDelinquency, other.maxAcquisitionDelinquency);
         numInterruptChecks += other.numInterruptChecks;
-        overdueInterruptApproxMax =
-            std::max(overdueInterruptApproxMax, other.overdueInterruptApproxMax);
+        if (shouldReplaceInterruptDelinquency(overdueInterruptApproxMax,
+                                              cpuTimeAtMaxInterruptDelinquency,
+                                              other.overdueInterruptApproxMax,
+                                              other.cpuTimeAtMaxInterruptDelinquency)) {
+            overdueInterruptApproxMax = other.overdueInterruptApproxMax;
+            cpuTimeAtMaxInterruptDelinquency = other.cpuTimeAtMaxInterruptDelinquency;
+        }
         hasSortStage = hasSortStage || other.hasSortStage;
         usedDisk = usedDisk || other.usedDisk;
         fromMultiPlanner = fromMultiPlanner || other.fromMultiPlanner;
@@ -150,8 +192,14 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
         maxAcquisitionDelinquency = Milliseconds(std::max(
             maxAcquisitionDelinquency.count(), metrics.getMaxAcquisitionDelinquencyMillis()));
         numInterruptChecks += metrics.getNumInterruptChecks();
-        overdueInterruptApproxMax = Milliseconds{std::max(
-            overdueInterruptApproxMax.count(), metrics.getOverdueInterruptApproxMaxMillis())};
+        const Milliseconds wall{metrics.getOverdueInterruptApproxMaxMillis()};
+        const boost::optional<Microseconds> cpu =
+            map(metrics.getCpuTimeAtMaxInterruptDelinquencyMicros(), &coerce<Microseconds>);
+        if (shouldReplaceInterruptDelinquency(
+                overdueInterruptApproxMax, cpuTimeAtMaxInterruptDelinquency, wall, cpu)) {
+            overdueInterruptApproxMax = wall;
+            cpuTimeAtMaxInterruptDelinquency = cpu;
+        }
         hasSortStage = hasSortStage || metrics.getHasSortStage();
         usedDisk = usedDisk || metrics.getUsedDisk();
         fromMultiPlanner = fromMultiPlanner || metrics.getFromMultiPlanner();

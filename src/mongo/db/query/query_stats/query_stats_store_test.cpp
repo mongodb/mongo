@@ -107,6 +107,16 @@ public:
         return {std::move(key), std::move(userVisibleHash)};
     }
 
+    static std::unique_ptr<Key> makePairedIntervalKey() {
+        auto expCtx = make_intrusive<ExpressionContextForTest>();
+        auto fcr = std::make_unique<FindCommandRequest>(kDefaultTestNss);
+        fcr->setFilter(BSON("pairedInterval" << 1));
+        auto parsedFind = uassertStatusOK(parsed_find_command::parse(expCtx, {std::move(fcr)}));
+        auto shape = std::make_unique<query_shape::FindCmdShape>(*parsedFind, expCtx);
+        return std::make_unique<FindKey>(
+            expCtx, *parsedFind->findCommandRequest, std::move(shape), collectionType);
+    }
+
     // Like makeFindKeyAndHashFromQuery, but sets 'hint' on the find request.
     static std::pair<std::unique_ptr<const Key>, std::string> makeHintedFindKeyAndHash(
         BSONObj filter, BSONObj hint) {
@@ -301,6 +311,111 @@ TEST_F(QueryStatsStoreTest, RecordErrorCodeBasic) {
     auto [code, stats] = *entry.recentErrors.begin();
     ASSERT_EQ(code, ErrorCodes::BadValue);
     ASSERT_EQ(stats.count, 1);
+}
+
+TEST_F(QueryStatsStoreTest, CaptureMetricsOmitsUnmeasuredInterruptCPU) {
+    auto opCtx = makeOperationContext();
+    OpDebug::AdditiveMetrics metrics;
+    metrics.overdueInterruptApproxMax = Milliseconds{100};
+
+    const auto snapshot = captureMetrics(opCtx.get(), 0, metrics);
+
+    ASSERT_EQ(snapshot.overdueInterruptApproxMax, Milliseconds{100});
+    ASSERT_FALSE(snapshot.cpuTimeAtMaxInterruptDelinquency);
+}
+
+TEST_F(QueryStatsStoreTest, CaptureMetricsPreservesMeasuredZeroInterruptCPU) {
+    auto opCtx = makeOperationContext();
+    OpDebug::AdditiveMetrics metrics;
+    metrics.overdueInterruptApproxMax = Milliseconds{100};
+    metrics.cpuTimeAtMaxInterruptDelinquency = Microseconds{0};
+
+    const auto snapshot = captureMetrics(opCtx.get(), 0, metrics);
+
+    ASSERT(snapshot.cpuTimeAtMaxInterruptDelinquency);
+    ASSERT_EQ(*snapshot.cpuTimeAtMaxInterruptDelinquency, Microseconds{0});
+}
+
+TEST_F(QueryStatsStoreTest, CaptureMetricsPreservesNonzeroInterruptCPU) {
+    auto opCtx = makeOperationContext();
+    OpDebug::AdditiveMetrics metrics;
+    metrics.overdueInterruptApproxMax = Milliseconds{100};
+    metrics.cpuTimeAtMaxInterruptDelinquency = Microseconds{2};
+
+    const auto snapshot = captureMetrics(opCtx.get(), 0, metrics);
+
+    ASSERT(snapshot.cpuTimeAtMaxInterruptDelinquency);
+    ASSERT_EQ(*snapshot.cpuTimeAtMaxInterruptDelinquency, Microseconds{2});
+}
+
+TEST_F(QueryStatsStoreTest, CaptureMetricsNormalizesNegativeCPUTime) {
+    auto opCtx = makeOperationContext();
+    OpDebug::AdditiveMetrics metrics;
+    metrics.cpuNanos = Nanoseconds{-2};
+
+    const auto snapshot = captureMetrics(opCtx.get(), 0, metrics);
+
+    ASSERT_EQ(snapshot.cpuTime, Nanoseconds{-1});
+}
+
+TEST_F(QueryStatsStoreTest, CaptureMetricsUsesUnsupportedCPUSentinelWhenMissing) {
+    auto opCtx = makeOperationContext();
+    OpDebug::AdditiveMetrics metrics;
+    metrics.cpuNanos = boost::none;
+
+    const auto snapshot = captureMetrics(opCtx.get(), 0, metrics);
+
+    ASSERT_EQ(snapshot.cpuTime, Nanoseconds{-1});
+}
+
+TEST_F(QueryStatsStoreTest, WorstInterruptIntervalKeepsPairWhenShorterWallHasMoreCPU) {
+    // A shorter wall interval with more CPU must not replace the longer interval's pair.
+    auto opCtx = makeOperationContext();
+    auto key = makePairedIntervalKey();
+    const auto hash = absl::HashOf(*key);
+    QueryStatsSnapshot snapshot{};
+    snapshot.overdueInterruptApproxMax = Milliseconds{100};
+    snapshot.cpuTimeAtMaxInterruptDelinquency = Microseconds{2};
+    writeQueryStats(opCtx.get(), hash, std::move(key), snapshot);
+    snapshot.overdueInterruptApproxMax = Milliseconds{50};
+    snapshot.cpuTimeAtMaxInterruptDelinquency = Microseconds{190};
+    writeQueryStats(opCtx.get(), hash, makePairedIntervalKey(), snapshot);
+
+    auto lookup = getQueryStatsStore(opCtx.get()).lookup(hash);
+    ASSERT_OK(lookup);
+    const auto& metrics = lookup.getValue()->queryExecStats;
+    ASSERT_EQ(metrics.overdueInterruptApproxMaxMillis.getMax(), 100);
+    ASSERT_EQ(*metrics.cpuTimeAtMaxInterruptDelinquency, Microseconds{2});
+
+    const auto result = lookup.getValue()->toBSON(/*buildSubsections=*/true);
+    const auto queryExec = result["queryExec"].Obj();
+    ASSERT_EQ(queryExec["overdueInterruptApproxMaxMillis"]["max"].Long(), 100);
+    ASSERT_EQ(queryExec["cpuTimeAtMaxInterruptDelinquencyMicros"].Long(), 2);
+}
+
+TEST_F(QueryStatsStoreTest, WorstInterruptIntervalLongerWallWithoutCPUClearsCompanion) {
+    // A longer wall interval replaces both fields, even when it has no CPU measurement.
+    auto opCtx = makeOperationContext();
+    auto key = makePairedIntervalKey();
+    const auto hash = absl::HashOf(*key);
+    QueryStatsSnapshot snapshot{};
+    snapshot.overdueInterruptApproxMax = Milliseconds{100};
+    snapshot.cpuTimeAtMaxInterruptDelinquency = Microseconds{2};
+    writeQueryStats(opCtx.get(), hash, std::move(key), snapshot);
+    snapshot.overdueInterruptApproxMax = Milliseconds{200};
+    snapshot.cpuTimeAtMaxInterruptDelinquency = boost::none;
+    writeQueryStats(opCtx.get(), hash, makePairedIntervalKey(), snapshot);
+
+    auto lookup = getQueryStatsStore(opCtx.get()).lookup(hash);
+    ASSERT_OK(lookup);
+    const auto& metrics = lookup.getValue()->queryExecStats;
+    ASSERT_EQ(metrics.overdueInterruptApproxMaxMillis.getMax(), 200);
+    ASSERT_FALSE(metrics.cpuTimeAtMaxInterruptDelinquency);
+
+    const auto result = lookup.getValue()->toBSON(/*buildSubsections=*/true);
+    const auto queryExec = result["queryExec"].Obj();
+    ASSERT_EQ(queryExec["overdueInterruptApproxMaxMillis"]["max"].Long(), 200);
+    ASSERT_FALSE(queryExec.hasField("cpuTimeAtMaxInterruptDelinquencyMicros"));
 }
 
 TEST_F(QueryStatsStoreTest, RecordErrorCodeUpdatesExistingEntry) {

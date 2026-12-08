@@ -276,41 +276,33 @@ inline uint64_t microsecondsToUint64(boost::optional<Microseconds> duration) {
 }
 
 /**
- * Convert an optional Duration to a count of Nanoseconds int64_t.
- */
-inline int64_t nanosecondsToInt64(boost::optional<Nanoseconds> duration) {
-    return duration.has_value() && duration.value() >= Nanoseconds::zero()
-        ? static_cast<int64_t>(duration->count())
-        : static_cast<int64_t>(-1);
-}
-
-/**
  * Snapshot of query stats from CurOp::OpDebug to store in query stats store.
  */
 struct QueryStatsSnapshot {
-    uint64_t queryExecMicros;
-    uint64_t firstResponseExecMicros;
+    Microseconds queryExec;
+    Microseconds firstResponseExec;
     uint64_t docsReturned;
 
     uint64_t keysExamined;
     uint64_t docsExamined;
     uint64_t bytesRead;
-    int64_t readTimeMicros;
-    int64_t workingTimeMillis;
-    int64_t cpuNanos;
+    Microseconds readTime;
+    Milliseconds workingTime;
+    Nanoseconds cpuTime;
 
     uint64_t delinquentAcquisitions;
-    int64_t totalAcquisitionDelinquencyMillis;
-    int64_t maxAcquisitionDelinquencyMillis;
+    Milliseconds totalAcquisitionDelinquency;
+    Milliseconds maxAcquisitionDelinquency;
 
     uint64_t numInterruptChecks;
-    int64_t overdueInterruptApproxMaxMillis;
+    Milliseconds overdueInterruptApproxMax;
+    boost::optional<Microseconds> cpuTimeAtMaxInterruptDelinquency;
 
     bool hasSortStage;
     bool usedDisk;
     bool fromMultiPlanner;
     bool fromPlanCache;
-    int64_t planningTimeMicros;
+    Microseconds planningTime;
     CardinalityEstimationMethods cardinalityEstimationMethods;
     uint64_t nDocsSampled;
     plan_shape_counters::PlanShapeCounts planShapeCounts;
@@ -329,7 +321,7 @@ struct QueryStatsSnapshot {
     uint64_t keysInserted;
     uint64_t keysDeleted;
 
-    int64_t totalTimeQueuedMicros;
+    Microseconds totalTimeQueued;
     uint64_t totalAdmissions;
     bool wasLoadShed;
     bool wasDeprioritized;
