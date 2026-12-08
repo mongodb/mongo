@@ -254,8 +254,13 @@ void updateQueryPlannerStatistics(QueryPlannerEntry& queryPlannerEntryToUpdate,
     queryPlannerEntryToUpdate.usedDisk.aggregate(snapshot.usedDisk);
     queryPlannerEntryToUpdate.fromMultiPlanner.aggregate(snapshot.fromMultiPlanner);
     queryPlannerEntryToUpdate.fromPlanCache.aggregate(snapshot.fromPlanCache);
-    queryPlannerEntryToUpdate.planningTimeMicros.aggregate(
-        durationCount<Microseconds>(snapshot.planningTime));
+    const auto planningMicros = durationCount<Microseconds>(snapshot.planningTime);
+    queryPlannerEntryToUpdate.planningTimeMicros.aggregate(planningMicros);
+    if (snapshot.planSelectionStrategy) {
+        queryPlannerEntryToUpdate
+            .planSelectionStrategies[static_cast<size_t>(*snapshot.planSelectionStrategy)]
+            .aggregate(planningMicros, durationCount<Microseconds>(snapshot.queryExec));
+    }
     queryPlannerEntryToUpdate.costBasedRankerStats.cardinalityEstimationMethods.aggregate(
         snapshot.cardinalityEstimationMethods);
     queryPlannerEntryToUpdate.costBasedRankerStats.nDocsSampled.aggregate(snapshot.nDocsSampled);
@@ -666,6 +671,7 @@ QueryStatsSnapshot captureMetrics(const OperationContext* opCtx,
         .fromMultiPlanner = metrics.fromMultiPlanner,
         .fromPlanCache = metrics.fromPlanCache.value_or(false),
         .planningTime = metrics.planningTime.value_or(Microseconds{0}),
+        .planSelectionStrategy = metrics.planSelectionStrategy,
         .cardinalityEstimationMethods = metrics.cardinalityEstimationMethods,
         .nDocsSampled = static_cast<uint64_t>(metrics.nDocsSampled.value_or(0)),
         .planShapeCounts = metrics.planShapeCounts,

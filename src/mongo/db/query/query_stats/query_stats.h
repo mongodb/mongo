@@ -8,6 +8,7 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/partitioned_cache.h"
+#include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/query_stats/key.h"
 #include "mongo/db/query/query_stats/q_error_histogram.h"
 #include "mongo/db/query/query_stats/query_stats_entry.h"
@@ -303,6 +304,12 @@ struct QueryStatsSnapshot {
     bool fromMultiPlanner;
     bool fromPlanCache;
     Microseconds planningTime;
+
+    // The strategy that selected the winning plan of this execution, when one did. Taken from the
+    // additive metrics, where it is recorded once by the operation that planned the query (and
+    // rolled up from shards on mongos).
+    boost::optional<PlanSelectionStrategy> planSelectionStrategy;
+
     CardinalityEstimationMethods cardinalityEstimationMethods;
     uint64_t nDocsSampled;
     plan_shape_counters::PlanShapeCounts planShapeCounts;

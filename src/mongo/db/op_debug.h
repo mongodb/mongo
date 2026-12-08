@@ -248,6 +248,18 @@ public:
         // shapes reported by each shard.
         plan_shape_counters::PlanShapeCounts planShapeCounts;
 
+        // The strategy that selected the winning plan. Written from the plan summary metrics of
+        // the operation that planned the query, and on mongos from the shards' cursor metrics.
+        //
+        // One value, not a breakdown: a query plans once, but the shards of a sharded collection
+        // each plan their own copy, so when they report different strategies the last one
+        // aggregated wins. Readers of the additive metrics on mongos - the profiler, the slow
+        // query log, currentOp, and the transaction summary - therefore report a shard's strategy
+        // where they previously always reported "none", which matches how 'planningTime',
+        // 'fromMultiPlanner' and 'fromPlanCache' already behave there. Absent when no plan
+        // selection took place.
+        boost::optional<PlanSelectionStrategy> planSelectionStrategy;
+
         // Local peak tracked memory usage in bytes (max across getMore batches).
         boost::optional<uint64_t> peakTrackedMemBytes;
 
@@ -784,9 +796,17 @@ public:
     // The query framework that this operation used. Will be unknown for non query operations.
     PlanExecutor::QueryFramework queryFramework{PlanExecutor::QueryFramework::kUnknown};
 
-    // The strategy that selected the winning plan. Written by setPlanSummaryMetrics.
-    // Reported as "none" when no plan selection took place.
-    boost::optional<PlanSelectionStrategy> planSelectionStrategy;
+    /**
+     * Returns the strategy that selected the winning plan, as recorded in the additive metrics.
+     * Absent (reported as "none") when no plan selection took place.
+     *
+     * Diagnostics that print this on mongos (currentOp, profiler, slow query log) show the
+     * strategy a shard reported, because mongos has no plan of its own and fills the additive
+     * metrics from the shards' cursor metrics.
+     */
+    const boost::optional<PlanSelectionStrategy>& getPlanSelectionStrategy() const {
+        return getAdditiveMetrics().planSelectionStrategy;
+    }
 
     // Whether the winning plan was produced by the join optimizer. Written by
     // setPlanSummaryMetrics. Only ever true when join optimization is enabled.
