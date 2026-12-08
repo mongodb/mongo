@@ -546,6 +546,151 @@ TEST(SplitTest, Collect) {
               split_iter("one.two.three.four", '.').collect());
 }
 
+TEST(StringUtilsTest, EqualsBasicCases) {
+    ASSERT_TRUE(equals("", "", 0));
+
+    ASSERT_TRUE(equals("a", "a", 1));
+    ASSERT_TRUE(equals("ax", "ay", 1));
+    ASSERT_FALSE(equals("ax", "ay", 2));
+
+    ASSERT_TRUE(equals("1234567", "1234567", 7));
+    ASSERT_TRUE(equals("1234567x", "1234567y", 7));
+    ASSERT_FALSE(equals("1234567x", "1234567y", 8));
+
+    ASSERT_TRUE(equals("12345678", "12345678", 8));
+    ASSERT_TRUE(equals("12345678x", "12345678y", 8));
+    ASSERT_FALSE(equals("12345678x", "12345678y", 9));
+}
+
+TEST(StringUtilsTest, EqualsEmbeddedNulls) {
+    // clang-format butchers some of the string literals in this test.
+    // clang-format off
+    // One or more input strings are just nulls.
+    ASSERT_TRUE(equals("\0", "\0", 0));
+    ASSERT_TRUE(equals("\0", "\0", 1));
+    ASSERT_FALSE(equals("1", "\0", 1));
+    ASSERT_FALSE(equals("\0", "1", 1));
+
+    // One or more input strings has a leading null.
+    ASSERT_TRUE(equals("\0" "2", "\0" "2", 2));
+    ASSERT_FALSE(equals("\0" "2", "\0" "3", 2));
+    ASSERT_FALSE(equals("\0" "2", "12", 2));
+    ASSERT_FALSE(equals("12", "\0" "2", 2));
+
+    // One or more input strings has a trailing null.
+    ASSERT_TRUE(equals("1\0", "1\0", 2));
+    ASSERT_FALSE(equals("1\0", "2\0", 2));
+    ASSERT_FALSE(equals("1\0", "12", 2));
+    ASSERT_FALSE(equals("12", "1\0", 2));
+
+    // One or more input strings has a null in the middle.
+    ASSERT_TRUE(equals("1\0" "3", "1\0" "3", 3));
+    ASSERT_FALSE(equals("1\0" "3", "1\0" "4", 3));
+    ASSERT_FALSE(equals("1\0" "3", "123", 3));
+    ASSERT_FALSE(equals("123", "1\0" "3", 2));
+
+    // Embedded nulls in longer strings.
+    ASSERT_TRUE(equals("\0\0\0\0\0\0\0\0", "\0\0\0\0\0\0\0\0", 8));
+    ASSERT_FALSE(equals("\0\0\0\0\0\0\0\0", "\0\0\0\0\0\0\0x", 8));
+    ASSERT_FALSE(equals("x\0\0\0\0\0\0\0", "\0\0\0\0\0\0\0\0", 8));
+    ASSERT_TRUE(equals("\0\0\0\0\0\0\0\0x", "\0\0\0\0\0\0\0\0x", 9));
+    ASSERT_FALSE(equals("\0\0\0\0\0\0\0\0x", "\0\0\0\0\0\0\0\0y", 9));
+    ASSERT_FALSE(equals("1234567\0" "9", "1234567\0" "x", 9));
+    ASSERT_FALSE(equals("1234\0" "6789", "123x\0" "6789", 9));
+    ASSERT_FALSE(equals("x2345678\0\0\0\0", "12345678\0\0\0\0", 12));
+    ASSERT_TRUE(equals("12345678\0\0\0\0\0\0\0\0", "12345678\0\0\0\0\0\0\0\0", 16));
+    ASSERT_FALSE(equals("12345678\0\0\0\0\0\0\0\0", "12345678\0\0\0\0\0\0\0x", 16));
+    ASSERT_FALSE(equals("12345678\0" "90123456", "12345678\0" "9012345x", 17));
+    // clang-format on
+}
+
+TEST(StringUtilsTest, EqualsDiffAtEachByte) {
+    for (size_t n = 0; n <= 32; ++n) {
+        for (size_t i = 0; i <= n; ++i) {
+            if (i == n)
+                continue;
+            SCOPED_TRACE(fmt::format("n={}, i={}", n, i));
+            std::string a(n, 'x');
+            std::string b(n, 'x');
+
+            // Equal in both directions.
+            ASSERT(equals(a.data(), b.data(), n));
+            ASSERT(equals(b.data(), a.data(), n));
+
+            // Swap one byte of b, now unequal in both directions.
+            b[i] = 'y';
+            ASSERT_FALSE(equals(a.data(), b.data(), n));
+            ASSERT_FALSE(equals(b.data(), a.data(), n));
+        }
+    }
+}
+
+TEST(StringUtilsTest, EqualsNullAtEachByte) {
+    for (size_t n = 0; n <= 32; ++n) {
+        for (size_t i = 0; i <= n; ++i) {
+            if (i == n)
+                continue;
+            SCOPED_TRACE(fmt::format("n={}, i={}", n, i));
+            std::string a(n, 'x');
+            std::string b(n, 'x');
+
+            ASSERT(equals(a.data(), b.data(), n));
+            ASSERT(equals(b.data(), a.data(), n));
+
+            b[i] = '\0';
+            ASSERT_FALSE(equals(a.data(), b.data(), n));
+            ASSERT_FALSE(equals(b.data(), a.data(), n));
+        }
+    }
+}
+
+TEST(StringUtilsTest, InlineStrnlen) {
+    for (size_t maxlen = 0; maxlen <= 64; ++maxlen) {
+        SCOPED_TRACE(fmt::format("maxlen={}", maxlen));
+        std::string s(maxlen, 'x');
+        // Not null-terminated, so maxlen is returned.
+        ASSERT_EQ(inlineStrnlen(s.data(), maxlen), maxlen);
+
+        for (size_t end = 0; end < maxlen; ++end) {
+            // Null terminated at end, so end is returned.
+            std::string terminated = s;
+            SCOPED_TRACE(fmt::format("end={}", end));
+            terminated[end] = '\0';
+            ASSERT_EQ(inlineStrnlen(terminated.data(), maxlen), end);
+        }
+    }
+}
+
+TEST(StringUtilsTest, InlineStrnlenBasicCases) {
+    // Empty ranges.
+    ASSERT_EQ(inlineStrnlen("", 0), 0);
+    ASSERT_EQ(inlineStrnlen("abc", 0), 0);
+
+    // Null-terminated 0-length string.
+    ASSERT_EQ(inlineStrnlen("\0", 1), 0);
+    ASSERT_EQ(inlineStrnlen("\0abc", 5), 0);
+
+    // Multiple null bytes.
+    ASSERT_EQ(inlineStrnlen("abc\0def\0ghi", 11), 3);
+
+    // Cases where maxlen cuts the scan short of a later NUL.
+    ASSERT_EQ(inlineStrnlen("abcdefgh\0", 4), 4);
+    ASSERT_EQ(inlineStrnlen("abcdefgh\0", 8), 8);
+    ASSERT_EQ(inlineStrnlen("abcdefgh\0", 9), 8);
+}
+
+TEST(StringUtilsTest, InlineStrnlenDoesNotMisidentifyNulls) {
+    constexpr size_t maxlen = 16;
+    for (int b = 1; b <= 255; ++b) {
+        for (size_t i = 0; i < maxlen; ++i) {
+            SCOPED_TRACE(fmt::format("b={}, i={}", b, i));
+            std::string s(maxlen, 'x');
+            s[i] = static_cast<char>(b);
+            // No null anywhere, so it returns maxlen.
+            ASSERT_EQ(inlineStrnlen(s.data(), maxlen), maxlen);
+        }
+    }
+}
 
 }  // namespace
 }  // namespace mongo::str

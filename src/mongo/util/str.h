@@ -12,6 +12,8 @@
 #include "mongo/bson/util/builder.h"
 #include "mongo/bson/util/builder_fwd.h"
 #include "mongo/platform/bits.h"
+#include "mongo/platform/compiler.h"
+#include "mongo/platform/endian.h"
 #include "mongo/util/ctype.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/str_basic.h"  // IWYU pragma: export
@@ -24,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <boost/optional.hpp>
@@ -37,6 +40,68 @@
 
 namespace mongo {
 namespace str {
+
+namespace str_details {
+
+// clang-format off
+template <std::size_t n> struct UBits_;
+template <> struct UBits_<8> { using type = std::uint8_t; };
+template <> struct UBits_<16> { using type = std::uint16_t; };
+template <> struct UBits_<32> { using type = std::uint32_t; };
+template <> struct UBits_<64> { using type = std::uint64_t; };
+template <std::size_t n> using UBits = typename UBits_<n>::type;
+// clang-format on
+
+constexpr inline bool isLittleEndian = endian::Order::kNative == endian::Order::kLittle;
+
+template <size_t n>
+constexpr inline uint64_t byteMask = uint64_t{0xff} << (8 * (isLittleEndian ? n : 7 - n));
+
+template <size_t bits>
+MONGO_COMPILER_ALWAYS_INLINE inline UBits<bits> loadBits(const char* p) {
+    UBits<bits> w;
+    std::memcpy(&w, p, sizeof(w));
+    return w;
+}
+
+/**
+ * For the `n`-byte range starting at `p`, returns the pair {first `bytes` bytes, last `bytes`
+ * bytes}, each loaded as a native-endian unsigned integer of `8 * bytes` bits.
+ *
+ * Requires `bytes <= n`, and `p[0..n]` must be readable.
+ * Nothing is read outside of that range.
+ */
+template <size_t bytes>
+MONGO_COMPILER_ALWAYS_INLINE inline std::pair<UBits<8 * bytes>, UBits<8 * bytes>> loadOverlapping(
+    const char* p, size_t n) {
+    return {loadBits<8 * bytes>(p), loadBits<8 * bytes>(p + n - bytes)};
+}
+
+/**
+ * Equivalent to `strnlen(p, 8)`: returns the index of the first NUL byte in p[0..7], or 8 if
+ * there is none.
+ *
+ * Contract: unlike `strnlen`, this unconditionally reads all 8 bytes p[0..7], even when a NUL
+ * appears earlier. The caller must guarantee that all 8 bytes are readable.
+ */
+MONGO_COMPILER_ALWAYS_INLINE inline size_t inlineStrnlen8(const char* p) {
+    const auto w = loadBits<64>(p);
+#define CHECK_BYTE_(n)      \
+    if (!(w & byteMask<n>)) \
+        return n;
+    CHECK_BYTE_(0)
+    CHECK_BYTE_(1)
+    CHECK_BYTE_(2)
+    CHECK_BYTE_(3)
+    CHECK_BYTE_(4)
+    CHECK_BYTE_(5)
+    CHECK_BYTE_(6)
+    CHECK_BYTE_(7)
+#undef CHECK_BYTE_
+    return 8;
+}
+
+}  // namespace str_details
 
 /** the idea here is to make one liners easy.  e.g.:
 
@@ -88,6 +153,69 @@ public:
         return ss.stringData() <=> s;
     }
 };
+
+/**
+ * Returns true if and only if the `n` bytes starting from `a` and `b` are equal. This may be
+ * preferable over standard alternatives like memcmp because it does slightly less (e.g.,
+ * only returns true or false, not order) and can be inlined in places where memcmp might
+ * become an out-of-line call.
+ */
+inline bool equals(const char* a, const char* b, const size_t n) {
+    using str_details::loadBits;
+    using str_details::loadOverlapping;
+
+    // We use a word-at-a-time loop if n is at least one word. We start by comparing the
+    // first 8 + x bytes where x is enough to make the remainder of the data be sized to
+    // a multiple of 8.
+    if (n >= 8) {
+        size_t i = n % 8;
+        // If i == 0, this still does two loads and the second load is redundant. That's fine, we
+        // either spend a redundant comparison when n % 8 == 0 or a branch all the time.
+        if (loadOverlapping<8>(a, 8 + i) != loadOverlapping<8>(b, 8 + i)) {
+            return false;
+        }
+        for (i += 8; i + 8 <= n; i += 8) {
+            if (loadBits<64>(a + i) != loadBits<64>(b + i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Overlapping head/tail loads cover all cases when n < sizeof(Word). We use & instead of
+    // <= for the checks because (1) we're guaranteed that higher bits aren't set, so this
+    // is sound, and (2) ARM has a "test one bit and branch" instruction that could apply.
+    if (n & 4)
+        return loadOverlapping<4>(a, n) == loadOverlapping<4>(b, n);
+    if (n & 2)
+        return loadOverlapping<2>(a, n) == loadOverlapping<2>(b, n);
+    if (n & 1)
+        return *a == *b;
+    return true;  // n == 0
+}
+
+/**
+ * Returns the number of bytes before the first NUL in [s, s + maxlen), or maxlen if there
+ * is none. This may be preferable over strnlen because it can be inlined in places where
+ * strnlen might become an out-of-line call.
+ */
+MONGO_COMPILER_ALWAYS_INLINE inline size_t inlineStrnlen(const char* s, const size_t maxlen) {
+    size_t i = 0;
+    for (; i + 8 <= maxlen; i += 8) {
+        if (size_t z = str_details::inlineStrnlen8(s + i); z != 8) {
+            return i + z;
+        }
+    }
+    // The reads go through a volatile pointer so this loop doesn't one day become an out-of-line
+    // strnlen call.
+    const volatile char* v = s;
+    for (; i < maxlen; ++i) {
+        if (!v[i]) {
+            return i;
+        }
+    }
+    return maxlen;
+}
 
 inline bool startsWith(const char* str, const char* prefix) {
     const char* s = str;

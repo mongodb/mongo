@@ -178,16 +178,12 @@ public:
      * includes the null terminator.
      */
     MONGO_COMPILER_ALWAYS_INLINE static int fieldNameSizeFromBuffer(std::span<const char> buffer) {
-        const auto begin = buffer.data();
-        const auto bound = begin + buffer.size();
-        auto ptr = begin;
         // While we should skip the type, and add 1 for the terminating null byte, just include
-        // the type byte in the strlen loop: the extra byte cancels out. As an extra bonus, this
+        // the type byte in the strnlen call. The extra byte cancels out. As an extra bonus, this
         // also handles the EOO case, where the type byte is 0.
-        while (ptr < bound && *ptr)
-            ++ptr;
-        bson_details::assertBSONOverread(ptr < bound);
-        return static_cast<int>(ptr - begin);
+        const size_t len = str::inlineStrnlen(buffer.data(), buffer.size());
+        bson_details::assertBSONOverread(len < buffer.size());
+        return static_cast<int>(len);
     }
 
     static BinDataType binDataType(const char* raw, size_t length) {

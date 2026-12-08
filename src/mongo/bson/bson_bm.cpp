@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <benchmark/benchmark.h>
 #include <fmt/format.h>
@@ -479,6 +480,37 @@ void BM_objBuilderAppendElementsUniqueAllExisting(benchmark::State& state) {
 BENCHMARK(BM_objBuilderAppendElementsUniqueNoneExisting)->DenseRange(1, 8)->Range(9, 1 << 14);
 BENCHMARK(BM_objBuilderAppendElementsUniqueHalfExisting)->DenseRange(1, 8)->Range(9, 1 << 14);
 BENCHMARK(BM_objBuilderAppendElementsUniqueAllExisting)->DenseRange(1, 8)->Range(9, 1 << 14);
+
+/**
+ * Looks up each field of a flat object in turn via BSONObj::getField. Range(0) is the field count;
+ * Range(1) is the field name length, or 0 for names cycling over lengths 1 through 24.
+ */
+void BM_getFieldByName(benchmark::State& state) {
+    const int numFields = state.range(0);
+    const int nameLen = state.range(1);
+    invariant(numFields <= 64);  // Prefixes '0' + i must stay distinct, printable and non-NUL.
+    std::vector<std::string> names;
+    BSONObjBuilder builder;
+    for (int i = 0; i < numFields; ++i) {
+        int len = nameLen ? nameLen : 1 + i % 24;
+        // A one-byte unique prefix keeps names distinct, even at length 1; 'x' pads to `len`.
+        std::string name(len, 'x');
+        name[0] = static_cast<char>('0' + i);
+        builder.append(name, i);
+        names.push_back(std::move(name));
+    }
+    BSONObj obj = builder.obj();
+
+    size_t i = 0;
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(obj.getField(names[i]));
+        if (++i == names.size())
+            i = 0;
+    }
+    state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK(BM_getFieldByName)->ArgsProduct({{4, 16, 64}, {0, 3, 8, 24}});
 
 }  // namespace
 }  // namespace mongo

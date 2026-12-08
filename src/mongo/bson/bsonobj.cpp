@@ -25,6 +25,8 @@
 #include "mongo/util/string_map.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <list>
@@ -575,44 +577,30 @@ BSONElement BSONObj::getField(std::string_view name) const {
     const char* elem = objdata() + sizeof(int);
     const char* const end = _end();
 
-    // Helper lambda to calculate the total size of the element for iteration, while performing
-    // spatial safety checks.
-    auto checkAndGetTotalSize = [end](const char* elem, int fieldNameSize) -> int64_t {
+    // Stop just before the EOO byte.
+    while (elem < end - 1) {
+        // Skip the type byte.
+        const char* const fieldName = elem + 1;
+        const int fieldNameLen = static_cast<int>(str::inlineStrnlen(fieldName, end - fieldName));
+
+        // fieldNameSize needs to include the null byte, hence the +1.
+        const int fieldNameSize = fieldNameLen + 1;
+
+        // Do spatial safety checks -- the element's size must be less than the space
+        // remaining in the buffer.
         const int valueSize = BSONElement::valueSizeFromBuffer(std::span{elem, end}, fieldNameSize);
         const auto totalSize = static_cast<int64_t>(valueSize) + 1 + fieldNameSize;
-        // Leave room for the terminating EOO byte.
         bson_details::assertBSONOverread(totalSize < end - elem);
-        return totalSize;
-    };
 
-    // The top level while must be bounds checked, but the inner loops may rely on the constraint
-    // that this is a `BSONObj` and has an eoo byte. Therefore, the inner loops are guaranteed to
-    // iterate within the buffer.
-    while (elem < end && *elem) {
-        auto ptr = elem;
-        // Use the name comparison while computing the name length: this avoids having to look at
-        // the same name bytes twice.
-        for (auto c : name)
-            if (*++ptr != c || c == '\0')
-                goto next;  // *ptr is the first non-matching byte, possibly the 0 terminator
-
-        // If the field name is found and complete, return the element.
-        if (!*++ptr) {
-            const int fieldNameSize = ptr - elem;
-            checkAndGetTotalSize(elem, fieldNameSize);
+        // A BSONObj's field name structurally cannot contain a null byte (because it's
+        // null-terminated), so a length equal to that of 'name' plus equal bytes ensures no
+        // erroneous matches due to embedded NULs in 'name'.
+        if (static_cast<size_t>(fieldNameLen) == name.size() &&
+            (str::equals(fieldName, name.data(), name.size()))) {
             return BSONElement(std::span{elem, end}, fieldNameSize, BSONElement::TrustedInitTag{});
         }
 
-        // The name is found, but the field name is not yet complete, so there's no match.
-        ++ptr;
-next:
-        // Skip any remaining part of the field name.
-        while (*ptr)
-            ++ptr;
-
-        // 'ptr - elem' counts the type byte, so it is the field name size including its NUL
-        // terminator, as expected by _valuesizeForType.
-        elem += checkAndGetTotalSize(elem, ptr - elem);
+        elem += totalSize;
     }
     return BSONElement();
 }

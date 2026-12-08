@@ -8,8 +8,10 @@
 #include <cctype>  // NOLINT
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <benchmark/benchmark.h>
 
@@ -29,6 +31,63 @@ std::string makeString(size_t size) {
     }
     return s;
 }
+
+class NulSearchFixture : public benchmark::Fixture {
+public:
+    static std::vector<std::vector<int64_t>> args() {
+        return {{0, 1, 3, 7, 8, 15, 31, 64}};
+    }
+
+    void SetUp(benchmark::State& state) override {
+        _buf = _make(state.range(0));
+        _p = _buf.data();
+        _n = _buf.size();
+    }
+
+    void run(benchmark::State& state, auto f) {
+        for (auto _ : state) {
+            benchmark::DoNotOptimize(_p);
+            benchmark::DoNotOptimize(f(_p, _n));
+        }
+    }
+
+private:
+    /**
+     * Returns a field-name-like buffer: `len` non-NUL bytes, a NUL, then trailing bytes (like a
+     * BSON element body).
+     */
+    static std::string _make(size_t len) {
+        std::string s(len, 'a');
+        s.push_back('\0');
+        s.append(64, '\x01');
+        return s;
+    }
+
+    std::string _buf;
+    const char* _p = nullptr;
+    size_t _n = 0;
+};
+
+BENCHMARK_DEFINE_F(NulSearchFixture, InlineStrnlen)(benchmark::State& state) {
+    run(state, [](const char* p, size_t n) { return str::inlineStrnlen(p, n); });
+}
+
+BENCHMARK_DEFINE_F(NulSearchFixture, StdFindNul)(benchmark::State& state) {
+    run(state, [](const char* p, size_t n) { return std::find(p, p + n, '\0') - p; });
+}
+
+BENCHMARK_DEFINE_F(NulSearchFixture, LibcStrnlen)(benchmark::State& state) {
+    run(state, [](const char* p, size_t n) { return strnlen(p, n); });
+}
+
+BENCHMARK_DEFINE_F(NulSearchFixture, Memchr)(benchmark::State& state) {
+    run(state, [](const char* p, size_t n) { return static_cast<const char*>(memchr(p, 0, n)); });
+}
+
+BENCHMARK_REGISTER_F(NulSearchFixture, InlineStrnlen)->ArgsProduct(NulSearchFixture::args());
+BENCHMARK_REGISTER_F(NulSearchFixture, StdFindNul)->ArgsProduct(NulSearchFixture::args());
+BENCHMARK_REGISTER_F(NulSearchFixture, LibcStrnlen)->ArgsProduct(NulSearchFixture::args());
+BENCHMARK_REGISTER_F(NulSearchFixture, Memchr)->ArgsProduct(NulSearchFixture::args());
 
 void BM_StringDataEqualCaseInsensitive(benchmark::State& state) {
     std::uint64_t items = 0;
