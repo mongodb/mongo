@@ -381,16 +381,11 @@ StatusWith<tracking::unique_ptr<Bucket>> rehydrateBucket(BucketCatalog& catalog,
     }
 
     BucketId bucketId{key.collectionUUID, bucketIdElem.OID(), key.signature()};
-    {
-        auto& bucketStateRegistry = catalog.bucketStateRegistry;
-        std::lock_guard catalogLock{bucketStateRegistry.mutex};
-
-        auto it = bucketStateRegistry.bucketStates.find(bucketId);
-        if (it != bucketStateRegistry.bucketStates.end() && isBucketStateFrozen(it->second)) {
-            stats.incNumBucketReopeningsFailedDueToMarkedFrozen();
-            return {ErrorCodes::BadValue,
-                    "Bucket has been marked frozen and is not eligible for reopening"};
-        }
+    if (auto state = getBucketState(catalog.bucketStateRegistry, bucketId);
+        state && isBucketStateFrozen(*state)) {
+        stats.incNumBucketReopeningsFailedDueToMarkedFrozen();
+        return {ErrorCodes::BadValue,
+                "Bucket has been marked frozen and is not eligible for reopening"};
     }
 
     ScopeGuard freezeBucketOnError(

@@ -22,6 +22,29 @@
 namespace mongo::timeseries::bucket_catalog {
 
 namespace {
+// Publishes the registry's diagnostic statistics when this class is destructed, while the mutex
+// is still held.
+class RegistryLockAndPublishStats {
+public:
+    explicit RegistryLockAndPublishStats(BucketStateRegistry& registry)
+        : _registry(registry), _lock(registry.mutex) {}
+
+    ~RegistryLockAndPublishStats() {
+        _registry.numBucketStates.storeRelaxed(_registry.bucketStates.size());
+        _registry.numErasWithBuckets.storeRelaxed(_registry.bucketsPerEra.size());
+        _registry.numClearedSets.storeRelaxed(_registry.clearedSets.size());
+        _registry.currentEraMirror.storeRelaxed(_registry.currentEra);
+    }
+
+    operator WithLock() const {
+        return WithLock(_lock);
+    }
+
+private:
+    BucketStateRegistry& _registry;
+    std::lock_guard<std::mutex> _lock;
+};
+
 void cleanClearRegistry(BucketStateRegistry& registry) {
     // When the count map is empty we can clean the whole clear registry.
     if (registry.bucketsPerEra.begin() == registry.bucketsPerEra.end()) {
@@ -102,17 +125,17 @@ BucketStateRegistry::Era getCurrentEra(const BucketStateRegistry& registry) {
 }
 
 BucketStateRegistry::Era getCurrentEraAndIncrementBucketCount(BucketStateRegistry& registry) {
-    std::lock_guard lk{registry.mutex};
+    RegistryLockAndPublishStats lk{registry};
     incrementEraCountHelper(registry, registry.currentEra);
     return registry.currentEra;
 }
 
 void decrementBucketCountForEra(BucketStateRegistry& registry, BucketStateRegistry::Era value) {
-    std::lock_guard lk{registry.mutex};
+    RegistryLockAndPublishStats lk{registry};
     decrementEraCountHelper(registry, value);
 }
 
-BucketStateRegistry::Era getBucketCountForEra(BucketStateRegistry& registry,
+BucketStateRegistry::Era getBucketCountForEra(const BucketStateRegistry& registry,
                                               const BucketStateRegistry::Era value) {
     std::lock_guard lk{registry.mutex};
     auto it = registry.bucketsPerEra.find(value);
@@ -125,7 +148,7 @@ BucketStateRegistry::Era getBucketCountForEra(BucketStateRegistry& registry,
 
 void clearSetOfBuckets(BucketStateRegistry& registry,
                        tracking::vector<UUID> clearedCollectionUUIDs) {
-    std::lock_guard lk{registry.mutex};
+    RegistryLockAndPublishStats lk{registry};
     registry.clearedSets[++registry.currentEra] = std::move(clearedCollectionUUIDs);
 }
 
@@ -136,7 +159,7 @@ std::uint64_t getClearedSetsCount(const BucketStateRegistry& registry) {
 
 boost::optional<std::variant<BucketState, DirectWriteCounter>> materializeAndGetBucketState(
     BucketStateRegistry& registry, Bucket* bucket) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
 
     // If the bucket has been cleared, we will set the bucket state accordingly to reflect that.
     if (isMemberOfClearedSet(registry, catalogLock, bucket)) {
@@ -153,7 +176,7 @@ boost::optional<std::variant<BucketState, DirectWriteCounter>> materializeAndGet
 
 boost::optional<std::variant<BucketState, DirectWriteCounter>> getBucketState(
     BucketStateRegistry& registry, const BucketId& bucketId) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
 
     auto it = registry.bucketStates.find(bucketId);
     if (it == registry.bucketStates.end()) {
@@ -201,7 +224,7 @@ Status initializeBucketState(BucketStateRegistry& registry,
                              const BucketId& bucketId,
                              const boost::optional<BucketStateRegistry::Era>& targetEra,
                              Bucket* bucket) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
 
     // Returns a WriteConflict error if the target Era is older than the registry Era or if the
     // 'bucket' is cleared.
@@ -236,7 +259,7 @@ Status initializeBucketState(BucketStateRegistry& registry,
 StateChangeSuccessful prepareBucketState(BucketStateRegistry& registry,
                                          const BucketId& bucketId,
                                          Bucket* bucket) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
 
     if (bucket && isMemberOfClearedSet(registry, catalogLock, bucket)) {
         markIndividualBucketCleared(registry, catalogLock, bucketId);
@@ -261,7 +284,7 @@ StateChangeSuccessful prepareBucketState(BucketStateRegistry& registry,
 StateChangeSuccessful unprepareBucketState(BucketStateRegistry& registry,
                                            const BucketId& bucketId,
                                            Bucket* bucket) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
 
     if (bucket && isMemberOfClearedSet(registry, catalogLock, bucket)) {
         markIndividualBucketCleared(registry, catalogLock, bucketId);
@@ -290,7 +313,7 @@ std::variant<BucketState, DirectWriteCounter> addDirectWrite(
     BucketStateRegistry& registry,
     const BucketId& bucketId,
     const ContinueTrackingBucket continueTrackingBucket) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
 
     auto it = registry.bucketStates.find(bucketId);
     DirectWriteCounter newDirectWriteCount = 1;
@@ -328,7 +351,7 @@ std::variant<BucketState, DirectWriteCounter> addDirectWrite(
 }
 
 void removeDirectWrite(BucketStateRegistry& registry, const BucketId& bucketId) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
 
     auto it = registry.bucketStates.find(bucketId);
     invariant(it != registry.bucketStates.end());
@@ -358,12 +381,12 @@ void removeDirectWrite(BucketStateRegistry& registry, const BucketId& bucketId) 
 }
 
 void clearBucketState(BucketStateRegistry& registry, const BucketId& bucketId) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
     markIndividualBucketCleared(registry, catalogLock, bucketId);
 }
 
 void stopTrackingBucketState(BucketStateRegistry& registry, const BucketId& bucketId) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
     auto it = registry.bucketStates.find(bucketId);
     if (it == registry.bucketStates.end()) {
         return;
@@ -386,7 +409,7 @@ void stopTrackingBucketState(BucketStateRegistry& registry, const BucketId& buck
 }
 
 void freezeBucket(BucketStateRegistry& registry, const BucketId& bucketId) {
-    std::lock_guard catalogLock{registry.mutex};
+    RegistryLockAndPublishStats catalogLock{registry};
 
     auto it = registry.bucketStates.find(bucketId);
     if (it == registry.bucketStates.end()) {
@@ -398,16 +421,17 @@ void freezeBucket(BucketStateRegistry& registry, const BucketId& bucketId) {
 }
 
 void appendStats(const BucketStateRegistry& registry, BSONObjBuilder& base) {
-    std::lock_guard catalogLock{registry.mutex};
-
     BSONObjBuilder builder{base.subobjStart("stateManagement")};
 
-    builder.appendNumber("bucketsManaged", static_cast<long long>(registry.bucketStates.size()));
-    builder.appendNumber("currentEra", static_cast<long long>(registry.currentEra));
+    // Diagnostic values are read independently, without waiting for the write-path mutex.
+    builder.appendNumber("bucketsManaged",
+                         static_cast<long long>(registry.numBucketStates.loadRelaxed()));
+    builder.appendNumber("currentEra",
+                         static_cast<long long>(registry.currentEraMirror.loadRelaxed()));
     builder.appendNumber("erasWithRemainingBuckets",
-                         static_cast<long long>(registry.bucketsPerEra.size()));
+                         static_cast<long long>(registry.numErasWithBuckets.loadRelaxed()));
     builder.appendNumber("trackedClearOperations",
-                         static_cast<long long>(registry.clearedSets.size()));
+                         static_cast<long long>(registry.numClearedSets.loadRelaxed()));
 }
 
 std::string bucketStateToString(const std::variant<BucketState, DirectWriteCounter>& state) {

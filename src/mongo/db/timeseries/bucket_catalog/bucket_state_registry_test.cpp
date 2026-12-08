@@ -4,6 +4,7 @@
 #include "mongo/db/timeseries/bucket_catalog/bucket_state_registry.h"
 
 #include "mongo/bson/bsonelement.h"
+#include "mongo/bson/bsonobj.h"
 #include "mongo/bson/oid.h"
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/timeseries/bucket_catalog/bucket.h"
@@ -20,9 +21,15 @@
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/concurrency/with_lock.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/time_support.h"
 
+#include <chrono>
+#include <exception>
+#include <future>
+#include <mutex>
 #include <string_view>
+#include <thread>
 
 #include <boost/move/utility_core.hpp>
 #include <boost/none.hpp>
@@ -35,6 +42,29 @@ namespace {
 class BucketStateRegistryTest : public GlobalBucketCatalog, public TimeseriesTestFixture {
 public:
     BucketStateRegistryTest() {}
+
+    // Only call when no other thread is modifying the registry, so the reported stats
+    // and registry contents can be compared exactly.
+    void assertStatsMatchRegistry() {
+        BSONObjBuilder builder;
+        appendStats(bucketStateRegistry, builder);
+        const auto result = builder.obj();
+        const auto stats = result.getObjectField("stateManagement");
+
+        std::lock_guard lk{bucketStateRegistry.mutex};
+        ASSERT_EQ(stats["bucketsManaged"].safeNumberLong(),
+                  bucketStateRegistry.bucketStates.size());
+        ASSERT_EQ(stats["currentEra"].safeNumberLong(), bucketStateRegistry.currentEra);
+        ASSERT_EQ(stats["erasWithRemainingBuckets"].safeNumberLong(),
+                  bucketStateRegistry.bucketsPerEra.size());
+        ASSERT_EQ(stats["trackedClearOperations"].safeNumberLong(),
+                  bucketStateRegistry.clearedSets.size());
+    }
+
+    void tearDown() override {
+        assertStatsMatchRegistry();
+        TimeseriesTestFixture::tearDown();
+    }
 
     void clearById(const UUID& uuid, const OID& oid, std::uint8_t stripeNumber = 0) {
         directWriteStart(bucketStateRegistry, BucketId{uuid, oid, stripeNumber});
@@ -171,6 +201,72 @@ public:
                                measurementsTimesAndIndices3};
 };
 
+
+TEST_F(BucketStateRegistryTest, StatsDoNotWaitForRegistryMutex) {
+    // Populate all four fields so this also checks the values published before taking the lock.
+    createBucket(info1, date);
+    clear(*this, uuid2);
+
+    std::promise<BSONObj> result;
+    auto future = result.get_future();
+    {
+        std::unique_lock lk{bucketStateRegistry.mutex};
+        std::thread reader([&] {
+            try {
+                BSONObjBuilder builder;
+                appendStats(bucketStateRegistry, builder);
+                result.set_value(builder.obj());
+            } catch (...) {
+                result.set_exception(std::current_exception());
+            }
+        });
+        // Unlock before joining on both success and failure, so a regression fails rather than
+        // deadlocking during cleanup.
+        ScopeGuard cleanup([&] {
+            lk.unlock();
+            reader.join();
+        });
+        const auto status = future.wait_for(std::chrono::seconds{30});
+        ASSERT_TRUE(status == std::future_status::ready)
+            << "appendStats did not complete within 30 seconds while the registry mutex was held";
+    }
+
+    const auto resultObj = future.get();
+    const auto stats = resultObj.getObjectField("stateManagement");
+    ASSERT_EQ(stats["bucketsManaged"].safeNumberLong(), 1);
+    ASSERT_EQ(stats["currentEra"].safeNumberLong(), 1);
+    ASSERT_EQ(stats["erasWithRemainingBuckets"].safeNumberLong(), 1);
+    ASSERT_EQ(stats["trackedClearOperations"].safeNumberLong(), 1);
+}
+
+TEST_F(BucketStateRegistryTest, StatsTrackRegistryMutations) {
+    assertStatsMatchRegistry();
+    auto& bucket = createBucket(info1, date);
+    const auto bucketId = bucket.bucketId;
+    assertStatsMatchRegistry();
+
+    clear(*this, uuid2);
+    clear(*this, uuid3);
+    assertStatsMatchRegistry();
+
+    // Materializing rehomes the bucket's era and removes both obsolete clear operations.
+    ASSERT_FALSE(hasBeenCleared(bucket));
+    ASSERT_EQ(getClearedSetsCount(bucketStateRegistry), 0);
+    assertStatsMatchRegistry();
+
+    const BucketId directWriteId{uuid2, OID::gen(), 0};
+    addDirectWrite(bucketStateRegistry, directWriteId);
+    assertStatsMatchRegistry();
+    removeDirectWrite(bucketStateRegistry, directWriteId);
+    assertStatsMatchRegistry();
+
+    freezeBucket(bucketStateRegistry, directWriteId);
+    assertStatsMatchRegistry();
+    stopTrackingBucketState(bucketStateRegistry, directWriteId);
+    assertStatsMatchRegistry();
+    stopTrackingBucketState(bucketStateRegistry, bucketId);
+    assertStatsMatchRegistry();
+}
 
 TEST_F(BucketStateRegistryTest, TransitionsFromUntrackedState) {
     // Start with an untracked bucket in the registry.

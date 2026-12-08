@@ -6,6 +6,7 @@
 #include "mongo/base/status.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/timeseries/bucket_catalog/bucket_identifiers.h"
+#include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/tracking/map.h"
 #include "mongo/util/tracking/unordered_map.h"
@@ -86,13 +87,23 @@ using DirectWriteCounter = std::int32_t;
  * A helper struct to hold and synchronize both individual bucket states and global state about the
  * catalog era used to support asynchronous 'clear' operations.
  *
- * Provides thread-safety by taking the 'catalogMutex' for all operations. DO NOT directly access
- * any members without holding this lock.
+ * Provides thread-safety by taking 'mutex' for all operations except reading the atomic statistics.
+ * DO NOT directly access the other members without holding this lock. Lock acquisitions must use
+ * RegistryLockAndPublishStats to ensure serverStatus metrics are up to date.
  */
 struct BucketStateRegistry {
     using Era = std::uint64_t;
 
     mutable std::mutex mutex;
+
+    // These values are published under 'mutex' before releasing it and read lock-free by
+    // serverStatus/FTDC. These values do not form a valid consistent snapshot and must not be used
+    // for synchronization.
+    Atomic<std::uint64_t> numBucketStates{0};
+    Atomic<std::uint64_t> numErasWithBuckets{0};
+    Atomic<std::uint64_t> numClearedSets{0};
+    // TODO SERVER-140679: Remove this mirror when currentEra itself becomes atomic.
+    Atomic<Era> currentEraMirror{0};
 
     // Global number tracking the current number of eras that have passed. Incremented each time
     // a bucket is cleared.
@@ -115,7 +126,7 @@ struct BucketStateRegistry {
 BucketStateRegistry::Era getCurrentEra(const BucketStateRegistry& registry);
 BucketStateRegistry::Era getCurrentEraAndIncrementBucketCount(BucketStateRegistry& registry);
 void decrementBucketCountForEra(BucketStateRegistry& registry, BucketStateRegistry::Era value);
-BucketStateRegistry::Era getBucketCountForEra(BucketStateRegistry& registry,
+BucketStateRegistry::Era getBucketCountForEra(const BucketStateRegistry& registry,
                                               BucketStateRegistry::Era value);
 
 /**
