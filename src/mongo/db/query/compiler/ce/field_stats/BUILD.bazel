@@ -235,9 +235,12 @@ mongo_cc_library(
         ":field_stats",
         ":mcv_sketch_builder",
         ":ndv_sketch_builder",
+        "//src/mongo/db:common",
+        "//src/mongo/db:sbe_values",
         "//src/mongo/db/pipeline:field_path",
         "//src/mongo/db/query/collation:collator_interface",
         "//src/mongo/db/query/compiler/stats:field_values",
+        "//src/mongo/db/query/util:path_tree",
     ],
 )
 

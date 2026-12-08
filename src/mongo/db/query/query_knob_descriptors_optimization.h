@@ -206,6 +206,10 @@ inline Atomic<bool>& gKnobNoTableScan = storageGlobalParams.noTableScan;
          kInternalQueryEnablePersistentNDVStatsName,                                      \
          internalQueryEnablePersistentNDVStats,                                           \
          getEnablePersistentNDVStats)                                                     \
+    KNOB(kAnalyzeMaxFieldPaths,                                                           \
+         kInternalQueryAnalyzeMaxFieldPathsName,                                          \
+         internalQueryAnalyzeMaxFieldPaths,                                               \
+         getAnalyzeMaxFieldPaths)                                                         \
     /* Pipeline rewrites */                                                               \
     KNOB(kEnablePathArrayness,                                                            \
          kInternalEnablePathArraynessName,                                                \

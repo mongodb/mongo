@@ -10,12 +10,12 @@
 #include "mongo/db/query/compiler/ce/field_stats/mcv_sketch_builder.h"
 #include "mongo/db/query/compiler/ce/field_stats/ndv_sketch_builder.h"
 #include "mongo/db/query/compiler/stats/ce_histogram.h"
+#include "mongo/db/query/util/path_tree.h"
 #include "mongo/util/time_support.h"
 #include "mongo/util/uuid.h"
 
 #include <cstdint>
-#include <deque>
-#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,18 +25,23 @@ namespace mongo::ce {
  * Collects independent per-field statistics (basic counters, type counts, one NDV sketch and one
  * MCV sketch) from the same document observations, and produces one SingleFieldStatsDoc per
  * path. Documents with arrays along or objects at a path are excluded from that field's type
- * counts, NDV and MCV. Validates and normalizes field paths before constructing the builders.
+ * counts, NDV and MCV.
  */
 class SingleFieldStatsBuilder {
 public:
-    // A non-null collator must outlive the builder. nullptr selects binary comparison.
-    SingleFieldStatsBuilder(const std::vector<std::string>& fieldPaths,
+    /**
+     * A non-null collator must outlive the builder. nullptr selects binary comparison.
+     * The required path tree, including prefixes, counts toward maxFieldPaths. Required paths
+     * are always collected.
+     */
+    SingleFieldStatsBuilder(const std::vector<FieldPath>& requiredFieldPaths,
                             const UUID& collectionUuid,
-                            const CollatorInterface* collator);
+                            const CollatorInterface* collator,
+                            size_t maxFieldPaths = 0);
 
     void accumulate(const BSONObj& document);
 
-    /** Returns one document per path, in canonical (sorted) path order. */
+    /** Returns one document per path. */
     std::vector<SingleFieldStatsDoc> getStats() const;
 
 private:
@@ -44,41 +49,58 @@ private:
         explicit FieldState(const CollatorInterface* collator)
             : ndv(1, collator), mcv(1, collator) {}
 
-        std::int64_t documentCount = 0;
+        void observe(const BSONElement& element);
+
         std::int64_t trueCount = 0;
         std::int64_t falseCount = 0;
         std::int64_t nanCount = 0;
         // Documents whose value at the path is an empty array; also counted in nonScalarCount.
         std::int64_t emptyArrayCount = 0;
-        std::int64_t missingCount = 0;
         // Arrays/objects: excluded from the type counts and sketches.
         std::int64_t nonScalarCount = 0;
-        std::map<sbe::value::TypeTags, std::int64_t> typeCounts;
+        stats::TypeCounts typeCounts;
         NdvSketchBuilder ndv;
         McvSketchBuilder mcv;
     };
 
-    const std::vector<FieldPath> _parsedPaths;
+    struct PathState {
+        std::unique_ptr<FieldState> field;
+        // Descendants are never visited inside an array, so they are non-scalar there too.
+        std::int64_t arrayCount = 0;
+        std::int64_t lastSeenDocument = 0;
+    };
+    using PathNode = PathTreeNode<std::unique_ptr<PathState>>;
+
+    void observeObject(PathNode& parent, const BSONObj& object);
+
+    SingleFieldStatsDoc makeStatsDoc(std::string path,
+                                     const FieldState& field,
+                                     std::int64_t arraysAlongPathCount) const;
+
+    // Returns the node for a new path under 'parent', or nullptr if its name is not a valid path
+    // segment. A path first seen as an array gets a tombstone, a node without state, so it is never
+    // tracked and nothing is discovered under it.
+    PathNode* discoverChild(PathNode& parent, const BSONElement& element);
+
     const UUID _collectionUuid;
     const CollatorInterface* const _collator;
+    size_t _remainingAdditionalPaths;
     const Date_t _collectedAt = Date_t::now();
-    // Same order as '_parsedPaths'. A deque constructs elements in place without relocating.
-    std::deque<FieldState> _fields;
-    // The oversized-product warning is logged once per builder, not once per document.
-    bool _loggedMemoryLimitExceeded = false;
+    std::int64_t _documentCount = 0;
+    std::unique_ptr<PathNode> _root = std::make_unique<PathNode>();
 };
 
 /**
  * Collects the NDV of tuples over 2 to kMaxFieldStatsFields paths from the same document
  * observations and produces one CompoundFieldStatsDoc: n + 2 NDV sketches positionally keyed off
  * the canonically sorted paths (see NdvSketchBuilder). Documents with arrays along or objects at
- * any path are excluded from the sketches and counted only in the document count. Validates and
- * normalizes field paths before constructing the builder.
+ * any path are excluded from the sketches and counted only in the document count. Validates the
+ * number of paths and normalizes them before constructing the builder.
  */
 class CompoundFieldStatsBuilder {
 public:
     // A non-null collator must outlive the builder. nullptr selects binary comparison.
-    CompoundFieldStatsBuilder(const std::vector<std::string>& fieldPaths,
+    CompoundFieldStatsBuilder(std::vector<FieldPath> fieldPaths,
                               const UUID& collectionUuid,
                               const CollatorInterface* collator);
 

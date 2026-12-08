@@ -9,6 +9,7 @@
 #include "mongo/db/query/compiler/stats/value_utils.h"
 #include "mongo/unittest/unittest.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -35,31 +36,134 @@ std::int64_t ndvOf(const SingleFieldStatsDoc& doc) {
     return doc.getNdvSketch()->getNdv();
 }
 
-TEST(SingleFieldStatsBuilderTest, RejectsEmptyFieldPathList) {
-    ASSERT_THROWS_CODE(SingleFieldStatsBuilder(std::vector<std::string>{}, UUID::gen(), nullptr),
-                       DBException,
-                       13176201);
+TEST(SingleFieldStatsBuilderTest, EmptyFieldPathListProducesNoStats) {
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{}, UUID::gen(), nullptr);
+    builder.accumulate(BSON("a" << 1));
+    ASSERT_TRUE(builder.getStats().empty());
 }
 
-TEST(SingleFieldStatsBuilderTest, RejectsTooManyFieldPaths) {
-    const std::vector<std::string> paths{"a", "b", "c", "d"};
-    ASSERT_THROWS_CODE(SingleFieldStatsBuilder(paths, UUID::gen(), nullptr), DBException, 13176201);
+TEST(SingleFieldStatsBuilderTest, LimitsTheNumberOfAdditionalPaths) {
+    SingleFieldStatsBuilder builder({}, UUID::gen(), nullptr, 1);
+    builder.accumulate(fromjson("{a: 1, b: 2}"));
+    ASSERT_EQ(builder.getStats().size(), 1u);
+}
+
+TEST(SingleFieldStatsBuilderTest, RequiredPathTreeCanExhaustThePathBudget) {
+    const auto uuid = UUID::gen();
+    SingleFieldStatsBuilder builder({"a.b"}, uuid, nullptr, 2);
+    builder.accumulate(fromjson("{a: {b: 1}, c: 2}"));
+
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs.size(), 1u);
+    ASSERT_EQ(docs[0].get_id(), makeFieldStatsId(uuid, {"a.b"}, nullptr));
+    ASSERT_EQ(ndvOf(docs[0]), 1);
+}
+
+TEST(SingleFieldStatsBuilderTest, CountsSharedRequiredPrefixesOnce) {
+    SingleFieldStatsBuilder builder({"a.b", "a.c"}, UUID::gen(), nullptr, 4);
+    builder.accumulate(fromjson("{a: {b: 1, c: 2, d: 3, e: 4}}"));
+    ASSERT_EQ(builder.getStats().size(), 4u);
+}
+
+TEST(SingleFieldStatsBuilderTest, KeepsAllRequiredPathsWhenTheyExceedTheBudget) {
+    SingleFieldStatsBuilder builder({"a", "b"}, UUID::gen(), nullptr, 1);
+    builder.accumulate(fromjson("{a: 1, b: 2, c: 3}"));
+    ASSERT_EQ(builder.getStats().size(), 2u);
+}
+
+TEST(SingleFieldStatsBuilderTest, SkipsAnAdditionalPathFirstSeenAsAnArray) {
+    SingleFieldStatsBuilder builder({}, UUID::gen(), nullptr, 1);
+    builder.accumulate(fromjson("{a: []}"));
+    builder.accumulate(fromjson("{a: 1}"));
+    ASSERT_TRUE(builder.getStats().empty());
+}
+
+TEST(SingleFieldStatsBuilderTest, SkippedPathsDoNotConsumeTheAdditionalPathBudget) {
+    SingleFieldStatsBuilder builder({}, UUID::gen(), nullptr, 1);
+    builder.accumulate(fromjson("{a: [], b: 1}"));
+    ASSERT_EQ(builder.getStats().size(), 1u);
+}
+
+TEST(SingleFieldStatsBuilderTest, DoesNotDiscoverPathsUnderASkippedPath) {
+    SingleFieldStatsBuilder builder({}, UUID::gen(), nullptr, 1);
+    builder.accumulate(fromjson("{a: []}"));
+    builder.accumulate(fromjson("{a: {b: 1}}"));
+    ASSERT_TRUE(builder.getStats().empty());
+}
+
+TEST(SingleFieldStatsBuilderTest, TracksAPrefixOfARequiredPathFirstSeenAsAnArray) {
+    SingleFieldStatsBuilder builder({"a.b"}, UUID::gen(), nullptr, 3);
+    builder.accumulate(fromjson("{a: []}"));
+    ASSERT_EQ(builder.getStats().size(), 2u);
+}
+
+TEST(SingleFieldStatsBuilderTest, TreatsALaterArrayAtAnAdditionalPathAsNonScalar) {
+    SingleFieldStatsBuilder builder({}, UUID::gen(), nullptr, 2);
+    builder.accumulate(fromjson("{a: 1}"));
+    builder.accumulate(fromjson("{a: [{b: 2}]}"));
+
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs.size(), 1u);
+    ASSERT_EQ(docs[0].getBasicStatistics().getNonScalarCount(), 1);
+}
+
+TEST(SingleFieldStatsBuilderTest, CountsEarlierMissingValuesForADiscoveredPath) {
+    SingleFieldStatsBuilder builder({}, UUID::gen(), nullptr, 1);
+    builder.accumulate(BSONObj{});
+    builder.accumulate(BSON("a" << 1));
+    ASSERT_EQ(builder.getStats().at(0).getBasicStatistics().getMissingCount(), 1);
+}
+
+TEST(SingleFieldStatsBuilderTest, CountsEarlierArrayAncestorsForADiscoveredPath) {
+    const auto uuid = UUID::gen();
+    SingleFieldStatsBuilder builder({}, uuid, nullptr, 2);
+    builder.accumulate(fromjson("{a: {}}"));
+    builder.accumulate(fromjson("{a: []}"));
+    builder.accumulate(fromjson("{a: {b: 1}}"));
+
+    const auto docs = builder.getStats();
+    const auto ab = std::ranges::find(
+        docs, makeFieldStatsId(uuid, {"a.b"}, nullptr), &SingleFieldStatsDoc::get_id);
+    ASSERT_TRUE(ab != docs.end());
+    ASSERT_EQ(ab->getBasicStatistics().getNonScalarCount(), 1);
+}
+
+TEST(SingleFieldStatsBuilderTest, DiscoversOnlyValidFieldStatsPathSegments) {
+    const auto uuid = UUID::gen();
+    SingleFieldStatsBuilder builder({}, uuid, nullptr, 1);
+    builder.accumulate(fromjson("{'a.b': 1, '': 2, '1': 3, '$bad': 4, valid: 5}"));
+
+    const auto docs = builder.getStats();
+    ASSERT_EQ(docs.size(), 1u);
+    ASSERT_EQ(docs[0].get_id(), makeFieldStatsId(uuid, {"valid"}, nullptr));
+}
+
+TEST(SingleFieldStatsBuilderTest, ObservesOnlyTheFirstOfDuplicateFieldNames) {
+    SingleFieldStatsBuilder builder({"a"}, UUID::gen(), nullptr);
+    builder.accumulate(BSON("a" << 1 << "a" << "x"));
+    ASSERT_EQ(builder.getStats()[0].getBasicStatistics().getMissingCount(), 0);
+}
+
+TEST(SingleFieldStatsBuilderTest, AcceptsMoreThanMaxCompoundFieldPaths) {
+    SingleFieldStatsBuilder builder({"d", "c", "b", "a"}, UUID::gen(), nullptr);
+    builder.accumulate(BSON("a" << 1 << "b" << 2 << "c" << 3 << "d" << 4));
+    ASSERT_EQ(builder.getStats().size(), 4U);
 }
 
 TEST(SingleFieldStatsBuilderTest, RejectsDuplicateFieldPaths) {
-    const std::vector<std::string> paths{"a", "a"};
+    const std::vector<FieldPath> paths{"a", "a"};
     ASSERT_THROWS_CODE(SingleFieldStatsBuilder(paths, UUID::gen(), nullptr), DBException, 14001804);
 }
 
 TEST(SingleFieldStatsBuilderTest, AcceptsOverlappingFieldPaths) {
-    const std::vector<std::string> paths{"a.b", "a"};
+    const std::vector<FieldPath> paths{"a.b", "a"};
     SingleFieldStatsBuilder builder(paths, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << BSON("b" << 1)));
     ASSERT_EQ(2, builder.getStats().size());
 }
 
 TEST(SingleFieldStatsBuilderTest, OwnsFieldPaths) {
-    std::vector<std::string> paths{"a.b"};
+    std::vector<FieldPath> paths{"a.b"};
     const auto uuid = UUID::gen();
     SingleFieldStatsBuilder builder(paths, uuid, nullptr);
     paths[0] = "other";
@@ -71,7 +175,7 @@ TEST(SingleFieldStatsBuilderTest, OwnsFieldPaths) {
 
 TEST(SingleFieldStatsBuilderTest, ProducesOneDocumentPerCanonicallyOrderedPath) {
     const auto uuid = UUID::gen();
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"b", "a"}, uuid, nullptr);
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{"b", "a"}, uuid, nullptr);
     builder.accumulate(BSON("a" << 1 << "b" << 2));
     builder.accumulate(BSON("a" << 1 << "b" << 3));
 
@@ -104,7 +208,7 @@ TEST(SingleFieldStatsBuilderTest, ProducesOneDocumentPerCanonicallyOrderedPath) 
 }
 
 TEST(SingleFieldStatsBuilderTest, StartsWithNoDocumentObservations) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{"a"}, UUID::gen(), nullptr);
     const auto docs = builder.getStats();
     ASSERT_EQ(docs.size(), 1u);
     const auto& basic = docs[0].getBasicStatistics();
@@ -120,7 +224,7 @@ TEST(SingleFieldStatsBuilderTest, StartsWithNoDocumentObservations) {
 }
 
 TEST(SingleFieldStatsBuilderTest, CountsDuplicateDocumentObservations) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{"a"}, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << 1));
     builder.accumulate(BSON("a" << 1));
 
@@ -131,7 +235,7 @@ TEST(SingleFieldStatsBuilderTest, CountsDuplicateDocumentObservations) {
 }
 
 TEST(SingleFieldStatsBuilderTest, CountsTypesBooleansAndNaNs) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{"a"}, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << 1));
     builder.accumulate(BSON("a" << 2));
     builder.accumulate(BSON("a" << true));
@@ -158,7 +262,7 @@ TEST(SingleFieldStatsBuilderTest, CountsTypesBooleansAndNaNs) {
 }
 
 TEST(SingleFieldStatsBuilderTest, CountsMissingValuesSeparatelyFromTypes) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a.b"}, UUID::gen(), nullptr);
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{"a.b"}, UUID::gen(), nullptr);
     builder.accumulate(BSONObj{});
     builder.accumulate(BSON("a" << 1));  // 'a.b' does not resolve through a scalar
     builder.accumulate(fromjson("{a: {b: null}}"));
@@ -179,7 +283,7 @@ TEST(SingleFieldStatsBuilderTest, CountsMissingValuesSeparatelyFromTypes) {
 }
 
 TEST(SingleFieldStatsBuilderTest, ExcludesNonScalarObservationsFromTypesAndSketches) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{"a"}, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << 7));
     const auto before = builder.getStats();
 
@@ -198,7 +302,7 @@ TEST(SingleFieldStatsBuilderTest, ExcludesNonScalarObservationsFromTypesAndSketc
 }
 
 TEST(SingleFieldStatsBuilderTest, CountsEmptyArraysAtThePath) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a", "x.y"}, UUID::gen(), nullptr);
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{"a", "x.y"}, UUID::gen(), nullptr);
     builder.accumulate(fromjson("{a: [], x: {y: []}}"));
     builder.accumulate(fromjson("{a: [1], x: {y: [1]}}"));
     builder.accumulate(fromjson("{a: {}, x: {y: {}}}"));
@@ -215,7 +319,7 @@ TEST(SingleFieldStatsBuilderTest, CountsEmptyArraysAtThePath) {
 }
 
 TEST(SingleFieldStatsBuilderTest, FieldsAreObservedIndependently) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a", "b"}, UUID::gen(), nullptr);
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{"a", "b"}, UUID::gen(), nullptr);
     // 'a' is an array in this document, which must not affect the statistics of 'b'.
     builder.accumulate(fromjson("{a: [1, 2], b: 5}"));
     builder.accumulate(fromjson("{a: 3, b: 5}"));
@@ -232,7 +336,7 @@ TEST(SingleFieldStatsBuilderTest, FieldsAreObservedIndependently) {
 }
 
 TEST(SingleFieldStatsBuilderTest, IncludesOversizedScalarValuesInNdvButNotMcv) {
-    SingleFieldStatsBuilder builder(std::vector<std::string>{"a"}, UUID::gen(), nullptr);
+    SingleFieldStatsBuilder builder(std::vector<FieldPath>{"a"}, UUID::gen(), nullptr);
     builder.accumulate(BSON("a" << std::string(1024, 'x')));
 
     const auto docs = builder.getStats();
@@ -254,7 +358,7 @@ TEST(CompoundFieldStatsBuilderTest, RejectsInvalidFieldPathLists) {
 
 TEST(CompoundFieldStatsBuilderTest, RejectsASinglePath) {
     ASSERT_THROWS_CODE(
-        CompoundFieldStatsBuilder({"a"}, UUID::gen(), nullptr), DBException, 14001802);
+        CompoundFieldStatsBuilder({"a"}, UUID::gen(), nullptr), DBException, 13176201);
 }
 
 TEST(CompoundFieldStatsBuilderTest, ProducesCanonicallyIdentifiedDocument) {

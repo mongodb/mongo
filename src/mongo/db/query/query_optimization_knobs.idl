@@ -1156,6 +1156,22 @@ server_parameters:
             query_knob:
                 wire_name: enablePersistentNDVStats
 
+    internalQueryAnalyzeMaxFieldPaths:
+        description: >-
+            Field path budget for analyze in fieldStats mode when no key paths are provided.
+            Eligible indexed paths and their prefixes count toward the budget. Eligible indexed
+            paths are always collected.
+        set_at: [startup, runtime]
+        cpp_varname: internalQueryAnalyzeMaxFieldPaths
+        cpp_vartype: Atomic<int>
+        default: 100
+        validator:
+            gte: 0
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: analyzeMaxFieldPaths
+
     internalQueryNumWorksPerPlanForMPEstimation:
         description: >-
             Number of works per plan that the cost-based plan ranker choice should do to evaluate

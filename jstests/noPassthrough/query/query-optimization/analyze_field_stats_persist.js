@@ -7,6 +7,7 @@
  * ]
  */
 import {after, before, beforeEach, describe, it} from "jstests/libs/mochalite.js";
+import {runWithKnobs} from "jstests/libs/query/knob_utils.js";
 import {dropStatsColl} from "jstests/libs/query/persistent_samples_utils.js";
 import {extractUUIDFromObject} from "jstests/libs/uuid_util.js";
 import {areViewlessTimeseriesEnabled} from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
@@ -14,6 +15,7 @@ import {areViewlessTimeseriesEnabled} from "jstests/core/timeseries/libs/viewles
 const kFieldStatsCollName = "system.stats.fieldStats";
 const kExpectedSchemaVersion = 1;
 const kExpectedPrecision = 14;
+const kDisableFieldDiscovery = {internalQueryAnalyzeMaxFieldPaths: 0};
 
 function fieldStatsPaths(doc) {
     return doc._id.split("|").slice(2, -1);
@@ -31,8 +33,12 @@ describe("analyze statType: fieldStats", function () {
         this.coll = this.db[jsTestName()];
         this.fieldStats = this.db[kFieldStatsCollName];
 
-        this.analyze = (options) =>
-            this.db.runCommand(Object.assign({analyze: this.coll.getName()}, options));
+        this.analyze = (options, knobs) =>
+            runWithKnobs(
+                this.db,
+                () => this.db.runCommand({analyze: this.coll.getName(), ...options}),
+                knobs,
+            );
 
         this.statsDocs = () => this.fieldStats.find().toArray();
     });
@@ -51,8 +57,98 @@ describe("analyze statType: fieldStats", function () {
         );
     });
 
-    it("requires a key", function () {
-        assert.commandFailedWithCode(this.analyze({statType: "fieldStats"}), 13175800);
+    it("collects indexed and discovered paths when no paths are supplied", function () {
+        assert.commandWorked(this.coll.createIndex({b: 1}));
+        assert.commandWorked(this.coll.createIndex({b: -1}));
+
+        for (const options of [{}, {key: []}]) {
+            assert.commandWorked(this.analyze({statType: "fieldStats", ...options}));
+            assert.sameMembers(
+                this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
+                ["_id", "a", "a.b", "b", "other"],
+            );
+            dropStatsColl(this.db, kFieldStatsCollName);
+        }
+    });
+
+    it("skips an index path that exceeds the field path depth limit", function () {
+        const deepPath = Array(251).fill("a").join(".");
+        assert.commandWorked(this.coll.createIndex({[deepPath]: 1}, {name: "deepPath"}));
+        assert.commandWorked(this.coll.createIndex({b: 1}));
+
+        assert.commandWorked(this.analyze({statType: "fieldStats"}, kDisableFieldDiscovery));
+        assert.sameMembers(
+            this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
+            ["_id", "b"],
+        );
+    });
+
+    it("counts indexed paths toward the server parameter limit", function () {
+        assert.commandWorked(
+            this.analyze({statType: "fieldStats"}, {internalQueryAnalyzeMaxFieldPaths: 1}),
+        );
+        assert.sameMembers(
+            this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
+            ["_id"],
+        );
+    });
+
+    it("uses only eligible index paths", function () {
+        assert.commandWorked(this.coll.createIndex({"a.b": 1}));
+        assert.commandWorked(this.coll.createIndex({hashedOnly: "hashed"}));
+        assert.commandWorked(this.coll.createIndex({a: 1, compoundOnly: 1}));
+        assert.commandWorked(this.coll.createIndex({"$**": 1}));
+        assert.commandWorked(this.coll.createIndex({hiddenOnly: 1}, {hidden: true}));
+        assert.commandWorked(this.coll.createIndex({"a.0": 1}));
+        assert.commandWorked(this.coll.createIndex({other: 1}, {sparse: true}));
+        assert.commandWorked(
+            this.coll.createIndex(
+                {partialOnly: 1},
+                {partialFilterExpression: {a: {$exists: true}}},
+            ),
+        );
+        assert.commandWorked(this.coll.createIndex({planarOnly: "2d"}));
+        assert.commandWorked(this.coll.createIndex({textOnly: "text"}));
+
+        assert.commandWorked(this.analyze({statType: "fieldStats"}, kDisableFieldDiscovery));
+        assert.sameMembers(
+            this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
+            ["_id", "a.b", "hashedOnly"],
+        );
+    });
+
+    it("uses indexes whose collation matches the collection", function () {
+        this.coll.drop();
+        assert.commandWorked(
+            this.db.createCollection(this.coll.getName(), {collation: {locale: "en"}}),
+        );
+        assert.commandWorked(this.coll.createIndex({matching: 1}, {collation: {locale: "en"}}));
+        assert.commandWorked(this.coll.createIndex({simple: 1}, {collation: {locale: "simple"}}));
+        assert.commandWorked(
+            this.coll.createIndex({differentStrength: 1}, {collation: {locale: "en", strength: 2}}),
+        );
+
+        assert.commandWorked(this.analyze({statType: "fieldStats"}, kDisableFieldDiscovery));
+        assert.sameMembers(
+            this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
+            ["_id", "matching"],
+        );
+    });
+
+    it("treats a collated clustered _id as an indexed path", function () {
+        this.coll.drop();
+        assert.commandWorked(
+            this.db.createCollection(this.coll.getName(), {
+                clusteredIndex: {key: {_id: 1}, unique: true},
+                collation: {locale: "en"},
+            }),
+        );
+
+        assert.commandWorked(this.analyze({statType: "fieldStats"}, kDisableFieldDiscovery));
+        assert.sameMembers(
+            this.statsDocs().map((doc) => fieldStatsPaths(doc)[0]),
+            ["_id"],
+        );
     });
 
     it("ignores sampling and histogram parameters", function () {
@@ -243,8 +339,8 @@ describe("analyze statType: fieldStats", function () {
 
     it("requires at least two paths for compoundNdv", function () {
         assert.commandFailedWithCode(this.analyze({statType: "compoundNdv"}), 13175800);
-        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: "a"}), 14001802);
-        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: ["a"]}), 14001802);
+        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: "a"}), 13176201);
+        assert.commandFailedWithCode(this.analyze({statType: "compoundNdv", key: ["a"]}), 13176201);
     });
 
     it("rejects invalid compound keys", function () {
