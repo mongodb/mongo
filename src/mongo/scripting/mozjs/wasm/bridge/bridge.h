@@ -7,6 +7,7 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/config.h"
 #include "mongo/platform/atomic.h"
+#include "mongo/scripting/mozjs/wasm/bridge/guest_output_sink.h"
 #include "mongo/scripting/mozjs/wasm/bridge/wasm_helpers.h"
 
 #include <string_view>
@@ -256,6 +257,7 @@ private:
     // uasserts on wasmtime traps so callers don't need explicit trap handling.
     template <typename... Args>
     bool _callFunc(wc::Func& func, wc::Val* results, size_t numResults, Args&&... args) {
+        GuestOutputSink::CallScope outputCall(_guestOutput);
         std::array<wc::Val, sizeof...(Args)> argsArr = {std::forward<Args>(args)...};
         wt::Span<const wc::Val> argsSpan(argsArr.data(), argsArr.size());
         wt::Span<wc::Val> resultsSpan(results, numResults);
@@ -306,8 +308,13 @@ private:
     // Each bridge owns its own _store and _instance for execution isolation.
     std::shared_ptr<WasmEngineContext> _ctx;
 
+    // Receives the guest's WASI stdout/stderr and re-logs it through the host log. The store's
+    // WASI context holds a raw pointer to it, so it must outlive _store.
+    GuestOutputSink _guestOutput;
+
     // WARNING: _store MUST be declared after every field its ResourceLimiter callback
-    // reads (_storeLimitMB, _growDeniedByLimiter, _growDeniedDesiredBytes). The callback
+    // reads (_storeLimitMB, _growDeniedByLimiter, _growDeniedDesiredBytes) and after
+    // _guestOutput, which its WASI output callbacks write to. The callback
     // captures `this`; members are destroyed in reverse declaration order, so _store (and
     // the callback it owns) must tear down before those fields. Moving _store above them
     // would create a use-after-free during destruction with no compiler diagnostic. An

@@ -202,9 +202,14 @@ MozJSWasmBridge::MozJSWasmBridge(std::shared_ptr<WasmEngineContext> ctx, Options
         // (opts.linearMemoryLimitMB), internalQueryMaxJsEmitBytes, and BSON 16 MiB per object.
         storeCtx.set_hostcall_fuel(SIZE_MAX);
 
+        // Route guest stdout/stderr through the host log instead of the process's own stdio, so
+        // server-side print() honors --logpath, syslog and log rotation. The sink is owned by
+        // this bridge and outlives the store, so no finalizer is needed.
         wt::WasiConfig wasiConfig;
-        wasiConfig.inherit_stdout();
-        wasiConfig.inherit_stderr();
+        wasi_config_set_stdout_custom(
+            wasiConfig.capi(), &GuestOutputSink::stdoutCallback, &_guestOutput, nullptr);
+        wasi_config_set_stderr_custom(
+            wasiConfig.capi(), &GuestOutputSink::stderrCallback, &_guestOutput, nullptr);
         invariant(storeCtx.set_wasi(std::move(wasiConfig)));
 
         // Use the per-context cached linker (already configured with add_wasip2).
@@ -250,6 +255,7 @@ MozJSWasmBridge::MozJSWasmBridge(std::shared_ptr<WasmEngineContext> ctx, Options
 }
 
 MozJSWasmBridge::~MozJSWasmBridge() {
+    _guestOutput.flush();
     {
         std::lock_guard<std::mutex> lifecycleLock(wasmLifecycleMutex());
         _instance.reset();
@@ -272,6 +278,7 @@ void MozJSWasmBridge::_assertUsable() {
 }
 
 bool MozJSWasmBridge::_callFuncNoArgs(wc::Func& func, wc::Val* results, size_t numResults) {
+    GuestOutputSink::CallScope outputCall(_guestOutput);
     const wc::Val* emptyPtr = nullptr;
     wt::Span<const wc::Val> empty(emptyPtr, size_t{0});
     wt::Span<wc::Val> resultsSpan(results, numResults);

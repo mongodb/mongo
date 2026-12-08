@@ -165,6 +165,24 @@ exports_files([
 ])
 
 mongo_cc_library(
+    name = "guest_output_sink",
+    srcs = [
+        "//src/mongo/scripting/mozjs/wasm/bridge:guest_output_sink.cpp",
+    ],
+    hdrs = [
+        "//src/mongo/scripting/mozjs/wasm/bridge:guest_output_sink.h",
+    ],
+    target_compatible_with = select({
+        "@platforms//cpu:ppc64le": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//src/mongo:base",
+        "//src/mongo/util:fail_point",
+    ],
+)
+
+mongo_cc_library(
     name = "bridge",
     srcs = [
         "//src/mongo/scripting:config_engine_wasm_gen",
@@ -182,6 +200,7 @@ mongo_cc_library(
         "//conditions:default": [],
     }),
     deps = [
+        ":guest_output_sink",
         "//src/mongo:base",
         "//src/mongo/bson:bson_validate",
         "//src/mongo/db:server_parameter",
@@ -222,6 +241,28 @@ mongo_cc_unit_test(
         "@platforms//os:windows": [":embed_mozjs_wasm_rc"],
         "//conditions:default": [":embed_mozjs_wasm_obj"],
     }),
+)
+
+mongo_cc_unit_test(
+    name = "guest_output_sink_test",
+    srcs = [
+        "//src/mongo/scripting/mozjs/wasm/bridge:guest_output_sink_test.cpp",
+    ],
+    auto_header = False,
+    tags = [
+        "mongo_unittest_third_group",
+        "mozjs_wasm_tests",
+    ],
+    target_compatible_with = select({
+        # WASM-designated tests must not run under the legacy MozJS engine build.
+        "//bazel/config:js_engine_use_legacy": ["@platforms//:incompatible"],
+        "@platforms//cpu:ppc64le": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":guest_output_sink",
+        "//src/mongo:base",
+    ],
 )
 
 # ---------------------------------------------------------------------------

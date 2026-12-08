@@ -3607,6 +3607,72 @@ TEST_F(WasmMozJSBridgeTest, OomTrapThrowsExceededMemoryLimit) {
         ErrorCodes::ExceededMemoryLimit);
 }
 
+// Guest stdout/stderr is re-logged through the host log; these tests capture it there.
+std::vector<BSONObj> capturedRecordsWithId(const unittest::LogCaptureGuard& logs, int id) {
+    std::vector<BSONObj> out;
+    for (auto&& obj : logs.getBSON()) {
+        if (obj["id"].numberInt() == id) {
+            out.push_back(obj.getOwned());
+        }
+    }
+    return out;
+}
+
+constexpr int kGuestPrintLogId = 20162;
+constexpr int kGuestPrintSuppressedLogId = 13604400;
+constexpr int kGuestOutputFallbackLogId = 13635700;
+
+TEST_F(WasmMozJSBridgeTest, GuestPrintReachesHostLog) {
+    auto handle = createFunction("function() { print('PROBE_' + 'GUEST_PRINT'); return true; }");
+    unittest::LogCaptureGuard logs;
+    invokeFunction(handle, BSONObj());
+    logs.stop();
+
+    auto records = capturedRecordsWithId(logs, kGuestPrintLogId);
+    ASSERT_EQ(records.size(), 1u);
+    ASSERT_EQ(records[0]["s"].str(), "I");
+    ASSERT_EQ(records[0]["c"].str(), "-");
+    ASSERT_EQ(records[0]["msg"].str(), "{jsPrint}");
+    ASSERT_EQ(records[0]["attr"]["jsPrint"].str(), "PROBE_GUEST_PRINT");
+    ASSERT_BSONOBJ_EQ(records[0]["tags"].Obj(), BSON_ARRAY("plainShellOutput"));
+    ASSERT_TRUE(capturedRecordsWithId(logs, kGuestOutputFallbackLogId).empty());
+}
+
+TEST_F(WasmMozJSBridgeTest, LargeGuestPrintReassembled) {
+    // Larger than a single 4 KiB WASI write, so the record reaches the host in several pieces.
+    auto handle = createFunction(
+        "function() { print('LARGE_PRINT_' + 'L'.repeat(5000) + '_END'); return true; }");
+    unittest::LogCaptureGuard logs;
+    invokeFunction(handle, BSONObj());
+    logs.stop();
+
+    auto records = capturedRecordsWithId(logs, kGuestPrintLogId);
+    ASSERT_EQ(records.size(), 1u);
+    ASSERT_EQ(records[0]["attr"]["jsPrint"].str(),
+              "LARGE_PRINT_" + std::string(5000, 'L') + "_END");
+    ASSERT_TRUE(capturedRecordsWithId(logs, kGuestOutputFallbackLogId).empty());
+}
+
+TEST_F(WasmMozJSBridgeTest, GuestPrintSuppressionNoticeReachesHostLog) {
+    auto handle = createFunction(
+        "function() { print('y'.repeat(70000)); print('SHOULD_BE_' + 'SUPPRESSED'); "
+        "return true; }");
+    unittest::LogCaptureGuard logs;
+    invokeFunction(handle, BSONObj());
+    logs.stop();
+
+    auto prints = capturedRecordsWithId(logs, kGuestPrintLogId);
+    ASSERT_EQ(prints.size(), 1u);
+    // The guest truncated the print; its original size survives the re-log.
+    ASSERT_EQ(prints[0]["attr"]["jsPrintOriginalSize"].numberLong(), 64 * 1024);
+    auto notices = capturedRecordsWithId(logs, kGuestPrintSuppressedLogId);
+    ASSERT_EQ(notices.size(), 1u);
+    ASSERT_EQ(notices[0]["s"].str(), "W");
+    ASSERT_EQ(notices[0]["attr"]["limitBytes"].numberLong(), 64 * 1024);
+    ASSERT_EQ(logs.countTextContaining("SHOULD_BE_SUPPRESSED"), 0u);
+    ASSERT_TRUE(capturedRecordsWithId(logs, kGuestOutputFallbackLogId).empty());
+}
+
 }  // namespace
 }  // namespace wasm
 }  // namespace mozjs
