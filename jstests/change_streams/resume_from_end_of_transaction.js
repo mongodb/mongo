@@ -118,4 +118,76 @@ describe("resume from endOfTransaction event", function () {
             });
         },
     );
+
+    itWhenEndOfTransactionIsUsable(
+        db,
+        "resuming from the endOfTransaction event requires 'showEndOfTransaction'",
+        function () {
+            runWithParamsAllNonConfigNodes(db, {allowEndOfTransaction: true}, () => {
+                withChangeStreamTest(db, (cst) => {
+                    const openStream = (showEndOfTransaction, resumeAfter) =>
+                        cst.startWatchingChanges({
+                            pipeline: [
+                                {
+                                    $changeStream: {
+                                        ...(showEndOfTransaction ? {showEndOfTransaction} : {}),
+                                        showExpandedEvents: true,
+                                        ...(resumeAfter ? {resumeAfter} : {}),
+                                    },
+                                },
+                            ],
+                            collection: collName,
+                        });
+
+                    const initialCursor = openStream("required");
+
+                    withSession(
+                        db.getMongo(),
+                        (session) => {
+                            const sessionColl = session.getDatabase(db.getName())[collName];
+                            withTxnAndAutoRetryOnMongos(
+                                session,
+                                () => {
+                                    assert.commandWorked(sessionColl.insert({_id: 10, a: 0}));
+                                },
+                                txnOptions,
+                            );
+                        },
+                        {causalConsistency: false},
+                    );
+
+                    const events = cst.getNextChanges(initialCursor, 2);
+                    assert.eq(events[0].operationType, "insert");
+                    assert.eq(events[1].operationType, "endOfTransaction");
+                    const eotResumeToken = events[1]._id;
+
+                    // Give a stream resumed after the EOT event something to advance to. Without
+                    // end-of-transaction synthesis that token is never observed, so the stream
+                    // cannot prove the resume point was present and must fail.
+                    assert.commandWorked(coll.insert({_id: 11, a: 0}));
+
+                    const error = assert.throwsWithCode(() => {
+                        const cursorWithoutEOT = openStream(undefined, eotResumeToken);
+                        // The resume point may be rejected when the stream is opened, or only once
+                        // it reads the event following the token.
+                        assert.soon(() => {
+                            cst.getNextBatch(cursorWithoutEOT);
+                            return false;
+                        }, "the stream resumed without 'showEndOfTransaction' did not fail");
+                    }, ErrorCodes.ChangeStreamFatalError);
+                    assert(
+                        error.message.includes("cannot resume stream"),
+                        "unexpected error message when resuming from the endOfTransaction token",
+                        {error},
+                    );
+
+                    // Opting into synthesis with 'whenAvailable' makes the same token resumable.
+                    const cursorWhenAvailable = openStream("whenAvailable", eotResumeToken);
+                    const [event] = cst.getNextChanges(cursorWhenAvailable, 1);
+                    assert.eq(event.operationType, "insert");
+                    assert.eq(event.fullDocument._id, 11);
+                });
+            });
+        },
+    );
 });
