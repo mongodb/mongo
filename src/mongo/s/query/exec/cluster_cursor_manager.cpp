@@ -17,6 +17,7 @@
 #include "mongo/db/query/query_execution_knobs_gen.h"
 #include "mongo/db/query/query_integration_knobs_gen.h"
 #include "mongo/db/query/query_optimization_knobs_gen.h"
+#include "mongo/db/query/query_settings/query_settings_context.h"
 #include "mongo/db/session/kill_sessions_common.h"
 #include "mongo/db/session/logical_session_cache.h"
 #include "mongo/logv2/log.h"
@@ -384,6 +385,21 @@ StatusWith<ClusterCursorManager::PinnedCursor> ClusterCursorManager::checkOutCur
     curOp->debug().getQueryStatsInfo().keyHash = cursorGuard->getQueryStatsKeyHash();
     curOp->debug().setQueryShapeHash(opCtx, cursorGuard->getQueryShapeHash());
     curOp->debug().setQuerySettings(opCtx, cursorGuard->getQuerySettings());
+
+    // getMore does not resolve query settings on its own, but knobs read while serving the cursor
+    // (for example the end-of-transaction backfill knobs) must observe the settings the cursor was
+    // opened with. Install them on the operation so knob overrides are applied there too.
+    // TODO SERVER-141096 Manage query lifespans for cluster cursors.
+    const auto& settings = cursorGuard->getQuerySettings();
+    // Replace the state on every checkout: several cursors can be checked out on one operation,
+    // and a cursor without overrides must not inherit a previous cursor's settings.
+    auto& querySettingsState =
+        query_settings::query_settings_details::getQuerySettingsStateForOp(opCtx);
+    if (settings.getQueryKnobs() || settings.getQueryFramework()) {
+        querySettingsState = settings;
+    } else {
+        querySettingsState = query_settings::query_settings_details::Empty{};
+    }
 
     OperationMemoryUsageTracker::attachToOpCtxIfAvailable(opCtx,
                                                           cursorGuard->releaseMemoryUsageTracker());

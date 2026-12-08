@@ -10,6 +10,8 @@
 #include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
 #include "mongo/db/operation_context.h"
 #include "mongo/db/pipeline/end_of_transaction_rebuild_state.h"
+#include "mongo/db/query/query_settings/query_settings_context.h"
+#include "mongo/db/query/query_settings/query_settings_context_test_util.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/session/logical_session_cache.h"
 #include "mongo/db/session/logical_session_cache_noop.h"
@@ -24,6 +26,7 @@
 
 #include <iterator>
 #include <list>
+#include <variant>
 #include <vector>
 
 #include <absl/container/node_hash_set.h>
@@ -851,6 +854,29 @@ TEST_F(ClusterCursorManagerTest, CheckOutCursorBasic) {
     nextResult = checkedOutCursor.getValue()->next();
     ASSERT_OK(nextResult.getStatus());
     ASSERT_TRUE(nextResult.getValue().isEOF());
+}
+
+// Test that checking out a cursor without query knob overrides clears stale overrides left on the
+// operation by an earlier checkout.
+TEST_F(ClusterCursorManagerTest, CheckOutCursorClearsStaleQuerySettings) {
+    using namespace mongo::query_settings::query_settings_details;
+
+    query_settings::QuerySettingsGuardForTest staleSettings(getOperationContext(),
+                                                            BSON("queryFramework" << "classic"));
+    ASSERT_TRUE(std::holds_alternative<query_settings::QuerySettings>(
+        getQuerySettingsStateForOp(getOperationContext())));
+
+    auto cursorId =
+        assertGet(getManager()->registerCursor(getOperationContext(),
+                                               allocateMockCursor(),
+                                               nss,
+                                               ClusterCursorManager::CursorType::SingleTarget,
+                                               ClusterCursorManager::CursorLifetime::Mortal,
+                                               boost::none));
+    auto pinnedCursor = assertGet(
+        getManager()->checkOutCursor(cursorId, getOperationContext(), successAuthChecker));
+
+    ASSERT_TRUE(std::holds_alternative<Empty>(getQuerySettingsStateForOp(getOperationContext())));
 }
 
 // Test that checking out a cursor returns a pin to the correct cursor, when multiple cursors are

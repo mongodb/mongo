@@ -385,13 +385,14 @@ export function latestCapCommitEntry(shard, collKey) {
  *
  * 'openOpKey', if given, labels the opening aggregate so the rebuilt cursor's operation key can be
  * checked. 'showEndOfTransaction' selects the stream's end-of-transaction mode and defaults to
- * 'whenAvailable'.
+ * 'whenAvailable'. 'querySettings', if given, is attached to the opening aggregate and survives
+ * rebuilds, so knobs can be overridden for the stream.
  */
 export function withTwoStraddlingTransactions(
     cap,
     coll,
     fn,
-    {mongos, st, dbA, dbB, openOpKey, showEndOfTransaction = "whenAvailable"},
+    {mongos, st, dbA, dbB, openOpKey, showEndOfTransaction = "whenAvailable", querySettings},
 ) {
     let threadA = null;
     let threadB = null;
@@ -458,10 +459,14 @@ export function withTwoStraddlingTransactions(
                     if (openOpKey) {
                         aggregateOptions.clientOperationKey = openOpKey;
                     }
-                    const cursor = cst.startWatchingAllChangesForCluster(aggregateOptions, {
-                        showEndOfTransaction,
-                        startAtOperationTime: t0,
-                    });
+                    const cursor = cst.startWatchingAllChangesForCluster(
+                        aggregateOptions,
+                        {
+                            showEndOfTransaction,
+                            startAtOperationTime: t0,
+                        },
+                        querySettings,
+                    );
                     const getMoreColl = cursor.ns.substring(cursor.ns.indexOf(".") + 1);
 
                     const release = () => {

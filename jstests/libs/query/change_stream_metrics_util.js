@@ -145,14 +145,16 @@ export class ServerStatusMetrics {
         const cs = delta.changeStreams || {};
         const eventEot = (cs.event || {}).endOfTransaction || {};
         const eot = cs.endOfTransaction || {};
+        const transactions = (eot.synthesis || {}).transactions || {};
         return {
             transformed: eventEot.transformed || 0,
             emitted: eventEot.emitted || 0,
             control: eventEot.control || 0,
             lookbackDistanceExceeded: eot.lookbackDistanceExceeded || 0,
             pbrtBumps: (eot.synthesis || {}).pbrtBumps || 0,
-            tracked: ((eot.synthesis || {}).transactions || {}).tracked || 0,
-            trackedBytes: ((eot.synthesis || {}).transactions || {}).trackedBytes || 0,
+            tracked: transactions.tracked || 0,
+            trackedBytes: transactions.trackedBytes || 0,
+            evicted: transactions.evicted || 0,
             requiredMissingMetadata: eot.requiredMissingMetadata || 0,
             rebuildsSucceeded: (eot.rebuilds || {}).succeeded || 0,
             rebuildsFailed: (eot.rebuilds || {}).failed || 0,
