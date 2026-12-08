@@ -15,7 +15,6 @@
 #include "mongo/db/extension/sdk/test_extension_factory.h"
 #include "mongo/db/extension/sdk/test_extension_util.h"
 #include "mongo/db/extension/shared/byte_buf_utils.h"
-#include "mongo/idl/command_generic_argument.h"
 
 #include <algorithm>
 #include <array>
@@ -435,8 +434,7 @@ public:
 private:
     mongo::BSONObj parseUserCommand(const mongo::BSONObj& request) const override {
         constexpr std::string_view kIndexPath = "createSearchIndexes.indexes";
-        sdk::uassertKnownFields(
-            request, kCommandName, {kCommandName, "indexes"}, mongo::isGenericArgument);
+        sdk::uassertKnownFields(request, kCommandName, {kCommandName, "indexes"});
         const auto indexes =
             sdk::requiredField(request, kCommandName, "indexes", mongo::BSONType::array);
 
@@ -480,10 +478,7 @@ public:
 
 private:
     mongo::BSONObj parseUserCommand(const mongo::BSONObj& request) const override {
-        sdk::uassertKnownFields(request,
-                                kCommandName,
-                                {kCommandName, "name", "id", "definition"},
-                                mongo::isGenericArgument);
+        sdk::uassertKnownFields(request, kCommandName, {kCommandName, "name", "id", "definition"});
         const auto definition =
             sdk::requiredField(request, kCommandName, "definition", mongo::BSONType::object);
 
@@ -509,8 +504,7 @@ public:
 
 private:
     mongo::BSONObj parseUserCommand(const mongo::BSONObj& request) const override {
-        sdk::uassertKnownFields(
-            request, kCommandName, {kCommandName, "name", "id"}, mongo::isGenericArgument);
+        sdk::uassertKnownFields(request, kCommandName, {kCommandName, "name", "id"});
         mongo::BSONObjBuilder userCommand;
         userCommand.append(request.firstElement());
         appendIndexSelector(request, kCommandName, /*requireOne=*/false, userCommand);

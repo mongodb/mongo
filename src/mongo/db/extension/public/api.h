@@ -1334,9 +1334,10 @@ typedef struct MongoExtensionCommandDescriptorVTable {
     /**
      * Run the command with the user-provided command request as input.
      *
-     * requestBson contains the full command request as a BSON document. ctx and execCtx are
-     * host-owned and valid only for the duration of this call. In case of success, `responseBson`
-     * is populated with the command response as a BSON document and owned by the caller.
+     * requestBson contains the user-provided command request as a BSON document. ctx and execCtx
+     * are host-owned and valid only for the duration of this call. In case of success,
+     * `responseBson` is populated with the command response as a BSON document and owned by the
+     * caller.
      */
     MongoExtensionStatus* (*run)(const MongoExtensionCommandDescriptor* descriptor,
                                  MongoExtensionByteView requestBson,

@@ -258,6 +258,33 @@ TEST_F(ExtensionCommandTest, RunPassesNamespaceToExtension) {
                                      << "source" << BSON("db" << "testDb" << "coll" << "coll")));
 }
 
+TEST_F(ExtensionCommandTest, RunStripsGenericArgumentsFromRequest) {
+    registerCommand("testExtStripsGenericArgs");
+    auto* cmd = findCommand("testExtStripsGenericArgs");
+    auto opCtx = makeOperationContext();
+
+    ASSERT_TRUE(cmd);
+
+    // Generic arguments interleaved on both sides of the user field must all be stripped, while
+    // the command name and user fields survive. Stripping is by field name, so a user-supplied
+    // 'comment' is stripped as well.
+    const auto request =
+        BSON("testExtStripsGenericArgs"
+             << "coll"
+             << "lsid" << BSON("id" << UUID::gen()) << "userField" << 1 << "$clusterTime"
+             << BSON("clusterTime" << 1) << "writeConcern" << BSON("w" << 1) << "readConcern"
+             << BSON("level" << "local") << "$db"
+             << "testDb"
+             << "maxTimeMS" << 1000 << "$readPreference" << BSON("mode" << "primary")
+             << "maxTimeMSOpOnly" << 500 << "comment"
+             << "user comment");
+    const auto expectedRequest = BSON("testExtStripsGenericArgs" << "coll" << "userField" << 1);
+
+    BSONObjBuilder result;
+    ASSERT_TRUE(cmd->run(opCtx.get(), kTestDb, request, result));
+    ASSERT_BSONOBJ_EQ(result.obj()["request"].Obj(), expectedRequest);
+}
+
 TEST_F(ExtensionCommandTest, RunPassesMissingCollectionAsEmptyUuid) {
     registerCommand("testExtMissing");
 

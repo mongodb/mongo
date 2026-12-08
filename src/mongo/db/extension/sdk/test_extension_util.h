@@ -106,15 +106,13 @@ inline boost::optional<std::string> optionalStringField(const mongo::BSONObj& ob
  */
 inline void uassertKnownFields(const mongo::BSONObj& obj,
                                std::string_view path,
-                               std::initializer_list<std::string_view> knownFields,
-                               bool (*isAllowedExtraField)(std::string_view) = nullptr) {
+                               std::initializer_list<std::string_view> knownFields) {
     for (const auto& elem : obj) {
         const std::string_view fieldName = elem.fieldNameStringData();
         sdk_uassert(mongo::ErrorCodes::IDLUnknownField,
                     fmt::format("BSON field '{}.{}' is an unknown field.", path, fieldName),
                     std::find(knownFields.begin(), knownFields.end(), fieldName) !=
-                            knownFields.end() ||
-                        (isAllowedExtraField && isAllowedExtraField(fieldName)));
+                        knownFields.end());
     }
 }
 }  // namespace mongo::extension::sdk

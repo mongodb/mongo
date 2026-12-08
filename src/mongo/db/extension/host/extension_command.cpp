@@ -11,6 +11,7 @@
 #include "mongo/db/extension/host_connector/adapter/query_execution_context_adapter.h"
 #include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/service_context.h"
+#include "mongo/idl/command_generic_argument.h"
 #include "mongo/logv2/log.h"
 
 #include <array>
@@ -51,6 +52,27 @@ constexpr std::array kReservedReplyFields{
 bool isSearchIndexManagementCommand(std::string_view cmdName) {
     return cmdName == "createSearchIndexes" || cmdName == "updateSearchIndex" ||
         cmdName == "dropSearchIndex";
+}
+
+/**
+ * Removes generic arguments (fields handled by the command processing layer, e.g. 'lsid' or
+ * 'writeConcern') from the request before it crosses the API boundary. An extension would otherwise
+ * have to keep its own copy of the server-defined generic-argument list for parsing.
+ */
+BSONObj stripGenericArguments(const BSONObj& cmdObj) {
+    BSONObjBuilder bob;
+    BSONObjIterator it(cmdObj);
+
+    // The first element names the command, which is never a generic argument.
+    bob.append(it.next());
+
+    while (it.more()) {
+        const auto elem = it.next();
+        if (!isGenericArgument(elem.fieldNameStringData())) {
+            bob.append(elem);
+        }
+    }
+    return bob.obj();
 }
 
 }  // namespace
@@ -183,7 +205,8 @@ bool ExtensionCommand::run(OperationContext* opCtx,
 
     host_connector::CommandExecutionContextAdapter execCtx(
         std::make_unique<CommandExecutionContext>(opCtx), _descriptor->getCapabilityVersion());
-    _descriptor->run(cmdObj, targetAdapter.getAsBoundaryType(), execCtx, result);
+    const auto userCmd = stripGenericArguments(cmdObj);
+    _descriptor->run(userCmd, targetAdapter.getAsBoundaryType(), execCtx, result);
 
     const auto reply = result.asTempObj();
     for (auto field : kReservedReplyFields) {
