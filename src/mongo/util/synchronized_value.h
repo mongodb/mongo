@@ -6,10 +6,32 @@
 #include "mongo/util/modules.h"
 
 #include <mutex>
+#include <utility>
 
 [[MONGO_MOD_PUBLIC]];
 
 namespace mongo {
+
+namespace synchronized_value_detail {
+
+// Keep the lock owner non-templated so Coverity can model its exact signatures.
+class Lock {
+public:
+    explicit Lock(std::mutex& mutex) : _mutex(&mutex) {
+        _mutex->lock();
+    }
+    Lock(Lock&& other) noexcept : _mutex(std::exchange(other._mutex, nullptr)) {}
+    ~Lock() {
+        if (_mutex) {
+            _mutex->unlock();
+        }
+    }
+
+private:
+    std::mutex* _mutex;
+};
+
+}  // namespace synchronized_value_detail
 
 /**
  * Provides mutex guarded access to an object.
@@ -72,7 +94,7 @@ public:
 
     private:
         SV& _sv;
-        std::unique_lock<std::mutex> _lock;
+        synchronized_value_detail::Lock _lock;
     };
 
     synchronized_value() = default;
