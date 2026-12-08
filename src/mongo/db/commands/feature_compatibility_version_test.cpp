@@ -758,5 +758,35 @@ TEST_F(FCVOpObserverE2ETest, SetsFCVDocumentOnDocumentWrite) {
     ASSERT_EQ(fcvDoc.getPreviousVersion(), multiversion::GenericFCV::kLastLTS);
 }
 
+TEST_F(FCVOpObserverE2ETest, RefreshesFCVDocumentOnRollbackWithUnchangedVersion) {
+    unittest::ServerParameterGuard symmetricFCV{"featureFlagSymmetricFCV", true};
+    doStartupFCVSequence(multiversion::GenericFCV::kLatest);
+
+    FeatureCompatibilityVersion::updateFeatureCompatibilityVersionDocument(
+        operationContext(),
+        multiversion::GenericFCV::kDowngradingFromLatestToLastLTS,
+        SetFCVPhaseEnum::kCommitAddedFeatures,
+        boost::none,
+        boost::none);
+    const auto diskDoc =
+        FeatureCompatibilityVersion::findFeatureCompatibilityVersionDocument(operationContext());
+    ASSERT_OK(diskDoc.getStatus());
+    const auto diskVersion =
+        uassertStatusOK(FeatureCompatibilityVersionParser::parse(diskDoc.getValue()));
+
+    // Simulate the state after storage rollback, with the final FCV document still cached.
+    FeatureCompatibilityVersionDocument steadyDoc;
+    steadyDoc.setVersion(multiversion::GenericFCV::kLastLTS);
+    serverGlobalParams.mutableFCV.setVersionFromFCVDocument(steadyDoc);
+    ASSERT_EQ(serverGlobalParams.featureCompatibility.acquireFCVSnapshot().getVersion(),
+              diskVersion);
+
+    getServiceContext()->getOpObserver()->onReplicationRollback(operationContext(), {});
+
+    ASSERT_EQ(serverGlobalParams.featureCompatibility.acquireFCVSnapshot().getVersion(),
+              multiversion::GenericFCV::kLastLTS);
+    ASSERT_BSONOBJ_EQ(getFCVDocument().toBSON(), diskDoc.getValue());
+}
+
 }  // namespace
 }  // namespace mongo

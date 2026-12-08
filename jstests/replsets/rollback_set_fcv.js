@@ -30,6 +30,11 @@ function getFCVFromDocument(conn) {
     return conn.getDB("admin").system.version.find().readConcern("local").toArray()[0];
 }
 
+function getFCVTransitioning(conn) {
+    const status = assert.commandWorked(conn.adminCommand({serverStatus: 1}));
+    return status.featureCompatibilityVersion.transitioning;
+}
+
 function getTopologyVersion(node) {
     // We need to use a new connection here because we run an internalClient command, which
     // will make the connection be marked as internal and leads to following commands fail.
@@ -144,10 +149,22 @@ function rollbackFCVFromDowngradedOrUpgraded(fromFCV, toFCV, failPoint) {
             "}",
     );
 
+    const isSymmetricDowngrade =
+        fromFCV === lastLTSFCV &&
+        toFCV === latestFCV &&
+        FeatureFlagUtil.isPresentAndEnabled(primary, "SymmetricFCV");
     // A failpoint to hang right before unsetting the targetVersion.
     const hangBeforeUnsettingTargetVersion = configureFailPoint(primary, failPoint);
     let setFCVInParallel = startParallelShell(funWithArgs(setFCV, fromFCV), primary.port);
     hangBeforeUnsettingTargetVersion.wait();
+    if (isSymmetricDowngrade) {
+        // Restore the phase write from the stable snapshot so oplog replay cannot refresh the cache.
+        const {appliedOpTime} = assert.commandWorked(
+            primary.adminCommand({replSetGetStatus: 1}),
+        ).optimes;
+        const rst = rollbackTest.getTestFixture();
+        rst.waitForStableTimestampTobeAdvanced(primary, appliedOpTime.ts);
+    }
     rollbackTest.transitionToRollbackOperations();
     // Turn off the failpoint so the primary will proceed to unset the targetVersion. This update
     // should never make it to the secondary.
@@ -159,6 +176,12 @@ function rollbackFCVFromDowngradedOrUpgraded(fromFCV, toFCV, failPoint) {
             featureCompatibilityVersion.version === fromFCV
         );
     }, "Failed waiting for server to unset the targetVersion or to set the FCV to " + fromFCV);
+    if (isSymmetricDowngrade) {
+        assert.soon(
+            () => getFCVTransitioning(primary) === 0,
+            "The isolated primary should report a steady FCV after the final write",
+        );
+    }
     rollbackTest.transitionToSyncSourceOperationsBeforeRollback();
     // With featureFlagSymmetricFCV, the kEnableTargetFeatures and kCommitAddedFeatures writes run
     // before hangBeforeFinalizingFCV fires and are majority-committed to the secondary. Those writes
@@ -214,6 +237,13 @@ function rollbackFCVFromDowngradedOrUpgraded(fromFCV, toFCV, failPoint) {
         topologyVersionBeforeRollback.counter + topologyVersionDiff,
         topologyVersionAfterRollback.counter,
     );
+    if (isSymmetricDowngrade) {
+        const fcvDoc = getFCVFromDocument(primary);
+        assert.eq("commit_added_features", fcvDoc.phase);
+        assert.eq(lastLTSFCV, fcvDoc.targetVersion);
+        assert.eq(latestFCV, fcvDoc.previousVersion);
+        assert.eq(-1, getFCVTransitioning(primary));
+    }
     // The primary should have rolled back their FCV to contain the targetVersion.
     if (
         fromFCV == lastLTSFCV ||

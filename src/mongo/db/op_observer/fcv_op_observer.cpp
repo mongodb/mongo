@@ -257,18 +257,31 @@ void FcvOpObserver::onReplicationRollback(OperationContext* opCtx,
         auto swVersion = FeatureCompatibilityVersionParser::parse(featureCompatibilityVersion);
         const auto memoryFcv =
             serverGlobalParams.featureCompatibility.acquireFCVSnapshot().getVersion();
-        if (swVersion.isOK() && (swVersion.getValue() != memoryFcv)) {
-            auto diskFcv = swVersion.getValue();
-            auto fcvDoc = FeatureCompatibilityVersionDocument::parse(featureCompatibilityVersion);
+        if (!swVersion.isOK()) {
+            return;
+        }
+
+        const auto diskFcv = swVersion.getValue();
+        const auto fcvDoc = FeatureCompatibilityVersionDocument::parse(featureCompatibilityVersion);
+        if (diskFcv != memoryFcv) {
             LOGV2(4675801,
                   "Setting featureCompatibilityVersion as part of rollback",
                   "newVersion"_attr = multiversion::toString(diskFcv),
                   "oldVersion"_attr = multiversion::toString(memoryFcv));
             _setVersion(
                 opCtx, fcvDoc, /*onRollback=*/true, /*withinRecoveryUnit=*/false, boost::none);
-            // The rollback FCV is already in the stable snapshot.
-            FeatureCompatibilityVersion::clearLastFCVUpdateTimestamp();
+        } else {
+            bool documentsMatch = false;
+            serverGlobalParams.featureCompatibility.withAcquiredFCVDocument(
+                [&](const auto* cachedDoc) { documentsMatch = cachedDoc && *cachedDoc == fcvDoc; });
+            if (documentsMatch) {
+                return;
+            }
+            // Refresh the document without applying version-change side effects.
+            serverGlobalParams.mutableFCV.setVersionFromFCVDocument(fcvDoc);
         }
+        // The rollback FCV is already in the stable snapshot.
+        FeatureCompatibilityVersion::clearLastFCVUpdateTimestamp();
     }
 }
 
