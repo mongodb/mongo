@@ -114,15 +114,20 @@ function getPidFromRawProgramOutput(rawOutput) {
     });
 }
 
-function forkThenShutdownMongoProgram(program, args) {
-    // Launch the parent process and check it exits with code 0.
-    const logpath = args.logpath;
-    resetDbpath(args.dbpath);
-    const arrOpts = MongoRunner.arrOptions(program, args);
-    jsTestLog("Launching [" + arrOpts + "]");
+/**
+ * Runs the given command, which is expected to launch a mongo program with --fork (possibly via
+ * a wrapper), waits for the forked process to shut down, and asserts that both processes (parent
+ * and forked child) exit with a code of 0. Returns the raw output i.e., stdout and stderr merged
+ * into a single stream. However, on non-windows platforms, it is possible to run the underlying
+ * program via bash and redirect its stderr to keep the streams separate.
+ */
+export function forkThenShutdownMongoProgram(command, {logpath, dbpath}) {
+    resetDbpath(dbpath);
+    jsTestLog("Launching [" + command + "]");
 
+    // Launch the parent process and check it exits with code 0.
     clearRawMongoProgramOutput();
-    assert.eq(0, runMongoProgram.apply(this, arrOpts));
+    assert.eq(0, runMongoProgram.apply(this, command));
     const rawOutput = rawMongoProgramOutput(".*");
     const pid = getPidFromRawProgramOutput(rawOutput);
     assert.neq(null, pid, "Failed to parse forked process pid");
@@ -146,12 +151,10 @@ function forkThenShutdownMongoProgram(program, args) {
 }
 
 /**
- * Starts mongod with the given arguments plus --fork, sets a failpoint that will cause the forked
- * process to shutdown immediately after startup completes, and asserts that both the parent and
- * child process exit with a code of 0. Returns the raw output i.e., stdout and stderr merged into
- * a single stream (unfortunately).
+ * Returns a set of options reasonable for launching mongod with --fork and having the forked
+ * process shut down, merged with the given `args`.
  */
-export function forkThenShutdownMongod(args = {}) {
+export function forkThenShutdownMongodArgs(args = {}) {
     const defaultArgs = {
         fork: "",
         setParameter: {
@@ -161,17 +164,14 @@ export function forkThenShutdownMongod(args = {}) {
         waitForConnect: false,
     };
 
-    const testArgs = MongoRunner.mongodOptions({...defaultArgs, ...args});
-    return forkThenShutdownMongoProgram("mongod", testArgs);
+    return MongoRunner.mongodOptions({...defaultArgs, ...args});
 }
 
 /**
- * Starts mongos with the given config server and arguments (plus --fork) sets a failpoint that
- * will cause the forked process to shutdown immediately after startup completes, and asserts that
- * both the parent and child process exit with a code of 0. Returns the raw output i.e., stdout and
- * stderr merged into a single stream (unfortunately).
+ * Returns a set of options reasonable for launching mongos with --fork against the given config
+ * server and having the forked process shut down, merged with the given `args`.
  */
-export function forkThenShutdownMongos(configRS, args = {}) {
+export function forkThenShutdownMongosArgs(configRS, args = {}) {
     const defaultArgs = {
         fork: "",
         setParameter: {
@@ -182,6 +182,27 @@ export function forkThenShutdownMongos(configRS, args = {}) {
         waitForConnect: false,
     };
 
-    const testArgs = MongoRunner.mongosOptions({...defaultArgs, ...args});
-    return forkThenShutdownMongoProgram("mongos", testArgs);
+    return MongoRunner.mongosOptions({...defaultArgs, ...args});
+}
+
+/**
+ * Starts mongod with the given arguments plus --fork, sets a failpoint that will cause the forked
+ * process to shutdown immediately after startup completes, and asserts that both the parent and
+ * child process exit with a code of 0. Returns the raw output i.e., stdout and stderr merged into
+ * a single stream (unfortunately).
+ */
+export function forkThenShutdownMongod(args = {}) {
+    const options = forkThenShutdownMongodArgs(args);
+    return forkThenShutdownMongoProgram(MongoRunner.arrOptions("mongod", options), options);
+}
+
+/**
+ * Starts mongos with the given config server and arguments (plus --fork) sets a failpoint that
+ * will cause the forked process to shutdown immediately after startup completes, and asserts that
+ * both the parent and child process exit with a code of 0. Returns the raw output i.e., stdout and
+ * stderr merged into a single stream (unfortunately).
+ */
+export function forkThenShutdownMongos(configRS, args = {}) {
+    const options = forkThenShutdownMongosArgs(configRS, args);
+    return forkThenShutdownMongoProgram(MongoRunner.arrOptions("mongos", options), options);
 }

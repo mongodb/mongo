@@ -1798,6 +1798,8 @@ function appendSetParameterArgs(argArray) {
     return argArray;
 }
 
+MongoRunner.appendSetParameterArgs = appendSetParameterArgs;
+
 /**
  * Continuously tries to establish a connection to the server on the specified port.
  *
