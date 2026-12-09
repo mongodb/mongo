@@ -418,6 +418,87 @@ TEST_F(
     ASSERT_EQ(result, ShardTargeterDecision::kContinue);
 }
 
+TEST_F(
+    AllDatabasesEventHandlerStrictModeFixture,
+    Given_MoveChunkControlEventBelowResumePointWithUsableOlderPlacement_When_HandleEventIsCalled_Then_RetargetsAtEventTime) {
+    const Timestamp eventClusterTime(90, 1);
+
+    const ShardId shardA("shardA");
+    const ShardId shardB("shardB");
+    readerCtx().currentlyTargetedShards = {shardA};
+
+    MoveChunkControlEvent event{eventClusterTime, shardA, shardB, false};
+
+    fetcher().bufferResponseForTime(
+        eventClusterTime, HistoricalPlacement({shardA, shardB}, HistoricalPlacementStatus::OK));
+
+    auto result = handler().handleEvent(opCtx(), event, ctx(), readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kContinue);
+    ASSERT_EQ(fetcher().queriedClusterTimes, std::vector<Timestamp>{eventClusterTime});
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls.size(), 1);
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].shardSet,
+              stdx::unordered_set<ShardId>{shardB});
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].atClusterTime, eventClusterTime + 1);
+    ASSERT_TRUE(readerCtx().closeCursorsOnDataShardsCalls.empty());
+}
+
+TEST_F(
+    AllDatabasesEventHandlerStrictModeFixture,
+    Given_NamespacePlacementChangedControlEventBelowResumePointWithUnavailableOlderPlacement_When_HandleEventIsCalled_Then_ReturnSwitchToV1) {
+    const Timestamp eventClusterTime(90, 1);
+
+    const ShardId shardA("shardA");
+    readerCtx().currentlyTargetedShards = {shardA};
+
+    NamespacePlacementChangedControlEvent event{eventClusterTime};
+
+    fetcher().bufferResponseForTime(
+        eventClusterTime, HistoricalPlacement({}, HistoricalPlacementStatus::NotAvailable));
+
+    auto result = handler().handleEvent(opCtx(), event, ctx(), readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kSwitchToV1);
+    ASSERT_EQ(fetcher().queriedClusterTimes, std::vector<Timestamp>{eventClusterTime});
+    assertNoCursorOperations();
+}
+
+TEST_F(
+    AllDatabasesEventHandlerStrictModeFixture,
+    Given_NamespacePlacementChangedControlEventAtResumePoint_When_HandleEventIsCalled_Then_QueriesEventTime) {
+    const Timestamp resumePointClusterTime(100, 5);
+
+    const ShardId shardA("shardA");
+    readerCtx().currentlyTargetedShards = {shardA};
+
+    NamespacePlacementChangedControlEvent event{resumePointClusterTime};
+
+    fetcher().bufferResponseForTime(resumePointClusterTime,
+                                    HistoricalPlacement({shardA}, HistoricalPlacementStatus::OK));
+
+    auto result = handler().handleEvent(opCtx(), event, ctx(), readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kContinue);
+    ASSERT_EQ(fetcher().queriedClusterTimes, std::vector<Timestamp>{resumePointClusterTime});
+    assertNoCursorOperations();
+}
+
+TEST_F(
+    AllDatabasesEventHandlerStrictModeFixture,
+    Given_NamespacePlacementChangedControlEventAfterResumePoint_When_HandleEventIsCalled_Then_QueriesEventTime) {
+    const Timestamp eventClusterTime(110, 0);
+
+    const ShardId shardA("shardA");
+    readerCtx().currentlyTargetedShards = {shardA};
+
+    NamespacePlacementChangedControlEvent event{eventClusterTime};
+
+    fetcher().bufferResponseForTime(eventClusterTime,
+                                    HistoricalPlacement({shardA}, HistoricalPlacementStatus::OK));
+
+    auto result = handler().handleEvent(opCtx(), event, ctx(), readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kContinue);
+    ASSERT_EQ(fetcher().queriedClusterTimes, std::vector<Timestamp>{eventClusterTime});
+    assertNoCursorOperations();
+}
+
 
 // Tests for ignoreRemovedShards mode.
 // -----------------------------------
@@ -583,7 +664,6 @@ TEST_F(
     ASSERT_EQ(result, ShardTargeterDecision::kContinue);
     assertNoCursorOperations();
 }
-
 
 TEST_F(AllDatabasesEventHandlerIgnoreRemovedShardsModeFixture,
        HandleEventInDegradedMode_WhenDatabaseCreated_AndAllCursorsAlreadyOpen) {

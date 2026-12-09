@@ -7,9 +7,11 @@
 #include "mongo/util/modules.h"
 
 #include <deque>
+#include <map>
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace mongo {
 
@@ -28,6 +30,16 @@ public:
         std::copy(responses.begin(), responses.end(), std::back_inserter(_responses));
     }
 
+    /**
+     * Buffer a response that is matched by the cluster time passed to 'fetch', rather than by call
+     * order. This allows a test to provide different placements for different cluster times without
+     * having to consume them in order. Responses buffered this way take precedence over those added
+     * via 'bufferResponses'.
+     */
+    void bufferResponseForTime(Timestamp atClusterTime, HistoricalPlacement placement) {
+        _responsesByTime[atClusterTime] = std::move(placement);
+    }
+
     bool empty() const {
         return _responses.empty();
     }
@@ -41,9 +53,22 @@ public:
                               Timestamp atClusterTime,
                               bool checkIfPointInTimeIsInFuture,
                               bool ignoreRemovedShards) override {
+        queriedClusterTimes.push_back(atClusterTime);
+        if (!_responsesByTime.empty()) {
+            const auto it = _responsesByTime.find(atClusterTime);
+            tassert(14082300,
+                    "no buffered response for the requested cluster time",
+                    it != _responsesByTime.end());
+            return it->second;
+        }
         auto response = popResponse(nss, atClusterTime);
         return response.second;
     }
+
+    /**
+     * Cluster times passed to 'fetch', in call order.
+     */
+    std::vector<Timestamp> queriedClusterTimes;
 
 private:
     Response popResponse(const boost::optional<NamespaceString>& nss, Timestamp atClusterTime) {
@@ -70,6 +95,7 @@ private:
     }
 
     std::deque<Response> _responses;
+    std::map<Timestamp, HistoricalPlacement> _responsesByTime;
 };
 
 }  // namespace mongo

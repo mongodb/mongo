@@ -30,6 +30,7 @@ import {after, before, describe} from "jstests/libs/mochalite.js";
 import {runWithParamsAllNonConfigNodes} from "jstests/noPassthrough/libs/server_parameter_helpers.js";
 import {
     collectUntilSentinel,
+    getBackfillFloorAfterPlacementHistoryInit,
     isShowEndOfTransactionChangeStreamOptionAvailable,
     itWhenEndOfTransactionIsUsable,
     waitForClusterTime,
@@ -53,6 +54,7 @@ describe("change stream backfill does not emit a stale endOfTransaction", functi
     const collName = "coll";
     const collNameB = "coll_b";
     const sentinelId = "sentinel";
+    const noops = {writePeriodicNoops: true, periodicNoopIntervalSecs: 1};
 
     let st;
     let mongos;
@@ -60,7 +62,8 @@ describe("change stream backfill does not emit a stale endOfTransaction", functi
     before(function () {
         st = new ShardingTest({
             shards: 2,
-            rs: {nodes: 1, setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1}},
+            configOptions: {setParameter: noops},
+            rs: {nodes: 1, setParameter: noops},
         });
         st.stopBalancer();
         mongos = st.s;
@@ -81,6 +84,8 @@ describe("change stream backfill does not emit a stale endOfTransaction", functi
         st.stop();
     });
 
+    // Synthetic: the backfill floor is injected by the test-only
+    // 'allowClientBackfillingStartAtOperationTime' fail point, not a production EOT commitTimestamp.
     itWhenEndOfTransactionIsUsable(
         () => mongos.getDB(dbName),
         "does not emit a synthesized endOfTransaction below the resume point",
@@ -89,6 +94,12 @@ describe("change stream backfill does not emit a stale endOfTransaction", functi
                 mongos.getDB("admin"),
                 {allowEndOfTransaction: true},
                 () => {
+                    const backfillFrom = getBackfillFloorAfterPlacementHistoryInit(
+                        st,
+                        mongos.getDB("admin"),
+                        `${dbName}.init`,
+                    );
+
                     // Run a coordinated transaction that writes the watched collection on shard0
                     // and a collection pinned to shard1, so it commits through two-phase commit.
                     // Shard0's commit entry carries the accounting metadata for the watched
@@ -137,10 +148,7 @@ describe("change stream backfill does not emit a stale endOfTransaction", functi
                                             // Force the stream to scan from before the transaction, so
                                             // its accounting records are re-read even though it
                                             // committed before the resume point.
-                                            backfillingStartAtOperationTime: Timestamp(
-                                                t0.getTime() - 100,
-                                                0,
-                                            ),
+                                            backfillingStartAtOperationTime: backfillFrom,
                                             showEndOfTransaction: "whenAvailable",
                                         },
                                     },

@@ -69,6 +69,7 @@ ShardTargeterDecision ChangeStreamShardTargeterDbAbsentStateEventHandler::handle
             "processed in DbAbsent state.",
             std::holds_alternative<DatabaseCreatedControlEvent>(event));
     Timestamp clusterTime = std::get<DatabaseCreatedControlEvent>(event).clusterTime;
+
     return adoptPlacementAfterEventAt(opCtx, clusterTime, ctx, readerCtx);
 }
 

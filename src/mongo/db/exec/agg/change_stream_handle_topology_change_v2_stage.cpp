@@ -165,6 +165,39 @@ public:
                             /*isNewShard=*/!isInitialDataShardSet);
                     }
 
+                    if (atClusterTime < _initializationResumeToken.getClusterTime()) {
+                        // The router is retargeting for a placement change inside an
+                        // end-of-transaction lookback: the cursor is opened below the stream's
+                        // resume point. It must scan from its own open time (scanning from the
+                        // stream's original backfill floor would re-read the control events that
+                        // drove this retarget, looping) while suppressing ordinary events before
+                        // the resume point, so that only control events cross to the router. Set
+                        // the backfill floor to the open time and keep the resume token as the
+                        // suppression point.
+                        // 'AggregateCommandRequest::parse' requires a '$db' field, which the
+                        // captured command does not carry.
+                        BSONObjBuilder commandBuilder;
+                        commandBuilder.appendElements(_originalAggregateCommand);
+                        if (!_originalAggregateCommand.hasField("$db")) {
+                            commandBuilder.append("$db",
+                                                  DatabaseNameUtil::serialize(
+                                                      expCtx->getNamespaceString().dbName(),
+                                                      SerializationContext::stateCommandRequest()));
+                        }
+                        auto request = AggregateCommandRequest::parse(commandBuilder.obj());
+                        change_stream::setBackfillingStartOnChangeStreamStage(
+                            request,
+                            atClusterTime,
+                            _initializationResumeToken.toBSON(),
+                            boost::none);
+                        return change_stream::topology_helpers::createUpdatedCommandForNewShard(
+                            expCtx,
+                            _initializationResumeToken,
+                            request.toBSON(),
+                            ChangeStreamReaderVersionEnum::kV2,
+                            /*isNewShard=*/false);
+                    }
+
                     return change_stream::topology_helpers::createUpdatedCommandForNewShard(
                         expCtx,
                         atClusterTime,

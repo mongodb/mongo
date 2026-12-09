@@ -34,9 +34,10 @@ import {
     collectUntil,
     collectUntilInvalidate,
     collectUntilSentinel,
-    getClusterTime,
+    getBackfillFloorAfterPlacementHistoryInit,
     isShowEndOfTransactionChangeStreamOptionAvailable,
     itWhenEndOfTransactionIsUsable,
+    waitForClusterTime,
     withChangeStreamTest,
     withSession,
 } from "jstests/libs/query/change_stream_util.js";
@@ -57,6 +58,7 @@ describe("change stream backfill does not spuriously invalidate", function () {
     const dbB = jsTestName() + "_b"; // pinned to shard1, used by the multi-shard transaction
     const collName = "coll";
     const sentinelId = "sentinel";
+    const noops = {writePeriodicNoops: true, periodicNoopIntervalSecs: 1};
 
     let st;
     let mongos;
@@ -64,7 +66,8 @@ describe("change stream backfill does not spuriously invalidate", function () {
     before(function () {
         st = new ShardingTest({
             shards: 2,
-            rs: {nodes: 1, setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1}},
+            configOptions: {setParameter: noops},
+            rs: {nodes: 1, setParameter: noops},
         });
         st.stopBalancer();
         mongos = st.s;
@@ -135,18 +138,27 @@ describe("change stream backfill does not spuriously invalidate", function () {
         return dropThread;
     }
 
+    // Synthetic: the floor is injected by the test-only
+    // 'allowClientBackfillingStartAtOperationTime' fail point, not a production EOT
+    // commitTimestamp. A transaction participating in this collection would block the drop below
+    // the resume point.
     itWhenEndOfTransactionIsUsable(
         () => mongos.getDB(dbName),
         "does not invalidate on a drop before the resume point",
         function () {
             shardWatchedCollection();
+            const backfillFrom = getBackfillFloorAfterPlacementHistoryInit(
+                st,
+                mongos.getDB(dbName),
+                mongos.getDB(dbName).getCollection(collName).getFullName(),
+            );
 
             // Drop and recreate the watched collection, so a drop event precedes the stream's
             // start point while the collection still exists when the stream is opened.
             assertDropCollection(mongos.getDB(dbName), collName);
             shardWatchedCollection();
 
-            const t0 = getClusterTime(mongos.getDB(dbName));
+            const t0 = waitForClusterTime(mongos.getDB(dbName), st);
 
             // The internal backfilling start point is accepted by the router and by the shards
             // that parse the forwarded $changeStream spec.
@@ -162,10 +174,7 @@ describe("change stream backfill does not spuriously invalidate", function () {
                             {
                                 $changeStream: {
                                     startAtOperationTime: t0,
-                                    backfillingStartAtOperationTime: Timestamp(
-                                        t0.getTime() - 100,
-                                        0,
-                                    ),
+                                    backfillingStartAtOperationTime: backfillFrom,
                                 },
                             },
                         ],
@@ -190,6 +199,8 @@ describe("change stream backfill does not spuriously invalidate", function () {
         },
     );
 
+    // Synthetic: the floor is injected by the test-only
+    // 'allowClientBackfillingStartAtOperationTime' fail point, not a production EOT commitTimestamp.
     itWhenEndOfTransactionIsUsable(
         () => mongos.getDB(dbName),
         "invalidates on a drop at the resume point when resuming from the drop's token",
@@ -199,6 +210,11 @@ describe("change stream backfill does not spuriously invalidate", function () {
 
             assertDropCollection(db, collName);
             shardWatchedCollection();
+            const backfillFrom = getBackfillFloorAfterPlacementHistoryInit(
+                st,
+                db,
+                coll.getFullName(),
+            );
 
             const failPoints = [
                 configureFailPoint(mongos, "allowClientBackfillingStartAtOperationTime"),
@@ -206,8 +222,6 @@ describe("change stream backfill does not spuriously invalidate", function () {
                 configureFailPoint(st.shard1, "allowClientBackfillingStartAtOperationTime"),
             ];
             try {
-                const backfillFrom = getClusterTime(db);
-
                 // Capture the resume token of the drop event itself. A collection drop is not an
                 // invalidation for a database-level stream, so that stream survives it and the drop
                 // event (and its token) can be read.
@@ -262,6 +276,10 @@ describe("change stream backfill does not spuriously invalidate", function () {
         },
     );
 
+    // Synthetic: the floor is injected by the test-only
+    // 'allowClientBackfillingStartAtOperationTime' fail point, not a production EOT
+    // commitTimestamp. The drop/recreate sequence below T0 would conflict with the lock held by a
+    // transaction that could drive a real lookback for this collection.
     itWhenEndOfTransactionIsUsable(
         () => mongos.getDB(dbName),
         "does not re-invalidate when resuming 'startAfter' an invalidate with a backfill",
@@ -275,7 +293,11 @@ describe("change stream backfill does not spuriously invalidate", function () {
 
             // Capture a backfill point before any event the resumed stream must scan, while the
             // oplog still holds it. It precedes the pre-resume history produced below.
-            const backfillFrom = getClusterTime(db);
+            const backfillFrom = getBackfillFloorAfterPlacementHistoryInit(
+                st,
+                db,
+                coll.getFullName(),
+            );
 
             // Produce an invalidate event (the drop) preceded by a 'create' command event, so the
             // resumed stream below has pre-resume history to scan before it reaches the resume-point

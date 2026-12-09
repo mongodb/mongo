@@ -2096,6 +2096,53 @@ export function advanceClusterTime(db, includeConfigShard = false) {
     return maxRouterClusterTime(db, maxClusterTime);
 }
 
+export function forcePlacementHistoryInit(st, nss) {
+    const stepdownErrors = new Set([
+        ErrorCodes.FailedToSatisfyReadPreference,
+        ErrorCodes.PrimarySteppedDown,
+        ErrorCodes.InterruptedDueToReplStateChange,
+        ErrorCodes.NotWritablePrimary,
+    ]);
+    let initTime;
+    assert.soon(() => {
+        try {
+            const configPrimary = st.configRS.getPrimary();
+            const hello = configPrimary.adminCommand({hello: 1});
+            assert.commandWorked(hello);
+            initTime = hello.$clusterTime.clusterTime;
+            const res = configPrimary.adminCommand({
+                _configsvrGetHistoricalPlacement: nss,
+                at: initTime,
+                ignoreRemovedShards: false,
+                checkIfPointInTimeIsInFuture: false,
+            });
+            if (!res.ok && stepdownErrors.has(res.code)) {
+                return false;
+            }
+            assert.commandWorked(res);
+            return configPrimary.getDB("config").placementHistory.countDocuments({nss: ""}) > 0;
+        } catch (e) {
+            if (stepdownErrors.has(e.errorCode) || stepdownErrors.has(e.code)) {
+                return false;
+            }
+            throw e;
+        }
+    }, "timed out waiting for placement history initialization");
+    return initTime;
+}
+
+export function getBackfillFloorAfterPlacementHistoryInit(st, db, nss) {
+    const initTime = forcePlacementHistoryInit(st, nss);
+    const backfillFrom = advanceClusterTime(db, true).clusterTime;
+    assert.gte(
+        bsonWoCompare(backfillFrom, initTime),
+        0,
+        "backfill floor must be at or after placement history initialization",
+        {backfillFrom, initTime},
+    );
+    return backfillFrom;
+}
+
 /**
  * Returns the current cluster time by issuing a 'hello' command to the server and extracting
  * the cluster time from it.

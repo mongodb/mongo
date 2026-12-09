@@ -88,12 +88,16 @@ ShardTargeterDecision ChangeStreamShardTargeterDbPresentStateEventHandler::handl
     Timestamp clusterTime,
     ChangeStreamShardTargeterStateEventHandlingContext& ctx,
     ChangeStreamReaderContext& readerCtx) {
+    // A placement-refresh event from an end-of-transaction lookback predates the stream's resume
+    // point. It must still retarget the stream to the shards that held the data at the event time;
+    // querying at the resume point instead would miss placement changes inside the lookback range.
     auto placement =
         ctx.getHistoricalPlacementFetcher().fetch(opCtx,
                                                   readerCtx.getChangeStream().getNamespace(),
                                                   clusterTime,
                                                   /*checkIfPointInTimeIsInFuture=*/false,
                                                   /*ignoreRemovedShards=*/false);
+
     if (placement.getStatus() == HistoricalPlacementStatus::NotAvailable) {
         LOGV2_DEBUG(12321700,
                     3,

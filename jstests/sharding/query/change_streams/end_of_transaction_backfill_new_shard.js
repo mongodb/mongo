@@ -27,11 +27,12 @@ import {after, before, describe} from "jstests/libs/mochalite.js";
 import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {
     collectUntilSentinel,
-    getClusterTime,
+    getBackfillFloorAfterPlacementHistoryInit,
     isShowEndOfTransactionChangeStreamOptionAvailable,
     itWhenEndOfTransactionIsUsable,
     oplogScanStart,
     shardCommandAttrsSince,
+    waitForClusterTime,
     withChangeStreamTest,
 } from "jstests/libs/query/change_stream_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
@@ -51,6 +52,7 @@ describe("a shard that joins a backfilled change stream", function () {
     const dbName = jsTestName();
     const collName = "coll";
     const sentinelId = "sentinel";
+    const noops = {writePeriodicNoops: true, periodicNoopIntervalSecs: 1};
 
     let st;
     let mongos;
@@ -59,7 +61,8 @@ describe("a shard that joins a backfilled change stream", function () {
     before(function () {
         st = new ShardingTest({
             shards: 2,
-            rs: {nodes: 1, setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1}},
+            configOptions: {setParameter: noops},
+            rs: {nodes: 1, setParameter: noops},
         });
         st.stopBalancer();
         mongos = st.s;
@@ -79,6 +82,8 @@ describe("a shard that joins a backfilled change stream", function () {
         return Timestamp(extended.$timestamp.t, extended.$timestamp.i);
     }
 
+    // Synthetic: the backfill floor is injected by the test-only
+    // 'allowClientBackfillingStartAtOperationTime' fail point, not a production EOT commitTimestamp.
     itWhenEndOfTransactionIsUsable(
         () => mongos.getDB(dbName),
         "does not inherit the backfill start",
@@ -102,8 +107,12 @@ describe("a shard that joins a backfilled change stream", function () {
                         {_id: 10},
                     );
 
-                    const t0 = getClusterTime(mongos.getDB(dbName));
-                    const backfillFrom = Timestamp(t0.getTime() - 100, 0);
+                    const backfillFrom = getBackfillFloorAfterPlacementHistoryInit(
+                        st,
+                        mongos.getDB("admin"),
+                        `${dbName}.init`,
+                    );
+                    const t0 = waitForClusterTime(mongos.getDB(dbName), st);
 
                     const failPoints = [
                         configureFailPoint(mongos, "allowClientBackfillingStartAtOperationTime"),
@@ -133,8 +142,9 @@ describe("a shard that joins a backfilled change stream", function () {
                             newShard = new ReplSetTest({
                                 name: jsTestName() + "_newShard",
                                 nodes: 1,
+                                nodeOptions: {shardsvr: "", setParameter: noops},
                             });
-                            newShard.startSet({shardsvr: ""});
+                            newShard.startSet();
                             newShard.initiate();
                             const addRes = assert.commandWorked(
                                 mongos.adminCommand({addShard: newShard.getURL()}),

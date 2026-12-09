@@ -185,12 +185,15 @@ std::vector<BSONObj> buildPipelineForConfigServerV2(
     // Build event transform stage.
     stages.push_back(DocumentSourceChangeStreamTransform::create(clonedExpCtx, spec));
 
-    // Build check resumability stage.
-    stages.push_back(DocumentSourceChangeStreamCheckResumability::create(clonedExpCtx, spec));
-
-    // Build inject control events stage.
+    // Build inject control events stage. This must run before DSCSCheckResumability so that
+    // placement-change events (for example 'databaseCreated') in a lookback scan, which sort before
+    // the resume point, are converted into control events and delivered to the router instead of
+    // being swallowed by resume suppression.
     stages.push_back(
         DocumentSourceChangeStreamInjectControlEvents::create(clonedExpCtx, controlEventsActions));
+
+    // Build check resumability stage.
+    stages.push_back(DocumentSourceChangeStreamCheckResumability::create(clonedExpCtx, spec));
 
     auto pipeline = Pipeline::create(std::move(stages), clonedExpCtx);
     return pipeline->serializeToBson();
@@ -222,17 +225,20 @@ std::list<boost::intrusive_ptr<DocumentSource>> buildPipeline(
         stages.push_back(DocumentSourceChangeStreamCheckInvalidate::create(expCtx, spec));
     }
 
-    // Always include a DSCSCheckResumability stage, both to verify that there is enough history to
-    // cover the change stream's starting point, and to swallow all events up to the resume point.
-    stages.push_back(DocumentSourceChangeStreamCheckResumability::create(expCtx, spec));
-
     if (expCtx->getInRouter() && useV2ChangeStreamReader) {
         // For V2 change stream readers in sharded clusters, add the DSCSInjectControlEvents stage
         // on the shards. The control events filter will always be for a data-shard when we are
-        // here, as the control events stage for a config server is built elsewhere.
+        // here, as the control events stage for a config server is built elsewhere. This stage must
+        // run before DSCSCheckResumability so that placement-change events in a lookback scan
+        // (which sort before the resume point) are converted into control events and delivered to
+        // the router instead of being swallowed by resume suppression.
         stages.push_back(
             DocumentSourceChangeStreamInjectControlEvents::createForDataShard(expCtx, spec));
     }
+
+    // Always include a DSCSCheckResumability stage, both to verify that there is enough history to
+    // cover the change stream's starting point, and to swallow all events up to the resume point.
+    stages.push_back(DocumentSourceChangeStreamCheckResumability::create(expCtx, spec));
 
     // If 'fullDocumentBeforeChange' is not set to 'off', add the DSCSAddPreImage stage into the
     // pipeline. We place this stage here so that any $match stages which follow the $changeStream

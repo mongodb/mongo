@@ -30,12 +30,13 @@ import {after, before, describe} from "jstests/libs/mochalite.js";
 import {withFailPoint} from "jstests/libs/fail_point_util.js";
 import {
     collectUntilSentinel,
-    getClusterTime,
+    getBackfillFloorAfterPlacementHistoryInit,
     isShowEndOfTransactionChangeStreamOptionAvailable,
     itWhenEndOfTransactionIsUsable,
     oplogScanStart,
     removeShardFromCluster,
     shardCommandAttrsSince,
+    waitForClusterTime,
     withChangeStreamTest,
 } from "jstests/libs/query/change_stream_util.js";
 import {ShardingTest} from "jstests/libs/shardingtest.js";
@@ -54,6 +55,7 @@ describe("a backfilled change stream in ignore-removed-shards mode", function ()
     const dbName = jsTestName();
     const collName = "coll";
     const sentinelId = "sentinel";
+    const noops = {writePeriodicNoops: true, periodicNoopIntervalSecs: 1};
 
     let st;
     let mongos;
@@ -61,7 +63,8 @@ describe("a backfilled change stream in ignore-removed-shards mode", function ()
     before(function () {
         st = new ShardingTest({
             shards: 2,
-            rs: {nodes: 1, setParameter: {writePeriodicNoops: true, periodicNoopIntervalSecs: 1}},
+            configOptions: {setParameter: noops},
+            rs: {nodes: 1, setParameter: noops},
             // The router logs the command it builds for each shard ("Built pipeline command for
             // data shard") at query verbosity 3; the test reads those logs to check the scan start.
             mongosOptions: {
@@ -94,8 +97,12 @@ describe("a backfilled change stream in ignore-removed-shards mode", function ()
         // the whole collection is on shard0.
 
         // 't0' is a point in time at which the collection is entirely on shard0.
-        const t0 = getClusterTime(mongos.getDB(dbName));
-        const backfillFrom = Timestamp(t0.getTime() - 100, 0);
+        const backfillFrom = getBackfillFloorAfterPlacementHistoryInit(
+            st,
+            mongos.getDB(dbName),
+            coll.getFullName(),
+        );
+        const t0 = waitForClusterTime(mongos.getDB(dbName), st);
 
         // Move the collection off shard0 and remove shard0. The first segment then opens at the time
         // the collection moved, which is later than 't0'.
@@ -113,6 +120,8 @@ describe("a backfilled change stream in ignore-removed-shards mode", function ()
         return {coll, t0, backfillFrom};
     }
 
+    // Synthetic: the backfill floor is injected by the test-only
+    // 'allowClientBackfillingStartAtOperationTime' fail point, not a production EOT commitTimestamp.
     itWhenEndOfTransactionIsUsable(
         () => mongos.getDB(dbName),
         "keeps the backfill start when the first segment opens after the resume point",

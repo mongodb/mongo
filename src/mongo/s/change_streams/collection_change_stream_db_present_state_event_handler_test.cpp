@@ -295,6 +295,52 @@ TEST_F(
         ctx().lastSetEventHandler()));
 }
 
+TEST_F(
+    CollectionDbPresentStateEventHandlerStrictModeFixture,
+    Given_MovePrimaryControlEventBelowResumePointWithUsableOlderPlacement_When_HandleEventIsCalled_Then_RetargetsAtEventTime) {
+    // A usable event-time placement must drive the retargeting even below the resume point.
+    // Otherwise control events on a shard that held the data only inside the lookback window are
+    // never read.
+    const Timestamp eventClusterTime(90, 1);
+
+    const ShardId shardA("shardA");
+    const ShardId shardB("shardB");
+    readerCtx().currentlyTargetedShards = {shardA};
+
+    MovePrimaryControlEvent event{eventClusterTime};
+    fetcher().bufferResponseForTime(
+        eventClusterTime, HistoricalPlacement({shardA, shardB}, HistoricalPlacementStatus::OK));
+
+    auto result = handler().handleEvent(opCtx(), event, ctx(), readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kContinue);
+    ASSERT_EQ(fetcher().queriedClusterTimes, std::vector<Timestamp>{eventClusterTime});
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls.size(), 1);
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].shardSet,
+              stdx::unordered_set<ShardId>{shardB});
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].atClusterTime, eventClusterTime + 1);
+    ASSERT_TRUE(readerCtx().closeCursorsOnDataShardsCalls.empty());
+    ASSERT_TRUE(ctx().setHandlerCalls.empty());
+}
+
+TEST_F(
+    CollectionDbPresentStateEventHandlerStrictModeFixture,
+    Given_MovePrimaryControlEventBelowResumePointWithUnavailableOlderPlacement_When_HandleEventIsCalled_Then_ReturnSwitchToV1) {
+    const Timestamp eventClusterTime(90, 1);
+
+    const ShardId shardA("shardA");
+    readerCtx().currentlyTargetedShards = {shardA};
+
+    MovePrimaryControlEvent event{eventClusterTime};
+    fetcher().bufferResponseForTime(
+        eventClusterTime, HistoricalPlacement({}, HistoricalPlacementStatus::NotAvailable));
+
+    auto result = handler().handleEvent(opCtx(), event, ctx(), readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kSwitchToV1);
+    ASSERT_EQ(fetcher().queriedClusterTimes, std::vector<Timestamp>{eventClusterTime});
+    assertNoCursorOperations();
+    ASSERT_TRUE(ctx().setHandlerCalls.empty());
+}
+
 // Tests for ignoreRemovedShards mode.
 // -----------------------------------
 

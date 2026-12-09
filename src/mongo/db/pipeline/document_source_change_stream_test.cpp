@@ -6372,6 +6372,104 @@ TEST_F(ChangeStreamStageTest, InjectControlEventsBuildForDataShardShowSystemEven
     ASSERT_FALSE(actionsMap.contains("foo"));
 }
 
+// A user document that happens to carry a placement 'operationType' inside its payload (here in
+// 'fullDocument') is an ordinary insert event at the top level and must not be turned into a
+// control event. The stage keys on the top-level 'operationType' produced by the transform, not on
+// fields nested inside the event.
+TEST_F(ChangeStreamStageTest,
+       InjectControlEventsDoesNotConvertUserEventWithPlacementOperationType) {
+    auto expCtx = getExpCtx();
+
+    auto [_, stageSpecAsBSON] =
+        buildControlEventsSpecFromBSON(BSON("moveChunk" << "transformToControlEvent"));
+
+    auto injectControlEvents = DocumentSourceChangeStreamInjectControlEvents::createFromBson(
+        stageSpecAsBSON.firstElement(), expCtx);
+
+    const BSONObj userInsert =
+        BSON("operationType" << "insert" << "fullDocument"
+                             << BSON("_id" << 1 << "operationType" << "moveChunk"));
+
+    std::deque<DocumentSource::GetNextResult> inputDocs = {
+        Document::fromBsonWithMetaData(userInsert),
+        DocumentSource::GetNextResult::makeEOF(),
+    };
+
+    auto stage = exec::agg::MockStage::createForTest(inputDocs, expCtx);
+    auto injectControlEventsStage = exec::agg::buildStageAndStitch(injectControlEvents, stage);
+
+    auto next = injectControlEventsStage->getNext();
+    ASSERT_TRUE(next.isAdvanced());
+    ASSERT_FALSE(next.isAdvancedControlDocument());
+    ASSERT_FALSE(next.getDocument().metadata().isChangeStreamControlEvent());
+    ASSERT_DOCUMENT_EQ(Document::fromBsonWithMetaData(userInsert), next.getDocument());
+
+    ASSERT_TRUE(injectControlEventsStage->getNext().isEOF());
+}
+
+// A placement-change event whose token sorts before the stream's resume point must still reach the
+// router as a control event. The InjectControlEvents stage runs before CheckResumability, so the
+// raw event is converted first and CheckResumability's control-event pass-through delivers it. An
+// ordinary event before the resume point is still swallowed.
+TEST_F(ChangeStreamStageTest, InjectControlEventsDeliversPlacementControlEventBeforeResumePoint) {
+    auto expCtx = getExpCtx();
+
+    const Timestamp resumeTs(200, 1);
+    const Timestamp backfillFrom(50, 1);
+
+    // Resume token T0 and a backfilling start point below the events, so the scan may produce
+    // events that sort before T0.
+    ResumeTokenData tokenFromClient{
+        resumeTs, 0, 0, testConstUuid, Value(Document{{"_id"sv, "t0"sv}})};
+    DocumentSourceChangeStreamSpec spec;
+    spec.setStartAfter(ResumeToken(tokenFromClient));
+    spec.setBackfillingStartAtOperationTime(backfillFrom);
+    expCtx->setChangeStreamSpec(spec);
+
+    // The placement event, whose token sorts before T0.
+    const ResumeTokenData placementToken{
+        Timestamp(100, 1), 0, 0, testConstUuid, Value(Document{{"_id"sv, "placement"sv}})};
+    MutableDocument placementEvent(
+        Document{BSON("operationType" << "moveChunk" << "foo" << "bar")});
+    placementEvent.metadata().setSortKey(Value(ResumeToken(placementToken).toDocument()),
+                                         /* isSingleElementKey = */ true);
+
+    // An ordinary event, also before T0, which CheckResumability must still swallow.
+    const ResumeTokenData insertToken{
+        Timestamp(150, 1), 0, 0, testConstUuid, Value(Document{{"_id"sv, "insert"sv}})};
+    MutableDocument insertEvent(Document{BSON("operationType" << "insert")});
+    insertEvent.metadata().setSortKey(Value(ResumeToken(insertToken).toDocument()),
+                                      /* isSingleElementKey = */ true);
+
+    auto [_, stageSpecAsBSON] =
+        buildControlEventsSpecFromBSON(BSON("moveChunk" << "transformToControlEvent"));
+    auto injectControlEvents = DocumentSourceChangeStreamInjectControlEvents::createFromBson(
+        stageSpecAsBSON.firstElement(), expCtx);
+    auto checkResumability = DocumentSourceChangeStreamCheckResumability::create(expCtx, spec);
+
+    std::deque<DocumentSource::GetNextResult> inputDocs = {
+        placementEvent.freeze(),
+        insertEvent.freeze(),
+        DocumentSource::GetNextResult::makeEOF(),
+    };
+
+    auto source = exec::agg::MockStage::createForTest(inputDocs, expCtx);
+    auto injectStage = exec::agg::buildStageAndStitch(injectControlEvents, source);
+    auto checkStage = exec::agg::buildStageAndStitch(checkResumability, injectStage);
+
+    // The placement event is converted into a topology control event and passes through
+    // CheckResumability even though its token sorts before T0.
+    auto next = checkStage->getNext();
+    ASSERT_TRUE(next.isAdvancedControlDocument());
+    ASSERT_TRUE(next.getDocument().metadata().isChangeStreamControlEvent());
+    ASSERT_EQ(DocumentMetadataFields::ChangeStreamControlEventType::kTopology,
+              next.getDocument().metadata().getChangeStreamControlEventType());
+    ASSERT_EQ("moveChunk", next.getDocument()["operationType"].getString());
+
+    // The ordinary event before the resume point is swallowed, and the stream then ends.
+    ASSERT_TRUE(checkStage->getNext().isEOF());
+}
+
 TEST_F(ChangeStreamStageTest, DSCSOplogMatchStageSerialization) {
     auto expCtx = getExpCtx();
 
@@ -7688,8 +7786,8 @@ TEST_F(ChangeStreamStageTest, BasicCollectionChangeStreamV2StagesOrder) {
                            "$_internalChangeStreamUnwindTransaction",
                            "$_internalChangeStreamTransform",
                            "$_internalChangeStreamCheckInvalidate",
-                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamInjectControlEvents",
+                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamHandleTopologyChangeV2"});
 }
 
@@ -7720,8 +7818,8 @@ TEST_F(ChangeStreamStageTest, BasicDatabaseChangeStreamV2StagesOrder) {
                            "$_internalChangeStreamUnwindTransaction",
                            "$_internalChangeStreamTransform",
                            "$_internalChangeStreamCheckInvalidate",
-                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamInjectControlEvents",
+                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamHandleTopologyChangeV2"});
 }
 
@@ -7751,8 +7849,8 @@ TEST_F(ChangeStreamStageTest, BasicAllClusterChangeStreamV2StagesOrder) {
                           {"$_internalChangeStreamOplogMatch",
                            "$_internalChangeStreamUnwindTransaction",
                            "$_internalChangeStreamTransform",
-                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamInjectControlEvents",
+                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamHandleTopologyChangeV2"});
 }
 
@@ -7808,8 +7906,8 @@ TEST_F(ChangeStreamStageTest, ChangeStreamV2WithSingleMatch) {
                            "$_internalChangeStreamUnwindTransaction",
                            "$_internalChangeStreamTransform",
                            "$_internalChangeStreamCheckInvalidate",
-                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamInjectControlEvents",
+                           "$_internalChangeStreamCheckResumability",
                            "$match",
                            "$_internalChangeStreamHandleTopologyChangeV2"});
 }
@@ -7865,8 +7963,8 @@ TEST_F(ChangeStreamStageTest, ChangeStreamV2WithMultipleMatch) {
                            "$_internalChangeStreamUnwindTransaction",
                            "$_internalChangeStreamTransform",
                            "$_internalChangeStreamCheckInvalidate",
-                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamInjectControlEvents",
+                           "$_internalChangeStreamCheckResumability",
                            "$match",
                            "$_internalChangeStreamHandleTopologyChangeV2"});
 }
@@ -8000,8 +8098,8 @@ TEST_F(ChangeStreamStageTest, ChangeStreamV2WithMultipleMatchAndResumeToken) {
                            "$_internalChangeStreamUnwindTransaction",
                            "$_internalChangeStreamTransform",
                            "$_internalChangeStreamCheckInvalidate",
-                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamInjectControlEvents",
+                           "$_internalChangeStreamCheckResumability",
                            "$match",
                            "$_internalChangeStreamHandleTopologyChangeV2",
                            "$_internalChangeStreamEnsureResumeTokenPresent"});
@@ -8056,8 +8154,8 @@ TEST_F(ChangeStreamStageTest, ChangeStreamV2WithSingleProject) {
                            "$_internalChangeStreamUnwindTransaction",
                            "$_internalChangeStreamTransform",
                            "$_internalChangeStreamCheckInvalidate",
-                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamInjectControlEvents",
+                           "$_internalChangeStreamCheckResumability",
                            "$project",
                            "$_internalChangeStreamHandleTopologyChangeV2"});
 }
@@ -8114,8 +8212,8 @@ TEST_F(ChangeStreamStageTest, ChangeStreamV2WithMultipleProject) {
                            "$_internalChangeStreamUnwindTransaction",
                            "$_internalChangeStreamTransform",
                            "$_internalChangeStreamCheckInvalidate",
-                           "$_internalChangeStreamCheckResumability",
                            "$_internalChangeStreamInjectControlEvents",
+                           "$_internalChangeStreamCheckResumability",
                            "$project",
                            "$project",
                            "$_internalChangeStreamHandleTopologyChangeV2"});

@@ -343,6 +343,49 @@ TEST_F(
         ctx().lastSetEventHandler()));
 }
 
+TEST_F(
+    DatabaseDbPresentStateEventHandlerStrictModeFixture,
+    Given_NamespacePlacementChangedControlEventBelowResumePointWithUsableOlderPlacement_When_HandleEventIsCalled_Then_RetargetsAtEventTime) {
+    const Timestamp eventClusterTime(90, 1);
+
+    const ShardId shardA("shardA");
+    const ShardId shardB("shardB");
+    readerCtx().currentlyTargetedShards = {shardA};
+
+    NamespacePlacementChangedControlEvent event{eventClusterTime, makeTestNss()};
+    fetcher().bufferResponseForTime(
+        eventClusterTime, HistoricalPlacement({shardA, shardB}, HistoricalPlacementStatus::OK));
+
+    auto result = handler().handleEvent(opCtx(), event, ctx(), readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kContinue);
+    ASSERT_EQ(fetcher().queriedClusterTimes, std::vector<Timestamp>{eventClusterTime});
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls.size(), 1);
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].shardSet,
+              stdx::unordered_set<ShardId>{shardB});
+    ASSERT_EQ(readerCtx().openCursorsOnDataShardsCalls[0].atClusterTime, eventClusterTime + 1);
+    ASSERT_TRUE(readerCtx().closeCursorsOnDataShardsCalls.empty());
+    ASSERT_TRUE(ctx().setHandlerCalls.empty());
+}
+
+TEST_F(
+    DatabaseDbPresentStateEventHandlerStrictModeFixture,
+    Given_NamespacePlacementChangedControlEventBelowResumePointWithUnavailableOlderPlacement_When_HandleEventIsCalled_Then_ReturnSwitchToV1) {
+    const Timestamp eventClusterTime(90, 1);
+
+    const ShardId shardA("shardA");
+    readerCtx().currentlyTargetedShards = {shardA};
+
+    NamespacePlacementChangedControlEvent event{eventClusterTime, makeTestNss()};
+    fetcher().bufferResponseForTime(
+        eventClusterTime, HistoricalPlacement({}, HistoricalPlacementStatus::NotAvailable));
+
+    auto result = handler().handleEvent(opCtx(), event, ctx(), readerCtx());
+    ASSERT_EQ(result, ShardTargeterDecision::kSwitchToV1);
+    ASSERT_EQ(fetcher().queriedClusterTimes, std::vector<Timestamp>{eventClusterTime});
+    assertNoCursorOperations();
+    ASSERT_TRUE(ctx().setHandlerCalls.empty());
+}
+
 DEATH_TEST_REGEX_F(DatabaseDbPresentStateEventHandlerStrictModeFixtureDeathTest,
                    When_HandleEventInDegradedModeIsCalled_Then_AlwaysThrows,
                    "Tripwire assertion.*10922909") {

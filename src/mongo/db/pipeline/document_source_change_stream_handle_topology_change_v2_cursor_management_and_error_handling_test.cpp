@@ -869,20 +869,20 @@ TEST_F(DSV2StageCursorManagementAndErrorHandlingTest, BuildPipelineForConfigServ
                            << BSON_ARRAY("eventType1" << "eventType2")),
                       pipeline[2].getField("$_internalChangeStreamTransform").Obj());
 
-    // { $_internalChangeStreamCheckResumability: {}}
-    elem = pipeline[3].firstElement();
-    ASSERT_EQ("$_internalChangeStreamCheckResumability"sv, elem.fieldNameStringData());
-    ASSERT_EQ(BSONType::object, elem.type());
-
     // { $_internalChangeStreamInjectControlEvents: { actions: { eventType1:
     // "transformToControlEvent", eventType2: "transformToControlEvent" } } }
-    elem = pipeline[4].firstElement();
+    elem = pipeline[3].firstElement();
     ASSERT_EQ("$_internalChangeStreamInjectControlEvents"sv, elem.fieldNameStringData());
     ASSERT_EQ(BSONType::object, elem.type());
     ASSERT_BSONOBJ_EQ(
         BSON("actions" << BSON("eventType1" << "transformToControlEvent" << "eventType2"
                                             << "transformToControlEvent")),
-        pipeline[4].getField("$_internalChangeStreamInjectControlEvents").Obj());
+        pipeline[3].getField("$_internalChangeStreamInjectControlEvents").Obj());
+
+    // { $_internalChangeStreamCheckResumability: {}}
+    elem = pipeline[4].firstElement();
+    ASSERT_EQ("$_internalChangeStreamCheckResumability"sv, elem.fieldNameStringData());
+    ASSERT_EQ(BSONType::object, elem.type());
 }
 
 // Tests pipeline building for config server cursor.

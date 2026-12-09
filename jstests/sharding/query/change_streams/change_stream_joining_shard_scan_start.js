@@ -172,6 +172,8 @@ describe("a shard that joins an already-open change stream", function () {
         });
     });
 
+    // Synthetic: the floor is injected by the test-only
+    // 'allowClientBackfillingStartAtOperationTime' fail point, not a production EOT commitTimestamp.
     it("does not inherit the end-of-transaction backfill floor after a reshardCollection", function () {
         setupShardedCollection();
 
