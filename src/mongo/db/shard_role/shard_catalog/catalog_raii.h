@@ -477,10 +477,9 @@ private:
     boost::optional<Lock::GlobalLock> _globalLock;
     LocalOplogInfo* _oplogInfo;
 
-    // Retain the oplog collection since this fast-path acquisition skips acquiring the oplog
-    // collection lock. Declared before '_oplog', which points into it.
-    std::shared_ptr<const Collection> _oplogCollection;
-
+    // Retain the CollectionCatalog snapshot since this fast-path acquisition skips acquiring the
+    // oplog collection lock.
+    std::shared_ptr<const CollectionCatalog> _stashedCatalog;
     CollectionPtr _oplog;
 };
 

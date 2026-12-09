@@ -628,13 +628,15 @@ AutoGetOplogFastPath::AutoGetOplogFastPath(OperationContext* opCtx,
             opCtx, lockMode, deadline, Lock::InterruptBehavior::kThrow, globalLkOptions);
     }
 
+    _stashedCatalog = CollectionCatalog::get(opCtx);
     _oplogInfo = LocalOplogInfo::get(opCtx);
-    // Retain the collection itself rather than the catalog, so the Collection* stays valid without
-    // also keeping every other collection in that catalog version alive. The lookup returns null if
-    // the oplog does not exist, which callers of getCollection() must handle.
-    _oplogCollection =
-        CollectionCatalog::get(opCtx)->lookupOplogCollectionForFastPath_UNSAFE(opCtx);
-    _oplog = CollectionPtr::CollectionPtr_UNSAFE(_oplogCollection.get());
+
+    // We stash the catalog so the Collection* returned by the lookup will not be invalidated by
+    // catalog changes and the CollectionPtr_UNSAFE() initialization is safe. The pointer may be
+    // null if the oplog has not been created yet, which callers of getCollection() must handle.
+    // Once the oplog has been created it will never be null.
+    _oplog = CollectionPtr::CollectionPtr_UNSAFE(
+        _stashedCatalog->lookupCollectionByNamespace(opCtx, NamespaceString::kRsOplogNamespace));
 }
 
 }  // namespace mongo
