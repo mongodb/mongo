@@ -192,13 +192,7 @@ private:
 
     boost::optional<sbe::ResultMaterializer> _materializer;
     sbe::value::SlotAccessor* _resultRecordId{nullptr};
-    sbe::value::TypeTags _tagLastRecordId{sbe::value::TypeTags::Nothing};
-    sbe::value::Value _valLastRecordId{0};
     sbe::RuntimeEnvironment::Accessor* _oplogTs{nullptr};
-
-    // Only for a resumed scan ("seek"). Slot holding the TypeTags::RecordId of the record to resume
-    // the scan from. '_seekRecordId' is the RecordId value, initialized from the slot at runtime.
-    boost::optional<sbe::value::SlotId> _resumeRecordIdSlot;
 
     // Results to return before fetching more from the plan. One usage of '_stash' is to store the
     // results that the plan produced during its trial run. The trial stores them as BSON or as

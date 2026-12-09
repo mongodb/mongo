@@ -271,9 +271,7 @@ PlanExecutor::ExecState PlanExecutorSBE::getNextImpl(ObjectType* out, RecordId* 
         // already exhausted, we can return EOF straight away. Otherwise, proceed with
         // fetching the next document.
         closeRoot(_opCtx);
-        if (!_resumeRecordIdSlot) {
-            return PlanExecutor::ExecState::IS_EOF;
-        }
+        return PlanExecutor::ExecState::IS_EOF;
     }
 
     // Capped insert data; declared outside the loop so we hold a shared pointer to the capped
@@ -287,15 +285,6 @@ PlanExecutor::ExecState PlanExecutorSBE::getNextImpl(ObjectType* out, RecordId* 
 
     for (;;) {
         if (_state == State::kClosed) {
-            if (_resumeRecordIdSlot) {
-                uassert(4946306,
-                        "Collection scan was asked to track resume token, but found a result "
-                        "without a valid RecordId",
-                        _tagLastRecordId == sbe::value::TypeTags::RecordId ||
-                            _tagLastRecordId == sbe::value::TypeTags::Nothing);
-                _rootData.env->resetSlot(
-                    *_resumeRecordIdSlot, _tagLastRecordId, _valLastRecordId, false);
-            }
             _state = State::kOpened;
             _root->open(false);
         }
@@ -337,11 +326,6 @@ PlanExecutor::ExecState PlanExecutorSBE::getNextImpl(ObjectType* out, RecordId* 
             insert_listener::waitForInserts(_opCtx, _yieldPolicy.get(), notifier);
             // There may be more results, keep going.
             continue;
-        } else if (_resumeRecordIdSlot) {
-            tassert(11052110, "_resultRecordId must not be null", _resultRecordId);
-
-            auto lastRecordId = _resultRecordId->getViewOfValue();
-            std::tie(_tagLastRecordId, _valLastRecordId) = {lastRecordId.tag, lastRecordId.value};
         }
 
         tassert(11052111,
