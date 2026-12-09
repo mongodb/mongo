@@ -603,6 +603,11 @@ void Document::toBson(BSONObjBuilder* builder, size_t recursionLevel) const {
                           << BSONDepth::getMaxAllowableDepth() << " levels of nesting",
             recursionLevel <= BSONDepth::getMaxAllowableDepth());
 
+    if (isTriviallyConvertible()) {
+        builder->appendElements(storage().bsonObj());
+        return;
+    }
+
     for (DocumentStorageIterator it = storage().iterator(); !it.atEnd(); it.advance()) {
         if (auto cached = it.cachedValue()) {
             cached->val.addToBsonObj(builder, cached->nameSD(), recursionLevel);

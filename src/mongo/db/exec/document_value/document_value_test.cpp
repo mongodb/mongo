@@ -171,6 +171,77 @@ TEST(DocumentSerialization, CannotSerializeDocumentThatExceedsDepthLimit) {
     throwaway.abandon();
 }
 
+TEST(DocumentSerialization, ToBsonBuilderTriviallyConvertibleFastPath) {
+    // Unmodified document with cached field appended into a non-empty builder.
+    {
+        BSONObj backing = BSON("a" << 1 << "b" << "hello" << "nested" << BSON("x" << 42));
+        Document doc(backing);
+        ASSERT_TRUE(doc.isTriviallyConvertible());
+        ASSERT_VALUE_EQ(doc["a"], Value(1));
+        ASSERT_TRUE(doc.isTriviallyConvertible());
+
+        BSONObjBuilder builder;
+        builder.append("prefix", true);
+        doc.toBson(&builder);
+        ASSERT_BSONOBJ_EQ(
+            builder.obj(),
+            BSON("prefix" << true << "a" << 1 << "b" << "hello" << "nested" << BSON("x" << 42)));
+    }
+
+    // Empty unmodified documents.
+    {
+        for (const Document& emptyDoc : {Document{}, Document(BSONObj())}) {
+            ASSERT_TRUE(emptyDoc.isTriviallyConvertible());
+            BSONObjBuilder builder;
+            emptyDoc.toBson(&builder);
+            ASSERT_BSONOBJ_EQ(builder.obj(), BSONObj());
+
+            BSONObjBuilder withPrefix;
+            withPrefix.append("k", 1);
+            emptyDoc.toBson(&withPrefix);
+            ASSERT_BSONOBJ_EQ(withPrefix.obj(), BSON("k" << 1));
+        }
+    }
+
+    // Separate metadata does not prevent trivial conversion without metadata.
+    {
+        MutableDocument md(Document(BSON("a" << 1)));
+        md.metadata().setTextScore(2.5);
+        Document doc = md.freeze();
+        ASSERT_TRUE(doc.isTriviallyConvertible());
+
+        BSONObjBuilder builder;
+        doc.toBson(&builder);
+        ASSERT_BSONOBJ_EQ(builder.obj(), BSON("a" << 1));
+    }
+
+    // Backing BSON with embedded metadata must not take the fast path and must strip metadata.
+    {
+        BSONObj withMeta = BSON("a" << 1 << Document::metaFieldTextScore << 2.5);
+        Document doc = Document::fromBsonWithMetaData(withMeta);
+        ASSERT_FALSE(doc.isTriviallyConvertible());
+
+        BSONObjBuilder builder;
+        doc.toBson(&builder);
+        ASSERT_BSONOBJ_EQ(builder.obj(), BSON("a" << 1));
+    }
+
+    // Nested unmodified document inside an array.
+    {
+        BSONObj foreign = BSON("_id" << 7 << "val" << "abc");
+        Document foreignDoc(foreign);
+        ASSERT_TRUE(foreignDoc.isTriviallyConvertible());
+
+        MutableDocument outer;
+        outer.addField("_id", Value(1));
+        outer.addField("matches", Value(std::vector<Value>{Value(foreignDoc)}));
+        BSONObj serialized = outer.freeze().toBson();
+        ASSERT_BSONOBJ_EQ(
+            serialized,
+            BSON("_id" << 1 << "matches" << BSON_ARRAY(BSON("_id" << 7 << "val" << "abc"))));
+    }
+}
+
 TEST(DocumentDepthCalculations, Sanity) {
     {
         // A scalar has depth 0.
