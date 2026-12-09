@@ -359,6 +359,32 @@ BSONObj makeBSONColumnDocDiff(
             << BSONBinData(binaryDiff.data(), binaryDiff.size(), BinDataType::BinDataGeneral));
 }
 
+namespace {
+void appendBucketControl(BSONObjBuilder* insertBuilder, const bucket_catalog::WriteBatch& batch) {
+    BSONObjBuilder bucketControlBuilder(insertBuilder->subobjStart(kBucketControlFieldName));
+    bucketControlBuilder.append(kBucketControlVersionFieldName,
+                                kTimeseriesControlCompressedSortedVersion);
+    bucketControlBuilder.append(kBucketControlMinFieldName, batch.min);
+    bucketControlBuilder.append(kBucketControlMaxFieldName, batch.max);
+    bucketControlBuilder.append(kBucketControlCountFieldName,
+                                static_cast<int32_t>(batch.measurements.size()));
+}
+
+void appendBucketData(
+    BSONObjBuilder* insertBuilder,
+    const std::vector<
+        std::pair<std::string_view, BSONColumnBuilder<tracking::Allocator<void>>::BinaryDiff>>&
+        intermediates) {
+    BSONObjBuilder dataBuilder(insertBuilder->subobjStart(kBucketDataFieldName));
+    for (const auto& [fieldName, binData] : intermediates) {
+        invariant(binData.offset() == 0,
+                  "Intermediate must be called exactly once prior to insert.");
+        auto columnBinary = BSONBinData(binData.data(), binData.size(), BinDataType::Column);
+        dataBuilder.append(fieldName, columnBinary);
+    }
+}
+}  // namespace
+
 BSONObj makeTimeseriesInsertCompressedBucketDocument(
     std::shared_ptr<bucket_catalog::WriteBatch> batch,
     const std::vector<
@@ -366,32 +392,27 @@ BSONObj makeTimeseriesInsertCompressedBucketDocument(
         intermediates) {
     BSONObjBuilder insertBuilder;
     insertBuilder.append(kBucketIdFieldName, batch->bucketId.oid);
-
-    {
-        BSONObjBuilder bucketControlBuilder(insertBuilder.subobjStart(kBucketControlFieldName));
-        bucketControlBuilder.append(kBucketControlVersionFieldName,
-                                    kTimeseriesControlCompressedSortedVersion);
-        bucketControlBuilder.append(kBucketControlMinFieldName, batch->min);
-        bucketControlBuilder.append(kBucketControlMaxFieldName, batch->max);
-        bucketControlBuilder.append(kBucketControlCountFieldName,
-                                    static_cast<int32_t>(batch->measurements.size()));
-    }
+    appendBucketControl(&insertBuilder, *batch);
 
     auto metadataElem = batch->bucketKey.metadata.element();
     if (metadataElem) {
         insertBuilder.appendAs(metadataElem, kBucketMetaFieldName);
     }
 
-    {
-        BSONObjBuilder dataBuilder(insertBuilder.subobjStart(kBucketDataFieldName));
-        for (const auto& [fieldName, binData] : intermediates) {
-            invariant(binData.offset() == 0,
-                      "Intermediate must be called exactly once prior to insert.");
-            auto columnBinary = BSONBinData(binData.data(), binData.size(), BinDataType::Column);
-            dataBuilder.append(fieldName, columnBinary);
-        }
-    }
+    appendBucketData(&insertBuilder, intermediates);
+    return insertBuilder.obj();
+}
 
+BSONObj makeTimeseriesInsertMetaSortedBucketDocument(
+    const bucket_catalog::MetaSortedWriteBatch& batch,
+    const std::vector<
+        std::pair<std::string_view, BSONColumnBuilder<tracking::Allocator<void>>::BinaryDiff>>&
+        intermediates) {
+    // There is no top-level meta field. The bucket ID carries a metadata index instead.
+    BSONObjBuilder insertBuilder;
+    batch.partitionedId.id.appendToBuilder(&insertBuilder, kBucketIdFieldName);
+    appendBucketControl(&insertBuilder, batch);
+    appendBucketData(&insertBuilder, intermediates);
     return insertBuilder.obj();
 }
 

@@ -13,8 +13,11 @@
 #include "mongo/db/shard_role/shard_catalog/collection_sharding_runtime.h"
 #include "mongo/db/shard_role/shard_catalog/database_sharding_state_mock.h"
 #include "mongo/db/shard_role/shard_catalog/operation_sharding_state.h"
+#include "mongo/db/timeseries/bucket_catalog/bucket_identifiers.h"
+#include "mongo/db/timeseries/bucket_catalog/write_batch.h"
 #include "mongo/db/timeseries/bucket_compression.h"
 #include "mongo/db/timeseries/collection_pre_conditions_util.h"
+#include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/db/timeseries/timeseries_test_fixture.h"
 #include "mongo/db/timeseries/write_ops/internal/timeseries_write_ops_internal.h"
 #include "mongo/db/timeseries/write_ops/timeseries_write_ops_utils_internal.h"
@@ -24,6 +27,7 @@
 #include "mongo/db/versioning_protocol/shard_version_factory.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/string_map.h"
 
 #include <string_view>
 
@@ -336,6 +340,81 @@ DEATH_TEST_F(TimeseriesWriteOpsDeathTest,
         _opCtx, preConditions, {}, {op}));
 }
 #endif  // MONGO_CONFIG_DEBUG_BUILD
+
+TEST(MetaSortedBucketDocumentTest, BuildsDocumentWithNewFormat) {
+    using namespace timeseries;
+    bucket_catalog::TrackingContexts contexts;
+    bucket_catalog::ExecutionStats globalStats;
+    bucket_catalog::ExecutionStatsController stats{
+        std::make_shared<bucket_catalog::ExecutionStats>(), globalStats};
+    const storage::PartitionedBucketId bucketId{1, 2, 3, 4};
+    const auto collectionUUID = UUID::gen();
+    const auto metaObj = BSON("meta" << BSON("a" << 1));
+    const auto makeKey = [&] {
+        return bucket_catalog::BucketKey{
+            collectionUUID,
+            bucket_catalog::BucketMetadata{
+                getTrackingContext(contexts, bucket_catalog::TrackingScope::kOpenBucketsByKey),
+                metaObj["meta"],
+                "meta"sv}};
+    };
+
+    // Fills a batch with two measurements that have a meta field, and returns the compressed
+    // column binaries for them.
+    const auto fillAndCompress = [](bucket_catalog::WriteBatch& batch) {
+        batch.min = BSON("time" << Date_t::fromMillisSinceEpoch(1) << "x" << 1);
+        batch.max = BSON("time" << Date_t::fromMillisSinceEpoch(2) << "x" << 2);
+        batch.measurements.push_back(BSON("time" << Date_t::fromMillisSinceEpoch(1) << "x" << 1));
+        batch.measurements.push_back(BSON("time" << Date_t::fromMillisSinceEpoch(2) << "x" << 2));
+        for (const auto& measurement : batch.measurements) {
+            batch.measurementMap.insertOne(measurement, batch.bucketKey.metadata.getMetaField());
+        }
+        int32_t compressedSizeDelta;
+        return batch.measurementMap.intermediate(compressedSizeDelta);
+    };
+
+    // The same measurements built as an old-format bucket, for comparison.
+    auto oldBatch = std::make_shared<bucket_catalog::WriteBatch>(
+        contexts,
+        bucket_catalog::BucketId{
+            collectionUUID, OID::gen(), bucket_catalog::BucketKey::Signature{}},
+        makeKey(),
+        OperationId{},
+        stats,
+        "time"sv);
+    auto oldDoc = write_ops_utils::makeTimeseriesInsertCompressedBucketDocument(
+        oldBatch, fillAndCompress(*oldBatch));
+
+    bucket_catalog::MetaSortedWriteBatch batch(
+        contexts,
+        bucket_catalog::PartitionedId(
+            collectionUUID, bucketId, bucket_catalog::BucketKey::Signature{}),
+        makeKey(),
+        OperationId{},
+        stats,
+        "time"sv);
+    auto doc = write_ops_utils::makeTimeseriesInsertMetaSortedBucketDocument(
+        batch, fillAndCompress(batch));
+
+    // There is no top-level meta field, unlike the old format.
+    ASSERT_FALSE(doc.hasField(kBucketMetaFieldName));
+    ASSERT_TRUE(oldDoc.hasField(kBucketMetaFieldName));
+
+    // _id is the encoded PartitionedBucketId, a NumberLong, and not an OID.
+    ASSERT_EQ(doc[kBucketIdFieldName].type(), BSONType::numberLong);
+    ASSERT_EQ(oldDoc[kBucketIdFieldName].type(), BSONType::oid);
+    auto parsed = storage::PartitionedBucketId::parse(doc[kBucketIdFieldName]);
+    ASSERT_OK(parsed);
+    ASSERT_EQ(parsed.getValue(), bucketId);
+
+    // Apart from the _id and the top-level meta field, the document matches the old format. The
+    // order of the columns in 'data' is not significant.
+    UnorderedFieldsBSONObjComparator comparator;
+    ASSERT_EQ(0,
+              comparator.compare(
+                  doc.removeField(kBucketIdFieldName),
+                  oldDoc.removeFields(StringDataSet{kBucketIdFieldName, kBucketMetaFieldName})));
+}
 
 }  // namespace
 }  // namespace mongo

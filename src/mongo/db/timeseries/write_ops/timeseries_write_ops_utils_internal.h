@@ -86,6 +86,16 @@ BSONObj makeTimeseriesInsertCompressedBucketDocument(
         intermediates);
 
 /**
+ * Builds the insert document for a new meta-sorted bucket. Like the above, but the _id is the
+ * batch's PartitionedBucketId and there is no top-level meta field.
+ */
+BSONObj makeTimeseriesInsertMetaSortedBucketDocument(
+    const bucket_catalog::MetaSortedWriteBatch& batch,
+    const std::vector<
+        std::pair<std::string_view, BSONColumnBuilder<tracking::Allocator<void>>::BinaryDiff>>&
+        intermediates);
+
+/**
  * Makes a write command request base and sets the statement Ids if provided a non-empty vector.
  */
 mongo::write_ops::WriteCommandRequestBase makeTimeseriesWriteOpBase(std::vector<StmtId>&& stmtIds);
