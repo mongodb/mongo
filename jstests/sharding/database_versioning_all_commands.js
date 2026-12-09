@@ -447,8 +447,16 @@ const allTestCases = {
             },
         },
         analyze: {
-            skip: "unimplemented. Serves only as a stub.",
-        }, // TODO SERVER-68055: Extend test to work with analyze
+            run: {
+                sendsDbVersion: true,
+                explicitlyCreateCollection: true,
+                expectNonEmptyCollection: true,
+                command: function (dbName, collName) {
+                    return {analyze: collName, statType: "sample"};
+                },
+            },
+            skipMultiversion: true,
+        },
         analyzeShardKey: {
             run: {
                 runsAgainstAdminDb: true,
@@ -1601,6 +1609,16 @@ const doTest = (
     ) {
         testCases.mapReduce = {
             skip: "mapReduce uses server-side JS, which is unavailable on this build (e.g. PPC)",
+        };
+    }
+
+    if (
+        testCases.analyze &&
+        testCases.analyze.run &&
+        !FeatureFlagUtil.isPresentAndEnabled(connection, "PersistentStats")
+    ) {
+        testCases.analyze = {
+            skip: "analyze sample statType requires featureFlagPersistentStats",
         };
     }
 
