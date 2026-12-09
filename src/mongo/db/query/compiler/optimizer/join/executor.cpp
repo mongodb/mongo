@@ -1146,8 +1146,6 @@ StatusWith<JoinReorderedExecutorResult> getJoinReorderedExecutor(
     // Establish the winning plan's execution-statistics baseline by running it up to the trial
     // window with an uncapped tracker attached. Cache insertion is deferred until baseline metrics
     // are established at the end of the trial period.
-    // TODO(SERVER-136925): consider taking min(limit, joinPlanCacheTrialWindow), as the classic
-    // multi-planner does.
     const size_t maxTrialResults = static_cast<size_t>(qkc.getJoinPlanCacheTrialWindow());
     // The suffix stages that were not pushed down to SBE read the plan's results as Documents.
     const bool hasDocumentSourceSuffix = model.getSuffix() && model.getSuffix()->peekFront();
