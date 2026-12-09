@@ -55,7 +55,7 @@ export function setParameterOnAllNonConfigNodes(conn, field, value) {
     }
 }
 
-export function setParametersOnAllNonConfigNodes(conn, paramsToSet) {
+export function setParametersOnAllNonConfigNodes(conn, paramsToSet, beforeSet) {
     assert(
         !(TestData.addRemoveShard || TestData.hasRandomShardsAddedRemoved),
         "Cannot safely execute setParametersOnAllNonConfigNodes in a test suite where the cluster topology is unstable (e.g., shards are being added or removed). Please add the assumes_stable_shard_list tag to the test to exclude it from this specific suite.",
@@ -63,28 +63,33 @@ export function setParametersOnAllNonConfigNodes(conn, paramsToSet) {
     const hostList = DiscoverTopology.findNonConfigNodes(conn);
     for (let host of hostList) {
         const hostConn = new Mongo(host);
+        beforeSet?.(hostConn);
         assert.commandWorked(setParameters(hostConn, paramsToSet));
     }
 }
 
 export function runWithParamsAllNonConfigNodes(db, paramsToSet, fn) {
-    let paramsToGet = {};
-    for (const flag of Object.keys(paramsToSet)) {
-        assert.neq(flag, "setParameter");
-        paramsToGet[flag] = 1;
-    }
-    let prevVals = assert.commandWorked(db.adminCommand({getParameter: 1, ...paramsToGet}));
+    const fields = Object.keys(paramsToSet);
+    assert(!fields.includes("setParameter"), "paramsToSet must not include setParameter");
+    const prevVals = new Map();
     try {
-        setParametersOnAllNonConfigNodes(db.getMongo(), paramsToSet);
+        setParametersOnAllNonConfigNodes(db.getMongo(), paramsToSet, (node) => {
+            prevVals.set(node, {});
+            const entries = Object.entries(getParameters(node, fields));
+            const params = Object.fromEntries(entries.filter(([, value]) => value !== undefined));
+            prevVals.set(node, params);
+        });
         return fn();
     } finally {
-        // Only restore parameters that were originally in paramsToSet
-        let paramsToRestore = Object.fromEntries(
-            Object.keys(paramsToSet)
-                .filter((flag) => prevVals.hasOwnProperty(flag))
-                .map((flag) => [flag, prevVals[flag]]),
-        );
-        setParametersOnAllNonConfigNodes(db.getMongo(), paramsToRestore);
+        try {
+            for (const [node, params] of [...prevVals].reverse()) {
+                if (Object.keys(params).length > 0) {
+                    assert.commandWorked(setParameters(node, params));
+                }
+            }
+        } finally {
+            prevVals.forEach((_, node) => node.close());
+        }
     }
 }
 
