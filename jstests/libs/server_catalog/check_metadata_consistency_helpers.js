@@ -1,4 +1,39 @@
 export var MetadataConsistencyChecker = (function () {
+    const isLowSeveritySessionsUUIDMismatch = ({type, details, severity}) => {
+        if (severity !== "low" || details.namespace !== "config.system.sessions") {
+            return false;
+        }
+        if (type === "CollectionUUIDMismatch") {
+            return true;
+        }
+        if (type !== "CollectionOptionsMismatch" || details.options.length < 2) {
+            return false;
+        }
+
+        // The cross-shard options check also compares UUIDs stored in the collection options.
+        const [
+            {
+                options: {uuid: firstUUID, ...firstOptions},
+            },
+            ...others
+        ] = details.options;
+        if (firstUUID === undefined) {
+            return false;
+        }
+        let uuidMismatch = false;
+        for (const {
+            options: {uuid, ...options},
+        } of others) {
+            if (uuid === undefined || bsonWoCompare(options, firstOptions) !== 0) {
+                return false;
+            }
+            if (bsonWoCompare({uuid}, {uuid: firstUUID}) !== 0) {
+                uuidMismatch = true;
+            }
+        }
+        return uuidMismatch;
+    };
+
     const run = (mongos) => {
         const adminDB = mongos.getDB("admin");
 
@@ -96,6 +131,14 @@ export var MetadataConsistencyChecker = (function () {
                         inconsistencies.splice(i, 1); // Remove inconsistency
                     }
                 }
+            }
+
+            // Dropping config.system.sessions can leave a low-severity UUID mismatch.
+            // The hook sets this flag to let the CMC bypass it.
+            if (TestData.allowLowSeveritySessionsCollectionUUIDMismatch) {
+                inconsistencies = inconsistencies.filter(
+                    (inconsistency) => !isLowSeveritySessionsUUIDMismatch(inconsistency),
+                );
             }
 
             assert.eq(

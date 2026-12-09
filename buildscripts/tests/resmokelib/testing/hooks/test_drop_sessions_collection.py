@@ -16,17 +16,6 @@ class TestShardedSessionsCollectionDrop(unittest.TestCase):
     def setUp(self) -> None:
         self.calls = mock.Mock()
         self.fixture = mock.Mock(spec=shardedcluster.ShardedClusterFixture)
-        config_primary, config_secondary = mock.Mock(), mock.Mock()
-        self.fixture.configsvr = mock.Mock()
-        self.fixture.configsvr.nodes = [config_primary, config_secondary]
-        self.fixture.configsvr.get_primary.return_value = config_primary
-        config_primary.mongo_client.return_value.admin.command = self.calls.primary
-        config_secondary.mongo_client.return_value.admin.command = self.calls.secondary
-        self.calls.primary.side_effect = [
-            None,
-            OperationFailure("Refresh blocked", code=117),
-            None,
-        ]
         mongos = mock.Mock()
         self.fixture.mongos = [mongos]
         mongos.mongo_client.return_value.get_database.return_value.command = self.calls.drop
@@ -40,13 +29,8 @@ class TestShardedSessionsCollectionDrop(unittest.TestCase):
         )
         check_patch.start()
         self.addCleanup(check_patch.stop)
-        self.failpoint_on = {
-            "configureFailPoint": "preventSessionsCollectionSharding",
-            "mode": "alwaysOn",
-        }
-        self.failpoint_off = {**self.failpoint_on, "mode": "off"}
 
-    def test_blocks_refresh_across_drop_retries_and_metadata_checks(self) -> None:
+    def test_checks_metadata_before_and_after_drop_retries(self) -> None:
         self.calls.drop.side_effect = [OperationFailure("Primary stepped down", code=189), None]
 
         self.thread._drop_sessions_collection(self.fixture)
@@ -54,26 +38,12 @@ class TestShardedSessionsCollectionDrop(unittest.TestCase):
         self.assertEqual(
             self.calls.mock_calls,
             [
-                mock.call.primary(self.failpoint_on),
-                mock.call.secondary(self.failpoint_on),
-                mock.call.primary({"refreshLogicalSessionCacheNow": 1}),
                 mock.call.check(self.fixture, "beforeDrop"),
                 mock.call.drop({"drop": "system.sessions"}),
                 mock.call.drop({"drop": "system.sessions"}),
                 mock.call.check(self.fixture, "afterDrop"),
-                mock.call.primary(self.failpoint_off),
-                mock.call.secondary(self.failpoint_off),
             ],
         )
-
-    def test_unblocks_refresh_on_drop_failure(self) -> None:
-        self.calls.drop.side_effect = OperationFailure("Unauthorized", code=13)
-
-        with self.assertRaisesRegex(OperationFailure, "Unauthorized"):
-            self.thread._drop_sessions_collection(self.fixture)
-
-        self.calls.primary.assert_called_with(self.failpoint_off)
-        self.calls.secondary.assert_called_with(self.failpoint_off)
 
 
 class TestCheckMetadataConsistency(unittest.TestCase):
@@ -109,11 +79,18 @@ class TestCheckMetadataConsistency(unittest.TestCase):
         self.thread._check_metadata_consistency(self.fixture, "beforeDrop")
 
         shell_options = self.shell_program.call_args.kwargs
-        self.assertEqual(
-            shell_options.get("global_vars"),
-            {"TestData": {"skipCheckingIndexesConsistentAcrossCluster": True}},
+        self.assertTrue(
+            shell_options["global_vars"]["TestData"]["skipCheckingIndexesConsistentAcrossCluster"]
         )
         self.assertIn("MetadataConsistencyChecker.run(db.getMongo());", shell_options["eval"])
+
+    def test_allows_low_severity_sessions_uuid_mismatches_around_drop(self) -> None:
+        for phase in ("beforeDrop", "afterDrop"):
+            with self.subTest(phase=phase):
+                self.thread._check_metadata_consistency(self.fixture, phase)
+
+                test_data = self.shell_program.call_args.kwargs["global_vars"]["TestData"]
+                self.assertTrue(test_data["allowLowSeveritySessionsCollectionUUIDMismatch"])
 
     def test_failed_check_raises_server_failure(self):
         self.shell_program.return_value.wait.return_value = 1
