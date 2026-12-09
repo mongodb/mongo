@@ -23,11 +23,12 @@ public:
     static SessionTableManager* get(ServiceContext* serviceContext);
 
     /**
-     * Installs 'record' as its session's entry unless the entry holds a record with a later
-     * lastWriteOpTime. A record with the same lastWriteOpTime replaces the entry. Returns whether
-     * 'record' was installed.
+     * Installs `record` as its session's entry unless the entry holds a record with a later
+     * lastWriteOpTime. A record with the same lastWriteOpTime replaces the entry. Returns
+     * boost::none if `record` was installed, otherwise returns the `lastWriteOpTime` of the
+     * resident entry.
      */
-    bool upsert(SessionTable::Record record);
+    boost::optional<repl::OpTime> upsert(SessionTable::Record record);
 
     /**
      * Returns the entry for 'lsid', or nullptr if there is none.

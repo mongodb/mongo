@@ -115,7 +115,7 @@ SessionTable::Record SessionTable::_erase(Partition& partition, LsidMap<Entry>::
     return record;
 }
 
-bool SessionTable::upsert(Record record) {
+boost::optional<repl::OpTime> SessionTable::upsert(Record record) {
     const auto& lsid = record->getSessionId();
     const auto& parentLsid = record->getParentSessionId();
     // A child's parent index entry is kept in the child's partition, and getChildren() looks it up
@@ -138,7 +138,7 @@ bool SessionTable::upsert(Record record) {
         partition.numEntries.fetchAndAddRelaxed(1);
     } else {
         if (record->getLastWriteOpTime() < entry.record->getLastWriteOpTime()) {
-            return false;
+            return entry.record->getLastWriteOpTime();
         }
         _unindex(partition, *entry.record);
         partition.numBytes.fetchAndSubtractRelaxed(entry.bytes);
@@ -148,7 +148,7 @@ bool SessionTable::upsert(Record record) {
     _index(partition, *record);
     partition.numBytes.fetchAndAddRelaxed(bytes);
     entry = {std::move(record), bytes};
-    return true;
+    return boost::none;
 }
 
 SessionTable::Record SessionTable::get(const LogicalSessionId& lsid) const {

@@ -148,8 +148,8 @@ TEST_F(SessionTableTest, UpsertAndGet) {
     const auto record1 = makeRecord(lsid1, 1, opTime(10));
     const auto record2 = makeRecord(lsid2, 5, opTime(11));
 
-    ASSERT_TRUE(_table.upsert(record1));
-    ASSERT_TRUE(_table.upsert(record2));
+    ASSERT_EQ(_table.upsert(record1), boost::none);
+    ASSERT_EQ(_table.upsert(record2), boost::none);
 
     ASSERT_EQ(record1, _table.get(lsid1));
     ASSERT_EQ(record2, _table.get(lsid2));
@@ -164,14 +164,14 @@ TEST_F(SessionTableTest, UpsertKeepsLatestRecord) {
     const auto older = makeRecord(lsid, 3, opTime(9));
     const auto sameOpTime = makeRecord(lsid, 4, opTime(11));
 
-    ASSERT_TRUE(_table.upsert(first));
-    ASSERT_TRUE(_table.upsert(newer));
+    ASSERT_EQ(_table.upsert(first), boost::none);
+    ASSERT_EQ(_table.upsert(newer), boost::none);
     ASSERT_EQ(newer, _table.get(lsid));
 
-    ASSERT_FALSE(_table.upsert(older));
+    ASSERT_EQ(_table.upsert(older), newer->getLastWriteOpTime());
     ASSERT_EQ(newer, _table.get(lsid));
 
-    ASSERT_TRUE(_table.upsert(sameOpTime));
+    ASSERT_EQ(_table.upsert(sameOpTime), boost::none);
     ASSERT_EQ(sameOpTime, _table.get(lsid));
     assertCounters({sameOpTime});
 }
@@ -180,8 +180,8 @@ TEST_F(SessionTableTest, UpsertOrdersByTermFirst) {
     const auto lsid = makeLogicalSessionIdForTest();
     const auto newerTerm = makeRecord(lsid, 1, opTime(10, 2));
 
-    ASSERT_TRUE(_table.upsert(newerTerm));
-    ASSERT_FALSE(_table.upsert(makeRecord(lsid, 2, opTime(11, 1))));
+    ASSERT_EQ(_table.upsert(newerTerm), boost::none);
+    ASSERT_EQ(_table.upsert(makeRecord(lsid, 2, opTime(11, 1))), newerTerm->getLastWriteOpTime());
     ASSERT_EQ(newerTerm, _table.get(lsid));
 }
 
@@ -189,8 +189,8 @@ TEST_F(SessionTableTest, Remove) {
     const auto lsid1 = makeLogicalSessionIdForTest();
     const auto lsid2 = makeLogicalSessionIdForTest();
     const auto record2 = makeRecord(lsid2, 1, opTime(11));
-    ASSERT_TRUE(_table.upsert(makeRecord(lsid1, 1, opTime(10))));
-    ASSERT_TRUE(_table.upsert(record2));
+    ASSERT_EQ(_table.upsert(makeRecord(lsid1, 1, opTime(10))), boost::none);
+    ASSERT_EQ(_table.upsert(record2), boost::none);
 
     ASSERT_TRUE(_table.remove(lsid1));
     ASSERT_FALSE(_table.get(lsid1));
@@ -204,12 +204,12 @@ TEST_F(SessionTableTest, Remove) {
 
 TEST_F(SessionTableTest, UpsertAfterRemove) {
     const auto lsid = makeLogicalSessionIdForTest();
-    ASSERT_TRUE(_table.upsert(makeRecord(lsid, 2, opTime(10))));
+    ASSERT_EQ(_table.upsert(makeRecord(lsid, 2, opTime(10))), boost::none);
     ASSERT_TRUE(_table.remove(lsid));
 
     // A removed entry leaves nothing behind, so an older record is installed.
     const auto older = makeRecord(lsid, 1, opTime(9));
-    ASSERT_TRUE(_table.upsert(older));
+    ASSERT_EQ(_table.upsert(older), boost::none);
     ASSERT_EQ(older, _table.get(lsid));
     assertCounters({older});
 }
@@ -217,7 +217,7 @@ TEST_F(SessionTableTest, UpsertAfterRemove) {
 TEST_F(SessionTableTest, RemoveIfOlderThan) {
     const auto lsid = makeLogicalSessionIdForTest();
     const auto record = makeRecord(lsid, 1, opTime(10));
-    ASSERT_TRUE(_table.upsert(record));
+    ASSERT_EQ(_table.upsert(record), boost::none);
 
     ASSERT_FALSE(_table.removeIfOlderThan(lsid, opTime(9)));
     ASSERT_FALSE(_table.removeIfOlderThan(lsid, opTime(10)));
@@ -236,8 +236,8 @@ TEST_F(SessionTableTest, RemoveIfOlderThanKeepsOtherSessions) {
     const auto lsid1 = makeLogicalSessionIdForTest();
     const auto lsid2 = makeLogicalSessionIdForTest();
     const auto record2 = makeRecord(lsid2, 1, opTime(10));
-    ASSERT_TRUE(_table.upsert(makeRecord(lsid1, 1, opTime(10))));
-    ASSERT_TRUE(_table.upsert(record2));
+    ASSERT_EQ(_table.upsert(makeRecord(lsid1, 1, opTime(10))), boost::none);
+    ASSERT_EQ(_table.upsert(record2), boost::none);
 
     ASSERT_TRUE(_table.removeIfOlderThan(lsid1, opTime(11)));
     ASSERT_EQ(record2, _table.get(lsid2));
@@ -249,9 +249,9 @@ TEST_F(SessionTableTest, RemoveAllAtOrBefore) {
     const auto lsid2 = makeLogicalSessionIdForTest();
     const auto lsid3 = makeLogicalSessionIdForTest();
     const auto record3 = makeRecord(lsid3, 1, opTime(11));
-    ASSERT_TRUE(_table.upsert(makeRecord(lsid1, 1, opTime(9))));
-    ASSERT_TRUE(_table.upsert(makeRecord(lsid2, 1, opTime(10))));
-    ASSERT_TRUE(_table.upsert(record3));
+    ASSERT_EQ(_table.upsert(makeRecord(lsid1, 1, opTime(9))), boost::none);
+    ASSERT_EQ(_table.upsert(makeRecord(lsid2, 1, opTime(10))), boost::none);
+    ASSERT_EQ(_table.upsert(record3), boost::none);
     auto reader = _table.get(lsid1);
 
     ASSERT_EQ(0, _table.removeAllAtOrBefore(Timestamp(1, 8)));
@@ -284,11 +284,12 @@ TEST_F(SessionTableTest, RemoveAllAtOrBeforeKeepsOpenTransactions) {
 
     const auto startedRecord = makeTxnRecord(started, 1, opTime(5), State::kInProgress);
     const auto preparedRecord = makeTxnRecord(prepared, 1, opTime(6), State::kPrepared);
-    ASSERT_TRUE(_table.upsert(startedRecord));
-    ASSERT_TRUE(_table.upsert(preparedRecord));
-    ASSERT_TRUE(_table.upsert(makeTxnRecord(committed, 1, opTime(7), State::kCommitted)));
-    ASSERT_TRUE(_table.upsert(makeTxnRecord(aborted, 1, opTime(8), State::kAborted)));
-    ASSERT_TRUE(_table.upsert(makeRecord(retryable, 1, opTime(9))));
+    ASSERT_EQ(_table.upsert(startedRecord), boost::none);
+    ASSERT_EQ(_table.upsert(preparedRecord), boost::none);
+    ASSERT_EQ(_table.upsert(makeTxnRecord(committed, 1, opTime(7), State::kCommitted)),
+              boost::none);
+    ASSERT_EQ(_table.upsert(makeTxnRecord(aborted, 1, opTime(8), State::kAborted)), boost::none);
+    ASSERT_EQ(_table.upsert(makeRecord(retryable, 1, opTime(9))), boost::none);
 
     ASSERT_EQ(3, _table.removeAllAtOrBefore(Timestamp(1, 20)));
     ASSERT_EQ(startedRecord, _table.get(started));
@@ -297,7 +298,8 @@ TEST_F(SessionTableTest, RemoveAllAtOrBeforeKeepsOpenTransactions) {
     assertCounters({startedRecord, preparedRecord});
 
     // Once the transaction ends, the first bound at or after its end removes it.
-    ASSERT_TRUE(_table.upsert(makeTxnRecord(prepared, 1, opTime(21), State::kCommitted)));
+    ASSERT_EQ(_table.upsert(makeTxnRecord(prepared, 1, opTime(21), State::kCommitted)),
+              boost::none);
     ASSERT_EQ(0, _table.removeAllAtOrBefore(Timestamp(1, 20)));
     ASSERT_EQ(1, _table.removeAllAtOrBefore(Timestamp(1, 21)));
     ASSERT_FALSE(_table.get(prepared));
@@ -309,8 +311,8 @@ TEST_F(SessionTableTest, RemoveAllAtOrBeforeIgnoresTerm) {
     const auto newerTerm = makeLogicalSessionIdForTest();
     const auto laterTimestamp = makeLogicalSessionIdForTest();
     const auto laterRecord = makeRecord(laterTimestamp, 1, opTime(11, 1));
-    ASSERT_TRUE(_table.upsert(makeRecord(newerTerm, 1, opTime(10, 5))));
-    ASSERT_TRUE(_table.upsert(laterRecord));
+    ASSERT_EQ(_table.upsert(makeRecord(newerTerm, 1, opTime(10, 5))), boost::none);
+    ASSERT_EQ(_table.upsert(laterRecord), boost::none);
 
     ASSERT_EQ(1, _table.removeAllAtOrBefore(Timestamp(1, 10)));
     ASSERT_FALSE(_table.get(newerTerm));
@@ -322,9 +324,9 @@ TEST_F(SessionTableTest, RemoveAllAtOrBeforeUpdatesParentIndex) {
     const auto child1 = makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parent, 1);
     const auto child2 = makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parent, 2);
     const auto child2Record = makeRecord(child2, 0, opTime(13));
-    ASSERT_TRUE(_table.upsert(makeRecord(parent, 2, opTime(10))));
-    ASSERT_TRUE(_table.upsert(makeRecord(child1, 0, opTime(11))));
-    ASSERT_TRUE(_table.upsert(child2Record));
+    ASSERT_EQ(_table.upsert(makeRecord(parent, 2, opTime(10))), boost::none);
+    ASSERT_EQ(_table.upsert(makeRecord(child1, 0, opTime(11))), boost::none);
+    ASSERT_EQ(_table.upsert(child2Record), boost::none);
 
     ASSERT_EQ(2, _table.removeAllAtOrBefore(Timestamp(1, 12)));
     ASSERT_FALSE(_table.get(parent));
@@ -346,10 +348,10 @@ TEST_F(SessionTableTest, ParentIndex) {
     const auto child1Record = makeRecord(child1, 0, opTime(11));
     const auto child2Record = makeRecord(child2, 0, opTime(12));
     const auto otherChildRecord = makeRecord(otherChild, 0, opTime(13));
-    ASSERT_TRUE(_table.upsert(parentRecord));
-    ASSERT_TRUE(_table.upsert(child1Record));
-    ASSERT_TRUE(_table.upsert(child2Record));
-    ASSERT_TRUE(_table.upsert(otherChildRecord));
+    ASSERT_EQ(_table.upsert(parentRecord), boost::none);
+    ASSERT_EQ(_table.upsert(child1Record), boost::none);
+    ASSERT_EQ(_table.upsert(child2Record), boost::none);
+    ASSERT_EQ(_table.upsert(otherChildRecord), boost::none);
 
     auto children = _table.getChildren(parent);
     ASSERT_EQ(2U, children.size());
@@ -366,14 +368,14 @@ TEST_F(SessionTableTest, ParentIndex) {
 
     // Replacing a child's record replaces it in the index.
     const auto newerChild1Record = makeRecord(child1, 1, opTime(14));
-    ASSERT_TRUE(_table.upsert(newerChild1Record));
+    ASSERT_EQ(_table.upsert(newerChild1Record), boost::none);
     children = _table.getChildren(parent);
     ASSERT_EQ(2U, children.size());
     ASSERT_TRUE(contains(children, newerChild1Record));
     ASSERT_TRUE(contains(children, child2Record));
 
     // An ignored upsert leaves the index as it was.
-    ASSERT_FALSE(_table.upsert(makeRecord(child2, 1, opTime(9))));
+    ASSERT_EQ(_table.upsert(makeRecord(child2, 1, opTime(9))), child2Record->getLastWriteOpTime());
     children = _table.getChildren(parent);
     ASSERT_EQ(2U, children.size());
     ASSERT_TRUE(contains(children, child2Record));
@@ -399,17 +401,17 @@ TEST_F(SessionTableTest, ParentIndexIsKeyedByRecordParentLsid) {
     // A record without parentLsid is not indexed, whatever its lsid.
     auto withoutParent = makeMutableRecord(child, 0, opTime(10));
     withoutParent->setParentSessionId(boost::none);
-    ASSERT_TRUE(_table.upsert(withoutParent));
+    ASSERT_EQ(_table.upsert(withoutParent), boost::none);
     ASSERT_TRUE(_table.getChildren(parent).empty());
 
     const auto withParent = makeRecord(child, 0, opTime(11));
-    ASSERT_TRUE(_table.upsert(withParent));
+    ASSERT_EQ(_table.upsert(withParent), boost::none);
     ASSERT_EQ(1U, _table.getChildren(parent).size());
 
     // Replacing it with a record without parentLsid drops it from the index.
     auto newerWithoutParent = makeMutableRecord(child, 0, opTime(12));
     newerWithoutParent->setParentSessionId(boost::none);
-    ASSERT_TRUE(_table.upsert(newerWithoutParent));
+    ASSERT_EQ(_table.upsert(newerWithoutParent), boost::none);
     ASSERT_TRUE(_table.getChildren(parent).empty());
     ASSERT_EQ(newerWithoutParent, _table.get(child));
 }
@@ -420,7 +422,7 @@ TEST_F(SessionTableTest, NonRetryableChildIsNotIndexed) {
     const auto record = makeRecord(child, 0, opTime(10));
     ASSERT_FALSE(record->getParentSessionId());
 
-    ASSERT_TRUE(_table.upsert(record));
+    ASSERT_EQ(_table.upsert(record), boost::none);
     ASSERT_EQ(record, _table.get(child));
     ASSERT_TRUE(_table.getChildren(parent).empty());
 }
@@ -470,20 +472,21 @@ TEST_F(SessionTableTest, ByteCounterFollowsReplacedRecords) {
     const auto committed = makeRecord(lsid, 2, opTime(12));
     ASSERT_GT(SessionTable::estimateBytes(*prepared), SessionTable::estimateBytes(*plain));
 
-    ASSERT_TRUE(_table.upsert(other));
-    ASSERT_TRUE(_table.upsert(plain));
+    ASSERT_EQ(_table.upsert(other), boost::none);
+    ASSERT_EQ(_table.upsert(plain), boost::none);
     assertCounters({other, plain});
 
-    ASSERT_TRUE(_table.upsert(prepared));
+    ASSERT_EQ(_table.upsert(prepared), boost::none);
     assertCounters({other, prepared});
 
     // An ignored upsert changes no counter.
     const auto bytesBefore = _table.getNumBytes();
-    ASSERT_FALSE(_table.upsert(makePreparedRecord(lsid, 1, opTime(10))));
+    ASSERT_EQ(_table.upsert(makePreparedRecord(lsid, 1, opTime(10))),
+              prepared->getLastWriteOpTime());
     ASSERT_EQ(bytesBefore, _table.getNumBytes());
     assertCounters({other, prepared});
 
-    ASSERT_TRUE(_table.upsert(committed));
+    ASSERT_EQ(_table.upsert(committed), boost::none);
     assertCounters({other, committed});
 
     ASSERT_TRUE(_table.remove(lsid));
@@ -503,7 +506,7 @@ TEST_F(SessionTableTest, ByteCounterCountsTheMaps) {
         lsids.push_back(makeLogicalSessionIdWithTxnNumberAndUUIDForTest(parent, i));
         const auto record = makeRecord(lsids.back(), 0, opTime(i + 1));
         recordBytes += SessionTable::estimateBytes(*record);
-        ASSERT_TRUE(_table.upsert(record));
+        ASSERT_EQ(_table.upsert(record), boost::none);
     }
 
     // Every entry has a map node holding its lsid, and so does every child in the parent's set.
@@ -520,7 +523,7 @@ TEST_F(SessionTableTest, ByteCounterCountsTheMaps) {
 
 TEST_F(SessionTableTest, ReaderKeepsRecordAfterRemove) {
     const auto lsid = makeLogicalSessionIdForTest();
-    ASSERT_TRUE(_table.upsert(makePreparedRecord(lsid, 5, opTime(10))));
+    ASSERT_EQ(_table.upsert(makePreparedRecord(lsid, 5, opTime(10))), boost::none);
 
     auto record = _table.get(lsid);
     ASSERT_TRUE(record);
@@ -537,10 +540,10 @@ TEST_F(SessionTableTest, ReaderKeepsRecordAfterRemove) {
 
 TEST_F(SessionTableTest, ReaderKeepsRecordAfterReplaceAndRemoveIfOlderThan) {
     const auto lsid = makeLogicalSessionIdForTest();
-    ASSERT_TRUE(_table.upsert(makeRecord(lsid, 1, opTime(10))));
+    ASSERT_EQ(_table.upsert(makeRecord(lsid, 1, opTime(10))), boost::none);
 
     auto first = _table.get(lsid);
-    ASSERT_TRUE(_table.upsert(makeRecord(lsid, 2, opTime(11))));
+    ASSERT_EQ(_table.upsert(makeRecord(lsid, 2, opTime(11))), boost::none);
     auto second = _table.get(lsid);
     ASSERT_TRUE(_table.removeIfOlderThan(lsid, opTime(12)));
 
@@ -569,54 +572,58 @@ TEST_F(SessionTableTest, OpenTransactionSetFollowsEveryStateChange) {
 
     // Start, then commit.
     const auto started = makeTxnRecord(txnSession, 1, opTime(10), State::kInProgress);
-    ASSERT_TRUE(_table.upsert(started));
+    ASSERT_EQ(_table.upsert(started), boost::none);
     assertOpen({started});
 
     // A retryable write has no state and is never open.
-    ASSERT_TRUE(_table.upsert(makeRecord(retryableSession, 1, opTime(11))));
+    ASSERT_EQ(_table.upsert(makeRecord(retryableSession, 1, opTime(11))), boost::none);
     assertOpen({started});
 
-    ASSERT_TRUE(_table.upsert(makeTxnRecord(txnSession, 1, opTime(12), State::kCommitted)));
+    ASSERT_EQ(_table.upsert(makeTxnRecord(txnSession, 1, opTime(12), State::kCommitted)),
+              boost::none);
     assertOpen({});
 
     // Start, prepare, then commit.
     const auto started2 = makeTxnRecord(txnSession, 2, opTime(13), State::kInProgress);
-    ASSERT_TRUE(_table.upsert(started2));
+    ASSERT_EQ(_table.upsert(started2), boost::none);
     assertOpen({started2});
     const auto prepared2 = makeTxnRecord(txnSession, 2, opTime(14), State::kPrepared);
-    ASSERT_TRUE(_table.upsert(prepared2));
+    ASSERT_EQ(_table.upsert(prepared2), boost::none);
     assertOpen({prepared2});
-    ASSERT_TRUE(_table.upsert(makeTxnRecord(txnSession, 2, opTime(15), State::kCommitted)));
+    ASSERT_EQ(_table.upsert(makeTxnRecord(txnSession, 2, opTime(15), State::kCommitted)),
+              boost::none);
     assertOpen({});
 
     // Start, then abort.
-    ASSERT_TRUE(_table.upsert(makeTxnRecord(txnSession, 3, opTime(16), State::kInProgress)));
-    ASSERT_TRUE(_table.upsert(makeTxnRecord(txnSession, 3, opTime(17), State::kAborted)));
+    ASSERT_EQ(_table.upsert(makeTxnRecord(txnSession, 3, opTime(16), State::kInProgress)),
+              boost::none);
+    ASSERT_EQ(_table.upsert(makeTxnRecord(txnSession, 3, opTime(17), State::kAborted)),
+              boost::none);
     assertOpen({});
 
     // Prepare, then abort.
     const auto prepared4 = makeTxnRecord(txnSession, 4, opTime(18), State::kPrepared);
-    ASSERT_TRUE(_table.upsert(prepared4));
+    ASSERT_EQ(_table.upsert(prepared4), boost::none);
     assertOpen({prepared4});
     const auto aborted4 = makeTxnRecord(txnSession, 4, opTime(19), State::kAborted);
-    ASSERT_TRUE(_table.upsert(aborted4));
+    ASSERT_EQ(_table.upsert(aborted4), boost::none);
     assertOpen({});
 
     // An ignored upsert of an open record leaves the set as it was.
-    ASSERT_FALSE(_table.upsert(prepared4));
+    ASSERT_EQ(_table.upsert(prepared4), aborted4->getLastWriteOpTime());
     assertOpen({});
 
     // An ignored upsert of a closed record keeps an open entry in the set.
     const auto started5 = makeTxnRecord(txnSession, 5, opTime(20), State::kInProgress);
-    ASSERT_TRUE(_table.upsert(started5));
-    ASSERT_FALSE(_table.upsert(aborted4));
+    ASSERT_EQ(_table.upsert(started5), boost::none);
+    ASSERT_EQ(_table.upsert(aborted4), started5->getLastWriteOpTime());
     assertOpen({started5});
 
     // Internal child sessions and their parents are tracked separately.
     const auto childStarted = makeTxnRecord(child, 0, opTime(21), State::kInProgress);
     const auto parentPrepared = makeTxnRecord(parent, 7, opTime(22), State::kPrepared);
-    ASSERT_TRUE(_table.upsert(childStarted));
-    ASSERT_TRUE(_table.upsert(parentPrepared));
+    ASSERT_EQ(_table.upsert(childStarted), boost::none);
+    ASSERT_EQ(_table.upsert(parentPrepared), boost::none);
     assertOpen({started5, childStarted, parentPrepared});
 
     // Removal.
@@ -640,7 +647,7 @@ TEST_F(SessionTableTest, OpenTransactionsAcrossPartitions) {
         lsids.push_back(makeLogicalSessionIdForTest());
         auto record = makeMutableRecord(lsids.back(), 1, opTime(i + 1));
         record->setState(states[i % states.size()]);
-        ASSERT_TRUE(_table.upsert(std::move(record)));
+        ASSERT_EQ(_table.upsert(std::move(record)), boost::none);
     }
     ASSERT_EQ(80U, _table.getOpenTransactions().size());
     assertOpenTransactionsMatchScan(lsids);
@@ -690,8 +697,8 @@ TEST_F(SessionTableTest, ConcurrentUpsertsAndReadsAcrossPartitions) {
                 // Assertions throw, so failures are counted and checked after the join.
                 const auto state = op % 2 == 0 ? DurableTxnStateEnum::kInProgress
                                                : DurableTxnStateEnum::kCommitted;
-                if (!_table.upsert(makeTxnRecord(own, op, ot, state)) ||
-                    !_table.upsert(makeRecord(children[w], op, ot))) {
+                if (_table.upsert(makeTxnRecord(own, op, ot, state)).has_value() ||
+                    _table.upsert(makeRecord(children[w], op, ot)).has_value()) {
                     failures.fetchAndAdd(1);
                 }
                 (void)_table.upsert(makeRecord(shared, op, ot));
@@ -781,8 +788,9 @@ TEST_F(SessionTableTest, RemoveAllAtOrBeforeRacesUpserts) {
     std::vector<LogicalSessionId> lsids;
     for (int i = 0; i < kNumSessions; ++i) {
         lsids.push_back(makeLogicalSessionIdForTest());
-        ASSERT_TRUE(_table.upsert(
-            makeTxnRecord(lsids.back(), 0, opTime(i + 1), DurableTxnStateEnum::kCommitted)));
+        ASSERT_EQ(_table.upsert(makeTxnRecord(
+                      lsids.back(), 0, opTime(i + 1), DurableTxnStateEnum::kCommitted)),
+                  boost::none);
     }
     auto opTimeFor = [](int writer, int op) {
         return opTime(kBound + 1 + static_cast<unsigned>(op * kNumWriters + writer));
@@ -806,7 +814,7 @@ TEST_F(SessionTableTest, RemoveAllAtOrBeforeRacesUpserts) {
                 const auto state = op % 2 == 0 ? DurableTxnStateEnum::kInProgress
                                                : DurableTxnStateEnum::kCommitted;
                 // A write after the bound is never removed, so the writer reads it back.
-                if (!_table.upsert(makeTxnRecord(lsid, op + 1, ot, state))) {
+                if (_table.upsert(makeTxnRecord(lsid, op + 1, ot, state)).has_value()) {
                     failures.fetchAndAdd(1);
                 }
                 const auto record = _table.get(lsid);
@@ -891,10 +899,10 @@ TEST(SessionTablePartitionsTest, SinglePartition) {
     const auto child1Record = makeRecord(child1, 0, opTime(10));
     const auto child2Record = makeRecord(child2, 0, opTime(11));
     const auto otherRecord = makeTxnRecord(other, 1, opTime(12), DurableTxnStateEnum::kPrepared);
-    ASSERT_TRUE(table.upsert(makeRecord(parent1, 1, opTime(9))));
-    ASSERT_TRUE(table.upsert(child1Record));
-    ASSERT_TRUE(table.upsert(child2Record));
-    ASSERT_TRUE(table.upsert(otherRecord));
+    ASSERT_EQ(table.upsert(makeRecord(parent1, 1, opTime(9))), boost::none);
+    ASSERT_EQ(table.upsert(child1Record), boost::none);
+    ASSERT_EQ(table.upsert(child2Record), boost::none);
+    ASSERT_EQ(table.upsert(otherRecord), boost::none);
 
     ASSERT_EQ(4, table.getNumEntries());
     ASSERT_TRUE(std::vector<SessionTable::Record>{child1Record} == table.getChildren(parent1));
@@ -923,8 +931,8 @@ TEST(SessionTableLockOrderTest, TableOperationsRunWhileHoldingCatalogPartition) 
     catalog.scanSession(
         parent,
         [&](ObservableSession&) {
-            ASSERT_TRUE(table.upsert(childRecord));
-            ASSERT_TRUE(table.upsert(openRecord));
+            ASSERT_EQ(table.upsert(childRecord), boost::none);
+            ASSERT_EQ(table.upsert(openRecord), boost::none);
             ASSERT_EQ(childRecord, table.get(child));
             ASSERT_TRUE(std::vector<SessionTable::Record>{childRecord} ==
                         table.getChildren(parent));

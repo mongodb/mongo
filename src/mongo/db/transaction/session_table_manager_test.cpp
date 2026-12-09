@@ -69,23 +69,27 @@ TEST_F(SessionTableManagerTest, UpsertKeepsNewerRecord) {
     const auto date = [](long long ms) {
         return Date_t::fromMillisSinceEpoch(ms);
     };
-    ASSERT_TRUE(manager()->upsert(makeRecord(lsid, TxnNumber(3), opTime(4), date(1000))));
+    ASSERT_EQ(manager()->upsert(makeRecord(lsid, TxnNumber(3), opTime(4), date(1000))),
+              boost::none);
 
     // Same txnNumber, newer lastWriteOpTime: installed.
-    ASSERT_TRUE(manager()->upsert(makeRecord(lsid, TxnNumber(3), opTime(7), date(2000))));
+    ASSERT_EQ(manager()->upsert(makeRecord(lsid, TxnNumber(3), opTime(7), date(2000))),
+              boost::none);
     ASSERT_EQ(manager()->getRecord(lsid)->getTxnNum(), TxnNumber(3));
     ASSERT_EQ(manager()->getRecord(lsid)->getLastWriteDate(), date(2000));
 
     // Same txnNumber, older lastWriteOpTime: ignored.
-    ASSERT_FALSE(manager()->upsert(makeRecord(lsid, TxnNumber(3), opTime(6), date(3000))));
+    ASSERT_EQ(manager()->upsert(makeRecord(lsid, TxnNumber(3), opTime(6), date(3000))), opTime(7));
     ASSERT_EQ(manager()->getRecord(lsid)->getLastWriteOpTime(), opTime(7));
     ASSERT_EQ(manager()->getRecord(lsid)->getLastWriteDate(), date(2000));
 
     // Same or different txnNumber, equal lastWriteOpTime: installed.
-    ASSERT_TRUE(manager()->upsert(makeRecord(lsid, TxnNumber(3), opTime(7), date(4000))));
+    ASSERT_EQ(manager()->upsert(makeRecord(lsid, TxnNumber(3), opTime(7), date(4000))),
+              boost::none);
     ASSERT_EQ(manager()->getRecord(lsid)->getLastWriteOpTime(), opTime(7));
     ASSERT_EQ(manager()->getRecord(lsid)->getLastWriteDate(), date(4000));
-    ASSERT_TRUE(manager()->upsert(makeRecord(lsid, TxnNumber(4), opTime(7), date(5000))));
+    ASSERT_EQ(manager()->upsert(makeRecord(lsid, TxnNumber(4), opTime(7), date(5000))),
+              boost::none);
     ASSERT_EQ(manager()->getRecord(lsid)->getTxnNum(), TxnNumber(4));
     ASSERT_EQ(manager()->getRecord(lsid)->getLastWriteOpTime(), opTime(7));
     ASSERT_EQ(manager()->getRecord(lsid)->getLastWriteDate(), date(5000));

@@ -18,7 +18,7 @@ SessionTableManager* SessionTableManager::get(ServiceContext* serviceContext) {
     return &sessionTableManagerDecoration(serviceContext);
 }
 
-bool SessionTableManager::upsert(SessionTable::Record record) {
+boost::optional<repl::OpTime> SessionTableManager::upsert(SessionTable::Record record) {
     return _table.upsert(std::move(record));
 }
 

@@ -25,6 +25,8 @@
 #include <utility>
 #include <vector>
 
+#include <boost/optional/optional.hpp>
+
 namespace mongo {
 
 /**
@@ -59,11 +61,12 @@ public:
     static int64_t estimateBytes(const SessionTxnRecord& record);
 
     /**
-     * Installs 'record' as its session's entry unless the entry holds a record with a later
-     * lastWriteOpTime. A record with the same lastWriteOpTime replaces the entry. Returns whether
-     * 'record' was installed.
+     * Installs `record` as its session's entry unless the entry holds a record with a later
+     * lastWriteOpTime. A record with the same lastWriteOpTime replaces the entry. Returns
+     * boost::none if `record` was installed, otherwise returns the `lastWriteOpTime` of the
+     * resident entry.
      */
-    bool upsert(Record record);
+    boost::optional<repl::OpTime> upsert(Record record);
 
     /**
      * Returns the entry for 'lsid', or nullptr if there is none.

@@ -42,10 +42,13 @@
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/db/transaction/session_catalog_mongod_transaction_interface_impl.h"
+#include "mongo/db/transaction/session_table.h"
+#include "mongo/db/transaction/session_table_manager.h"
 #include "mongo/db/transaction/transaction_operations.h"
 #include "mongo/db/transaction/transaction_participant.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/unittest/death_test.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/duration.h"
@@ -1914,6 +1917,161 @@ TEST_F(ShardTxnParticipantRetryableWritesTest,
         txnParticipant.beginOrContinue(opCtx(), {txnNum}, autocommit, startTransaction),
         AssertionException,
         50911);
+}
+
+class SessionTablePublishTest : public TransactionParticipantRetryableWritesTest {
+protected:
+    void setUp() override {
+        TransactionParticipantRetryableWritesTest::setUp();
+        auto txnParticipant = TransactionParticipant::get(opCtx());
+        txnParticipant.refreshFromStorageIfNeeded(opCtx());
+        opCtx()->setTxnNumber(kTxnNum);
+        txnParticipant.beginOrContinue(opCtx(),
+                                       {kTxnNum},
+                                       /*autocommit=*/boost::none,
+                                       TransactionParticipant::TransactionActions::kNone);
+    }
+
+    const LogicalSessionId& lsid() {
+        return *opCtx()->getLogicalSessionId();
+    }
+
+    SessionTable::Record getEntry() {
+        return SessionTableManager::get(getServiceContext())->getRecord(lsid());
+    }
+
+    // Logs a no-op for 'stmtIds' and reports it to the participant, inside the caller's unit of
+    // work. Returns the record it reported.
+    SessionTxnRecord recordWrite(const std::vector<StmtId>& stmtIds) {
+        const auto opTime = logNoopOplogEntry(opCtx(), kNss, UUID::gen(), lsid(), kTxnNum, stmtIds);
+        SessionTxnRecord sessionTxnRecord;
+        sessionTxnRecord.setSessionId(lsid());
+        sessionTxnRecord.setTxnNum(kTxnNum);
+        sessionTxnRecord.setLastWriteOpTime(opTime);
+        sessionTxnRecord.setLastWriteDate(Date_t::now());
+        auto txnParticipant = TransactionParticipant::get(opCtx());
+        txnParticipant.onWriteOpCompletedOnPrimary(opCtx(), stmtIds, sessionTxnRecord);
+        return sessionTxnRecord;
+    }
+
+    void assertEntryAndCacheMatch(const SessionTxnRecord& expected) {
+        const auto entry = getEntry();
+        ASSERT(entry);
+        ASSERT_BSONOBJ_EQ(expected.toBSON(), entry->toBSON());
+        auto txnParticipant = TransactionParticipant::get(opCtx());
+        ASSERT_EQ(txnParticipant.getLastWriteOpTime(), entry->getLastWriteOpTime());
+    }
+
+    static constexpr TxnNumber kTxnNum = 20;
+    unittest::ServerParameterGuard _featureFlag{"featureFlagAsyncSessionTablePersistence", true};
+};
+
+TEST_F(SessionTablePublishTest, RetryableWritePublishesOnCommit) {
+    AutoGetCollection autoColl(opCtx(), kNss, MODE_IX);
+    WriteUnitOfWork wuow(opCtx());
+    const auto record = recordWrite({0});
+    ASSERT(!getEntry());
+    wuow.commit();
+    assertEntryAndCacheMatch(record);
+}
+
+TEST_F(SessionTablePublishTest, LaterWriteReplacesEntry) {
+    AutoGetCollection autoColl(opCtx(), kNss, MODE_IX);
+    {
+        WriteUnitOfWork wuow(opCtx());
+        recordWrite({0});
+        wuow.commit();
+    }
+    WriteUnitOfWork wuow(opCtx());
+    const auto second = recordWrite({1});
+    wuow.commit();
+
+    assertEntryAndCacheMatch(second);
+}
+
+TEST_F(SessionTablePublishTest, BatchedWritePublishesOneEntry) {
+    AutoGetCollection autoColl(opCtx(), kNss, MODE_IX);
+    WriteUnitOfWork wuow(opCtx());
+    const auto record = recordWrite({0, 1, 2});
+    wuow.commit();
+
+    assertEntryAndCacheMatch(record);
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+    for (StmtId stmtId : {0, 1, 2}) {
+        ASSERT(txnParticipant.checkStatementExecuted(opCtx(), stmtId));
+    }
+}
+
+TEST_F(SessionTablePublishTest, AbortedUnitOfWorkPublishesNothing) {
+    AutoGetCollection autoColl(opCtx(), kNss, MODE_IX);
+    {
+        WriteUnitOfWork wuow(opCtx());
+        recordWrite({0});
+        // Destructing wuow without calling commit() aborts it.
+    }
+
+    ASSERT(!getEntry());
+    ASSERT(TransactionParticipant::get(opCtx()).getLastWriteOpTime().isNull());
+}
+
+TEST_F(SessionTablePublishTest, StepDownBeforeCommitStillPublishesCommittedWrite) {
+    AutoGetCollection autoColl(opCtx(), kNss, MODE_IX);
+    WriteUnitOfWork wuow(opCtx());
+    const auto record = recordWrite({0});
+    ASSERT_OK(repl::ReplicationCoordinator::get(opCtx())->setFollowerMode(
+        repl::MemberState::RS_SECONDARY));
+    wuow.commit();
+
+    assertEntryAndCacheMatch(record);
+}
+
+TEST_F(SessionTablePublishTest, StepDownInterruptingWriteDoesNotPublish) {
+    AutoGetCollection autoColl(opCtx(), kNss, MODE_IX);
+    ASSERT_THROWS_CODE(
+        [&] {
+            WriteUnitOfWork wuow(opCtx());
+            recordWrite({0});
+            ASSERT_OK(repl::ReplicationCoordinator::get(opCtx())->setFollowerMode(
+                repl::MemberState::RS_SECONDARY));
+            // Stepdown kills user operations; the write sees the kill before it commits.
+            opCtx()->markKilled(ErrorCodes::InterruptedDueToReplStateChange);
+            opCtx()->checkForInterrupt();
+            wuow.commit();
+        }(),
+        DBException,
+        ErrorCodes::InterruptedDueToReplStateChange);
+
+    ASSERT(!getEntry());
+    ASSERT(TransactionParticipant::get(opCtx()).getLastWriteOpTime().isNull());
+}
+
+TEST_F(SessionTablePublishTest, FeatureFlagDisabledDoesNotPublish) {
+    unittest::ServerParameterGuard featureFlag("featureFlagAsyncSessionTablePersistence", false);
+    AutoGetCollection autoColl(opCtx(), kNss, MODE_IX);
+    WriteUnitOfWork wuow(opCtx());
+    recordWrite({0});
+    wuow.commit();
+
+    ASSERT(!getEntry());
+}
+
+using SessionTablePublishTestDeathTest = SessionTablePublishTest;
+DEATH_TEST_REGEX_F(SessionTablePublishTestDeathTest,
+                   StaleCommittedWriteIsFatal,
+                   "Fatal assertion.*13991000") {
+    // Seed the table with a record later than any write this test can make.
+    auto newer = std::make_shared<SessionTxnRecord>();
+    newer->setSessionId(lsid());
+    newer->setTxnNum(kTxnNum);
+    newer->setLastWriteOpTime(
+        repl::OpTime(Timestamp::max(), std::numeric_limits<long long>::max()));
+    newer->setLastWriteDate(Date_t::now());
+    ASSERT_EQ(SessionTableManager::get(getServiceContext())->upsert(newer), boost::none);
+
+    AutoGetCollection autoColl(opCtx(), kNss, MODE_IX);
+    WriteUnitOfWork wuow(opCtx());
+    recordWrite({0});
+    wuow.commit();
 }
 
 }  // namespace

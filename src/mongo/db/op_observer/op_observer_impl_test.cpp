@@ -80,6 +80,7 @@
 #include "mongo/db/tenant_id.h"
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/db/transaction/session_catalog_mongod_transaction_interface_impl.h"
+#include "mongo/db/transaction/session_table_manager.h"
 #include "mongo/db/transaction/transaction_participant.h"
 #include "mongo/db/transaction/transaction_participant_gen.h"
 #include "mongo/idl/idl_parser.h"
@@ -3285,6 +3286,108 @@ TEST_F(OpObserverTransactionTest, CommittingPreparedTransactionWritesToTransacti
         opObserver().onPreparedTransactionCommit(opCtx(), commitSlot, prepareOpTime.getTimestamp());
     }
     assertTxnRecord(txnNum(), commitOpTime, DurableTxnStateEnum::kCommitted);
+}
+
+class OpObserverSessionTableTest : public OpObserverTransactionTest {
+protected:
+    // The in-memory entry must match the row the same operation wrote to config.transactions.
+    SessionTable::Record _getRecord() {
+        return SessionTableManager::get(getServiceContext())->getRecord(session()->getSessionId());
+    }
+
+    void assertEntryMatchesTxnRecord(DurableTxnStateEnum expectedState) {
+        const auto entry = _getRecord();
+        ASSERT(entry);
+        ASSERT(entry->getState() == expectedState);
+        ASSERT_BSONOBJ_EQ(getTxnRecord().toBSON(), entry->toBSON());
+    }
+
+    unittest::ServerParameterGuard _featureFlag{"featureFlagAsyncSessionTablePersistence", true};
+};
+
+TEST_F(OpObserverSessionTableTest, CommittingUnpreparedTransactionPublishesCommittedRecord) {
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+    txnParticipant.unstashTransactionResources(opCtx(), "insert");
+
+    std::vector<InsertStatement> insert;
+    insert.emplace_back(0, BSON("_id" << 0));
+    {
+        AutoGetCollection autoColl(opCtx(), nss, MODE_IX);
+        opObserver().onInserts(opCtx(),
+                               *autoColl,
+                               insert.begin(),
+                               insert.end(),
+                               /*recordIds=*/{},
+                               /*fromMigrate=*/std::vector<bool>(insert.size(), false),
+                               /*defaultFromMigrate=*/false);
+    }
+    commitUnpreparedTransaction<OpObserverImpl>(opCtx(), opObserver());
+    ASSERT(!_getRecord());
+    shard_role_details::getWriteUnitOfWork(opCtx())->commit();
+
+    assertEntryMatchesTxnRecord(DurableTxnStateEnum::kCommitted);
+}
+
+TEST_F(OpObserverSessionTableTest, PreparingTransactionPublishesPreparedRecord) {
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+    txnParticipant.unstashTransactionResources(opCtx(), "prepareTransaction");
+    {
+        Lock::GlobalLock lk(opCtx(), MODE_IX);
+        prepareTransaction();
+    }
+    txnParticipant.stashTransactionResources(opCtx());
+
+    assertEntryMatchesTxnRecord(DurableTxnStateEnum::kPrepared);
+    // Only prepared transactions have a startOpTime.
+    ASSERT(_getRecord()->getStartOpTime());
+
+    txnParticipant.unstashTransactionResources(opCtx(), "abortTransaction");
+}
+
+TEST_F(OpObserverSessionTableTest, CommittingPreparedTransactionPublishesCommittedRecord) {
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+    txnParticipant.unstashTransactionResources(opCtx(), "prepareTransaction");
+
+    repl::OpTime prepareOpTime;
+    {
+        Lock::GlobalLock lk(opCtx(), MODE_IX);
+        WriteUnitOfWork wuow(opCtx());
+        prepareOpTime = prepareTransaction().back();
+    }
+    OplogSlot commitSlot = reserveOpTimeInSideTransaction(opCtx());
+
+    shard_role_details::setWriteUnitOfWork(opCtx(), nullptr);
+    shard_role_details::getLocker(opCtx())->unsetMaxLockTimeout();
+    {
+        Lock::GlobalLock lk(opCtx(), MODE_IX);
+        opObserver().onPreparedTransactionCommit(opCtx(), commitSlot, prepareOpTime.getTimestamp());
+    }
+
+    assertEntryMatchesTxnRecord(DurableTxnStateEnum::kCommitted);
+}
+
+TEST_F(OpObserverSessionTableTest, AbortingPreparedTransactionPublishesAbortedRecord) {
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+    txnParticipant.unstashTransactionResources(opCtx(), "prepareTransaction");
+
+    OplogSlot abortSlot;
+    {
+        Lock::GlobalLock lk(opCtx(), MODE_IX);
+        prepareTransaction();
+        abortSlot = reserveOpTimeInSideTransaction(opCtx());
+    }
+
+    shard_role_details::setWriteUnitOfWork(opCtx(), nullptr);
+    shard_role_details::getLocker(opCtx())->unsetMaxLockTimeout();
+    {
+        Lock::GlobalLock lk(opCtx(), MODE_IX);
+        opObserver().onTransactionAbort(opCtx(), abortSlot);
+        txnParticipant.transitionToAbortedWithPrepareforTest(opCtx());
+    }
+    txnParticipant.stashTransactionResources(opCtx());
+    txnParticipant.shutdown(opCtx());
+
+    assertEntryMatchesTxnRecord(DurableTxnStateEnum::kAborted);
 }
 
 // Parameterized variant of OpObserverTransactionTest that runs the transactional op-observer

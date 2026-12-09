@@ -69,6 +69,8 @@
 #include "mongo/db/topology/vector_clock/vector_clock_mutable.h"
 #include "mongo/db/transaction/retryable_writes_stats.h"
 #include "mongo/db/transaction/server_transactions_metrics.h"
+#include "mongo/db/transaction/session_table_feature_flag_gen.h"
+#include "mongo/db/transaction/session_table_manager.h"
 #include "mongo/db/transaction/transaction_history_iterator.h"
 #include "mongo/db/transaction/transaction_participant_gen.h"
 #include "mongo/db/txn_retry_counter_too_old_info.h"
@@ -443,10 +445,11 @@ TxnNumber fetchHighestTxnNumberWithInternalSessions(OperationContext* opCtx,
     return highestTxnNumber;
 }
 
-void updateSessionEntry(OperationContext* opCtx,
-                        const LogicalSessionId& sessionId,
-                        const BSONObj& doc,
-                        TxnNumber txnNum) {
+void updateSessionEntry(OperationContext* opCtx, const SessionTxnRecord& sessionTxnRecord) {
+    const auto& sessionId = sessionTxnRecord.getSessionId();
+    const auto doc = sessionTxnRecord.toBSON();
+    const auto txnNum = sessionTxnRecord.getTxnNum();
+
     auto sessionIdBSON = sessionId.toBSON();
     auto toUpdateIdDoc = BSON("_id" << sessionIdBSON);
 
@@ -470,6 +473,24 @@ void updateSessionEntry(OperationContext* opCtx,
         collection.exists());
 
     const CollectionPtr& collectionPtr = collection.getCollectionPtr();
+
+    if (feature_flags::gFeatureFlagAsyncSessionTablePersistence.isEnabled()) {
+        shard_role_details::getRecoveryUnit(opCtx)->onCommit(
+            [sessionTxnRecord = sessionTxnRecord](OperationContext* opCtx,
+                                                  boost::optional<Timestamp>) mutable {
+                auto record = std::make_shared<const SessionTxnRecord>(std::move(sessionTxnRecord));
+                if (auto existed =
+                        SessionTableManager::get(opCtx->getServiceContext())->upsert(record);
+                    MONGO_unlikely(existed.has_value())) {
+                    LOGV2_FATAL(13991000,
+                                "Session table rejected a committed primary write as stale",
+                                "lsid"_attr = record->getSessionId().toBSON(),
+                                "txnNum"_attr = record->getTxnNum(),
+                                "new"_attr = record->getLastWriteOpTime(),
+                                "existed"_attr = *existed);
+                }
+            });
+    }
 
     WriteUnitOfWork wuow(opCtx);
 
@@ -3726,8 +3747,7 @@ void TransactionParticipant::Participant::onWriteOpCompletedOnPrimary(
 
     repl::UnreplicatedWritesBlock doNotReplicateWrites(opCtx);
 
-    updateSessionEntry(
-        opCtx, _sessionId(), sessionTxnRecord.toBSON(), sessionTxnRecord.getTxnNum());
+    updateSessionEntry(opCtx, sessionTxnRecord);
     _registerUpdateCacheOnCommit(opCtx,
                                  std::move(stmtIdsWritten),
                                  sessionTxnRecord.getLastWriteOpTime(),
@@ -3760,8 +3780,7 @@ void TransactionParticipant::Participant::onRetryableWriteCloningCompleted(
 
     repl::UnreplicatedWritesBlock doNotReplicateWrites(opCtx);
 
-    updateSessionEntry(
-        opCtx, _sessionId(), sessionTxnRecord.toBSON(), sessionTxnRecord.getTxnNum());
+    updateSessionEntry(opCtx, sessionTxnRecord);
     _registerUpdateCacheOnCommit(opCtx,
                                  std::move(stmtIdsWritten),
                                  sessionTxnRecord.getLastWriteOpTime(),

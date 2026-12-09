@@ -67,6 +67,7 @@
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/db/transaction/server_transactions_metrics.h"
 #include "mongo/db/transaction/session_catalog_mongod_transaction_interface_impl.h"
+#include "mongo/db/transaction/session_table_manager.h"
 #include "mongo/db/transaction/transaction_participant_gen.h"
 #include "mongo/db/txn_retry_counter_too_old_info.h"
 #include "mongo/idl/idl_parser.h"
@@ -78,6 +79,7 @@
 #include "mongo/unittest/barrier.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/log_test.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/clock_source_mock.h"
 #include "mongo/util/decorable.h"
@@ -1377,6 +1379,30 @@ TEST_F(TxnParticipantTest, StepDownDuringPreparedCommitFails) {
     ASSERT_THROWS_CODE(txnParticipant.commitPreparedTransaction(opCtx(), commitTS, {}),
                        AssertionException,
                        ErrorCodes::NotWritablePrimary);
+}
+
+// Stepdown takes the RSTL in X mode, so it can't land inside a prepared commit, which holds it in
+// IX. A commit attempted after stepdown fails, and the session table keeps the prepared entry.
+TEST_F(TxnParticipantTest, StepDownDuringPreparedCommitKeepsPreparedSessionTableEntry) {
+    unittest::ServerParameterGuard featureFlag("featureFlagAsyncSessionTablePersistence", true);
+    auto sessionCheckout = checkOutSession();
+    auto txnParticipant = TransactionParticipant::get(opCtx());
+    txnParticipant.unstashTransactionResources(opCtx(), "prepareTransaction");
+
+    const auto [prepareTimestamp, namespaces] = txnParticipant.prepareTransaction(opCtx(), {});
+    const auto commitTS = Timestamp(prepareTimestamp.getSecs(), prepareTimestamp.getInc() + 1);
+
+    ASSERT_OK(repl::ReplicationCoordinator::get(opCtx())->setFollowerMode(
+        repl::MemberState::RS_SECONDARY));
+    ASSERT_THROWS_CODE(txnParticipant.commitPreparedTransaction(opCtx(), commitTS, {}),
+                       AssertionException,
+                       ErrorCodes::NotWritablePrimary);
+
+    const auto entry =
+        SessionTableManager::get(getServiceContext())->getRecord(*opCtx()->getLogicalSessionId());
+    ASSERT(entry);
+    ASSERT(entry->getState() == DurableTxnStateEnum::kPrepared);
+    ASSERT_EQ(entry->getLastWriteOpTime().getTimestamp(), prepareTimestamp);
 }
 
 TEST_F(TxnParticipantTest, StepDownDuringPreparedAbortReleasesRSTL) {

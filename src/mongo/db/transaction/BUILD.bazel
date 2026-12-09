@@ -103,6 +103,7 @@ mongo_cc_library(
     ],
     deps = [
         ":session_table_feature_flag",
+        ":session_table_manager",
         ":transaction_operations",
         "//src/mongo/db:curop_failpoint_helpers",
         "//src/mongo/db:dbdirectclient",
@@ -233,6 +234,7 @@ mongo_cc_unit_test(
         "mongo_unittest_eighth_group",
     ],
     deps = [
+        ":session_table_manager",
         ":transaction",
         ":transaction_api",
         ":transaction_operations",
