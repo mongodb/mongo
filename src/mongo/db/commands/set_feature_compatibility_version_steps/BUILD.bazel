@@ -20,6 +20,22 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "cluster_parameter_cleanup_fcv_step",
+    srcs = [
+        "cluster_parameter_cleanup_fcv_step.cpp",
+    ],
+    deps = [
+        ":set_feature_compatibility_version_steps",
+        "//src/mongo:base",
+        "//src/mongo/db:dbdirectclient",
+        "//src/mongo/db:server_base",
+        "//src/mongo/db:server_parameter",
+        "//src/mongo/db:service_context",
+        "//src/mongo/db/query/write_ops:write_ops_parsers",
+    ],
+)
+
+mongo_cc_library(
     name = "index_builds_fcv_step",
     srcs = [
         "index_builds_fcv_step.cpp",
@@ -88,11 +104,63 @@ mongo_cc_library(
 mongo_cc_library(
     name = "fcv_step_impl",
     deps = [
+        ":cluster_parameter_cleanup_fcv_step",
         ":index_builds_fcv_step",
         ":invalid_wildcard_index_fcv_step",
         ":legacy_fcv_step",
         ":persistent_stats_fcv_step",
         ":set_clear_shard_uuids_fcv_step",
+    ],
+)
+
+# Reuse the storage fixture while keeping fcv_step_impl out of the unit tests.
+mongo_cc_library(
+    name = "fcv_step_storage_test_fixture",
+    testonly = True,
+    srcs = [
+        "//src/mongo/db:service_context_d_test_fixture.cpp",
+        "//src/mongo/db/shard_role/shard_catalog:database_sharding_state_factory_mock.cpp",
+        "//src/mongo/db/shard_role/shard_catalog:database_sharding_state_mock.cpp",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//src/mongo/db:service_context_d",
+        "//src/mongo/db:service_context_test_fixture",
+        "//src/mongo/db/commands:standalone",
+        "//src/mongo/db/index_builds:index_builds_coordinator_mongod",
+        "//src/mongo/db/op_observer",
+        "//src/mongo/db/repl:replmocks",
+        "//src/mongo/db/rss:persistence_provider_impl",
+        "//src/mongo/db/rss:service_lifecycle_impl",
+        "//src/mongo/db/s:sharding_runtime_d",
+        "//src/mongo/db/shard_role/shard_catalog:catalog_impl",
+        "//src/mongo/db/storage:storage_control",
+        "//src/mongo/db/storage:storage_options",
+        "//src/mongo/db/storage/devnull:storage_devnull",
+        "//src/mongo/db/storage/wiredtiger:storage_wiredtiger",
+        "//src/mongo/util:clock_source_mock",
+        "//src/mongo/util:periodic_runner_factory",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "cluster_parameter_cleanup_fcv_step_test",
+    srcs = [
+        "cluster_parameter_cleanup_fcv_step_test.cpp",
+    ],
+    tags = ["mongo_unittest_seventh_group"],
+    deps = [
+        ":cluster_parameter_cleanup_fcv_step",
+        ":fcv_step_storage_test_fixture",
+        ":set_feature_compatibility_version_steps",
+        "//src/mongo:base",
+        "//src/mongo/db:dbdirectclient",
+        "//src/mongo/db:default_max_time_ms_cluster_parameter",
+        "//src/mongo/db:server_base",
+        "//src/mongo/db:server_feature_flags",
+        "//src/mongo/db:server_parameter",
+        "//src/mongo/db/query/write_ops:write_ops_parsers",
+        "//src/mongo/db/repl:repl_coordinator_interface",
     ],
 )
 
