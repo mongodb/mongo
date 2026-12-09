@@ -450,7 +450,6 @@ public:
         return results;
     }
 
-    // Ignore sinceVersion and always returns everything for simplicity.
     std::pair<CollectionType, std::vector<ChunkType>> getCollectionAndChunks(
         OperationContext* opCtx,
         const NamespaceString& nss,
@@ -465,7 +464,21 @@ public:
         uassert(ErrorCodes::NamespaceNotFound,
                 "Collection doesn't exist in sharding catalog",
                 it != _collsAndChunks.end());
-        return *it;
+        const auto& [coll, chunks] = *it;
+        const CollectionGeneration generation{coll.getEpoch(), coll.getTimestamp()};
+        // A missing version or a different collection generation requires a full refresh.
+        if (!sinceVersion.isSet() || !sinceVersion.isSameCollection(generation)) {
+            return *it;
+        }
+
+        // Match the real client's $gte query: include the chunk at sinceVersion.
+        std::vector<ChunkType> changedChunks;
+        for (const auto& chunk : chunks) {
+            if ((chunk.getVersion() <=> sinceVersion) >= 0) {
+                changedChunks.push_back(chunk);
+            }
+        }
+        return {coll, std::move(changedChunks)};
     }
 
     DatabaseType getDatabase(OperationContext* opCtx,
