@@ -215,8 +215,6 @@ void prepareSlotBasedExecutableTree(OperationContext* opCtx,
              }});
     }
 
-    root->prepare(env.ctx);
-
     // Populate/renew "shardFilterer" if there exists a "shardFilterer" slot. The slot value should
     // be set to Nothing in the plan cache to avoid extending the lifetime of the ownership filter.
     if (auto shardFiltererSlot = env->getSlotIfExists("shardFilterer"sv)) {
@@ -266,6 +264,8 @@ void prepareSlotBasedExecutableTree(OperationContext* opCtx,
         input_params::bindIndexBounds(
             cq, indexBoundsInfo, env.runtimeEnv, &indexBoundsEvaluationCache);
     }
+
+    root->prepare(env.ctx);
 
     // Re-binding clustered collection scan bounds for cached SBE plans is no longer supported.
 }  // prepareSlotBasedExecutableTree
