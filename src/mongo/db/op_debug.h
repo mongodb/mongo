@@ -154,6 +154,8 @@ public:
 
         boost::optional<long long> keysExamined;
         boost::optional<long long> docsExamined;
+        // Number of documents returned by the data access plan. See PlanSummaryStats.
+        boost::optional<long long> cursorStageReturned;
         boost::optional<long long> bytesRead;
 
         // Number of records that match the query.
@@ -324,6 +326,12 @@ public:
      * Moves relevant plan summary metrics to this OpDebug instance.
      */
     [[MONGO_MOD_PRIVATE]] void setPlanSummaryMetrics(PlanSummaryStats&& planSummaryStats);
+
+    /**
+     * Adds to the number of documents returned by the data access plan. Reported by operations that
+     * run as an aggregation, where pipeline stages can sit on top of the data access plan.
+     */
+    [[MONGO_MOD_PRIVATE]] void addCursorStageReturned(size_t cursorStageReturned);
 
     /**
      * The resulting object has zeros omitted. As is typical in this file.

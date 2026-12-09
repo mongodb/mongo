@@ -113,6 +113,10 @@ struct ClientCursorParams {
     // structure (and from whether a mongot cursor was established), so it may over- or
     // under-approximate the executor's actual ownership.
     bool mayHoldMongotTaskExecutor = false;
+
+    // True if the cursor runs an aggregation, whose getMores report the number of documents
+    // returned by the data access plan.
+    bool reportsCursorStageReturned = false;
 };
 
 /**
@@ -194,6 +198,10 @@ public:
 
     void setMayHoldMongotTaskExecutor() {
         _mayHoldMongotTaskExecutor = true;
+    }
+
+    bool reportsCursorStageReturned() const {
+        return _reportsCursorStageReturned;
     }
 
     std::unique_ptr<query_stats::Key> takeKey() {
@@ -606,6 +614,10 @@ private:
 
     // True if this cursor may hold execution state backed by the mongot task executor.
     bool _mayHoldMongotTaskExecutor = false;
+
+    // True if this cursor's getMores report the number of documents returned by the data access
+    // plan.
+    const bool _reportsCursorStageReturned;
 
     // The execution time collected from the initial operation prior to any getMore requests.
     boost::optional<Microseconds> _firstResponseExecutionTime;

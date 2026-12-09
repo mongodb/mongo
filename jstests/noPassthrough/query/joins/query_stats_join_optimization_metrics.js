@@ -9,6 +9,7 @@
  * ]
  */
 import {
+    getQueryExecMetrics,
     getQueryStats,
     getQueryStatsServerParameters,
     resetQueryStatsStore,
@@ -234,6 +235,9 @@ assert.eq(orders.aggregate(pipeline).itcount(), 1000);
         !supplementalMetrics || !supplementalMetrics.JoinOptimization,
         tojson(supplementalMetrics),
     );
+
+    // 'cursorStageReturned' counts the 100 orders fed into the joins, not the 1000 joined rows.
+    assert.eq(getQueryExecMetrics(stats[0].metrics).cursorStageReturned.sum, 100, tojson(stats));
 }
 
 // Enable the join optimizer so that a multi-$lookup pipeline is reordered and produces join
@@ -251,6 +255,11 @@ assert.eq(orders.aggregate(pipeline).itcount(), 1000);
     const joinMetrics = stats[0].metrics.supplementalMetrics.JoinOptimization;
     assert(joinMetrics);
     assertJoinMetrics(joinMetrics, 1, 1);
+
+    // A join-optimized plan has no single data access plan, so this run reports no
+    // 'cursorStageReturned': the sum still only holds the run with join optimization disabled.
+    assert.eq(stats[0].metrics.execCount, 2, tojson(stats));
+    assert.eq(getQueryExecMetrics(stats[0].metrics).cursorStageReturned.sum, 100, tojson(stats));
 }
 
 // Enable the join plan cache.

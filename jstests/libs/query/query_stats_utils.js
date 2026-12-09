@@ -470,6 +470,7 @@ export function getQueryExecMetrics(metrics) {
         docsReturned: metrics.docsReturned,
         keysExamined: metrics.keysExamined,
         docsExamined: metrics.docsExamined,
+        cursorStageReturned: metrics.cursorStageReturned,
         bytesRead: metrics.bytesRead,
         readTimeMicros: metrics.readTimeMicros,
         delinquentAcquisitions: metrics.delinquentAcquisitions,

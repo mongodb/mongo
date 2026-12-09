@@ -143,6 +143,10 @@ private:
         // collection an arbitrary number of times. A single value of 'replanReason',
         // 'fromMultiPlanner' or 'planSelectionStrategy' can't really report correctly on the
         // behavior of arbitrarily many occurrences of runtime planning for a single query.
+        //
+        // 'cursorStageReturned' is skipped for the same reason. It counts the documents returned by
+        // the operation's own data access plan, not by the sub-pipelines of stages such as $lookup,
+        // $graphLookup or $unionWith.
 
         _summary.nReturned += statsIn.nReturned;
         _summary.totalKeysExamined += statsIn.totalKeysExamined;
@@ -166,6 +170,10 @@ private:
     void accumulate(const query_stats::DataBearingNodeMetrics& metricsIn) {
         _summary.totalKeysExamined += metricsIn.keysExamined;
         _summary.totalDocsExamined += metricsIn.docsExamined;
+        // For the operation's own shard cursors this rolls up the shards' counts. For a
+        // $mergeCursors inside a sub-pipeline it only reaches that stage's summary, which
+        // accumulate(const PlanSummaryStats&) then leaves out of the operation's total.
+        _summary.cursorStageReturned += metricsIn.cursorStageReturned.value_or(0);
         _summary.hasSortStage |= metricsIn.hasSortStage;
         _summary.usedDisk |= metricsIn.usedDisk;
     }

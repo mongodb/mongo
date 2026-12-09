@@ -207,6 +207,12 @@ void updateQueryExecStatistics(QueryExecEntry& queryExecEntryToUpdate,
 
     queryExecEntryToUpdate.keysExamined.aggregate(snapshot.keysExamined);
     queryExecEntryToUpdate.docsExamined.aggregate(snapshot.docsExamined);
+    if (snapshot.cursorStageReturned) {
+        if (!queryExecEntryToUpdate.cursorStageReturned) {
+            queryExecEntryToUpdate.cursorStageReturned.emplace();
+        }
+        queryExecEntryToUpdate.cursorStageReturned->aggregate(*snapshot.cursorStageReturned);
+    }
     queryExecEntryToUpdate.bytesRead.aggregate(snapshot.bytesRead);
     queryExecEntryToUpdate.readTimeMicros.aggregate(durationCount<Microseconds>(snapshot.readTime));
 
@@ -650,6 +656,8 @@ QueryStatsSnapshot captureMetrics(const OperationContext* opCtx,
         .docsReturned = static_cast<uint64_t>(metrics.nreturned.value_or(0)),
         .keysExamined = static_cast<uint64_t>(metrics.keysExamined.value_or(0)),
         .docsExamined = static_cast<uint64_t>(metrics.docsExamined.value_or(0)),
+        .cursorStageReturned = metrics.cursorStageReturned.map(
+            [](long long value) { return static_cast<uint64_t>(value); }),
         .bytesRead = static_cast<uint64_t>(metrics.bytesRead.value_or(0)),
         .readTime = metrics.readingTime.value_or(Microseconds{0}),
         .workingTime = metrics.clusterWorkingTime.value_or(Milliseconds{0}),

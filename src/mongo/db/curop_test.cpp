@@ -72,6 +72,8 @@ TEST(CurOpTest, AddingAdditiveMetricsObjectsTogetherShouldAddFieldsTogether) {
     additiveMetricsToAdd.keysExamined = 2;
     currentAdditiveMetrics.docsExamined = 4;
     additiveMetricsToAdd.docsExamined = 2;
+    currentAdditiveMetrics.cursorStageReturned = 3;
+    additiveMetricsToAdd.cursorStageReturned = 1;
     currentAdditiveMetrics.nMatched = 5;
     additiveMetricsToAdd.nMatched = 5;
     currentAdditiveMetrics.nreturned = 10;
@@ -147,6 +149,9 @@ TEST(CurOpTest, AddingAdditiveMetricsObjectsTogetherShouldAddFieldsTogether) {
               *additiveMetricsBeforeAdd.keysExamined + *additiveMetricsToAdd.keysExamined);
     ASSERT_EQ(*currentAdditiveMetrics.docsExamined,
               *additiveMetricsBeforeAdd.docsExamined + *additiveMetricsToAdd.docsExamined);
+    ASSERT_EQ(*currentAdditiveMetrics.cursorStageReturned,
+              *additiveMetricsBeforeAdd.cursorStageReturned +
+                  *additiveMetricsToAdd.cursorStageReturned);
     ASSERT_EQ(*currentAdditiveMetrics.nMatched,
               *additiveMetricsBeforeAdd.nMatched + *additiveMetricsToAdd.nMatched);
     ASSERT_EQ(*currentAdditiveMetrics.nreturned,
@@ -375,6 +380,7 @@ TEST(CurOpTest, AdditiveMetricsShouldAggregateCursorMetrics) {
 
     additiveMetrics.keysExamined = 1;
     additiveMetrics.docsExamined = 2;
+    additiveMetrics.cursorStageReturned = 1;
     additiveMetrics.clusterWorkingTime = Milliseconds(3);
     additiveMetrics.readingTime = Microseconds(4);
     additiveMetrics.bytesRead = 5;
@@ -411,6 +417,7 @@ TEST(CurOpTest, AdditiveMetricsShouldAggregateCursorMetrics) {
                                 /*usedDisk=*/false,
                                 /*fromMultiPlanner=*/true,
                                 /*fromPlanCache=*/false);
+    cursorMetrics.setCursorStageReturned(2);
     cursorMetrics.setPlanningTimeMicros(150);
     cursorMetrics.setNDocsSampled(15);
     cursorMetrics.setCpuNanos(9);
@@ -461,6 +468,7 @@ TEST(CurOpTest, AdditiveMetricsShouldAggregateCursorMetrics) {
 
     ASSERT_EQ(*additiveMetrics.keysExamined, 4);
     ASSERT_EQ(*additiveMetrics.docsExamined, 6);
+    ASSERT_EQ(*additiveMetrics.cursorStageReturned, 3);
     ASSERT_EQ(additiveMetrics.clusterWorkingTime, Milliseconds(8));
     ASSERT_EQ(additiveMetrics.readingTime, Microseconds(15));
     ASSERT_EQ(*additiveMetrics.bytesRead, 15);
@@ -580,6 +588,7 @@ TEST(CurOpTest, AdditiveMetricsShouldAggregateDataBearingNodeMetrics) {
 
     additiveMetrics.keysExamined = 1;
     additiveMetrics.docsExamined = 2;
+    additiveMetrics.cursorStageReturned = 1;
     additiveMetrics.clusterWorkingTime = Milliseconds(3);
     additiveMetrics.hasSortStage = false;
     additiveMetrics.usedDisk = false;
@@ -604,6 +613,7 @@ TEST(CurOpTest, AdditiveMetricsShouldAggregateDataBearingNodeMetrics) {
     query_stats::DataBearingNodeMetrics remoteMetrics;
     remoteMetrics.keysExamined = 3;
     remoteMetrics.docsExamined = 4;
+    remoteMetrics.cursorStageReturned = 2;
     remoteMetrics.clusterWorkingTime = Milliseconds(5);
     remoteMetrics.hasSortStage = true;
     remoteMetrics.usedDisk = false;
@@ -631,6 +641,7 @@ TEST(CurOpTest, AdditiveMetricsShouldAggregateDataBearingNodeMetrics) {
 
     ASSERT_EQ(*additiveMetrics.keysExamined, 4);
     ASSERT_EQ(*additiveMetrics.docsExamined, 6);
+    ASSERT_EQ(*additiveMetrics.cursorStageReturned, 3);
     ASSERT_EQ(additiveMetrics.clusterWorkingTime, Milliseconds(8));
     ASSERT_EQ(additiveMetrics.hasSortStage, true);
     ASSERT_EQ(additiveMetrics.usedDisk, false);
@@ -1183,6 +1194,29 @@ TEST(CurOpTest, UsedJoinOptimizationPropagatedFromPlanSummaryStats) {
         curop->debug().setPlanSummaryMetrics(std::move(stats));
     }
     ASSERT_TRUE(curop->debug().usedJoinOptimization);
+}
+
+TEST(CurOpTest, CursorStageReturnedOnlyReportedWhenAdded) {
+    QueryTestServiceContext serviceContext;
+    auto opCtx = serviceContext.makeOperationContext();
+    auto curop = CurOp::get(*opCtx);
+
+    // Plan summary stats alone do not report it, so operations that do not run as an aggregation
+    // omit it.
+    {
+        PlanSummaryStats stats;
+        stats.cursorStageReturned = 50;
+        curop->debug().setPlanSummaryMetrics(std::move(stats));
+    }
+    ASSERT_FALSE(curop->debug().getAdditiveMetrics().cursorStageReturned);
+    ASSERT_FALSE(curop->debug().getCursorMetrics().getCursorStageReturned());
+
+    curop->debug().addCursorStageReturned(0);
+    ASSERT_EQ(*curop->debug().getAdditiveMetrics().cursorStageReturned, 0);
+    curop->debug().addCursorStageReturned(50);
+    curop->debug().addCursorStageReturned(50);
+    ASSERT_EQ(*curop->debug().getAdditiveMetrics().cursorStageReturned, 100);
+    ASSERT_EQ(*curop->debug().getCursorMetrics().getCursorStageReturned(), 100);
 }
 
 TEST(CurOpTest, ShouldUpdateMemoryStats) {

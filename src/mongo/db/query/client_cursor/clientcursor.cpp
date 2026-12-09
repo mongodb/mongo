@@ -160,6 +160,7 @@ ClientCursor::ClientCursor(ClientCursorParams params,
           CurOp::get(operationUsingCursor)->getShouldOmitDiagnosticInformation()),
       _opKey(operationUsingCursor->getOperationKey()),
       _mayHoldMongotTaskExecutor(params.mayHoldMongotTaskExecutor),
+      _reportsCursorStageReturned(params.reportsCursorStageReturned),
       // Take a co-owning reference to the operation's memory tracker.
       _memoryUsageTracker(OperationMemoryUsageTracker::getOwningIfExists(operationUsingCursor)) {
     invariant(_exec);

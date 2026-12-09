@@ -112,6 +112,11 @@ structs:
                 description: "Number of documents examined by the query."
                 type: long
                 stability: unstable
+            cursorStageReturned:
+                description: "Number of documents returned by the data access plan, below any pushed-down pipeline stages. This is what the $cursor stage returns when no stages are pushed down into its plan. Only reported by operations that run as an aggregation."
+                type: long
+                stability: unstable
+                optional: true
             bytesRead:
                 description: "Number of bytes of storage read by the query."
                 type: long

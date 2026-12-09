@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <memory>
 
+#include <boost/optional/optional.hpp>
+
 namespace mongo::query_stats {
 
 /**
@@ -55,6 +57,12 @@ struct QueryExecEntry {
      * Aggregates the number of documents examined including getMore requests.
      */
     AggregatedMetric<uint64_t> docsExamined;
+
+    /**
+     * Aggregates the number of documents returned by the data access plan including getMore
+     * requests. Only set for operations that run as an aggregation.
+     */
+    boost::optional<AggregatedMetric<uint64_t>> cursorStageReturned;
 
     /**
      * Aggregates the number of bytes read including getMore requests.

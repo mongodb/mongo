@@ -28,6 +28,7 @@ namespace {
 static const BSONObj basicMetricsObj = fromjson(R"({
     keysExamined: {"$numberLong": "1"},
     docsExamined: {"$numberLong": "2"},
+    cursorStageReturned: {"$numberLong": "6"},
     bytesRead: {"$numberLong": "4"},
     readingTimeMicros: {"$numberLong": "5"},
     workingTimeMillis: {"$numberLong": "3"},
@@ -315,6 +316,7 @@ TEST(CursorResponseTest, parseFromBSONCursorMetrics) {
 
     ASSERT_EQ(metrics.getKeysExamined(), 1);
     ASSERT_EQ(metrics.getDocsExamined(), 2);
+    ASSERT_EQ(*metrics.getCursorStageReturned(), 6);
     ASSERT_EQ(metrics.getWorkingTimeMillis(), 3);
     ASSERT_TRUE(metrics.getHasSortStage());
     ASSERT_TRUE(metrics.getUsedDisk());
@@ -990,6 +992,7 @@ TEST_F(CursorResponseBuilderTest, buildResponseWithAllKnownFields) {
                           /*usedDisk=*/true,
                           /*fromMultiPlanner=*/true,
                           /*fromPlanCache=*/false);
+    metrics.setCursorStageReturned(7);
     metrics.setPlanningTimeMicros(26);
     metrics.setNDocsSampled(15);
     metrics.setCpuNanos(-1);
@@ -1025,6 +1028,7 @@ TEST_F(CursorResponseBuilderTest, buildResponseWithAllKnownFields) {
     ASSERT_TRUE(parsedMetrics.has_value());
     ASSERT_EQ(parsedMetrics->getKeysExamined(), 2);
     ASSERT_EQ(parsedMetrics->getDocsExamined(), 3);
+    ASSERT_EQ(*parsedMetrics->getCursorStageReturned(), 7);
     ASSERT_EQ(parsedMetrics->getBytesRead(), 10);
     ASSERT_EQ(parsedMetrics->getReadingTimeMicros(), 11);
     ASSERT_EQ(parsedMetrics->getWorkingTimeMillis(), 4);
@@ -1086,6 +1090,7 @@ TEST(CursorResponseTest, parseFromBSONCursorMetricsToleratesMissingDefaultFields
 
     // Get all non-mandatory fields and confirm a default value.
     auto& metrics = *result.getValue().getCursorMetrics();
+    ASSERT_FALSE(metrics.getCursorStageReturned());
     ASSERT_EQ(metrics.getPlanningTimeMicros(), 0);
     const auto& parsedCeMethods = metrics.getCardinalityEstimationMethods();
     ASSERT_EQ(parsedCeMethods.getHistogram().value_or(0), 0);

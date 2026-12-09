@@ -68,6 +68,14 @@ struct [[MONGO_MOD_PUBLIC]] PlanSummaryStats {
     // The number of results returned by the plan.
     size_t nReturned = 0U;
 
+    // The number of results returned by the data access plan: the plan's root before any
+    // pipeline stages were pushed down on top of it. Equals 'nReturned' when none were.
+    //
+    // Named after the $cursor stage, which returns this count when no pipeline stages are pushed
+    // down into its plan. When stages such as $group are pushed down, explain's $cursor stage can
+    // be absent or return a different count, and this still counts the data access plan.
+    size_t cursorStageReturned = 0U;
+
     // The total number of index keys examined by the plan.
     size_t totalKeysExamined = 0U;
 

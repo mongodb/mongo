@@ -25,6 +25,7 @@ std::string PlanExplainerExpress::getPlanSummary() const {
 
 void PlanExplainerExpress::doGetSummaryStats(PlanSummaryStats* statsOut) const {
     statsOut->nReturned = _planStats->numResults();
+    statsOut->cursorStageReturned = _planStats->numResults();
     statsOut->planSelectionStrategy = PlanSelectionStrategy::kExpress;
     _iteratorStats->populateSummaryStats(statsOut);
     if (_commonStats) {

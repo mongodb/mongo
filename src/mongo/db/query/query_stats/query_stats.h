@@ -285,6 +285,8 @@ struct QueryStatsSnapshot {
 
     uint64_t keysExamined;
     uint64_t docsExamined;
+    // Only reported by operations that run as an aggregation.
+    boost::optional<uint64_t> cursorStageReturned;
     uint64_t bytesRead;
     Microseconds readTime;
     Milliseconds workingTime;

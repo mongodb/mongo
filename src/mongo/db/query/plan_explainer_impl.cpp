@@ -1284,6 +1284,8 @@ void PlanExplainerImpl::doGetSummaryStats(PlanSummaryStats* statsOut) const {
     // root stage of the plan tree.
     const CommonStats* common = _root->getCommonStats();
     statsOut->nReturned = common->advanced;
+    // A classic plan tree never holds pushed-down pipeline stages, so its root is the access plan.
+    statsOut->cursorStageReturned = common->advanced;
 
     // The other fields are aggregations over the stages in the plan tree. We flatten
     // the tree into a list and then compute these aggregations.

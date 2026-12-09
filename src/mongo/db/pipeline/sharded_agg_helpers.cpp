@@ -85,6 +85,7 @@
 #include "mongo/util/fail_point.h"
 #include "mongo/util/net/hostandport.h"
 #include "mongo/util/overloaded_visitor.h"  // IWYU pragma: keep
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 #include "mongo/util/string_map.h"
 #include "mongo/util/time_support.h"
@@ -1873,6 +1874,14 @@ std::unique_ptr<Pipeline> targetShardsAndAddMergeCursorsWithRoutingCtx(
     const auto& aggOpDebug = CurOp::get(expCtx->getOperationContext())->debug();
     remoteMetricsToInclude.setQueryStats(query_stats::shouldRequestRemoteMetrics(aggOpDebug) ||
                                          aggOpDebug.isChangeStreamQuery);
+
+    // The cursors established here belong to a sub-pipeline, such as the foreign side of a
+    // $lookup. Their first-batch metrics are added to the operation's metrics, but
+    // 'cursorStageReturned' only counts the operation's own data access plan.
+    auto& additiveMetrics = CurOp::get(expCtx->getOperationContext())->debug().getAdditiveMetrics();
+    ON_BLOCK_EXIT([&additiveMetrics, cursorStageReturned = additiveMetrics.cursorStageReturned] {
+        additiveMetrics.cursorStageReturned = cursorStageReturned;
+    });
 
     return dispatchTargetedPipelineAndAddMergeCursors(expCtx,
                                                       routingCtx,

@@ -103,6 +103,9 @@ void QueryExecEntry::toBSON(BSONObjBuilder& queryStatsBuilder, bool buildAsSubse
     // Disk use metrics.
     keysExamined.appendTo(*builder, "keysExamined");
     docsExamined.appendTo(*builder, "docsExamined");
+    if (cursorStageReturned) {
+        cursorStageReturned->appendTo(*builder, "cursorStageReturned");
+    }
     bytesRead.appendTo(*builder, "bytesRead");
     readTimeMicros.appendTo(*builder, "readTimeMicros");
 

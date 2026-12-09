@@ -255,6 +255,7 @@ ClientCursorPin registerCursor(const AggExState& aggExState,
     cursorParams.mayHoldMongotTaskExecutor =
         aggExState.getExecutionLiteParsedPipeline().hasMongotStage() ||
         CurOp::get(opCtx)->debug().mongotCursorId.has_value();
+    cursorParams.reportsCursorStageReturned = true;
 
     // The global cursor manager does not deliver invalidations or kill notifications; the
     // underlying PlanExecutor(s) used by the pipeline will be receiving invalidations and kill
@@ -292,6 +293,11 @@ void collectQueryStats(const AggExState& aggExState,
         if (auto strategy = stats.planSelectionStrategy) {
             QueryLatencyAccumulator::get(opCtx).recordStrategy(*strategy);
         }
+    }
+    // A join-optimized plan reorders the collections, so there is no single data access plan whose
+    // output could be reported.
+    if (!stats.usedJoinOptimization) {
+        curOp->debug().addCursorStageReturned(stats.cursorStageReturned);
     }
     curOp->debug().setPlanSummaryMetrics(std::move(stats));
 

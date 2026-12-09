@@ -700,6 +700,20 @@ void qsnToBson(const QuerySolutionNode* node,
     }
     childrenBob.doneFast();
 }
+
+/**
+ * Returns the number of documents returned by the data access plan: the part of the plan below any
+ * pushed-down pipeline stages. With no pushed-down stages, that is the whole plan.
+ */
+size_t getCursorStageReturned(const sbe::PlanStage* root,
+                              const stage_builder::PlanStageData& data) {
+    if (auto boundary = data.staticData->runtimePlanningRootNodeId; boundary != kEmptyPlanNodeId) {
+        if (auto* stats = root->getAccessPlanRootStats(boundary)) {
+            return stats->advances;
+        }
+    }
+    return root->getCommonStats()->advances;
+}
 }  // namespace
 
 BSONObj PlanExplainerSBEBase::buildExecPlanDebugInfo(const sbe::PlanStage* root,
@@ -857,6 +871,7 @@ void PlanExplainerSBEBase::doGetSummaryStats(PlanSummaryStats* statsOut) const {
 
     auto common = _root->getCommonStats();
     statsOut->nReturned = common->advances;
+    statsOut->cursorStageReturned = getCursorStageReturned(_root, *_rootData);
     statsOut->fromMultiPlanner = areThereRejectedPlansToExplain();
     statsOut->fromPlanCache = isFromCache();
     statsOut->totalKeysExamined = 0;

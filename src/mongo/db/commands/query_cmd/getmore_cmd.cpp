@@ -805,6 +805,7 @@ public:
             exec->getPlanExplainer().getSummaryStats(&postExecutionStats);
             postExecutionStats.totalKeysExamined -= preExecutionStats.totalKeysExamined;
             postExecutionStats.totalDocsExamined -= preExecutionStats.totalDocsExamined;
+            postExecutionStats.cursorStageReturned -= preExecutionStats.cursorStageReturned;
 
             // Attribute this getMore's time here, while the cursor's QueryLifespan is still bound:
             // it unbinds before completeOperation, so that chokepoint can't see getMores.
@@ -815,6 +816,10 @@ public:
                 queryLatency.addLatency(curOp->elapsedTimeExcludingPauses());
             }
 
+            if (cursorPin->reportsCursorStageReturned() &&
+                !postExecutionStats.usedJoinOptimization) {
+                curOp->debug().addCursorStageReturned(postExecutionStats.cursorStageReturned);
+            }
             curOp->debug().setPlanSummaryMetrics(std::move(postExecutionStats));
 
             // We do not report 'execStats' for aggregation or other cursors with the

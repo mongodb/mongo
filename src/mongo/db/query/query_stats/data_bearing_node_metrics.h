@@ -55,6 +55,8 @@ inline bool shouldReplaceInterruptDelinquency(Milliseconds wall,
 struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
     uint64_t keysExamined = 0;
     uint64_t docsExamined = 0;
+    // Only reported by operations that run as an aggregation.
+    boost::optional<uint64_t> cursorStageReturned;
     uint64_t bytesRead = 0;
     Microseconds readingTime{0};
     Milliseconds clusterWorkingTime{0};
@@ -105,6 +107,9 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
     void add(const DataBearingNodeMetrics& other) {
         keysExamined += other.keysExamined;
         docsExamined += other.docsExamined;
+        if (other.cursorStageReturned) {
+            cursorStageReturned = cursorStageReturned.value_or(0) + *other.cursorStageReturned;
+        }
         bytesRead += other.bytesRead;
         readingTime += other.readingTime;
         clusterWorkingTime += other.clusterWorkingTime;
@@ -183,6 +188,9 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
     void aggregateCursorMetrics(const CursorMetrics& metrics) {
         keysExamined += metrics.getKeysExamined();
         docsExamined += metrics.getDocsExamined();
+        if (auto value = metrics.getCursorStageReturned()) {
+            cursorStageReturned = cursorStageReturned.value_or(0) + *value;
+        }
         bytesRead += metrics.getBytesRead();
         readingTime += Microseconds(metrics.getReadingTimeMicros());
         clusterWorkingTime += Milliseconds(metrics.getWorkingTimeMillis());
