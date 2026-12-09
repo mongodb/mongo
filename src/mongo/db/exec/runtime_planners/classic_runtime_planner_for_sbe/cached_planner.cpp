@@ -106,7 +106,7 @@ sbe::plan_ranker::CandidatePlan collectExecutionStatsForCachedPlan(
                 candidate.root->detachFromTrialRunTracker();
                 return false;  // upgrade the trial run into a normal one
             default:
-                MONGO_UNREACHABLE;
+                MONGO_UNREACHABLE_TASSERT(13833624);
         }
     };
     candidate.data.tracker = std::make_unique<TrialRunTracker>(std::move(onMetricReached),

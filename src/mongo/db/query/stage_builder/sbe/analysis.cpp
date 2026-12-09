@@ -69,7 +69,7 @@ FieldEffects::FieldEffects(bool isInclusion,
                     _effects[field] = FieldEffect::kModify;
                     break;
                 default:
-                    MONGO_UNREACHABLE;
+                    MONGO_UNREACHABLE_TASSERT(13833611);
             }
         } else {
             switch (nodeType) {
@@ -87,7 +87,7 @@ FieldEffects::FieldEffects(bool isInclusion,
                     }
                     break;
                 default:
-                    MONGO_UNREACHABLE;
+                    MONGO_UNREACHABLE_TASSERT(13833612);
             }
         }
     }

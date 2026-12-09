@@ -202,7 +202,7 @@ struct Lowerer {
     // ----------------------------------------------------------------
 
     std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintLowered) {
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833637);
     }
 
     std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintCoScan node) {
@@ -352,7 +352,7 @@ struct Lowerer {
                 return sbe::makeS<sbe::FilterStage<false, true>>(
                     std::move(child), std::move(cond), node.nodeId);
         }
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833638);
     }
 
     std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintProject node) {

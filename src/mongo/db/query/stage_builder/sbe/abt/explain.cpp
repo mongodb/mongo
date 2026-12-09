@@ -205,7 +205,7 @@ public:
                 }
 
                 default: {
-                    MONGO_UNREACHABLE;
+                    MONGO_UNREACHABLE_TASSERT(13833618);
                 }
             }
         }
@@ -632,7 +632,7 @@ public:
         } else if constexpr (version == ExplainVersion::V3) {
             printer.fieldName(name).print(flag);
         } else {
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833619);
         }
     }
 
@@ -673,7 +673,7 @@ public:
             }
             printer.print(printers);
         } else {
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833620);
         }
     }
 
@@ -690,7 +690,7 @@ public:
         } else if constexpr (version == ExplainVersion::V3) {
             printer.printAppend(inResults);
         } else {
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833621);
         }
         return printer;
     }
@@ -713,7 +713,7 @@ public:
                 printer.separator(" ").fieldName(name).print(child);
             }
         } else {
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833622);
         }
         return printer;
     }

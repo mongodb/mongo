@@ -715,14 +715,14 @@ public:
         // The QueryPlanner always converts a $text predicate into a query solution involving the
         // 'TextNode' which is translated to an SBE plan elsewhere. Therefore, no $text predicates
         // should remain in the MatchExpression tree when converting it to SBE.
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833615);
     }
 
     void visit(const TextNoOpMatchExpression* expr) final {
         // No-op $text match expressions exist as a crutch for parsing a $text predicate without
         // having access to the FTS subsystem. We should never attempt to execute a MatchExpression
         // containing such a no-op node.
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833616);
     }
 
     void visit(const TwoDPtInAnnulusExpression* expr) final {

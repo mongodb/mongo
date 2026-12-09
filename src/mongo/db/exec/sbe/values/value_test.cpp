@@ -10,6 +10,7 @@
 #include "mongo/db/exec/sbe/values/util.h"
 #include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/db/query/stage_builder/sbe/tests/sbe_builder_test_fixture.h"
+#include "mongo/unittest/tassert_guard.h"
 #include "mongo/unittest/unittest.h"
 
 #include <functional>
@@ -625,6 +626,43 @@ TEST(SbeNumericCastTest, TagValueViewOverload) {
     TagValueOwned dec = TagValueOwned::fromRaw(makeCopyDecimal(Decimal128("3.14")));
     TagValueView vDec{dec.tag(), dec.value()};
     ASSERT_EQ(numericCast<Decimal128>(vDec), Decimal128("3.14"));
+}
+
+TEST(SbeNumericCastTest, NumberDecimalToNonDecimalTypeTasserts) {
+    using namespace value;
+
+    TagValueOwned dec = TagValueOwned::fromRaw(makeCopyDecimal(Decimal128("3.14")));
+    ASSERT_TASSERT_CODE(numericCast<int32_t>(dec.tag(), dec.value()), 13833603);
+    ASSERT_TASSERT_CODE(numericCast<int64_t>(dec.tag(), dec.value()), 13833603);
+    ASSERT_TASSERT_CODE(numericCast<double>(TagValueView{dec.tag(), dec.value()}), 13833603);
+}
+
+TEST(SbeNumericCastTest, NonNumericTypeTasserts) {
+    using namespace value;
+
+    ASSERT_TASSERT_CODE(numericCast<int64_t>(TypeTags::Null, 0), 13833604);
+    ASSERT_TASSERT_CODE(numericCast<double>(TypeTags::Boolean, bitcastFrom<bool>(true)), 13833604);
+    ASSERT_TASSERT_CODE(numericCast<Decimal128>(TagValueView{TypeTags::Nothing, 0}), 13833604);
+}
+
+TEST(SbeWidestNumericalTypeTest, NonNumericTypesTassert) {
+    using namespace value;
+
+    ASSERT_EQ(getWidestNumericalType(TypeTags::NumberInt32, TypeTags::Null), TypeTags::NumberInt32);
+    ASSERT_TASSERT_CODE(getWidestNumericalType(TypeTags::Null, TypeTags::Null), 13833605);
+    ASSERT_TASSERT_CODE(getWidestNumericalType(TypeTags::Nothing, TypeTags::StringSmall), 13833605);
+}
+
+TEST(SbeStringViewTest, NonStringTypeTasserts) {
+    using namespace value;
+
+    Value val = bitcastFrom<int32_t>(42);
+    const Value constVal = val;
+    ASSERT_TASSERT_CODE(getRawStringView(TypeTags::NumberInt32, val), 13833600);
+    ASSERT_TASSERT_CODE(getRawStringView(TypeTags::NumberInt32, constVal), 13833601);
+    ASSERT_TASSERT_CODE(getStringLength(TypeTags::NumberInt32, constVal), 13833602);
+    ASSERT_TASSERT_CODE(getStringView(TypeTags::NumberInt32, constVal), 13833601);
+    ASSERT_TASSERT_CODE(getStringOrSymbolView(TypeTags::NumberInt32, constVal), 13833601);
 }
 
 TEST(SbeBsonConversionTest, ConvertToViewPreservesDbPointerNamespaceWithEmbeddedNul) {

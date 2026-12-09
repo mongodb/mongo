@@ -93,20 +93,20 @@ public:
 
     long long executeCount() override {
         // Using SBE to execute a count command is not yet supported.
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833630);
     }
 
     UpdateResult getUpdateResult() const override {
         // Using SBE to execute an update command is not yet supported.
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833631);
     }
     long long getDeleteResult() const override {
         // Using SBE to execute a delete command is not yet supported.
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833632);
     }
     BatchedDeleteStats getBatchedDeleteStats() override {
         // Using SBE to execute a batched delete command is not yet supported.
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833633);
     }
 
     void markAsKilled(Status killStatus) override;

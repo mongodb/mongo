@@ -4089,7 +4089,7 @@ private:
                                           : hasCollator ? sbe::EFn::kCollSetIsSubset
                                                         : sbe::EFn::kSetIsSubset);
         }
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833625);
     }
 
     /**
@@ -4320,7 +4320,7 @@ private:
                     _b.makeUnaryOp(abt::Operations::Neg, origAmountVar),
                     _b.makeInt32Constant(static_cast<int32_t>(sbe::value::TypeTags::NumberInt64)));
             } else {
-                MONGO_UNREACHABLE;
+                MONGO_UNREACHABLE_TASSERT(13833626);
             }
         }();
 
@@ -4551,7 +4551,7 @@ SbExpr generateExpressionCompare(StageBuilderState& state,
             case ExpressionCompare::CmpOp::CMP:
                 return abt::Operations::Cmp3w;
         }
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833627);
     }();
 
     // We use the "cmp3w" primitive for every comparison, because it "type brackets" its

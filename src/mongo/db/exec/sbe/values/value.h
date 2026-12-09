@@ -1737,28 +1737,28 @@ static_assert(sizeof(ObjectIdType) == 12);
  * string (or a null terminator byte if the string is empty). Where possible, getStringView() should
  * be preferred over getRawStringView().
  */
-inline char* getRawStringView(TypeTags tag, Value& val) noexcept {
+inline char* getRawStringView(TypeTags tag, Value& val) {
     if (tag == TypeTags::StringSmall) {
         return reinterpret_cast<char*>(&val);
     } else if (tag == TypeTags::StringBig || tag == TypeTags::bsonString) {
         return getRawPointerView(val) + 4;
     }
-    MONGO_UNREACHABLE;
+    MONGO_UNREACHABLE_TASSERT(13833600);
 }
 
-inline const char* getRawStringView(TypeTags tag, const Value& val) noexcept {
+inline const char* getRawStringView(TypeTags tag, const Value& val) {
     if (tag == TypeTags::StringSmall) {
         return reinterpret_cast<const char*>(&val);
     } else if (tag == TypeTags::StringBig || tag == TypeTags::bsonString) {
         return getRawPointerView(val) + 4;
     }
-    MONGO_UNREACHABLE;
+    MONGO_UNREACHABLE_TASSERT(13833601);
 }
 
 /**
  * getStringLength() returns the number of characters in a string (excluding the null terminator).
  */
-inline size_t getStringLength(TypeTags tag, const Value& val) noexcept {
+inline size_t getStringLength(TypeTags tag, const Value& val) {
     if (tag == TypeTags::StringSmall) {
         // This path turned out to be very hot in our benchmarks, so we avoid calling 'strlen()' and
         // use an alternative approach to compute string length.
@@ -1813,10 +1813,10 @@ inline size_t getStringLength(TypeTags tag, const Value& val) noexcept {
     } else if (tag == TypeTags::StringBig || tag == TypeTags::bsonString) {
         return ConstDataView(getRawPointerView(val)).read<LittleEndian<int32_t>>() - 1;
     }
-    MONGO_UNREACHABLE;
+    MONGO_UNREACHABLE_TASSERT(13833602);
 }
 
-inline size_t getStringOrSymbolLength(TypeTags tag, const Value& val) noexcept {
+inline size_t getStringOrSymbolLength(TypeTags tag, const Value& val) {
     tag = (tag == TypeTags::bsonSymbol) ? TypeTags::StringBig : tag;
     return getStringLength(tag, val);
 }
@@ -1825,11 +1825,11 @@ inline size_t getStringOrSymbolLength(TypeTags tag, const Value& val) noexcept {
  * getStringView() should be preferred over getRawStringView() where possible.
  */
 [[MONGO_MOD_NEEDS_REPLACEMENT]] inline std::string_view getStringView(TypeTags tag,
-                                                                      const Value& val) noexcept {
+                                                                      const Value& val) {
     return {getRawStringView(tag, val), getStringLength(tag, val)};
 }
 
-inline std::string_view getStringOrSymbolView(TypeTags tag, const Value& val) noexcept {
+inline std::string_view getStringOrSymbolView(TypeTags tag, const Value& val) {
     tag = (tag == TypeTags::bsonSymbol) ? TypeTags::StringBig : tag;
     return {getRawStringView(tag, val), getStringLength(tag, val)};
 }
@@ -2425,7 +2425,7 @@ inline std::pair<TypeTags, Value> coerceToDouble(TypeTags tag, Value val) {
  * Implicit conversions of numerical types.
  */
 template <typename T>
-inline T numericCast(TypeTags tag, Value val) noexcept {
+inline T numericCast(TypeTags tag, Value val) {
     switch (tag) {
         case TypeTags::NumberInt32:
             if constexpr (std::is_same_v<T, Decimal128>) {
@@ -2449,14 +2449,14 @@ inline T numericCast(TypeTags tag, Value val) noexcept {
             if constexpr (std::is_same_v<T, Decimal128>) {
                 return bitcastTo<Decimal128>(val);
             }
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833603);
         default:
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833604);
     }
 }
 
 template <typename T>
-inline T numericCast(TagValueView v) noexcept {
+inline T numericCast(TagValueView v) {
     return numericCast<T>(v.tag, v.value);
 }
 
@@ -2497,7 +2497,7 @@ inline TagValueMaybeOwned numericConvLossless(T value, value::TypeTags targetTag
     }
 }
 
-inline TypeTags getWidestNumericalType(TypeTags lhsTag, TypeTags rhsTag) noexcept {
+inline TypeTags getWidestNumericalType(TypeTags lhsTag, TypeTags rhsTag) {
     if (lhsTag == TypeTags::NumberDecimal || rhsTag == TypeTags::NumberDecimal) {
         return TypeTags::NumberDecimal;
     } else if (lhsTag == TypeTags::NumberDouble || rhsTag == TypeTags::NumberDouble) {
@@ -2507,7 +2507,7 @@ inline TypeTags getWidestNumericalType(TypeTags lhsTag, TypeTags rhsTag) noexcep
     } else if (lhsTag == TypeTags::NumberInt32 || rhsTag == TypeTags::NumberInt32) {
         return TypeTags::NumberInt32;
     } else {
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833605);
     }
 }
 

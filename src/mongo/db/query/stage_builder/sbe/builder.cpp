@@ -1677,7 +1677,7 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildSort(const QueryS
                plan.type == BuildSortKeysPlan::kCallGenCheapSortKey) {
         childReqs.setResultObj();
     } else {
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833639);
     }
 
     auto child = sn->children[0].get();
@@ -1794,7 +1794,7 @@ std::pair<SbStage, PlanStageSlots> SlotBasedStageBuilder::buildSortStageAndOutpu
             }
         }
     } else {
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833640);
     }
 
     // Slots for sort stage to forward to parent stage. Values in these slots are not used during

@@ -126,7 +126,7 @@ inline sbe::EPrimUnary::Op getEPrimUnaryOp(Operations op) {
         case Operations::Not:
             return sbe::EPrimUnary::logicNot;
         default:
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833609);
     }
 }
 
@@ -161,7 +161,7 @@ inline sbe::EPrimBinary::Op getEPrimBinaryOp(Operations op) {
         case Operations::Mult:
             return sbe::EPrimBinary::mul;
         default:
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833610);
     }
 }
 }  // namespace mongo::stage_builder::abt_lower

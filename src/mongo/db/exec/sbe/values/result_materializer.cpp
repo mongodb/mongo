@@ -118,7 +118,7 @@ Value convertToValue(value::TagValueView view) {
             return convertArrayToValue(view);
 
         default:
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833608);
     }
 }
 

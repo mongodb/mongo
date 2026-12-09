@@ -62,7 +62,7 @@ Status checkShareable(OperationContext* opCtx) {
         case RecoveryUnit::ReadSource::kAllDurableSnapshot:
             return {ErrorCodes::IllegalOperation, "kAllDurableSnapshot read source"};
     }
-    MONGO_UNREACHABLE;
+    MONGO_UNREACHABLE_TASSERT(13833606);
 }
 
 }  // namespace

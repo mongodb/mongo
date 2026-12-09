@@ -453,7 +453,7 @@ SbExpr getTopBottomNSortByExpr(StageBuilderState& state,
                 // each part's key expr (in order).
                 return b.makeFunction(sbe::EFn::kNewArray, std::move(sortKeys.keyExprs));
             } else {
-                MONGO_UNREACHABLE;
+                MONGO_UNREACHABLE_TASSERT(13833634);
             }
         }();
 
@@ -475,7 +475,7 @@ SbExpr getTopBottomNSortByExpr(StageBuilderState& state,
         return b.makeFunction(sbe::EFn::kSortKeyComponentVectorToArray,
                               std::move(sortKeys.fullKeyExpr));
     } else {
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833635);
     }
 }
 
@@ -531,7 +531,7 @@ std::pair<SbExpr::Vector, bool> getBlockTopBottomNSortByExpr(StageBuilderState& 
 
         return {SbExpr::makeSeq(std::move(fullKeyExpr)), useMK};
     } else {
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833636);
     }
 }
 

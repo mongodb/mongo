@@ -238,7 +238,7 @@ Vectorizer::Tree Vectorizer::vectorizeArithmeticOp(abt::Operations opType,
             case abt::Operations::Mult:
                 return sbe::EFn::kValueBlockMult;
             default:
-                MONGO_UNREACHABLE;
+                MONGO_UNREACHABLE_TASSERT(13833613);
         }
     }();
 
@@ -421,7 +421,7 @@ Vectorizer::Tree Vectorizer::operator()(const abt::ABT& n, const abt::BinaryOp& 
                             case abt::Operations::Lte:
                                 return sbe::EFn::kValueBlockLteScalar;
                             default:
-                                MONGO_UNREACHABLE;
+                                MONGO_UNREACHABLE_TASSERT(13833614);
                         }
                     }();
                     // Propagate the name of the associated cell variable, this is not the place

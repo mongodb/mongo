@@ -491,7 +491,7 @@ SortKeysExprs buildSortKeys(StageBuilderState& state,
                              SbVar{*collatorSlot})
             : b.makeFunction(generateSortKeyFnName, std::move(sortSpecExpr), childResultSlotId);
     } else {
-        MONGO_UNREACHABLE;
+        MONGO_UNREACHABLE_TASSERT(13833617);
     }
 
     return sortKeysExprs;

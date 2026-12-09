@@ -241,7 +241,7 @@ PlanState HashJoinStage::getNext() {
             case JoinPhase::kComplete:
                 return trackPlanState(PlanState::IS_EOF);
             default:
-                MONGO_UNREACHABLE;
+                MONGO_UNREACHABLE_TASSERT(13833607);
         }
     }
 }

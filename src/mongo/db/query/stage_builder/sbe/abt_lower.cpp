@@ -231,7 +231,7 @@ std::unique_ptr<sbe::EExpression> SBEExpressionLowering::transport(
             sbeOp = sbe::EPrimNary::mul;
             break;
         default:
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833641);
     }
     return sbe::makeE<sbe::EPrimNary>(sbeOp, std::move(args));
 }

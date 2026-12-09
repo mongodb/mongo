@@ -97,7 +97,7 @@ inline constexpr Operations flipComparisonOp(Operations op) {
             return Operations::Lte;
 
         default:
-            MONGO_UNREACHABLE;
+            MONGO_UNREACHABLE_TASSERT(13833623);
     }
 }
 }  // namespace mongo::abt
