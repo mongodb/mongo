@@ -7,6 +7,8 @@
  * standalone mongod (with FTDC disabled) and against a mongos in a sharded cluster. Every node is
  * started with featureFlagOtelMetrics enabled, since the periodic sampling behind these counters
  * is part of the OpenTelemetry metrics installation.
+ *
+ * @tags: [requires_otel_build]
  */
 import {after, before, describe, it} from "jstests/libs/mochalite.js";
 import {getNetStatObj} from "jstests/libs/netstat.js";
