@@ -8,7 +8,6 @@
 // ]
 
 import {assertFailsValidation} from "jstests/libs/doc_validation_utils.js";
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
 
 const t = db[jsTestName()];
 t.drop();
@@ -26,18 +25,13 @@ assert.eq(1, t.count());
 assertFailsValidation(t.update({}, {$set: {a: 2}}));
 assert.eq(1, t.find({a: 1}).itcount());
 
-if (FeatureFlagUtil.isPresentAndEnabled(db, "ErrorAndLogValidationAction")) {
-    const res = assert.commandWorkedOrFailedWithCode(
-        t.runCommand("collMod", {validationAction: "errorAndLog"}),
-        ErrorCodes.InvalidOptions,
-    );
-    if (res.ok) {
-        assertFailsValidation(t.update({}, {$set: {a: 2}}));
-        // make sure persisted
-        const info = db.getCollectionInfos({name: t.getName()})[0];
-        assert.eq("errorAndLog", info.options.validationAction, tojson(info));
-    }
-}
+assert.commandWorked(t.runCommand("collMod", {validationAction: "errorAndLog"}));
+assertFailsValidation(t.update({}, {$set: {a: 2}}));
+// Make sure the validation action was persisted.
+const errorAndLogInfo = db.getCollectionInfos({name: t.getName()})[0];
+assert.eq("errorAndLog", errorAndLogInfo.options.validationAction, "Unexpected validation action", {
+    info: errorAndLogInfo,
+});
 
 // check we can do a bad update in warn mode
 assert.commandWorked(t.runCommand("collMod", {validationAction: "warn"}));
@@ -77,3 +71,13 @@ assert.commandWorked(
 assert.commandWorked(t.insert({a: 2}));
 assert.commandWorked(t.insert({a: 1}));
 assert.eq(2, t.count());
+
+// Verify that create also accepts 'errorAndLog'.
+t.drop();
+assert.commandWorked(
+    db.createCollection(t.getName(), {
+        validator: validatorExpression,
+        validationAction: "errorAndLog",
+    }),
+);
+t.drop();

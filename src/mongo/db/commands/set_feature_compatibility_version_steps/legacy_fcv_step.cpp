@@ -858,32 +858,15 @@ private:
         // This also runs in the dry run (including the dry run forwarded to shards).
         _uassertReplicaSetWritesNotBlocked(opCtx, /*isUpgrade=*/false);
 
-        bool errorAndLogValidationDisabled =
-            (gFeatureFlagErrorAndLogValidationAction.isDisabledOnTargetFCVButEnabledOnOriginalFCV(
-                requestedVersion, originalVersion));
         bool constraintValidationLevelDisabled =
             (gFeatureFlagConstraintValidationLevel.isDisabledOnTargetFCVButEnabledOnOriginalFCV(
                 requestedVersion, originalVersion));
         bool storageTierDisabled =
             gFeatureFlagCreateSupportsStorageTierOptions
                 .isDisabledOnTargetFCVButEnabledOnOriginalFCV(requestedVersion, originalVersion);
-        if (errorAndLogValidationDisabled || constraintValidationLevelDisabled ||
-            storageTierDisabled) {
+        if (constraintValidationLevelDisabled || storageTierDisabled) {
             catalog::forEachCollectionFromAllDbs(
                 opCtx, MODE_IS, [&](const Collection* collection) -> bool {
-                    if (errorAndLogValidationDisabled) {
-                        uassert(ErrorCodes::CannotDowngrade,
-                                fmt::format(
-                                    "Cannot downgrade the cluster when there are collections with "
-                                    "'errorAndLog' validation action. Please unset the option or "
-                                    "drop the collection(s) before downgrading. First detected "
-                                    "collection with 'errorAndLog' enabled: {} (UUID: {}).",
-                                    collection->ns().toStringForErrorMsg(),
-                                    collection->uuid().toString()),
-                                collection->getValidationAction() !=
-                                    ValidationActionEnum::errorAndLog);
-                    }
-
                     if (constraintValidationLevelDisabled) {
                         uassert(ErrorCodes::CannotDowngrade,
                                 fmt::format(

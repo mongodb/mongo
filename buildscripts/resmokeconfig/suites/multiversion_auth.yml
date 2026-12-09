@@ -92,12 +92,6 @@ selector:
     # last-LTS is 9.0, the feature remains enabled and the downgrade succeeds.
     - jstests/multiVersion/genericBinVersion/query-execution/schema_validation_level.js
 
-    # TODO SERVER-133012: featureFlagErrorAndLogValidationAction is FCV-gated at 8.1. The
-    # test expects downgrading to last-LTS to fail with CannotDowngrade while a collection uses the
-    # errorAndLog validation action. Now that last-LTS is 9.0 (>= 8.1), the feature remains enabled
-    # at the downgrade target, so the downgrade succeeds and the assertion fails.
-    - jstests/multiVersion/genericBinVersion/query-execution/error_and_log_validation_action.js
-
     # TODO SERVER-126212: now that 9.0 is last-LTS, this test should be removed.
     - jstests/multiVersion/genericSetFCVUsage/priority_port_downgrade_checks.js
 

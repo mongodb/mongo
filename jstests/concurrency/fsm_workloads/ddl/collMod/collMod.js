@@ -9,8 +9,6 @@
  * All threads update the same TTL index on the same collection.
  */
 
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-
 export const $config = (function () {
     let data = {
         numDocs: 1000,
@@ -49,19 +47,17 @@ export const $config = (function () {
             if (res.ok) {
                 assert(res.ok === 1);
             }
-            if (FeatureFlagUtil.isPresentAndEnabled(db, "ErrorAndLogValidationAction")) {
-                res = assert.commandFailedWithCode(
-                    db.runCommand({
-                        collMod: this.threadCollName,
-                        validator: encryptSchema,
-                        validationAction: "errorAndLog",
-                    }),
-                    [ErrorCodes.ConflictingOperationInProgress, ErrorCodes.QueryFeatureNotAllowed],
-                );
-                // Check that we are returning {ok: 1} rather than {ok: true}
-                if (res.ok) {
-                    assert(res.ok === 1);
-                }
+            res = assert.commandFailedWithCode(
+                db.runCommand({
+                    collMod: this.threadCollName,
+                    validator: encryptSchema,
+                    validationAction: "errorAndLog",
+                }),
+                [ErrorCodes.ConflictingOperationInProgress, ErrorCodes.QueryFeatureNotAllowed],
+            );
+            // Check that we are returning {ok: 1} rather than {ok: true}
+            if (res.ok) {
+                assert(res.ok === 1);
             }
         }
 

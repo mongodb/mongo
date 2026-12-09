@@ -130,12 +130,6 @@ feature_flags:
         default: true
         version: 8.2
         fcv_gated: true
-    featureFlagErrorAndLogValidationAction:
-        description: "Feature flag to enable errorAndLog validatio action in collection options"
-        cpp_varname: gFeatureFlagErrorAndLogValidationAction
-        default: true
-        version: 8.1
-        fcv_gated: true
     featureFlagConstraintValidationLevel:
         description: "Enables the use of the constraint schema validation level."
         cpp_varname: gFeatureFlagConstraintValidationLevel

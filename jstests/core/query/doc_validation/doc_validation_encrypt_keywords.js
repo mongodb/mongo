@@ -11,8 +11,6 @@
  * ]
  */
 
-import {FeatureFlagUtil} from "jstests/libs/feature_flag_util.js";
-
 const collName = "doc_validation_encrypt_keywords";
 const coll = db[collName];
 coll.drop();
@@ -63,27 +61,24 @@ assert.commandFailedWithCode(
     ErrorCodes.QueryFeatureNotAllowed,
 );
 
-if (FeatureFlagUtil.isPresentAndEnabled(db, "ErrorAndLogValidationAction")) {
-    // TODO SERVER-88921 Remove ErrorCodes.InvalidOptions from the list of accepted error codes
-    assert.commandFailedWithCode(
-        db.createCollection(collName, {validator: encryptSchema, validationAction: "errorAndLog"}),
-        [ErrorCodes.InvalidOptions, ErrorCodes.QueryFeatureNotAllowed],
-    );
-    assert.commandFailedWithCode(
-        db.createCollection(collName, {
-            validator: nestedEncryptSchema,
-            validationAction: "errorAndLog",
-        }),
-        [ErrorCodes.InvalidOptions, ErrorCodes.QueryFeatureNotAllowed],
-    );
-    assert.commandFailedWithCode(
-        db.createCollection(collName, {
-            validator: encryptMetadataSchema,
-            validationAction: "errorAndLog",
-        }),
-        [ErrorCodes.InvalidOptions, ErrorCodes.QueryFeatureNotAllowed],
-    );
-}
+assert.commandFailedWithCode(
+    db.createCollection(collName, {validator: encryptSchema, validationAction: "errorAndLog"}),
+    ErrorCodes.QueryFeatureNotAllowed,
+);
+assert.commandFailedWithCode(
+    db.createCollection(collName, {
+        validator: nestedEncryptSchema,
+        validationAction: "errorAndLog",
+    }),
+    ErrorCodes.QueryFeatureNotAllowed,
+);
+assert.commandFailedWithCode(
+    db.createCollection(collName, {
+        validator: encryptMetadataSchema,
+        validationAction: "errorAndLog",
+    }),
+    ErrorCodes.QueryFeatureNotAllowed,
+);
 
 assert.commandFailedWithCode(
     db.createCollection(collName, {validator: encryptSchema, validationLevel: "moderate"}),
@@ -137,15 +132,13 @@ assert.commandFailedWithCode(
 );
 validateCollectionOptions();
 
-if (FeatureFlagUtil.isPresentAndEnabled(db, "ErrorAndLogValidationAction")) {
-    // Verify that we can't collMod the validation action to 'errorAndLog' since the schema contains
-    // an encryption-related keyword.
-    assert.commandFailedWithCode(
-        db.runCommand({collMod: collName, validationAction: "errorAndLog"}),
-        [ErrorCodes.InvalidOptions, ErrorCodes.QueryFeatureNotAllowed],
-    );
-    validateCollectionOptions();
-}
+// Verify that we can't collMod the validation action to 'errorAndLog' since the schema contains an
+// encryption-related keyword.
+assert.commandFailedWithCode(
+    db.runCommand({collMod: collName, validationAction: "errorAndLog"}),
+    ErrorCodes.QueryFeatureNotAllowed,
+);
+validateCollectionOptions();
 
 // Verify that we can't collMod the validation level to 'moderate' since the schema contains an
 // encryption-related keyword.
@@ -177,35 +170,29 @@ assert.commandFailedWithCode(
 );
 validateCollectionOptions();
 
-if (FeatureFlagUtil.isPresentAndEnabled(db, "ErrorAndLogValidationAction")) {
-    assert.commandFailedWithCode(
-        db.runCommand({
-            collMod: collName,
-            validator: encryptSchema,
-            validationAction: "errorAndLog",
-        }),
-        [ErrorCodes.InvalidOptions, ErrorCodes.QueryFeatureNotAllowed],
-    );
-    validateCollectionOptions();
-    assert.commandFailedWithCode(
-        db.runCommand({
-            collMod: collName,
-            validator: nestedEncryptSchema,
-            validationAction: "errorAndLog",
-        }),
-        [ErrorCodes.InvalidOptions, ErrorCodes.QueryFeatureNotAllowed],
-    );
-    validateCollectionOptions();
-    assert.commandFailedWithCode(
-        db.runCommand({
-            collMod: collName,
-            validator: encryptMetadataSchema,
-            validationAction: "errorAndLog",
-        }),
-        [ErrorCodes.InvalidOptions, ErrorCodes.QueryFeatureNotAllowed],
-    );
-    validateCollectionOptions();
-}
+assert.commandFailedWithCode(
+    db.runCommand({collMod: collName, validator: encryptSchema, validationAction: "errorAndLog"}),
+    ErrorCodes.QueryFeatureNotAllowed,
+);
+validateCollectionOptions();
+assert.commandFailedWithCode(
+    db.runCommand({
+        collMod: collName,
+        validator: nestedEncryptSchema,
+        validationAction: "errorAndLog",
+    }),
+    ErrorCodes.QueryFeatureNotAllowed,
+);
+validateCollectionOptions();
+assert.commandFailedWithCode(
+    db.runCommand({
+        collMod: collName,
+        validator: encryptMetadataSchema,
+        validationAction: "errorAndLog",
+    }),
+    ErrorCodes.QueryFeatureNotAllowed,
+);
+validateCollectionOptions();
 
 assert.commandFailedWithCode(
     db.runCommand({collMod: collName, validator: encryptSchema, validationLevel: "moderate"}),

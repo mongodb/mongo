@@ -145,17 +145,10 @@ public:
                                       << nss.toStringForErrorMsg(),
                         nss != NamespaceString::kConfigSettingsNamespace);
 
-                const auto fcvSnapshot =
-                    serverGlobalParams.featureCompatibility.acquireFCVSnapshot();
-                if (cmd.getValidationAction() == ValidationActionEnum::errorAndLog) {
-                    uassert(ErrorCodes::InvalidOptions,
-                            "Validation action 'errorAndLog' is not supported with current FCV",
-                            gFeatureFlagErrorAndLogValidationAction
-                                .isEnabledUseLastLTSFCVWhenUninitialized(
-                                    VersionContext::getDecoration(opCtx), fcvSnapshot));
-                }
                 if (cmd.getValidationLevel() == ValidationLevelEnum::constraint ||
                     cmd.getPrepareConstraintValidationLevel()) {
+                    const auto fcvSnapshot =
+                        serverGlobalParams.featureCompatibility.acquireFCVSnapshot();
                     uassert(ErrorCodes::InvalidOptions,
                             "Validation level 'constraint' is not supported with current FCV",
                             gFeatureFlagConstraintValidationLevel
