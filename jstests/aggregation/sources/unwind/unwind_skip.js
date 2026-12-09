@@ -13,7 +13,8 @@ assert.eq(
     c.aggregate({$unwind: "$a"}, {$skip: 1}).toArray(),
 );
 
-// Test with two documents.
+// Test with two documents. Which elements are skipped depends on the order of the documents, so
+// hint $natural to get them in insertion order.
 assert.commandWorked(c.insertOne({_id: 1, a: [4, 5, 6]}));
 assert.eq(
     [
@@ -22,5 +23,5 @@ assert.eq(
         {_id: 1, a: 5},
         {_id: 1, a: 6},
     ],
-    c.aggregate({$unwind: "$a"}, {$skip: 2}).toArray(),
+    c.aggregate([{$unwind: "$a"}, {$skip: 2}], {hint: {$natural: 1}}).toArray(),
 );

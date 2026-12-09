@@ -39,8 +39,10 @@ describe("view-of-view subpipeline resolution", function () {
             testDB.createView("viewC", "coll", [{$match: {b: false}}, {$unionWith: "viewA"}]),
         );
 
-        // viewSkip: drops the first doc => 3 of 4.
-        assert.commandWorked(testDB.createView("viewSkip", "coll", [{$skip: 1}]));
+        // viewSkip: drops the first doc by _id => 3 of 4. The $sort makes "first" well defined.
+        assert.commandWorked(
+            testDB.createView("viewSkip", "coll", [{$sort: {_id: 1}}, {$skip: 1}]),
+        );
 
         // viewCount: returns {n: 2}.
         assert.commandWorked(
@@ -162,7 +164,7 @@ describe("view-of-view subpipeline resolution", function () {
             // Single-apply: [$skip 1, $match a:true, $set tag] => 1 doc.
             // Double-apply: [$skip 1, $skip 1, $match a:true, $set tag] => 0 docs.
             const expected = this.testDB.coll
-                .aggregate([{$skip: 1}, {$match: {a: true}}])
+                .aggregate([{$sort: {_id: 1}}, {$skip: 1}, {$match: {a: true}}])
                 .toArray().length;
             const result = this.testDB.viewSkipUnionOuter.aggregate([]).toArray();
             const subpipeSide = result.filter((d) => d.tag === "sub").map((d) => d._id);
@@ -240,7 +242,7 @@ describe("view-of-view subpipeline resolution", function () {
         it("applies a view-targeted lookup subpipeline once on $skip", function () {
             // Verify each input doc's `joined` matches the manually-equivalent pipeline.
             const expected = this.testDB.coll
-                .aggregate([{$skip: 1}, {$match: {a: true}}])
+                .aggregate([{$sort: {_id: 1}}, {$skip: 1}, {$match: {a: true}}])
                 .toArray()
                 .map((d) => d._id)
                 .sort();

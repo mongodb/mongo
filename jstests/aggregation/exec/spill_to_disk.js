@@ -497,13 +497,16 @@ function runTest_MultipleLocalForeignRecords({
             },
         },
     ];
-    const results = localColl.aggregate(pipeline, {allowDiskUse: true}).toArray();
+    // The expected ids are in the order of 'localRecords', so hint $natural to get the results in
+    // that order.
+    const options = {allowDiskUse: true, hint: {$natural: 1}};
+    const results = localColl.aggregate(pipeline, options).toArray();
 
     // Routers must be refreshed to know if the pipeline will be split once execution starts.
     if (isMongos) {
         assert.commandWorked(db.adminCommand({flushRouterConfig: 1}));
     }
-    const explain = localColl.explain("executionStats").aggregate(pipeline, {allowDiskUse: true});
+    const explain = localColl.explain("executionStats").aggregate(pipeline, options);
     const pipelineWasSplit = !!explain.splitPipeline;
 
     // If sharding is enabled, or the pipeline was split, then '$lookup' is not pushed down to SBE.

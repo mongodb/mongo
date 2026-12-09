@@ -61,7 +61,12 @@ lastTop = assertTopDiffEq(testDB, testColl, lastTop, "update", numRecords);
 // Queries
 let query = {};
 for (i = 0; i < numRecords; i++) {
-    query[i] = testColl.find({x: {$gte: i}}).batchSize(2);
+    // Hint $natural so that documents come back in insertion order, which the assertions below
+    // rely on.
+    query[i] = testColl
+        .find({x: {$gte: i}})
+        .hint({$natural: 1})
+        .batchSize(2);
     assert.eq(query[i].next()._id, i);
 }
 lastTop = assertTopDiffEq(testDB, testColl, lastTop, "queries", numRecords);

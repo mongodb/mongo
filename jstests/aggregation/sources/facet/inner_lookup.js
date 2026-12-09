@@ -15,15 +15,18 @@ assert.commandWorked(foreign.insert({_id: 1, foreignKey: 1}));
 assert.commandWorked(foreign.insert({_id: 2, foreignKey: 2}));
 
 function runTest(lookupStage) {
+    // Neither pipeline sorts, so ignore the order of the results.
     const lookupResults = local.aggregate([lookupStage]).toArray();
     const facetedLookupResults = local.aggregate([{$facet: {nested: [lookupStage]}}]).toArray();
-    assert.eq(facetedLookupResults, [{nested: lookupResults}]);
+    assert.eq(facetedLookupResults.length, 1, {facetedLookupResults});
+    assert.sameMembers(facetedLookupResults[0].nested, lookupResults);
 
     const lookupResultsUnwound = local.aggregate([lookupStage, {$unwind: "$joined"}]).toArray();
     const facetedLookupResultsUnwound = local
         .aggregate([{$facet: {nested: [lookupStage, {$unwind: "$joined"}]}}])
         .toArray();
-    assert.eq(facetedLookupResultsUnwound, [{nested: lookupResultsUnwound}]);
+    assert.eq(facetedLookupResultsUnwound.length, 1, {facetedLookupResultsUnwound});
+    assert.sameMembers(facetedLookupResultsUnwound[0].nested, lookupResultsUnwound);
 }
 
 runTest({

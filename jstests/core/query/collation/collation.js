@@ -843,9 +843,11 @@ assert.commandWorked(coll.insert({str: "bar"}));
 assert.eq(3, coll.find({str: {$in: ["foo", "bar"]}}).itcount());
 assert.eq(2, coll.find({str: "foo"}).itcount());
 assert.eq(1, coll.find({str: {$ne: "foo"}}).itcount());
+// "foo" and "FOO" compare equal under this collation, so break the tie on _id to get a
+// deterministic order.
 assert.eq(
     [{str: "bar"}, {str: "foo"}, {str: "FOO"}],
-    coll.find({}, {_id: 0, str: 1}).sort({str: 1}).toArray(),
+    coll.find({}, {_id: 0, str: 1}).sort({str: 1, _id: 1}).toArray(),
 );
 
 // Find should return correct results when hinting an index which has a collation that matches the

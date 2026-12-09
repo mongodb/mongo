@@ -95,7 +95,12 @@ lastHistogram = assertHistogramDiffEq(testDB, testColl, lastHistogram, 0, numRec
 // Find
 let cursors = [];
 for (var i = 0; i < numRecords; i++) {
-    cursors[i] = testColl.find({x: {$gte: i}}).batchSize(2);
+    // Hint $natural so that documents come back in insertion order, which the assertion below
+    // relies on.
+    cursors[i] = testColl
+        .find({x: {$gte: i}})
+        .hint({$natural: 1})
+        .batchSize(2);
     assert.eq(cursors[i].next()._id, i);
 }
 lastHistogram = assertHistogramDiffEq(testDB, testColl, lastHistogram, numRecords, 0, 0);

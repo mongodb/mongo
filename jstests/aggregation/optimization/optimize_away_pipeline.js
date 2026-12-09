@@ -286,8 +286,11 @@ assertPipelineDoesNotUseAggregation({
 });
 assert.commandWorked(coll.deleteOne({_id: 4}));
 
+// Which document $skip drops depends on the order of the documents, so hint $natural to get them
+// in insertion order.
 assertPipelineDoesNotUseAggregation({
     pipeline: [{$match: {x: {$gte: 20}}}, {$skip: 1}],
+    pipelineOptions: {hint: {$natural: 1}},
     expectedStages: ["COLLSCAN", "SKIP"],
     expectedResult: [{_id: 3, x: 30}],
 });

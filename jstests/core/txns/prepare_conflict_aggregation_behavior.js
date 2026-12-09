@@ -52,7 +52,7 @@ testColl.aggregate([
 
 // Make sure that we can see the inserts from the aggregation but not the updates from the
 // prepared transaction.
-assert.eq([{_id: 0}, {_id: 1, b: 1}], outColl.find().toArray());
+assert.eq([{_id: 0}, {_id: 1, b: 1}], outColl.find().sort({_id: 1}).toArray());
 
 assert.commandWorked(session.abortTransaction_forTesting());
 session.startTransaction();
@@ -75,13 +75,13 @@ assert.commandFailedWithCode(
 );
 
 // Make sure that we can't see the update from the aggregation or the prepared transaction.
-assert.eq([{_id: 0}, {_id: 1, b: 1}], outColl.find().toArray());
+assert.eq([{_id: 0}, {_id: 1, b: 1}], outColl.find().sort({_id: 1}).toArray());
 
 assert.commandWorked(PrepareHelpers.commitTransaction(session, prepareTimestamp));
 
 // Make sure that the $merge pipeline works once the transaction is committed.
 testColl.aggregate(pipeline);
-assert.eq([{_id: 0}, {_id: 1, c: 1}], outColl.find().toArray());
+assert.eq([{_id: 0}, {_id: 1, c: 1}], outColl.find().sort({_id: 1}).toArray());
 
 // At the time of this writing, change streams can sometimes adjust the readConcern to
 // 'majority' after receiving the command and thus need to wait for read concern again. When

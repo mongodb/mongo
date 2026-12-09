@@ -42,33 +42,34 @@ function makeExpectedDocs(lowerBound, upperBound, isProject = false) {
     return [expectedDocsGroup, expectedDocsLookup];
 }
 
-function runAndVerifyQuery(coll, pipeline, [expectedDocsGroup, expectedDocsLookup]) {
+function runAndVerifyQuery(coll, pipeline, [expectedDocsGroup, expectedDocsLookup], options = {}) {
     // Run the query and explain.
     pipeline.push({$group: {_id: "$x"}});
-    let res = coll.aggregate(pipeline);
+    let res = coll.aggregate(pipeline, options);
     assert(
         arrayEq(res.toArray(), expectedDocsGroup),
         buildErrorString(res.toArray(), expectedDocsGroup),
     );
-    let explain = assert.commandWorked(coll.explain().aggregate(pipeline));
+    let explain = assert.commandWorked(coll.explain().aggregate(pipeline, options));
     assert.eq(getEngine(explain), "sbe", tojson(explain));
 
     pipeline.pop();
     pipeline.push({$lookup: {from: coll2Name, localField: "y", foreignField: "z", as: "xx"}});
-    res = coll.aggregate(pipeline);
+    res = coll.aggregate(pipeline, options);
     assert(
         arrayEq(res.toArray(), expectedDocsLookup),
         buildErrorString(res.toArray(), expectedDocsLookup),
     );
-    explain = assert.commandWorked(coll.explain().aggregate(pipeline));
+    explain = assert.commandWorked(coll.explain().aggregate(pipeline, options));
     assert.eq(getEngine(explain), "sbe", tojson(explain));
 }
 
 // Runs the query and verifies properties of the result and explain. If 'withIndex' is true, for
 // some queries, we use a distinct scan, which is only in the classic engine.
 function runQueries(coll, withIndex = false) {
-    // $limit queries.
-    runAndVerifyQuery(coll, [{$limit: 5}], makeExpectedDocs(0, 5));
+    // $limit queries. Without a sort, a $limit keeps whichever documents it sees first, so hint
+    // $natural to get the first ones in insertion order.
+    runAndVerifyQuery(coll, [{$limit: 5}], makeExpectedDocs(0, 5), {hint: {$natural: 1}});
 
     // $skip queries.
     runAndVerifyQuery(coll, [{$skip: 5}], makeExpectedDocs(5, 100));

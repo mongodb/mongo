@@ -54,8 +54,11 @@ const inhibitOptimizationStage = {
 };
 
 function runPipelineAndCheckExpectedMetaScoreResult(scorePipeline, expectedResultsPipeline) {
-    let actualResult = coll.aggregate(scorePipeline).toArray();
-    let expectedResult = coll.aggregate(expectedResultsPipeline).toArray();
+    // Both pipelines may $skip and $limit before sorting, so they only keep the same documents if
+    // they see them in the same order.
+    const naturalOrder = {hint: {$natural: 1}};
+    let actualResult = coll.aggregate(scorePipeline, naturalOrder).toArray();
+    let expectedResult = coll.aggregate(expectedResultsPipeline, naturalOrder).toArray();
     assert.eq(actualResult, expectedResult);
 }
 
