@@ -41,8 +41,11 @@ if not gpg:
     print("gpg is required to verify the macnotary client signature but was not found")
     sys.exit(1)
 
-macnotary_service_url_default = "https://dev.macos-notary.build.10gen.cc/api"
-macnotary_service_url = os.getenv("macos_notary_url") or macnotary_service_url_default
+# Defaults to the dev notary service via the Evergreen env block; release projects override it.
+macnotary_service_url = os.getenv("macos_notary_url")
+if not macnotary_service_url:
+    print("macos_notary_url must be set")
+    sys.exit(1)
 print(f"Using macOS notary service: {macnotary_service_url}")
 
 if os.environ["project"] in ["mongodb-mongo-master-nightly", "mongo-release"]:
