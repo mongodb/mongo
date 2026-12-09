@@ -250,7 +250,6 @@ the metric is computed.
 | `queryPlanner.fromPlanCache`                                   | Whether plan came from cache                                                                                                                                                | ANDed across shards (any miss = false)                                                                    |
 | `queryPlanner.planShapeCounters`                               | Counts about the winning plans observed across executions, in three categories: plan shape patterns, counts of specific QuerySolutionNodes, and access path characteristics | Summed from shards via `DataBearingNodeMetrics` (per-counter counts added together)                       |
 | `queryPlanner.planningTimeMicros`                              | Time spent in query planning                                                                                                                                                | Summed from shards and router                                                                             |
-| `queryPlanner.planSelectionStrategy.<strategy>`                | Per-strategy count of the executions whose winning plan that strategy selected, and the planning and execution time of those executions                                     | Recorded on the planning node; if shards diverge, the last reported value is kept                         |
 | **Cost-Based Ranker Metrics** (`queryPlanner.costBasedRanker`) |                                                                                                                                                                             |                                                                                                           |
 | `queryPlanner.costBasedRanker.cardinalityEstimationMethods`    | CE methods used (histogram/sampling/heuristics/mixed/metadata/code/hyperloglog counts)                                                                                      | Summed from shards                                                                                        |
 | `queryPlanner.costBasedRanker.nDocsSampled`                    | Documents sampled for CE                                                                                                                                                    | Summed from shards                                                                                        |
@@ -539,14 +538,6 @@ following way:
             fromMultiPlanner:   {trueCount: 0, falseCount: 0},
             fromPlanCache:      {trueCount: 0, falseCount: 0},
             planningTimeMicros: {sum: 0, max: 0, min: 0, sumOfSquares: 0},
-            planSelectionStrategy: {
-                multiPlanning: {
-                    count:              0,
-                    planningTimeMicros: {sum: 0, max: 0, min: 0, sumOfSquares: 0},
-                    totalExecMicros:    {sum: 0, max: 0, min: 0, sumOfSquares: 0},
-                },
-                costBased: {/* … */}
-            },
             costBasedRanker: {
                 cardinalityEstimationMethods: {/* … */},
                 nDocsSampled:                {sum: 0, max: 0, min: 0, sumOfSquares: 0},
@@ -651,18 +642,6 @@ following way:
   planning request is received to the moment the winning plan is finalized. This metric is expected
   to be positive regardless of whether the plan came from (e.g. multi-planner, cost-based ranker,
   plan cache).
-- `metrics.queryPlanner.planSelectionStrategy`: Breaks the planning and execution time down by the
-  strategy that selected the winning plan, keyed by the same strategy name that
-  `currentOp().planRanker` reports (`multiPlanning`, `costBased`, `singlePlan`, `cachedPlan`,
-  `express`, `joinOptimization`, `joinCachedPlan`). A strategy is present only if it selected the
-  winning plan of at least one execution of this shape. Each entry reports `count`,
-  `planningTimeMicros` and `totalExecMicros`, the latter two as aggregated statistics rather than
-  histograms: a histogram per execution would cost too much on the query path. `count` uses the same
-  unit as `execCount`: one per recorded execution. For a change stream, which records stats on every
-  getMore rather than once per query, it counts batches even though the plan was selected only once.
-  Only a single strategy is kept per recorded execution: the shards of a sharded collection plan
-  independently, so if they diverge the time is attributed to the last strategy reported, and the
-  breakdown is exact per node but approximate for a shape spread across several shards.
 - `metrics.queryPlanner.costBasedRanker.cardinalityEstimationMethods`: Aggregate counts of the
   number of times a source of query plan cost estimate was used (e.g. sampling, heuristics). The
   count will be 0 if the source was not used.

@@ -406,7 +406,7 @@ void OpDebug::report(OperationContext* opCtx,
             break;
     }
 
-    pAttrs->add("planRanker", getPlanSelectionStrategyName(getPlanSelectionStrategy()));
+    pAttrs->add("planRanker", getPlanSelectionStrategyName(planSelectionStrategy));
 
     if (!errInfo.isOK()) {
         pAttrs->add("ok", 0);
@@ -740,7 +740,7 @@ void OpDebug::append(OperationContext* opCtx,
             break;
     }
 
-    b.append("planRanker", getPlanSelectionStrategyName(getPlanSelectionStrategy()));
+    b.append("planRanker", getPlanSelectionStrategyName(planSelectionStrategy));
 
     {
         BSONObjBuilder locks(b.subobjStart("locks"));
@@ -1210,7 +1210,7 @@ std::function<BSONObj(OpDebug::AppendArgs)> OpDebug::appendStaged(OperationConte
     });
 
     addIfNeeded("planRanker", [](auto field, auto args, auto& b) {
-        b.append("planRanker", getPlanSelectionStrategyName(args.op.getPlanSelectionStrategy()));
+        b.append("planRanker", getPlanSelectionStrategyName(args.op.planSelectionStrategy));
     });
 
     addIfNeeded("locks", [](auto field, auto args, auto& b) {
@@ -1422,7 +1422,7 @@ void OpDebug::setPlanSummaryMetrics(PlanSummaryStats&& planSummaryStats) {
     indexesUsed = std::move(planSummaryStats.indexesUsed);
 
     if (planSummaryStats.planSelectionStrategy) {
-        additiveMetrics.planSelectionStrategy = planSummaryStats.planSelectionStrategy;
+        planSelectionStrategy = planSummaryStats.planSelectionStrategy;
     }
 
     usedJoinOptimization = usedJoinOptimization || planSummaryStats.usedJoinOptimization;
@@ -1550,10 +1550,6 @@ CursorMetrics OpDebug::getCursorMetrics(size_t opIndex) const {
     metrics.setKeysDeleted(additiveMetrics.keysDeleted.value_or(0));
 
     metrics.setPlanningTimeMicros(additiveMetrics.planningTime.value_or(Microseconds(0)).count());
-    if (additiveMetrics.planSelectionStrategy) {
-        metrics.setPlanSelectionStrategy(
-            std::string{getPlanSelectionStrategyName(*additiveMetrics.planSelectionStrategy)});
-    }
 
     // Only set non-zero CE method counts for sparser wire protocol.
     CardinalityEstimationMethods ceMethods;
@@ -1804,12 +1800,6 @@ void OpDebug::AdditiveMetrics::add(const AdditiveMetrics& otherMetrics) {
         cardinalityEstimationMethods.getMcvNdv().value_or(0) +
         otherMetrics.cardinalityEstimationMethods.getMcvNdv().value_or(0));
     nDocsSampled = addOptionals(nDocsSampled, otherMetrics.nDocsSampled);
-    // The strategy describes the query's plan, not the batch, so any value observed by any batch
-    // belongs to the query. getMores re-report the plan the originating command selected, and an
-    // operation that did not plan at all reports none and leaves the recorded value in place.
-    if (otherMetrics.planSelectionStrategy) {
-        planSelectionStrategy = otherMetrics.planSelectionStrategy;
-    }
     peakTrackedMemBytes = maxOptionals(peakTrackedMemBytes, otherMetrics.peakTrackedMemBytes);
     clusterPeakTrackedMemBytes =
         maxOptionals(clusterPeakTrackedMemBytes, otherMetrics.clusterPeakTrackedMemBytes);
@@ -1900,12 +1890,6 @@ void OpDebug::AdditiveMetrics::aggregateDataBearingNodeMetrics(
         metrics.cardinalityEstimationMethods.getMcvNdv().value_or(0));
     nDocsSampled = nDocsSampled.value_or(0) + metrics.nDocsSampled;
     planShapeCounts.add(metrics.planShapeCounts);
-    if (metrics.planSelectionStrategy) {
-        // Each shard plans its own copy of a sharded query, so a query that spans shards with
-        // different strategies keeps the last one aggregated. That is an approximation of the
-        // query's ranker, not a correctness invariant; see DataBearingNodeMetrics.
-        planSelectionStrategy = metrics.planSelectionStrategy;
-    }
     clusterPeakTrackedMemBytes =
         clusterPeakTrackedMemBytes.value_or(0) + metrics.clusterPeakTrackedMemBytes;
 }
@@ -1918,13 +1902,6 @@ void OpDebug::AdditiveMetrics::aggregateDataBearingNodeMetrics(
 }
 
 void OpDebug::AdditiveMetrics::aggregateCursorMetrics(const CursorMetrics& metrics) {
-    // 'planSelectionStrategy' travels as a name so a shard running a newer version can add a
-    // strategy without the router having to know it; an unknown name is simply not attributed.
-    boost::optional<PlanSelectionStrategy> planSelectionStrategy;
-    if (const auto& strategyName = metrics.getPlanSelectionStrategy(); strategyName) {
-        planSelectionStrategy = parsePlanSelectionStrategy(*strategyName);
-    }
-
     aggregateDataBearingNodeMetrics(query_stats::DataBearingNodeMetrics{
         .keysExamined = static_cast<uint64_t>(metrics.getKeysExamined()),
         .docsExamined = static_cast<uint64_t>(metrics.getDocsExamined()),
@@ -1965,7 +1942,6 @@ void OpDebug::AdditiveMetrics::aggregateCursorMetrics(const CursorMetrics& metri
         .nDocsSampled = static_cast<uint64_t>(metrics.getNDocsSampled()),
         .planShapeCounts =
             metrics.getPlanShapeCounts().value_or(plan_shape_counters::PlanShapeCounts{}),
-        .planSelectionStrategy = planSelectionStrategy,
         .clusterPeakTrackedMemBytes =
             static_cast<uint64_t>(metrics.getClusterPeakTrackedMemBytes())});
 }

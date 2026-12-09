@@ -4,14 +4,11 @@
 #pragma once
 
 #include "mongo/db/query/client_cursor/cursor_response_gen.h"
-#include "mongo/db/query/plan_ranking/plan_selection_strategy.h"
 #include "mongo/db/query/query_stats/plan_shape_counters/plan_shape_counts.h"
 #include "mongo/util/modules.h"
 
 #include <cstdint>
 #include <utility>
-
-#include <boost/optional/optional.hpp>
 
 namespace mongo::query_stats {
 
@@ -99,11 +96,6 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
     uint64_t nDocsSampled{0};
     plan_shape_counters::PlanShapeCounts planShapeCounts;
 
-    // The strategy that selected the winning plan, when the shard reported one. Shards of a
-    // sharded collection plan independently, so when they disagree the last one aggregated wins:
-    // the rollup keeps one strategy per query rather than a per-shard breakdown.
-    boost::optional<PlanSelectionStrategy> planSelectionStrategy;
-
     uint64_t clusterPeakTrackedMemBytes{0};
 
     /**
@@ -175,14 +167,6 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
             other.cardinalityEstimationMethods.getMcvNdv().value_or(0));
         nDocsSampled += other.nDocsSampled;
         planShapeCounts.add(other.planShapeCounts);
-        // Each shard of a sharded query plans its own copy of the query, so shards may report
-        // different strategies. This rollup keeps a single strategy rather than a per-shard
-        // breakdown: the last strategy aggregated wins, and a shard that did not plan reports
-        // none and leaves the value in place. The result is an approximation of the ranker for
-        // the query as a whole, not a guarantee that all shards used that strategy.
-        if (other.planSelectionStrategy) {
-            planSelectionStrategy = other.planSelectionStrategy;
-        }
         clusterPeakTrackedMemBytes += other.clusterPeakTrackedMemBytes;
     }
 
@@ -259,11 +243,6 @@ struct [[MONGO_MOD_PUBLIC]] DataBearingNodeMetrics {
         nDocsSampled += metrics.getNDocsSampled();
         if (const auto& psc = metrics.getPlanShapeCounts()) {
             planShapeCounts.add(*psc);
-        }
-        if (const auto& strategy = metrics.getPlanSelectionStrategy(); strategy) {
-            if (auto parsed = parsePlanSelectionStrategy(*strategy); parsed) {
-                planSelectionStrategy = parsed;
-            }
         }
         clusterPeakTrackedMemBytes += metrics.getClusterPeakTrackedMemBytes();
     }

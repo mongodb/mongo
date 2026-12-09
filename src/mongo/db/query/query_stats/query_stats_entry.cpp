@@ -142,20 +142,6 @@ void CostBasedRankerEntry::toBSON(BSONObjBuilder& queryStatsBuilder,
     queryStatsBuilder.append("costBasedRanker", cbrBuilder.obj());
 }
 
-void PlanSelectionStrategyEntry::aggregate(int64_t planningMicros, uint64_t execMicros) {
-    ++count;
-    planningTimeMicros.aggregate(planningMicros);
-    totalExecMicros.aggregate(execMicros);
-}
-
-void PlanSelectionStrategyEntry::appendTo(BSONObjBuilder& builder,
-                                          std::string_view fieldName) const {
-    BSONObjBuilder strategyBuilder{builder.subobjStart(fieldName)};
-    strategyBuilder.append("count", static_cast<long long>(count));
-    planningTimeMicros.appendTo(strategyBuilder, "planningTimeMicros");
-    totalExecMicros.appendTo(strategyBuilder, "totalExecMicros");
-}
-
 void QueryPlannerEntry::toBSON(BSONObjBuilder& queryStatsBuilder,
                                bool buildAsSubsection,
                                bool includeCBRMetrics,
@@ -177,24 +163,6 @@ void QueryPlannerEntry::toBSON(BSONObjBuilder& queryStatsBuilder,
     if (includeCBRMetrics) {
         planningTimeMicros.appendTo(*builder, "planningTimeMicros");
         costBasedRankerStats.toBSON(*builder, includeQErrorHistogram);
-
-        // Only strategies that selected a plan at least once are reported, so the section is
-        // absent for shapes that never planned (e.g. inserts) and does not grow with strategies
-        // this deployment never uses.
-        BSONObjBuilder strategiesBuilder{};
-        bool hasStrategy = false;
-        for (size_t i = 0; i < planSelectionStrategies.size(); ++i) {
-            const auto& strategyStats = planSelectionStrategies[i];
-            if (strategyStats.count == 0) {
-                continue;
-            }
-            strategyStats.appendTo(strategiesBuilder,
-                                   toStringData(static_cast<PlanSelectionStrategy>(i)));
-            hasStrategy = true;
-        }
-        if (hasStrategy) {
-            builder->append("planSelectionStrategy", strategiesBuilder.obj());
-        }
     }
 
     if (buildAsSubsection) {

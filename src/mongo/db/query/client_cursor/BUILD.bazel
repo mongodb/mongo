@@ -25,7 +25,6 @@ mongo_cc_library(
         "//src/mongo/db/memory_tracking:query_memory_load_shedding",
         "//src/mongo/db/query:query_latency_accumulator",
         "//src/mongo/db/query:query_lifespan",
-        "//src/mongo/db/query/plan_ranking:plan_selection_strategy",
         "//src/mongo/db/query/query_stats:q_error_histogram",
         "//src/mongo/db/repl:optime",
         "//src/mongo/db/repl:storage_interface",
