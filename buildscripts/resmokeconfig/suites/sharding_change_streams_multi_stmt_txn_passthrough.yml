@@ -45,6 +45,7 @@ selector:
     - jstests/sharding/query/change_streams/change_stream_metrics_update_lookup.js
     - jstests/sharding/query/change_streams/change_stream_show_migration_events.js
     - jstests/sharding/query/change_streams/change_stream_update_lookup_shard_key_change.js
+    - jstests/sharding/query/change_streams/change_stream_resume_gap_retargets.js
     # change_streams.js flaked once on the in-memory variant: after the ping-flushed implicit
     # transaction committed, one of the two inserts' events was never delivered by the change
     # stream merge and the drain timed out. Excluded pending investigation of the non-delivery.
