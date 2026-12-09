@@ -37,9 +37,7 @@ enum class Builtin : uint16_t {
     dateToString,
     dateFromString,
     dateFromStringNoThrow,
-    dropFields,
     newArray,  // create a new array from the top 'arity' values on the stack
-    keepFields,
     newArrayFromRange,
     newObj,      // create a new object from 'arity' alternating field names and values on the stack
     newBsonObj,  // same as 'newObj', except it creates a BSON object
@@ -127,9 +125,8 @@ enum class Builtin : uint16_t {
     concatArraysCapped,  // Agg function to add the elements of an array to an accumulator array,
                          // fails when the array reaches specified size.
 
-    // Agg functions to compute the set union of two arrays (no size cap).
+    // Agg function to compute the set union of two arrays (no size cap).
     aggSetUnion,
-    aggCollSetUnion,
     // Agg functions to compute the set union of two arrays (with a size cap).
     aggSetUnionCapped,
     aggCollSetUnionCapped,
@@ -196,7 +193,6 @@ enum class Builtin : uint16_t {
     hasNullBytes,
     getRegexPattern,
     getRegexFlags,
-    hash,
     ftsMatch,
     generateSortKey,
     generateCheapSortKey,

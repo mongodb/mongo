@@ -41,12 +41,8 @@ std::string builtinToString(Builtin b) {
             return "dateFromString";
         case Builtin::dateFromStringNoThrow:
             return "dateFromStringNoThrow";
-        case Builtin::dropFields:
-            return "dropFields";
         case Builtin::newArray:
             return "newArray";
-        case Builtin::keepFields:
-            return "keepFields";
         case Builtin::newArrayFromRange:
             return "newArrayFromRange";
         case Builtin::newObj:
@@ -163,8 +159,6 @@ std::string builtinToString(Builtin b) {
             return "concatArraysCapped";
         case Builtin::aggSetUnion:
             return "aggSetUnion";
-        case Builtin::aggCollSetUnion:
-            return "aggCollSetUnion";
         case Builtin::aggSetUnionCapped:
             return "aggSetUnionCapped";
         case Builtin::aggCollSetUnionCapped:
@@ -287,8 +281,6 @@ std::string builtinToString(Builtin b) {
             return "getRegexPattern";
         case Builtin::getRegexFlags:
             return "getRegexFlags";
-        case Builtin::hash:
-            return "hash";
         case Builtin::ftsMatch:
             return "ftsMatch";
         case Builtin::generateSortKey:
@@ -539,12 +531,8 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::dispatchBuiltin(
             return builtinRegexMatch(arity).releaseToRaw();
         case Builtin::replaceOne:
             return builtinReplaceOne(arity).releaseToRaw();
-        case Builtin::dropFields:
-            return builtinDropFields(arity).releaseToRaw();
         case Builtin::newArray:
             return builtinNewArray(arity).releaseToRaw();
-        case Builtin::keepFields:
-            return builtinKeepFields(arity).releaseToRaw();
         case Builtin::newArrayFromRange:
             return builtinNewArrayFromRange(arity).releaseToRaw();
         case Builtin::newObj:
@@ -691,8 +679,6 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::dispatchBuiltin(
             return builtinConcatArraysCapped(arity).releaseToRaw();
         case Builtin::aggSetUnion:
             return builtinAggSetUnion(arity).releaseToRaw();
-        case Builtin::aggCollSetUnion:
-            return builtinAggCollSetUnion(arity).releaseToRaw();
         case Builtin::aggSetUnionCapped:
             return builtinAggSetUnionCapped(arity).releaseToRaw();
         case Builtin::aggCollSetUnionCapped:
@@ -775,8 +761,6 @@ FastTuple<bool, value::TypeTags, value::Value> ByteCode::dispatchBuiltin(
             return builtinGetRegexPattern(arity).releaseToRaw();
         case Builtin::getRegexFlags:
             return builtinGetRegexFlags(arity).releaseToRaw();
-        case Builtin::hash:
-            return builtinHash(arity).releaseToRaw();
         case Builtin::ftsMatch:
             return builtinFtsMatch(arity).releaseToRaw();
         case Builtin::generateSortKey:

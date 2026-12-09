@@ -79,7 +79,6 @@ int Instruction::stackOffset[Instruction::Tags::lastInstruction] = {
     -1,  // sub
     -1,  // mul
     -1,  // div
-    -1,  // idiv
     -1,  // mod
     0,   // negate
     0,   // numConvert
@@ -137,11 +136,9 @@ int Instruction::stackOffset[Instruction::Tags::lastInstruction] = {
     0,  // isDate
     0,  // isNaN
     0,  // isInfinity
-    0,  // isRecordId
     0,  // isMinKey
     0,  // isMaxKey
     0,  // isTimestamp
-    0,  // isKeyString
     0,  // mqlComparisonRank
     0,  // typeMatchImm
 
@@ -268,7 +265,6 @@ void ByteCode::runInternal(const CodeFragment* code,
                                         &&do_sub,
                                         &&do_mul,
                                         &&do_div,
-                                        &&do_idiv,
                                         &&do_mod,
                                         &&do_negate,
                                         &&do_numConvert,
@@ -327,11 +323,9 @@ void ByteCode::runInternal(const CodeFragment* code,
                                         &&do_isDate,
                                         &&do_isNaN,
                                         &&do_isInfinity,
-                                        &&do_isRecordId,
                                         &&do_isMinKey,
                                         &&do_isMaxKey,
                                         &&do_isTimestamp,
-                                        &&do_isKeyString,
                                         &&do_mqlComparisonRank,
                                         &&do_typeMatchImm,
 
@@ -559,18 +553,6 @@ void ByteCode::runInternal(const CodeFragment* code,
         auto lhs = getMaybeOwnedFromStack(offsetLhs, popLhs);
 
         auto [owned, tag, val] = genericDiv(lhs.view(), rhs.view()).releaseToRaw();
-
-        pushStack(owned, tag, val);
-    }
-    DISPATCH();
-    INSTRUCTION(idiv) {
-        auto [popLhs, moveFromLhs, offsetLhs] = Instruction::Parameter::decodeParam(pcPointer);
-        auto [popRhs, moveFromRhs, offsetRhs] = Instruction::Parameter::decodeParam(pcPointer);
-
-        auto rhs = getMaybeOwnedFromStack(offsetRhs, popRhs);
-        auto lhs = getMaybeOwnedFromStack(offsetLhs, popLhs);
-
-        auto [owned, tag, val] = genericIDiv(lhs.view(), rhs.view()).releaseToRaw();
 
         pushStack(owned, tag, val);
     }
@@ -1239,10 +1221,6 @@ void ByteCode::runInternal(const CodeFragment* code,
         }
     }
     DISPATCH();
-    INSTRUCTION(isRecordId) {
-        runTagCheck(pcPointer, value::isRecordId);
-    }
-    DISPATCH();
     INSTRUCTION(isMinKey) {
         runTagCheck(pcPointer, value::TypeTags::MinKey);
     }
@@ -1253,10 +1231,6 @@ void ByteCode::runInternal(const CodeFragment* code,
     DISPATCH();
     INSTRUCTION(isTimestamp) {
         runTagCheck(pcPointer, value::TypeTags::Timestamp);
-    }
-    DISPATCH();
-    INSTRUCTION(isKeyString) {
-        runTagCheck(pcPointer, value::TypeTags::keyString);
     }
     DISPATCH();
     INSTRUCTION(mqlComparisonRank) {
@@ -1508,8 +1482,6 @@ const char* Instruction::toString() const {
             return "mul";
         case div:
             return "div";
-        case idiv:
-            return "idiv";
         case mod:
             return "mod";
         case negate:
@@ -1610,16 +1582,12 @@ const char* Instruction::toString() const {
             return "isNaN";
         case isInfinity:
             return "isInfinity";
-        case isRecordId:
-            return "isRecordId";
         case isMinKey:
             return "isMinKey";
         case isMaxKey:
             return "isMaxKey";
         case isTimestamp:
             return "isTimestamp";
-        case isKeyString:
-            return "isKeyString";
         case mqlComparisonRank:
             return "mqlComparisonRank";
         case typeMatchImm:

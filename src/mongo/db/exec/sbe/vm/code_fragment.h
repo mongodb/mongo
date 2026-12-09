@@ -61,7 +61,6 @@ public:
     void appendSub(Instruction::Parameter lhs, Instruction::Parameter rhs);
     void appendMul(Instruction::Parameter lhs, Instruction::Parameter rhs);
     void appendDiv(Instruction::Parameter lhs, Instruction::Parameter rhs);
-    void appendIDiv(Instruction::Parameter lhs, Instruction::Parameter rhs);
     void appendMod(Instruction::Parameter lhs, Instruction::Parameter rhs);
     void appendNegate(Instruction::Parameter input);
     void appendNot(Instruction::Parameter input);
@@ -136,11 +135,9 @@ public:
     void appendIsDate(Instruction::Parameter input);
     void appendIsNaN(Instruction::Parameter input);
     void appendIsInfinity(Instruction::Parameter input);
-    void appendIsRecordId(Instruction::Parameter input);
     void appendIsMinKey(Instruction::Parameter input);
     void appendIsMaxKey(Instruction::Parameter input);
     void appendIsTimestamp(Instruction::Parameter input);
-    void appendIsKeyString(Instruction::Parameter input);
     void appendMqlComparisonRank(Instruction::Parameter input);
     void appendTypeMatch(Instruction::Parameter input, uint32_t mask);
     void appendFunction(Builtin f, ArityType arity);

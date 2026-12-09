@@ -173,7 +173,6 @@ public:
                 case Instruction::sub:
                 case Instruction::mul:
                 case Instruction::div:
-                case Instruction::idiv:
                 case Instruction::mod:
                 case Instruction::less:
                 case Instruction::lessEq:
@@ -213,7 +212,6 @@ public:
                 case Instruction::isDate:
                 case Instruction::isNaN:
                 case Instruction::isInfinity:
-                case Instruction::isRecordId:
                 case Instruction::isMinKey:
                 case Instruction::isMaxKey:
                 case Instruction::mqlComparisonRank:

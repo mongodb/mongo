@@ -9,15 +9,6 @@ namespace mongo {
 namespace sbe {
 namespace vm {
 using namespace std::literals::string_view_literals;
-value::TagValueMaybeOwned ByteCode::builtinHash(ArityType arity) {
-    auto hashVal = value::hashInit();
-    for (ArityType idx = 0; idx < arity; ++idx) {
-        auto kv = viewFromStack(idx);
-        hashVal = value::hashCombine(hashVal, value::hashValue(kv.tag, kv.value));
-    }
-
-    return {false, value::TypeTags::NumberInt64, value::bitcastFrom<decltype(hashVal)>(hashVal)};
-}
 
 value::TagValueMaybeOwned ByteCode::builtinShardHash(ArityType arity) {
     tassert(11080027, "Unexpected arity value", arity == 1);

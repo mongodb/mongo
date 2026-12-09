@@ -546,57 +546,6 @@ value::TagValueMaybeOwned ByteCode::genericDiv(value::TagValueView lhs, value::T
     return value::TagValueMaybeOwned::nothing();
 }
 
-value::TagValueMaybeOwned ByteCode::genericIDiv(value::TagValueView lhs, value::TagValueView rhs) {
-    auto assertNonZero = [](bool nonZero) {
-        uassert(4848402, "can't $divide by zero", nonZero);
-    };
-
-    if (value::isNumber(lhs.tag) && value::isNumber(rhs.tag)) {
-        switch (getWidestNumericalType(lhs.tag, rhs.tag)) {
-            case value::TypeTags::NumberInt32: {
-                assertNonZero(numericCast<int32_t>(rhs.tag, rhs.value) != 0);
-                auto result = numericCast<int32_t>(lhs.tag, lhs.value) /
-                    numericCast<int32_t>(rhs.tag, rhs.value);
-                return value::TagValueMaybeOwned::numberInt32(result);
-            }
-            case value::TypeTags::NumberInt64: {
-                assertNonZero(numericCast<int64_t>(rhs.tag, rhs.value) != 0);
-                auto result = numericCast<int64_t>(lhs.tag, lhs.value) /
-                    numericCast<int64_t>(rhs.tag, rhs.value);
-                return value::TagValueMaybeOwned::numberInt64(result);
-            }
-            case value::TypeTags::NumberDouble: {
-                auto lhsInt = representAs<int64_t>(numericCast<double>(lhs.tag, lhs.value));
-                auto rhsInt = representAs<int64_t>(numericCast<double>(rhs.tag, rhs.value));
-
-                if (!lhsInt || !rhsInt) {
-                    return value::TagValueMaybeOwned::nothing();
-                }
-                assertNonZero(*rhsInt != 0);
-                auto result = *lhsInt / *rhsInt;
-
-                return value::TagValueMaybeOwned::numberInt64(result);
-            }
-            case value::TypeTags::NumberDecimal: {
-                auto lhsInt = representAs<int64_t>(numericCast<Decimal128>(lhs.tag, lhs.value));
-                auto rhsInt = representAs<int64_t>(numericCast<Decimal128>(rhs.tag, rhs.value));
-
-                if (!lhsInt || !rhsInt) {
-                    return value::TagValueMaybeOwned::nothing();
-                }
-                assertNonZero(*rhsInt != 0);
-                auto result = *lhsInt / *rhsInt;
-
-                return value::TagValueMaybeOwned::numberInt64(result);
-            }
-            default:
-                MONGO_UNREACHABLE_TASSERT(11122928);
-        }
-    }
-
-    return value::TagValueMaybeOwned::nothing();
-}
-
 value::TagValueMaybeOwned ByteCode::genericMod(value::TagValueView lhs, value::TagValueView rhs) {
     auto assertNonZero = [](bool nonZero) {
         uassert(4848403, "can't $mod by zero", nonZero);

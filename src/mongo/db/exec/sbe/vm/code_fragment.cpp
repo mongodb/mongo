@@ -480,10 +480,6 @@ void CodeFragment::appendDiv(Instruction::Parameter lhs, Instruction::Parameter 
     appendSimpleInstruction(Instruction::div, lhs, rhs);
 }
 
-void CodeFragment::appendIDiv(Instruction::Parameter lhs, Instruction::Parameter rhs) {
-    appendSimpleInstruction(Instruction::idiv, lhs, rhs);
-}
-
 void CodeFragment::appendMod(Instruction::Parameter lhs, Instruction::Parameter rhs) {
     appendSimpleInstruction(Instruction::mod, lhs, rhs);
 }
@@ -716,10 +712,6 @@ void CodeFragment::appendIsInfinity(Instruction::Parameter input) {
     appendSimpleInstruction(Instruction::isInfinity, input);
 }
 
-void CodeFragment::appendIsRecordId(Instruction::Parameter input) {
-    appendSimpleInstruction(Instruction::isRecordId, input);
-}
-
 void CodeFragment::appendIsMinKey(Instruction::Parameter input) {
     appendSimpleInstruction(Instruction::isMinKey, input);
 }
@@ -734,10 +726,6 @@ void CodeFragment::appendMqlComparisonRank(Instruction::Parameter input) {
 
 void CodeFragment::appendIsTimestamp(Instruction::Parameter input) {
     appendSimpleInstruction(Instruction::isTimestamp, input);
-}
-
-void CodeFragment::appendIsKeyString(Instruction::Parameter input) {
-    appendSimpleInstruction(Instruction::isKeyString, input);
 }
 
 void CodeFragment::appendTraverseP() {

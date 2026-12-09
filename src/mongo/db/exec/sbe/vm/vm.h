@@ -350,7 +350,6 @@ private:
     void runTagCheck(const uint8_t*& pcPointer, T&& predicate);
     void runTagCheck(const uint8_t*& pcPointer, value::TypeTags tagRhs);
 
-    value::TagValueMaybeOwned genericIDiv(value::TagValueView lhs, value::TagValueView rhs);
     value::TagValueMaybeOwned genericMod(value::TagValueView lhs, value::TagValueView rhs);
     value::TagValueMaybeOwned genericAbs(value::TagValueView operand);
     value::TagValueMaybeOwned genericCeil(value::TagValueView operand);
@@ -556,9 +555,7 @@ private:
     value::TagValueMaybeOwned builtinDayOfMonth(ArityType arity);
     value::TagValueMaybeOwned builtinDayOfWeek(ArityType arity);
     value::TagValueMaybeOwned builtinRegexMatch(ArityType arity);
-    value::TagValueMaybeOwned builtinKeepFields(ArityType arity);
     value::TagValueMaybeOwned builtinReplaceOne(ArityType arity);
-    value::TagValueMaybeOwned builtinDropFields(ArityType arity);
     value::TagValueMaybeOwned builtinNewArray(ArityType arity);
     value::TagValueMaybeOwned builtinNewArrayFromRange(ArityType arity);
     value::TagValueMaybeOwned builtinNewObj(ArityType arity);
@@ -699,7 +696,6 @@ private:
     value::TagValueMaybeOwned builtinAggConcatArraysCapped(ArityType arity);
     value::TagValueMaybeOwned builtinConcatArraysCapped(ArityType arity);
     value::TagValueMaybeOwned builtinAggSetUnion(ArityType arity);
-    value::TagValueMaybeOwned builtinAggCollSetUnion(ArityType arity);
     value::TagValueMaybeOwned builtinAggSetUnionCapped(ArityType arity);
     value::TagValueMaybeOwned builtinAggCollSetUnionCapped(ArityType arity);
     value::TagValueMaybeOwned builtinIsMember(ArityType arity, Interruptible* interruptible);
@@ -741,7 +737,6 @@ private:
     value::TagValueMaybeOwned builtinHasNullBytes(ArityType arity);
     value::TagValueMaybeOwned builtinGetRegexPattern(ArityType arity);
     value::TagValueMaybeOwned builtinGetRegexFlags(ArityType arity);
-    value::TagValueMaybeOwned builtinHash(ArityType arity);
     value::TagValueMaybeOwned builtinFtsMatch(ArityType arity);
     std::pair<SortSpec*, CollatorInterface*> generateSortKeyHelper(ArityType arity);
     value::TagValueMaybeOwned builtinGenerateSortKey(ArityType arity);
