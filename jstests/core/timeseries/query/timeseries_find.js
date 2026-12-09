@@ -15,7 +15,7 @@
  * ]
  */
 
-import {FixtureHelpers} from "jstests/libs/fixture_helpers.js";
+import {getAggPlanStages, getQueryPlanners} from "jstests/libs/query/analyze_plan.js";
 
 const timeFieldName = "time";
 
@@ -43,34 +43,24 @@ function runTest(docs, query, results) {
     // Sneak in some basic coverage of the count() command.
     assert.eq(results.length, tsColl.count(query));
 
-    // Ensure $type operator was not used.
+    // Ensure the $type operator was not used in the rewritten bucket-level predicate (pushed down
+    // into each node's query planner) or in the $_internalUnpackBucket stages. The explain helpers
+    // handle every explain format (unsharded, single shard, multiple shards).
     const explain = tsColl.explain().aggregate(pipeline);
+    const queryPlanners = getQueryPlanners(explain);
+    assert.gt(queryPlanners.length, 0, "No query planner found in explain", {explain});
+    const unpackStages = getAggPlanStages(explain, "$_internalUnpackBucket");
+    // Recursively walks objects and arrays (for arrays, Object.values() yields the elements).
     const noTypeExpression = (obj) => {
         if (typeof obj === "object" && obj != null) {
-            assert(!Object.keys(obj).includes("$type"));
-            for (const [k, v] of Object.entries(obj)) noTypeExpression(v);
-        } else if (Array.isArray(obj)) {
-            for (const member of obj) {
-                noTypeExpression(obj);
+            assert(!Object.keys(obj).includes("$type"), "Unexpected $type in explain", {explain});
+            for (const v of Object.values(obj)) {
+                noTypeExpression(v);
             }
         }
     };
-    if (Array.isArray(explain.stages)) {
-        noTypeExpression(explain.stages);
-    } else {
-        if (explain.splitPipeline) {
-            assert(Array.isArray(explain.splitPipeline), explain);
-            noTypeExpression(explain.splitPipeline);
-        } else if (explain.stages) {
-            assert(Array.isArray(explain.stages), explain);
-            noTypeExpression(explain.stages);
-        } else {
-            const firstShardName = Object.getOwnPropertyNames(explain.shards)[0];
-            const firstShard = explain.shards[firstShardName];
-            assert(Array.isArray(firstShard.stages));
-            noTypeExpression(firstShard.stages);
-        }
-    }
+    noTypeExpression(queryPlanners);
+    noTypeExpression(unpackStages);
 }
 
 // 'a.b' is missing in the bounds even though it appears in the events.
