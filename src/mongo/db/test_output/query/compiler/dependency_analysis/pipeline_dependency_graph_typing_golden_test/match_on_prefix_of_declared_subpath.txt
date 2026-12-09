@@ -28,12 +28,12 @@ input: {
 }
 output:
   after $set:0
-    x: any
+    x: object(S)|array(S)
     x.y: any
   after $match:1
-    x: number|array(S)
-    x.y: missing|array(S)
+    x: array(S)
+    x.y: array(S)
   end of pipeline
-    x: number
-    x.y: missing
+    x: never
+    x.y: never
 

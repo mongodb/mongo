@@ -5,6 +5,7 @@
 #include "mongo/db/query/compiler/dependency_analysis/pipeline_dependency_graph.h"
 #include "mongo/db/query/compiler/dependency_analysis/pipeline_dependency_graph_test_util.h"
 #include "mongo/unittest/golden_test.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 
 #include <sstream>
@@ -27,6 +28,7 @@ public:
         : _cfg{"src/mongo/db/test_output/query/compiler/dependency_analysis"} {}
 
     void runVariation(TestCase testCase) {
+        unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", true};
         auto pipeline = parsePipeline(testCase.pipeline);
         DependencyGraph graph(pipeline->getSources(), pipeline->getContext()->getNamespaceString());
 

@@ -4265,6 +4265,32 @@ TEST_F(PipelineDependencyGraphTest, GetBaseDocumentFieldAliasSubPipelineProjecti
     });
 }
 
+/**
+ * Verify that the type APIs carry the arrayness inferences available without type inference, but
+ * nothing more, when the feature flag is disabled.
+ */
+TEST_F(PipelineDependencyGraphTest, GetTypeWhenTypeInferenceFeatureFlagIsOff) {
+    unittest::ServerParameterGuard flagGuard{"featureFlagQueryTypeInference", false};
+    setPipeline(R"([
+        {$set: {a: 1, b: "$c"}},
+        {$match: {c: {$not: {$type: 'array'}}}}
+    ])");
+
+    runTest([&] {
+        ASSERT_FALSE(graph->canPathBeArray(nullptr, "a"));
+        ASSERT_EQ(graph->getType_forTest(nullptr, "a").toDebugString(), "~array");
+        ASSERT_EQ(graph->getPathType(nullptr, "a").toDebugString(), "~array");
+
+        ASSERT_TRUE(graph->canPathBeArray(nullptr, "b"));
+        ASSERT_EQ(graph->getType_forTest(nullptr, "b").toDebugString(), "any");
+        ASSERT_EQ(graph->getPathType(nullptr, "b").toDebugString(), "any");
+
+        ASSERT_TRUE(graph->canPathBeArray(nullptr, "c"));
+        ASSERT_EQ(graph->getType_forTest(nullptr, "c").toDebugString(), "any");
+        ASSERT_EQ(graph->getPathType(nullptr, "c").toDebugString(), "any");
+    });
+}
+
 TEST_F(PipelineDependencyGraphTest, GetTypeAfterUnionWith) {
     setPipeline(R"([
         {$match: {x: {$not: {$type: 'array'}}}},
@@ -5461,6 +5487,7 @@ TEST_F(PipelineDependencyGraphTest, GetTypeHasDebugLogging) {
 
     ASSERT_TRUE(graph->canPathBeArray(nullptr, "x"));
     ASSERT_EQ(graph->getType_forTest(nullptr, "x").toDebugString(), "number|array(S)");
+    ASSERT_EQ(graph->getPathType(nullptr, "x").toDebugString(), "any");
 
     // Check that all of the logging statements ran.
     ASSERT_TRUE(logCapture.countBSONContainingSubset(BSON("id" << 13907001)));
@@ -5469,6 +5496,7 @@ TEST_F(PipelineDependencyGraphTest, GetTypeHasDebugLogging) {
     ASSERT_TRUE(logCapture.countBSONContainingSubset(BSON("id" << 13907004)));
     ASSERT_TRUE(logCapture.countBSONContainingSubset(BSON("id" << 13907005)));
     ASSERT_TRUE(logCapture.countBSONContainingSubset(BSON("id" << 13907006)));
+    ASSERT_TRUE(logCapture.countBSONContainingSubset(BSON("id" << 14053701)));
 }
 
 TEST_F(PipelineDependencyGraphTest, GetTypeOfUnknownSubfieldOfProjectedThenDottedSetField) {

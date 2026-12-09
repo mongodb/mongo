@@ -25,5 +25,5 @@ output:
   after $match:0
     x: ~array
   end of pipeline
-    x: any
+    x: object(S)
 

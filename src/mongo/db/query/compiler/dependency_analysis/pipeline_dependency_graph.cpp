@@ -842,8 +842,25 @@ public:
         return type;
     }
 
+    /**
+     * Fallback when the type inference feature flag is disabled.
+     * By returning a non-array type, we ensure that we do not break callers which may have migrated
+     * to the Type-based API, but only care about arrayness, which we can report without type
+     * inference.
+     */
+    Type getTypeFallback(PathMatch match) const {
+        if (!canPathBeArray(match)) {
+            return complementOf(Type::anyArray());
+        }
+        return Type::any();
+    }
+
+    /// Evaluates the type as if by ExpressionFieldPath. Used for testing.
     Type getType(const DocumentSource* ds, PathView path) const {
         const auto match = lookupPath(ds, path);
+        if (!feature_flags::gFeatureFlagQueryTypeInference.checkEnabled()) {
+            return getTypeFallback(match);
+        }
         if constexpr (kDebugBuild) {
             verifyTypeAndArraynessConsistency(match);
         }
@@ -851,20 +868,34 @@ public:
     }
 
     Type getPathType(const DocumentSource* ds, PathView path) const {
+        const auto match = lookupPath(ds, path);
+        if (!feature_flags::gFeatureFlagQueryTypeInference.checkEnabled()) {
+            return getTypeFallback(match);
+        }
+        if constexpr (kDebugBuild) {
+            verifyTypeAndArraynessConsistency(match);
+        }
+        return getPathType(match);
+    }
+
+    Type getPathType(const PathMatch& pathMatch, bool arraynessOnly = false) const {
         // Empty path components (e.g. "a..b") are not supported in ExpressionFieldPath.
         // They are supported in match expressions but we need to return a type that's correct under
         // all path semantics.
-        if (!isValidFieldPath(path)) {
+        if (!isValidFieldPath(pathMatch.path)) {
             return Type::any();
         }
-        return getPathType(lookupPath(ds, path));
-    }
-
-    Type getPathType(const PathMatch& pathMatch) const {
-        Type docType = getDocumentType(pathMatch, false /*arraynessOnly*/);
-        Type type = ts::getPathType(docType, pathMatch.path);
-        type.clearFields();
-        return type;
+        Type docType = getDocumentType(pathMatch, arraynessOnly);
+        Type pathType = ts::getPathType(docType, pathMatch.path);
+        pathType.clearFields();
+        LOGV2_DEBUG(13907001,
+                    5,
+                    "Returning type for path",
+                    "ns"_attr = _mainNss,
+                    "path"_attr = pathMatch.path.fullPath(),
+                    "origin"_attr = formatPathOrigin(pathMatch),
+                    "pathType"_attr = pathType.toDebugString());
+        return pathType;
     }
 
     /**
@@ -1238,7 +1269,7 @@ private:
         }
         // The consistency check should not update metrics.
         const auto savedMetrics = *_metrics;
-        const auto pathType = getType(match);
+        const auto pathType = getPathType(match);
         const bool canBeArray = canPathBeArray(match);
         *_metrics = savedMetrics;
         const bool typeCanBeArray = pathType.hasType(BSONType::array);
@@ -1262,7 +1293,7 @@ private:
             if (!feature_flags::gFeatureFlagQueryTypeInference.checkEnabled()) {
                 return true;
             }
-            return getType(match, true /*arraynessOnly*/).hasType(BSONType::array);
+            return getPathType(match, true /*arraynessOnly*/).hasType(BSONType::array);
         }();
         LOGV2_DEBUG(13907002,
                     5,
@@ -1327,11 +1358,12 @@ private:
         MONGO_UNREACHABLE_TASSERT(12266805);
     }
 
+    /// Evaluates the type as if by ExpressionFieldPath. Used for testing.
     Type getType(const PathMatch& pathMatch, bool arraynessOnly = false) const {
         // We first infer type of the whole top-level document containing the path and then resolve
         // the type of the requested path against the result.
         auto pathType = resolvePathType(getDocumentType(pathMatch, arraynessOnly), pathMatch.path);
-        LOGV2_DEBUG(13907001,
+        LOGV2_DEBUG(14053701,
                     5,
                     "Returning type for path",
                     "ns"_attr = _mainNss,
