@@ -2940,8 +2940,6 @@ std::string_view InitialSyncer::phaseToString(Phase phase) {
     switch (phase) {
         case Phase::kNotStarted:
             return "notStarted"sv;
-        case Phase::kUntracked:
-            return "untracked"sv;
         case Phase::kInitializing:
             return "initializing"sv;
         case Phase::kSelectingSyncSource:

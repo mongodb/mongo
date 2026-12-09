@@ -130,7 +130,6 @@ public:
      */
     enum class Phase {
         kNotStarted,
-        kUntracked,  // Used by non-logical sync implementations that do not track phases.
         kInitializing,
         kSelectingSyncSource,
         kPreparingStorage,
