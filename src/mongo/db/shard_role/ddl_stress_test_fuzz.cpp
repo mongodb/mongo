@@ -993,49 +993,73 @@ private:
         });
 
         const auto shardKey = BSON("_id" << op.key);
-        actualFixture->mockCatalogClient()->updateAtomically([&](auto& client, auto pass) {
-            auto [collEntry, origChunks] = client.getCollectionMetadata(pass, op.nss);
+        const bool hasMovedChunk =
+            actualFixture->mockCatalogClient()->updateAtomically([&](auto& client, auto pass) {
+                auto [collEntry, origChunks] = client.getCollectionMetadata(pass, op.nss);
+                const auto origChunkIt =
+                    std::find_if(origChunks.begin(), origChunks.end(), [&](const auto& chunk) {
+                        return chunk.getRange().containsKey(shardKey);
+                    });
+                invariant(origChunkIt != origChunks.end());
 
-            auto newPlacementVersion =
-                std::max_element(origChunks.begin(),
-                                 origChunks.end(),
-                                 [](const ChunkType& left, const auto& right) {
-                                     return (left.getVersion() <=> right.getVersion()) ==
-                                         std::partial_ordering::less;
-                                 })
-                    ->getVersion();
-            const auto origChunkIt =
-                std::find_if(origChunks.begin(), origChunks.end(), [&](const auto& chunk) {
-                    return chunk.getRange().containsKey(shardKey);
-                });
-            invariant(origChunkIt != origChunks.end());
+                // Moving to the same shard is a no-op.
+                if (origChunkIt->getShard() == op.destination) {
+                    return false;
+                }
 
-            auto movedChunk = *origChunkIt;
-            newPlacementVersion.incMajor();
-            movedChunk.setVersion(newPlacementVersion);
-            movedChunk.setEstimatedSizeBytes(boost::none);
-            movedChunk.setJumbo(false);
-            auto moveTs = nextClusterTime();
-            movedChunk.setOnCurrentShardSince(moveTs);
-            movedChunk.setShard(op.destination);
+                auto newPlacementVersion =
+                    std::max_element(origChunks.begin(),
+                                     origChunks.end(),
+                                     [](const ChunkType& left, const auto& right) {
+                                         return (left.getVersion() <=> right.getVersion()) ==
+                                             std::partial_ordering::less;
+                                     })
+                        ->getVersion();
 
-            // Add new entry and remove old placement version values to simulate the snapshot window
-            // rolling off.
-            auto newHistory = movedChunk.getHistory();
-            newHistory.emplace(
-                newHistory.begin(), *movedChunk.getOnCurrentShardSince(), movedChunk.getShard());
-            const auto thresholdTs = Timestamp{
-                static_cast<unsigned int>(std::max(1, static_cast<int>(moveTs.getSecs()) - 5)), 0};
-            std::erase_if(newHistory,
-                          [&](const auto& elem) { return elem.getValidAfter() < thresholdTs; });
-            movedChunk.setHistory(std::move(newHistory));
+                auto movedChunk = *origChunkIt;
+                newPlacementVersion.incMajor();
+                movedChunk.setVersion(newPlacementVersion);
+                movedChunk.setEstimatedSizeBytes(boost::none);
+                movedChunk.setJumbo(false);
+                auto moveTs = nextClusterTime();
+                movedChunk.setOnCurrentShardSince(moveTs);
+                movedChunk.setShard(op.destination);
 
-            origChunks.erase(origChunkIt);
-            origChunks.emplace_back(std::move(movedChunk));
-            client.setCollectionMetadata(pass, std::move(collEntry), std::move(origChunks));
-        });
+                // Expire only ownership intervals that end before the simulated snapshot window.
+                constexpr unsigned kHistoryWindowSecs = 5;
+                // Start of the history window (clamped to 1 to avoid underflow).
+                const Timestamp thresholdTs(moveTs.getSecs() > kHistoryWindowSecs
+                                                ? moveTs.getSecs() - kHistoryWindowSecs
+                                                : 1,
+                                            0);
+                auto newHistory = movedChunk.getHistory();
+                while (newHistory.size() > 1 &&
+                       newHistory[newHistory.size() - 2].getValidAfter() < thresholdTs) {
+                    newHistory.pop_back();
+                }
+                newHistory.emplace(newHistory.begin(), moveTs, op.destination);
+                movedChunk.setHistory(std::move(newHistory));
 
-        shard_catalog_commit::commitCollectionMetadataLocally(opCtx, op.nss, isCurrentPrimary);
+                // Advance the donor's placement version if it still owns a chunk after the move.
+                const auto controlChunkIt =
+                    std::find_if(origChunks.begin(), origChunks.end(), [&](const auto& chunk) {
+                        return &chunk != &*origChunkIt &&
+                            chunk.getShard() == origChunkIt->getShard();
+                    });
+                if (controlChunkIt != origChunks.end()) {
+                    newPlacementVersion.incMinor();
+                    controlChunkIt->setVersion(newPlacementVersion);
+                }
+
+                origChunks.erase(origChunkIt);
+                origChunks.emplace_back(std::move(movedChunk));
+                client.setCollectionMetadata(pass, std::move(collEntry), std::move(origChunks));
+                return true;
+            });
+
+        if (hasMovedChunk) {
+            shard_catalog_commit::commitCollectionMetadataLocally(opCtx, op.nss, isCurrentPrimary);
+        }
     }
 
     void executeReshardingOp(OperationContext* opCtx,
