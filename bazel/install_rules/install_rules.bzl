@@ -774,13 +774,17 @@ def mongo_install(
         # if a select is needed it can be applied at the srcs level
         #
         # however we add a special case this for enteprise install packages
+        #
+        # The atlas module needs the enterprise module (see build_atlas_required_settings), and
+        # neither package exists in the public repository, so a community build depends on neither.
         dep_targets = []
         community_dep_targets = []
         for dep in deps:
             if ":" in dep:
                 dep_basename = dep.split(":")[1]
                 dep_package = dep.split(":")[0]
-                if "modules/enterprise" not in native.package_name() and "modules/enterprise" not in dep_package:
+                dep_in_private_module = "modules/enterprise" in dep_package or "modules/atlas" in dep_package
+                if "modules/enterprise" not in native.package_name() and not dep_in_private_module:
                     community_dep_targets.append(dep_package + ":install-" + dep_basename)
                 dep_targets.append(dep_package + ":install-" + dep_basename)
             else:
