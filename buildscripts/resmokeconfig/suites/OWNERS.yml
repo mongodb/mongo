@@ -336,3 +336,6 @@ filters:
   - "sharding_lag_oplog_application_jscore_passthrough_with_balancer.yml":
     approvers:
       - 10gen/server-catalog-and-routing
+  - "causally_consistent_jscore_passthrough.yml":
+    approvers:
+      - 10gen/server-catalog-and-routing
