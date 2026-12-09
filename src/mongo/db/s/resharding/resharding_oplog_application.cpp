@@ -138,6 +138,11 @@ Status ReshardingOplogApplicationRules::applyOperation(OperationContext* opCtx,
                 throwWriteConflictException("Timeout when applying an oplog entry.");
             }
 
+            // WT cache-pressure errors roll back the WUOW, so let writeConflictRetry retry the op.
+            if (ex.code() == ErrorCodes::TemporarilyUnavailable) {
+                throw;
+            }
+
             return ex.toStatus();
         }
     });

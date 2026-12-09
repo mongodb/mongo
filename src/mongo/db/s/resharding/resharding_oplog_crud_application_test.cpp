@@ -69,6 +69,7 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/clock_source.h"
 #include "mongo/util/decorable.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/uuid.h"
 
 #include <cstddef>
@@ -455,6 +456,31 @@ TEST_F(ReshardingOplogCrudApplicationTest, InsertOpBecomesReplacementUpdateOnOut
     }
 }
 
+TEST_F(ReshardingOplogCrudApplicationTest, InsertOpRetriesTemporarilyUnavailable) {
+    // An insert of an existing _id becomes a replacement update (rule #3), which is where the
+    // failpoint fires.
+    {
+        auto opCtx = makeOperationContext();
+        ASSERT_OK(
+            applier()->applyOperation(opCtx.get(), makeInsertOp(BSON("_id" << 0 << sk() << 1))));
+    }
+
+    {
+        auto opCtx = makeOperationContext();
+        FailPointEnableBlock fp("throwTemporarilyUnavailableExceptionInExpressWrite",
+                                {FailPoint::nTimes, 1});
+        ASSERT_OK(
+            applier()->applyOperation(opCtx.get(), makeInsertOp(BSON("_id" << 0 << sk() << 2))));
+    }
+
+    {
+        auto opCtx = makeOperationContext();
+        checkCollectionContents(opCtx.get(), outputNss(), {BSON("_id" << 0 << sk() << 2)});
+        checkCollectionContents(opCtx.get(), myStashNss(), {});
+        checkCollectionContents(opCtx.get(), otherStashNss(), {});
+    }
+}
+
 TEST_F(ReshardingOplogCrudApplicationTest, InsertOpWritesToStashCollectionAfterConflict) {
     // This case tests applying rules #1 and #4 described in
     // ReshardingOplogApplicationRules::_applyInsert_inlock.
@@ -635,6 +661,33 @@ TEST_F(ReshardingOplogCrudApplicationTest, UpdateOpModifiesOutputCollection) {
     }
 }
 
+TEST_F(ReshardingOplogCrudApplicationTest, UpdateOpRetriesTemporarilyUnavailable) {
+    {
+        auto opCtx = makeOperationContext();
+        ASSERT_OK(
+            applier()->applyOperation(opCtx.get(), makeInsertOp(BSON("_id" << 1 << sk() << 1))));
+    }
+
+    {
+        auto opCtx = makeOperationContext();
+        FailPointEnableBlock fp("throwTemporarilyUnavailableExceptionInExpressWrite",
+                                {FailPoint::nTimes, 1});
+        ASSERT_OK(applier()->applyOperation(
+            opCtx.get(),
+            makeUpdateOp(BSON("_id" << 1),
+                         update_oplog_entry::makeDeltaOplogEntry(
+                             BSON(doc_diff::kUpdateSectionFieldName << BSON("x" << 1))))));
+    }
+
+    {
+        auto opCtx = makeOperationContext();
+        checkCollectionContents(
+            opCtx.get(), outputNss(), {BSON("_id" << 1 << sk() << 1 << "x" << 1)});
+        checkCollectionContents(opCtx.get(), myStashNss(), {});
+        checkCollectionContents(opCtx.get(), otherStashNss(), {});
+    }
+}
+
 TEST_F(ReshardingOplogCrudApplicationTest, DeleteOpRemovesFromStashCollectionAfterInsertConflict) {
     // This case tests applying rule #1 described in
     // ReshardingOplogApplicationRules::_applyDelete_inlock.
@@ -758,6 +811,28 @@ TEST_F(ReshardingOplogCrudApplicationTest, DeleteOpRemovesFromOutputCollection) 
             ASSERT_BSONOBJ_BINARY_EQ(applyOpsInfo[i].operations[0].getObject()["_id"].wrap(),
                                      BSON("_id" << int32_t(i + 1)));
         }
+    }
+}
+
+TEST_F(ReshardingOplogCrudApplicationTest, DeleteOpRetriesTemporarilyUnavailable) {
+    {
+        auto opCtx = makeOperationContext();
+        ASSERT_OK(
+            applier()->applyOperation(opCtx.get(), makeInsertOp(BSON("_id" << 1 << sk() << 1))));
+    }
+
+    {
+        auto opCtx = makeOperationContext();
+        FailPointEnableBlock fp("throwTemporarilyUnavailableExceptionInExpressWrite",
+                                {FailPoint::nTimes, 1});
+        ASSERT_OK(applier()->applyOperation(opCtx.get(), makeDeleteOp(BSON("_id" << 1))));
+    }
+
+    {
+        auto opCtx = makeOperationContext();
+        checkCollectionContents(opCtx.get(), outputNss(), {});
+        checkCollectionContents(opCtx.get(), myStashNss(), {});
+        checkCollectionContents(opCtx.get(), otherStashNss(), {});
     }
 }
 
