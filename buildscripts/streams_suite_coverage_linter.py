@@ -56,6 +56,7 @@ NON_TEST_DIRS: set[str] = {
     "data",
     "function",
     "mongostream_container_manager",
+    "test_support",
 }
 
 
