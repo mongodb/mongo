@@ -724,6 +724,24 @@ inline MozJSImplScope* getScope(class JS::GCContext* gcCtx) {
     return getScope(freeOpToJSContext(gcCtx));
 }
 
+// Validates that `keyVaultClient`, when non-nullish, is a real Mongo connection object of
+// this shell (and not the Mongo prototype itself). Shared by both read sites of the
+// ClientSideFLEOptions.keyVaultClient field: the option validation in mongo.cpp and the
+// re-read in encrypted_dbclient_base.cpp. Callers handle null/undefined themselves (the
+// field is optional).
+[[MONGO_MOD_PUBLIC]] inline void validateKeyVaultClientValue(JSContext* cx,
+                                                             JS::HandleValue keyVaultClient) {
+    if (keyVaultClient.isNullOrUndefined()) {
+        return;
+    }
+    auto& mongoProto = getScope(cx)->getProto<MongoExternalInfo>();
+    uassert(ErrorCodes::BadValue,
+            "the keyVaultClient field of the Client Side Encryption options must be a Mongo "
+            "connection",
+            mongoProto.instanceOf(keyVaultClient) &&
+                keyVaultClient.toObjectOrNull() != mongoProto.getProto());
+}
+
 template <>
 inline WrapType<CursorHandleInfo>& getProto(MozJSCommonRuntimeInterface* runtime) {
     return static_cast<MozJSImplScope*>(runtime)->cursorHandleProto();

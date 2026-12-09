@@ -302,6 +302,27 @@ std::shared_ptr<DBClientBase> runEncryptedDBClientCallback(std::shared_ptr<DBCli
     return nullptr;
 }
 
+/**
+ * The "keyVaultClient" field of the Client Side Encryption options, when present, must be an
+ * actual Mongo connection object. This is validated here, where the Mongo wrapper type is
+ * known, so that the lower-level encrypted client machinery never has to inspect the JS
+ * object model itself.
+ */
+void validateKeyVaultClientOption(JSContext* cx, JS::HandleValue options) {
+    static constexpr auto keyVaultClientField = "keyVaultClient";
+
+    if (!options.isObject()) {
+        return;
+    }
+
+    // ObjectWrapper::getValue() converts a failed property read (e.g. a throwing getter or Proxy
+    // trap) into a C++ exception, so initialization stops instead of continuing with a pending
+    // JS exception.
+    JS::RootedValue keyVaultClient(cx);
+    ObjectWrapper(cx, options).getValue(keyVaultClientField, &keyVaultClient);
+    validateKeyVaultClientValue(cx, keyVaultClient);
+}
+
 }  // namespace
 
 void MongoBase::finalize(JS::GCContext* gcCtx, JSObject* obj) {
@@ -543,6 +564,7 @@ void MongoBase::Functions::setAutoEncryption::call(JSContext* cx, JS::CallArgs a
         uasserted(ErrorCodes::BadValue, "Auto encryption is already set on this connection");
     }
 
+    validateKeyVaultClientOption(cx, args.get(0));
     auto encConn =
         runEncryptedDBClientCallback(client->getRawConnection(), args.get(0), keyvaultConn, cx);
     bool retval = encConn != nullptr;
@@ -816,6 +838,7 @@ void MongoExternalInfo::construct(JSContext* cx, JS::CallArgs args) {
     scope->getProto<MongoExternalInfo>().newObject(&thisv);
     ObjectWrapper o(cx, thisv);
 
+    validateKeyVaultClientOption(cx, args.get(1));
     auto encConn = runEncryptedDBClientCallback(conn, args.get(1), thisv, cx);
 
     auto client = std::make_unique<DBClientWithAutoEncryption>(conn, encConn);

@@ -47,7 +47,6 @@
 #include "mongo/scripting/mozjs/shell/db.h"
 #include "mongo/scripting/mozjs/shell/dbcollection.h"
 #include "mongo/scripting/mozjs/shell/implscope.h"
-#include "mongo/scripting/mozjs/shell/mongo.h"
 #include "mongo/shell/kms.h"
 #include "mongo/shell/kms_gen.h"
 #include "mongo/util/assert_util.h"
@@ -945,7 +944,10 @@ void createCollectionObject(JSContext* cx,
                             JS::HandleValue client,
                             std::string_view nsString,
                             JS::MutableHandleValue collection) {
-    invariant(!client.isNull() && !client.isUndefined());
+    // The client is expected to be a Mongo connection object, which is validated by the mozjs
+    // shell layer. Defensively reject any other value before calling toObject() on it.
+    uassert(
+        ErrorCodes::BadValue, "the key vault client must be a Mongo connection", client.isObject());
 
     auto ns = NamespaceString::createNamespaceString_forTest(nsString);
     uassert(ErrorCodes::BadValue,
@@ -1011,8 +1013,11 @@ std::shared_ptr<DBClientBase> createEncryptedDBClientBase(std::shared_ptr<DBClie
         // This logic tries to extract the client from the args. If the connection object is defined
         // in the ClientSideFLEOptions struct, then the client will extract it and set itself to be
         // that. Else, the client will default to the implicit connection.
-        JS::RootedObject handleObject(cx, &arg.toObject());
-        JS_GetProperty(cx, handleObject, keyVaultClientFieldId, &client);
+        // The shell layer already validated this property, but this is a second read, so a
+        // getter could return a different value. getValue() throws a C++ exception if the read
+        // fails, rather than leaving a pending JS exception.
+        mozjs::ObjectWrapper(cx, arg).getValue(keyVaultClientFieldId, &client);
+        mozjs::validateKeyVaultClientValue(cx, client);
         if (client.isNull() || client.isUndefined()) {
             client.setObjectOrNull(mongoConnection.get());
         }
