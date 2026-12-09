@@ -29,6 +29,14 @@ public:
      */
     void recordReadConcern(const repl::ReadConcernArgs& readConcernArgs, bool isTransaction);
 
+
+    /**
+     * Records that a readConcern supplied by an unauthenticated client was rejected. The whole
+     * readConcern field is rejected for unauthenticated clients, not just a particular
+     * sub-argument.
+     */
+    void recordRejectedUnauth();
+
     /**
      * Appends the accumulated stats to a readConcern stats object.
      */
@@ -73,6 +81,11 @@ private:
     };
     ReadConcernCounters _nonTransactionOps;
     ReadConcernCounters _transactionOps;
+
+    /**
+     * Count of readConcern arguments supplied by unauthenticated clients that were rejected.
+     */
+    Atomic<unsigned long long> _unauthRejected{0};
 };
 
 }  // namespace mongo

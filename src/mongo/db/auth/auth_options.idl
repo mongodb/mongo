@@ -39,3 +39,13 @@ server_parameters:
         redact: false
         validator:
             callback: "validateClientSourceAuthenticationRestrictionMode"
+
+    rejectConcernsFromUnauthenticatedClients:
+        description: >-
+            When auth is enabled, reject any client-supplied readConcern or writeConcern field on
+            a request from an unauthenticated client before the request is parsed.
+        set_at: [startup, runtime]
+        cpp_vartype: Atomic<bool>
+        cpp_varname: rejectConcernsFromUnauthenticatedClients
+        default: true
+        redact: false

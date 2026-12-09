@@ -8,6 +8,7 @@
 #include "mongo/crypto/mechanism_scram.h"
 #include "mongo/crypto/sha1_block.h"
 #include "mongo/crypto/sha256_block.h"
+#include "mongo/db/auth/auth_options_gen.h"
 #include "mongo/db/auth/authorization_backend_interface.h"
 #include "mongo/db/auth/authorization_backend_mock.h"
 #include "mongo/db/auth/authorization_client_handle_shard.h"
@@ -26,6 +27,9 @@
 #include "mongo/db/service_context_d_test_fixture.h"
 #include "mongo/db/service_context_test_fixture.h"
 #include "mongo/db/service_entry_point_shard_role.h"
+#include "mongo/db/stats/server_read_concern_metrics.h"
+#include "mongo/db/stats/server_write_concern_metrics.h"
+#include "mongo/db/stats/server_write_concern_metrics_gen.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/logv2/log.h"
 #include "mongo/otel/traces/sampler/sampler.h"
@@ -815,6 +819,305 @@ TEST_F(ShardCommandRegistryTest, ExecutePlanSkipsCommandsReplacedByExtension) {
     auto expected = registerExtensionReplacementNoops(plan, ClusterRole::ShardServer);
     ASSERT_EQ(getPlanEntryTypes(plan), expected.inPlan);
     ASSERT_EQ(getCommandsForRole(plan, ClusterRole::ShardServer), expected.registered);
+}
+
+// ---------------------------------------------------------------------------
+// Tests for rejecting readConcern/writeConcern from unauthenticated clients.
+// ---------------------------------------------------------------------------
+
+// A test command that does not require auth, used only by these tests. It lets us exercise the
+// concern-rejection logic through CommandHelpers::uassertShouldAttemptParse (which calls
+// checkAuthorizationImplPreParse) the same way a real no-auth command like `ping` or `hello` would.
+class NoAuthNopCommand : public BasicCommand {
+public:
+    NoAuthNopCommand() : BasicCommand("noAuthNop") {}
+    bool requiresAuth() const override {
+        return false;
+    }
+    AllowedOnSecondary secondaryAllowed(ServiceContext*) const override {
+        return AllowedOnSecondary::kAlways;
+    }
+    bool supportsWriteConcern(const BSONObj&) const override {
+        return false;
+    }
+    Status checkAuthForOperation(OperationContext*,
+                                 const DatabaseName&,
+                                 const BSONObj&) const override {
+        return Status::OK();
+    }
+    bool run(OperationContext*, const DatabaseName&, const BSONObj&, BSONObjBuilder&) override {
+        return true;
+    }
+};
+
+// Builds an OpMsgRequest whose body is a noAuthNop command on the "admin" db with the given
+// extra fields (e.g. a readConcern/writeConcern field).
+OpMsgRequest makeNoAuthRequest(BSONObj extra) {
+    BSONObjBuilder bob;
+    bob << "noAuthNop" << 1 << "$db" << "admin";
+    bob.appendElements(extra);
+    OpMsgRequest request;
+    request.body = bob.obj();
+    return request;
+}
+
+// Fixture with auth ENABLED and an unauthenticated client (no user authorized).
+class UnauthConcernTest : public ServiceContextMongoDTest {
+public:
+    void setUp() override {
+        ServiceContextMongoDTest::setUp();
+        repl::ReplicationCoordinator::set(getServiceContext(),
+                                          std::make_unique<repl::ReplicationCoordinatorMock>(
+                                              getServiceContext(), repl::ReplSettings()));
+        AuthorizationManager::get(getServiceContext()->getService())->setAuthEnabled(true);
+        _mockBackend = reinterpret_cast<auth::AuthorizationBackendMock*>(
+            auth::AuthorizationBackendInterface::get(getService()));
+        _session = _transportLayer.createSession();
+        _client = getServiceContext()->getService()->makeClient("unauthConcernClient", _session);
+        _authzSession = AuthorizationSession::get(_client.get());
+    }
+
+    auto opCtx() {
+        return _client->makeOperationContext();
+    }
+    AuthorizationSession* authzSession() {
+        return _authzSession;
+    }
+
+protected:
+    auth::AuthorizationBackendMock* _mockBackend;
+    transport::TransportLayerMock _transportLayer;
+    std::shared_ptr<transport::Session> _session;
+    ServiceContext::UniqueClient _client;
+    AuthorizationSession* _authzSession;
+};
+
+// Fixture with auth DISABLED.
+class AuthDisabledConcernTest : public ServiceContextMongoDTest {
+public:
+    void setUp() override {
+        ServiceContextMongoDTest::setUp();
+        repl::ReplicationCoordinator::set(getServiceContext(),
+                                          std::make_unique<repl::ReplicationCoordinatorMock>(
+                                              getServiceContext(), repl::ReplSettings()));
+        _session = _transportLayer.createSession();
+        _client =
+            getServiceContext()->getService()->makeClient("authDisabledConcernClient", _session);
+    }
+    auto opCtx() {
+        return _client->makeOperationContext();
+    }
+
+protected:
+    transport::TransportLayerMock _transportLayer;
+    std::shared_ptr<transport::Session> _session;
+    ServiceContext::UniqueClient _client;
+};
+
+TEST_F(UnauthConcernTest, RejectsReadConcernFromUnauthenticatedClient) {
+    auto opCtx = this->opCtx();
+    auto* rcMetrics = ServerReadConcernMetrics::get(opCtx.get());
+    auto* wcMetrics = ServerWriteConcernMetrics::get(opCtx.get());
+
+    NoAuthNopCommand cmd;
+    auto request = makeNoAuthRequest(BSON("readConcern" << BSON("level" << "local")));
+    ASSERT_THROWS_CODE(CommandHelpers::uassertShouldAttemptParse(opCtx.get(), &cmd, request),
+                       DBException,
+                       ErrorCodes::Unauthorized);
+
+    ReadConcernStats rcStats;
+    rcMetrics->updateStats(&rcStats, opCtx.get());
+    ASSERT_EQ(rcStats.getUnauthRejected(), 1);
+    // write concern counter stays at 0.
+    ASSERT_EQ(wcMetrics->toBSON().getField("unauthRejected").numberLong(), 0);
+}
+
+// unauth + empty readConcern {} is still rejected because the field as a whole is rejected.
+TEST_F(UnauthConcernTest, RejectsEmptyReadConcernFromUnauthenticatedClient) {
+    auto opCtx = this->opCtx();
+    auto* rcMetrics = ServerReadConcernMetrics::get(opCtx.get());
+    auto* wcMetrics = ServerWriteConcernMetrics::get(opCtx.get());
+
+    NoAuthNopCommand cmd;
+    auto request = makeNoAuthRequest(BSON("readConcern" << BSONObj()));
+    ASSERT_THROWS_CODE(CommandHelpers::uassertShouldAttemptParse(opCtx.get(), &cmd, request),
+                       DBException,
+                       ErrorCodes::Unauthorized);
+
+    ReadConcernStats rcStats;
+    rcMetrics->updateStats(&rcStats, opCtx.get());
+    ASSERT_EQ(rcStats.getUnauthRejected(), 1);
+    // write concern counter stays at 0.
+    ASSERT_EQ(wcMetrics->toBSON().getField("unauthRejected").numberLong(), 0);
+}
+
+TEST_F(UnauthConcernTest, RejectsWriteConcernFromUnauthenticatedClient) {
+    auto opCtx = this->opCtx();
+    auto* rcMetrics = ServerReadConcernMetrics::get(opCtx.get());
+    auto* wcMetrics = ServerWriteConcernMetrics::get(opCtx.get());
+
+    // opWriteConcernCounters is hidden by default (gated on
+    // reportOpWriteConcernCountersInServerStatus); enable it so toBSON() emits the counter.
+    auto oldWcReporting = reportOpWriteConcernCountersInServerStatus;
+    reportOpWriteConcernCountersInServerStatus = true;
+    ScopeGuard restore([&] { reportOpWriteConcernCountersInServerStatus = oldWcReporting; });
+
+    NoAuthNopCommand cmd;
+    auto request = makeNoAuthRequest(BSON("writeConcern" << BSON("w" << 1)));
+    ASSERT_THROWS_CODE(CommandHelpers::uassertShouldAttemptParse(opCtx.get(), &cmd, request),
+                       DBException,
+                       ErrorCodes::Unauthorized);
+
+    ASSERT_EQ(wcMetrics->toBSON().getField("unauthRejected").numberLong(), 1);
+    // RC counter stays at 0.
+    ReadConcernStats rcStats;
+    rcMetrics->updateStats(&rcStats, opCtx.get());
+    ASSERT_EQ(rcStats.getUnauthRejected(), 0);
+}
+
+// unauth + empty writeConcern {} is still rejected because the field as a whole is rejected.
+TEST_F(UnauthConcernTest, RejectsEmptyWriteConcernFromUnauthenticatedClient) {
+    auto opCtx = this->opCtx();
+    auto* rcMetrics = ServerReadConcernMetrics::get(opCtx.get());
+    auto* wcMetrics = ServerWriteConcernMetrics::get(opCtx.get());
+
+    // opWriteConcernCounters is hidden by default (gated on
+    // reportOpWriteConcernCountersInServerStatus); enable it so toBSON() emits the counter.
+    auto oldWcReporting = reportOpWriteConcernCountersInServerStatus;
+    reportOpWriteConcernCountersInServerStatus = true;
+    ScopeGuard restore([&] { reportOpWriteConcernCountersInServerStatus = oldWcReporting; });
+
+    NoAuthNopCommand cmd;
+    auto request = makeNoAuthRequest(BSON("writeConcern" << BSONObj()));
+    ASSERT_THROWS_CODE(CommandHelpers::uassertShouldAttemptParse(opCtx.get(), &cmd, request),
+                       DBException,
+                       ErrorCodes::Unauthorized);
+
+    ASSERT_EQ(wcMetrics->toBSON().getField("unauthRejected").numberLong(), 1);
+    // RC counter stays at 0.
+    ReadConcernStats rcStats;
+    rcMetrics->updateStats(&rcStats, opCtx.get());
+    ASSERT_EQ(rcStats.getUnauthRejected(), 0);
+}
+
+// unauth + no concern fields is allowed.
+TEST_F(UnauthConcernTest, AllowsRequestWithoutConcernFields) {
+    auto opCtx = this->opCtx();
+    NoAuthNopCommand cmd;
+    auto request = makeNoAuthRequest(BSONObj());
+    // No concern fields -> no rejection; the call returns false (undecided) instead of throwing.
+    ASSERT_FALSE(CommandHelpers::uassertShouldAttemptParse(opCtx.get(), &cmd, request));
+    // Counters unchanged.
+    auto* rcMetrics = ServerReadConcernMetrics::get(opCtx.get());
+    auto* wcMetrics = ServerWriteConcernMetrics::get(opCtx.get());
+    ReadConcernStats rcStats;
+    rcMetrics->updateStats(&rcStats, opCtx.get());
+    ASSERT_EQ(rcStats.getUnauthRejected(), 0);
+    ASSERT_EQ(wcMetrics->toBSON().getField("unauthRejected").numberLong(), 0);
+}
+
+TEST_F(UnauthConcernTest, AllowsConcernsFromAuthenticatedClient) {
+    // Authorize a user so isAuthenticated() becomes true.
+    const UserName kUser("testUser", "test");
+    {
+        auto authzCtx = _client->makeOperationContext();
+        auto credentials =
+            BSON("SCRAM-SHA-1" << scram::Secrets<SHA1Block>::generateCredentials(
+                                      "a", saslGlobalParams.scramSHA1IterationCount.load())
+                               << "SCRAM-SHA-256"
+                               << scram::Secrets<SHA256Block>::generateCredentials(
+                                      "a", saslGlobalParams.scramSHA256IterationCount.load()));
+        BSONObj userDoc =
+            BSON("_id"sv << "test.testUser"sv << "user"sv << "testUser" << "db"sv << "test"
+                         << "credentials"sv << credentials << "roles"sv
+                         << BSON_ARRAY(BSON("role"sv << "readWrite"sv << "db"sv
+                                                     << "test"sv)));
+        ASSERT_OK(_mockBackend->insertUserDocument(authzCtx.get(), userDoc, {}));
+        ASSERT_OK(authzSession()->addAndAuthorizeUser(
+            authzCtx.get(), std::make_unique<UserRequestGeneral>(kUser, boost::none), boost::none));
+        authzSession()->startRequest(authzCtx.get());
+    }
+    auto opCtx = this->opCtx();
+    NoAuthNopCommand cmd;
+    // An authenticated client is allowed to supply concerns (returns false (undecided) instead of
+    // throwing).
+    ASSERT_FALSE(CommandHelpers::uassertShouldAttemptParse(
+        opCtx.get(), &cmd, makeNoAuthRequest(BSON("readConcern" << BSON("level" << "local")))));
+    ASSERT_FALSE(CommandHelpers::uassertShouldAttemptParse(
+        opCtx.get(), &cmd, makeNoAuthRequest(BSON("writeConcern" << BSON("w" << "majority")))));
+    // Counters unchanged.
+    auto* rcMetrics = ServerReadConcernMetrics::get(opCtx.get());
+    auto* wcMetrics = ServerWriteConcernMetrics::get(opCtx.get());
+    ReadConcernStats rcStats;
+    rcMetrics->updateStats(&rcStats, opCtx.get());
+    ASSERT_EQ(rcStats.getUnauthRejected(), 0);
+    ASSERT_EQ(wcMetrics->toBSON().getField("unauthRejected").numberLong(), 0);
+}
+
+TEST_F(AuthDisabledConcernTest, AllowsConcernsWhenAuthDisabled) {
+    auto opCtx = this->opCtx();
+    NoAuthNopCommand cmd;
+    // With auth disabled, checkAuthorizationImplPreParse grants blanket authorization before
+    // reaching the concern guard, so concerns are allowed and the call returns true.
+    ASSERT_TRUE(CommandHelpers::uassertShouldAttemptParse(
+        opCtx.get(), &cmd, makeNoAuthRequest(BSON("readConcern" << BSON("level" << "local")))));
+    ASSERT_TRUE(CommandHelpers::uassertShouldAttemptParse(
+        opCtx.get(), &cmd, makeNoAuthRequest(BSON("writeConcern" << BSON("w" << 1)))));
+}
+
+
+TEST_F(UnauthConcernTest, EscapeHatchAllowsConcernsFromUnauthenticatedClient) {
+    auto oldSetting = rejectConcernsFromUnauthenticatedClients.load();
+    rejectConcernsFromUnauthenticatedClients.store(false);
+    ScopeGuard restore([&] { rejectConcernsFromUnauthenticatedClients.store(oldSetting); });
+
+    auto opCtx = this->opCtx();
+    NoAuthNopCommand cmd;
+    ASSERT_FALSE(CommandHelpers::uassertShouldAttemptParse(
+        opCtx.get(), &cmd, makeNoAuthRequest(BSON("readConcern" << BSON("level" << "local")))));
+    ASSERT_FALSE(CommandHelpers::uassertShouldAttemptParse(
+        opCtx.get(), &cmd, makeNoAuthRequest(BSON("writeConcern" << BSON("w" << 1)))));
+
+    // Counters unchanged (no rejections recorded).
+    auto* rcMetrics = ServerReadConcernMetrics::get(opCtx.get());
+    auto* wcMetrics = ServerWriteConcernMetrics::get(opCtx.get());
+    ReadConcernStats rcStats;
+    rcMetrics->updateStats(&rcStats, opCtx.get());
+    ASSERT_EQ(rcStats.getUnauthRejected(), 0);
+    ASSERT_EQ(wcMetrics->toBSON().getField("unauthRejected").numberLong(), 0);
+}
+
+TEST_F(UnauthConcernTest, ReadConcernUnauthCounterAppearsInStats) {
+    auto opCtx = this->opCtx();
+    auto* rcMetrics = ServerReadConcernMetrics::get(opCtx.get());
+    ReadConcernStats before;
+    rcMetrics->updateStats(&before, opCtx.get());
+    ASSERT_EQ(before.getUnauthRejected(), 0);
+
+    rcMetrics->recordRejectedUnauth();
+    rcMetrics->recordRejectedUnauth();
+
+    ReadConcernStats after;
+    rcMetrics->updateStats(&after, opCtx.get());
+    ASSERT_EQ(after.getUnauthRejected(), 2);
+    ASSERT_EQ(after.toBSON().getField("unauthRejected").numberLong(), 2);
+}
+
+TEST_F(UnauthConcernTest, WriteConcernUnauthCounterAppearsInStats) {
+    auto opCtx = this->opCtx();
+    auto* wcMetrics = ServerWriteConcernMetrics::get(opCtx.get());
+
+    auto oldWcReporting = reportOpWriteConcernCountersInServerStatus;
+    reportOpWriteConcernCountersInServerStatus = true;
+    ScopeGuard restore([&] { reportOpWriteConcernCountersInServerStatus = oldWcReporting; });
+
+    ASSERT_EQ(wcMetrics->toBSON().getField("unauthRejected").numberLong(), 0);
+
+    wcMetrics->recordRejectedUnauth();
+    wcMetrics->recordRejectedUnauth();
+    wcMetrics->recordRejectedUnauth();
+
+    ASSERT_EQ(wcMetrics->toBSON().getField("unauthRejected").numberLong(), 3);
 }
 
 }  // namespace

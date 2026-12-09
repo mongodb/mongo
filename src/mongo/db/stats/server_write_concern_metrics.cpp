@@ -64,6 +64,10 @@ void ServerWriteConcernMetrics::recordWriteConcernForDelete(
     _deleteMetrics.recordWriteConcern(writeConcernOptions);
 }
 
+void ServerWriteConcernMetrics::recordRejectedUnauth() {
+    _unauthRejected.fetchAndAdd(1);
+}
+
 BSONObj ServerWriteConcernMetrics::toBSON() const {
     if (!reportOpWriteConcernCountersInServerStatus) {
         return BSONObj();
@@ -84,6 +88,8 @@ BSONObj ServerWriteConcernMetrics::toBSON() const {
     BSONObjBuilder deleteBuilder(builder.subobjStart("delete"));
     _deleteMetrics.toBSON(&deleteBuilder);
     deleteBuilder.done();
+
+    builder.append("unauthRejected", static_cast<long long>(_unauthRejected.load()));
 
     return builder.obj();
 }

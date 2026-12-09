@@ -93,6 +93,11 @@ void ServerReadConcernMetrics::recordReadConcern(const repl::ReadConcernArgs& re
     ops.recordReadConcern(readConcernArgs, isTransaction);
 }
 
+
+void ServerReadConcernMetrics::recordRejectedUnauth() {
+    _unauthRejected.fetchAndAdd(1);
+}
+
 void ServerReadConcernMetrics::ReadConcernLevelCounters::updateStats(ReadConcernOps* stats,
                                                                      bool isTransaction) {
     SnapshotOps snapshotOps;
@@ -152,6 +157,8 @@ void ServerReadConcernMetrics::updateStats(ReadConcernStats* stats, OperationCon
     ReadConcernOps transactionOps;
     _transactionOps.updateStats(&transactionOps, /*isTransaction=*/true);
     stats->setTransactionOps(transactionOps);
+
+    stats->setUnauthRejected(_unauthRejected.load());
 }
 
 namespace {

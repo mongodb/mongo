@@ -8,6 +8,7 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/write_concern_options.h"
+#include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/string_map.h"
 
@@ -53,6 +54,11 @@ public:
      * Updates the delete metrics according to the 'w' value of 'writeConcernOptions'.
      */
     void recordWriteConcernForDelete(const WriteConcernOptions& writeConcernOptions);
+
+    /**
+     * Records that a writeConcern supplied by an unauthenticated client was rejected.
+     */
+    void recordRejectedUnauth();
 
     BSONObj toBSON() const;
 
@@ -111,6 +117,11 @@ private:
     WriteConcernMetricsForOperationType _insertMetrics;
     WriteConcernMetricsForOperationType _updateMetrics;
     WriteConcernMetricsForOperationType _deleteMetrics;
+
+    /**
+     * Count of writeConcern arguments supplied by unauthenticated clients that were rejected.
+     */
+    Atomic<unsigned long long> _unauthRejected{0};
 };
 
 }  // namespace mongo

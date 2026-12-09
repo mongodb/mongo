@@ -95,3 +95,9 @@ structs:
                 type: ReadConcernOps
             transactionOps:
                 type: ReadConcernOps
+            unauthRejected:
+                description: >-
+                    Number of readConcern arguments supplied by unauthenticated clients that
+                    were rejected.
+                type: long
+                default: 0

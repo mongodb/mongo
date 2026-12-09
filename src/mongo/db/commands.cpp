@@ -7,6 +7,7 @@
 #include "mongo/bson/bsontypes.h"
 #include "mongo/bson/util/bson_extract.h"
 #include "mongo/db/audit.h"
+#include "mongo/db/auth/auth_options_gen.h"
 #include "mongo/db/auth/authorization_manager.h"
 #include "mongo/db/auth/authorization_session.h"
 #include "mongo/db/auth/validated_tenancy_scope.h"
@@ -21,6 +22,8 @@
 #include "mongo/db/namespace_string.h"
 #include "mongo/db/namespace_string_util.h"
 #include "mongo/db/service_context.h"
+#include "mongo/db/stats/server_read_concern_metrics.h"
+#include "mongo/db/stats/server_write_concern_metrics.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/db/version_context.h"
@@ -71,10 +74,10 @@ const int kFailedFindCommandDebugLevel = 3;
 const char kWriteConcernField[] = "writeConcern";
 
 // Returns true if found to be authorized, false if undecided. Throws if unauthorized.
-bool checkAuthorizationImplPreParse(
-    OperationContext* opCtx,
-    const Command* command,
-    const boost::optional<auth::ValidatedTenancyScope>& validatedTenancyScope) {
+bool checkAuthorizationImplPreParse(OperationContext* opCtx,
+                                    const Command* command,
+                                    const OpMsgRequest& request) {
+    const auto& validatedTenancyScope = request.validatedTenancyScope;
     auto client = opCtx->getClient();
     if (client->isInDirectClient())
         return true;
@@ -104,6 +107,33 @@ bool checkAuthorizationImplPreParse(
             str::stream() << "Command " << command->getName() << " requires authentication",
             !command->requiresAuth() || authzSession->isAuthenticated() ||
                 (validatedTenancyScope && validatedTenancyScope->hasAuthenticatedUser()));
+
+    // Reached by both authenticated and unauthenticated clients: the uassert above only
+    // rejects auth-required commands from unauthenticated clients, so a no-auth command sent
+    // by an authenticated client still reaches here.
+    // An unauthenticated client must not be
+    // allowed to supply a readConcern/writeConcern field.
+    //
+    // The
+    // rejectConcernsFromUnauthenticatedClients server parameter provides a temporary escape
+    // hatch for pre-auth workflows that rely on sending a concern.
+    const bool isAuthenticated = authzSession->isAuthenticated() ||
+        (validatedTenancyScope && validatedTenancyScope->hasAuthenticatedUser());
+    if (!isAuthenticated && rejectConcernsFromUnauthenticatedClients.load()) {
+        // Reject on field presence (pre-parse) so
+        // we never parse untrusted concern contents (hasField is true for any value including
+        // null/empty objects, which is the intended conservative behavior).
+        if (request.body.hasField(repl::ReadConcernArgs::kReadConcernFieldName)) {
+            ServerReadConcernMetrics::get(opCtx)->recordRejectedUnauth();
+            uasserted(ErrorCodes::Unauthorized,
+                      "readConcern is not allowed from an unauthenticated client");
+        }
+        if (request.body.hasField(WriteConcernOptions::kWriteConcernField)) {
+            ServerWriteConcernMetrics::get(opCtx)->recordRejectedUnauth();
+            uasserted(ErrorCodes::Unauthorized,
+                      "writeConcern is not allowed from an unauthenticated client");
+        }
+    }
 
     return false;
 }
@@ -536,7 +566,7 @@ bool CommandHelpers::uassertShouldAttemptParse(OperationContext* opCtx,
                                                const Command* command,
                                                const OpMsgRequest& request) {
     try {
-        return checkAuthorizationImplPreParse(opCtx, command, request.validatedTenancyScope);
+        return checkAuthorizationImplPreParse(opCtx, command, request);
     } catch (const ExceptionFor<ErrorCodes::Unauthorized>& e) {
         if (command->auditAuthorizationFailure()) {
             CommandHelpers::auditLogAuthEvent(opCtx, nullptr, request, e.code());
@@ -931,7 +961,7 @@ void CommandInvocation::checkAuthorization(OperationContext* opCtx,
                 str::stream() << c->getName() << " may only be run against the admin database.",
                 !c->adminOnly() || db().isAdminDB());
 
-        if (checkAuthorizationImplPreParse(opCtx, c, request.validatedTenancyScope)) {
+        if (checkAuthorizationImplPreParse(opCtx, c, request)) {
             // Blanket authorization: don't need to check anything else.
         } else {
             try {
