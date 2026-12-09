@@ -3,6 +3,7 @@
 
 #include "mongo/bson/bsonobj.h"
 #include "mongo/db/matcher/expression_expr.h"
+#include "mongo/db/matcher/expression_leaf.h"
 #include "mongo/db/matcher/match_expression_walker.h"
 #include "mongo/db/pipeline/change_stream_constants.h"
 #include "mongo/db/pipeline/document_source.h"
@@ -175,6 +176,43 @@ bool validateExprMatchExpressionsForSwapWithGroup(const MatchExpression& expr) {
     return visitor.isValid;
 }
 
+bool ignoresCollation(const MatchExpression& expr) {
+    switch (expr.matchType()) {
+        case MatchExpression::REGEX:
+        case MatchExpression::INTERNAL_SCHEMA_EQ:
+        case MatchExpression::INTERNAL_SCHEMA_MAX_LENGTH:
+        case MatchExpression::INTERNAL_SCHEMA_MIN_LENGTH:
+        case MatchExpression::INTERNAL_SCHEMA_UNIQUE_ITEMS:
+            return true;
+        case MatchExpression::MATCH_IN:
+            return static_cast<const InMatchExpression&>(expr).hasRegex();
+        default:
+            return false;
+    }
+}
+
+// Returns true if 'expr' has a predicate that ignores the collation (e.g. a regex) on a path in
+// 'paths' or a descendant of a path in 'paths'.
+bool hasPredicateIgnoringCollationOnPaths(const MatchExpression& expr,
+                                          const OrderedPathSet& paths,
+                                          const boost::optional<std::string>& parentPath = {}) {
+    auto fullPath = parentPath;
+    if (expr.fieldRef()) {
+        fullPath = parentPath
+            ? std::string{*parentPath}.append(".").append(expr.fieldRef()->dottedField())
+            : std::string{expr.fieldRef()->dottedField()};
+    }
+    if (fullPath && ignoresCollation(expr) && expression::containsDependency({*fullPath}, paths)) {
+        return true;
+    }
+    for (size_t i = 0; i < expr.numChildren(); ++i) {
+        if (hasPredicateIgnoringCollationOnPaths(*expr.getChild(i), paths, fullPath)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Verifies whether or not a $group is able to swap with a succeeding $match stage.
  * The swap is allowable because $group reports the _id fields as renames.
@@ -232,6 +270,11 @@ bool groupMatchSwapVerified(const DocumentSourceMatch& nextMatch,
     }
 
     if (!validateExprMatchExpressionsForSwapWithGroup(*nextMatch.getMatchExpression())) {
+        return false;
+    }
+
+    if (thisGroup.getExpCtx()->getCollator() &&
+        hasPredicateIgnoringCollationOnPaths(*nextMatch.getMatchExpression(), idFields)) {
         return false;
     }
 

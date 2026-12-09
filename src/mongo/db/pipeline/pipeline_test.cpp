@@ -46,6 +46,7 @@
 #include "mongo/db/pipeline/sharded_agg_helpers.h"
 #include "mongo/db/pipeline/stage_constraints.h"
 #include "mongo/db/pipeline/stage_params.h"
+#include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/db/query/compiler/dependency_analysis/dependencies.h"
 #include "mongo/db/query/explain_options.h"
 #include "mongo/db/query/query_test_service_context.h"
@@ -165,6 +166,9 @@ protected:
         AggregateCommandRequest request(aggNss, rawPipeline);
         boost::intrusive_ptr<ExpressionContextForTest> ctx =
             new ExpressionContextForTest(opCtx.get(), request);
+        if (collator) {
+            ctx->setCollator(collator->clone());
+        }
         ctx->setMongoProcessInterface(std::make_shared<StubExplainInterface>());
         unittest::TempDir tempDir("PipelineTest");
         ctx->setTempDir(tempDir.path());
@@ -211,6 +215,8 @@ protected:
                                                 const std::string& outputPipeJson) {
         assertPipelineOptimizesAndSerializesTo(inputPipeJson, outputPipeJson, outputPipeJson);
     }
+
+    std::unique_ptr<CollatorInterface> collator;
 
 private:
     QueryTestServiceContext testServiceContext;
@@ -2132,6 +2138,97 @@ TEST_F(PipelineOptimizationTest, GroupShouldNotSwapWithCompoundMatchIfTypePredic
         " {$match: {$or : [ {_id : {$type: [18]}}, {_id : {$gt : 70}}]}}]";
 
     assertPipelineOptimizesAndSerializesTo(inputPipe, outputPipe, serializedPipe);
+}
+
+TEST_F(PipelineOptimizationTest, GroupShouldSwapWithMatchIfRegexPredicateOnIDWithSimpleCollation) {
+    std::string inputPipe =
+        "[{$group : {_id:'$x'}}, "
+        " {$match: {_id : {$in: ['b', /^a/]}}}]";
+    std::string outputPipe =
+        "[{$match: {x : {$in: ['b', /^a/]}}}, "
+        " {$group : {_id:'$x', $willBeMerged: false}}]";
+
+    assertPipelineOptimizesAndSerializesTo(inputPipe, outputPipe);
+}
+
+TEST_F(PipelineOptimizationTest, GroupShouldNotSwapWithMatchIfRegexPredicateOnIDWithCollation) {
+    collator =
+        std::make_unique<CollatorInterfaceMock>(CollatorInterfaceMock::MockType::kToLowerString);
+    std::string inputPipe =
+        "[{$group : {_id:'$x'}}, "
+        " {$match: {_id : {$in: ['b', /^a/]}}}]";
+    std::string outputPipe =
+        "[{$group : {_id:'$x', $willBeMerged: false}}, "
+        " {$match: {_id : {$in: ['b', /^a/]}}}]";
+
+    assertPipelineOptimizesAndSerializesTo(inputPipe, outputPipe);
+}
+
+TEST_F(PipelineOptimizationTest,
+       GroupShouldNotSwapWithMatchIfNestedRegexPredicateOnCompoundIDWithCollation) {
+    collator =
+        std::make_unique<CollatorInterfaceMock>(CollatorInterfaceMock::MockType::kToLowerString);
+    std::string inputPipe =
+        "[{$group : {_id: {a: '$a', b: '$b'}}}, "
+        " {$match: {$or: [{'_id.a': {$gt: 'c'}}, {'_id.b': {$not: {$in: ['c', /^a/]}}}]}}]";
+    std::string outputPipe =
+        "[{$group : {_id: {a: '$a', b: '$b'}, $willBeMerged: false}}, "
+        " {$match: {$or: [{'_id.a': {$gt: 'c'}}, {'_id.b': {$not: {$in: ['c', /^a/]}}}]}}]";
+
+    assertPipelineOptimizesAndSerializesTo(inputPipe, outputPipe);
+}
+
+TEST_F(PipelineOptimizationTest,
+       GroupShouldNotSwapWithMatchIfInternalSchemaPredicateOnIDWithCollation) {
+    collator =
+        std::make_unique<CollatorInterfaceMock>(CollatorInterfaceMock::MockType::kToLowerString);
+    for (const std::string predicate : {"{$_internalSchemaEq: 'a'}",
+                                        "{$_internalSchemaMaxLength: 1}",
+                                        "{$_internalSchemaMinLength: 2}",
+                                        "{$_internalSchemaUniqueItems: true}"}) {
+        std::string inputPipe = "[{$group : {_id:'$x'}}, {$match: {_id : " + predicate + "}}]";
+        std::string outputPipe =
+            "[{$group : {_id:'$x', $willBeMerged: false}}, {$match: {_id : " + predicate + "}}]";
+
+        assertPipelineOptimizesAndSerializesTo(inputPipe, outputPipe);
+    }
+}
+
+TEST_F(PipelineOptimizationTest, GroupShouldSwapWithMatchIfInPredicateOnIDWithCollation) {
+    collator =
+        std::make_unique<CollatorInterfaceMock>(CollatorInterfaceMock::MockType::kToLowerString);
+    std::string inputPipe =
+        "[{$group : {_id:'$x'}}, "
+        " {$match: {_id : {$in: ['a', 'b']}}}]";
+    std::string outputPipe =
+        "[{$match: {x : {$in: ['a', 'b']}}}, "
+        " {$group : {_id:'$x', $willBeMerged: false}}]";
+
+    assertPipelineOptimizesAndSerializesTo(inputPipe, outputPipe);
+}
+
+TEST_F(PipelineOptimizationTest, GroupShouldSwapWithMatchIfRangePredicateOnIDWithCollation) {
+    collator =
+        std::make_unique<CollatorInterfaceMock>(CollatorInterfaceMock::MockType::kToLowerString);
+    std::string inputPipe = "[{$group : {_id:'$x'}}, {$match: {_id : {$gt: 'a'}}}]";
+    std::string outputPipe =
+        "[{$match: {x : {$gt: 'a'}}}, {$group : {_id:'$x', $willBeMerged: false}}]";
+
+    assertPipelineOptimizesAndSerializesTo(inputPipe, outputPipe);
+}
+
+TEST_F(PipelineOptimizationTest, GroupShouldSwapIdPartOfMatchIfRegexIsOnAccumulatorWithCollation) {
+    collator =
+        std::make_unique<CollatorInterfaceMock>(CollatorInterfaceMock::MockType::kToLowerString);
+    std::string inputPipe =
+        "[{$group : {_id: '$x', acc: {$first: '$y'}}}, "
+        " {$match: {_id: 'a', acc: {$in: ['c', /^b/]}}}]";
+    std::string outputPipe =
+        "[{$match: {x: {$eq: 'a'}}}, "
+        " {$group : {_id: '$x', acc: {$first: '$y'}, $willBeMerged: false}}, "
+        " {$match: {acc: {$in: ['c', /^b/]}}}]";
+
+    assertPipelineOptimizesAndSerializesTo(inputPipe, outputPipe);
 }
 
 /* ----- GROUP & MATCH : Expr queries ----- */
