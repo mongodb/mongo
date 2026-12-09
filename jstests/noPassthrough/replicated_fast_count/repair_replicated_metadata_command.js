@@ -100,9 +100,8 @@ import {ShardingTest} from "jstests/libs/shardingtest.js";
     assert(!hashEntries[0].o2.m.hasOwnProperty("ct"));
 
     // 'hSet' carries an absolute collection validation hash. This test only checks the shape of
-    // the oplog entry; that the set value is persisted and compared against is covered by
-    // src/mongo/db/modules/atlas/jstests/disagg_storage/repair_collection_hash.js, since the hash
-    // comparison only runs under a persistence provider that uses continuous internode validation.
+    // the oplog entry, since persistence and comparison of the set value only run under a
+    // persistence provider that uses continuous internode validation.
     assert.commandWorked(
         primary
             .getDB("admin")
