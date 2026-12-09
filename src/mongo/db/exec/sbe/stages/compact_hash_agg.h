@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -131,12 +132,16 @@ private:
 
     void resetOutputs();
 
-    int64_t estimatedEntrySizeInBytes() const {
-        size_t size = _htIt->first.memUsageForSorter() + _layout.size();
+    // The (full, unique) size of one hash table entry. 'unique' leaves out the values of the key
+    // that were charged at allocation. The compact state and its heap memory are not charged at
+    // allocation, so they count in both.
+    std::tuple<int64_t, int64_t> estimatedEntrySizeFigures() const {
+        const auto [keyFull, keyUnique] = _htIt->first.memUsageFigures();
+        size_t other = _layout.size();
         for (const auto& accumulator : _accumulators) {
-            size += accumulator->heapMemUsage(_htIt->second);
+            other += accumulator->heapMemUsage(_htIt->second);
         }
-        return size;
+        return {static_cast<int64_t>(keyFull + other), static_cast<int64_t>(keyUnique + other)};
     }
 
     // ---

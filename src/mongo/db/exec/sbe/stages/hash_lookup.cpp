@@ -135,7 +135,7 @@ void HashLookupStage::doDetachFromOperationContext() {
 void HashLookupStage::reset(bool fromClose) {
     // Also resets the memory threshold if the knob changes between re-open calls.
     _hashTable.reset(fromClose);
-    _memoryTracker.value().set(_hashTable.getMemUsage());
+    _memoryTracker.value().set(_hashTable.getMemUsageFigures());
 }
 
 void HashLookupStage::open(bool reOpen) {
@@ -157,7 +157,7 @@ void HashLookupStage::open(bool reOpen) {
 
         // This where we put the value in here. This can grow need to spill.
         size_t bufferIndex = _hashTable.bufferValueOrSpill(value);
-        _memoryTracker.value().set(_hashTable.getMemUsage());
+        _memoryTracker.value().set(_hashTable.getMemUsageFigures());
 
         auto [tagKeyView, valKeyView] = _inInnerMatchAccessor->getViewOfValue();
         if (value::isArray(tagKeyView)) {
@@ -166,12 +166,12 @@ void HashLookupStage::open(bool reOpen) {
 
             while (!arrayAccessor.atEnd()) {
                 _hashTable.addHashTableEntry(&arrayAccessor, bufferIndex);
-                _memoryTracker.value().set(_hashTable.getMemUsage());
+                _memoryTracker.value().set(_hashTable.getMemUsageFigures());
                 arrayAccessor.advance();
             }
         } else {
             _hashTable.addHashTableEntry(_inInnerMatchAccessor, bufferIndex);
-            _memoryTracker.value().set(_hashTable.getMemUsage());
+            _memoryTracker.value().set(_hashTable.getMemUsageFigures());
         }
     }
 

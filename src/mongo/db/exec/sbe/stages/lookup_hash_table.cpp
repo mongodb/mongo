@@ -14,6 +14,17 @@
 #define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
 namespace mongo::sbe {
+namespace {
+// Converts the 'full' figure of a row into the estimate of its heap-allocated bytes, i.e. leaves
+// out the row object itself and the inline tag and value of each of its slots. Equivalent to
+// size_estimator::estimate(row).
+template <typename RowType>
+long long estimateOfRow(const RowType& row, size_t full) {
+    return full - sizeof(value::MaterializedRow) -
+        row.size() * (sizeof(value::TypeTags) + sizeof(value::Value));
+}
+}  // namespace
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // Class LookupHashTableIter
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -162,9 +173,10 @@ void LookupHashTable::addHashTableEntry(value::SlotAccessor* keyAccessor, size_t
             // The stage has not spilled. The key is new.
             value::FixedSizeRow<1 /*N*/> key{1};
             key.reset(0, keyAccessor->getCopyOfValue());
-            const long long newMemUsage =
-                _computedTotalMemUsage + size_estimator::estimate(key) + sizeof(size_t);
+            const auto [fullApproximateSize, unChargedApproximateSize] = key.memUsageFigures();
+            const long long keyEstimate = estimateOfRow(key, fullApproximateSize);
 
+            const long long newMemUsage = _computedTotalMemUsage + keyEstimate + sizeof(size_t);
             if (newMemUsage <= _memoryUseInBytesBeforeSpill) {
                 // The key fits in memory.
                 auto [it, inserted] = _memoryHt->try_emplace(std::move(key));
@@ -175,6 +187,7 @@ void LookupHashTable::addHashTableEntry(value::SlotAccessor* keyAccessor, size_t
                 htIt = it;
                 htIt->second.push_back(valueIndex);
                 _computedTotalMemUsage = newMemUsage;
+                _chargedMemUsage += fullApproximateSize - unChargedApproximateSize;
                 keyInsertedInMemory = true;
             }
         }
@@ -195,11 +208,16 @@ void LookupHashTable::addHashTableEntry(value::SlotAccessor* keyAccessor, size_t
         htIt->second.push_back(valueIndex);
         _computedTotalMemUsage += sizeof(size_t);
         if (_computedTotalMemUsage > _memoryUseInBytesBeforeSpill) {
+            const auto [fullApproximateSize, unChargedApproximateSize] =
+                htIt->first.memUsageFigures();
+            const long long keyEstimate = estimateOfRow(htIt->first, fullApproximateSize);
+
             if (!hasSpilledHtToDisk()) {
                 makeInternalRecordStore();
             }
 
-            _computedTotalMemUsage -= size_estimator::estimate(htIt->first);
+            _computedTotalMemUsage -= keyEstimate;
+            _chargedMemUsage -= fullApproximateSize - unChargedApproximateSize;
 
             // Evict the hash table value.
             _computedTotalMemUsage -= htIt->second.size() * sizeof(size_t);
@@ -243,8 +261,11 @@ void LookupHashTable::spillBufferedValueToDisk(SpillingStore* rs,
 }
 
 size_t LookupHashTable::bufferValueOrSpill(value::FixedSizeRow<1 /*N*/>& value) {
-    const long long newMemUsage = _computedTotalMemUsage + size_estimator::estimate(value);
+    const auto [fullApproximateSize, unChargedApproximateSize] = value.memUsageFigures();
+    const long long rowEstimate = estimateOfRow(value, fullApproximateSize);
+    const long long newMemUsage = _computedTotalMemUsage + rowEstimate;
     if (!hasSpilledBufToDisk() && newMemUsage <= _memoryUseInBytesBeforeSpill) {
+        _chargedMemUsage += (fullApproximateSize - unChargedApproximateSize);
         _buffer.emplace_back(std::move(value));
         _computedTotalMemUsage = newMemUsage;
         _hashLookupStats.peakTrackedMemBytes = std::max(
@@ -377,6 +398,7 @@ boost::optional<value::TagValueView> LookupHashTable::getValueAtIndex(size_t ind
 void LookupHashTable::reset(bool fromClose) {
     _memoryHt = boost::none;
     _computedTotalMemUsage = 0;
+    _chargedMemUsage = 0;
 
     if (_recordStoreHt) {
         if (_opCtx) {
@@ -440,6 +462,7 @@ void LookupHashTable::forceSpill() {
         runWithoutInterruptionOrDelinquency(_opCtx, [&] { _memoryHt.reset(); });
     }
     _computedTotalMemUsage = 0;
+    _chargedMemUsage = 0;
 
     // Initialise the _memoryHt again to make sure it is valid;
     init();

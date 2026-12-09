@@ -145,9 +145,11 @@ void AndHashStage::open(bool reOpen) {
             project.reset(idx++, p->getCopyOfValue());
         }
 
-        auto memUsage = key.memUsageForSorter() + project.memUsageForSorter();
+        const auto [keyFull, keyUnique] = key.memUsageFigures();
+        const auto [projectFull, projectUnique] = project.memUsageFigures();
         _ht->emplace(std::move(key), std::move(project));
-        _memoryTracker.value().add(memUsage);
+        _memoryTracker.value().add(static_cast<int64_t>(keyFull + projectFull),
+                                   static_cast<int64_t>(keyUnique + projectUnique));
         uassert(12321801,
                 "Exceeded memory limit for and_hash",
                 _memoryTracker.value().withinMemoryLimit(_opCtx));

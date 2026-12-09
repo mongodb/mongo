@@ -48,42 +48,13 @@ int getApproximateSize(TypeTags tag, Value val) {
         case TypeTags::bsonSymbol:
             result += sizeof(uint32_t) + getStringOrSymbolView(tag, val).size() + sizeof(char);
             return result;
-        case TypeTags::Array: {
-            auto arr = getArrayView(val);
-            result += sizeof(*arr);
-            for (size_t idx = 0; idx < arr->size(); ++idx) {
-                auto tagVal = arr->getAt(idx);
-                result += getApproximateSize(tagVal.tag, tagVal.value);
-            }
-            return result;
-        }
-        case TypeTags::InternalHashSet: {
-            auto arr = getInternalHashSetView(val);
-            result += sizeof(*arr);
-            for (auto& kv : arr->values()) {
-                result += getApproximateSize(kv.first, kv.second);
-            }
-            return result;
-        }
-        case TypeTags::Object: {
-            auto obj = getObjectView(val);
-            result += sizeof(*obj);
-            for (size_t idx = 0; idx < obj->size(); ++idx) {
-                result += obj->field(idx).size();
-                auto tagVal = obj->getAt(idx);
-                result += getApproximateSize(tagVal.tag, tagVal.value);
-            }
-            return result;
-        }
-        case TypeTags::MultiMap: {
-            auto multiMap = getMultiMapView(val);
-            result += sizeof(*multiMap);
-            for (auto& [key, value] : multiMap->values()) {
-                result += getApproximateSize(key.first, key.second);
-                result += getApproximateSize(value.first, value.second);
-            }
-            return result;
-        }
+        case TypeTags::Array:
+        case TypeTags::InternalHashSet:
+        case TypeTags::Object:
+        case TypeTags::MultiMap:
+            // The containers are sized in one place, getApproximateSizeFigures(), so that the two
+            // functions cannot drift apart.
+            return static_cast<int>(std::get<0>(getApproximateSizeFigures(tag, val)));
         case TypeTags::ObjectId:
         case TypeTags::bsonObjectId:
             result += sizeof(ObjectIdType);
@@ -162,6 +133,74 @@ int getApproximateSize(TypeTags tag, Value val) {
             MONGO_UNREACHABLE_TASSERT(12725500);
     }
     tasserted(11122917, str::stream() << "Unkown type tag " << tag);
+}
+
+std::tuple<size_t, size_t> getApproximateSizeFigures(TypeTags tag, Value val) {
+    switch (tag) {
+        case TypeTags::Array: {
+            auto arr = getArrayView(val);
+            const size_t self = sizeof(tag) + sizeof(val) + sizeof(*arr);
+            size_t full = self;
+            size_t unique = self;
+            for (size_t idx = 0; idx < arr->size(); ++idx) {
+                auto tagVal = arr->getAt(idx);
+                const auto [elemFull, elemUnique] =
+                    getApproximateSizeFigures(tagVal.tag, tagVal.value);
+                full += elemFull;
+                unique += elemUnique;
+            }
+            return {full, unique};
+        }
+        case TypeTags::InternalHashSet: {
+            auto arr = getInternalHashSetView(val);
+            const size_t self = sizeof(tag) + sizeof(val) + sizeof(*arr);
+            size_t full = self;
+            size_t unique = self;
+            for (auto& kv : arr->values()) {
+                const auto [elemFull, elemUnique] = getApproximateSizeFigures(kv.first, kv.second);
+                full += elemFull;
+                unique += elemUnique;
+            }
+            return {full, unique};
+        }
+        case TypeTags::Object: {
+            auto obj = getObjectView(val);
+            const size_t self = sizeof(tag) + sizeof(val) + sizeof(*obj);
+            size_t full = self;
+            size_t unique = self;
+            for (size_t idx = 0; idx < obj->size(); ++idx) {
+                // Field names are not charged at allocation.
+                const size_t nameSize = obj->field(idx).size();
+                full += nameSize;
+                unique += nameSize;
+                auto tagVal = obj->getAt(idx);
+                const auto [elemFull, elemUnique] =
+                    getApproximateSizeFigures(tagVal.tag, tagVal.value);
+                full += elemFull;
+                unique += elemUnique;
+            }
+            return {full, unique};
+        }
+        case TypeTags::MultiMap: {
+            auto multiMap = getMultiMapView(val);
+            const size_t self = sizeof(tag) + sizeof(val) + sizeof(*multiMap);
+            size_t full = self;
+            size_t unique = self;
+            for (auto& [key, value] : multiMap->values()) {
+                const auto [keyFull, keyUnique] = getApproximateSizeFigures(key.first, key.second);
+                const auto [valFull, valUnique] =
+                    getApproximateSizeFigures(value.first, value.second);
+                full += keyFull + valFull;
+                unique += keyUnique + valUnique;
+            }
+            return {full, unique};
+        }
+        default: {
+            // No type is charged at allocation yet, so none of it is left out.
+            const auto full = static_cast<size_t>(getApproximateSize(tag, val));
+            return {full, full};
+        }
+    }
 }
 
 }  // namespace mongo::sbe::value

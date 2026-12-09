@@ -206,7 +206,7 @@ PlanState MergeJoinStage::getNext() {
 
                 if (_rowEq(_bufferKey, _currentOuterKey)) {
                     _outerProjectsBuffer.emplace_back(materializeCopyOfRow(_outerProjectAccessors));
-                    _memoryTracker.value().add(_outerProjectsBuffer.back().memUsageForSorter());
+                    _memoryTracker.value().add(_outerProjectsBuffer.back().memUsageFigures());
                     uassert(12321800,
                             "Exceeded memory limit for merge join",
                             _memoryTracker.value().withinMemoryLimit(_opCtx));
@@ -299,7 +299,7 @@ PlanState MergeJoinStage::getNext() {
     // Now that outer is equal to inner, before advancing need to make sure to populate the buffer
     // with the row from the outer.
     _outerProjectsBuffer.emplace_back(materializeCopyOfRow(_outerProjectAccessors));
-    _memoryTracker.value().add(_outerProjectsBuffer.back().memUsageForSorter());
+    _memoryTracker.value().add(_outerProjectsBuffer.back().memUsageFigures());
     // No memory limit check here. This stage is only used for AND_SORTED index intersection, where
     // the join key is RecordId. Since RecordIds are unique per document, the buffer always holds
     // exactly one row -- a stored BSON document coming from an index scan. The 16MB document size

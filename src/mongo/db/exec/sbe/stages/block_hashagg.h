@@ -12,6 +12,7 @@
 #include "mongo/db/query/plan_yield_policy_sbe.h"
 #include "mongo/util/modules.h"
 
+#include <tuple>
 
 namespace mongo {
 namespace sbe {
@@ -122,8 +123,13 @@ private:
 
     std::pair<int64_t, int64_t> spillImpl(SpillingStore* recordStore);
 
-    int64_t estimatedEntrySizeInBytes() const {
-        return _htIt->first.memUsageForSorter() + _htIt->second.memUsageForSorter();
+    // The (full, unique) size of one hash table entry. 'unique' leaves out the values of the key
+    // and the accumulator state that were charged at allocation, so they are not counted twice.
+    std::tuple<int64_t, int64_t> estimatedEntrySizeFigures() const {
+        const auto [keyFull, keyUnique] = _htIt->first.memUsageFigures();
+        const auto [valFull, valUnique] = _htIt->second.memUsageFigures();
+        return {static_cast<int64_t>(keyFull + valFull),
+                static_cast<int64_t>(keyUnique + valUnique)};
     }
 
     /*

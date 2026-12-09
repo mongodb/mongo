@@ -8,6 +8,7 @@
 #include "mongo/config.h"  // IWYU pragma: keep
 #include "mongo/db/exec/sbe/values/slot_util.h"
 #include "mongo/db/exec/sbe/values/value.h"
+#include "mongo/db/exec/sbe/values/value_size.h"
 #include "mongo/db/query/collation/collator_interface.h"
 #include "mongo/db/storage/key_string/key_string.h"
 #include "mongo/platform/compiler.h"
@@ -92,6 +93,13 @@ public:
     static RowType deserializeForSorter(BufReader& buf, const SorterDeserializeSettings&);
     void serializeForSorter(BufBuilder& buf) const;
     int memUsageForSorter() const;
+
+    /**
+     * Like memUsageForSorter(), but reports the part that is not already charged at allocation
+     * separately: 'full' is what memUsageForSorter() returns, and 'unique' leaves out the values
+     * that were charged when they were made (see getApproximateSizeFigures()).
+     */
+    std::tuple<size_t, size_t> memUsageFigures() const;
     auto getOwned() const {
         auto result = *static_cast<const RowType*>(this);
         result.makeOwned();

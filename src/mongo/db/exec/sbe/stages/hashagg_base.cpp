@@ -260,8 +260,8 @@ void HashAggBaseStage<Derived>::checkMemoryUsageAndSpillIfNecessary(MemoryCheckD
     }
 
     const long lastEstimatedMemoryUsage = _memoryTracker.value().inUseTrackedMemoryBytes();
-    const long estimatedRowSize = derived().estimatedEntrySizeInBytes();
-    _memoryTracker.value().set(ht->size() * estimatedRowSize);
+    const auto [estimatedRowFull, estimatedRowUnique] = derived().estimatedEntrySizeFigures();
+    _memoryTracker.value().set(ht->size() * estimatedRowFull, ht->size() * estimatedRowUnique);
     static_cast<Derived*>(this)->getHashAggStats()->peakTrackedMemBytes =
         _memoryTracker.value().peakTrackedMemoryBytes();
 

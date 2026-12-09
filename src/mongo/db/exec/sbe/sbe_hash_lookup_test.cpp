@@ -201,6 +201,39 @@ TEST_F(HashLookupSpillDelinquencyTest, ForceSpillHashTableClearExcludesOnlyDestr
     table.reset(true);
 }
 
+// A short 'bsonString' key is stored as a 'StringSmall', which has a smaller size estimate.
+// Evicting it must release exactly what was charged on insertion.
+TEST_F(HashLookupSpillDelinquencyTest, EvictingShortBsonStringKeyReleasesAllMemory) {
+    // The third index pushes the table over the limit and evicts the key.
+    unittest::ServerParameterGuard maxMemoryLimit(
+        "internalQuerySlotBasedExecutionHashLookupApproxMemoryUseInBytesBeforeSpill",
+        static_cast<long long>(20));
+
+    LookupHashTable table;
+    table.doAttachToOperationContext(operationContext());
+    table.open();
+
+    // BSON string: int32 length (with the terminator), characters, null terminator.
+    const char bsonStr[] = {4, 0, 0, 0, 'a', 'b', 'c', 0};
+    value::ViewOfValueAccessor key;
+    key.reset(value::TypeTags::bsonString, value::bitcastFrom<const char*>(bsonStr));
+
+    table.addHashTableEntry(&key, 0);
+    ASSERT_GT(table.getMemUsage(), 0);
+    ASSERT_EQ(table.getHashLookupStats()->spillingHtStats.getSpilledRecords(), 0);
+
+    table.addHashTableEntry(&key, 1);
+    ASSERT_EQ(table.getHashLookupStats()->spillingHtStats.getSpilledRecords(), 0);
+
+    table.addHashTableEntry(&key, 2);
+    ASSERT_EQ(table.getHashLookupStats()->spillingHtStats.getSpilledRecords(), 1);
+    ASSERT_EQ(table.getMemUsage(), 0);
+    const auto [full, unique] = table.getMemUsageFigures();
+    ASSERT_EQ(full, 0);
+    ASSERT_EQ(unique, 0);
+    table.reset(true);
+}
+
 TEST_F(HashLookupStageTest, BasicTests) {
     unittest::GoldenTestContext gctx(&goldenTestConfigSbe);
 

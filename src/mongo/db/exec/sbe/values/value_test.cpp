@@ -8,6 +8,7 @@
 #include "mongo/db/exec/sbe/sort_spec.h"
 #include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/exec/sbe/values/util.h"
+#include "mongo/db/exec/sbe/values/value_size.h"
 #include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/db/query/stage_builder/sbe/tests/sbe_builder_test_fixture.h"
 #include "mongo/unittest/tassert_guard.h"
@@ -674,6 +675,64 @@ TEST(SbeBsonConversionTest, ConvertToViewPreservesDbPointerNamespaceWithEmbedded
 
     ASSERT_EQ(view.tag, value::TypeTags::bsonDBPointer);
     ASSERT_EQ(value::getBsonDBPointerView(view.value).ns, std::string_view("db\0suffix", 9));
+}
+
+TEST(SbeApproximateSizeFiguresTest, ValueWithNothingTrackedHasEqualFigures) {
+    const std::string longString(100, 'x');
+    auto str = value::TagValueOwned::fromRaw(value::makeNewString(longString));
+    ASSERT_EQ(str.tag(), value::TypeTags::StringBig);
+
+    const auto [full, unique] = value::getApproximateSizeFigures(str.tag(), str.value());
+    ASSERT_EQ(full, static_cast<size_t>(value::getApproximateSize(str.tag(), str.value())));
+    ASSERT_EQ(unique, full);
+
+    const auto [numberFull, numberUnique] = value::getApproximateSizeFigures(
+        value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1));
+    ASSERT_EQ(numberFull,
+              static_cast<size_t>(value::getApproximateSize(value::TypeTags::NumberInt32,
+                                                            value::bitcastFrom<int32_t>(1))));
+    ASSERT_EQ(numberUnique, numberFull);
+}
+
+TEST(SbeApproximateSizeFiguresTest, ContainersAddUpTheFiguresOfTheirElements) {
+    const std::string longString(100, 'x');
+
+    auto inner = value::TagValueOwned::array();
+    value::getArrayView(inner.value())
+        ->push_back(value::TagValueOwned::fromRaw(value::makeNewString(longString)));
+
+    auto obj = value::TagValueOwned::fromRaw(value::makeNewObject());
+    auto* object = value::getObjectView(obj.value());
+    object->push_back("a", value::TagValueOwned::fromRaw(value::makeNewString(longString)));
+    object->push_back("b", value::TagValueOwned::numberInt32(7));
+    object->push_back("inner", std::move(inner));
+
+    // 'full' is what getApproximateSize() reports, and with nothing tracked 'unique' is the same.
+    const auto [full, unique] = value::getApproximateSizeFigures(obj.tag(), obj.value());
+    ASSERT_EQ(full, static_cast<size_t>(value::getApproximateSize(obj.tag(), obj.value())));
+    ASSERT_EQ(unique, full);
+}
+
+// Array and Object are covered above; this covers the other two container kinds.
+TEST(SbeApproximateSizeFiguresTest, InternalHashSetAndMultiMapFiguresMatchApproximateSize) {
+    const std::string longString(100, 'x');
+    const auto checkFiguresMatch = [](const value::TagValueOwned& v) {
+        const auto [full, unique] = value::getApproximateSizeFigures(v.tag(), v.value());
+        ASSERT_EQ(full, static_cast<size_t>(value::getApproximateSize(v.tag(), v.value())));
+        ASSERT_EQ(unique, full);
+    };
+
+    auto hashSet = value::TagValueOwned::fromRaw(value::makeNewInternalHashSet());
+    auto* set = value::getInternalHashSetView(hashSet.value());
+    set->push_back(value::TagValueOwned::fromRaw(value::makeNewString(longString)));
+    set->push_back(value::TagValueOwned::numberInt32(7));
+    checkFiguresMatch(hashSet);
+
+    auto multiMap = value::TagValueOwned::fromRaw(value::makeNewMultiMap());
+    value::getMultiMapView(multiMap.value())
+        ->insert({value::TypeTags::NumberInt32, value::bitcastFrom<int32_t>(1)},
+                 value::makeNewString(longString));
+    checkFiguresMatch(multiMap);
 }
 
 }  // namespace mongo::sbe

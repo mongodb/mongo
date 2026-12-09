@@ -672,6 +672,22 @@ int RowBase<RowType>::memUsageForSorter() const {
     return result;
 }
 
+template <typename RowType>
+std::tuple<size_t, size_t> RowBase<RowType>::memUsageFigures() const {
+    const RowType& self = *static_cast<const RowType*>(this);
+    size_t full = sizeof(MaterializedRow);
+    size_t unique = sizeof(MaterializedRow);
+
+    for (size_t idx = 0; idx < self.size(); ++idx) {
+        auto [tag, val] = self.getViewOfValue(idx);
+        const auto [valueFull, valueUnique] = getApproximateSizeFigures(tag, val);
+        full += valueFull;
+        unique += valueUnique;
+    }
+
+    return {full, unique};
+}
+
 template class RowBase<MaterializedRow>;
 template class RowBase<FixedSizeRow<1 /*N*/>>;
 template class RowBase<FixedSizeRow<2 /*N*/>>;

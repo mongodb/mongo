@@ -155,7 +155,7 @@ private:
 
     void doForceSpill() final {
         _hashTable.forceSpill();
-        _memoryTracker.value().set(_hashTable.getMemUsage());
+        _memoryTracker.value().set(_hashTable.getMemUsageFigures());
     };
 };  // class HashLookupUnwindStage
 }  // namespace mongo::sbe

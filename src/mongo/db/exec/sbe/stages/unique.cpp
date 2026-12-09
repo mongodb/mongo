@@ -29,12 +29,13 @@ size_t estimateSetSizeBytes(const absl::flat_hash_set<T, H, E>& hashSet) {
     return (sizeof(T) + 1) * hashSet.bucket_count();
 }
 
-uint64_t estimateRowSizeBytes(const value::MaterializedRow& row) {
-    // MaterializedRow is a dynamic array of values, tags, and "owned" bools.
-    size_t valueAndTags =
-        row.size() * (sizeof(value::Value) + sizeof(value::TypeTags) + sizeof(bool));
-    // This call to estimate() computes any additional memory needed for non-shallow types.
-    return valueAndTags + size_estimator::estimate(row);
+// Converts the 'full' figure of 'row' (see RowBase::memUsageFigures()) into the heap bytes the row
+// holds. 'full' includes the row object itself, which the hash set already accounts for in
+// estimateSetSizeBytes(), so it is left out.
+uint64_t estimateRowSizeBytes(const value::MaterializedRow& row, size_t full) {
+    // MaterializedRow is a dynamic array of values, tags, and "owned" bools. The values and tags
+    // are part of 'full'; the "owned" bools are not.
+    return full - sizeof(value::MaterializedRow) + row.size() * sizeof(bool);
 }
 
 }  // namespace
@@ -98,9 +99,14 @@ PlanState UniqueStage::getNext() {
         if (inserted) {
             const_cast<value::MaterializedRow&>(*it).makeOwned();
             size_t newSeenSizeBytes = estimateSetSizeBytes(_seen);
-            const auto deduplicatedBytes =
-                (newSeenSizeBytes - _prevSeenSizeBytes) + estimateRowSizeBytes(*it);
-            _memoryTracker->add(deduplicatedBytes);
+            const auto [fullApproximateSize, unchargedApproximateSize] = it->memUsageFigures();
+            const size_t deduplicatedBytes = (newSeenSizeBytes - _prevSeenSizeBytes) +
+                estimateRowSizeBytes(*it, fullApproximateSize);
+            // Values of the row that were charged when they were made are already counted by the
+            // ambient charger, so they are left out of the unique figure.
+            const size_t charged = fullApproximateSize - unchargedApproximateSize;
+            _memoryTracker->add(
+                std::tuple<size_t, size_t>{deduplicatedBytes, deduplicatedBytes - charged});
             _dedupReporter.add(deduplicatedBytes);
             _prevSeenSizeBytes = newSeenSizeBytes;
             uassert(11130301,

@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include <boost/noncopyable.hpp>
@@ -65,6 +66,14 @@ public:
     }
 
     /**
+     * Same as add(fullDiff, uniqueDiff), for a (full, unique) pair of sizes as returned by the
+     * size functions.
+     */
+    void add(const std::tuple<size_t, size_t>& figures) {
+        add(static_cast<int64_t>(std::get<0>(figures)), static_cast<int64_t>(std::get<1>(figures)));
+    }
+
+    /**
      * Single-figure forms charge the same bytes to both figures. Defined inline so that callers
      * reach the zero-diff early return in 'add()' without paying for an out-of-line call.
      */
@@ -78,6 +87,11 @@ public:
 
     MONGO_COMPILER_ALWAYS_INLINE void set(int64_t fullTotal, int64_t uniqueTotal) {
         add(fullTotal - _inUseFullMemoryBytes, uniqueTotal - _inUseUniqueMemoryBytes);
+    }
+
+    /** Same as set(fullTotal, uniqueTotal), for a (full, unique) pair of totals. */
+    void set(const std::tuple<int64_t, int64_t>& figures) {
+        set(std::get<0>(figures), std::get<1>(figures));
     }
 
     /** The figure the limit is checked against: unique for the operation tracker, else full. */
@@ -434,6 +448,9 @@ public:
      */
     void add(int64_t fullDiff, int64_t uniqueDiff) {
         _baseTracker.add(fullDiff, uniqueDiff);
+    }
+    void add(const std::tuple<size_t, size_t>& figures) {
+        _baseTracker.add(figures);
     }
     void add(int64_t diff) {
         _baseTracker.add(diff, diff);

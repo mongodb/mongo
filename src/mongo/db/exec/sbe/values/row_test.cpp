@@ -257,4 +257,14 @@ TEST_F(FixedSizeRowTest3, Tests) {
     runTests();
 }
 
+TEST(MaterializedRowMemUsageFiguresTest, RowWithNothingTrackedHasEqualFigures) {
+    value::MaterializedRow row{2};
+    row.reset(0, value::TagValueOwned::fromRaw(value::makeNewString(std::string(40, 'x'))));
+    row.reset(1, value::TagValueOwned::numberInt32(7));
+
+    const auto [full, unique] = row.memUsageFigures();
+    ASSERT_EQ(full, static_cast<size_t>(row.memUsageForSorter()));
+    ASSERT_EQ(unique, full);
+}
+
 }  // namespace mongo::sbe
