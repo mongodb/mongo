@@ -78,41 +78,37 @@ public:
         return RecordId(kMaxRepr);
     }
 
-    RecordId() : _format(Format::kNull), _data{} {}
+    RecordId() = default;
 
     ~RecordId() {
-        if (_format == Format::kBigStr) {
-            HeapStr::getBufferFrom(_data).~ConstSharedBuffer();
-        }
+        _destroyValue();
     }
 
-    RecordId(RecordId&& other)
-        : _format(other._format), _data(_format != Format::kNull ? other._data : Content{}) {
+    RecordId(RecordId&& other) noexcept {
+        _copyFrom(other);
         other._format = kNull;
     }
 
-    RecordId(const RecordId& other)
-        : _format(other._format), _data(_format != Format::kNull ? other._data : Content{}) {
-        if (_format == Format::kBigStr) {
-            // Re-initialize the SharedBuffer to get the correct reference count.
-            auto* buffer = &HeapStr::getBufferFrom(_data);
-            new (buffer) ConstSharedBuffer(HeapStr::getBufferFrom(other._data));
-        }
-    };
+    RecordId(const RecordId& other) noexcept {
+        _copyFrom(other);
+        _reinitializeAfterCopyFrom(other);
+    }
 
-    RecordId& operator=(const RecordId& other) {
-        RecordId tmp{other};
-        *this = std::move(tmp);
+    RecordId& operator=(const RecordId& other) noexcept {
+        if (this != &other) {
+            _destroyValue();
+            _copyFrom(other);
+            _reinitializeAfterCopyFrom(other);
+        }
         return *this;
     }
 
-
-    RecordId& operator=(RecordId&& other) {
-        if (_format == Format::kBigStr) {
-            HeapStr::getBufferFrom(_data).~ConstSharedBuffer();
+    RecordId& operator=(RecordId&& other) noexcept {
+        if (this != &other) {
+            _destroyValue();
+            _copyFrom(other);
+            other._format = kNull;
         }
-        std::memcpy(reinterpret_cast<void*>(this), &other, sizeof(RecordId));
-        other._format = kNull;
         return *this;
     }
 
@@ -120,8 +116,7 @@ public:
      * Construct a RecordId that holds an int64_t. The raw value for RecordStore storage may be
      * retrieved using getLong().
      */
-    explicit RecordId(int64_t s) {
-        _format = Format::kLong;
+    explicit RecordId(int64_t s) : _format(Format::kLong) {
         LongId::getIdFrom(_data) = s;
     }
 
@@ -500,6 +495,24 @@ private:
         MONGO_UNREACHABLE;
     }
 
+    void _copyFrom(const RecordId& other) {
+        std::memcpy(reinterpret_cast<void*>(this), &other, sizeof(RecordId));
+    }
+
+    void _destroyValue() {
+        if (_format == Format::kBigStr) {
+            HeapStr::getBufferFrom(_data).~ConstSharedBuffer();
+        }
+    }
+
+    void _reinitializeAfterCopyFrom(const RecordId& other) {
+        if (_format == Format::kBigStr) {
+            // Re-initialize the SharedBuffer to get the correct reference count.
+            auto* buffer = &HeapStr::getBufferFrom(_data);
+            new (buffer) ConstSharedBuffer(HeapStr::getBufferFrom(other._data));
+        }
+    }
+
     int64_t _getLongNoCheck() const {
         return LongId::getIdFrom(_data);
     }
@@ -520,12 +533,12 @@ private:
     // leaves 7 bytes unused for pading if Format is 1 byte and 4 if it is 4 bytes (x86) due to data
     // alignment requirements of the union. To avoid this we manually perform memory padding in the
     // structs of the union coupled with packing the class so that all items align properly.
-    Format _format;  // offset = 0, size = 1
+    Format _format = Format::kNull;  // offset = 0, size = 1
     static_assert(sizeof(Format) == 1);
     // All of this will work if and only if char size is 1 (std::byte) for the InlineString.
     static_assert(sizeof(std::byte) == sizeof(char));
     using Content = std::array<std::byte, kTargetSizeInBytes - sizeof(Format)>;
-    Content _data;
+    Content _data{};
     // Offsets/padding will be computed in respect to the whole class by taking into account the
     // Format data member.
     struct HeapStr {

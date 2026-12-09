@@ -305,6 +305,189 @@ TEST(RecordId, RecordIdBigStr) {
     ASSERT_THROWS_CODE(RecordId(huge), AssertionException, 5894900);
 }
 
+TEST(RecordId, CopyAssignOverHeapStr) {
+    const char rawBuf[1024] = {'x'};
+    std::span buf(rawBuf);
+
+    RecordId bigSrc(buf.first(RecordId::kSmallStrMaxSize + 10));
+    RecordId bigDst(buf.first(RecordId::kSmallStrMaxSize + 20));
+
+    ASSERT_FALSE(bigDst.isInlineAllocated_forTest());
+    const char* dstOldBuffer = bigDst.getStr().data();
+
+    // Assigning a heap-backed value over a heap-backed value must release the destination's old
+    // buffer and adopt a reference to the source's.
+    bigDst = bigSrc;
+    EXPECT_FALSE(bigDst.isInlineAllocated_forTest());
+    EXPECT_EQ(bigSrc, bigDst);
+    EXPECT_EQ(bigSrc.getStr().data(), bigDst.getStr().data());
+    EXPECT_EQ(bigSrc.getStr().size(), bigDst.getStr().size());
+    EXPECT_NE(dstOldBuffer, bigDst.getStr().data());
+    EXPECT_EQ(bigDst.toString(), bigSrc.toString());
+}
+
+TEST(RecordId, MoveAssignOverHeapStr) {
+    const char rawBuf[1024] = {'x'};
+    std::span buf(rawBuf);
+
+    RecordId bigSrc(buf.first(RecordId::kSmallStrMaxSize + 10));
+    RecordId bigDst(buf.first(RecordId::kSmallStrMaxSize + 20));
+    const char* srcBuffer = bigSrc.getStr().data();
+    const auto srcContents = bigSrc.toString();
+
+    bigDst = std::move(bigSrc);
+    EXPECT_FALSE(bigDst.isInlineAllocated_forTest());
+    EXPECT_EQ(srcBuffer, bigDst.getStr().data());
+    EXPECT_EQ(srcContents, bigDst.toString());
+    EXPECT_TRUE(bigSrc.isNull());
+}
+
+TEST(RecordId, MoveConstruct) {
+    const char rawBuf[1024] = {'x'};
+    std::span buf(rawBuf);
+
+    // Long format.
+    RecordId longSrc(98765);
+    RecordId longDst(std::move(longSrc));
+    EXPECT_EQ(98765, longDst.getLong());
+    EXPECT_TRUE(longSrc.isNull());
+
+    // Inline (small) string format.
+    RecordId smallSrc(buf.first(RecordId::kSmallStrMaxSize));
+    const auto smallContents = smallSrc.getStr();
+    RecordId smallDst(std::move(smallSrc));
+    EXPECT_TRUE(smallDst.isInlineAllocated_forTest());
+    EXPECT_EQ(RecordId::kSmallStrMaxSize, smallDst.getStr().size());
+    EXPECT_EQ(smallContents, smallDst.getStr());
+    EXPECT_TRUE(smallSrc.isNull());
+
+    // Heap-backed format: the buffer is transferred, not copied.
+    RecordId bigSrc(buf.first(RecordId::kSmallStrMaxSize + 10));
+    const char* srcBuffer = bigSrc.getStr().data();
+    const auto bigContents = bigSrc.getStr();
+    RecordId bigDst(std::move(bigSrc));
+    EXPECT_FALSE(bigDst.isInlineAllocated_forTest());
+    EXPECT_EQ(srcBuffer, bigDst.getStr().data());
+    EXPECT_EQ(bigContents, bigDst.getStr());
+    EXPECT_TRUE(bigSrc.isNull());
+}
+
+TEST(RecordId, MoveAssignLongAndInline) {
+    // Move-assigning a long over a long.
+    RecordId longSrc(111);
+    RecordId longDst(222);
+    longDst = std::move(longSrc);
+    EXPECT_EQ(111, longDst.getLong());
+    EXPECT_TRUE(longSrc.isNull());
+
+    // Move-assigning an inline string over a heap-backed value must release the old buffer.
+    const char rawBuf[1024] = {'x'};
+    std::span buf(rawBuf);
+    RecordId smallSrc(buf.first(RecordId::kSmallStrMaxSize));
+    RecordId bigDst(buf.first(RecordId::kSmallStrMaxSize + 10));
+    ASSERT_FALSE(bigDst.isInlineAllocated_forTest());
+
+    const auto smallContents = smallSrc.getStr();
+    bigDst = std::move(smallSrc);
+    EXPECT_TRUE(bigDst.isInlineAllocated_forTest());
+    EXPECT_EQ(RecordId::kSmallStrMaxSize, bigDst.getStr().size());
+    EXPECT_EQ(smallContents, bigDst.getStr());
+    EXPECT_TRUE(smallSrc.isNull());
+}
+
+TEST(RecordId, SelfCopyAssign) {
+    const char rawBuf[1024] = {'x'};
+    std::span buf(rawBuf);
+
+    RecordId bigId(buf.first(RecordId::kSmallStrMaxSize + 10));
+    RecordId& selfRef = bigId;
+
+    // Self-assignment must not destroy the heap buffer it is about to copy from.
+    bigId = selfRef;
+    EXPECT_FALSE(bigId.isInlineAllocated_forTest());
+    EXPECT_EQ(RecordId::kSmallStrMaxSize + 10, bigId.getStr().size());
+    EXPECT_EQ(std::string_view(buf.data(), bigId.getStr().size()), bigId.getStr());
+
+    RecordId smallId(buf.first(RecordId::kSmallStrMaxSize));
+    RecordId& smallSelfRef = smallId;
+    smallId = smallSelfRef;
+    EXPECT_TRUE(smallId.isInlineAllocated_forTest());
+    EXPECT_EQ(RecordId::kSmallStrMaxSize, smallId.getStr().size());
+
+    RecordId longId(12345);
+    RecordId& longSelfRef = longId;
+    longId = longSelfRef;
+    EXPECT_EQ(12345, longId.getLong());
+}
+
+TEST(RecordId, SelfMoveAssignHeapStr) {
+    const char rawBuf[1024] = {'x'};
+    std::span buf(rawBuf);
+    const auto heapSize = RecordId::kSmallStrMaxSize + 10;
+
+    RecordId bigId(buf.first(heapSize));
+    ASSERT_FALSE(bigId.isInlineAllocated_forTest());
+    const char* oldBuffer = bigId.getStr().data();
+    RecordId& selfRef = bigId;
+
+    bigId = std::move(selfRef);
+    EXPECT_FALSE(bigId.isNull());
+    EXPECT_FALSE(bigId.isInlineAllocated_forTest());
+    EXPECT_EQ(oldBuffer, bigId.getStr().data());
+    EXPECT_EQ(std::string_view(buf.data(), heapSize), bigId.getStr());
+}
+
+TEST(RecordId, CopyAssignFromDestroyedSource) {
+    const char rawBuf[1024] = {'x'};
+    std::span buf(rawBuf);
+    const auto contents = std::string(buf.data(), RecordId::kSmallStrMaxSize + 10);
+
+    RecordId copy;
+    {
+        RecordId bigSrc(buf.first(RecordId::kSmallStrMaxSize + 10));
+        copy = bigSrc;
+    }
+
+    // The copy must remain valid after the source (and its reference) is destroyed.
+    EXPECT_FALSE(copy.isInlineAllocated_forTest());
+    EXPECT_EQ(contents, copy.getStr());
+}
+
+TEST(RecordId, AssignOverHeapStrReplacesValue) {
+    const char rawBuf[1024] = {'x'};
+    std::span buf(rawBuf);
+    const auto heapSize = RecordId::kSmallStrMaxSize + 10;
+
+    RecordId bigId(buf.first(heapSize));
+    ASSERT_FALSE(bigId.isInlineAllocated_forTest());
+
+    // Replace the heap-backed value with null.
+    const RecordId nullId;
+    bigId = nullId;
+    EXPECT_TRUE(bigId.isNull());
+    EXPECT_FALSE(bigId.isValid());
+
+    // Replace null with a long.
+    const RecordId longId(42);
+    bigId = longId;
+    EXPECT_TRUE(bigId.isLong());
+    EXPECT_EQ(42, bigId.getLong());
+
+    // Replace a long with an inline (small) string.
+    const RecordId smallId(buf.first(RecordId::kSmallStrMaxSize));
+    bigId = smallId;
+    EXPECT_TRUE(bigId.isInlineAllocated_forTest());
+    EXPECT_EQ(RecordId::kSmallStrMaxSize, bigId.getStr().size());
+    EXPECT_EQ(std::string_view(buf.data(), RecordId::kSmallStrMaxSize), bigId.getStr());
+
+    // And back to a heap-backed value.
+    const RecordId bigId2(buf.first(heapSize));
+    bigId = bigId2;
+    EXPECT_FALSE(bigId.isInlineAllocated_forTest());
+    EXPECT_EQ(heapSize, bigId.getStr().size());
+    EXPECT_EQ(bigId2, bigId);
+}
+
 // RecordIds of different formats may not be compared.
 DEATH_TEST(RecordIdDeathTest, UnsafeComparison, "Invariant failure") {
     if (kDebugBuild) {
