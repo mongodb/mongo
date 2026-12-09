@@ -517,7 +517,7 @@ void ChangeStreamEndOfTransactionStage::_evictStaleTransactions() {
     // distinct transactions. A 'required' stream fails here, so each of its entries is counted
     // once. A 'whenAvailable' stream carries on: a record that arrives late for an evicted
     // transaction creates a new entry, which can be evicted and counted again.
-    change_stream::endOfTransactionSynthesisTransactionsEvicted().add(
+    change_stream::endOfTransactionSynthesisTransactionsEvictedEntries().add(
         static_cast<int64_t>(evicted.size()));
 
     if (_endOfTransactionRequired) {

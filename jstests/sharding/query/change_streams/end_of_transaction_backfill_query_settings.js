@@ -228,7 +228,9 @@ describe("endOfTransaction backfill knobs overridden by query settings", functio
     // The router's count of overdue entries evicted by the end-of-transaction synthesis stage.
     function getEvictedCount() {
         const cs = ServerStatusMetrics.getCsMetrics(mongos.getDB("admin"));
-        return (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).evicted || 0;
+        return (
+            (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).evictedEntries || 0
+        );
     }
 
     function getTrackedBytes() {
@@ -363,7 +365,7 @@ describe("endOfTransaction backfill knobs overridden by query settings", functio
                         const eot = ServerStatusMetrics.extractEndOfTransactionDelta(delta);
                         assert.eq(
                             0,
-                            eot.evicted,
+                            eot.evictedEntries,
                             "the overdue entry must not be evicted while its lifetime is extended",
                             {eot},
                         );

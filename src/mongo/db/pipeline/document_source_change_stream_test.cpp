@@ -9670,7 +9670,7 @@ TEST_F(ChangeStreamMetricsTest, EndOfTransactionMetricsRenderPerRole) {
         ASSERT(!eot["synthesis"].embeddedObject()["pbrtBumps"].eoo());
         auto txn = eot["synthesis"].embeddedObject()["transactions"].embeddedObject();
         ASSERT(!txn["tracked"].eoo());
-        ASSERT(!txn["evicted"].eoo());
+        ASSERT(!txn["evictedEntries"].eoo());
         ASSERT(!eot["completedWithRemovedShards"].eoo());
         ASSERT(!eot["lookbackDistanceExceeded"].eoo());
         // The emitted-event counter is process-global and other tests in this binary drive

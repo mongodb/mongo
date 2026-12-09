@@ -2742,13 +2742,14 @@ TEST_F(EndOfTransactionStageEvictionTest, WhenAvailableEvictionBumpsEvictedCount
     auto mock = setSource(std::move(inputs), getExpCtx(), stage);
 
     const auto before = capturer.readInt64Counter(
-        otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted);
+        otel::metrics::MetricNames::
+            kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries);
     mergePosition = Timestamp(701, 0);
     ASSERT_TRUE(stage->getNext().isEOF());
-    ASSERT_EQ(
-        capturer.readInt64Counter(
-            otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted),
-        before + 1);
+    ASSERT_EQ(capturer.readInt64Counter(
+                  otel::metrics::MetricNames::
+                      kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries),
+              before + 1);
 }
 
 
@@ -2770,13 +2771,14 @@ TEST_F(EndOfTransactionStageEvictionTest, RequiredEvictionBumpsEvictedCounterAnd
     });
 
     const auto before = capturer.readInt64Counter(
-        otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted);
+        otel::metrics::MetricNames::
+            kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries);
     ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamFatalError);
     // Both entries removed by the sweep are counted even though the stream fails.
-    ASSERT_EQ(
-        capturer.readInt64Counter(
-            otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted),
-        before + 2);
+    ASSERT_EQ(capturer.readInt64Counter(
+                  otel::metrics::MetricNames::
+                      kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries),
+              before + 2);
 }
 
 TEST_F(EndOfTransactionStageEvictionTest, RequiredEvictionLogsOnceWithTheOldestEntry) {
@@ -2864,7 +2866,8 @@ TEST_F(EndOfTransactionStageEvictionTest,
     boost::optional<long long> before;
     if (capturer.canReadMetrics()) {
         before = capturer.readInt64Counter(
-            otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted);
+            otel::metrics::MetricNames::
+                kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries);
     }
     unittest::LogCaptureGuard logs;
     stage->setMergePositionProvider_forTest([&] {
@@ -2880,7 +2883,7 @@ TEST_F(EndOfTransactionStageEvictionTest,
     if (before) {
         ASSERT_EQ(capturer.readInt64Counter(
                       otel::metrics::MetricNames::
-                          kChangeStreamEndOfTransactionSynthesisTransactionsEvicted),
+                          kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries),
                   *before + 2);
     }
 }

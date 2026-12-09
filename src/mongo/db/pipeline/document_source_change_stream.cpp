@@ -144,8 +144,8 @@ auto& csScopeCollection = makeCsCounter(otel::metrics::MetricNames::kChangeStrea
 auto& kEotRebuildsSucceeded = change_stream::endOfTransactionRebuildsSucceeded();
 auto& kEotRebuildsFailed = change_stream::endOfTransactionRebuildsFailed();
 auto& kEotRebuildTimeMicros = change_stream::endOfTransactionRebuildTimeMicros();
-auto& kEotSynthesisTransactionsEvicted =
-    change_stream::endOfTransactionSynthesisTransactionsEvicted();
+auto& kEotSynthesisTransactionsEvictedEntries =
+    change_stream::endOfTransactionSynthesisTransactionsEvictedEntries();
 auto& kEotSynthesisPbrtBumps = change_stream::endOfTransactionSynthesisPbrtBumps();
 auto& kEotSynthesisTransactionsTracked =
     change_stream::endOfTransactionSynthesisTransactionsTracked();

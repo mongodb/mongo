@@ -596,10 +596,10 @@ public:
     static constexpr MetricName kChangeStreamEndOfTransactionRebuildTimeMicros =
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.changeStreams.endOfTransaction.rebuildTimeMicros");
-    static constexpr MetricName kChangeStreamEndOfTransactionSynthesisTransactionsEvicted =
+    static constexpr MetricName kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries =
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.changeStreams.endOfTransaction.synthesis.transactions."
-            "evicted");
+            "evictedEntries");
     static constexpr MetricName kChangeStreamEndOfTransactionSynthesisPbrtBumps =
         MetricNameMaker::make(
             "mongodb.serverStatus.metrics.changeStreams.endOfTransaction.synthesis.pbrtBumps");

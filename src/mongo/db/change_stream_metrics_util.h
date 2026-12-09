@@ -572,17 +572,20 @@ inline void recordEndOfTransactionRebuildFailed() {
     endOfTransactionRebuildsFailed().add(1);
 }
 
-inline otel::metrics::Counter<int64_t>& endOfTransactionSynthesisTransactionsEvicted() {
+inline otel::metrics::Counter<int64_t>& endOfTransactionSynthesisTransactionsEvictedEntries() {
     static auto& counter = []() -> otel::metrics::Counter<int64_t>& {
         otel::metrics::CounterOptions opts{};
         opts.serverStatusOptions = otel::metrics::ServerStatusOptions{
-            .dottedPath = "changeStreams.endOfTransaction.synthesis.transactions.evicted",
+            .dottedPath = "changeStreams.endOfTransaction.synthesis.transactions.evictedEntries",
             .role = ::mongo::ClusterRole{::mongo::ClusterRole::RouterServer},
         };
         return otel::metrics::MetricsService::instance().createInt64Counter(
-            otel::metrics::MetricNames::kChangeStreamEndOfTransactionSynthesisTransactionsEvicted,
-            "Number of tracked transactions evicted because an expected participant's accounting "
-            "record was never observed. The 'whenAvailable' stream silently omits the event; a "
+            otel::metrics::MetricNames::
+                kChangeStreamEndOfTransactionSynthesisTransactionsEvictedEntries,
+            "Number of tracked end-of-transaction entries evicted because an expected "
+            "participant's "
+            "accounting record was never observed. A transaction can be counted more than once. "
+            "The 'whenAvailable' stream silently omits the event; a "
             "'required' stream fails with an error.",
             otel::metrics::MetricUnit::kEvents,
             opts);

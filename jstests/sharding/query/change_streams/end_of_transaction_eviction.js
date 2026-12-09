@@ -129,7 +129,9 @@ describe("end-of-transaction eviction on the router", function () {
     // The router's count of entries evicted by the synthesis stage; 0 when not yet reported.
     function getEvictedCount() {
         const cs = ServerStatusMetrics.getCsMetrics(mongos.getDB("admin"));
-        return (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).evicted || 0;
+        return (
+            (((cs.endOfTransaction || {}).synthesis || {}).transactions || {}).evictedEntries || 0
+        );
     }
 
     // The router's current estimated bytes held by the synthesis stage's buffered transactions; 0

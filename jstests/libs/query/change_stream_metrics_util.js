@@ -154,7 +154,7 @@ export class ServerStatusMetrics {
             pbrtBumps: (eot.synthesis || {}).pbrtBumps || 0,
             tracked: transactions.tracked || 0,
             trackedBytes: transactions.trackedBytes || 0,
-            evicted: transactions.evicted || 0,
+            evictedEntries: transactions.evictedEntries || 0,
             requiredMissingMetadata: eot.requiredMissingMetadata || 0,
             rebuildsSucceeded: (eot.rebuilds || {}).succeeded || 0,
             rebuildsFailed: (eot.rebuilds || {}).failed || 0,
