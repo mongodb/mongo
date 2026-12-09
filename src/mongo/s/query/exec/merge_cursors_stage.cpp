@@ -50,16 +50,22 @@ boost::intrusive_ptr<MergeCursorsStage> documentSourceMergeCursorsToStageFn(
 
     auto blockingResultsMerger = mergeCursorsDocumentSource->populateMerger();
 
-    validateShardIds(mergeCursorsDocumentSource->getExpCtx()->getOperationContext(),
-                     blockingResultsMerger->asyncResultsMergerParams().getRemotes());
-
-    return make_intrusive<MergeCursorsStage>(mergeCursorsDocumentSource->getExpCtx(),
-                                             std::move(blockingResultsMerger));
+    return MergeCursorsStage::create(mergeCursorsDocumentSource->getExpCtx(),
+                                     blockingResultsMerger);
 }
 
 REGISTER_AGG_STAGE_MAPPING(mergeCursors,
                            DocumentSourceMergeCursors::id,
                            documentSourceMergeCursorsToStageFn);
+
+boost::intrusive_ptr<MergeCursorsStage> MergeCursorsStage::create(
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    const std::shared_ptr<BlockingResultsMerger>& blockingResultsMerger) {
+    validateShardIds(expCtx->getOperationContext(),
+                     blockingResultsMerger->asyncResultsMergerParams().getRemotes());
+    return boost::intrusive_ptr<MergeCursorsStage>(
+        new MergeCursorsStage(expCtx, blockingResultsMerger));
+}
 
 MergeCursorsStage::MergeCursorsStage(
     const boost::intrusive_ptr<ExpressionContext>& expCtx,

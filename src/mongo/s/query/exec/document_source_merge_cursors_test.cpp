@@ -34,15 +34,18 @@
 #include "mongo/db/query/client_cursor/cursor_id.h"
 #include "mongo/db/query/client_cursor/cursor_response.h"
 #include "mongo/db/query/datetime/date_time_support.h"
+#include "mongo/db/sharding_environment/client/shard.h"
 #include "mongo/db/sharding_environment/shard_id.h"
 #include "mongo/db/sharding_environment/sharding_mongos_test_fixture.h"
 #include "mongo/db/tenant_id.h"
+#include "mongo/db/topology/shard_registry.h"
 #include "mongo/executor/network_connection_hook.h"
 #include "mongo/executor/network_interface_mock.h"
 #include "mongo/executor/network_test_env.h"
 #include "mongo/executor/task_executor.h"
 #include "mongo/executor/thread_pool_mock.h"
 #include "mongo/idl/idl_parser.h"
+#include "mongo/platform/atomic.h"
 #include "mongo/s/query/exec/async_results_merger_params_gen.h"
 #include "mongo/s/query/exec/merge_cursors_stage.h"
 #include "mongo/unittest/death_test.h"
@@ -51,7 +54,9 @@
 #include "mongo/util/assert_util.h"
 #include "mongo/util/net/hostandport.h"
 #include "mongo/util/str.h"
+#include "mongo/util/time_support.h"
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -80,6 +85,17 @@ const std::string kMergeCursorNsStr{"test.mergeCursors"};
 const HostAndPort kTestHost = HostAndPort("localhost:27017"sv);
 
 const CursorId kExhaustedCursorID = 0;
+
+bool waitForReadyRequest(executor::NetworkInterfaceMock* network) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (executor::NetworkInterfaceMock::InNetworkGuard(network)->hasReadyRequests()) {
+            return true;
+        }
+        sleepmillis(1);
+    }
+    return false;
+}
 
 }  // namespace
 
@@ -327,6 +343,40 @@ std::vector<ShardType> makeConfigShards() {
     return shards;
 }
 
+TEST_F(DocumentSourceMergeCursorsTest, ShouldReloadRegistryBeforeReturningStage) {
+    const ShardId newShardId("NewShard");
+    const HostAndPort newShardHost("NewShardHost", 12345);
+    const auto* registry = shardRegistry();
+    ASSERT_FALSE(registry->getShardForHostNoReload(newShardHost));
+
+    auto expCtx = getExpCtx();
+    AsyncResultsMergerParams armParams;
+    armParams.setNss(getTenantIdNss());
+    std::vector<RemoteCursor> cursors;
+    cursors.emplace_back(makeRemoteCursor(
+        newShardId, newShardHost, CursorResponse(getTenantIdNss(), kExhaustedCursorID, {})));
+    armParams.setRemotes(std::move(cursors));
+    auto source = DocumentSourceMergeCursors::create(expCtx, std::move(armParams));
+
+    auto shards = makeConfigShards();
+    shards.emplace_back(newShardId.toString(), newShardHost.toString());
+
+    AtomicWord<bool> buildReturned{false};
+    auto future = launchAsync([&] {
+        auto stage = exec::agg::buildStage(source);
+        buildReturned.store(true);
+        auto shard = registry->getShardForHostNoReload(newShardHost);
+        ASSERT_TRUE(shard);
+        ASSERT_EQ(shard->getId(), newShardId);
+    });
+
+    // Check for early return while the catalog response is still pending.
+    ASSERT_TRUE(waitForReadyRequest(network())) << "Timed out waiting for the config.shards find";
+    ASSERT_FALSE(buildReturned.load());
+    expectGetShards(shards);
+    future.default_timed_get();
+}
+
 // Building the executable stage validates every remote's shardId against the ShardRegistry. A
 // remote on a shard the registry does not know about (even after a reload) must fail with
 // 'ShardNotFound'.
@@ -373,6 +423,29 @@ TEST_F(DocumentSourceMergeCursorsTest, ShouldFailToBuildStageIfAnyShardIsUnknown
         ASSERT_THROWS_CODE(
             exec::agg::buildStage(source), AssertionException, ErrorCodes::ShardNotFound);
     });
+    expectGetShards(makeConfigShards());
+    future.default_timed_get();
+}
+
+TEST_F(DocumentSourceMergeCursorsTest, ShouldFailToCreateStageIfShardIsUnknown) {
+    auto expCtx = getExpCtx();
+    AsyncResultsMergerParams armParams;
+    armParams.setNss(getTenantIdNss());
+    std::vector<RemoteCursor> cursors;
+    cursors.emplace_back(
+        makeRemoteCursor(ShardId("NonExistentShard"),
+                         HostAndPort("NonExistentShardHost", 12345),
+                         CursorResponse(expCtx->getNamespaceString(), kExhaustedCursorID, {})));
+    armParams.setRemotes(std::move(cursors));
+    auto source = DocumentSourceMergeCursors::create(expCtx, std::move(armParams));
+
+    auto future = launchAsync([&] {
+        auto merger = source->populateMerger();
+        ASSERT_THROWS_CODE(exec::agg::MergeCursorsStage::create(expCtx, merger),
+                           AssertionException,
+                           ErrorCodes::ShardNotFound);
+    });
+    ASSERT_TRUE(waitForReadyRequest(network())) << "Timed out waiting for the config.shards find";
     expectGetShards(makeConfigShards());
     future.default_timed_get();
 }

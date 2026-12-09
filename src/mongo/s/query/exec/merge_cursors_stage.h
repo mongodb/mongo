@@ -23,8 +23,13 @@ namespace agg {
 
 class MergeCursorsStage final : public Stage, public HighWaterMarkProvider {
 public:
-    MergeCursorsStage(const boost::intrusive_ptr<ExpressionContext>& expCtx,
-                      const std::shared_ptr<BlockingResultsMerger>& blockingResultsMerger);
+    /**
+     * Validates the merger's initial shard IDs before constructing the stage. This may reload the
+     * shard registry and throw if a lookup fails.
+     */
+    static boost::intrusive_ptr<MergeCursorsStage> create(
+        const boost::intrusive_ptr<ExpressionContext>& expCtx,
+        const std::shared_ptr<BlockingResultsMerger>& blockingResultsMerger);
 
     bool usedDisk() const final;
     const SpecificStats* getSpecificStats() const final;
@@ -135,6 +140,9 @@ protected:
     void doForceSpill() final;
 
 private:
+    MergeCursorsStage(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                      const std::shared_ptr<BlockingResultsMerger>& blockingResultsMerger);
+
     /**
      * Adds the shard Ids of the given remote cursors into the _shardsWithCursors set.
      */
