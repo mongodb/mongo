@@ -48,7 +48,20 @@ describe("add shard with refurbished replicaset", function () {
             assert(config.getCollection("shards").drop());
         };
 
+        /**
+         * Restarts the replicaset as a shard server. The wait and fsync force a checkpoint
+         * at or after the cleanup timestamps, so startup cannot load an older checkpoint that
+         * still has the removed shardIdentity.
+         */
         this.restartAsShardsvr = (rs) => {
+            const primary = rs.getPrimary();
+            const status = assert.commandWorked(primary.adminCommand({replSetGetStatus: 1}));
+            const cleanupTs = status.optimes.appliedOpTime.ts;
+
+            rs.waitForStableTimestampTobeAdvanced(primary, cleanupTs);
+            assert.commandWorked(primary.adminCommand({fsync: 1}));
+            rs.waitForCheckpoint(primary, cleanupTs);
+
             rs.stopSet(null, true, {remember: false, skipValidation: true});
             rs.startSet({shardsvr: "", remember: false}, true);
             rs.waitForPrimary();
