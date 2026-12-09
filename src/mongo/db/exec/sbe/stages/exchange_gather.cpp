@@ -8,20 +8,26 @@
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/exec/sbe/expressions/compile_ctx.h"
 #include "mongo/db/exec/sbe/size_estimator.h"
+#include "mongo/db/query/multiple_collection_accessor.h"
+#include "mongo/db/repl/read_concern_args.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/lock_manager/locker.h"
 #include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/shard_role/transaction_resources.h"
+#include "mongo/logv2/log.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/concurrency/notification.h"
 #include "mongo/util/future.h"
 #include "mongo/util/future_util.h"
+#include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
 #include "mongo/util/timer.h"
 
 #include <algorithm>
 #include <string_view>
 #include <utility>
+
+#define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
 
 namespace mongo::sbe {
 using namespace std::literals::string_view_literals;
@@ -45,6 +51,71 @@ boost::optional<Lock::GlobalLock> acquireGlobalLock(OperationContext* opCtx, Loc
     }
     return boost::optional<Lock::GlobalLock>{boost::in_place_init, opCtx, mode};
 }
+
+// What a producer needs to acquire, on its own OperationContext, i.e. the collections that the
+// consumer acquired.
+struct ProducerAcquisitionRequests {
+    // One request per collection in 'mca', pinned to the consumer's UUID and placement versions.
+    // Missing secondaries are skipped: stages look collections up by UUID, which never matches
+    // them.
+    static ProducerAcquisitionRequests make(OperationContext* mainOpCtx,
+                                            const MultipleCollectionAccessor& mca) {
+        const auto& readConcern = repl::ReadConcernArgs::get(mainOpCtx);
+        auto makeRequest = [&](const CollectionAcquisition& acq) {
+            return CollectionAcquisitionRequest(
+                acq.nss(),
+                acq.uuid(),
+                PlacementConcern(acq.getDatabaseVersion(), acq.getShardVersion()),
+                readConcern,
+                AcquisitionPrerequisites::kRead);
+        };
+
+        ProducerAcquisitionRequests result;
+        const auto& mainAcq = mca.getMainCollectionAcquisition();
+        result.mainNss = mainAcq.nss();
+        result.requests.push_back(makeRequest(mainAcq));
+        for (const auto& [nss, acq] : mca.getSecondaryCollectionAcquisitions()) {
+            if (!acq.collectionExists()) {
+                continue;
+            }
+            result.requests.push_back(makeRequest(acq.getCollection()));
+            result.secondaries.push_back(nss);
+        }
+        result.isAnySecondaryNamespaceAViewOrNotFullyLocal =
+            mca.isAnySecondaryNamespaceAViewOrNotFullyLocal();
+        return result;
+    }
+
+    // Runs on the producer's thread: acquires the requested collections on 'producerOpCtx' and
+    // wraps them in an accessor equivalent to the consumer's.
+    MultipleCollectionAccessor acquire(OperationContext* producerOpCtx) const {
+        auto acquisitions =
+            makeAcquisitionMap(acquireCollectionsMaybeLockFree(producerOpCtx, requests));
+        auto get = [&](const NamespaceString& nss) {
+            // Requests are pinned to a UUID, so a renamed collection fails instead of moving
+            // names.
+            auto it = acquisitions.find(nss);
+            tassert(13778000,
+                    str::stream() << "a producer acquisition is missing a requested namespace: "
+                                  << nss.toStringForErrorMsg(),
+                    it != acquisitions.end());
+            return CollectionOrViewAcquisition(CollectionAcquisition(it->second));
+        };
+        CollectionOrViewAcquisitionMap secondaryAcquisitions;
+        for (const auto& nss : secondaries) {
+            secondaryAcquisitions.emplace(nss, get(nss));
+        }
+        // Copied, not moved: the main collection may also be a secondary.
+        return MultipleCollectionAccessor(
+            get(mainNss), secondaryAcquisitions, isAnySecondaryNamespaceAViewOrNotFullyLocal);
+    }
+
+    // Acquisitions come back in lock order so they are matched by namespace.
+    CollectionAcquisitionRequests requests;
+    NamespaceString mainNss;
+    std::vector<NamespaceString> secondaries;
+    bool isAnySecondaryNamespaceAViewOrNotFullyLocal = false;
+};
 }  // namespace
 
 ExchangeGather::ExchangeGather(std::unique_ptr<PlanStage> input,
@@ -68,6 +139,15 @@ ExchangeGather::ExchangeGather(std::unique_ptr<PlanStage> input,
     }
 }
 
+ExchangeGather::~ExchangeGather() {
+    if (!_producersPrepared) {
+        // Destroyed without open() or close(): the producers may still be preparing their plans.
+        // Stop them, so that destroying them doesn't wait for a job queued behind a conflicting
+        // lock request while this thread holds its own locks.
+        killProducers(ErrorCodes::Interrupted);
+    }
+}
+
 std::unique_ptr<PlanStage> ExchangeGather::clone() const {
     return std::make_unique<ExchangeGather>(_children[0]->clone(),
                                             _inputVals,
@@ -88,6 +168,11 @@ void ExchangeGather::prepare(CompileCtx& ctx) {
         // If we are part of a plan branch that needs to access correlated slots produced by another
         // branch that is running in serial mode, we don't have a safe way of accessing those slot,
         // so fallback to single-threaded plan.
+        return;
+    }
+    if (ctx.mca && !ctx.mca->hasMainCollection()) {
+        // The producers acquire the collections themselves, starting from the consumer's
+        // acquisitions; without a main collection there is nothing to scan in parallel.
         return;
     }
     // Lease _dop threads from a global pool. The number of returned thread handle can be lower than
@@ -115,24 +200,13 @@ void ExchangeGather::prepare(CompileCtx& ctx) {
             std::move(worker), std::move(t), ctx.makeCopyForParallelUse()));
     }
 
-    for (auto& producer : _producers) {
-        // Forward the setting regarding collection of timing info.
-        producer->plan->markShouldCollectTimingInfo(_commonStats.executionTime.precision);
-        // TODO: SERVER-137780 Ensure that compileCtx.mca is initialized properly so that
-        // ScanStages can reach the collection
-        producer->compileCtx.mca = ctx.mca;
-        // TODO: SERVER-139245 move it be done on the separate thread; if prepare() ends up
-        // acquiring resources we must be ready to yield to avoid deadlocks here too.
-        producer->plan->prepare(producer->compileCtx);
-        // Resolve, for each exposed slot, the accessor the corresponding slot of each
-        // producer's plan. This must happen after preparing each producer above, since a
-        // producer's getAccessor() is only guaranteed to return a valid accessor once it has
-        // been prepared.
-        for (auto inputSlot : _inputVals) {
-            producer->accessors.emplace_back(
-                producer->plan->getAccessor(producer->compileCtx, inputSlot));
-        }
+    // If the producers fail to prepare their plans, the single-threaded branch takes over, and
+    // copies its rows into '_currentRow' because our parent already holds '_outValueAccessors'.
+    for (auto inputSlot : _inputVals) {
+        _serialAccessors.push_back(_children[0]->getAccessor(ctx, inputSlot));
     }
+    _exposeCurrentRow = true;
+
     // Each producer can have at most one getNext() result outstanding at a time, so the queue
     // never needs to hold more than one entry per producer.
     _readyQueue.resize(_producers.size());
@@ -145,10 +219,108 @@ void ExchangeGather::prepare(CompileCtx& ctx) {
     for (size_t slotIdx = 0; slotIdx < _inputVals.size(); slotIdx++) {
         _outValueAccessors.emplace_back(_currentRow, slotIdx);
     }
+
+    // The producers prepare their plans on their own threads while this one prepares the rest of
+    // the plan. It waits for them in the first open(), where it can yield and be interrupted.
+    submitProducerPreparation(ctx);
+}
+
+void ExchangeGather::submitProducerPreparation(const CompileCtx& ctx) {
+    // Leasing the workers already needed the consumer's OperationContext.
+    tassert(13778002, "ExchangeGather producers require an OperationContext", _opCtx);
+    // The producers acquire the collections themselves, on their own OperationContexts.
+    boost::optional<ProducerAcquisitionRequests> requests;
+    if (ctx.mca) {
+        requests = ProducerAcquisitionRequests::make(_opCtx, *ctx.mca);
+    }
+    // Producers must take the same global lock mode that the originating operation holds.
+    _globalLockMode = shard_role_details::getLocker(_opCtx)->getLockMode(resourceIdGlobal);
+    _prepareFutures.reserve(_producers.size());
+    for (auto& producer : _producers) {
+        // Capture by pointer: the producers and this stage outlive the jobs, since every producer
+        // waits for its job before being destroyed.
+        _prepareFutures.emplace_back(
+            producer->submitAsPromise([producerPtr = producer.get(),
+                                       requests,
+                                       inputVals = &_inputVals,
+                                       lockMode = _globalLockMode,
+                                       precision = _commonStats.executionTime.precision] {
+                try {
+                    auto* producerOpCtx = producerPtr->worker->opCtxHolder.get();
+                    auto lock = acquireGlobalLock(producerOpCtx, lockMode);
+                    // Each stage copies the acquisition it needs during prepare(), and those copies
+                    // keep it alive; the accessor itself is only needed until then.
+                    boost::optional<MultipleCollectionAccessor> mca;
+                    if (requests) {
+                        mca.emplace(requests->acquire(producerOpCtx));
+                        producerPtr->compileCtx.mca = &*mca;
+                    }
+                    ON_BLOCK_EXIT([&] { producerPtr->compileCtx.mca = nullptr; });
+
+                    producerPtr->plan->markShouldCollectTimingInfo(precision);
+                    producerPtr->plan->prepare(producerPtr->compileCtx);
+                    // A stage's getAccessor() only returns a valid accessor once it has been
+                    // prepared.
+                    for (auto inputSlot : *inputVals) {
+                        producerPtr->accessors.emplace_back(
+                            producerPtr->plan->getAccessor(producerPtr->compileCtx, inputSlot));
+                    }
+                    // TODO SERVER-137779: save the plan and yield the worker's TransactionResources
+                    // at the end of this job, so that a producer that has prepared its plan
+                    // doesn't hold the global lock and a read ticket while the others are still
+                    // preparing theirs.
+                } catch (const DBException& ex) {
+                    producerPtr->prepareStatus = ex.toStatus();
+                }
+            }));
+    }
+}
+
+void ExchangeGather::waitForProducerPreparation() {
+    try {
+        // The jobs record their own failures, so an error here comes from this thread, e.g. an
+        // interrupt or a failed restore after yielding.
+        waitForProducers(std::move(_prepareFutures), /*canYield=*/true);
+        // The wait doesn't check for interrupts if the producers were done before it started.
+        if (_opCtx) {
+            _opCtx->checkForInterrupt();
+        }
+    } catch (...) {
+        // Other producers may still be running, possibly blocked on locks held by this thread, and
+        // destroying a producer waits for its job. Kill them first so that the wait ends.
+        killProducers(ErrorCodes::Interrupted);
+        // The producers' plans may be half prepared, so drop them before anything else can touch
+        // them.
+        _producers.clear();
+        throw;
+    }
+
+    bool anyFailed = false;
+    for (size_t i = 0; i < _producers.size(); ++i) {
+        const auto& status = _producers[i]->prepareStatus;
+        if (status.isOK()) {
+            LOGV2_DEBUG(13778003, 5, "exchange_gather producer prepared", "producer"_attr = i);
+        } else {
+            LOGV2_DEBUG(13778004,
+                        2,
+                        "exchange_gather producer failed to prepare",
+                        "producer"_attr = i,
+                        "error"_attr = status);
+            anyFailed = true;
+        }
+    }
+    if (anyFailed) {
+        // A producer failed, e.g. because the collections changed since the consumer acquired them:
+        // the consumer's acquisitions are still valid, so run single-threaded.
+        _producers.clear();
+    }
+    // Set only now that every producer is done with its plan, so that a concurrent getStats() never
+    // reads a plan that is still being prepared.
+    _producersPrepared = true;
 }
 
 value::SlotAccessor* ExchangeGather::getAccessor(CompileCtx& ctx, value::SlotId slot) {
-    if (_producers.empty()) {
+    if (!_exposeCurrentRow) {
         // The single-threaded fallback never materializes anything: getNext() just forwards to
         // its only children, so we can hand out that children's accessors directly and stay a
         // pure pass-through.
@@ -173,8 +345,14 @@ void ExchangeGather::open(bool reOpen) {
         _totalIdleTime = Microseconds{0};
     }
 
+    // Wait for the producers to prepare their plans before deciding how to run.
+    if (!_producers.empty() && !_producersPrepared) {
+        waitForProducerPreparation();
+    }
+
     if (_producers.empty()) {
-        // Single threaded plan.
+        // Single threaded plan, either from the start or because the producers couldn't be
+        // prepared.
         _children[0]->open(reOpen);
         return;
     }
@@ -209,6 +387,8 @@ void ExchangeGather::open(bool reOpen) {
         futures.emplace_back(producer->submitAsPromise(
             [producerPtr = producer.get(), reOpen, lockMode = _globalLockMode] {
                 auto lock = acquireGlobalLock(producerPtr->worker->opCtxHolder.get(), lockMode);
+                // TODO SERVER-137779: restore the worker's TransactionResources before opening the
+                // plan, and yield them again after saving it.
                 producerPtr->plan->open(reOpen);
                 producerPtr->plan->saveState();
             }));
@@ -299,7 +479,16 @@ PlanState ExchangeGather::getNext() {
 
     if (_producers.empty()) {
         // Single threaded plan.
-        return trackPlanState(_children[0]->getNext());
+        auto state = _children[0]->getNext();
+        if (_exposeCurrentRow && state == PlanState::ADVANCED) {
+            // The producers couldn't be prepared, but our parent reads '_outValueAccessors'.
+            // Copying/Moving every row is fine on this path, which only runs when a producer fails
+            // to prepare.
+            for (size_t i = 0; i < _serialAccessors.size(); i++) {
+                _currentRow.reset(i, _serialAccessors[i]->copyOrMoveValue());
+            }
+        }
+        return trackPlanState(state);
     }
 
     checkForInterruptAndYield(_opCtx);
@@ -317,6 +506,8 @@ PlanState ExchangeGather::getNext() {
             ready.idx = idx;
             try {
                 auto lock = acquireGlobalLock(producer->worker->opCtxHolder.get(), _globalLockMode);
+                // TODO SERVER-137779: restore the worker's TransactionResources before restoring
+                // the plan.
                 producer->plan->restoreState();
                 Timer timer;
                 // Every row produced, including the last one, is materialized into a row that owns
@@ -362,6 +553,8 @@ PlanState ExchangeGather::getNext() {
                 producer->numExecutions++;
                 producer->numProducedDocs += ready.rows.size();
                 producer->plan->saveState();
+                // TODO SERVER-137779: yield the worker's TransactionResources here, so that a
+                // producer between batches holds no locks.
             } catch (...) {
                 ready.exception = std::current_exception();
             }
@@ -440,6 +633,14 @@ void ExchangeGather::close() {
 
     trackClose();
 
+    if (!_producers.empty() && !_producersPrepared) {
+        // Closed without being opened: the producers' plans never ran, so stop any that are still
+        // being prepared and drop them all. Destroying a producer waits for its job.
+        _producersPrepared = true;
+        killProducers(ErrorCodes::Interrupted);
+        _producers.clear();
+    }
+
     if (_producers.empty()) {
         // Single threaded plan.
         _children[0]->close();
@@ -511,7 +712,7 @@ std::unique_ptr<PlanStageStats> ExchangeGather::getStats(bool includeDebugInfo) 
             bob.appendNumber("totalIdleTimeMicros", durationCount<Microseconds>(_totalIdleTime));
         }
 
-        if (!_producers.empty()) {
+        if (!_producers.empty() && _producersPrepared) {
             BSONArrayBuilder bab;
             for (auto& producer : _producers) {
                 BSONObjBuilder bob;
@@ -543,7 +744,8 @@ std::unique_ptr<PlanStageStats> ExchangeGather::getStats(bool includeDebugInfo) 
         ret->debugInfo = bob.obj();
     }
 
-    if (_producers.empty()) {
+    // Until the first open(), the producers may still be preparing their plans on their threads.
+    if (_producers.empty() || !_producersPrepared) {
         ret->children.emplace_back(_children[0]->getStats(includeDebugInfo));
     } else {
         for (auto& producer : _producers) {
@@ -580,8 +782,13 @@ size_t ExchangeGather::estimateCompileTimeSize() const {
     size_t size = sizeof(*this);
     size += size_estimator::estimate(_children);
     size += size_estimator::estimate(_inputVals);
-    for (auto& producer : _producers) {
-        size += size_estimator::estimate(producer->plan);
+    if (_producersPrepared) {
+        for (auto& producer : _producers) {
+            size += size_estimator::estimate(producer->plan);
+        }
+    } else {
+        // The producers may still be preparing their plans, which are clones of the child.
+        size += _producers.size() * size_estimator::estimate(_children);
     }
     return size;
 }

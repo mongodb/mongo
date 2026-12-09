@@ -26,6 +26,8 @@
 #include <mutex>
 #include <vector>
 
+#include <boost/optional/optional.hpp>
+
 namespace mongo {
 namespace sbe {
 /**
@@ -53,6 +55,7 @@ public:
                    PlanYieldPolicySBE* yieldPolicy,
                    PlanNodeId planNodeId,
                    bool participateInTrialRunTracking = true);
+    ~ExchangeGather() override;
 
     std::unique_ptr<PlanStage> clone() const final;
 
@@ -110,6 +113,8 @@ private:
             // Safety measure in case close() hasn't been called. Deallocate the plan so that any
             // outstanding cursor is closed, then release the thread with its Client.
             worker->waitIdle();
+            // The plan's stages hold acquisitions on the worker's OperationContext, which returning
+            // the worker destroys, so the plan must go first.
             plan.reset();
             worker.reset();
         }
@@ -148,6 +153,9 @@ private:
         std::vector<value::SlotAccessor*> accessors;
         // Signals that the subtree has finished iterating over the dedicated data partition.
         bool isEof = false;
+        // Why the plan couldn't be prepared. The preparation job records its failure here rather
+        // than failing its future, so that any error from waiting for it comes from the consumer.
+        Status prepareStatus = Status::OK();
 
         // Stats counters.
         Microseconds totalWallTime{0};
@@ -395,9 +403,27 @@ private:
     // while waiting.
     void waitForProducers(std::vector<Future<void>> futures, bool canYield);
 
+    // Called at the end of prepare(): each producer acquires its collections and prepares its plan
+    // on its own thread, while this thread goes on preparing the rest of the plan.
+    void submitProducerPreparation(const CompileCtx& ctx);
+    // Waits for the jobs started by submitProducerPreparation(), yielding and
+    // checking for interrupts meanwhile. If any of jobs failed, drops the producers to run
+    // single-threaded. If the wait itself fails (e.g. this thread is interrupted or can't restore
+    // its resources after yielding), drops the producers and rethrows. Called on the first open().
+    void waitForProducerPreparation();
+
     // Marks the operation running on every producer's thread as killed with 'killCode'.
     void killProducers(ErrorCodes::Error killCode);
 
+    // The jobs started by submitProducerPreparation(), and whether they have been waited for. Until
+    // then, nothing on this thread may touch the producers' plans.
+    std::vector<Future<void>> _prepareFutures;
+    bool _producersPrepared = false;
+    // Whether our parent reads '_currentRow' through '_outValueAccessors', which is decided in
+    // prepare(). If the producers can't be prepared, the single-threaded branch fills '_currentRow'
+    // through '_serialAccessors' instead.
+    bool _exposeCurrentRow = false;
+    std::vector<value::SlotAccessor*> _serialAccessors;
     // Whether the producers have been started since the last open().
     bool _started = false;
     // The queue holding the rows produced by each parallel thread.

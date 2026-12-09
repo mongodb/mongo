@@ -4,34 +4,42 @@
 #include "mongo/bson/bsonobj.h"
 #include "mongo/bson/bsonobjbuilder.h"
 #include "mongo/db/client.h"
+#include "mongo/db/dbhelpers.h"
 #include "mongo/db/exec/sbe/expressions/expression.h"
 #include "mongo/db/exec/sbe/expressions/sbe_fn_names.h"
 #include "mongo/db/exec/sbe/sbe_plan_stage_test.h"
 #include "mongo/db/exec/sbe/sbe_unittest_assert.h"
 #include "mongo/db/exec/sbe/stages/exchange_gather.h"
 #include "mongo/db/exec/sbe/stages/filter.h"
+#include "mongo/db/exec/sbe/stages/scan.h"
 #include "mongo/db/exec/sbe/stages/stages.h"
 #include "mongo/db/exec/sbe/values/slot.h"
 #include "mongo/db/exec/sbe/values/value.h"
 #include "mongo/db/memory_tracking/operation_memory_usage_tracker.h"
 #include "mongo/db/memory_tracking/shared_memory_budget.h"
 #include "mongo/db/query/compiler/physical_model/query_solution/stage_types.h"
+#include "mongo/db/query/multiple_collection_accessor.h"
 #include "mongo/db/query/plan_yield_policy.h"
 #include "mongo/db/query/query_knobs/query_knob_configuration_test_util.h"
 #include "mongo/db/query/stage_builder/sbe/gen_helpers.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/lock_manager/d_concurrency.h"
 #include "mongo/db/shard_role/lock_manager/locker.h"
+#include "mongo/db/shard_role/shard_catalog/catalog_raii.h"
 #include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/stdx/thread.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/concurrency/notification.h"
 #include "mongo/util/fail_point.h"
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
+#include <numeric>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -39,6 +47,87 @@ namespace mongo::sbe {
 /**
  * This file contains tests for sbe::ExchangeGather.
  */
+namespace {
+
+/**
+ * Passes its child's rows through. The original prepares normally, but the last of its parallel
+ * clones throws from prepare(), so that ExchangeGather's producers fail to prepare their plans.
+ * 'failures' counts the clones that threw.
+ */
+class FailProducerPrepareStage final : public PlanStage {
+public:
+    FailProducerPrepareStage(std::unique_ptr<PlanStage> child,
+                             std::shared_ptr<std::atomic<int>> failures,
+                             bool fail = false)
+        : PlanStage("fail_producer_prepare", nullptr, kEmptyPlanNodeId, false),
+          _failures(std::move(failures)),
+          _fail(fail) {
+        _children.emplace_back(std::move(child));
+    }
+
+    std::unique_ptr<PlanStage> clone() const final {
+        return std::make_unique<FailProducerPrepareStage>(_children[0]->clone(), _failures, _fail);
+    }
+
+    std::vector<std::unique_ptr<PlanStage>> cloneForParallelExecution(CompileCtx& ctx,
+                                                                      size_t dop) const final {
+        auto clones = _children[0]->cloneForParallelExecution(ctx, dop);
+        for (size_t i = 0; i < clones.size(); ++i) {
+            clones[i] = std::make_unique<FailProducerPrepareStage>(
+                std::move(clones[i]), _failures, /*fail=*/i + 1 == clones.size());
+        }
+        return clones;
+    }
+
+    void prepare(CompileCtx& ctx) final {
+        if (_fail) {
+            _failures->fetch_add(1);
+            uasserted(ErrorCodes::InternalError, "producer failed to prepare");
+        }
+        _children[0]->prepare(ctx);
+    }
+
+    value::SlotAccessor* getAccessor(CompileCtx& ctx, value::SlotId slot) final {
+        return _children[0]->getAccessor(ctx, slot);
+    }
+
+    void open(bool reOpen) final {
+        _commonStats.opens++;
+        _children[0]->open(reOpen);
+    }
+
+    PlanState getNext() final {
+        return trackPlanState(_children[0]->getNext());
+    }
+
+    void close() final {
+        trackClose();
+        _children[0]->close();
+    }
+
+    std::unique_ptr<PlanStageStats> getStats(bool includeDebugInfo) const final {
+        auto stats = std::make_unique<PlanStageStats>(_commonStats);
+        stats->children.emplace_back(_children[0]->getStats(includeDebugInfo));
+        return stats;
+    }
+
+    const SpecificStats* getSpecificStats() const final {
+        return nullptr;
+    }
+
+    void doDebugPrint(std::vector<DebugPrinter::Block>&, DebugPrintInfo&) const final {}
+
+    size_t estimateCompileTimeSize() const final {
+        return sizeof(*this) + _children[0]->estimateCompileTimeSize();
+    }
+
+private:
+    const std::shared_ptr<std::atomic<int>> _failures;
+    const bool _fail;
+};
+
+}  // namespace
+
 class ExchangeGatherTest : public PlanStageTestFixture {
 public:
     std::unique_ptr<PlanStage> makeExchangeGather(std::unique_ptr<PlanStage> input,
@@ -148,6 +237,66 @@ public:
         ASSERT_LT(timer.elapsed(), Seconds(5));
         ASSERT_EQ(queryStatus, ErrorCodes::ExceededTimeLimit);
     }
+
+    // Creates 'nss' with 'docs' in it.
+    void createCollection(const NamespaceString& nss, const std::vector<BSONObj>& docs) {
+        ASSERT_OK(
+            storageInterface()->createCollection(operationContext(), nss, CollectionOptions()));
+        AutoGetCollection agc(operationContext(), nss, LockMode::MODE_IX);
+        WriteUnitOfWork wuow{operationContext()};
+        ASSERT_OK(Helpers::insert(operationContext(), *agc, docs));
+        wuow.commit();
+    }
+
+    // Returns 'kNumDocs' documents {_id: i, a: i, c: tag}.
+    static std::vector<BSONObj> makeDocs(int tag = 0) {
+        std::vector<BSONObj> docs;
+        for (int i = 0; i < kNumDocs; ++i) {
+            docs.push_back(BSON("_id" << i << "a" << i << "c" << tag));
+        }
+        return docs;
+    }
+
+    // Builds ExchangeGather(dop=4) -> Scan over the collection 'uuid', exposing 'fieldNames' in
+    // 'fieldSlots'.
+    static std::unique_ptr<PlanStage> makeParallelScan(const UUID& uuid,
+                                                       const DatabaseName& dbName,
+                                                       std::vector<std::string> fieldNames,
+                                                       value::SlotVector fieldSlots) {
+        auto scan = makeS<ScanStage>(uuid,
+                                     dbName,
+                                     /*recordSlot=*/boost::none,
+                                     /*recordIdSlot=*/boost::none,
+                                     /*snapshotIdSlot=*/boost::none,
+                                     /*indexIdentSlot=*/boost::none,
+                                     /*indexKeySlot=*/boost::none,
+                                     /*indexKeyPatternSlot=*/boost::none,
+                                     std::move(fieldNames),
+                                     fieldSlots,
+                                     /*minRecordIdSlot=*/boost::none,
+                                     /*maxRecordIdSlot=*/boost::none,
+                                     /*forward=*/true,
+                                     /*yieldPolicy=*/nullptr,
+                                     kEmptyPlanNodeId,
+                                     /*scanOpenCallback=*/nullptr,
+                                     /*participateInTrialRunTracking=*/false);
+        return makeS<ExchangeGather>(std::move(scan),
+                                     std::move(fieldSlots),
+                                     /*dop=*/4,
+                                     /*yieldPolicy=*/nullptr,
+                                     kEmptyPlanNodeId,
+                                     /*participateInTrialRunTracking=*/false);
+    }
+
+    static long long actualDop(const PlanStage& gather) {
+        return gather.getStats(/*includeDebugInfo=*/true)->debugInfo["actualDop"].numberLong();
+    }
+
+    void runParallelScanWithSecondaries(bool scanSecondary);
+
+    static constexpr int kNumDocs = 500;
+    const NamespaceString _nss =
+        NamespaceString::createNamespaceString_forTest("testdb.exchange_gather");
 };
 
 TEST_F(ExchangeGatherTest, DuplicateInputSlotsAreRejected) {
@@ -288,6 +437,259 @@ TEST_F(ExchangeGatherTest, GathersAllValues) {
                         resultsSetOwned.value(),
                         expectedSetOwned.tag(),
                         expectedSetOwned.value());
+}
+
+// Producers need the consumer's main collection: if it doesn't exist, run single-threaded.
+TEST_F(ExchangeGatherTest, NonExistentMainCollectionRunsSingleThreaded) {
+    const auto input = BSON_ARRAY(1 << 2 << 3 << 4 << 5 << 6 << 7 << 8);
+    auto runAndGetActualDop = [&] {
+        auto [scanSlot, scanStage] = generateVirtualScan(input);
+        auto stage = makeExchangeGather(std::move(scanStage), value::SlotVector{scanSlot}, 4);
+        auto ctx = makeCompileCtx();
+        auto accessor = prepareTree(ctx.get(), stage.get(), scanSlot);
+        ASSERT_EQ(exhaustStage(stage.get(), accessor), static_cast<size_t>(input.nFields()));
+        const auto actualDop =
+            stage->getStats(/*includeDebugInfo=*/true)->debugInfo["actualDop"].numberLong();
+        stage->close();
+        return actualDop;
+    };
+
+    // Without a MultipleCollectionAccessor, the same plan runs in parallel.
+    ASSERT_GTE(runAndGetActualDop(), 2);
+
+    const auto nss =
+        NamespaceString::createNamespaceString_forTest("testdb.exchange_gather_missing");
+    auto acquisition =
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS);
+    ASSERT_FALSE(acquisition.exists());
+    MultipleCollectionAccessor mca(acquisition);
+    attachCollectionAcquisition(mca);
+
+    ASSERT_EQ(runAndGetActualDop(), 1);
+}
+
+// The producers must read through acquisitions made on their own OperationContexts: the consumer's
+// acquisitions are thread-unsafe, and are released or invalidated whenever the consumer yields.
+// Preparing a parallel plan must therefore take no references on the consumer's acquisitions.
+TEST_F(ExchangeGatherTest, ProducersUseTheirOwnAcquisitions) {
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    attachCollectionAcquisition(mca);
+    const auto uuid = mca.getMainCollection()->uuid();
+
+    const auto& consumerResources =
+        shard_role_details::TransactionResources::get(operationContext());
+
+    // Returns the number of references the prepared plan holds on the consumer's acquisitions, and
+    // the number of producers it runs with.
+    auto prepareAndCountReferences = [&]() -> std::pair<int64_t, long long> {
+        auto aSlot = generateSlotId();
+        auto root = makeParallelScan(uuid, _nss.dbName(), {"a"}, {aSlot});
+        const auto referencesBefore = consumerResources.collectionAcquisitionReferences;
+        auto ctx = makeCompileCtx();
+        prepareTree(ctx.get(), root.get(), aSlot);
+        const auto references =
+            consumerResources.collectionAcquisitionReferences - referencesBefore;
+        const auto dop = actualDop(*root);
+        root->close();
+        return {references, dop};
+    };
+
+    const auto [parallelReferences, parallelDop] = prepareAndCountReferences();
+    ASSERT_GTE(parallelDop, 2) << "the producers could not acquire the collection";
+
+    int64_t serialReferences = 0;
+    {
+        unittest::ServerParameterGuard noWorkers("internalQuerySBEExchangeMaxWorkers", 0);
+        const auto [references, dop] = prepareAndCountReferences();
+        ASSERT_EQ(dop, 1);
+        serialReferences = references;
+    }
+
+    ASSERT_EQ(parallelReferences, serialReferences);
+}
+
+// Returning a worker to the pool destroys its OperationContext, whose TransactionResources assert
+// that no acquisition is left. Destroying a running parallel plan without close() must therefore
+// release every acquisition its producers hold before giving their workers back.
+TEST_F(ExchangeGatherTest, DestroyWithoutCloseReleasesProducerAcquisitions) {
+    createCollection(_nss, makeDocs());
+    MultipleCollectionAccessor mca(
+        acquireCollection(operationContext(),
+                          CollectionAcquisitionRequest::fromOpCtx(
+                              operationContext(), _nss, AcquisitionPrerequisites::kRead),
+                          MODE_IS));
+    attachCollectionAcquisition(mca);
+    const auto uuid = mca.getMainCollection()->uuid();
+
+    auto& pool = ExchangeWorkerPool::get(getServiceContext());
+    long long dop = 0;
+    {
+        auto aSlot = generateSlotId();
+        auto root = makeParallelScan(uuid, _nss.dbName(), {"a"}, {aSlot});
+        auto ctx = makeCompileCtx();
+        prepareTree(ctx.get(), root.get(), aSlot);
+        dop = actualDop(*root);
+        ASSERT_GTE(dop, 2) << "the producers could not acquire the collection";
+        // Leave the producers with an open cursor on the collection.
+        ASSERT_EQ(root->getNext(), PlanState::ADVANCED);
+    }
+
+    ASSERT_GTE(pool.idleCount(), static_cast<size_t>(dop));
+}
+
+// Each namespace in the producers' MultipleCollectionAccessor must map to its own collection: the
+// main one, a secondary, the main one listed again as a secondary, and a missing secondary.
+void ExchangeGatherTest::runParallelScanWithSecondaries(bool scanSecondary) {
+    constexpr int kMainTag = 1;
+    constexpr int kSecondaryTag = 2;
+    const auto secondaryNss =
+        NamespaceString::createNamespaceString_forTest(_nss.dbName(), "exchange_gather_secondary");
+    const auto missingNss =
+        NamespaceString::createNamespaceString_forTest(_nss.dbName(), "exchange_gather_missing");
+    createCollection(_nss, makeDocs(kMainTag));
+    createCollection(secondaryNss, makeDocs(kSecondaryTag));
+
+    CollectionAcquisitionRequests requests;
+    for (const auto& nss : {_nss, secondaryNss, missingNss}) {
+        requests.push_back(CollectionAcquisitionRequest::fromOpCtx(
+            operationContext(), nss, AcquisitionPrerequisites::kRead));
+    }
+    auto acquisitions =
+        makeAcquisitionMap(acquireCollections(operationContext(), requests, MODE_IS));
+    ASSERT_FALSE(acquisitions.at(missingNss).exists());
+    CollectionOrViewAcquisitionMap secondaries;
+    for (const auto& [nss, acq] : acquisitions) {
+        secondaries.emplace(nss, CollectionOrViewAcquisition(CollectionAcquisition(acq)));
+    }
+    MultipleCollectionAccessor mca(
+        CollectionOrViewAcquisition(CollectionAcquisition(acquisitions.at(_nss))),
+        secondaries,
+        /*isAnySecondaryNamespaceAViewOrNotFullyLocal=*/false);
+    attachCollectionAcquisition(mca);
+
+    const auto& scanned = acquisitions.at(scanSecondary ? secondaryNss : _nss);
+    const int expectedTag = scanSecondary ? kSecondaryTag : kMainTag;
+
+    auto aSlot = generateSlotId();
+    auto cSlot = generateSlotId();
+    auto root = makeParallelScan(scanned.uuid(), _nss.dbName(), {"a", "c"}, {aSlot, cSlot});
+    auto ctx = makeCompileCtx();
+    auto accessors = prepareTree(ctx.get(), root.get(), value::SlotVector{aSlot, cSlot});
+    // A failed producer acquisition falls back to single-threaded, which would hide a bad mapping.
+    ASSERT_GTE(actualDop(*root), 2) << "the producers could not acquire the collections";
+
+    std::vector<int> results;
+    while (root->getNext() == PlanState::ADVANCED) {
+        auto [aTag, aVal] = accessors[0]->getViewOfValue();
+        auto [cTag, cVal] = accessors[1]->getViewOfValue();
+        ASSERT_EQ(aTag, value::TypeTags::NumberInt32);
+        ASSERT_EQ(cTag, value::TypeTags::NumberInt32);
+        ASSERT_EQ(value::bitcastTo<int32_t>(cVal), expectedTag);
+        results.push_back(value::bitcastTo<int32_t>(aVal));
+    }
+    root->close();
+
+    std::sort(results.begin(), results.end());
+    std::vector<int> expected(kNumDocs);
+    std::iota(expected.begin(), expected.end(), 0);
+    ASSERT_EQ(results, expected);
+}
+
+TEST_F(ExchangeGatherTest, ParallelScanOfSecondaryCollection) {
+    runParallelScanWithSecondaries(/*scanSecondary=*/true);
+}
+
+TEST_F(ExchangeGatherTest, ParallelScanOfMainCollectionAlsoSecondary) {
+    runParallelScanWithSecondaries(/*scanSecondary=*/false);
+}
+
+// A producer that fails to prepare is only detected in open(), after the parent has taken our
+// accessors in its own prepare(): the single-threaded fallback must serve every row through them.
+TEST_F(ExchangeGatherTest, ProducerPreparationFailureFallsBackToSingleThreaded) {
+    BSONArrayBuilder rows;
+    std::vector<int32_t> expected;
+    for (int32_t i = 1; i <= 8; ++i) {
+        rows.append(BSON_ARRAY(i << i * 10));
+        expected.push_back(i);
+    }
+    auto [scanSlots, scanStage] = generateVirtualScanMulti(2, rows.arr());
+    auto failures = std::make_shared<std::atomic<int>>(0);
+    // dop (4) is lower than the number of input rows (8), so the producers are created.
+    auto stage = makeExchangeGather(
+        std::make_unique<FailProducerPrepareStage>(std::move(scanStage), failures), scanSlots, 4);
+
+    auto ctx = makeCompileCtx();
+    stage->attachToOperationContext(operationContext());
+    stage->prepare(*ctx);
+    std::vector<value::SlotAccessor*> accessors;
+    for (auto slot : scanSlots) {
+        accessors.push_back(stage->getAccessor(*ctx, slot));
+    }
+    stage->open(false);
+    ASSERT_GT(failures->load(), 0) << "no producer tried to prepare its plan";
+    ASSERT_EQ(actualDop(*stage), 1);
+
+    std::vector<int32_t> results;
+    while (stage->getNext() == PlanState::ADVANCED) {
+        auto [aTag, aVal] = accessors[0]->getViewOfValue();
+        auto [bTag, bVal] = accessors[1]->getViewOfValue();
+        ASSERT_EQ(aTag, value::TypeTags::NumberInt32);
+        ASSERT_EQ(bTag, value::TypeTags::NumberInt32);
+        // Both slots must come from the same row.
+        ASSERT_EQ(value::bitcastTo<int32_t>(bVal), value::bitcastTo<int32_t>(aVal) * 10);
+        results.push_back(value::bitcastTo<int32_t>(aVal));
+    }
+    stage->close();
+
+    std::sort(results.begin(), results.end());
+    ASSERT_EQ(results, expected);
+}
+
+// If the consumer is interrupted while waiting for its producers to prepare, open() must fail with
+// the interruption instead of treating it as a producer failure and running single-threaded.
+TEST_F(ExchangeGatherTest, InterruptionWhilePreparingProducersIsPropagated) {
+    auto [scanSlot, scanStage] =
+        generateVirtualScan(BSON_ARRAY(1 << 2 << 3 << 4 << 5 << 6 << 7 << 8));
+    auto failures = std::make_shared<std::atomic<int>>(0);
+    // dop (4) is lower than the number of input elements (8), so the producers are created.
+    auto stage = makeExchangeGather(
+        std::make_unique<FailProducerPrepareStage>(std::move(scanStage), failures),
+        value::SlotVector{scanSlot},
+        4);
+
+    auto* serviceContext = getServiceContext();
+    Status openStatus = Status::OK();
+    // Killing the fixture's OperationContext would break the rest of the test, so the query runs
+    // on its own.
+    stdx::thread queryThread([&] {
+        Client::initThread("ExchangeGatherQuery", serviceContext->getService());
+        auto queryOpCtx = cc().makeOperationContext();
+        auto ctx = makeCompileCtx();
+        stage->attachToOperationContext(queryOpCtx.get());
+        stage->prepare(*ctx);
+        {
+            ClientLock lk(&cc());
+            serviceContext->killOperation(lk, queryOpCtx.get(), ErrorCodes::Interrupted);
+        }
+        try {
+            stage->open(false);
+        } catch (const DBException& ex) {
+            openStatus = ex.toStatus();
+        }
+        stage->close();
+        stage->detachFromOperationContext();
+    });
+    queryThread.join();
+
+    ASSERT_EQ(openStatus, ErrorCodes::Interrupted);
 }
 
 TEST_F(ExchangeGatherTest, GathersAllValuesWithFilter) {
