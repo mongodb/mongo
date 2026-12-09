@@ -416,8 +416,14 @@ __wt_spin_trylock_track(WT_SESSION_IMPL *session, WT_SPINLOCK *t)
 static WT_INLINE bool
 __wt_rwlock_writer_waiting(WT_RWLOCK *l)
 {
+#if READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_PTHREAD
+    return (__wt_atomic_load_uint32_relaxed(&l->writers_waiting) != 0);
+#elif READ_WRITE_LOCK_TYPE == READ_WRITE_LOCK_WIREDTIGER
     WT_RWLOCK lock;
 
     lock.u.v = __wt_atomic_load_uint64_v_relaxed(&l->u.v);
     return (lock.u.s.current != lock.u.s.next);
+#else
+#error Unknown read/write lock type
+#endif
 }

@@ -26,8 +26,8 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-import os, re, shutil, sys
-from compatibility_config import BRANCHES, BRANCHES_DIR
+import os, re, shutil, subprocess, sys
+from compatibility_config import BRANCHES, BRANCHES_DIR, TESTED_BRANCH, TESTED_COMMIT
 
 # Remember the top-level test directory and the top-level project directory.
 TEST_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
@@ -80,6 +80,23 @@ def system(command):
     if r != 0:
         raise Exception('Command \'%s\' failed with code %d.' % (command, r))
 
+def branch_commit(branch):
+    '''
+    Get the commit that a branch is checked out at.
+    '''
+    return subprocess.check_output(['git', '-C', branch_path(branch), 'rev-parse', 'HEAD'],
+        text=True).strip()
+
+def pinned_commit(branch):
+    '''
+    Get the commit a branch must be checked out at, or None to use the tip of the branch.
+    '''
+    # Only the branch that triggered the test is pinned, so a failure on it belongs to the commit
+    # under test rather than to whatever the branch has moved on to. 'this' is never cloned.
+    if branch != 'this' and branch == TESTED_BRANCH and TESTED_COMMIT:
+        return TESTED_COMMIT
+    return None
+
 def prepare_branch(branch, config):
     '''
     Check out and build a WiredTiger branch.
@@ -87,14 +104,20 @@ def prepare_branch(branch, config):
 
     # Clone the repository and check out the correct branch.
     path = branch_path(branch)
+    commit = pinned_commit(branch)
     if branch != 'this':
         if os.path.exists(path):
             print(f'Branch {branch} is already cloned')
-            system(f'git -C "{path}" pull')
+            if commit is None:
+                system(f'git -C "{path}" checkout --quiet {branch} && git -C "{path}" pull')
         else:
             source = 'https://github.com/wiredtiger/wiredtiger.git'
             print(f'Cloning branch {branch}')
             system(f'git clone --single-branch --depth 1 -b {branch} "{source}" "{path}"')
+        if commit is not None:
+            print(f'Checking out branch {branch} at the commit under test {commit}')
+            system(f'git -C "{path}" fetch --quiet --depth 1 origin {commit}')
+            system(f'git -C "{path}" checkout --quiet --detach FETCH_HEAD')
 
     # Parse the build config
     standalone = False
@@ -129,5 +152,5 @@ def prepare_branch(branch, config):
 
         system(f'cd "{build_path}" && cmake --preset {preset} {cmake_args} -G Ninja ../.')
 
-    print(f'Building {path}')
+    print(f'Building {path} at commit {branch_commit(branch)}')
     system(f'cd "{build_path}" && ninja')

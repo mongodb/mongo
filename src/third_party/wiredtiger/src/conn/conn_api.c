@@ -1302,48 +1302,57 @@ __conn_debug_info(WT_CONNECTION *wt_conn, const char *config)
     WT_CONFIG_ITEM cval;
     WT_CONNECTION_IMPL *conn;
     WT_DECL_RET;
-    WT_SESSION_IMPL *session;
+    WT_SESSION_IMPL *dump_session, *session;
 
     conn = (WT_CONNECTION_IMPL *)wt_conn;
+    dump_session = NULL;
 
     CONNECTION_API_CALL(conn, session, debug_info, config, cfg);
 
+    /*
+     * The default session is shared between threads and the dumps walk trees with a data handle set
+     * in the session, so run them on a dedicated session.
+     */
+    WT_ERR(__wt_open_internal_session(conn, "debug-info", false, 0, 0, &dump_session));
+
     WT_ERR(__wt_config_gets(session, cfg, "backup", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_backup(session));
+        WT_ERR(__wt_verbose_dump_backup(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "cache", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_cache(session));
+        WT_ERR(__wt_verbose_dump_cache(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "cache_top", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_cache_top_report(session));
+        WT_ERR(__wt_cache_top_report(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "cursors", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_sessions(session, true));
+        WT_ERR(__wt_verbose_dump_sessions(dump_session, true));
 
     WT_ERR(__wt_config_gets(session, cfg, "handles", &cval));
     if (cval.val != 0)
-        WT_ERR(__wti_verbose_dump_handles(session));
+        WT_ERR(__wti_verbose_dump_handles(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "log", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_log(session));
+        WT_ERR(__wt_verbose_dump_log(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "metadata", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_metadata(session));
+        WT_ERR(__wt_verbose_dump_metadata(dump_session));
 
     WT_ERR(__wt_config_gets(session, cfg, "sessions", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_sessions(session, false));
+        WT_ERR(__wt_verbose_dump_sessions(dump_session, false));
 
     WT_ERR(__wt_config_gets(session, cfg, "txn", &cval));
     if (cval.val != 0)
-        WT_ERR(__wt_verbose_dump_txn(session));
+        WT_ERR(__wt_verbose_dump_txn(dump_session));
 err:
+    if (dump_session != NULL)
+        WT_TRET(__wt_session_close_internal(dump_session));
     CONNECTION_API_END_RET(session, ret);
 }
 

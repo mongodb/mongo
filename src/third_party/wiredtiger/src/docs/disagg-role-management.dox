@@ -180,15 +180,15 @@ in WT_CONNECTION::set_timestamp:
 - Truncate operations must finish before N is set and must not occur while it is set.
 - A transaction that begins after N is set may prepare while the node is still the leader. A
   prepared write transaction may commit or roll back while N is set, including after the
-  concluding checkpoint, as long as it finishes before the step-down reconfiguration and meets
-  the timestamp requirements. A transaction prepared before N was set may be resolved with a
-  durable or rollback timestamp greater than N only on row-store layered tables.
+  concluding checkpoint, as long as it finishes before demotion and meets the timestamp
+  requirements. A transaction prepared before N was set may be resolved with a durable or
+  rollback timestamp greater than N only on row-store layered tables.
 - The stable timestamp must not advance above N. Both the stable timestamp and the timestamp of
   the last completed shared checkpoint must equal N at the step-down reconfiguration.
 - All write transactions, including prepared transactions, must finish before calling
   WT_CONNECTION::reconfigure to switch the node to follower. Reset or close cursors used for
   writes before the call, and keep writes stopped until it returns. Resolving a former leader's
-  outstanding prepared write after step-down is not supported.
+  outstanding prepared write after demotion is not supported.
 - Operations above N must be applied on the new leader, as described in
   @ref disagg_role_management_handoff.
 - When schema epochs are used, the requirements in @ref disagg_role_management_schema also

@@ -103,6 +103,7 @@ __drop_colgroup(
         WT_TRET(__wt_schema_drop(session, colgroup->source, cfg, check_visibility));
         if (ret == 0)
             table->cg_complete = false;
+        WT_TRET(__wt_schema_release_table(session, &table));
     }
 
     WT_TRET(__wt_metadata_remove(session, uri));

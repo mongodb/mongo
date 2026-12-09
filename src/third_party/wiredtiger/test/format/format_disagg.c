@@ -440,13 +440,10 @@ disagg_async_stepdown(wt_thread_t *checkpoint_tid, wt_thread_t *timestamp_tid)
       "[stepdown] writes paused after %" PRIu64 "ms", (60 * WT_THOUSAND / 250 - drain_polls) * 250);
 
     /*
-     * Pin stable at exactly step_down_ts. Use prepare_commit_lock consistent with timestamp_once().
-     * The subsequent checkpoint captures exactly this boundary.
+     * Pin stable at exactly step_down_ts. The subsequent checkpoint captures exactly this boundary.
      */
     testutil_snprintf(config, sizeof(config), "stable_timestamp=%" PRIx64, step_down_ts);
-    lock_writelock(session, &g.prepare_commit_lock);
     testutil_check(g.wts_conn->set_timestamp(g.wts_conn, config));
-    lock_writeunlock(session, &g.prepare_commit_lock);
     g.stable_timestamp = step_down_ts;
 
     /*

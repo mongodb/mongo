@@ -221,6 +221,24 @@ def run_tests(suites):
         print("[pid:{}]: ERROR: running test: {}".format(os.getpid(), e))
         raise e
 
+def report_branch_commits(result):
+    '''
+    After a failed run, report the commit each branch was tested at, so the failure can be traced
+    to the branch it came from.
+    '''
+    if result.wasSuccessful():
+        return
+    print(f'Commit under test: {compatibility_common.branch_commit("this")}')
+    print('Branches tested:')
+    for branch in compatibility_common.BRANCHES.SUITE_RELEASE_BRANCHES:
+        if branch.name == 'this':
+            continue
+        if compatibility_common.pinned_commit(branch.name) is None:
+            note = 'tip of the branch'
+        else:
+            note = 'commit under test'
+        print(f'  {branch.name}: {compatibility_common.branch_commit(branch.name)} ({note})')
+
 def make_branch_scenarios(older:List[WTVersion], newer:List[WTVersion]):
     '''
     Create scenarios with the specified older and newer branches.
@@ -326,6 +344,7 @@ def run(name='__main__'):
 
     prepare_tests(suite)
     result = run_tests(suite)
+    report_branch_commits(result)
     sys.exit(0 if result.wasSuccessful() else 1)
 
 if __name__ == '__main__':
@@ -349,4 +368,5 @@ if __name__ == '__main__':
 
     # Run the tests.
     result = run_tests(suites)
+    report_branch_commits(result)
     sys.exit(0 if result.wasSuccessful() else 1)

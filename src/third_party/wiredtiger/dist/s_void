@@ -98,6 +98,7 @@ func_ok()
         -e '/int __wt_logop_unpack$/d' \
         -e '/int __wt_logrec_read$/d' \
         -e '/int __wt_once$/d' \
+        -e '/int __wt_rwlock_init$/d' \
         -e '/int __wt_semaphore_destroy$/d' \
         -e '/int __wt_semaphore_post$/d' \
         -e '/int __wt_session_breakpoint$/d' \

@@ -180,6 +180,25 @@ position_cursor_before(TABLE *table, WT_CURSOR *cursor, uint64_t target_keyno)
 }
 
 /*
+ * verify_advance_commit_ts --
+ *     Let stable advance while the thread verifies instead of committing. The next commit timestamp
+ *     is allocated from the same global counter and will be larger than the value published here.
+ */
+static void
+verify_advance_commit_ts(TINFO *tinfo)
+{
+    wt_timestamp_t ts;
+
+    /* Step-down can update the global timestamp under the write lock. */
+    lock_readlock(tinfo->session, &g.timestamp_lock);
+    ts = __wt_atomic_load_uint64_relaxed(&g.timestamp);
+    lock_readunlock(tinfo->session, &g.timestamp_lock);
+
+    /* Order the last commit before any stable timestamp computed from this value. */
+    __wt_atomic_store_uint64_release(&tinfo->commit_ts, ts);
+}
+
+/*
  * table_verify_mirror --
  *     Verify that a mirrored pair of tables contain the same mirrored entries. If a checkpoint is
  *     provided compare the tables using checkpoint cursors. If thread info is provided validate
@@ -194,15 +213,26 @@ table_verify_mirror(
     WT_ITEM base_key, base_value, table_key, table_value;
     WT_SESSION *session;
     uint64_t base_id, base_keyno, last_match, table_id, table_keyno, rows;
-    u_int failures, i, last_failures;
+    u_int failures, i, last_failures, rows_checked;
     int base_ret, pinned_ret, table_ret;
     uint64_t range_begin, range_end;
+    bool advance_commit_ts;
     char buf[256], tagbuf[128];
 
     base_id = base_keyno = table_id = table_keyno = 0; /* -Wconditional-uninitialized */
     base_ret = table_ret = 0;
     last_match = 0;
     failures = 0;
+    rows_checked = 0;
+
+    /*
+     * Advance before opening and positioning cursors, which may wait for eviction. Predictable
+     * replay computes stable from lane timestamps instead of the thread's commit timestamp.
+     */
+    advance_commit_ts = tinfo != NULL && checkpoint == NULL && g.transaction_timestamps_config &&
+      !GV(RUNS_PREDICTABLE_REPLAY);
+    if (advance_commit_ts)
+        verify_advance_commit_ts(tinfo);
 
     memset(&sap, 0, sizeof(sap));
     wt_wrap_open_session(conn, &sap, NULL, session_prefetch_cfg(), &session);
@@ -379,6 +409,15 @@ table_verify_mirror(
          */
         if (last_failures == failures && (base->type == ROW || table->type == ROW))
             last_match = base_keyno;
+
+        /*
+         * Periodic advances are a performance optimization to reduce how long a large scan holds
+         * back the stable timestamp.
+         */
+        if (advance_commit_ts && ++rows_checked == WT_THOUSAND) {
+            verify_advance_commit_ts(tinfo);
+            rows_checked = 0;
+        }
     }
 
 done:

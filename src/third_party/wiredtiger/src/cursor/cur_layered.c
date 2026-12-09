@@ -16,7 +16,8 @@ static int __clayered_lookup(WTI_CLAYERED_OP *, WT_ITEM *);
 static int __clayered_open_ingest(WT_SESSION_IMPL *, WTI_CURSOR_LAYERED *, WT_CURSOR **);
 static int __clayered_reset_cursors(WTI_CURSOR_LAYERED *, bool);
 static int __clayered_search_near(WT_CURSOR *, int *);
-static void __clayered_update_state(WTI_CURSOR_LAYERED *, WTI_CLAYERED_OP_MODE, WTI_CLAYERED_ROLE);
+static void __clayered_update_state(
+  WTI_CURSOR_LAYERED *, WTI_CLAYERED_OP_MODE, WTI_CLAYERED_ROLE, uint64_t);
 
 /* Operations passed to __clayered_put. */
 typedef enum {
@@ -431,9 +432,9 @@ __clayered_assert_stable_mode(WTI_CURSOR_LAYERED *clayered)
 #define CLAYERED_ENTER_ITERATION 0x02u             /* Cursor is performing iteration. */
 #define CLAYERED_ENTER_OPEN_INGEST 0x04u           /* Open and route to the ingest constituent. */
 #define CLAYERED_ENTER_SKIP_STABLE 0x08u /* Follower operation not reading stable up front. */
-#define CLAYERED_ENTER_STEP_DOWN 0x10u   /* Role changed leader -> follower since last access. */
-#define CLAYERED_ENTER_STEP_UP 0x20u     /* Role changed follower -> leader since last access. */
-/* A role change in either direction since the cursor's last access. */
+#define CLAYERED_ENTER_STEP_DOWN 0x10u   /* Now follower after a role change since last access. */
+#define CLAYERED_ENTER_STEP_UP 0x20u     /* Now leader after a role change since last access. */
+/* Any role change since the cursor's last access, including a round trip. */
 #define CLAYERED_ENTER_ROLE_CHANGE (CLAYERED_ENTER_STEP_DOWN | CLAYERED_ENTER_STEP_UP)
 
 /*
@@ -482,8 +483,8 @@ __clayered_skip_stable(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
  *     Derive the enter-time control flags from the operation mode and resolved role.
  */
 static WT_INLINE uint32_t
-__clayered_enter_flags(
-  WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, WTI_CLAYERED_ROLE role)
+__clayered_enter_flags(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
+  WTI_CLAYERED_ROLE role, uint64_t role_gen)
 {
     WT_SESSION_IMPL *session = CUR2S(clayered);
     uint32_t flags = 0;
@@ -505,7 +506,15 @@ __clayered_enter_flags(
     if (__clayered_skip_stable(clayered, mode, role, follower_blind_remove))
         LF_SET(CLAYERED_ENTER_SKIP_STABLE);
 
-    if (role != clayered->last_role)
+    /*
+     * A step-down bumps the role generation once and a step-up bumps it twice, always before the
+     * new role is published. A leader whose role looks unchanged sees at most one bump from a
+     * step-down that has not published yet, so two or more mean it stepped down and back up since
+     * its last access. A follower can see two bumps without a role change, during a step-up or
+     * after failed step-ups. This flags a false-positive step-down, which only reopens its
+     * checkpoint.
+     */
+    if (role != clayered->last_role || role_gen - clayered->last_role_gen >= 2)
         LF_SET(
           role == WTI_CLAYERED_ROLE_LEADER ? CLAYERED_ENTER_STEP_UP : CLAYERED_ENTER_STEP_DOWN);
 
@@ -692,13 +701,15 @@ __clayered_enter(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, bool p
     WT_CONNECTION_IMPL *conn = S2C(session);
     WT_DECL_RET;
     WTI_CLAYERED_ROLE role;
+    uint64_t role_gen;
     uint32_t flags;
 
 restart:
     role = __wt_atomic_load_bool_acquire(&conn->layered_table_manager.leader) ?
       WTI_CLAYERED_ROLE_LEADER :
       WTI_CLAYERED_ROLE_FOLLOWER;
-    flags = __clayered_enter_flags(clayered, mode, role);
+    role_gen = __wt_gen(session, WT_GEN_DISAGG_ROLE);
+    flags = __clayered_enter_flags(clayered, mode, role, role_gen);
 
     __clayered_assert_role_change(clayered, mode, role, flags);
 
@@ -747,7 +758,7 @@ restart:
      */
     __wt_txn_cursor_op(session);
 
-    __clayered_update_state(clayered, mode, role);
+    __clayered_update_state(clayered, mode, role, role_gen);
     __clayered_assert_stable_mode(clayered);
 
     __clayered_op_init(clayered, op, flags, mode, role);
@@ -1346,8 +1357,8 @@ err:
  *     Validate and update cursor state and refresh the transaction context.
  */
 static void
-__clayered_update_state(
-  WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode, WTI_CLAYERED_ROLE role)
+__clayered_update_state(WTI_CURSOR_LAYERED *clayered, WTI_CLAYERED_OP_MODE mode,
+  WTI_CLAYERED_ROLE role, uint64_t role_gen)
 {
     WT_SESSION_IMPL *const session = CUR2S(clayered);
     const WT_TXN_SHARED *const txn_shared = WT_SESSION_TXN_SHARED(session);
@@ -1373,6 +1384,7 @@ __clayered_update_state(
     clayered->snapshot_gen = snapshot_gen;
     clayered->read_timestamp = read_timestamp;
     clayered->last_role = role;
+    clayered->last_role_gen = role_gen;
 }
 
 /*

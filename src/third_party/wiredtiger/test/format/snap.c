@@ -162,7 +162,6 @@ snap_track(TINFO *tinfo, thread_op op)
 {
     SNAP_OPS *snap;
     TABLE *table;
-    WT_ITEM *ip;
 
     table = tinfo->table;
 
@@ -172,21 +171,27 @@ snap_track(TINFO *tinfo, thread_op op)
     snap->id = table->id;
     snap->keyno = tinfo->keyno;
     snap->ts = WT_TS_NONE;
+    snap->durable_ts = WT_TS_NONE;
     snap->repeatable = false;
     snap->last = 0;
     snap->key.data = snap->value.data = NULL;
     snap->key.size = snap->value.size = 0;
 
     switch (op) {
+    case READ:
+        /* Only a file cursor exposes the durable timestamp of the version it returned. */
+        if (WT_PREFIX_MATCH(tinfo->cursor->internal_uri, "file:"))
+            snap->durable_ts = ((WT_CURSOR_BTREE *)tinfo->cursor)->upd_value->tw.durable_start_ts;
+        testutil_check(__wt_buf_set(NULL, &snap->value, tinfo->value->data, tinfo->value->size));
+        break;
     case INSERT:
         if (table->type == ROW)
             testutil_check(__wt_buf_set(NULL, &snap->key, tinfo->key->data, tinfo->key->size));
         /* FALLTHROUGH */
     case MODIFY:
-    case READ:
     case UPDATE:
-        ip = op == READ ? tinfo->value : tinfo->new_value;
-        testutil_check(__wt_buf_set(NULL, &snap->value, ip->data, ip->size));
+        testutil_check(
+          __wt_buf_set(NULL, &snap->value, tinfo->new_value->data, tinfo->new_value->size));
         break;
     case REMOVE:
         break;
@@ -218,35 +223,28 @@ typedef struct {
 } SEARCH_CALLBACK;
 
 /*
- * snap_verify_callback --
- *     Callback from inside the WiredTiger library.
+ * snap_verify_result --
+ *     Compare a search result with the saved operation.
  */
 static void
-snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
+snap_verify_result(SEARCH_CALLBACK *callback, int ret)
 {
-    SEARCH_CALLBACK *callback;
     SNAP_OPS *snap;
     TABLE *table;
     TINFO *tinfo;
+    WT_CURSOR *cursor;
     WT_ITEM *key, *value;
     uint64_t keyno;
+    bool file_cursor;
 
     /* We only handle success and not-found. */
     if (ret != 0 && ret != WT_NOTFOUND)
         return;
 
-    callback = arg;
-
-    /*
-     * It's possible that our cursor operation triggered another internal cursor operation (on the
-     * history store or metadata). Make sure it's the cursor we started with.
-     */
-    if (cursor != callback->cursor)
-        return;
-
     snap = callback->snap;
     table = callback->table;
     tinfo = callback->tinfo;
+    cursor = callback->cursor;
     key = callback->key;
     keyno = callback->keyno;
 
@@ -264,14 +262,12 @@ snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
     if (ret == WT_NOTFOUND && snap->op == REMOVE)
         return;
 
-    /*
-     * Things went pear-shaped.
-     *
-     * Dump the WiredTiger handle ID, it's useful in selecting trace records from the log. We have
-     * an open cursor on the handle, so while this is pretty ugly, I don't think it's unsafe.
-     */
-    fprintf(stderr, "%s: WiredTiger trace ID: %u\n", table->uri,
-      (u_int)((WT_BTREE *)((WT_CURSOR_BTREE *)cursor)->dhandle->handle)->id);
+    /* The B-tree ID identifies the file's trace records. */
+    file_cursor = WT_PREFIX_MATCH(cursor->internal_uri, "file:");
+    if (file_cursor)
+        fprintf(stderr, "%s: WiredTiger trace ID: %u\n", table->uri, (u_int)CUR2BT(cursor)->id);
+    else
+        fprintf(stderr, "%s:\n", table->uri);
     switch (table->type) {
     case ROW:
         fprintf(
@@ -301,9 +297,28 @@ snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
     }
     fflush(stderr);
 
-    /* We have a mismatch, dump WiredTiger datastore pages. */
-    cursor_dump_page(cursor, "snapshot-isolation error");
+    if (file_cursor)
+        cursor_dump_page(cursor, "snapshot-isolation error");
     testutil_assert(0);
+}
+
+/*
+ * snap_verify_callback --
+ *     Verify the original file cursor before search releases its page.
+ */
+static void
+snap_verify_callback(WT_CURSOR *cursor, int ret, void *arg)
+{
+    SEARCH_CALLBACK *callback;
+
+    callback = arg;
+
+    /*
+     * It's possible that our cursor operation triggered another internal cursor operation (on the
+     * history store or metadata). Make sure it's the cursor we started with.
+     */
+    if (cursor == callback->cursor)
+        snap_verify_result(callback, ret);
 }
 
 /*
@@ -359,20 +374,30 @@ snap_verify(TINFO *tinfo, SNAP_OPS *snap)
         break;
     }
 
-    /*
-     * Hook into the WiredTiger library with a callback function. That allows us to dump information
-     * before any failing operation releases its underlying pages.
-     */
     callback.snap = snap;
     callback.table = table;
     callback.tinfo = tinfo;
     callback.cursor = cursor;
     callback.key = key;
     callback.keyno = keyno;
-    CUR2S(cursor)->format_private = snap_verify_callback;
-    CUR2S(cursor)->format_private_arg = &callback;
-    ret = read_op(cursor, SEARCH, NULL);
-    CUR2S(cursor)->format_private = NULL;
+
+    /*
+     * The search hook fires on every btree search the session does. A file cursor does a single
+     * btree search of its own and that result is final, so verify inside the hook, where the page
+     * is still held for the dump on a mismatch. A layered cursor instead searches its ingest and
+     * stable constituents, and neither search on its own gives the result: a miss in ingest only
+     * means stable is searched next. Verify a layered cursor once its own search returns.
+     */
+    if (WT_PREFIX_MATCH(cursor->internal_uri, "file:")) {
+        CUR2S(cursor)->format_private = snap_verify_callback;
+        CUR2S(cursor)->format_private_arg = &callback;
+        ret = read_op(cursor, SEARCH, NULL);
+        CUR2S(cursor)->format_private = NULL;
+        CUR2S(cursor)->format_private_arg = NULL;
+    } else {
+        ret = read_op(cursor, SEARCH, NULL);
+        snap_verify_result(&callback, ret);
+    }
 
     testutil_assert(ret == 0 || ret == WT_NOTFOUND || ret == WT_ROLLBACK);
     return (ret == WT_NOTFOUND ? 0 : ret);
@@ -596,8 +621,14 @@ snap_repeat_update(TINFO *tinfo, bool committed)
         /*
          * Repeat reads at the transaction's read timestamp and updates at the commit timestamp.
          */
-        if (current->repeatable)
-            current->ts = current->op == READ ? tinfo->read_ts : tinfo->commit_ts;
+        if (current->repeatable) {
+            if (current->op == READ)
+                current->ts = tinfo->read_ts;
+            else {
+                current->ts = tinfo->commit_ts;
+                current->durable_ts = tinfo->durable_ts;
+            }
+        }
     }
 }
 
@@ -694,16 +725,17 @@ snap_repeat_single(TINFO *tinfo)
 
 /*
  * snap_repeat_stable --
- *     Repeat all known operations after a rollback.
+ *     Repeat operations at or before stable, excluding versions removed by rollback to stable.
  */
 void
-snap_repeat_stable(WT_SESSION *session, TINFO **tinfo_array, size_t tinfo_count)
+snap_repeat_stable(WT_SESSION *session, TINFO **tinfo_array, size_t tinfo_count, bool rolled_back)
 {
     SNAP_OPS *snap;
     SNAP_STATE *state;
     TINFO *tinfo, **tinfop;
+    WT_CURSOR *cursor;
     uint32_t count;
-    size_t i, statenum;
+    size_t cursor_index, i, statenum;
     char buf[64];
 
     count = 0;
@@ -724,7 +756,9 @@ snap_repeat_stable(WT_SESSION *session, TINFO **tinfo_array, size_t tinfo_count)
         for (statenum = 0; statenum < WT_ELEMENTS(tinfo->snap_states); statenum++) {
             state = &tinfo->snap_states[statenum];
             for (snap = state->snap_state_list; snap < state->snap_state_end; ++snap) {
-                if (snap->repeatable && snap->ts <= g.stable_timestamp) {
+                /* A prepared write can be visible at stable without surviving rollback. */
+                if (snap->repeatable && snap->ts <= g.stable_timestamp &&
+                  (!rolled_back || snap->durable_ts <= g.stable_timestamp)) {
                     snap_repeat(tinfo, snap);
                     ++count;
                     if (count % 100 == 0) {
@@ -736,6 +770,16 @@ snap_repeat_stable(WT_SESSION *session, TINFO **tinfo_array, size_t tinfo_count)
                 snap_clear_one(snap);
             }
         }
+
+        /*
+         * Close each history's cursors before reusing the shared session. Not closing cursors here
+         * can lead to acquiring too many locks by one thread (>64) which is a TSAN limitation.
+         */
+        for (cursor_index = 0; cursor_index < WT_MAX(ntables, 1); ++cursor_index)
+            if ((cursor = tinfo->cursors[cursor_index]) != NULL) {
+                testutil_check(cursor->close(cursor));
+                tinfo->cursors[cursor_index] = NULL;
+            }
 
         tinfo->session = NULL;
     }

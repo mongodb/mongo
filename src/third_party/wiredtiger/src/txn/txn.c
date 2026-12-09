@@ -1775,21 +1775,6 @@ err:
 }
 
 /*
- * __txn_op_resolves_after_step_down --
- *     Return whether a prepared operation wrote only a stable table that a step-down has since made
- *     outdated. Readers on this node no longer see that tree, so resolution copies the update to
- *     ingest. This is an interim solution: until then nothing in ingest represents the prepared
- *     update, so reads of the key do not conflict and the application must not write the key.
- */
-static WT_INLINE bool
-__txn_op_resolves_after_step_down(WT_TXN *txn, WT_TXN_OP *op)
-{
-    /* Copying an update to ingest supports only row-store tables. */
-    return (op->type == WT_TXN_OP_BASIC_ROW && !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) &&
-      __wt_btree_dhandle_is_outdated_disagg(op->btree->dhandle, op->btree));
-}
-
-/*
  * __txn_stepdown_resolve_straddler --
  *     Copy the prepared update from stable to ingest, then resolve both copies.
  *
@@ -1966,8 +1951,7 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
     /*
      * A transaction that began before the step-down timestamp was set wrote only to stable. If it
      * becomes durable after that timestamp, the step-down checkpoint excludes its writes, so copy
-     * them to ingest. A transaction that began later already wrote to ingest. The same copy is made
-     * per operation for a prepared transaction resolved after the step-down completed.
+     * them to ingest. A transaction that began later already wrote to ingest.
      */
     is_straddling_commit = step_down_ts != WT_TS_NONE && !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) &&
       F_ISSET(&txn->time_point, WT_TXN_TIME_POINT_HAS_TS_DURABLE) &&
@@ -2013,8 +1997,7 @@ __wt_txn_commit(WT_SESSION_IMPL *session, const char *cfg[], wt_timestamp_t step
                     else
                         recno = op->u.op_col.recno;
 
-                    if ((is_straddling_commit && F_ISSET(op->btree, WT_BTREE_DISAGGREGATED)) ||
-                      __txn_op_resolves_after_step_down(txn, op)) {
+                    if (is_straddling_commit && WT_URI_IS_STABLE(op->btree->dhandle->name)) {
                         WT_ERR(__txn_stepdown_resolve_straddler(session, op, key, recno, true,
                           &cursor, &ingest_cursor, &ingest_cursor_stable_id));
                     } else
@@ -2597,10 +2580,8 @@ __wt_txn_rollback(
     __wt_txn_release_snapshot(session);
 
     /*
-     * With preserve_prepared the step-down checkpoint holds the prepared update but not a rollback
-     * made after the step-down timestamp or after the step-down. Record the rollback in ingest so
-     * the step-up drain applies it to the stable table. Without preserve_prepared no checkpoint
-     * holds the update and there is nothing to record.
+     * Record a rollback after the step-down timestamp so step-up does not rediscover a preserved
+     * prepare.
      */
     is_straddling_rollback = step_down_ts != WT_TS_NONE && !F_ISSET(txn, WT_TXN_STEPDOWN_TS_SET) &&
       F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
@@ -2649,9 +2630,7 @@ __wt_txn_rollback(
                     else
                         recno = op->u.op_col.recno;
 
-                    if ((is_straddling_rollback && F_ISSET(op->btree, WT_BTREE_DISAGGREGATED)) ||
-                      (F_ISSET(S2C(session), WT_CONN_PRESERVE_PREPARED) &&
-                        __txn_op_resolves_after_step_down(txn, op))) {
+                    if (is_straddling_rollback && WT_URI_IS_STABLE(op->btree->dhandle->name)) {
                         WT_TRET(__txn_stepdown_resolve_straddler(session, op, key, recno, false,
                           &cursor, &ingest_cursor, &ingest_cursor_stable_id));
                     } else

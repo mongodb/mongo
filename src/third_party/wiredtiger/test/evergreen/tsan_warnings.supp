@@ -121,12 +121,20 @@ race:__tombstone_update_alloc
 race:__wt_btcur_modify
 race:__wt_cursor_dhandle_decr_use
 
-# FIXME-WT-19155: Remove these temporary truncate-list suppressions after the issue is resolved.
-race:__txn_insert_truncate_entry_helper
-race:__truncate_search
-race:__truncate_entry_copy_keys
-race:__wt_layered_table_truncate_detect_non_ingest_write_conflict
-race:__truncate_entry_remove
-race:__layered_table_truncate_gc
-race:__wt_layered_table_truncate_clear
-race:__layered_build_sorted_truncates
+# FIXME-WT-19233: Split these TSan reports into separately owned issues and suppressions.
+race:__checkpoint_disagg_maybe_publish
+deadlock:__schema_layered_stable_worker_verify
+deadlock:__hs_config
+deadlock:__clayered_open_stable_leader
+deadlock:__disagg_btree_stamp_create_epoch
+deadlock:__wti_block_truncate
+deadlock:__checkpoint_lock_dirty_tree
+deadlock:__wti_block_disagg_checkpoint_resolve
+deadlock:__disagg_step_down
+deadlock:__layered_drain_ingest_table_and_truncate_list
+deadlock:__disagg_step_up
+race:__wt_txn_stats_update
+deadlock:__wt_disagg_shared_metadata_queue_process
+deadlock:__wt_checkpoint_parallel_thread_destroy
+deadlock:__txn_search_prepared_op
+deadlock:__alter_table

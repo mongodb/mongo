@@ -421,6 +421,7 @@ static const char *const __stats_dsrc_desc[] = {
   "reconciliation: changes since prior reconciliation (bucket 7) between 201 and 500",
   "reconciliation: changes since prior reconciliation (bucket 8) greater than 500",
   "reconciliation: cursor next/prev calls during HS wrapup search_near",
+  "reconciliation: deleted child references discarded",
   "reconciliation: dictionary matches",
   "reconciliation: free page ID due to failed page replacement reconciliation in disagg",
   "reconciliation: full internal pages written instead of a page delta",
@@ -934,6 +935,7 @@ static const int __stats_dsrc_otel_none[] = {
   WT_STAT_DSRC_REC_PAGE_MODS_LE500,
   WT_STAT_DSRC_REC_PAGE_MODS_GT500,
   WT_STAT_DSRC_REC_HS_WRAPUP_NEXT_PREV_CALLS,
+  WT_STAT_DSRC_REC_DELETED_REF_DISCARDED,
   WT_STAT_DSRC_REC_DICTIONARY,
   WT_STAT_DSRC_REC_FREE_PAGE_ID_DUE_TO_FAILED_REPLACEMENT_RECONCILIATION,
   WT_STAT_DSRC_REC_PAGE_FULL_IMAGE_INTERNAL,
@@ -1489,6 +1491,7 @@ __stat_dsrc_clear_none(WT_DSRC_STATS *stats)
     stats->rec_page_mods_le500 = 0;
     stats->rec_page_mods_gt500 = 0;
     stats->rec_hs_wrapup_next_prev_calls = 0;
+    stats->rec_deleted_ref_discarded = 0;
     stats->rec_dictionary = 0;
     stats->rec_free_page_id_due_to_failed_replacement_reconciliation = 0;
     stats->rec_page_full_image_internal = 0;
@@ -2065,6 +2068,7 @@ __wt_stat_dsrc_aggregate_single(WT_DSRC_STATS *from, WT_DSRC_STATS *to)
     to->rec_page_mods_le500 += from->rec_page_mods_le500;
     to->rec_page_mods_gt500 += from->rec_page_mods_gt500;
     to->rec_hs_wrapup_next_prev_calls += from->rec_hs_wrapup_next_prev_calls;
+    to->rec_deleted_ref_discarded += from->rec_deleted_ref_discarded;
     to->rec_dictionary += from->rec_dictionary;
     to->rec_free_page_id_due_to_failed_replacement_reconciliation +=
       from->rec_free_page_id_due_to_failed_replacement_reconciliation;
@@ -2687,6 +2691,7 @@ __wt_stat_dsrc_aggregate(WT_DSRC_STATS **from, WT_DSRC_STATS *to)
     to->rec_page_mods_le500 += WT_STAT_DSRC_READ(from, rec_page_mods_le500);
     to->rec_page_mods_gt500 += WT_STAT_DSRC_READ(from, rec_page_mods_gt500);
     to->rec_hs_wrapup_next_prev_calls += WT_STAT_DSRC_READ(from, rec_hs_wrapup_next_prev_calls);
+    to->rec_deleted_ref_discarded += WT_STAT_DSRC_READ(from, rec_deleted_ref_discarded);
     to->rec_dictionary += WT_STAT_DSRC_READ(from, rec_dictionary);
     to->rec_free_page_id_due_to_failed_replacement_reconciliation +=
       WT_STAT_DSRC_READ(from, rec_free_page_id_due_to_failed_replacement_reconciliation);
@@ -3794,6 +3799,7 @@ static const char *const __stats_connection_desc[] = {
   "reconciliation: changes since prior reconciliation (bucket 7) between 201 and 500",
   "reconciliation: changes since prior reconciliation (bucket 8) greater than 500",
   "reconciliation: cursor next/prev calls during HS wrapup search_near",
+  "reconciliation: deleted child references discarded",
   "reconciliation: free page ID due to failed page replacement reconciliation in disagg",
   "reconciliation: full internal pages written instead of a page delta",
   "reconciliation: full internal pages written instead of a page delta for the shared history "
@@ -4964,6 +4970,7 @@ static const int __stats_connection_otel_none[] = {
   WT_STAT_CONN_REC_PAGE_MODS_LE500,
   WT_STAT_CONN_REC_PAGE_MODS_GT500,
   WT_STAT_CONN_REC_HS_WRAPUP_NEXT_PREV_CALLS,
+  WT_STAT_CONN_REC_DELETED_REF_DISCARDED,
   WT_STAT_CONN_REC_FREE_PAGE_ID_DUE_TO_FAILED_REPLACEMENT_RECONCILIATION,
   WT_STAT_CONN_REC_PAGE_FULL_IMAGE_INTERNAL,
   WT_STAT_CONN_REC_PAGE_FULL_IMAGE_SHARED_HS_INTERNAL,
@@ -6173,6 +6180,7 @@ __stat_connection_clear_none(WT_CONNECTION_STATS *stats)
     stats->rec_page_mods_le500 = 0;
     stats->rec_page_mods_gt500 = 0;
     stats->rec_hs_wrapup_next_prev_calls = 0;
+    stats->rec_deleted_ref_discarded = 0;
     stats->rec_free_page_id_due_to_failed_replacement_reconciliation = 0;
     stats->rec_page_full_image_internal = 0;
     stats->rec_page_full_image_shared_hs_internal = 0;
@@ -7662,6 +7670,7 @@ __wt_stat_connection_aggregate(WT_CONNECTION_STATS **from, WT_CONNECTION_STATS *
     to->rec_page_mods_le500 += WT_STAT_CONN_READ(from, rec_page_mods_le500);
     to->rec_page_mods_gt500 += WT_STAT_CONN_READ(from, rec_page_mods_gt500);
     to->rec_hs_wrapup_next_prev_calls += WT_STAT_CONN_READ(from, rec_hs_wrapup_next_prev_calls);
+    to->rec_deleted_ref_discarded += WT_STAT_CONN_READ(from, rec_deleted_ref_discarded);
     to->rec_free_page_id_due_to_failed_replacement_reconciliation +=
       WT_STAT_CONN_READ(from, rec_free_page_id_due_to_failed_replacement_reconciliation);
     to->rec_page_full_image_internal += WT_STAT_CONN_READ(from, rec_page_full_image_internal);

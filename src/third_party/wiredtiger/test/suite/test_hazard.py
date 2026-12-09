@@ -28,6 +28,8 @@
 #
 # Hazard pointer tests.
 
+import os
+
 import wttest
 from wtdataset import SimpleDataSet
 
@@ -41,9 +43,15 @@ class test_hazard(wttest.WiredTigerTestCase):
         ds = SimpleDataSet(self, uri, 1000)
         ds.populate()
 
-        # Open 10,000 cursors and pin a page to set a hazard pointer.
+        # Each open cursor holds a read lock on the table's dhandle. TSan traces every held
+        # acquisition, even with deadlock detection disabled, and cannot track 10,000 read locks
+        # held at once by one thread. Opening 1,000 cursors under TSan still grows the hazard
+        # pointer array more than once.
+        ncursors = 1000 if os.environ.get("TESTUTIL_TSAN") == "1" else 10000
+
+        # Open cursors and pin a page to set a hazard pointer.
         cursors = []
-        for i in range(0, 10000):
+        for i in range(0, ncursors):
             c = self.session.open_cursor(uri, None)
             c.set_key(ds.key(10))
             c.search()

@@ -19,7 +19,6 @@
  * it can step aside. Check the answer with no writer, with a writer queued, and after the writer is
  * done.
  */
-
 namespace {
 
 WT_SESSION_IMPL *

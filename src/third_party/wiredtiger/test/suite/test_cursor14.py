@@ -26,6 +26,8 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
+import os
+
 import wttest
 from wtdataset import SimpleDataSet, ComplexDataSet
 from wtscenario import make_scenarios
@@ -49,5 +51,7 @@ class test_cursor14(wttest.WiredTigerTestCase):
         ds = self.dataset(self, uri, 100, key_format=self.keyfmt, value_format=self.valfmt)
         ds.populate()
 
-        for i in range(66000):
+        # Limit simultaneous cursors under TSan to stay within its read-lock tracing capacity.
+        ncursors = 1000 if os.environ.get("TESTUTIL_TSAN") == "1" else 66000
+        for i in range(ncursors):
             cursor = self.session.open_cursor(uri, None, None)

@@ -226,6 +226,8 @@ class test_cc12(checkpoint_cleanup_resolved_base):
         # and cleanup still has to process every deleted ref.
         self.session.checkpoint()
 
+        discarded_before = self.read_stat(stat.dsrc.rec_deleted_ref_discarded)
+
         # Make the truncate globally visible, then walk the table: the walk frees the
         # fast-delete information of the deleted refs.
         self.conn.set_timestamp("oldest_timestamp=" + self.timestamp_str(self.truncate_ts))
@@ -238,8 +240,11 @@ class test_cc12(checkpoint_cleanup_resolved_base):
 
         rounds = self.run_rounds(1)
         self.pr(f"rounds: {rounds}")
-        self.assertGreaterEqual(rounds[0]["removed"], fast_deleted,
-            f"cleanup did not process the deleted refs: {rounds}")
+        # Reconciling a parent that is already dirty also discards its deleted refs, so count
+        # the discards rather than what cleanup itself processed.
+        discarded = self.read_stat(stat.dsrc.rec_deleted_ref_discarded) - discarded_before
+        self.assertGreaterEqual(discarded, fast_deleted,
+            f"deleted refs were not discarded: discarded={discarded}, rounds={rounds}")
 
 
 @disagg_test_class

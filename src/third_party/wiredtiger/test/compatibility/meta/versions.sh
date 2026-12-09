@@ -29,6 +29,13 @@
 #   ./compatibility_test_for_releases.sh -T
 ##############################################################################################
 
+# The branch and commit that triggered the test. When both are set, that branch is checked out at
+# the commit instead of at its tip, so a failure on that branch belongs to the commit under test
+# rather than to whatever the branch has moved on to. Every other branch is tested at its tip.
+# Evergreen sets both; leave them unset to test every branch at its tip.
+export COMPAT_TESTED_BRANCH="${COMPAT_TESTED_BRANCH:-}"
+export COMPAT_TESTED_COMMIT="${COMPAT_TESTED_COMMIT:-}"
+
 # Currently this is a temporary setup for python testsuite
 # This will be merged with the following variables in the future
 export SUITE_RELEASE_BRANCHES="develop mongodb-9.0 mongodb-8.3 mongodb-8.2 mongodb-8.0 mongodb-7.0 mongodb-6.0"

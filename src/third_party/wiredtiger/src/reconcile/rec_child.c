@@ -9,6 +9,25 @@
 #include "wt_internal.h"
 #include "reconcile_private.h"
 #include "reconcile_inline.h"
+
+/*
+ * __rec_child_deleted_discard --
+ *     Discard the disk blocks of a deleted child whose truncate is globally visible, counting the
+ *     child only when it still had an address.
+ */
+static int
+__rec_child_deleted_discard(WT_SESSION_IMPL *session, WT_REF *ref)
+{
+    WT_ADDR_COPY addr;
+    bool has_addr;
+
+    has_addr = __wt_ref_addr_copy(session, ref, &addr);
+    WT_RET(__wt_ref_block_free(session, ref, true, false));
+    if (has_addr)
+        WT_STAT_CONN_DSRC_INCR(session, rec_deleted_ref_discarded);
+    return (0);
+}
+
 /*
  * __rec_child_deleted --
  *     Handle pages with leaf pages in the WT_REF_DELETED state.
@@ -33,7 +52,7 @@ __rec_child_deleted(
      * underlying disk blocks and don't write anything in the internal page.
      */
     if (page_del == NULL)
-        return (__wt_ref_block_free(session, ref, true, false));
+        return (__rec_child_deleted_discard(session, ref));
 
     /*
      * Check visibility. If the truncation is visible to us, we'll also want to know if it's visible
@@ -181,7 +200,7 @@ __rec_child_deleted(
      * is ever a read into this part of the name space again, the cache read function instantiates
      * an entirely new page.)
      */
-    WT_RET(__wt_ref_block_free(session, ref, true, false));
+    WT_RET(__rec_child_deleted_discard(session, ref));
 
     /* Globally visible fast-truncate information is never used again, a NULL value is identical. */
     __wt_overwrite_and_free(session, ref->page_del);

@@ -28,6 +28,8 @@
  * checks that it lets a waiting writer take the handle list lock.
  */
 
+/* The pthread implementation does not report the queued-writer state used by these tests. */
+#if READ_WRITE_LOCK_TYPE != READ_WRITE_LOCK_PTHREAD
 namespace {
 
 const int NTABLES = 10;
@@ -426,3 +428,4 @@ TEST_CASE("A walk that moves on to the root does not save it as a walk point", "
     /* Every walk point holds a hazard pointer, so none is left once the walk point is gone. */
     CHECK(t.hazards() == 0);
 }
+#endif

@@ -143,8 +143,12 @@ build_branch()
     else
         git_tag="$1"
     fi
-    # Check out the required branch, tag or commit hash
-    git checkout --quiet "${git_tag}"
+    # Check out the required branch, tag or commit hash. A reused clone may not have the commit yet.
+    if ! git checkout --quiet "${git_tag}" 2> /dev/null; then
+        git fetch --quiet origin "${git_tag}"
+        git checkout --quiet FETCH_HEAD
+    fi
+    echo "Checked out branch \"$1\" at commit $(git rev-parse HEAD)"
 
     build_system=$(get_build_system $1)
     config=""
@@ -765,6 +769,11 @@ SCRIPT_DIR=$(dirname "$(realpath "$0")")
 PROJECT_ROOT="$(realpath "$SCRIPT_DIR/../..")"
 VERSIONS_FILE="$SCRIPT_DIR/meta/versions.sh"
 source "$VERSIONS_FILE"
+
+# Test the branch that triggered the run at the commit under test, not at its tip.
+if [ -n "$COMPAT_TESTED_BRANCH" ] && [ -n "$COMPAT_TESTED_COMMIT" ]; then
+    gittags[$COMPAT_TESTED_BRANCH]="$COMPAT_TESTED_COMMIT"
+fi
 
 # The meaning of the names of each version list can be found in the version list file.
 

@@ -75,6 +75,10 @@ class WTBranches:
 META_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'meta')
 BRANCHES : WTBranches = WTBranches().extract_versions(os.path.join(META_DIR, "versions.sh"))
 
+# The branch and commit that triggered the test, see "meta/versions.sh".
+TESTED_BRANCH = os.environ.get('COMPAT_TESTED_BRANCH', '')
+TESTED_COMMIT = os.environ.get('COMPAT_TESTED_COMMIT', '')
+
 # Example use of the 'this' branch (useful for debugging):
 # BRANCHES : WTBranches = WTBranches(['this', 'mongodb-7.0'])
 
