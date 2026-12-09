@@ -1849,6 +1849,7 @@ mongo_cc_benchmark(
         "pipeline_dependency_graph_bm.cpp",
         "pipeline_hoisting_bm.cpp",
         "pipeline_optimization_bm.cpp",
+        "type_inference_bm.cpp",
     ],
     private_hdrs = ["pipeline_optimization_bm_fixture.h"],
     tags = ["query_bm"],
@@ -1857,6 +1858,7 @@ mongo_cc_benchmark(
         ":pipeline",
         "//src/mongo/db/query:query_fcv_environment_for_test",
         "//src/mongo/db/query/compiler/dependency_analysis:pipeline_dependency_graph",
+        "//src/mongo/db/query/compiler/type_system",
     ],
 )
 

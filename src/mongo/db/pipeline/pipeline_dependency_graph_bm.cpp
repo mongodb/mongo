@@ -240,7 +240,7 @@ BENCHMARK_DEFINE_F(PipelineDependencyGraphTypeInferenceBMFixture, BM_CanPathBeAr
 }
 BENCHMARK_REGISTER_F(PipelineDependencyGraphTypeInferenceBMFixture, BM_CanPathBeArrayDottedPath)
     ->ArgNames({"depth", "typeInference"})
-    ->ArgsProduct({{1, 4, 16} /*depth*/, {0, 1} /*typeInference*/})
+    ->ArgsProduct({{1, 4, 8, 16, 32, 64} /*depth*/, {0, 1} /*typeInference*/})
     ->Unit(benchmark::kMicrosecond);
 
 // Report the cost of canPathBeArray() for a pipeline with a single $match that proves that 'x'
