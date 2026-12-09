@@ -124,6 +124,17 @@ private:
 
     void _errorOccurred(std::string_view errMsg);
 
+    /**
+     * Every state change must go through here so that waiters on _stateChanged are woken.
+     */
+    void _setState(WithLock, State newState);
+
+    /**
+     * While in ReadyToCommit, waits up to the poll interval before the next donor fetch. Returns
+     * early if the state changes.
+     */
+    void _throttlePollingWhileReadyToCommit(OperationContext* opCtx);
+
     const NamespaceString _nss;
     const ShardId _fromShard;
     const MigrationSessionId _migrationSessionId;
@@ -136,6 +147,7 @@ private:
     std::mutex _mutex;
     State _state = State::NotStarted;
     std::string _errMsg;  // valid only if _state == ErrorOccurred.
+    stdx::condition_variable _stateChanged;
 
     // The number of session oplog entries processed. This is not always equal to the number of
     // session oplog entries comitted because entries may have been processed but not committed

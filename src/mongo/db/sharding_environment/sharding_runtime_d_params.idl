@@ -171,6 +171,19 @@ server_parameters:
         default: 30000
         redact: false
 
+    migrationSessionOplogPollIntervalMS:
+        description: >-
+            How long the recipient of a chunk migration waits before asking the donor for more
+            session oplog entries after receiving an empty batch while it waits for the commit
+            command.
+        set_at: [startup, runtime]
+        cpp_vartype: Atomic<int>
+        cpp_varname: gMigrationSessionOplogPollIntervalMS
+        validator:
+            gte: 0
+        default: 1000
+        redact: false
+
     migrationLockAcquisitionMaxWaitMS:
         description: "How long to wait to acquire collection lock for migration related operations."
         set_at: [startup, runtime]

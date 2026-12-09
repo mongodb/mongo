@@ -33,6 +33,7 @@
 #include "mongo/db/sharding_environment/client/shard.h"
 #include "mongo/db/sharding_environment/grid.h"
 #include "mongo/db/sharding_environment/shard_id.h"
+#include "mongo/db/sharding_environment/sharding_runtime_d_params_gen.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/topology/shard_registry.h"
 #include "mongo/db/transaction/transaction_participant.h"
@@ -66,6 +67,7 @@ namespace {
 
 MONGO_FAIL_POINT_DEFINE(interruptBeforeProcessingPrePostImageOriginatingOp);
 MONGO_FAIL_POINT_DEFINE(hangWhileProcessingSessionOplogEntry);
+MONGO_FAIL_POINT_DEFINE(sessionOplogPollThrottleWaiting);
 
 const auto kOplogField = "oplog";
 const WriteConcernOptions kMajorityWC(WriteConcernOptions::kMajority,
@@ -222,7 +224,7 @@ void SessionCatalogMigrationDestination::start(ServiceContext* service) {
     {
         std::lock_guard<std::mutex> lk(_mutex);
         invariant(_state == State::NotStarted);
-        _state = State::Migrating;
+        _setState(lk, State::Migrating);
     }
 
     _thread = stdx::thread([=, this] {
@@ -237,7 +239,7 @@ void SessionCatalogMigrationDestination::start(ServiceContext* service) {
 void SessionCatalogMigrationDestination::finish() {
     std::lock_guard<std::mutex> lk(_mutex);
     if (_state != State::ErrorOccurred) {
-        _state = State::Committing;
+        _setState(lk, State::Committing);
     }
 }
 
@@ -338,9 +340,11 @@ void SessionCatalogMigrationDestination::_retrieveSessionStateFromSource(Service
                               "migrationId"_attr = _migrationId,
                               "migrationSessionId"_attr = _migrationSessionId,
                               "fromShard"_attr = _fromShard);
-                        _state = State::ReadyToCommit;
+                        _setState(lk, State::ReadyToCommit);
                     }
                 }
+
+                _throttlePollingWhileReadyToCommit(opCtx);
 
                 lastOpTimeWaited = lastResult.oplogTime;
             }
@@ -375,7 +379,7 @@ void SessionCatalogMigrationDestination::_retrieveSessionStateFromSource(Service
 
     {
         std::lock_guard<std::mutex> lk(_mutex);
-        _state = State::Done;
+        _setState(lk, State::Done);
     }
 }
 
@@ -562,8 +566,25 @@ void SessionCatalogMigrationDestination::_errorOccurred(std::string_view errMsg)
           "error"_attr = errMsg);
 
     std::lock_guard<std::mutex> lk(_mutex);
-    _state = State::ErrorOccurred;
+    _setState(lk, State::ErrorOccurred);
     _errMsg = std::string{errMsg};
+}
+
+void SessionCatalogMigrationDestination::_setState(WithLock, State newState) {
+    _state = newState;
+    _stateChanged.notify_all();
+}
+
+void SessionCatalogMigrationDestination::_throttlePollingWhileReadyToCommit(
+    OperationContext* opCtx) {
+    // Once the donor has started to commit, it answers with empty batches without waiting for new
+    // oplog entries, so back-to-back fetches would busy poll it.
+    std::unique_lock<std::mutex> lk(_mutex);
+    opCtx->waitForConditionOrInterruptFor(
+        _stateChanged, lk, Milliseconds(gMigrationSessionOplogPollIntervalMS.load()), [&] {
+            sessionOplogPollThrottleWaiting.shouldFail();
+            return _state != State::ReadyToCommit;
+        });
 }
 
 MigrationSessionId SessionCatalogMigrationDestination::getMigrationSessionId() const {

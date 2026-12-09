@@ -1074,7 +1074,10 @@ mongo_cc_unit_test(
     tags = [
         "mongo_unittest_fourth_group",
     ],
-    deps = [":db_s_shard_server_test_deps"],
+    deps = [
+        ":db_s_shard_server_test_deps",
+        "//src/mongo/unittest:server_parameter_guard",
+    ],
 )
 
 mongo_cc_unit_test(

@@ -44,15 +44,18 @@
 #include "mongo/db/shard_role/shard_catalog/collection_sharding_runtime.h"
 #include "mongo/db/sharding_environment/client/shard.h"
 #include "mongo/db/sharding_environment/shard_server_test_fixture.h"
+#include "mongo/db/sharding_environment/sharding_runtime_d_params_gen.h"
 #include "mongo/db/storage/write_unit_of_work.h"
 #include "mongo/db/tenant_id.h"
 #include "mongo/db/topology/shard_registry.h"
 #include "mongo/db/transaction/transaction_history_iterator.h"
 #include "mongo/db/transaction/transaction_participant.h"
+#include "mongo/executor/network_interface_mock.h"
 #include "mongo/executor/remote_command_request.h"
 #include "mongo/logv2/log.h"
 #include "mongo/rpc/op_msg.h"
 #include "mongo/stdx/thread.h"
+#include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/net/hostandport.h"
 #include "mongo/util/time_support.h"
@@ -135,6 +138,9 @@ repl::OplogEntry extractInnerOplog(const repl::OplogEntry& oplog) {
 
 class SessionCatalogMigrationDestinationTest : public ShardServerTestFixture {
 public:
+    explicit SessionCatalogMigrationDestinationTest(Options options = {})
+        : ShardServerTestFixture(std::move(options)) {}
+
     void setUp() override {
         ShardServerTestFixture::setUp();
 
@@ -477,6 +483,13 @@ private:
 
     boost::optional<MigrationSessionId> _migrationSessionId;
     boost::optional<UUID> _migrationId;
+};
+
+class SessionCatalogMigrationDestinationMockClockTest
+    : public SessionCatalogMigrationDestinationTest {
+public:
+    SessionCatalogMigrationDestinationMockClockTest()
+        : SessionCatalogMigrationDestinationTest(Options{}.useMockClock(true)) {}
 };
 
 TEST_F(SessionCatalogMigrationDestinationTest, ShouldJoinProperlyWhenNothingToTransfer) {
@@ -1541,6 +1554,101 @@ TEST_F(SessionCatalogMigrationDestinationTest,
               kBatchesWithEntries * kEntriesPerBatch);
 
     ASSERT_LTE(_cancellationSource.getNumCancellationCallbacks_forTest(), kMaxCallbacks);
+}
+
+TEST_F(SessionCatalogMigrationDestinationMockClockTest,
+       WaitsBeforeFetchingAgainAfterAnEmptyBatchWhileWaitingForCommit) {
+    SessionCatalogMigrationDestination sessionMigration(
+        kNs, kFromShard, migrationSessionId(), migrationId(), _cancellationSource.token());
+    sessionMigration.start(getServiceContext());
+
+    // The donor has nothing left to send, but the recipient has not received _recvChunkCommit.
+    returnOplog({});
+    advanceUntilReadyRequest();
+    returnOplog({});
+
+    // Give the recipient real time to fetch again while no mock time passes.
+    sleepmillis(200);
+    bool fetchedAgainWithoutWaiting;
+    {
+        executor::NetworkInterfaceMock::InNetworkGuard guard(network());
+        fetchedAgainWithoutWaiting = network()->hasReadyRequests();
+    }
+
+    advanceUntilReadyRequest();
+    finishSessionExpectSuccess(&sessionMigration);
+
+    ASSERT_FALSE(fetchedAgainWithoutWaiting);
+}
+
+TEST_F(SessionCatalogMigrationDestinationMockClockTest,
+       PollIntervalWhileWaitingForCommitIsConfigurable) {
+    const Milliseconds configuredInterval(5000);
+    unittest::ServerParameterGuard pollInterval("migrationSessionOplogPollIntervalMS",
+                                                configuredInterval.count());
+
+    SessionCatalogMigrationDestination sessionMigration(
+        kNs, kFromShard, migrationSessionId(), migrationId(), _cancellationSource.token());
+    sessionMigration.start(getServiceContext());
+
+    returnOplog({});
+    advanceUntilReadyRequest();
+    returnOplog({});
+
+    const auto waitedBeforeFetchingAgain = advanceUntilReadyRequest();
+    finishSessionExpectSuccess(&sessionMigration);
+
+    ASSERT_GTE(waitedBeforeFetchingAgain, configuredInterval);
+}
+
+TEST_F(SessionCatalogMigrationDestinationTest, FinishingWakesPollThrottle) {
+    unittest::ServerParameterGuard pollInterval("migrationSessionOplogPollIntervalMS",
+                                                durationCount<Milliseconds>(Hours(1)));
+    FailPointEnableBlock throttleWaiting("sessionOplogPollThrottleWaiting");
+    SessionCatalogMigrationDestination sessionMigration(
+        kNs, kFromShard, migrationSessionId(), migrationId(), _cancellationSource.token());
+    sessionMigration.start(getServiceContext());
+
+    returnOplog({});
+    throttleWaiting->waitForTimesEntered(throttleWaiting.initialTimesEntered() + 1);
+
+    finishSessionExpectSuccess(&sessionMigration);
+}
+
+TEST_F(SessionCatalogMigrationDestinationTest, ForceFailWakesPollThrottle) {
+    unittest::ServerParameterGuard pollInterval("migrationSessionOplogPollIntervalMS",
+                                                durationCount<Milliseconds>(Hours(1)));
+    FailPointEnableBlock throttleWaiting("sessionOplogPollThrottleWaiting");
+    SessionCatalogMigrationDestination sessionMigration(
+        kNs, kFromShard, migrationSessionId(), migrationId(), _cancellationSource.token());
+    sessionMigration.start(getServiceContext());
+
+    returnOplog({});
+    throttleWaiting->waitForTimesEntered(throttleWaiting.initialTimesEntered() + 1);
+
+    sessionMigration.forceFail("forced failure while throttling");
+    sessionMigration.join();
+
+    ASSERT_TRUE(SessionCatalogMigrationDestination::State::ErrorOccurred ==
+                sessionMigration.getState());
+}
+
+TEST_F(SessionCatalogMigrationDestinationTest, CancellationInterruptsPollThrottle) {
+    unittest::ServerParameterGuard pollInterval("migrationSessionOplogPollIntervalMS",
+                                                durationCount<Milliseconds>(Hours(1)));
+    FailPointEnableBlock throttleWaiting("sessionOplogPollThrottleWaiting");
+    SessionCatalogMigrationDestination sessionMigration(
+        kNs, kFromShard, migrationSessionId(), migrationId(), _cancellationSource.token());
+    sessionMigration.start(getServiceContext());
+
+    returnOplog({});
+    throttleWaiting->waitForTimesEntered(throttleWaiting.initialTimesEntered() + 1);
+
+    _cancellationSource.cancel();
+    sessionMigration.join();
+
+    ASSERT_TRUE(SessionCatalogMigrationDestination::State::ErrorOccurred ==
+                sessionMigration.getState());
 }
 
 TEST_F(SessionCatalogMigrationDestinationTest, ShouldJoinProperlyForResponseWithNoOplog) {
