@@ -18,8 +18,6 @@
  *   requires_getmore,
  *   # Time-series collections use a different _id model; this test targets default collections.
  *   exclude_from_timeseries_crud_passthrough,
- *   # Test uses findAndModify
- *   resumable_primary_driven_index_builds_incompatible,
  *   # Test uses commands that cannot be blindly retried.
  *   requires_non_retryable_commands,
  *   requires_non_retryable_writes,

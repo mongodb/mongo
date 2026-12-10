@@ -26,7 +26,6 @@ executor:
 matrix_suite: true
 selector:
   exclude_with_any_tags:
-    - resumable_primary_driven_index_builds_incompatible
     - primary_driven_index_builds_incompatible
     - rolling_index_builds
     - requires_commit_quorum
