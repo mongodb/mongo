@@ -25,3 +25,12 @@
           global_vars:
             TestData:
               writers: 2
+
+- name: topology_sharded
+  value:
+    executor:
+      config:
+        shell_options:
+          global_vars:
+            TestData:
+              topology: "sharded"

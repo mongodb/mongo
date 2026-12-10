@@ -47,6 +47,25 @@ function tryCleanUp(cst, instanceName) {
 const kMaxConsecutiveEmptyPolls = 3;
 
 /**
+ * Per-connection cache of the end-of-transaction usability check. The check inspects every node
+ * of the fixture (one connection each), and a reader can re-open its cursor on the same
+ * connection many times — so re-running the check per open multiplies the topology scan. The
+ * feature flag is startup-only and not FCV-gated, so the result cannot change while the
+ * connection lives and caching it is safe. This assumes nodes added to the fixture later are
+ * started with the same parameters.
+ */
+const _eotUsableByConn = new WeakMap();
+
+function getOrSet(map, key, compute) {
+    let value = map.get(key);
+    if (value === undefined) {
+        value = compute();
+        map.set(key, value);
+    }
+    return value;
+}
+
+/**
  * Reading mode constants.
  */
 const ChangeStreamReadingMode = {
@@ -277,7 +296,10 @@ class ChangeStreamReader {
                 ? conn.getDB("admin")
                 : conn.getDB(config.dbName);
 
-        const cst = new ChangeStreamTest(db);
+        const endOfTransactionUsable = config.showEndOfTransaction
+            ? getOrSet(_eotUsableByConn, conn, () => isEndOfTransactionUsable(db))
+            : undefined;
+        const cst = new ChangeStreamTest(db, {endOfTransactionUsable});
 
         const changeStreamSpec = {
             showExpandedEvents: config.showExpandedEvents ?? true,
@@ -304,7 +326,7 @@ class ChangeStreamReader {
         }
         if (config.showEndOfTransaction) {
             assert(
-                isEndOfTransactionUsable(db),
+                endOfTransactionUsable,
                 "showEndOfTransaction requires end-of-transaction support on this topology/binary",
             );
             changeStreamSpec.showEndOfTransaction = config.showEndOfTransaction;

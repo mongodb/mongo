@@ -16,6 +16,7 @@ executor:
       global_vars:
         TestData:
           topology: rs
+          watchMode: collection
           setParameters:
             # One transaction operation per oplog entry: the transaction spans several
             # entries (the single-entry case is covered outside this pack).

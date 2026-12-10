@@ -20,6 +20,7 @@ executor:
           setParameters:
             maxNumberOfTransactionOperationsInSingleOplogEntry: 1
           topology: rs
+          watchMode: collection
           writers: 2
       nodb: ""
 matrix_suite: true

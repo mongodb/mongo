@@ -848,10 +848,11 @@ export function ChangeStreamTest(_db, options) {
 
     // Lazily determines whether the end-of-transaction ordering check may run. It requires the
     // feature to be usable on this fixture and the test not to be a multiversion test.
-    // 'isEndOfTransactionUsable' inspects every node in the fixture, so the result is cached.
-    let _endOfTransactionUsable = null;
+    // 'isEndOfTransactionUsable' inspects every node in the fixture, so the result is cached; a
+    // caller may also supply it through options.endOfTransactionUsable.
+    let _endOfTransactionUsable = options.endOfTransactionUsable;
     function _canVerifyEndOfTransactionOrdering() {
-        if (_endOfTransactionUsable === null) {
+        if (_endOfTransactionUsable == null) {
             _endOfTransactionUsable = isEndOfTransactionUsable(_db);
         }
         return _endOfTransactionUsable;

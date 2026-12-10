@@ -1,0 +1,5 @@
+base_suite: change_streams_txn_fsm_eot
+description: >-
+  Runs the three txn FSM EOT test files on a sharded cluster at collection watch scope.
+overrides:
+  - "change_streams_txn_fsm_eot.topology_sharded"
