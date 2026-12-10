@@ -35,7 +35,8 @@ public:
                      PlanNodeId nodeId,
                      ScanOpenCallback scanOpenCallback,
                      // Optional arguments:
-                     bool participateInTrialRunTracking = true);
+                     bool participateInTrialRunTracking = true,
+                     boost::optional<size_t> maxBatchSize = boost::none);
     /**
      * Constructor for clone(). Copies '_state' shared_ptr.
      */
@@ -77,7 +78,7 @@ private:
     }
     boost::optional<Record> getNextInternal() {
         if (MONGO_likely(!_parallelChunks)) {
-            return _cursor->next();
+            return _cursor->next(_state->maxBatchSize);
         }
         return getNextInternalParallel();
     }

@@ -45,6 +45,10 @@
          kInternalQuerySbeBatchedIndexScanBatchSizeName,                                  \
          internalQuerySbeBatchedIndexScanBatchSize,                                       \
          getSbeBatchedIndexScanBatchSize)                                                 \
+    KNOB(kSbeCollScanMaxBatchSize,                                                        \
+         kInternalQuerySbeCollScanMaxBatchSizeName,                                       \
+         internalQuerySbeCollScanMaxBatchSize,                                            \
+         getSbeCollScanMaxBatchSize)                                                      \
     KNOB(kSbeBatchedFetchBatchSize,                                                       \
          kInternalQuerySbeBatchedFetchBatchSizeName,                                      \
          internalQuerySbeBatchedFetchBatchSize,                                           \

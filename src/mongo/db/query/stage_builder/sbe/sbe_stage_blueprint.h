@@ -180,6 +180,8 @@ struct SbBlueprintScanInfo {
     SbScanBounds scanBounds;
     SbIndexInfoSlots indexInfoSlots;
     sbe::ScanOpenCallback scanOpenCallback{nullptr};
+    // If set, the scan reads records from the storage engine in batches of up to this size.
+    boost::optional<size_t> maxBatchSize;
 
     sbe::value::SlotId recordSlot{0};
     sbe::value::SlotId recordIdSlot{0};

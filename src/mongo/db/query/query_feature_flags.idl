@@ -582,3 +582,10 @@ feature_flags:
         default: false
         fcv_gated: false
         incremental_rollout_phase: in_development
+
+    featureFlagSbeBatchedCollScan:
+        description: "Feature flag to read records from the storage engine in batches in forward SBE collection scans."
+        cpp_varname: gFeatureFlagSbeBatchedCollScan
+        default: false
+        fcv_gated: false
+        incremental_rollout_phase: in_development

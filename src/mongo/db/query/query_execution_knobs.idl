@@ -502,6 +502,22 @@ server_parameters:
             query_knob:
                 wire_name: sbeBatchedIndexScanBatchSize
 
+    internalQuerySbeCollScanMaxBatchSize:
+        description: >-
+            Maximum number of records an SBE collection scan reads from the storage engine in one
+            batch when featureFlagSbeBatchedCollScan is enabled.
+        set_at: [startup, runtime]
+        cpp_varname: "internalQuerySbeCollScanMaxBatchSize"
+        cpp_vartype: Atomic<int>
+        default: 128
+        validator:
+            gte: 1
+            lte: 1000
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: sbeCollScanMaxBatchSize
+
     internalQuerySbeBatchedFetchBatchSize:
         description: >-
             Maximum number of RecordIds buffered in a batch by an SBE unordered fetch.

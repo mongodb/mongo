@@ -39,7 +39,8 @@ GenericScanStage::GenericScanStage(UUID collUuid,
                                    PlanNodeId nodeId,
                                    ScanOpenCallback scanOpenCallback,
                                    // Optional arguments:
-                                   bool participateInTrialRunTracking)
+                                   bool participateInTrialRunTracking,
+                                   boost::optional<size_t> maxBatchSize)
     : ScanStageBaseImpl<GenericScanStage>(collUuid,
                                           dbName,
                                           recordSlot,
@@ -55,7 +56,8 @@ GenericScanStage::GenericScanStage(UUID collUuid,
                                           scanOpenCallback,
                                           forward,
                                           // Optional arguments:
-                                          participateInTrialRunTracking) {}
+                                          participateInTrialRunTracking,
+                                          maxBatchSize) {}
 
 /**
  * Constructor for clone(). Copies '_state' shared_ptr.
@@ -100,7 +102,7 @@ boost::optional<Record> GenericScanStage::getNextInternalParallel() {
     boost::optional<Record> nextRecord;
     while (true) {
         if (!_needNextChunk) {
-            nextRecord = _cursor->next();
+            nextRecord = _cursor->next(_state->maxBatchSize);
         } else {
             _needNextChunk = false;
             auto chunk = _parallelChunks->nextChunk(_parallelId);

@@ -12,6 +12,7 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/query/compiler/dependency_analysis/dependencies.h"
 #include "mongo/db/query/compiler/dependency_analysis/match_expression_dependencies.h"
+#include "mongo/db/query/query_feature_flags_gen.h"
 #include "mongo/db/query/stage_builder/sbe/builder.h"
 #include "mongo/db/query/stage_builder/sbe/gen_filter.h"
 #include "mongo/db/query/stage_builder/sbe/sbexpr_helpers.h"
@@ -130,6 +131,13 @@ SbBuilder::MakeScanResult generateGenericCollScan(SbBuilder& b,
 
     boost::optional<SbSlot> oplogTsSlot;
 
+    boost::optional<size_t> maxBatchSize;
+    if (forward && !collection->isClustered() &&
+        state.ifrContext.getSavedFlagValue(feature_flags::gFeatureFlagSbeBatchedCollScan)) {
+        maxBatchSize = static_cast<size_t>(
+            state.expCtx->getQueryKnobConfiguration().getSbeCollScanMaxBatchSize());
+    }
+
     return b.makeScan(collection->uuid(),
                       collection->ns().dbName(),
                       forward,
@@ -137,7 +145,8 @@ SbBuilder::MakeScanResult generateGenericCollScan(SbBuilder& b,
                       SbScanBounds{},
                       SbIndexInfoSlots{},
                       std::move(callback),
-                      oplogTsSlot);
+                      oplogTsSlot,
+                      maxBatchSize);
 }  // generateGenericCollScan
 
 }  // namespace

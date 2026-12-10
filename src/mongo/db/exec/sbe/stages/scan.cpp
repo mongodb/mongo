@@ -114,7 +114,8 @@ ScanStageBase::ScanStageBase(UUID collUuid,
                              ScanOpenCallback scanOpenCallback,
                              bool forward,
                              // Optional arguments:
-                             bool participateInTrialRunTracking)
+                             bool participateInTrialRunTracking,
+                             boost::optional<size_t> maxBatchSize)
     : PlanStage("scan"sv,
                 yieldPolicy,
                 nodeId,
@@ -131,7 +132,8 @@ ScanStageBase::ScanStageBase(UUID collUuid,
                                                   scanFieldNames,
                                                   scanFieldSlots,
                                                   scanOpenCallback,
-                                                  forward)) {}  // ScanStageBase regular constructor
+                                                  forward,
+                                                  maxBatchSize)) {}
 
 /**
  * Constructor for clone(). Copies '_state' shared_ptr.
@@ -196,6 +198,7 @@ value::SlotAccessor* ScanStageBase::getAccessor(CompileCtx& ctx, value::SlotId s
     return ctx.getAccessor(slot);
 }
 
+// TODO SERVER-141224: Report 'maxBatchSize' in explain.
 void ScanStageBase::getStatsShared(BSONObjBuilder& bob) const {
     bob.appendNumber("numReads", static_cast<long long>(_specificStats.numReads));
     if (_state->recordSlot) {
@@ -522,7 +525,8 @@ ScanStageBaseImpl<Derived>::ScanStageBaseImpl(UUID collUuid,
                                               ScanOpenCallback scanOpenCallback,
                                               bool forward,
                                               // Optional arguments:
-                                              bool participateInTrialRunTracking)
+                                              bool participateInTrialRunTracking,
+                                              boost::optional<size_t> maxBatchSize)
     : ScanStageBase(collUuid,
                     dbName,
                     recordSlot,
@@ -538,7 +542,8 @@ ScanStageBaseImpl<Derived>::ScanStageBaseImpl(UUID collUuid,
                     scanOpenCallback,
                     forward,
                     // Optional arguments:
-                    participateInTrialRunTracking){};
+                    participateInTrialRunTracking,
+                    maxBatchSize){};
 
 
 template <typename Derived>

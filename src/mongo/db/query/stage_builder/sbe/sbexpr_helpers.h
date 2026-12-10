@@ -325,7 +325,8 @@ public:
                             const SbScanBounds& scanBounds = {},
                             const SbIndexInfoSlots& indexInfoSlots = {},
                             sbe::ScanOpenCallback scanOpenCallback = {},
-                            boost::optional<SbSlot> oplogTsSlot = boost::none);
+                            boost::optional<SbSlot> oplogTsSlot = boost::none,
+                            boost::optional<size_t> maxBatchSize = boost::none);
 
     // Multi-range overload: produces a MultiRangeClusteredScanStage.
     MakeScanResult makeScan(UUID collectionUuid,

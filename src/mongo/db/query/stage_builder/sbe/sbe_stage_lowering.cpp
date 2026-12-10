@@ -261,7 +261,8 @@ struct Lowerer {
             _state.yieldPolicy,
             node.nodeId,
             std::move(node.info->scanOpenCallback),
-            /*participateInTrialRunTracking=*/true);
+            /*participateInTrialRunTracking=*/true,
+            node.info->maxBatchSize);
     }
 
     std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintMultiRangeScan node) {

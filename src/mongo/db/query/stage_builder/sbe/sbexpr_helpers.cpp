@@ -442,7 +442,8 @@ SbBuilder::MakeScanResult SbBuilder::makeScan(UUID collectionUuid,
                                               const SbScanBounds& scanBounds,
                                               const SbIndexInfoSlots& indexInfoSlots,
                                               sbe::ScanOpenCallback scanOpenCallback,
-                                              boost::optional<SbSlot> oplogTsSlot) {
+                                              boost::optional<SbSlot> oplogTsSlot,
+                                              boost::optional<size_t> maxBatchSize) {
     auto resultSlot = SbSlot{_state.slotId()};
     auto recordIdSlot = SbSlot{_state.slotId()};
 
@@ -464,6 +465,7 @@ SbBuilder::MakeScanResult SbBuilder::makeScan(UUID collectionUuid,
                                                 .scanBounds = scanBounds,
                                                 .indexInfoSlots = indexInfoSlots,
                                                 .scanOpenCallback = std::move(scanOpenCallback),
+                                                .maxBatchSize = maxBatchSize,
                                                 .recordSlot = resultSlot.getId(),
                                                 .recordIdSlot = recordIdSlot.getId(),
                                                 .scanFieldSlots = lower(scanFieldSlots)})});

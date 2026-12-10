@@ -61,7 +61,8 @@ public:
                        std::vector<std::string> inScanFieldNames,
                        value::SlotVector inScanFieldSlots,
                        ScanOpenCallback inScanOpenCallback,
-                       bool forward)
+                       bool forward,
+                       boost::optional<size_t> inMaxBatchSize)
         : collUuid(inCollUuid),
           dbName(dbName),
           recordSlot(inRecordSlot),
@@ -73,7 +74,8 @@ public:
           scanFieldNames(inScanFieldNames),
           scanFieldSlots(inScanFieldSlots),
           scanOpenCallback(inScanOpenCallback),
-          forward(forward) {
+          forward(forward),
+          maxBatchSize(inMaxBatchSize.value_or(1)) {
         tassert(11094712,
                 "Expecting number of scan fields to match the number of scan slots",
                 scanFieldNames.size() == scanFieldSlots.size());
@@ -102,6 +104,9 @@ public:
 
     // Tells if this is a forward (as opposed to reverse) scan.
     const bool forward;
+
+    // The upper limit on the number of records read from the storage engine in one batch.
+    const size_t maxBatchSize;
 };  // class ScanStageBaseState
 
 /**
@@ -130,6 +135,10 @@ public:
     const SpecificStats* getSpecificStats() const final;
     size_t estimateCompileTimeSize() const final;
 
+    size_t getMaxBatchSize() const {
+        return _state->maxBatchSize;
+    }
+
 protected:
     /**
      * Regular constructor. Initializes static '_state' managed by a shared_ptr.
@@ -150,7 +159,8 @@ protected:
                   ScanOpenCallback scanOpenCallback,
                   bool forward,
                   // Optional arguments:
-                  bool participateInTrialRunTracking = true);
+                  bool participateInTrialRunTracking = true,
+                  boost::optional<size_t> maxBatchSize = boost::none);
 
     /**
      * Constructor for clone(). Copies '_state' shared_ptr.
@@ -267,7 +277,8 @@ public:
                       ScanOpenCallback scanOpenCallback,
                       bool forward,
                       // Optional arguments:
-                      bool participateInTrialRunTracking = true);
+                      bool participateInTrialRunTracking = true,
+                      boost::optional<size_t> maxBatchSize = boost::none);
 
     /**
      * Constructor for clone(). Copies '_state' shared_ptr.

@@ -193,7 +193,8 @@ public:
         boost::optional<value::SlotId> recordIdSlot = boost::none,
         boost::optional<value::SlotId> minRecordIdSlot = boost::none,
         boost::optional<value::SlotId> maxRecordIdSlot = boost::none,
-        bool includeScanEndRecordId = true) {
+        bool includeScanEndRecordId = true,
+        boost::optional<size_t> maxBatchSize = boost::none) {
         if (kind == ScanKind::kGeneric) {
             // GenericScanStage does not support record id ranges.
             tassert(13436601,
@@ -213,7 +214,8 @@ public:
                                                      /*yieldPolicy=*/nullptr,
                                                      kEmptyPlanNodeId,
                                                      /*scanOpenCallback=*/nullptr,
-                                                     /*participateInTrialRunTracking=*/false);
+                                                     /*participateInTrialRunTracking=*/false,
+                                                     maxBatchSize);
         }
         return sbe::makeS<sbe::ScanStage>(uuid,
                                           dbName,
@@ -237,6 +239,7 @@ public:
     }
 
     void runScan(ScanKind kind, bool forward);
+    void runBatchedScan(size_t maxBatchSize, size_t yieldEvery);
 
     struct ReadCounts {
         size_t nReturned;
@@ -249,7 +252,9 @@ public:
                                  boost::optional<size_t> maxIdx = boost::none,
                                  bool includeScanEndRecordId = true);
     MultipleCollectionAccessor createCollectionOfSize(int n);
-    void runScanParallel(ScanKind kind, bool forward);
+    void runScanParallel(ScanKind kind,
+                         bool forward,
+                         boost::optional<size_t> maxBatchSize = boost::none);
     void runParallelReopen(ScanKind kind);
 
 protected:
@@ -305,7 +310,81 @@ TEST_F(ScanStageTest, scanStageBackward) {
     runScan(ScanKind::kScan, /*forward=*/false);
 }
 
-void ScanStageTest::runScanParallel(ScanKind kind, bool forward) {
+// Runs a forward GenericScanStage that reads records in batches of 'maxBatchSize' and checks that
+// every document comes back exactly once, in order. If 'yieldEvery' is non-zero, the plan is saved
+// and restored after every 'yieldEvery' documents, which discards the storage cursor's batch.
+void ScanStageTest::runBatchedScan(size_t maxBatchSize, size_t yieldEvery) {
+    constexpr int kNumDocs = 300;
+    std::vector<BSONObj> docs;
+    std::vector<int> expected;
+    for (int i = 0; i < kNumDocs; ++i) {
+        docs.push_back(BSON("_id" << i << "a" << i));
+        expected.push_back(i);
+    }
+    auto colls = createCollection(docs, boost::none);
+
+    auto scanSlot = generateSlotId();
+    auto fieldSlot = generateSlotId();
+    auto root = makeScan(ScanKind::kGeneric,
+                         colls.getMainCollection()->uuid(),
+                         _nss.dbName(),
+                         scanSlot,
+                         /*fieldNames=*/{"a"},
+                         /*fieldSlots=*/{fieldSlot},
+                         /*forward=*/true,
+                         /*recordIdSlot=*/boost::none,
+                         /*minRecordIdSlot=*/boost::none,
+                         /*maxRecordIdSlot=*/boost::none,
+                         /*includeScanEndRecordId=*/true,
+                         maxBatchSize);
+    auto* scan = dynamic_cast<GenericScanStage*>(root.get());
+    ASSERT(scan);
+    ASSERT_EQ(scan->getMaxBatchSize(), maxBatchSize);
+
+    attachCollectionAcquisition(colls);
+    auto ctx = makeCompileCtx();
+    auto* accessor = prepareTree(ctx.get(), root.get(), fieldSlot);
+
+    std::vector<int> results;
+    while (root->getNext() == PlanState::ADVANCED) {
+        auto [tag, val] = accessor->getViewOfValue();
+        ASSERT_EQ(tag, value::TypeTags::NumberInt32);
+        results.push_back(value::bitcastTo<int32_t>(val));
+        if (yieldEvery && results.size() % yieldEvery == 0) {
+            root->saveState(/*disableSlotAccess=*/true);
+            root->restoreState();
+        }
+    }
+    root->close();
+
+    ASSERT_EQ(results, expected);
+}
+
+// Two full batches and a partial one.
+TEST_F(ScanStageTest, genericScanStageBatched) {
+    runBatchedScan(/*maxBatchSize=*/128, /*yieldEvery=*/0);
+}
+
+TEST_F(ScanStageTest, genericScanStageSmallBatches) {
+    runBatchedScan(/*maxBatchSize=*/2, /*yieldEvery=*/0);
+}
+
+TEST_F(ScanStageTest, genericScanStageBatchLargerThanCollection) {
+    runBatchedScan(/*maxBatchSize=*/1024, /*yieldEvery=*/0);
+}
+
+// The yields land at a different offset within a batch each time.
+TEST_F(ScanStageTest, genericScanStageBatchedWithYields) {
+    runBatchedScan(/*maxBatchSize=*/16, /*yieldEvery=*/50);
+}
+
+TEST_F(ScanStageTest, genericScanStageBatchedYieldAfterEveryRecord) {
+    runBatchedScan(/*maxBatchSize=*/128, /*yieldEvery=*/1);
+}
+
+void ScanStageTest::runScanParallel(ScanKind kind,
+                                    bool forward,
+                                    boost::optional<size_t> maxBatchSize) {
     // Enough documents for the random cursor to sample the boundaries of many more chunks than
     // there are threads.
     constexpr int kNumDocs = 500;
@@ -337,7 +416,7 @@ void ScanStageTest::runScanParallel(ScanKind kind, bool forward) {
         expected.assign(expected.begin() + kFirst, expected.begin() + kLast + 1);
     }
 
-    auto makeStageFn = [this, kind, uuid, dbName, forward, minSlot, maxSlot](
+    auto makeStageFn = [this, kind, uuid, dbName, forward, minSlot, maxSlot, maxBatchSize](
                            value::SlotId scanSlot, std::unique_ptr<PlanStage> stage) {
         auto fieldSlot = generateSlotId();
         auto scanStage = makeScan(kind,
@@ -350,7 +429,9 @@ void ScanStageTest::runScanParallel(ScanKind kind, bool forward) {
                                   // The end bound is only enforced when the RecordId is exposed.
                                   minSlot ? boost::make_optional(generateSlotId()) : boost::none,
                                   minSlot,
-                                  maxSlot);
+                                  maxSlot,
+                                  /*includeScanEndRecordId=*/true,
+                                  maxBatchSize);
         auto gather = sbe::makeS<sbe::ExchangeGather>(std::move(scanStage),
                                                       sbe::value::SlotVector{scanSlot, fieldSlot},
                                                       /*dop=*/4,
@@ -399,6 +480,12 @@ TEST_F(ScanStageTest, genericScanStageParallel) {
 
 TEST_F(ScanStageTest, genericScanStageParallelBackward) {
     runScanParallel(ScanKind::kGeneric, /*forward=*/false);
+}
+
+// The chunks hold about 20 records each, so a batch regularly runs past the end of a thread's
+// chunk: either into the next chunk the same thread scans, or into one that another thread owns.
+TEST_F(ScanStageTest, genericScanStageParallelBatched) {
+    runScanParallel(ScanKind::kGeneric, /*forward=*/true, /*maxBatchSize=*/128);
 }
 
 TEST_F(ScanStageTest, scanStageParallel) {
