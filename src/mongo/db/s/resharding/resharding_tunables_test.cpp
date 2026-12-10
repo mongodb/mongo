@@ -3,15 +3,18 @@
 
 #include "mongo/db/s/resharding/resharding_tunables.h"
 
+#include "mongo/db/s/resharding/for_each_resharding_tunable.inl"
 #include "mongo/db/s/resharding/resharding_runtime_server_parameters_gen.h"
 #include "mongo/db/server_parameter.h"
 #include "mongo/unittest/server_parameter_guard.h"
 #include "mongo/unittest/unittest.h"
+#include "mongo/util/scopeguard.h"
 
 #include <cctype>
 #include <set>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace mongo {
 namespace resharding {
@@ -41,6 +44,59 @@ TEST(ReshardingTunablesTest, ExplicitValuesAreNeverOverwritten) {
 
     ASSERT_EQ(tunables.getCollectionClonerBatchSizeCount(), 7);
     ASSERT_EQ(tunables.getCriticalSectionTimeoutMillis(), 8);
+}
+
+/**
+ * Sets a tunable through 'setter' to the value one step above 'original', or one step below it if
+ * the tunable's IDL validator rejects that, and returns the value that was accepted.
+ */
+template <typename T, typename Setter>
+T setToDifferentValue(T original, Setter setter) {
+    if constexpr (std::is_same_v<T, bool>) {
+        setter(!original);
+        return !original;
+    } else {
+        constexpr T step = std::is_floating_point_v<T> ? T(0.1) : T(1);
+        try {
+            setter(T(original + step));
+            return original + step;
+        } catch (const DBException&) {
+            setter(T(original - step));
+            return original - step;
+        }
+    }
+}
+
+TEST(ReshardingTunablesWithFallbackTest, PrefersResolvedTunable){
+#define CHECK_RESOLVED_WINS(Name, param)                                                         \
+    {                                                                                            \
+        ReshardingTunables resolved;                                                             \
+        const auto resolvedValue =                                                               \
+            setToDifferentValue(param.load(), [&](auto value) { resolved.set##Name(value); });   \
+        ASSERT_EQ(ReshardingTunablesWithFallback{resolved}.get##Name(), resolvedValue) << #Name; \
+    }
+
+    FOR_EACH_RESHARDING_TUNABLE(CHECK_RESOLVED_WINS)
+#undef CHECK_RESOLVED_WINS
+}
+
+TEST(ReshardingTunablesWithFallbackTest, FallsBackToCurrentServerParameter){
+#define CHECK_FALLS_BACK(Name, param)                                                     \
+    {                                                                                     \
+        const auto original = param.load();                                               \
+        ReshardingTunables scratch;                                                       \
+        const auto changed =                                                              \
+            setToDifferentValue(original, [&](auto value) { scratch.set##Name(value); }); \
+        ReshardingTunablesWithFallback unresolved;                                        \
+        ASSERT_EQ(unresolved.get##Name(), original) << #Name;                             \
+        param.store(changed);                                                             \
+        ScopeGuard restore([&] { param.store(original); });                               \
+        ASSERT_EQ(unresolved.get##Name(), changed) << #Name;                              \
+    }
+
+    FOR_EACH_RESHARDING_TUNABLE(CHECK_FALLS_BACK)
+#undef CHECK_FALLS_BACK
+#undef FOR_EACH_RESHARDING_TUNABLE
 }
 
 /**
