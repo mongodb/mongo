@@ -441,6 +441,9 @@ mongo_cc_unit_test(
         "//src/mongo/transport/asio:asio_utils_test.cpp",
     ],
     data = ["//jstests/libs:test_pem_files"],
+    private_hdrs = [
+        "proxy_protocol_test_util.h",
+    ],
     srcs_select = [{
         "@platforms//os:linux": ["session_manager_common_test.cpp"],
         "//conditions:default": [],

@@ -5,12 +5,10 @@
 #include "mongo/transport/proxy_protocol_header_parser.h"
 
 #include <cstdint>
-#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
-#include <boost/move/utility_core.hpp>
 #include <boost/optional/optional.hpp>
 #include <fmt/format.h>
 
@@ -20,7 +18,6 @@
 #endif
 
 #include "mongo/base/parse_number.h"
-#include "mongo/base/static_assert.h"
 #include "mongo/platform/endian.h"
 #include "mongo/util/assert_util.h"
 
@@ -48,22 +45,6 @@ bool isValidTLVType(uint8_t type) {
         (type >= 0xE0 && type <= 0xEF);
 }
 
-// Interprets the first sizeof(T) bytes of data as a T and returns it, advancing the data cursor
-// by the same amount. Does not account for endianness of the data buffer.
-template <typename T>
-T extract(std::string_view& data) {
-    MONGO_STATIC_ASSERT(std::is_trivially_copyable_v<T>);
-    static constexpr size_t numBytes = sizeof(T);
-    if (data.size() < numBytes) {
-        throw std::out_of_range(
-            fmt::format("Not enough space to extract object of size {}", numBytes));
-    }
-
-    T result;
-    memcpy(&result, data.data(), numBytes);
-    data = data.substr(numBytes);
-    return result;
-}
 }  // namespace
 
 namespace proxy_protocol_details {
@@ -170,12 +151,28 @@ void validateIpv6Address(std::string_view addr) {
     }
 }
 
+void parseIpAddressBlock(std::string_view& buffer, sockaddr_in& src, sockaddr_in& dst) {
+    src.sin_family = dst.sin_family = AF_INET;
+    src.sin_addr = extract<in_addr>(buffer);
+    dst.sin_addr = extract<in_addr>(buffer);
+    src.sin_port = extract<uint16_t>(buffer);
+    dst.sin_port = extract<uint16_t>(buffer);
+}
+
+void parseIpAddressBlock(std::string_view& buffer, sockaddr_in6& src, sockaddr_in6& dst) {
+    src.sin6_family = dst.sin6_family = AF_INET6;
+    src.sin6_addr = extract<in6_addr>(buffer);
+    dst.sin6_addr = extract<in6_addr>(buffer);
+    src.sin6_port = extract<uint16_t>(buffer);
+    dst.sin6_port = extract<uint16_t>(buffer);
+}
+
 }  // namespace proxy_protocol_details
 
 boost::optional<ProxyProtocolV2FixedHeader> parseProxyProtocolV2FixedHeader(
     std::string_view& buffer, size_t maxHeaderSize) {
     try {
-        const char protocolVersionAndCommandByte = extract<char>(buffer);
+        const char protocolVersionAndCommandByte = proxy_protocol_details::extract<char>(buffer);
 
         bool isLocal = false;
         // The high nibble must be 2 (version 2) and the low nibble must be either 0 or 1 (local
@@ -189,7 +186,8 @@ boost::optional<ProxyProtocolV2FixedHeader> parseProxyProtocolV2FixedHeader(
                             protocolVersionAndCommandByte));
         }
 
-        const auto transportProtocolAndAddressFamilyByte = extract<uint8_t>(buffer);
+        const auto transportProtocolAndAddressFamilyByte =
+            proxy_protocol_details::extract<uint8_t>(buffer);
 
         int aFamily = AF_UNSPEC;
         {
@@ -227,7 +225,8 @@ boost::optional<ProxyProtocolV2FixedHeader> parseProxyProtocolV2FixedHeader(
             aFamily = AF_UNSPEC;
         }
 
-        const uint16_t length = endian::bigToNative(extract<uint16_t>(buffer));
+        const uint16_t length =
+            endian::bigToNative(proxy_protocol_details::extract<uint16_t>(buffer));
 
         const size_t totalHeaderSize =
             kProxyProtocolV2FixedHeaderSize + static_cast<size_t>(length);
@@ -259,8 +258,8 @@ void parseSubTLVVectors(std::string_view buffer, boost::optional<ProxiedSSLData>
 
     invariant(!sslTlvs);
     sslTlvs.emplace();
-    sslTlvs->clientFlags = extract<uint8_t>(buffer);
-    sslTlvs->verify = endian::bigToNative(extract<uint32_t>(buffer));
+    sslTlvs->clientFlags = proxy_protocol_details::extract<uint8_t>(buffer);
+    sslTlvs->verify = endian::bigToNative(proxy_protocol_details::extract<uint32_t>(buffer));
     parseTLVVectors(buffer, sslTlvs->subTLVs, sslTlvs);
 }
 
@@ -278,12 +277,12 @@ void parseTLVVectors(std::string_view buffer,
                             kTLVHeaderSize),
                 buffer.size() > kTLVHeaderSize);
 
-        auto type = extract<uint8_t>(buffer);
+        auto type = proxy_protocol_details::extract<uint8_t>(buffer);
         uassert(ErrorCodes::FailedToParse,
                 fmt::format("Proxy Protocol Version 2 TLV type not valid: {}", type),
                 isValidTLVType(type));
 
-        auto length = endian::bigToNative(extract<uint16_t>(buffer));
+        auto length = endian::bigToNative(proxy_protocol_details::extract<uint16_t>(buffer));
         uassert(
             ErrorCodes::FailedToParse,
             fmt::format(
@@ -439,49 +438,27 @@ bool parseV2Buffer(std::string_view& buffer,
             case AF_UNSPEC:
                 break;
             case AF_INET: {
-                // The proxy protocol allocates 12 bytes to represent a pair of IPv4 addresses
-                // along with their ports.
-                static constexpr size_t kIPv4ProxyProtocolSize = 12;
-                MONGO_STATIC_ASSERT(2 * (sizeof(in_addr) + sizeof(uint16_t)) ==
-                                    kIPv4ProxyProtocolSize);
                 uassert(
                     ErrorCodes::FailedToParse,
                     fmt::format("Proxy Protocol Version 2 address string too short: {}", buffer),
-                    length >= kIPv4ProxyProtocolSize);
+                    length >= proxy_protocol_details::kIPv4AddressBlockSize);
                 sockaddr_in src_addr{};
                 sockaddr_in dst_addr{};
-                src_addr.sin_family = dst_addr.sin_family = AF_INET;
-                // These are specified by the protocol to be in network byte order, which
-                // is what sin_addr/sin_port expect, so we copy them directly.
-                src_addr.sin_addr = extract<in_addr>(buffer);
-                dst_addr.sin_addr = extract<in_addr>(buffer);
-                src_addr.sin_port = extract<uint16_t>(buffer);
-                dst_addr.sin_port = extract<uint16_t>(buffer);
-                remainingBytes -= kIPv4ProxyProtocolSize;
+                proxy_protocol_details::parseIpAddressBlock(buffer, src_addr, dst_addr);
+                remainingBytes -= proxy_protocol_details::kIPv4AddressBlockSize;
                 endpoints = ProxiedEndpoints{SockAddr((sockaddr*)&src_addr, sizeof(sockaddr_in)),
                                              SockAddr((sockaddr*)&dst_addr, sizeof(sockaddr_in))};
                 break;
             }
             case AF_INET6: {
-                // The proxy protocol allocates 36 bytes to represent a pair of IPv6 addresses
-                // along with their ports.
-                static constexpr size_t kIPv6ProxyProtocolSize = 36;
-                MONGO_STATIC_ASSERT(2 * (sizeof(in6_addr) + sizeof(uint16_t)) ==
-                                    kIPv6ProxyProtocolSize);
                 uassert(
                     ErrorCodes::FailedToParse,
                     fmt::format("Proxy Protocol Version 2 address string too short: {}", buffer),
-                    length >= kIPv6ProxyProtocolSize);
+                    length >= proxy_protocol_details::kIPv6AddressBlockSize);
                 sockaddr_in6 src_addr{};
                 sockaddr_in6 dst_addr{};
-                src_addr.sin6_family = dst_addr.sin6_family = AF_INET6;
-                // These are specified by the protocol to be in network byte order, which
-                // is what sin_addr/sin_port expect, so we copy them directly.
-                src_addr.sin6_addr = extract<in6_addr>(buffer);
-                dst_addr.sin6_addr = extract<in6_addr>(buffer);
-                src_addr.sin6_port = extract<uint16_t>(buffer);
-                dst_addr.sin6_port = extract<uint16_t>(buffer);
-                remainingBytes -= kIPv6ProxyProtocolSize;
+                proxy_protocol_details::parseIpAddressBlock(buffer, src_addr, dst_addr);
+                remainingBytes -= proxy_protocol_details::kIPv6AddressBlockSize;
                 endpoints = ProxiedEndpoints{SockAddr((sockaddr*)&src_addr, sizeof(sockaddr_in6)),
                                              SockAddr((sockaddr*)&dst_addr, sizeof(sockaddr_in6))};
                 break;

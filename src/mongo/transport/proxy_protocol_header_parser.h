@@ -4,18 +4,23 @@
 #pragma once
 
 #include "mongo/base/error_codes.h"
+#include "mongo/base/static_assert.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/net/sockaddr.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <stdexcept>
 #include <string_view>
+#include <type_traits>
 
 #include <boost/optional/optional.hpp>
 #include <fmt/format.h>
 
 #ifndef _WIN32
+#include <netinet/in.h>
 #include <sys/un.h>
 #endif
 
@@ -185,6 +190,41 @@ bool maybeProxyProtocolHeader(std::string_view buffer);
 
 namespace proxy_protocol_details {
 static constexpr size_t kMaxUnixPathLength = 108;
+
+/**
+ * Interprets the first sizeof(T) bytes of data as a T and returns it, advancing the data cursor
+ * by the same amount. Does not account for endianness of the data buffer.
+ */
+template <typename T>
+T extract(std::string_view& data) {
+    MONGO_STATIC_ASSERT(std::is_trivially_copyable_v<T>);
+    static constexpr size_t numBytes = sizeof(T);
+    if (data.size() < numBytes) {
+        throw std::out_of_range(
+            fmt::format("Not enough space to extract object of size {}", numBytes));
+    }
+
+    T result;
+    memcpy(&result, data.data(), numBytes);
+    data = data.substr(numBytes);
+    return result;
+}
+
+// The proxy protocol allocates 12 bytes to represent a pair of IPv4 addresses along with their
+// ports, and 36 bytes for a pair of IPv6 addresses along with their ports. The sizes are fixed by
+// the protocol, so they are spelled out and checked against the types `parseIpAddressBlock` reads.
+static constexpr size_t kIPv4AddressBlockSize = 12;
+static constexpr size_t kIPv6AddressBlockSize = 36;
+MONGO_STATIC_ASSERT(2 * (sizeof(in_addr) + sizeof(uint16_t)) == kIPv4AddressBlockSize);
+MONGO_STATIC_ASSERT(2 * (sizeof(in6_addr) + sizeof(uint16_t)) == kIPv6AddressBlockSize);
+
+/**
+ * Reads an IPv4 or IPv6 address block into `src` and `dst`, advancing `buffer` past it. The
+ * addresses and ports are in network byte order, which is what sockaddr_in and sockaddr_in6 expect,
+ * so they are copied as they are. The caller must check that `buffer` holds a full block.
+ */
+void parseIpAddressBlock(std::string_view& buffer, sockaddr_in& src, sockaddr_in& dst);
+void parseIpAddressBlock(std::string_view& buffer, sockaddr_in6& src, sockaddr_in6& dst);
 
 template <typename AddrUn = sockaddr_un>
 AddrUn parseSockAddrUn(std::string_view buffer) {

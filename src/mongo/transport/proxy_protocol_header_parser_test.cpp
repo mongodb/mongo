@@ -3,6 +3,8 @@
 
 #include "mongo/transport/proxy_protocol_header_parser.h"
 
+#include "mongo/transport/proxy_protocol_test_util.h"
+
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -109,10 +111,7 @@ TEST(ProxyProtocolHeaderParser, MalformedIpv4Addresses) {
 }
 
 TEST(ProxyProtocolHeaderParser, WellFormedIpv4Addresses) {
-    std::string_view testCases[] = {
-        "1.1.1.1", "0.0.0.0", "255.255.255.255", "0.255.0.255", "127.0.1.1", "1.12.123.0"};
-
-    for (const auto& testCase : testCases) {
+    for (const auto& testCase : proxy_protocol_test_util::kWellFormedIpv4Addresses) {
         proxy_protocol_details::validateIpv4Address(testCase);
     }
 }
@@ -158,37 +157,7 @@ TEST(ProxyProtocolHeaderParser, MalformedIpv6Addresses) {
 }
 
 TEST(ProxyProtocolHeaderParser, WellFormedIpv6Addresses) {
-    std::string_view testCases[] = {"::",
-                                    "::0000",
-                                    "::0000:0000",
-                                    "::0000:0000:0000",
-                                    "::0000:0000:0000:0000",
-                                    "::0000:0000:0000:0000:0000",
-                                    "::0000:0000:0000:0000:0000:0000",
-                                    "::0000:0000:0000:0000:0000:0000:0000",
-                                    "0000:0000:0000:0000:0000:0000:0000::",
-                                    "0000:0000:0000:0000:0000:0000::",
-                                    "0000:0000:0000:0000:0000::",
-                                    "0000:0000:0000:0000::",
-                                    "0000:0000:0000::",
-                                    "0000:0000::",
-                                    "0000::",
-                                    "0000::0000",
-                                    "0000::0000:0000",
-                                    "0000::0000:0000:0000",
-                                    "0000::0000:0000:0000:0000",
-                                    "0000::0000:0000:0000:0000:0000",
-                                    "0000::0000:0000:0000:0000:0000:0000",
-                                    "0000:0000:0000::0000:0000:0000",
-                                    "0000:0000:0000::0000:0000",
-                                    "0000:0000:0000:0000:0000:0000:0000:0000",
-                                    "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-                                    "ffff::",
-                                    "0123:4567:89ab:cdef::",
-                                    "::0123:4567:89ab:cdef",
-                                    "0123:4567::89ab:cdef"};
-
-    for (const auto& testCase : testCases) {
+    for (const auto& testCase : proxy_protocol_test_util::kWellFormedIpv6Addresses) {
         proxy_protocol_details::validateIpv6Address(testCase);
     }
 }
@@ -970,6 +939,153 @@ TEST_P(ProxyProtocolParameterizedTestFixture, ParserShouldNotParseSubTLVWithinSu
     ASSERT_EQ(result->sslTlvs->subTLVs.size(), 1u);
     ASSERT_EQ(result->sslTlvs->subTLVs[0].type, 0x21);
     ASSERT_EQ(result->sslTlvs->subTLVs[0].data, "TLSv1.3");
+}
+
+/**
+ * 'extract' reads each value in turn, in the order the bytes appear, and advances past it.
+ */
+TEST(ProxyProtocolDetailsExtract, ReadsValuesInOrderAndAdvances) {
+    std::string_view buffer = "\x01\x02\x03"sv;
+    ASSERT_EQ(proxy_protocol_details::extract<uint8_t>(buffer), 0x01);
+    ASSERT_EQ(proxy_protocol_details::extract<uint8_t>(buffer), 0x02);
+    ASSERT_EQ(buffer, "\x03"sv);
+}
+
+/**
+ * 'extract' reads multi-byte values as they are laid out in memory, without byte swapping.
+ */
+TEST(ProxyProtocolDetailsExtract, ReadsMultiByteValuesWithoutByteSwapping) {
+    const uint16_t expected16 = 0x1234;
+    const uint32_t expected32 = 0x12345678;
+    std::string bytes(sizeof(expected16) + sizeof(expected32), '\0');
+    memcpy(bytes.data(), &expected16, sizeof(expected16));
+    memcpy(bytes.data() + sizeof(expected16), &expected32, sizeof(expected32));
+
+    std::string_view buffer = bytes;
+    ASSERT_EQ(proxy_protocol_details::extract<uint16_t>(buffer), expected16);
+    ASSERT_EQ(proxy_protocol_details::extract<uint32_t>(buffer), expected32);
+    ASSERT_TRUE(buffer.empty());
+}
+
+/**
+ * 'extract' succeeds when the buffer is exactly the size of the type and leaves the buffer empty.
+ */
+TEST(ProxyProtocolDetailsExtract, ParsesExactFit) {
+    std::string_view buffer = "\x01\x02"sv;
+    (void)proxy_protocol_details::extract<uint16_t>(buffer);
+    ASSERT_TRUE(buffer.empty());
+}
+
+/**
+ * 'extract' throws std::out_of_range when the buffer holds fewer bytes than the type needs,
+ * including when it is empty.
+ */
+TEST(ProxyProtocolDetailsExtract, ThrowsWhenBufferIsTooShort) {
+    std::string_view buffer = "\x01"sv;
+    ASSERT_THROWS(proxy_protocol_details::extract<uint16_t>(buffer), std::out_of_range);
+
+    std::string_view empty;
+    ASSERT_THROWS(proxy_protocol_details::extract<uint8_t>(empty), std::out_of_range);
+}
+
+/**
+ * 'parseIpAddressBlock' copies the IPv4 addresses and ports as they are, consumes exactly the 12
+ * bytes of the block, and leaves any bytes after it in the buffer.
+ */
+TEST(ProxyProtocolDetailsParseIpAddressBlock, ParsesIpv4Block) {
+    const std::string_view block =
+        "\x0a\x00\x00\x01"sv  // source address 10.0.0.1
+        "\xc0\xa8\x01\x02"sv  // destination address 192.168.1.2
+        "\x12\x34"sv          // source port 0x1234
+        "\x00\x50"sv          // destination port 80
+        "\xff"sv;             // byte after the block
+    std::string_view buffer = block;
+
+    sockaddr_in src{};
+    sockaddr_in dst{};
+    proxy_protocol_details::parseIpAddressBlock(buffer, src, dst);
+
+    ASSERT_EQ(src.sin_family, AF_INET);
+    ASSERT_EQ(dst.sin_family, AF_INET);
+    ASSERT_EQ(memcmp(&src.sin_addr, "\x0a\x00\x00\x01", 4), 0);
+    ASSERT_EQ(memcmp(&dst.sin_addr, "\xc0\xa8\x01\x02", 4), 0);
+    ASSERT_EQ(ntohs(src.sin_port), 0x1234);
+    ASSERT_EQ(ntohs(dst.sin_port), 80);
+    ASSERT_EQ(buffer, "\xff"sv);
+}
+
+/**
+ * 'parseIpAddressBlock' copies the IPv6 addresses and ports as they are, consumes exactly the 36
+ * bytes of the block, and leaves any bytes after it in the buffer.
+ */
+TEST(ProxyProtocolDetailsParseIpAddressBlock, ParsesIpv6Block) {
+    using namespace std::literals::string_literals;
+    const std::string srcAddr = "\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01"s;
+    const std::string dstAddr = "\xfe\x80\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02"s;
+    const std::string block = srcAddr + dstAddr + "\x9c\x40"s  // source port 40000
+        + "\x01\xbb"s                                          // destination port 443
+        + "\xff"s;                                             // byte after the block
+    std::string_view buffer = block;
+
+    sockaddr_in6 src{};
+    sockaddr_in6 dst{};
+    proxy_protocol_details::parseIpAddressBlock(buffer, src, dst);
+
+    ASSERT_EQ(src.sin6_family, AF_INET6);
+    ASSERT_EQ(dst.sin6_family, AF_INET6);
+    ASSERT_EQ(memcmp(&src.sin6_addr, srcAddr.data(), 16), 0);
+    ASSERT_EQ(memcmp(&dst.sin6_addr, dstAddr.data(), 16), 0);
+    ASSERT_EQ(ntohs(src.sin6_port), 40000);
+    ASSERT_EQ(ntohs(dst.sin6_port), 443);
+    ASSERT_EQ(buffer, "\xff"sv);
+}
+
+/**
+ * 'parseIpAddressBlock' parses a buffer that is exactly the size of the block and leaves the
+ * buffer empty.
+ */
+TEST(ProxyProtocolDetailsParseIpAddressBlock, ParsesExactBlockSize) {
+    const std::string ipv4Block(proxy_protocol_details::kIPv4AddressBlockSize, '\x01');
+    std::string_view ipv4Buffer = ipv4Block;
+    sockaddr_in src{};
+    sockaddr_in dst{};
+    proxy_protocol_details::parseIpAddressBlock(ipv4Buffer, src, dst);
+    ASSERT_TRUE(ipv4Buffer.empty());
+
+    const std::string ipv6Block(proxy_protocol_details::kIPv6AddressBlockSize, '\x01');
+    std::string_view ipv6Buffer = ipv6Block;
+    sockaddr_in6 src6{};
+    sockaddr_in6 dst6{};
+    proxy_protocol_details::parseIpAddressBlock(ipv6Buffer, src6, dst6);
+    ASSERT_TRUE(ipv6Buffer.empty());
+}
+
+/**
+ * 'parseIpAddressBlock' throws std::out_of_range when the buffer is shorter than the block, whether
+ * it is cut off partway through the first address or just short of the last port.
+ */
+TEST(ProxyProtocolDetailsParseIpAddressBlock, ThrowsWhenBufferIsShorterThanBlock) {
+    std::string_view ipv4Partway = std::string_view("\x0a\x00\x00\x01", 4);
+    sockaddr_in src{};
+    sockaddr_in dst{};
+    ASSERT_THROWS(proxy_protocol_details::parseIpAddressBlock(ipv4Partway, src, dst),
+                  std::out_of_range);
+
+    const std::string ipv4OneShort(proxy_protocol_details::kIPv4AddressBlockSize - 1, '\x01');
+    std::string_view ipv4Buffer = ipv4OneShort;
+    ASSERT_THROWS(proxy_protocol_details::parseIpAddressBlock(ipv4Buffer, src, dst),
+                  std::out_of_range);
+
+    std::string_view ipv6Partway = std::string_view("\x20\x01\x0d\xb8", 4);
+    sockaddr_in6 src6{};
+    sockaddr_in6 dst6{};
+    ASSERT_THROWS(proxy_protocol_details::parseIpAddressBlock(ipv6Partway, src6, dst6),
+                  std::out_of_range);
+
+    const std::string ipv6OneShort(proxy_protocol_details::kIPv6AddressBlockSize - 1, '\x01');
+    std::string_view ipv6Buffer = ipv6OneShort;
+    ASSERT_THROWS(proxy_protocol_details::parseIpAddressBlock(ipv6Buffer, src6, dst6),
+                  std::out_of_range);
 }
 
 }  // namespace
