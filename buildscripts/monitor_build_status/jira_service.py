@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, NamedTuple, Optional
 
@@ -10,6 +10,29 @@ from jira import Issue
 from buildscripts.client.jiraclient import JiraClient
 
 UNASSIGNED_LABEL = "~ Unassigned"
+
+# The clock stops from the earliest Saturday in Sydney (summer time) to the latest Monday in
+# California (winter time), so the weekend is covered whatever daylight saving does.
+WEEKEND_START = timedelta(days=4, hours=13)
+WEEKEND_END = timedelta(days=7, hours=8)
+
+
+def weekday_hours(start: datetime, end: datetime) -> int:
+    """Whole hours from start to end, leaving out every weekend."""
+    start = start.astimezone(timezone.utc)
+    end = end.astimezone(timezone.utc)
+    if end <= start:
+        return 0
+    elapsed = end - start
+    week = start.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+        days=start.weekday() + 7
+    )
+    while week < end:
+        overlap = min(end, week + WEEKEND_END) - max(start, week + WEEKEND_START)
+        if overlap > timedelta(0):
+            elapsed -= overlap
+        week += timedelta(days=7)
+    return int(elapsed.total_seconds() / 3600)
 
 
 class JiraCustomFieldId(str, Enum):
@@ -34,14 +57,11 @@ class IssueTuple(NamedTuple):
             cls._get_first_value(issue, JiraCustomFieldId.ASSIGNED_TEAMS) or UNASSIGNED_LABEL
         )
         raw_timestamp = getattr(issue.fields, JiraCustomFieldId.TEAM_ASSIGNMENT_TIMESTAMP, None)
-        if raw_timestamp is not None:
-            assignment_time = dateutil.parser.parse(raw_timestamp)
-            duration_hours = int(
-                (datetime.now(timezone.utc) - assignment_time).total_seconds() / 3600
-            )
-        else:
-            created_time = dateutil.parser.parse(issue.fields.created)
-            duration_hours = int((datetime.now(timezone.utc) - created_time).total_seconds() / 3600)
+        if raw_timestamp is None:
+            raw_timestamp = issue.fields.created
+        duration_hours = weekday_hours(
+            dateutil.parser.parse(raw_timestamp), datetime.now(timezone.utc)
+        )
 
         return cls(
             key=issue.key,
