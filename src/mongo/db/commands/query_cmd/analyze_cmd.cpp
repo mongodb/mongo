@@ -314,7 +314,7 @@ std::pair<UUID, std::vector<BSONObj>> collectSingleFieldStatsDocuments(
                 QueryKnobConfiguration::get(opCtx).getAnalyzeMaxFieldPaths());
         }
         return ce::SingleFieldStatsBuilder(
-            paths, coll->uuid(), collator, maxMcvCountersPerField, 0);
+            paths, coll->uuid(), collator, maxMcvCountersPerField, /* maxFieldPaths */ 0);
     };
     const auto [collUuid, stats] = scanCollectionForFieldStats(opCtx, nss, makeBuilder);
     std::vector<BSONObj> documents;
@@ -392,6 +392,8 @@ void persistFieldStatsDocuments(OperationContext* opCtx,
                                 const NamespaceString& nss,
                                 const UUID& collUuid,
                                 const std::vector<BSONObj>& documents) {
+    // With no key paths, statistics can be empty if fieldStats has no eligible index paths and
+    // discovers no fields (e.g. with a zero budget), or compoundNdv has no eligible index prefixes.
     // An update command requires at least one update.
     if (documents.empty()) {
         return;
