@@ -6016,6 +6016,7 @@ class TestMainWorkflow(CopybaraTestCase):
         "buildscripts.copybara.sync_repo_with_copybara.ensure_generated_copybara_evergreen_is_current"
     )
     @patch("buildscripts.copybara.sync_repo_with_copybara.prepare_branch_sync")
+    @patch("buildscripts.copybara.sync_repo_with_copybara.resolve_release_tag_destination")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_remote_tag_origin")
     @patch("buildscripts.copybara.sync_repo_with_copybara.get_remote_tag_commit")
     @patch("buildscripts.copybara.sync_repo_with_copybara.fetch_remote_copybara_config_bundle")
@@ -6034,6 +6035,7 @@ class TestMainWorkflow(CopybaraTestCase):
         mock_fetch_remote_copybara_config_bundle,
         mock_get_remote_tag_commit,
         mock_get_remote_tag_origin,
+        mock_resolve_release_tag_destination,
         mock_prepare_branch_sync,
         mock_ensure_generated_copybara_evergreen_is_current,
     ):
@@ -6054,6 +6056,10 @@ class TestMainWorkflow(CopybaraTestCase):
         )
 
         with repo_temp_directory() as tmpdir:
+            mock_resolve_release_tag_destination.return_value.__enter__.return_value = (
+                Path(tmpdir),
+                "expected-public-sha",
+            )
             base_config_path = Path(tmpdir) / "copy.bara.sky"
             write_base_copybara_config(
                 base_config_path,
@@ -6837,6 +6843,110 @@ class TestMainWorkflow(CopybaraTestCase):
             release_source_commit="tagsha123",
         )
 
+    def make_local_release_tag_sync(
+        self, root: Path, *, intervening_public_change: bool = False
+    ) -> tuple[sync_repo_with_copybara.PreparedBranchSync, str]:
+        sync = self.make_release_tag_sync()
+        source = root / "private"
+        destination = root / "public"
+        for repo, branch in ((source, "master"), (destination, sync.branch)):
+            repo.mkdir()
+            self.release_tag_git(repo, "init", "--initial-branch", branch)
+            self.release_tag_git(repo, "config", "user.name", "Copybara Test")
+            self.release_tag_git(repo, "config", "user.email", "copybara@example.com")
+            self.release_tag_git(repo, "config", "commit.gpgSign", "false")
+            (repo / "README.md").write_text("public contents\n")
+            self.release_tag_git(repo, "add", "README.md")
+
+        self.release_tag_git(source, "commit", "-m", "Source baseline")
+        source_base = self.release_tag_git(source, "rev-parse", "HEAD")
+        self.release_tag_git(
+            destination, "commit", "-m", "Public baseline", "-m", f"GitOrigin-RevId: {source_base}"
+        )
+        public_commit = self.release_tag_git(destination, "rev-parse", "HEAD")
+
+        if intervening_public_change:
+            (source / "README.md").write_text("public change\n")
+            self.release_tag_git(source, "commit", "-am", "Change a public file")
+            self.release_tag_git(source, "revert", "--no-edit", "HEAD")
+
+        private_path = source / "etc/evergreen_yml_components/release.yml"
+        private_path.parent.mkdir(parents=True)
+        private_path.write_text("private build configuration\n")
+        self.release_tag_git(source, "add", ".")
+        self.release_tag_git(source, "commit", "-m", "Update private release configuration")
+        release_source = self.release_tag_git(source, "rev-parse", "HEAD")
+        self.release_tag_git(source, "tag", "--no-sign", "r8.2.7", release_source)
+
+        # The release must remain pinned even if the public branch has advanced.
+        (source / "README.md").write_text("later release contents\n")
+        self.release_tag_git(source, "commit", "-am", "Later source commit")
+        later_source = self.release_tag_git(source, "rev-parse", "HEAD")
+        (destination / "README.md").write_text("later release contents\n")
+        self.release_tag_git(
+            destination,
+            "commit",
+            "-am",
+            "Later public commit",
+            "-m",
+            f"GitOrigin-RevId: {later_source}",
+        )
+
+        config_file = root / "copy.bara.sky"
+        write_base_copybara_config(config_file)
+        return (
+            replace(
+                sync,
+                config_file=config_file,
+                source_ref=release_source,
+                release_source_commit=release_source,
+                copybara_config=sync.copybara_config._replace(
+                    source=sync.copybara_config.source._replace(git_url=str(source)),
+                    destination=sync.copybara_config.destination._replace(git_url=str(destination)),
+                ),
+            ),
+            public_commit,
+        )
+
+    @staticmethod
+    def release_tag_git(repo: Path, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def test_publish_release_tag_at_latest_public_ancestor_and_retry(self):
+        with repo_temp_directory() as tmpdir:
+            sync, public_commit = self.make_local_release_tag_sync(Path(tmpdir))
+            destination = Path(sync.copybara_config.destination.git_url)
+            with patch.dict(
+                os.environ,
+                {
+                    "GIT_COMMITTER_NAME": "Copybara Test",
+                    "GIT_COMMITTER_EMAIL": "copybara@example.com",
+                },
+            ):
+                sync_repo_with_copybara.publish_release_tag(sync, {})
+                tag_object = self.release_tag_git(destination, "rev-parse", "refs/tags/r8.2.7")
+                sync_repo_with_copybara.publish_release_tag(sync, {})
+
+            self.assertEqual(self.release_tag_git(destination, "cat-file", "-t", tag_object), "tag")
+            self.assertEqual(
+                self.release_tag_git(destination, "rev-parse", "r8.2.7^{}"), public_commit
+            )
+            self.assertEqual(
+                self.release_tag_git(destination, "rev-parse", "refs/tags/r8.2.7"), tag_object
+            )
+
+    def test_publish_release_tag_rejects_unsynced_public_changes_even_if_reverted(self):
+        with repo_temp_directory() as tmpdir:
+            sync, _ = self.make_local_release_tag_sync(Path(tmpdir), intervening_public_change=True)
+            destination = Path(sync.copybara_config.destination.git_url)
+
+            with self.assertRaisesRegex(sync_repo_with_copybara.BranchSyncError, "README.md"):
+                sync_repo_with_copybara.publish_release_tag(sync, {})
+
+            self.assertEqual(self.release_tag_git(destination, "tag", "--list"), "")
+
     @patch("buildscripts.copybara.sync_repo_with_copybara.run_command")
     def test_migrate_initializes_production_legacy_history(self, mock_run_command):
         sync = replace(
@@ -6938,13 +7048,17 @@ class TestMainWorkflow(CopybaraTestCase):
             destination_commit="publicsha123",
             git_origin_rev_id="othersha456",
         )
+        mock_resolve_release_tag_destination_commit_from_repos.return_value = "expected-public-sha"
 
         with self.assertRaises(sync_repo_with_copybara.BranchSyncError) as raised:
             sync_repo_with_copybara.publish_release_tag(sync, {})
 
-        self.assertIn("expected tagsha123", str(raised.exception))
-        mock_resolve_release_tag_destination_commit_from_repos.assert_not_called()
-        mock_run_command.assert_not_called()
+        self.assertIn(
+            "expected public commit for source tagsha123 is expected-public-sha",
+            str(raised.exception),
+        )
+        mock_resolve_release_tag_destination_commit_from_repos.assert_called_once()
+        self.assertEqual(mock_run_command.call_count, 2)
 
     @patch("buildscripts.copybara.sync_repo_with_copybara.shutil.rmtree")
     @patch("buildscripts.copybara.sync_repo_with_copybara.tempfile.mkdtemp")
@@ -6985,6 +7099,7 @@ class TestMainWorkflow(CopybaraTestCase):
                             "--filter=blob:none",
                             "--no-checkout",
                             "--single-branch",
+                            "--no-tags",
                             "-b",
                             sync_repo_with_copybara.shell_quote("v8.2.7"),
                             sync_repo_with_copybara.shell_quote(
@@ -7030,7 +7145,11 @@ class TestMainWorkflow(CopybaraTestCase):
             ]
         )
         mock_resolve_release_tag_destination_commit_from_repos.assert_called_once_with(
-            sync, source_repo_dir, destination_repo_dir
+            sync_repo_with_copybara.ReleaseTagRequest("r8.2.7", "v8.2.7"),
+            sync.release_source_commit,
+            sync.config_file,
+            source_repo_dir,
+            destination_repo_dir,
         )
         mock_rmtree.assert_has_calls(
             [
