@@ -8,14 +8,13 @@
  * ]
  */
 import {getUriForColl, getUriForIndex} from "jstests/disk/libs/wt_file_helper.js";
+import {configureFailPoint} from "jstests/libs/fail_point_util.js";
 import {ReplSetTest} from "jstests/libs/replsettest.js";
 
 const rst = new ReplSetTest({
     nodes: 1,
     nodeOptions: {
         setParameter: {
-            // Set the history window to zero to explicitly control the oldest timestamp.
-            minSnapshotHistoryWindowInSeconds: 0,
             logComponentVerbosity: tojson({storage: 1}),
         },
     },
@@ -28,13 +27,12 @@ const primary = rst.getPrimary();
 const dbName = "test";
 const db = primary.getDB(dbName);
 
-// Control checkpoints.
-assert.commandWorked(
-    primary.adminCommand({configureFailPoint: "pauseCheckpointThread", mode: "alwaysOn"}),
-);
-
-// Mocks WT returning EBUSY when dropping the table.
-assert.commandWorked(primary.adminCommand({configureFailPoint: "WTDropEBUSY", mode: "alwaysOn"}));
+// Pause background checkpoints so the test controls when the checkpoint timestamp advances.
+const pauseCheckpoint = configureFailPoint(primary, "pauseCheckpointThread");
+// Keep oldest at stable without relying on different history window settings in ASC and DSC.
+const advanceOldest = configureFailPoint(primary, "WTSetOldestTSToStableTS");
+// Inject EBUSY at the WiredTiger table drop, after the reaper selects an eligible ident.
+const dropBusy = configureFailPoint(primary, "WTDropEBUSY");
 
 assert.commandWorked(db.createCollection("toDrop"));
 assert.commandWorked(db.createCollection("toWrite"));
@@ -44,47 +42,30 @@ const indexUri = getUriForIndex(db.getCollection("toDrop"), /*indexName=*/ "_id_
 
 assert(db.getCollection("toDrop").drop());
 
-// We need to perform this write so that the drop timestamp above is less than the checkpoint
-// timestamp.
-let insertResponse = db.runCommand({insert: "toWrite", documents: [{x: 1}]});
+function advanceCheckpoint() {
+    // The reaper needs the oldest and checkpoint timestamps to be newer than the drop.
+    const {operationTime} = assert.commandWorked(
+        db.runCommand({insert: "toWrite", documents: [{x: 1}], writeConcern: {w: "majority"}}),
+    );
+    rst.waitForStableTimestampTobeAdvanced(primary, operationTime);
+    // Take the checkpoint only after the post-drop write is visible at the stable timestamp.
+    assert.commandWorked(primary.adminCommand({fsync: 1}));
+}
 
-assert(insertResponse.ok);
-let insertOptime = insertResponse.opTime;
-// Check that lastCommited, lastApplied, and allDurable are what we expect them to be.
+// Check each ident: two busy messages for the same ident would not prove both drops were attempted.
+advanceCheckpoint();
+for (const ident of [collUri, indexUri]) {
+    checkLog.containsJson(primary, 6936300, {ident});
+}
 
-let replSetStatus = rst.status();
-assert.eq(replSetStatus.optimes.lastCommittedOpTime, insertOptime, tojson(replSetStatus));
-assert.eq(replSetStatus.optimes.appliedOpTime, insertOptime, tojson(replSetStatus));
-assert.eq(replSetStatus.optimes.durableOpTime, insertOptime, tojson(replSetStatus));
-// Take a checkpoint to advance the checkpoint timestamp.
-assert.commandWorked(db.adminCommand({fsync: 1}));
+// Advance the checkpoint again so the reaper retries both drops without the injected error.
+dropBusy.off();
+advanceCheckpoint();
+for (const ident of [collUri, indexUri]) {
+    checkLog.containsJson(primary, 6776600, {ident});
+}
 
-// Tests that the table drops are retried when the drop pending reaper runs. Once for the collection
-// and once for the index.
-checkLog.containsWithAtLeastCount(primary, "Drop-pending ident is still in use", 2);
-
-// Let the table drops succeed.
-assert.commandWorked(primary.adminCommand({configureFailPoint: "WTDropEBUSY", mode: "off"}));
-
-// Perform another write and another checkpoint to advance the checkpoint timestamp, triggering
-// the reaper.
-assert.commandWorked(db.getCollection("toWrite").insert({x: 1}));
-assert.commandWorked(db.adminCommand({fsync: 1}));
-
-// "The ident was successfully dropped".
-checkLog.containsJson(primary, 6776600, {
-    ident: function (ident) {
-        return ident == collUri;
-    },
-});
-checkLog.containsJson(primary, 6776600, {
-    ident: function (ident) {
-        return ident == indexUri;
-    },
-});
-
-assert.commandWorked(
-    primary.adminCommand({configureFailPoint: "pauseCheckpointThread", mode: "off"}),
-);
+advanceOldest.off();
+pauseCheckpoint.off();
 
 rst.stopSet();
