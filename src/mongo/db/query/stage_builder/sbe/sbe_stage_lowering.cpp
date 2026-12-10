@@ -150,7 +150,8 @@ struct Lowerer {
     }
 
     std::vector<std::unique_ptr<sbe::AggAccumulator>> lowerAccumulators(
-        std::vector<SbBlueprintHashAggAccumulator>& accumulators) {
+        std::vector<SbBlueprintHashAggAccumulator>& accumulators,
+        boost::optional<sbe::value::SlotId> collatorSlot) {
         const auto& knobConfig = _state.expCtx->getQueryKnobConfiguration();
         std::vector<std::unique_ptr<sbe::AggAccumulator>> loweredAccumulators;
         loweredAccumulators.reserve(accumulators.size());
@@ -167,6 +168,13 @@ struct Lowerer {
                         -> std::unique_ptr<sbe::AggAccumulator> {
                         if constexpr (std::constructible_from<Impl, sbe::value::SlotId>) {
                             return std::make_unique<Impl>(acc.outSlot);
+                        } else if constexpr (std::constructible_from<
+                                                 Impl,
+                                                 sbe::value::SlotId,
+                                                 std::unique_ptr<sbe::EExpression>,
+                                                 boost::optional<sbe::value::SlotId>>) {
+                            return std::make_unique<Impl>(
+                                acc.outSlot, le(impl.transform), collatorSlot);
                         } else {
                             return std::make_unique<Impl>(acc.outSlot, le(impl.transform));
                         }
@@ -412,7 +420,7 @@ struct Lowerer {
         auto child = lower(node.child);
 
         if (node.compact) {
-            auto compactAccumulators = lowerAccumulators(node.accumulators);
+            auto compactAccumulators = lowerAccumulators(node.accumulators, node.collatorSlot);
 
             return sbe::makeS<sbe::CompactHashAggStage>(std::move(child),
                                                         std::move(node.groupBySlots),
@@ -441,7 +449,7 @@ struct Lowerer {
     std::unique_ptr<sbe::PlanStage> operator()(SbBlueprintStreamingAgg node) {
         auto child = lower(node.child);
 
-        auto loweredAccumulators = lowerAccumulators(node.accumulators);
+        auto loweredAccumulators = lowerAccumulators(node.accumulators, node.collatorSlot);
 
         return sbe::makeS<sbe::StreamingAggStage>(std::move(child),
                                                   std::move(node.groupBySlots),

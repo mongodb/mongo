@@ -141,6 +141,52 @@ size_t CompactLastHashAggAccumulator::stateHeapMemUsage(const CompactLastState& 
     return value::getApproximateSize(state.value.tag(), state.value.value()) - kInlineSize;
 }
 
+void CompactMinHashAggAccumulator::prepare(CompileCtx& ctx) {
+    AggAccumulator::prepare(ctx);
+    _collatorAccessor = _collatorSlot ? ctx.getAccessor(*_collatorSlot) : nullptr;
+}
+
+void CompactMinHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
+                                                   CompactMinState& state,
+                                                   Interruptible* interruptible) const {
+    auto input = runInput(bytecode, interruptible);
+    if (value::isNullish(input.tag())) {
+        return;
+    }
+
+    const CollatorInterface* collator = nullptr;
+    if (_collatorAccessor) {
+        auto [tag, val] = _collatorAccessor->getViewOfValue();
+        if (tag != value::TypeTags::collator) {
+            return;
+        }
+        collator = value::getCollatorView(val);
+    }
+
+    if (state.value.tag() != value::TypeTags::Nothing) {
+        auto [tag, val] = value::compareValue(
+            state.value.tag(), state.value.value(), input.tag(), input.value(), collator);
+        if (tag == value::TypeTags::NumberInt32 && value::bitcastTo<int32_t>(val) < 0) {
+            return;
+        }
+    }
+    // Match the VM's $min: when the values compare equal, keep the newer input.
+    state.value = input.moveToOwned();
+}
+
+value::TagValueMaybeOwned CompactMinHashAggAccumulator::finalizeState(
+    CompactMinState& state) const {
+    if (state.value.tag() == value::TypeTags::Nothing) {
+        return value::TagValueMaybeOwned{value::TagValueView::null()};
+    }
+    return value::TagValueMaybeOwned{std::move(state.value)};
+}
+
+size_t CompactMinHashAggAccumulator::stateHeapMemUsage(const CompactMinState& state) const {
+    constexpr size_t kInlineSize = sizeof(value::TypeTags) + sizeof(value::Value);
+    return value::getApproximateSize(state.value.tag(), state.value.value()) - kInlineSize;
+}
+
 void CompactPushHashAggAccumulator::accumulateState(vm::ByteCode& bytecode,
                                                     CompactPushState& state,
                                                     Interruptible* interruptible) const {

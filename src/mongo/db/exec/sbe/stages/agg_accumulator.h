@@ -20,7 +20,10 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <boost/optional.hpp>
 
 namespace mongo::sbe {
 
@@ -43,7 +46,7 @@ public:
         return _outSlot;
     }
 
-    void prepare(CompileCtx& ctx);
+    virtual void prepare(CompileCtx& ctx);
 
     virtual void addState(CompactStateLayout& layout) = 0;
 
@@ -312,6 +315,46 @@ protected:
     std::string getDebugName() const final {
         return "_compactLast";
     }
+};
+
+struct CompactMinState {
+    value::TagValueOwned value = value::TagValueOwned::nothing();
+};
+
+class CompactMinHashAggAccumulator final : public TypedAggAccumulator<CompactMinState> {
+public:
+    CompactMinHashAggAccumulator(value::SlotId outSlot,
+                                 std::unique_ptr<EExpression> inputExpr,
+                                 boost::optional<value::SlotId> collatorSlot = boost::none)
+        : TypedAggAccumulator(outSlot, std::move(inputExpr)), _collatorSlot(collatorSlot) {}
+
+    std::unique_ptr<AggAccumulator> clone() const final {
+        return std::make_unique<CompactMinHashAggAccumulator>(
+            _outSlot, _inputExpr->clone(), _collatorSlot);
+    }
+
+    void prepare(CompileCtx& ctx) final;
+
+    size_t estimateSize() const final {
+        return estimateSizeWithInput(sizeof(*this));
+    }
+
+protected:
+    void accumulateState(vm::ByteCode& bytecode,
+                         CompactMinState& state,
+                         Interruptible* interruptible) const final;
+
+    value::TagValueMaybeOwned finalizeState(CompactMinState& state) const final;
+
+    size_t stateHeapMemUsage(const CompactMinState& state) const final;
+
+    std::string getDebugName() const final {
+        return "_compactMin";
+    }
+
+private:
+    boost::optional<value::SlotId> _collatorSlot;
+    value::SlotAccessor* _collatorAccessor = nullptr;
 };
 
 namespace size_estimator {

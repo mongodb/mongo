@@ -13,7 +13,9 @@
 #include "mongo/db/exec/sbe/stages/compact_hash_agg_state.h"
 #include "mongo/db/exec/sbe/values/bson.h"
 #include "mongo/db/exec/sbe/values/value_size.h"
+#include "mongo/db/exec/sbe/vm/code_fragment.h"
 #include "mongo/db/exec/sbe/vm/vm.h"
+#include "mongo/db/query/collation/collator_interface_mock.h"
 #include "mongo/platform/decimal128.h"
 #include "mongo/unittest/unittest.h"
 
@@ -227,6 +229,29 @@ protected:
         return vmEdge(inputs, true);
     }
 
+    static TagValueOwned vmMin(const Sequence& inputs) {
+        value::OwnedValueAccessor state;
+        value::OwnedValueAccessor field;
+        vm::CodeFragment fragment;
+        fragment.appendAccessVal(&state);
+        fragment.appendAccessVal(&field);
+        fragment.appendMin();
+        vm::ByteCode bytecode;
+        for (const auto& input : inputs) {
+            field.reset(value::isNullish(input.tag()) ? TagValueView::nothing() : input.view());
+            state.reset(bytecode.run(&fragment));
+        }
+        auto result = state.copyOrMoveValue();
+        return result.tag() == value::TypeTags::Nothing ? TagValueOwned::null() : std::move(result);
+    }
+
+    CompactMinHashAggAccumulator collatedMinAccumulator(CollatorInterface& collator) {
+        _ctx.getRuntimeEnvAccessor(_collatorSlot)
+            ->reset(TagValueView{value::TypeTags::collator,
+                                 value::bitcastFrom<CollatorInterface*>(&collator)});
+        return {_outSlot, makeVariable(_inSlot), _collatorSlot};
+    }
+
     static TagValueOwned bigString() {
         return TagValueOwned::fromRaw(value::makeNewString(std::string(1000, 'x')));
     }
@@ -364,6 +389,7 @@ private:
     value::SlotIdGenerator _ids;
     std::unique_ptr<RuntimeEnvironment> _env = std::make_unique<RuntimeEnvironment>();
     value::SlotId _inSlot = _env->registerSlot(value::TypeTags::Nothing, 0, false, &_ids);
+    value::SlotId _collatorSlot = _env->registerSlot(value::TypeTags::Nothing, 0, false, &_ids);
     value::SlotId _outSlot = _ids.generate();
     CompileCtx _ctx{std::move(_env)};
 };
@@ -634,6 +660,49 @@ TEST_F(AggAccumulatorTest, LastHeapMemUsageIsZeroAfterOverwrite) {
 
 TEST_F(AggAccumulatorTest, LastHeapMemUsageIsZeroAfterFinalize) {
     checkHeapMemUsageIsZeroAfterFinalize<CompactLastHashAggAccumulator>();
+}
+
+TEST_F(AggAccumulatorTest, MinMatchesVm) {
+    checkMatchesExpected<CompactMinHashAggAccumulator>(vmMin);
+}
+
+TEST_F(AggAccumulatorTest, MinOwnsItsValue) {
+    checkOwnsItsValue<CompactMinHashAggAccumulator>(vmMin);
+}
+
+TEST_F(AggAccumulatorTest, MinIgnoresNullishInputs) {
+    auto accumulator = inputAccumulator<CompactMinHashAggAccumulator>();
+    auto inputs = sequence({TagValueView::nothing(),
+                            TagValueView::null(),
+                            TagValueView{value::TypeTags::bsonUndefined, 0}});
+    ASSERT_BSONOBJ_EQ(BSON("" << BSONNULL), toBson(run(accumulator, inputs).view()));
+    inputs.push_back(TagValueOwned::numberInt32(7));
+    inputs.push_back(TagValueOwned::fromRaw(value::TypeTags::bsonUndefined, 0));
+    ASSERT_BSONOBJ_EQ(BSON("" << 7), toBson(run(accumulator, inputs).view()));
+}
+
+TEST_F(AggAccumulatorTest, MinUsesCollatorAfterClone) {
+    CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kReverseString);
+    auto accumulator = collatedMinAccumulator(collator);
+    auto clone = accumulator.clone();
+    Sequence inputs;
+    inputs.push_back(TagValueOwned::fromRaw(value::makeNewString("long-owned-string-by")));
+    inputs.push_back(TagValueOwned::fromRaw(value::makeNewString("long-owned-string-az")));
+    ASSERT_BSONOBJ_EQ(BSON("" << "long-owned-string-by"), toBson(run(*clone, inputs).view()));
+}
+
+TEST_F(AggAccumulatorTest, MinHeapMemUsage) {
+    checkHeapMemUsage<CompactMinHashAggAccumulator>();
+    checkHeapMemUsageIsZeroAfterFinalize<CompactMinHashAggAccumulator>();
+    auto accumulator = inputAccumulator<CompactMinHashAggAccumulator>();
+    withState(accumulator, [&](std::byte* buffer) {
+        Sequence strings;
+        strings.push_back(bigString());
+        accumulate(accumulator, buffer, strings);
+        ASSERT_GT(accumulator.heapMemUsage(buffer), 0u);
+        accumulate(accumulator, buffer, sequence({TagValueView::numberInt32(2)}));
+        ASSERT_EQ(0u, accumulator.heapMemUsage(buffer));
+    });
 }
 
 TEST_F(AggAccumulatorTest, SumAndPushLayout) {

@@ -1650,7 +1650,9 @@ static const StringDataMap<AccumOpInfo> accumOpInfoMap = {
 
     // Min
     {AccumulatorMin::kName,
-     AccumOpInfo{.buildAddExprs = makeBuildFn(&buildAccumExprsMinMax),
+     AccumOpInfo{.buildCompactAccum =
+                     makeBuildFn(&buildSinglePurposeAccum<sbe::CompactMinHashAggAccumulator>),
+                 .buildAddExprs = makeBuildFn(&buildAccumExprsMinMax),
                  .buildAddBlockExprs = makeBuildFn(&buildAccumBlockExprsSingleInput),
                  .buildAddAggs = makeBuildFn(&buildAccumAggsMin),
                  .buildAddBlockAggs = makeBuildFn(&buildAccumBlockAggsMin),

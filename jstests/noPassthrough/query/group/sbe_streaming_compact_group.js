@@ -164,6 +164,22 @@ describe("Compact streaming aggregation", function () {
         });
     });
 
+    it("takes the minimum value of each cluster, skipping null and missing inputs", function () {
+        assert.commandWorked(
+            coll.insertMany([
+                {a: 0, d: 0, payload: "large-owned-string-Z"},
+                {a: 0, d: 1, payload: "large-owned-string-A"},
+                {a: 0, d: 2, payload: null},
+                {a: 0, d: 3},
+                {a: 1, d: 0, payload: null},
+                {a: 1, d: 1},
+                {a: 2, d: 0, payload: 3},
+                {a: 2, d: 1, payload: 1},
+            ]),
+        );
+        compareWithHash({_id: "$a", min: {$min: "$payload"}});
+    });
+
     it("falls back for a mix of supported and unsupported accumulators", function () {
         assert.commandWorked(
             coll.insertMany([

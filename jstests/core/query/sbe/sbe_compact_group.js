@@ -154,6 +154,22 @@ describe("$group with CompactHashAggStage", function () {
         ]);
     });
 
+    it("takes the minimum using the query collation and ignores nullish inputs", function () {
+        runGroup(
+            [
+                {
+                    $group: {
+                        _id: "$k",
+                        min: {$min: {$cond: [{$eq: ["$y", 10]}, "value-10", "value-2"]}},
+                        nullable: {$min: {$cond: [{$eq: ["$y", 10]}, null, "$y"]}},
+                        missing: {$min: "$nope"},
+                    },
+                },
+            ],
+            {collation: {locale: "en", numericOrdering: true}},
+        );
+    });
+
     it("pushes values alongside a sum", function () {
         runGroup([
             {$group: {_id: "$k", ys: {$push: "$y"}, total: {$sum: "$y"}}},

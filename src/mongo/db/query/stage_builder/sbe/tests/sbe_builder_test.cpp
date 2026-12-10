@@ -779,6 +779,14 @@ TEST_F(CompactGroupStageBuilderTest, LastUsesCompactStage) {
     }
 }
 
+TEST_F(CompactGroupStageBuilderTest, MinUsesCompactStage) {
+    constexpr auto kAccs = "{min: {$min: '$b'}, missing: {$min: '$missing'}, n: {$sum: 1}}";
+    for (bool merge : {false, true}) {
+        assertSameResults(runGroup(kAccs, true, false, merge),
+                          runGroup(kAccs, false, false, merge));
+    }
+}
+
 TEST_F(CompactGroupStageBuilderTest, ConstantKeyCountUsesCompactStage) {
     constexpr auto kAccs = "{c: {$sum: 1}}";
     const auto key = BSON("" << BSONNULL);
