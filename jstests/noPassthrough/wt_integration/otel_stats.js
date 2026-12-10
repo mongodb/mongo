@@ -50,11 +50,17 @@ assert.gt(
 function withinTenPercent(a, b) {
     return Math.abs(a - b) <= 0.1 * Math.max(a, b);
 }
+
+let lastServerStatusPages = pagesAfterInsert;
 awaitMetrics(
     metricsDir,
     insertsDone,
-    (m) => withinTenPercent(m[otelName]?.value ?? 0, pagesAfterInsert),
-    (m) => `${otelName}=${m[otelName]?.value} vs serverStatus=${pagesAfterInsert}`,
+    (m) => {
+        lastServerStatusPages =
+            db.serverStatus().wiredTiger.cache["pages currently held in the cache"];
+        return withinTenPercent(m[otelName]?.value ?? 0, lastServerStatusPages);
+    },
+    (m) => `${otelName}=${m[otelName]?.value} vs serverStatus=${lastServerStatusPages}`,
 );
 
 MongoRunner.stopMongod(conn);
