@@ -13,6 +13,7 @@
 #include "mongo/bson/util/builder.h"
 #include "mongo/bson/util/builder_fwd.h"
 #include "mongo/db/exec/document_value/document.h"
+#include "mongo/db/service_context_test_fixture.h"
 #include "mongo/unittest/death_test.h"
 #include "mongo/unittest/unittest.h"
 
@@ -644,6 +645,40 @@ TEST(ExtractAllElementsAlongPathLegacy, NoDotsInPath) {
     // Both should find the same element.
     assertBSONElementSetsAreEqual({BSON("" << "value")}, legacyElements);
     assertBSONElementSetsAreEqual({BSON("" << "value")}, currentElements);
+}
+
+class ExtractAllElementsAlongPathInterruptTest : public ServiceContextTest {};
+
+TEST_F(ExtractAllElementsAlongPathInterruptTest, ChecksWhileExpandingRepeatedValueArray) {
+    constexpr int kNumElements = 8192;
+    BSONArrayBuilder array;
+    for (int i = 0; i < kNumElements; ++i) {
+        array.append(true);
+    }
+    const BSONObj obj = BSON("a" << array.arr());
+
+    auto opCtx = makeOperationContext();
+    BSONElementSet elements;
+    mdps::extractAllElementsAlongPath(obj, "a", elements, true, nullptr, opCtx.get());
+
+    ASSERT_EQ(elements.size(), 1);
+    ASSERT_EQ(opCtx->numInterruptChecks(), kNumElements);
+}
+
+TEST_F(ExtractAllElementsAlongPathInterruptTest, ChecksWhileTraversingNestedArray) {
+    constexpr int kNumElements = 8192;
+    BSONArrayBuilder array;
+    for (int i = 0; i < kNumElements; ++i) {
+        array.append(BSON("b" << true));
+    }
+    const BSONObj obj = BSON("a" << array.arr());
+
+    auto opCtx = makeOperationContext();
+    BSONElementSet elements;
+    mdps::extractAllElementsAlongPath(obj, "a.b", elements, true, nullptr, opCtx.get());
+
+    ASSERT_EQ(elements.size(), 1);
+    ASSERT_EQ(opCtx->numInterruptChecks(), kNumElements);
 }
 
 }  // namespace

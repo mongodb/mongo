@@ -637,9 +637,10 @@ public:
                     // available to us without this.  If a collection scan is providing the data, we
                     // may have to expand an array.
                     BSONElementSet elts;
-                    mdps::extractAllElementsAlongPath(obj, key, elts);
+                    mdps::extractAllElementsAlongPath(obj, key, elts, true, nullptr, opCtx);
 
                     for (BSONElementSet::iterator it = elts.begin(); it != elts.end(); ++it) {
+                        opCtx->checkForInterrupt();
                         BSONElement elt = *it;
                         if (values.count(elt)) {
                             continue;

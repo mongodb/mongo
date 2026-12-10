@@ -10,6 +10,7 @@
 #include "mongo/bson/bsontypes.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/ctype.h"
+#include "mongo/util/interruptible.h"
 
 #include <cstddef>
 #include <cstring>
@@ -31,7 +32,8 @@ void _extractAllElementsAlongPath(const BSONObj& obj,
                                   BSONElementColl& elements,
                                   bool expandArrayOnTrailingField,
                                   BSONDepthIndex depth,
-                                  MultikeyComponents* arrayComponents) {
+                                  MultikeyComponents* arrayComponents,
+                                  Interruptible* interruptible) {
     size_t idx = path.find('.');
     if (idx != std::string::npos) {
         tassert(
@@ -54,7 +56,8 @@ void _extractAllElementsAlongPath(const BSONObj& obj,
                                          elements,
                                          expandArrayOnTrailingField,
                                          depth + 1,
-                                         arrayComponents);
+                                         arrayComponents,
+                                         interruptible);
         } else if (e.type() == BSONType::array) {
             bool allDigits = false;
             if (next.size() > 0 && ctype::isDigit(next[0])) {
@@ -69,10 +72,14 @@ void _extractAllElementsAlongPath(const BSONObj& obj,
                                              elements,
                                              expandArrayOnTrailingField,
                                              depth + 1,
-                                             arrayComponents);
+                                             arrayComponents,
+                                             interruptible);
             } else {
                 BSONObjIterator i(e.embeddedObject());
                 while (i.more()) {
+                    if (interruptible) {
+                        interruptible->checkForInterrupt();
+                    }
                     BSONElement e2 = i.next();
                     if (e2.type() == BSONType::object || e2.type() == BSONType::array)
                         _extractAllElementsAlongPath(e2.embeddedObject(),
@@ -80,7 +87,8 @@ void _extractAllElementsAlongPath(const BSONObj& obj,
                                                      elements,
                                                      expandArrayOnTrailingField,
                                                      depth + 1,
-                                                     arrayComponents);
+                                                     arrayComponents,
+                                                     interruptible);
                 }
                 if (arrayComponents) {
                     arrayComponents->insert(depth);
@@ -96,6 +104,9 @@ void _extractAllElementsAlongPath(const BSONObj& obj,
             if (e.type() == BSONType::array && expandArrayOnTrailingField) {
                 BSONObjIterator i(e.embeddedObject());
                 while (i.more()) {
+                    if (interruptible) {
+                        interruptible->checkForInterrupt();
+                    }
                     elements.insert(i.next());
                 }
                 if (arrayComponents) {
@@ -114,20 +125,32 @@ void extractAllElementsAlongPath(const BSONObj& obj,
                                  std::string_view path,
                                  BSONElementSet& elements,
                                  bool expandArrayOnTrailingField,
-                                 MultikeyComponents* arrayComponents) {
+                                 MultikeyComponents* arrayComponents,
+                                 Interruptible* interruptible) {
     const BSONDepthIndex initialDepth = 0;
-    _extractAllElementsAlongPath(
-        obj, path, elements, expandArrayOnTrailingField, initialDepth, arrayComponents);
+    _extractAllElementsAlongPath(obj,
+                                 path,
+                                 elements,
+                                 expandArrayOnTrailingField,
+                                 initialDepth,
+                                 arrayComponents,
+                                 interruptible);
 }
 
 void extractAllElementsAlongPath(const BSONObj& obj,
                                  std::string_view path,
                                  BSONElementMultiSet& elements,
                                  bool expandArrayOnTrailingField,
-                                 MultikeyComponents* arrayComponents) {
+                                 MultikeyComponents* arrayComponents,
+                                 Interruptible* interruptible) {
     const BSONDepthIndex initialDepth = 0;
-    _extractAllElementsAlongPath(
-        obj, path, elements, expandArrayOnTrailingField, initialDepth, arrayComponents);
+    _extractAllElementsAlongPath(obj,
+                                 path,
+                                 elements,
+                                 expandArrayOnTrailingField,
+                                 initialDepth,
+                                 arrayComponents,
+                                 interruptible);
 }
 
 namespace {

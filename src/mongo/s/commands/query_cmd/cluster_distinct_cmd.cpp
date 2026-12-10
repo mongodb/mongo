@@ -574,6 +574,7 @@ public:
                         values.type() == BSONType::array);
                 BSONObjIterator it(values.embeddedObject());
                 while (it.more()) {
+                    opCtx->checkForInterrupt();
                     BSONElement nxt = it.next();
                     BSONObjBuilder temp(32);
                     temp.appendAs(nxt, "");
@@ -594,6 +595,7 @@ public:
             BSONObjBuilder b(32);
             DecimalCounter<unsigned> n;
             for (auto&& obj : all) {
+                opCtx->checkForInterrupt();
                 b.appendAs(obj.firstElement(), std::string_view{n});
                 ++n;
             }

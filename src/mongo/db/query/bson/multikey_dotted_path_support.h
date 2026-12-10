@@ -13,6 +13,9 @@
 #include <string_view>
 
 namespace mongo {
+
+class Interruptible;
+
 namespace multikey_dotted_path_support {
 
 /**
@@ -23,6 +26,8 @@ namespace multikey_dotted_path_support {
  *
  * This function fills 'arrayComponents' with the positions (starting at 0) of 'path' corresponding
  * to array values.
+ *
+ * When 'interruptible' is non-null, checks for interrupt on every visited array element.
  *
  * Some examples:
  *
@@ -39,13 +44,15 @@ void extractAllElementsAlongPath(const BSONObj& obj,
                                  std::string_view path,
                                  BSONElementSet& elements,
                                  bool expandArrayOnTrailingField = true,
-                                 MultikeyComponents* arrayComponents = nullptr);
+                                 MultikeyComponents* arrayComponents = nullptr,
+                                 Interruptible* interruptible = nullptr);
 
 void extractAllElementsAlongPath(const BSONObj& obj,
                                  std::string_view path,
                                  BSONElementMultiSet& elements,
                                  bool expandArrayOnTrailingField = true,
-                                 MultikeyComponents* arrayComponents = nullptr);
+                                 MultikeyComponents* arrayComponents = nullptr,
+                                 Interruptible* interruptible = nullptr);
 
 /**
  * Legacy version of extractAllElementsAlongPath that uses pre-SERVER-76865 behavior.
