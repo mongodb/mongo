@@ -4,6 +4,7 @@
  *
  * @tags: [
  *   requires_fcv_63,
+ *   multiversion_incompatible,
  * ]
  */
 import {ShardingTest} from "jstests/libs/shardingtest.js";
