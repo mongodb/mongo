@@ -158,8 +158,10 @@ void appendReplyMetadata(OperationContext* opCtx,
         replCoord->prepareReplMetadata(requestArgs, lastOpTimeFromClient, metadataBob);
     }
 
-    // Gossip back requested routing table cache versions.
-    if (requestArgs.getRequestGossipRoutingCache()) {
+    // Only gossip requested routing cache versions to internal clients. Before sharding is
+    // initialized, omit the gossip metadata: Grid::catalogCache() requires an initialized Grid.
+    if (requestArgs.getRequestGossipRoutingCache() && opCtx->getClient()->isInternalClient() &&
+        Grid::get(opCtx)->isShardingInitialized()) {
         const auto collectionsToGossip = *requestArgs.getRequestGossipRoutingCache();
 
         const auto catalogCache = Grid::get(opCtx)->catalogCache();

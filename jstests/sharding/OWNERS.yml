@@ -248,3 +248,6 @@ filters:
   - "pit_read_chunk_gap_after_timeseries_collmod.js":
     approvers:
       - 10gen/server-catalog-and-routing-ddl
+  - "routing_cache_gossiping*":
+    approvers:
+      - 10gen/server-catalog-and-routing-routing-and-topology

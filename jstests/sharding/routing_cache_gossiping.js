@@ -22,15 +22,17 @@ const ns2 = dbName + "." + collName2;
 
 const nonexistentNs = dbName + ".nonexistent";
 
-// Runs an aggregation on connection 'conn', requesting routing table gossiping for the namespaces
-// specified on array 'requestGossipCollections'. Returns 'routingCacheGossip' field of the command
-// response, which is of form [{nss: foo, collectionVersion: x}, ...].
+// Runs an aggregation requesting routing cache gossip for 'requestGossipCollections'. Returns the
+// 'routingCacheGossip' field of the reply, of form [{nss: foo, collectionVersion: x}, ...].
 function runCommandRequestingGossiping(conn, requestGossipCollections) {
     let response = assert.commandWorked(
         conn.getDB(dbName).runCommand({
             aggregate: collName1,
             pipeline: [],
             cursor: {},
+            // Shards require explicit read and write concerns for aggregate from internal clients.
+            readConcern: {level: "local"},
+            writeConcern: {w: 1},
             requestGossipRoutingCache: requestGossipCollections,
         }),
     );
@@ -82,6 +84,14 @@ const ns2CollectionVersion = getExpectedCollectionVersion(ns2);
         {$lookup: {from: coll1.getName(), localField: "x", foreignField: "x", as: "out"}},
     ]);
 }
+
+// Mimic a router's handshake so the shard can return gossip to this connection.
+// The handshake requires maxWireVersion. Read it from the shard's hello response to simulate a
+// router that supports the same wire protocol version as the shard.
+const {maxWireVersion} = assert.commandWorked(st.shard0.adminCommand({hello: 1}));
+assert.commandWorked(
+    st.shard0.adminCommand({hello: 1, internalClient: {maxWireVersion: NumberInt(maxWireVersion)}}),
+);
 
 // Check that when no gossip is requested to the shard, then the shard does not gossip back
 // anything.
