@@ -346,6 +346,7 @@ MONGO_FAIL_POINT_DEFINE(migrateThreadHangAtStep5);
 MONGO_FAIL_POINT_DEFINE(migrateThreadHangAtStep6);
 MONGO_FAIL_POINT_DEFINE(migrateThreadHangAfterSteadyTransition);
 MONGO_FAIL_POINT_DEFINE(migrateThreadHangAtStep7);
+MONGO_FAIL_POINT_DEFINE(migrateThreadHangAfterTransferModsOverrideCheck);
 
 MONGO_FAIL_POINT_DEFINE(failMigrationOnRecipient);
 MONGO_FAIL_POINT_DEFINE(failMigrationReceivedOutOfRangeOperation);
@@ -2206,23 +2207,25 @@ bool MigrationDestinationManager::_applyMigrateOp(OperationContext* opCtx, const
                 continue;
             }
 
-            BSONObj localDoc;
-            if (willOverrideLocalId(
-                    opCtx, _nss, _min, _max, _shardKeyPattern, updatedDoc, &localDoc)) {
-                // Exception will abort migration cleanly
-                LOGV2_ERROR_OPTIONS(
-                    16977,
-                    {logv2::UserAssertAfterLog()},
-                    "Cannot migrate chunk because the local document has the same _id as the "
-                    "reloaded remote document",
-                    "localDoc"_attr = redact(localDoc),
-                    "remoteDoc"_attr = redact(updatedDoc),
-                    logAttrs(_nss),
-                    "migrationId"_attr = _migrationId->toBSON());
-            }
-
             // We are in write lock here, so sure we aren't killing
             writeConflictRetry(opCtx, "transferModsUpdates", _nss, [&] {
+                BSONObj localDoc;
+                if (willOverrideLocalId(
+                        opCtx, _nss, _min, _max, _shardKeyPattern, updatedDoc, &localDoc)) {
+                    // Exception will abort migration cleanly
+                    LOGV2_ERROR_OPTIONS(
+                        16977,
+                        {logv2::UserAssertAfterLog()},
+                        "Cannot migrate chunk because the local document has the same _id as the "
+                        "reloaded remote document",
+                        "localDoc"_attr = redact(localDoc),
+                        "remoteDoc"_attr = redact(updatedDoc),
+                        logAttrs(_nss),
+                        "migrationId"_attr = _migrationId->toBSON());
+                }
+
+                migrateThreadHangAfterTransferModsOverrideCheck.pauseWhileSet();
+
                 auto res = Helpers::upsert(opCtx, collection, updatedDoc, true);
                 if (!res.upsertedId.isEmpty()) {
                     changeInOrphans++;
