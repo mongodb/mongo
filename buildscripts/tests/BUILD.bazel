@@ -53,6 +53,13 @@ py_test(
     deps = ["//buildscripts:mongo_version_bump"],
 )
 
+py_test(
+    name = "test_restore_integration_test_install",
+    size = "small",
+    srcs = ["test_restore_integration_test_install.py"],
+    deps = ["//buildscripts:restore_integration_test_install"],
+)
+
 mongo_toolchain_py_cxx_test(
     name = "test_clang_tidy",
     srcs = [

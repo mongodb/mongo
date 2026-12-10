@@ -799,6 +799,12 @@ py_binary(
     ],
 )
 
+py_library(
+    name = "restore_integration_test_install",
+    srcs = ["restore_integration_test_install.py"],
+    visibility = ["//visibility:public"],
+)
+
 py_binary(
     name = "coverity_linter",
     srcs = ["coverity_linter.py"],
