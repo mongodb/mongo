@@ -80,6 +80,7 @@
 #include "mongo/db/topology/cluster_role.h"
 #include "mongo/db/topology/shard_registry.h"
 #include "mongo/db/topology/sharding_state.h"
+#include "mongo/db/topology/vector_clock/vector_clock_metadata_hook.h"
 #include "mongo/db/topology/vector_clock/vector_clock_mutable.h"
 #include "mongo/db/versioning_protocol/database_version.h"
 #include "mongo/db/versioning_protocol/shard_version.h"
@@ -88,6 +89,7 @@
 #include "mongo/executor/task_executor_pool.h"
 #include "mongo/logv2/log.h"
 #include "mongo/platform/compiler.h"
+#include "mongo/rpc/metadata/egress_metadata_hook_list.h"
 #include "mongo/rpc/metadata/metadata_hook.h"
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/util/assert_util.h"
@@ -487,9 +489,17 @@ void _initializeGlobalShardingStateForConfigServer(OperationContext* opCtx) {
     auto localConfigShard = Grid::get(opCtx)->shardRegistry()->createLocalConfigShard();
     auto localCatalogClient = std::make_unique<ShardingCatalogClientImpl>(localConfigShard);
 
+    // Gossiping executor for addShard commands issued after the shard identity is installed. No
+    // connection hook: the hook rejects hosts not in the ShardRegistry, and the new shard is only
+    // registered at the end of addShard.
+    auto gossipHookList = std::make_unique<rpc::EgressMetadataHookList>();
+    gossipHookList->addHook(std::make_unique<rpc::VectorClockMetadataHook>(service));
+
     ShardingCatalogManager::create(
         service,
         makeShardingTaskExecutor(executor::makeNetworkInterface("AddShard-TaskExecutor")),
+        makeShardingTaskExecutor(executor::makeNetworkInterface(
+            "AddShardGossip-TaskExecutor", {.metadataHook = std::move(gossipHookList)})),
         std::move(localConfigShard),
         std::move(localCatalogClient));
 

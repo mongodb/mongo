@@ -265,10 +265,12 @@ std::vector<std::vector<BSONObj>> createBulkWriteBatches(const std::vector<BSONO
 };
 }  // namespace
 
-void ShardingCatalogManager::create(ServiceContext* serviceContext,
-                                    std::shared_ptr<executor::TaskExecutor> addShardExecutor,
-                                    std::shared_ptr<Shard> localConfigShard,
-                                    std::unique_ptr<ShardingCatalogClient> localCatalogClient) {
+void ShardingCatalogManager::create(
+    ServiceContext* serviceContext,
+    std::shared_ptr<executor::TaskExecutor> addShardExecutor,
+    std::shared_ptr<executor::TaskExecutor> gossipingAddShardExecutor,
+    std::shared_ptr<Shard> localConfigShard,
+    std::unique_ptr<ShardingCatalogClient> localCatalogClient) {
     invariant(serverGlobalParams.clusterRole.has(ClusterRole::ConfigServer));
 
     auto& shardingCatalogManager = getShardingCatalogManager(serviceContext);
@@ -276,6 +278,7 @@ void ShardingCatalogManager::create(ServiceContext* serviceContext,
 
     shardingCatalogManager.emplace(serviceContext,
                                    std::move(addShardExecutor),
+                                   std::move(gossipingAddShardExecutor),
                                    std::move(localConfigShard),
                                    std::move(localCatalogClient));
 }
@@ -301,10 +304,12 @@ ShardingCatalogManager* ShardingCatalogManager::get(OperationContext* operationC
 ShardingCatalogManager::ShardingCatalogManager(
     ServiceContext* serviceContext,
     std::shared_ptr<executor::TaskExecutor> addShardExecutor,
+    std::shared_ptr<executor::TaskExecutor> gossipingAddShardExecutor,
     std::shared_ptr<Shard> localConfigShard,
     std::unique_ptr<ShardingCatalogClient> localCatalogClient)
     : _serviceContext(serviceContext),
       _executorForAddShard(std::move(addShardExecutor)),
+      _executorForAddShardGossip(std::move(gossipingAddShardExecutor)),
       _localConfigShard(std::move(localConfigShard)),
       _localCatalogClient(std::move(localCatalogClient)),
       _kShardMembershipLock("shardMembershipLock"),
@@ -326,6 +331,7 @@ void ShardingCatalogManager::startup() {
 
     _started = true;
     _executorForAddShard->startup();
+    _executorForAddShardGossip->startup();
 
     Grid::get(_serviceContext)
         ->setCustomConnectionPoolStatsFn(
@@ -335,7 +341,9 @@ void ShardingCatalogManager::startup() {
 void ShardingCatalogManager::shutDown() {
     Grid::get(_serviceContext)->setCustomConnectionPoolStatsFn(nullptr);
     _executorForAddShard->shutdown();
+    _executorForAddShardGossip->shutdown();
     _executorForAddShard->join();
+    _executorForAddShardGossip->join();
 }
 
 Status ShardingCatalogManager::initializeConfigDatabaseIfNeeded(OperationContext* opCtx) {

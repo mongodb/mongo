@@ -91,6 +91,7 @@ class [[MONGO_MOD_NEEDS_REPLACEMENT]] ShardingCatalogManager {
 public:
     ShardingCatalogManager(ServiceContext* serviceContext,
                            std::shared_ptr<executor::TaskExecutor> addShardExecutor,
+                           std::shared_ptr<executor::TaskExecutor> gossipingAddShardExecutor,
                            std::shared_ptr<Shard> localConfigShard,
                            std::unique_ptr<ShardingCatalogClient> localCatalogClient);
     ~ShardingCatalogManager();
@@ -107,6 +108,7 @@ public:
      */
     static void create(ServiceContext* serviceContext,
                        std::shared_ptr<executor::TaskExecutor> addShardExecutor,
+                       std::shared_ptr<executor::TaskExecutor> gossipingAddShardExecutor,
                        std::shared_ptr<Shard> localConfigShard,
                        std::unique_ptr<ShardingCatalogClient> localCatalogClient);
 
@@ -1044,6 +1046,12 @@ private:
     // servers that are not yet in the ShardRegistry.
     [[MONGO_MOD_UNFORTUNATELY_OPEN]] const std::shared_ptr<executor::TaskExecutor>
         _executorForAddShard;
+
+    // Executor for addShard commands issued after the new shard's identity is installed. Gossips
+    // the cluster's vector clock but has no connection hook, since the new shard is not in the
+    // ShardRegistry until the config.shards insert at the end of addShard.
+    [[MONGO_MOD_UNFORTUNATELY_OPEN]] const std::shared_ptr<executor::TaskExecutor>
+        _executorForAddShardGossip;
 
     // A ShardLocal and ShardingCatalogClient with a ShardLocal used for local connections.
     [[MONGO_MOD_UNFORTUNATELY_OPEN]] const std::shared_ptr<Shard> _localConfigShard;

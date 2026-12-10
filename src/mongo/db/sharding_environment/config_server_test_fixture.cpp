@@ -119,6 +119,16 @@ void ConfigServerTestFixture::setUp() {
     _addShardNetworkTestEnv =
         std::make_unique<NetworkTestEnv>(_executorForAddShard, _mockNetworkForAddShard);
 
+    // And a gossiping executor for addShard commands issued after the shard identity is installed.
+    auto gossipNet(std::make_unique<executor::NetworkInterfaceMock>());
+    _mockNetworkForAddShardGossip = gossipNet.get();
+
+    auto gossipExec(makeThreadPoolTestExecutor(std::move(gossipNet)));
+    _executorForAddShardGossip = gossipExec.get();
+
+    _addShardGossipNetworkTestEnv =
+        std::make_unique<NetworkTestEnv>(_executorForAddShardGossip, _mockNetworkForAddShardGossip);
+
     auto routerLoader = std::make_shared<ConfigServerCatalogCacheLoaderImpl>();
     auto catalogCache =
         std::make_unique<CatalogCache>(getServiceContext(), std::move(routerLoader));
@@ -136,6 +146,7 @@ void ConfigServerTestFixture::setUp() {
     auto localCatalogClient = std::make_unique<ShardingCatalogClientImpl>(shardLocal);
     ShardingCatalogManager::create(getServiceContext(),
                                    std::move(specialExec),
+                                   std::move(gossipExec),
                                    std::move(shardLocal),
                                    std::move(localCatalogClient));
 
@@ -146,6 +157,9 @@ void ConfigServerTestFixture::tearDown() {
     _addShardNetworkTestEnv = nullptr;
     _executorForAddShard = nullptr;
     _mockNetworkForAddShard = nullptr;
+    _addShardGossipNetworkTestEnv = nullptr;
+    _executorForAddShardGossip = nullptr;
+    _mockNetworkForAddShardGossip = nullptr;
 
     ShardingCatalogManager::clearForTests(getServiceContext());
 
@@ -169,6 +183,11 @@ executor::NetworkInterfaceMock* ConfigServerTestFixture::networkForAddShard() co
     return _mockNetworkForAddShard;
 }
 
+executor::NetworkInterfaceMock* ConfigServerTestFixture::networkForAddShardGossip() const {
+    invariant(_mockNetworkForAddShardGossip);
+    return _mockNetworkForAddShardGossip;
+}
+
 executor::TaskExecutor* ConfigServerTestFixture::executorForAddShard() const {
     invariant(_executorForAddShard);
     return _executorForAddShard;
@@ -176,6 +195,10 @@ executor::TaskExecutor* ConfigServerTestFixture::executorForAddShard() const {
 
 void ConfigServerTestFixture::onCommandForAddShard(NetworkTestEnv::OnCommandFunction func) {
     _addShardNetworkTestEnv->onCommand(func);
+}
+
+void ConfigServerTestFixture::onCommandForAddShardGossip(NetworkTestEnv::OnCommandFunction func) {
+    _addShardGossipNetworkTestEnv->onCommand(func);
 }
 
 std::shared_ptr<Shard> ConfigServerTestFixture::getConfigShard() const {

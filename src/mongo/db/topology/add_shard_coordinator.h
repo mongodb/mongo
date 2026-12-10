@@ -110,6 +110,11 @@ private:
      */
     std::shared_ptr<executor::TaskExecutor> _getExecutorForRemoteCommand() const;
 
+    /*
+     * This executor should be one which gossips the cluster's vector clock but has no connection
+     * hook, since the new shard is not in the ShardRegistry until the config.shards insert at the
+     * end of addShard.
+     */
     void _setGossipingExecutor(std::shared_ptr<executor::TaskExecutor> executor) {
         _executorWithGossip = executor;
     }

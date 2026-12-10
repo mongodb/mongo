@@ -219,8 +219,7 @@ StatusWith<Shard::CommandResponse> ShardingCatalogManager::_runCommandForAddShar
             *targeter,
             dbName,
             cmdObj,
-            shouldGossip ? Grid::get(opCtx)->getExecutorPool()->getFixedExecutor()
-                         : _executorForAddShard);
+            shouldGossip ? _executorForAddShardGossip : _executorForAddShard);
     } catch (const DBException& ex) {
         return ex.toStatus();
     }
@@ -500,7 +499,7 @@ StatusWith<std::string> ShardingCatalogManager::addShard(
 
         // Set the user-writes blocking state on the new shard.
         topology_change_helpers::propagateClusterUserWriteBlockToReplicaSet(
-            opCtx, *targeter, Grid::get(opCtx)->getExecutorPool()->getFixedExecutor());
+            opCtx, *targeter, _executorForAddShardGossip);
 
         // Determine the set of cluster parameters to be used.
         _standardizeClusterParameters(opCtx, *targeter);
@@ -1113,6 +1112,7 @@ Lock::ExclusiveLock ShardingCatalogManager::acquireClusterCardinalityParameterLo
 
 void ShardingCatalogManager::appendConnectionStats(executor::ConnectionPoolStats* stats) {
     _executorForAddShard->appendConnectionStats(stats);
+    _executorForAddShardGossip->appendConnectionStats(stats);
 }
 
 void ShardingCatalogManager::_standardizeClusterParameters(OperationContext* opCtx,
@@ -1132,8 +1132,7 @@ void ShardingCatalogManager::_standardizeClusterParameters(OperationContext* opC
     // If this is the first shard being added, and no cluster parameters have been set, then this
     // can be seen as a replica set to shard conversion -- absorb all of this shard's cluster
     // parameters. Otherwise, push our cluster parameters to the shard.
-    // Note that this happens after the write of the shard identity, thus we use the fixed executor
-    // to continue gossiping between the shard and the cluster.
+    // Runs after the shard identity is written, so use the gossiping addShard executor.
     if (shardsDocs.docs.empty()) {
         bool clusterParameterDocsEmpty = std::all_of(
             configSvrClusterParameterDocs.begin(),
@@ -1143,17 +1142,13 @@ void ShardingCatalogManager::_standardizeClusterParameters(OperationContext* opC
             });
         if (clusterParameterDocsEmpty) {
             auto parameters = topology_change_helpers::getClusterParametersFromReplicaSet(
-                opCtx, targeter, Grid::get(opCtx)->getExecutorPool()->getFixedExecutor());
+                opCtx, targeter, _executorForAddShardGossip);
             topology_change_helpers::setClusterParametersLocally(opCtx, parameters);
             return;
         }
     }
     topology_change_helpers::setClusterParametersOnReplicaSet(
-        opCtx,
-        targeter,
-        configSvrClusterParameterDocs,
-        boost::none,
-        Grid::get(opCtx)->getExecutorPool()->getFixedExecutor());
+        opCtx, targeter, configSvrClusterParameterDocs, boost::none, _executorForAddShardGossip);
 }
 
 void ShardingCatalogManager::scheduleAsyncUnblockDDLCoordinators(OperationContext* opCtx) {

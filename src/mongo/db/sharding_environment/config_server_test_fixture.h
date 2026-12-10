@@ -194,6 +194,11 @@ protected:
     executor::NetworkInterfaceMock* networkForAddShard() const;
 
     /**
+     * Returns the stored raw pointer to the gossiping addShard TaskExecutor's NetworkInterface.
+     */
+    executor::NetworkInterfaceMock* networkForAddShardGossip() const;
+
+    /**
      * Returns the stored raw pointer to the addShard TaskExecutor.
      */
     executor::TaskExecutor* executorForAddShard() const;
@@ -202,6 +207,12 @@ protected:
      * Same as ShardingMongoDTestFixture::onCommand but run against _addShardNetworkTestEnv.
      */
     void onCommandForAddShard(executor::NetworkTestEnv::OnCommandFunction func);
+
+    /**
+     * Same as ShardingMongoDTestFixture::onCommand but run against
+     * _addShardGossipNetworkTestEnv.
+     */
+    void onCommandForAddShardGossip(executor::NetworkTestEnv::OnCommandFunction func);
 
     /**
      * Returns all the keys in admin.system.keys
@@ -232,9 +243,14 @@ private:
     // pointer to them here.
     executor::NetworkInterfaceMock* _mockNetworkForAddShard;
     executor::TaskExecutor* _executorForAddShard;
+    executor::NetworkInterfaceMock* _mockNetworkForAddShardGossip;
+    executor::TaskExecutor* _executorForAddShardGossip;
 
     // Allows for processing tasks through the NetworkInterfaceMock/ThreadPoolMock subsystem.
     std::unique_ptr<executor::NetworkTestEnv> _addShardNetworkTestEnv;
+
+    // Network test env for the gossiping addShard executor.
+    std::unique_ptr<executor::NetworkTestEnv> _addShardGossipNetworkTestEnv;
 
     // Allows for commands to not specify a default read/write concern.
     ReadWriteConcernDefaultsLookupMock _lookupMock;
