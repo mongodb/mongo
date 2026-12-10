@@ -35,6 +35,7 @@
 #include "mongo/db/query/compiler/ce/field_stats/field_stats.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_builder.h"
 #include "mongo/db/query/compiler/ce/field_stats/field_stats_gen.h"
+#include "mongo/db/query/compiler/ce/field_stats/reservoir_sampler.h"
 #include "mongo/db/query/compiler/ce/persistence/persistent_stats_config_gen.h"
 #include "mongo/db/query/compiler/ce/persistence/psame_queue.h"
 #include "mongo/db/query/compiler/ce/sampling/on_the_fly_sample_loader.h"
@@ -61,6 +62,8 @@
 #include "mongo/db/shard_role/shard_role.h"
 #include "mongo/db/stats/counters.h"
 #include "mongo/db/version_context.h"
+#include "mongo/logv2/log.h"
+#include "mongo/platform/random.h"
 #include "mongo/rpc/get_status_from_command_result_write_util.h"
 #include "mongo/rpc/op_msg.h"
 #include "mongo/stdx/unordered_set.h"
@@ -70,13 +73,13 @@
 #include "mongo/util/overloaded_visitor.h"
 #include "mongo/util/scopeguard.h"
 #include "mongo/util/str.h"
+#include "mongo/util/string_map.h"
 #include "mongo/util/time_support.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <memory>
-#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -86,6 +89,8 @@
 #include <vector>
 
 #include <boost/optional/optional.hpp>
+#define MONGO_LOGV2_DEFAULT_COMPONENT ::mongo::logv2::LogComponent::kQuery
+
 namespace mongo {
 namespace {
 
@@ -263,11 +268,28 @@ std::vector<std::vector<FieldPath>> getCompoundIndexPathTuples(const CollectionP
     return {tuples.begin(), tuples.end()};
 }
 
+/** The output of scanCollectionForFieldStats(). */
+template <class Stats>
+struct FieldStatsScanResult {
+    UUID collUuid;
+    Stats stats;
+    // The path of each of 'stats', if the builder reports them.
+    std::vector<std::string> paths;
+    // Uniform sample of the documents, projected to the top-level fields of the sample paths.
+    std::vector<BSONObj> sample;
+    size_t scannedDocs = 0;
+};
+
 /**
- * Scope the source acquisition to the scan so it is released before the caller writes statistics.
+ * Validates the collection and scans it, feeding every document to the builder returned by
+ * 'makeBuilder'. If 'sampleSize' is positive, also samples up to 'sampleSize' documents, projected
+ * to the top-level fields of 'samplePaths', which 'makeBuilder' may fill in. Scope the source
+ * acquisition to the scan so it is released before the caller writes statistics.
  */
 auto scanCollectionForFieldStats(OperationContext* opCtx,
                                  const NamespaceString& nss,
+                                 size_t sampleSize,
+                                 const std::vector<FieldPath>& samplePaths,
                                  auto makeBuilder) {
     auto acquisition = acquireAndValidateCollection(opCtx, nss, 13175802);
     const auto& coll = acquisition.getCollectionPtr();
@@ -287,41 +309,149 @@ auto scanCollectionForFieldStats(OperationContext* opCtx,
     const auto collator = CollatorInterface::cloneCollator(coll->getDefaultCollator());
     auto builder = makeBuilder(coll, collator.get());
 
+    // Keep only the top-level fields of the sample paths to bound the sample's memory.
+    StringDataSet topLevelFields;
+    boost::optional<ce::ReservoirSamplerL<BSONObj>> sampler;
+    if (sampleSize > 0) {
+        for (const auto& path : samplePaths) {
+            topLevelFields.emplace(path.front());
+        }
+        sampler.emplace(sampleSize, SecureRandom().nextInt64());
+    }
+
     // TODO SERVER-132681: Consider using a covered IXSCAN instead of the collection scan.
     // Full scans can exceed five minutes, so periodically release the source snapshot.
     MultipleCollectionAccessor collections(std::move(acquisition));
     auto exec = InternalPlanner::collectionScanSbe(
         opCtx, collections, PlanYieldPolicy::YieldPolicy::YIELD_AUTO);
 
+    size_t scannedDocs = 0;
     for (BSONObj doc; exec->getNext(&doc, nullptr) == PlanExecutor::ADVANCED;
          opCtx->checkForInterrupt()) {
         builder.accumulate(doc);
+        ++scannedDocs;
+        if (sampler) {
+            sampler->offer([&] {
+                BSONObjBuilder projected;
+                for (const auto& elem : doc) {
+                    if (topLevelFields.contains(std::string_view{elem.fieldNameStringData()})) {
+                        projected.append(elem);
+                    }
+                }
+                return projected.obj();
+            });
+        }
     }
-    return std::pair{collUuid, builder.getStats()};
+
+    // Read the statistics while 'collator' is still alive: the builder refers to it.
+    FieldStatsScanResult<decltype(builder.getStats())> result{collUuid,
+                                                              builder.getStats(),
+                                                              {},
+                                                              sampler ? sampler->takeSample()
+                                                                      : std::vector<BSONObj>{},
+                                                              scannedDocs};
+    if constexpr (requires { builder.getFieldPaths(); }) {
+        result.paths = builder.getFieldPaths();
+    }
+    return result;
 }
 
-std::pair<UUID, std::vector<BSONObj>> collectSingleFieldStatsDocuments(
-    OperationContext* opCtx, const NamespaceString& nss, const std::vector<FieldPath>& paths) {
+/**
+ * Builds the persisted histogram of 'path' from 'sample', or none if the sample is empty.
+ */
+boost::optional<ce::HistogramStatistics> buildHistogramFromSample(
+    const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    const std::vector<BSONObj>& sample,
+    size_t scannedDocs,
+    const FieldPath& path,
+    int numberBuckets) {
+    if (sample.empty()) {
+        return boost::none;
+    }
+    auto pathExpr = ExpressionFieldPath::createPathFromString(
+        expCtx.get(), path.fullPath(), expCtx->variablesParseState);
+    std::vector<stats::SBEValue> values;
+    values.reserve(sample.size());
+    for (const auto& doc : sample) {
+        auto value = pathExpr->evaluate(Document(doc), &expCtx->variables, {});
+        values.emplace_back(sbe::value::makeValue(value));
+    }
+    const auto histogram = stats::createCEHistogram(values, numberBuckets);
+    return ce::makeHistogramStatistics(
+        values.size(), static_cast<double>(sample.size()) / scannedDocs, *histogram);
+}
+
+/** The single-field statistics documents of a scan and the paths they cover. */
+struct SingleFieldStatsResult {
+    UUID collUuid;
+    std::vector<BSONObj> documents;
+    std::vector<std::string> paths;
+};
+
+/**
+ * Collects one single-field statistics document per path, with a histogram of up to
+ * 'numberBuckets' buckets if 'sampleSize' is positive. Empty 'paths' discovers them from the
+ * collection's indexes.
+ */
+SingleFieldStatsResult collectSingleFieldStatsDocuments(OperationContext* opCtx,
+                                                        const NamespaceString& nss,
+                                                        const std::vector<FieldPath>& paths,
+                                                        size_t sampleSize,
+                                                        int numberBuckets) {
+    // The paths the sample covers. Paths that the builder discovers during the scan on top of
+    // these are not known in advance, so they get no histogram.
+    std::vector<FieldPath> samplePaths;
     const auto maxMcvCountersPerField =
         QueryKnobConfiguration::get(opCtx).getMaxMcvCountersPerField();
     auto makeBuilder = [&](const CollectionPtr& coll, const CollatorInterface* collator) {
         if (paths.empty()) {
+            samplePaths = getSingleFieldIndexPaths(coll);
             return ce::SingleFieldStatsBuilder(
-                getSingleFieldIndexPaths(coll),
+                samplePaths,
                 coll->uuid(),
                 collator,
                 maxMcvCountersPerField,
                 QueryKnobConfiguration::get(opCtx).getAnalyzeMaxFieldPaths());
         }
+        samplePaths = paths;
         return ce::SingleFieldStatsBuilder(
             paths, coll->uuid(), collator, maxMcvCountersPerField, /* maxFieldPaths */ 0);
     };
-    const auto [collUuid, stats] = scanCollectionForFieldStats(opCtx, nss, makeBuilder);
-    std::vector<BSONObj> documents;
-    for (const auto& document : stats) {
-        documents.push_back(document.toBSON());
+    auto scan = scanCollectionForFieldStats(opCtx, nss, sampleSize, samplePaths, makeBuilder);
+    StringSet sampledTopLevelFields;
+    for (const auto& path : samplePaths) {
+        sampledTopLevelFields.emplace(path.front());
     }
-    return {collUuid, std::move(documents)};
+
+    boost::intrusive_ptr<ExpressionContext> expCtx;
+    if (!scan.sample.empty()) {
+        expCtx = ExpressionContextBuilder{}.opCtx(opCtx).ns(nss).build();
+    }
+
+    SingleFieldStatsResult result{scan.collUuid, {}, {}};
+    for (size_t i = 0; i < scan.stats.size(); ++i) {
+        const FieldPath path(scan.paths[i]);
+        if (!scan.sample.empty() && sampledTopLevelFields.contains(path.front())) {
+            // A failure to build one path's histogram must not discard the NDV and MCV statistics
+            // of the scan, so persist the document without a histogram instead.
+            try {
+                if (auto histogram = buildHistogramFromSample(
+                        expCtx, scan.sample, scan.scannedDocs, path, numberBuckets)) {
+                    scan.stats[i].setHistogram(std::move(*histogram));
+                }
+            } catch (const DBException& ex) {
+                LOGV2_WARNING(13175806,
+                              "Failed to build histogram for fieldStats, persisting statistics "
+                              "without it",
+                              logAttrs(nss),
+                              "path"_attr = scan.paths[i],
+                              "error"_attr = ex.toStatus());
+            }
+        }
+        result.documents.push_back(scan.stats[i].toBSON());
+        result.paths.push_back(scan.paths[i]);
+    }
+    return result;
 }
 
 /** Collects one compound statistics document per path tuple in a single scan. */
@@ -335,13 +465,13 @@ std::pair<UUID, std::vector<BSONObj>> collectCompoundFieldStatsDocuments(
         }
         return ce::CompoundFieldStatsBatchBuilder(std::move(pathTuples), coll->uuid(), collator);
     };
-    const auto [collUuid, stats] = scanCollectionForFieldStats(opCtx, nss, makeBuilder);
+    const auto scan = scanCollectionForFieldStats(opCtx, nss, /*sampleSize=*/0, {}, makeBuilder);
     std::vector<BSONObj> documents;
-    documents.reserve(stats.size());
-    for (const auto& document : stats) {
+    documents.reserve(scan.stats.size());
+    for (const auto& document : scan.stats) {
         documents.push_back(document.toBSON());
     }
-    return {collUuid, std::move(documents)};
+    return {scan.collUuid, std::move(documents)};
 }
 
 /** Rejects the command unless persistent statistics are enabled. */
@@ -391,7 +521,8 @@ std::vector<FieldPath> getFieldStatsKeyPaths(const AnalyzeCommandRequest& cmd) {
 void persistFieldStatsDocuments(OperationContext* opCtx,
                                 const NamespaceString& nss,
                                 const UUID& collUuid,
-                                const std::vector<BSONObj>& documents) {
+                                const std::vector<BSONObj>& documents,
+                                const std::vector<std::string>& histogramPaths = {}) {
     // With no key paths, statistics can be empty if fieldStats has no eligible index paths and
     // discovers no fields (e.g. with a zero budget), or compoundNdv has no eligible index prefixes.
     // An update command requires at least one update.
@@ -444,15 +575,42 @@ void persistFieldStatsDocuments(OperationContext* opCtx,
     BSONObj reply;
     client.runCommand(statsNss.dbName(), request.toBSON(), reply);
     // Some documents may have been replaced even if the command reports an error.
-    stats::StatsCatalog::get(opCtx).invalidateFieldStats(collUuid);
+    auto& statsCatalog = stats::StatsCatalog::get(opCtx);
+    statsCatalog.invalidateFieldStats(collUuid);
+    // The documents share the persisted statistics with the histogram cache, which is keyed by
+    // path, so a stale histogram must not outlive the write.
+    for (const auto& path : histogramPaths) {
+        uassertStatusOK(statsCatalog.invalidatePath(nss, path));
+    }
     uassertStatusOK(getStatusFromWriteCommandReply(reply));
 }
 
 void runFieldStats(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {
     uassertFieldStatsEnabled(opCtx, "fieldStats");
-    const auto [collUuid, documents] =
-        collectSingleFieldStatsDocuments(opCtx, cmd.getNamespace(), getFieldStatsKeyPaths(cmd));
-    persistFieldStatsDocuments(opCtx, cmd.getNamespace(), collUuid, documents);
+    uassert(ErrorCodes::InvalidOptions,
+            "sampleRate is not supported with the fieldStats statType, use sampleSize",
+            !cmd.getSampleRate());
+    // Enable histograms building only in the test mode.
+    const bool buildHistograms = getTestCommandsEnabled();
+    uassert(ErrorCodes::CommandNotSupported,
+            "sampleSize and numberBuckets require test commands to be enabled",
+            buildHistograms || (!cmd.getSampleSize() && !cmd.getNumberBuckets()));
+    constexpr int kDefaultHistogramSampleSize = 30000;
+    // The sample is held in memory, so bound its size.
+    constexpr int kMaxFieldStatsSampleSize = 500000;
+    const int sampleSize =
+        buildHistograms ? cmd.getSampleSize().value_or(kDefaultHistogramSampleSize) : 0;
+    uassert(ErrorCodes::BadValue,
+            str::stream() << "sampleSize must not exceed " << kMaxFieldStatsSampleSize
+                          << " with the fieldStats statType",
+            sampleSize <= kMaxFieldStatsSampleSize);
+    const auto [collUuid, documents, paths] = collectSingleFieldStatsDocuments(
+        opCtx,
+        cmd.getNamespace(),
+        getFieldStatsKeyPaths(cmd),
+        sampleSize,
+        cmd.getNumberBuckets().value_or(stats::ScalarHistogram::kMaxBuckets));
+    persistFieldStatsDocuments(opCtx, cmd.getNamespace(), collUuid, documents, paths);
 }
 
 void runCompoundNdv(OperationContext* opCtx, const AnalyzeCommandRequest& cmd) {

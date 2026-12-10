@@ -9,6 +9,7 @@
 import {after, before, beforeEach, describe, it} from "jstests/libs/mochalite.js";
 import {runWithKnobs} from "jstests/libs/query/knob_utils.js";
 import {dropStatsColl} from "jstests/libs/query/persistent_samples_utils.js";
+import {getWinningPlanFromExplain} from "jstests/libs/query/analyze_plan.js";
 import {extractUUIDFromObject} from "jstests/libs/uuid_util.js";
 import {areViewlessTimeseriesEnabled} from "jstests/core/timeseries/libs/viewless_timeseries_util.js";
 
@@ -151,10 +152,43 @@ describe("analyze field statistics", function () {
         );
     });
 
-    it("ignores sampling and histogram parameters", function () {
+    it("rejects sampleRate", function () {
+        assert.commandFailedWithCode(
+            this.analyze({statType: "fieldStats", key: "a", sampleRate: 0.5}),
+            ErrorCodes.InvalidOptions,
+        );
+    });
+
+    it("invalidates the histogram cache after a fieldStats write", function () {
+        const refreshAndCheckHistogramEstimate = (expected) => {
+            assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
+            const plan = getWinningPlanFromExplain(this.coll.find({a: 7}).explain());
+            assert.eq("Histogram", plan.estimatesMetadata?.ceSource, plan);
+            assert.eq(expected, plan.cardinalityEstimate, plan);
+        };
+        runWithKnobs(
+            this.db,
+            () => {
+                refreshAndCheckHistogramEstimate(2);
+                assert.commandWorked(this.coll.updateOne({a: 8}, {$set: {a: 7}}));
+                refreshAndCheckHistogramEstimate(3);
+            },
+            {internalQueryPlanRanker: "costBased", internalQueryCBRCEMode: "histogramCE"},
+        );
+    });
+
+    it("rejects a sampleSize above the maximum", function () {
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: "a", sampleSize: 500000}));
+        assert.commandFailedWithCode(
+            this.analyze({statType: "fieldStats", key: "a", sampleSize: 500001}),
+            ErrorCodes.BadValue,
+        );
+    });
+
+    it("does not change the sketches with sampleSize or numberBuckets", function () {
         assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
         const baseline = this.statsDocs()[0];
-        for (const params of [{sampleRate: 0.5}, {numberBuckets: 10}]) {
+        for (const params of [{sampleSize: 2}, {numberBuckets: 10}]) {
             assert.commandWorked(
                 this.analyze(Object.assign({statType: "fieldStats", key: "a"}, params)),
             );
@@ -162,6 +196,22 @@ describe("analyze field statistics", function () {
             assert.eq(doc.ndvSketch, baseline.ndvSketch);
             assert.eq(doc.mcvSketch, baseline.mcvSketch);
         }
+    });
+
+    it("limits the histogram buckets with numberBuckets", function () {
+        const docs = [];
+        for (let i = 0; i < 500; i++) {
+            docs.push({a: i});
+        }
+        assert.commandWorked(this.coll.insert(docs));
+        const bucketCount = (params) => {
+            assert.commandWorked(
+                this.analyze(Object.assign({statType: "fieldStats", key: "a"}, params)),
+            );
+            return this.statsDocs()[0].histogram.scalarHistogram.buckets.length;
+        };
+        assert.eq(bucketCount({numberBuckets: 5}), 5);
+        assert.gt(bucketCount({}), 5);
     });
 
     it("rejects invalid key paths", function () {

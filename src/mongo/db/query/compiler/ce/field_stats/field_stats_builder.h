@@ -45,6 +45,9 @@ public:
     /** Returns one document per path. */
     std::vector<SingleFieldStatsDoc> getStats() const;
 
+    /** Returns the path of each document of getStats(), in the same order. */
+    std::vector<std::string> getFieldPaths() const;
+
 private:
     struct FieldState {
         FieldState(const CollatorInterface* collator, size_t maxMcvCountersPerField)

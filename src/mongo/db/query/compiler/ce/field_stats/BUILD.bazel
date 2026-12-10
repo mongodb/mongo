@@ -145,6 +145,21 @@ mongo_cc_library(
 )
 
 mongo_cc_library(
+    name = "reservoir_sampler",
+    hdrs = ["reservoir_sampler.h"],
+    deps = [
+        "//src/mongo:base",
+    ],
+)
+
+mongo_cc_unit_test(
+    name = "reservoir_sampler_test",
+    srcs = ["reservoir_sampler_test.cpp"],
+    tags = ["mongo_unittest_fifth_group"],
+    deps = [":reservoir_sampler"],
+)
+
+mongo_cc_library(
     name = "mcv_sketch_builder",
     srcs = ["mcv_sketch_builder.cpp"],
     hdrs = ["mcv_sketch_builder.h"],

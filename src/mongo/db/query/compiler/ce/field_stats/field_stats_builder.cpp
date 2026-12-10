@@ -244,6 +244,19 @@ std::vector<SingleFieldStatsDoc> SingleFieldStatsBuilder::getStats() const {
     return docs;
 }
 
+std::vector<std::string> SingleFieldStatsBuilder::getFieldPaths() const {
+    std::vector<std::string> paths;
+    visitPathTreeNodes(
+        _root.get(),
+        [&](const PathNode* node, const std::string& path) {
+            if (node->value && node->value->field) {
+                paths.push_back(path);
+            }
+        },
+        nullptr);
+    return paths;
+}
+
 CompoundFieldStatsBuilder::CompoundFieldStatsBuilder(std::vector<FieldPath> fieldPaths,
                                                      const UUID& collectionUuid,
                                                      const CollatorInterface* collator)
