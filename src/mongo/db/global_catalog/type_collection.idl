@@ -129,6 +129,21 @@ structs:
                 description: "Contains the time of when the collection was either created."
                 optional: false
 
+    ShardLocalFields:
+        description:
+            Contains fields in config.shard.catalog.collections that are shard-local, meaning that
+            different shard may store different values, and that the document in config.collections
+            doesn't contain these fields.
+        strict: false
+        fields:
+            historyFloor:
+                type: timestamp
+                description:
+                    This field denotes a timestamp before which history entries in the chunk catalog
+                    for this collection may be missing. That means that gaps in the chunk catalog
+                    may not be interpreted as "unowned" for PIT queries before this timestamp.
+                optional: true
+
     ShardCatalogCollectionTypeBase:
         description:
             "Represents the layout and contents of documents contained in the shard's
@@ -138,6 +153,14 @@ structs:
         chained_structs:
             CommonCollectionTypeBase: comparableFields
             CommonCollectionTypeBaseIncomparable: nonComparableFields
+        fields:
+            shardLocal:
+                type: ShardLocalFields
+                description:
+                    Contains fields local to the shard. It's value is kept every time the associated
+                    collection object changes and the UUID is conserved, which includes renames, but
+                    not renames across databases or resharding.
+                optional: true
 
     GlobalCatalogCollectionTypeBase:
         description:

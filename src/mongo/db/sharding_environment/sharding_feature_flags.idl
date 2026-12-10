@@ -269,3 +269,10 @@ feature_flags:
         default: true
         version: 9.1
         fcv_gated: true
+    featureFlagChunkReaper:
+        description: >-
+            When enabled, the chunk reaper is active and periodically removes unowned chunks from
+            the shard catalog.
+        cpp_varname: feature_flags::gChunkReaper
+        default: false
+        fcv_gated: true

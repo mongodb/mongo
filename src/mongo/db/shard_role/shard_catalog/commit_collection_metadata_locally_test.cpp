@@ -2541,5 +2541,165 @@ TEST_F(CommitCollectionMetadataLocallyTest, InvalidateAllCollectionMetadataClear
     ASSERT_EQ(countLocalDocs(NamespaceString::kConfigShardCatalogCollectionsNamespace), 2);
 }
 
+// Sets the 'shardLocal' subobject of the shard catalog collection entry for 'nss'.
+void setShardLocalOnDisk(OperationContext* opCtx, const NamespaceString& nss, BSONObj shardLocal) {
+    DBDirectClient client(opCtx);
+    write_ops::UpdateCommandRequest req(NamespaceString::kConfigShardCatalogCollectionsNamespace);
+    write_ops::UpdateOpEntry entry;
+    entry.setQ(
+        BSON("_id" << NamespaceStringUtil::serialize(nss, SerializationContext::stateDefault())));
+    entry.setU(write_ops::UpdateModification::parseFromClassicUpdate(
+        BSON("$set" << BSON("shardLocal" << shardLocal))));
+    req.setUpdates({std::move(entry)});
+    auto response = client.update(req);
+    write_ops::checkWriteErrors(response);
+    ASSERT_EQ(response.getN(), 1);
+}
+
+// Includes a field unknown to the IDL to check that the subobject is preserved verbatim.
+const BSONObj kShardLocalFields = BSON("historyFloor" << Timestamp(42, 1) << "unknownField" << 7);
+
+TEST_F(CommitCollectionMetadataLocallyTest, CommitPreservesShardLocalFields) {
+    auto [collType, chunks] = makeCollectionMetadata(2);
+    mockCatalogClient()->setCollectionMetadata(collType, chunks);
+    shard_catalog_commit::commitCollectionMetadataLocally(operationContext(), kTestNss);
+    setShardLocalOnDisk(operationContext(), kTestNss, kShardLocalFields);
+
+    shard_catalog_commit::commitCollectionMetadataLocally(operationContext(), kTestNss);
+
+    auto collDocs = findLocalDocs(NamespaceString::kConfigShardCatalogCollectionsNamespace);
+    ASSERT_EQ(collDocs.size(), 1u);
+    ASSERT_BSONOBJ_EQ(collDocs[0].getObjectField("shardLocal"), kShardLocalFields);
+    ASSERT_BSONOBJ_EQ(collDocs[0].removeField("shardLocal"),
+                      collType.asShardCatalogType().toBSON());
+}
+
+TEST_F(CommitCollectionMetadataLocallyTest, CommitDiscardsShardLocalFieldsOfDifferentUuid) {
+    auto [collType1, chunks1] = makeCollectionMetadata(1);
+    mockCatalogClient()->setCollectionMetadata(collType1, chunks1);
+    shard_catalog_commit::commitCollectionMetadataLocally(operationContext(), kTestNss);
+    setShardLocalOnDisk(operationContext(), kTestNss, kShardLocalFields);
+
+    // Overwrite with new metadata to simulate that the collection was dropped and re-created.
+    auto [collType2, chunks2] = makeCollectionMetadata(1);
+    mockCatalogClient()->setCollectionMetadata(collType2, chunks2);
+    shard_catalog_commit::commitCollectionMetadataLocally(operationContext(), kTestNss);
+
+    auto collDocs = findLocalDocs(NamespaceString::kConfigShardCatalogCollectionsNamespace);
+    ASSERT_EQ(collDocs.size(), 1u);
+    ASSERT_EQ(UUID::fromCDR(collDocs[0].getField("uuid").uuid()), collType2.getUuid());
+    ASSERT_FALSE(collDocs[0].hasField("shardLocal"));
+}
+
+// Returns copies of 'chunks' for the renamed collection 'renamedColl', which has a new epoch and
+// timestamp and possibly a new UUID.
+std::vector<ChunkType> makeRenamedChunks(const CollectionType& renamedColl,
+                                         const std::vector<ChunkType>& chunks) {
+    std::vector<ChunkType> renamedChunks;
+    for (const auto& chunk : chunks) {
+        auto& renamed = renamedChunks.emplace_back(
+            renamedColl.getUuid(),
+            chunk.getRange(),
+            ChunkVersion({renamedColl.getEpoch(), renamedColl.getTimestamp()},
+                         {chunk.getVersion().majorVersion(), chunk.getVersion().minorVersion()}),
+            chunk.getShard());
+        renamed.setName(chunk.getName());
+    }
+    return renamedChunks;
+}
+
+TEST_F(CommitCollectionMetadataLocallyTest, RenameWithinDatabasePreservesShardLocalFields) {
+    auto [fromCollType, fromChunks] = makeCollectionMetadata(kFromNss, 2);
+    seedShardCatalog(fromCollType, fromChunks);
+    setShardLocalOnDisk(operationContext(), kFromNss, kShardLocalFields);
+
+    CollectionType renamedColl{kToNss,
+                               OID::gen(),
+                               fromCollType.getTimestamp() + 1,
+                               Date_t::now(),
+                               fromCollType.getUuid(),
+                               kShardKeyPattern};
+    mockCatalogClient()->setCollectionMetadata(renamedColl,
+                                               makeRenamedChunks(renamedColl, fromChunks));
+
+    // The rename coordinator sets 'newTargetUUID' to the source UUID for same-database renames.
+    shard_catalog_commit::commitRenameOfCollectionMetadata(operationContext(),
+                                                           kFromNss,
+                                                           fromCollType.getUuid(),
+                                                           kToNss,
+                                                           boost::none,
+                                                           fromCollType.getUuid(),
+                                                           /*isUpgrading=*/false,
+                                                           /*isDbPrimaryShard=*/false);
+
+    auto collDocs = findLocalDocs(NamespaceString::kConfigShardCatalogCollectionsNamespace);
+    ASSERT_EQ(collDocs.size(), 1u);
+    ASSERT_EQ(collDocs[0].getStringField("_id"), "TestDB.ToColl");
+    ASSERT_BSONOBJ_EQ(collDocs[0].getObjectField("shardLocal"), kShardLocalFields);
+}
+
+TEST_F(CommitCollectionMetadataLocallyTest,
+       RenameWithinDatabaseWithoutNewTargetUuidPreservesShardLocalFields) {
+    auto [fromCollType, fromChunks] = makeCollectionMetadata(kFromNss, 2);
+    seedShardCatalog(fromCollType, fromChunks);
+    setShardLocalOnDisk(operationContext(), kFromNss, kShardLocalFields);
+
+    CollectionType renamedColl{kToNss,
+                               fromCollType.getEpoch(),
+                               fromCollType.getTimestamp(),
+                               Date_t::now(),
+                               fromCollType.getUuid(),
+                               kShardKeyPattern};
+    mockCatalogClient()->setCollectionMetadata(renamedColl, fromChunks);
+
+    // E.g. the timeseries upgrade/downgrade coordinator does not set 'newTargetUUID'.
+    shard_catalog_commit::commitRenameOfCollectionMetadata(operationContext(),
+                                                           kFromNss,
+                                                           fromCollType.getUuid(),
+                                                           kToNss,
+                                                           boost::none,
+                                                           boost::none,
+                                                           /*isUpgrading=*/false,
+                                                           /*isDbPrimaryShard=*/false);
+
+    auto collDocs = findLocalDocs(NamespaceString::kConfigShardCatalogCollectionsNamespace);
+    ASSERT_EQ(collDocs.size(), 1u);
+    ASSERT_EQ(collDocs[0].getStringField("_id"), "TestDB.ToColl");
+    ASSERT_BSONOBJ_EQ(collDocs[0].getObjectField("shardLocal"), kShardLocalFields);
+}
+
+TEST_F(CommitCollectionMetadataLocallyTest, RenameAcrossDatabasesDropsShardLocalFields) {
+    const auto otherDbToNss = NamespaceString::createNamespaceString_forTest("OtherDB", "ToColl");
+    auto [fromCollType, fromChunks] = makeCollectionMetadata(kFromNss, 1);
+    seedShardCatalog(fromCollType, fromChunks);
+    setShardLocalOnDisk(operationContext(), kFromNss, kShardLocalFields);
+
+    // A rename across databases assigns a new UUID to the collection and its chunk.
+    const auto newUuid = UUID::gen();
+    CollectionType renamedColl{otherDbToNss,
+                               OID::gen(),
+                               fromCollType.getTimestamp() + 1,
+                               Date_t::now(),
+                               newUuid,
+                               kShardKeyPattern};
+    mockCatalogClient()->setCollectionMetadata(renamedColl,
+                                               makeRenamedChunks(renamedColl, fromChunks));
+
+    shard_catalog_commit::commitRenameOfCollectionMetadata(operationContext(),
+                                                           kFromNss,
+                                                           fromCollType.getUuid(),
+                                                           otherDbToNss,
+                                                           boost::none,
+                                                           newUuid,
+                                                           /*isUpgrading=*/false,
+                                                           /*isDbPrimaryShard=*/false);
+
+    auto collDocs = findLocalDocs(NamespaceString::kConfigShardCatalogCollectionsNamespace);
+    ASSERT_EQ(collDocs.size(), 1u);
+    ASSERT_EQ(collDocs[0].getStringField("_id"), "OtherDB.ToColl");
+    ASSERT_EQ(UUID::fromCDR(collDocs[0].getField("uuid").uuid()), newUuid);
+    ASSERT_FALSE(collDocs[0].hasField("shardLocal"));
+}
+
 }  // namespace
 }  // namespace mongo

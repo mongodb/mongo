@@ -128,9 +128,45 @@ write_ops::UpdateOpEntry makeUpdateEntry(BSONObj filter, BSONObj replacement) {
     return entry;
 }
 
-write_ops::UpdateOpEntry makeUpsertEntry(BSONObj filter, BSONObj replacement) {
-    write_ops::UpdateOpEntry entry = makeUpdateEntry(std::move(filter), std::move(replacement));
+/**
+ * Builds an upsert that writes 'coll' as the `config.shard.catalog.collections` entry for 'nss',
+ * replacing every field except 'shardLocal'. The shard-local fields are never stored in the global
+ * catalog, so they are carried over from the existing entry as long as it describes the same
+ * collection incarnation (same UUID). Any shard-local fields set on 'coll' take precedence over the
+ * existing ones.
+ */
+write_ops::UpdateOpEntry makeCollectionEntryUpsert(const NamespaceString& nss,
+                                                   const ShardCatalogCollectionTypeBase& coll) {
+    constexpr auto kShardLocal = ShardCatalogCollectionTypeBase::kShardLocalFieldName;
+
+    const auto newDoc = coll.toBSON();
+    const auto newDocWithoutShardLocal = newDoc.removeField(kShardLocal);
+
+    auto existingShardLocal =
+        BSON("$cond" << BSON_ARRAY(
+                 BSON("$eq" << BSON_ARRAY(
+                          "$" + std::string{ShardCatalogCollectionTypeBase::kUuidFieldName}
+                          << BSON("$literal" << coll.getUuid())))
+                 << "$" + std::string{kShardLocal} << "$$REMOVE"));
+
+    const auto shardLocalExpr = [&] {
+        if (const auto newShardLocal = newDoc[kShardLocal]; !newShardLocal.eoo()) {
+            return BSON("$mergeObjects" << BSON_ARRAY(existingShardLocal
+                                                      << BSON("$literal" << newShardLocal.Obj())));
+        }
+        return existingShardLocal;
+    }();
+
+    const auto pipeline = std::vector<BSONObj>{
+        BSON("$replaceWith" << BSON("$mergeObjects"
+                                    << BSON_ARRAY(BSON("$literal" << newDocWithoutShardLocal)
+                                                  << BSON(kShardLocal << shardLocalExpr))))};
+
+    write_ops::UpdateOpEntry entry;
+    entry.setQ(BSON(ShardCatalogCollectionTypeBase::kNssFieldName << serializeNss(nss)));
+    entry.setU(write_ops::UpdateModification(pipeline));
     entry.setUpsert(true);
+    entry.setMulti(false);
     return entry;
 }
 
@@ -236,11 +272,44 @@ void writeCollectionMetadataLocally(OperationContext* opCtx,
         }
     }
 
+    executeLocalUpdates(dbClient,
+                        NamespaceString::kConfigShardCatalogCollectionsNamespace,
+                        {makeCollectionEntryUpsert(nss, coll)});
+}
+
+/**
+ * Returns the raw 'shardLocal' subobject of the `config.shard.catalog.collections` entry for 'nss',
+ * or boost::none if there is no such entry, it belongs to a different UUID, or it has no
+ * shard-local fields.
+ */
+boost::optional<BSONObj> fetchLocalShardLocalFields(OperationContext* opCtx,
+                                                    const NamespaceString& nss,
+                                                    const UUID& uuid) {
+    DBDirectClient dbClient(opCtx);
+    const auto doc = dbClient.findOne(
+        NamespaceString::kConfigShardCatalogCollectionsNamespace,
+        BSON(ShardCatalogCollectionTypeBase::kNssFieldName
+             << serializeNss(nss) << ShardCatalogCollectionTypeBase::kUuidFieldName << uuid));
+    const auto shardLocal = doc[ShardCatalogCollectionTypeBase::kShardLocalFieldName];
+    if (shardLocal.type() != BSONType::object) {
+        return boost::none;
+    }
+    return shardLocal.Obj().getOwned();
+}
+
+void writeShardLocalFieldsLocally(OperationContext* opCtx,
+                                  const NamespaceString& nss,
+                                  const UUID& uuid,
+                                  const BSONObj& shardLocal) {
+    DBDirectClient dbClient(opCtx);
     executeLocalUpdates(
         dbClient,
         NamespaceString::kConfigShardCatalogCollectionsNamespace,
-        {makeUpsertEntry(BSON(ShardCatalogCollectionTypeBase::kNssFieldName << serializeNss(nss)),
-                         coll.toBSON())});
+        {makeUpdateEntry(BSON(ShardCatalogCollectionTypeBase::kNssFieldName
+                              << serializeNss(nss) << ShardCatalogCollectionTypeBase::kUuidFieldName
+                              << uuid),
+                         BSON("$set" << BSON(ShardCatalogCollectionTypeBase::kShardLocalFieldName
+                                             << shardLocal)))});
 }
 
 void deleteCollectionEntryLocally(OperationContext* opCtx, const NamespaceString& nss) {
@@ -257,11 +326,9 @@ void upsertCollectionEntryLocally(OperationContext* opCtx,
                                   const CollectionType& coll) {
     DBDirectClient dbClient{opCtx};
 
-    auto entry = makeUpsertEntry(BSON(CollectionType::kNssFieldName << serializeNss(nss)),
-                                 coll.asShardCatalogType().toBSON());
-
-    executeLocalUpdates(
-        dbClient, NamespaceString::kConfigShardCatalogCollectionsNamespace, {entry});
+    executeLocalUpdates(dbClient,
+                        NamespaceString::kConfigShardCatalogCollectionsNamespace,
+                        {makeCollectionEntryUpsert(nss, coll.asShardCatalogType())});
 }
 
 void deleteEntireCollectionChunksMetadataLocally(OperationContext* opCtx, const UUID& uuid) {
@@ -729,6 +796,22 @@ void commitRenameOfCollectionMetadata(OperationContext* opCtx,
     ShardingStatistics::get(opCtx)
         .collectionShardingMetadataStatistics.registerLocalCollectionMetadataRename();
 
+    // The shard-local fields of the source collection are not stored in the global catalog, so they
+    // must be read before its entry is deleted in order to carry them over to the target namespace.
+    const auto fromShardLocal = fromUUID ? fetchLocalShardLocalFields(opCtx, fromNss, *fromUUID)
+                                         : boost::optional<BSONObj>{};
+
+    // Shard-local fields are preserved only if the rename preserves the UUID (i.e. it is not across
+    // databases). The update is filtered by the source UUID, so it is a no-op if the renamed
+    // collection got a new UUID or if no entry was written for toNss. Must be called after the
+    // final toNss entry has been written, which never contains shard-local fields since it comes
+    // from the global catalog.
+    auto carryOverShardLocalFields = [&] {
+        if (fromShardLocal) {
+            writeShardLocalFieldsLocally(opCtx, toNss, *fromUUID, *fromShardLocal);
+        }
+    };
+
     // Delete the old collection entries if any exist since they'll be replaced by the final state.
     deleteCollectionEntryLocally(opCtx, fromNss);
     deleteCollectionEntryLocally(opCtx, toNss);
@@ -790,6 +873,7 @@ void commitRenameOfCollectionMetadata(OperationContext* opCtx,
         }
         commitCollectionMetadataLocally(
             opCtx, toNss, isDbPrimaryShard, /*commitAllowChunkOperations=*/true);
+        carryOverShardLocalFields();
         return;
     }
 
@@ -834,6 +918,8 @@ void commitRenameOfCollectionMetadata(OperationContext* opCtx,
         {.rewritePersistedChunks = false,
          .notifyMode =
              CommitCollectionMetadataOptions::NotifyMode::kInvalidateThenReinstallOnPrimary});
+
+    carryOverShardLocalFields();
 
     // The old chunks will now get cleaned up outside of the critical section if the rename actually
     // replaced an existing sharded collection.
