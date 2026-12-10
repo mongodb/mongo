@@ -71,9 +71,9 @@ public:
         return std::make_unique<LiftSubpipelineStageParams>(this->getOriginalBson());
     }
 
-    PrivilegeVector requiredPrivileges(bool isMongos, bool bypassDocumentValidation) const final {
-        return requiredPrivilegesBasic(isMongos, bypassDocumentValidation);
-    }
+private:
+    void _addForeignNssPrivileges(PrivilegeVector&,
+                                  bool /*bypassDocumentValidation*/) const override {}
 };
 
 size_t liftSubpipelineStageExpander(LiteParsedPipeline* pipeline,

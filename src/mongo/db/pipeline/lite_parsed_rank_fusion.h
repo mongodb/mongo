@@ -81,7 +81,7 @@ private:
  * Lite-parsed representation of the $rankFusion stage.
  */
 class LiteParsedRankFusion final
-    : public LiteParsedDocumentSourceOrderedNestedPipelines<LiteParsedRankFusion> {
+    : public LiteParsedDocumentSourceNestedPipelinesForHybridSearch<LiteParsedRankFusion> {
 public:
     static std::unique_ptr<LiteParsedRankFusion> parse(const NamespaceString& nss,
                                                        const BSONElement& spec,
@@ -92,13 +92,10 @@ public:
                          RankFusionSpec parsedSpec,
                          std::map<std::string, OwnedLiteParsedPipeline> namedPipelines,
                          bool extensionsInHybridSearchEnabled = false)
-        : LiteParsedDocumentSourceOrderedNestedPipelines(spec, nss, std::move(namedPipelines)),
+        : LiteParsedDocumentSourceNestedPipelinesForHybridSearch(
+              spec, nss, std::move(namedPipelines)),
           _parsedSpec(std::move(parsedSpec)),
           _extensionsInHybridSearchEnabled(extensionsInHybridSearchEnabled) {}
-
-    PrivilegeVector requiredPrivileges(bool isMongos, bool bypassDocumentValidation) const final {
-        return requiredPrivilegesBasic(isMongos, bypassDocumentValidation);
-    }
 
     bool requiresAuthzChecks() const override {
         return false;

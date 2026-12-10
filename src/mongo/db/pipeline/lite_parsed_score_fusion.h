@@ -80,7 +80,7 @@ private:
  * Lite-parsed representation of the $scoreFusion stage.
  */
 class LiteParsedScoreFusion final
-    : public LiteParsedDocumentSourceOrderedNestedPipelines<LiteParsedScoreFusion> {
+    : public LiteParsedDocumentSourceNestedPipelinesForHybridSearch<LiteParsedScoreFusion> {
 public:
     static std::unique_ptr<LiteParsedScoreFusion> parse(const NamespaceString& nss,
                                                         const BSONElement& spec,
@@ -91,13 +91,10 @@ public:
                           ScoreFusionSpec parsedSpec,
                           std::map<std::string, OwnedLiteParsedPipeline> namedPipelines,
                           bool extensionsInHybridSearchEnabled = false)
-        : LiteParsedDocumentSourceOrderedNestedPipelines(spec, nss, std::move(namedPipelines)),
+        : LiteParsedDocumentSourceNestedPipelinesForHybridSearch(
+              spec, nss, std::move(namedPipelines)),
           _parsedSpec(std::move(parsedSpec)),
           _extensionsInHybridSearchEnabled(extensionsInHybridSearchEnabled) {}
-
-    PrivilegeVector requiredPrivileges(bool isMongos, bool bypassDocumentValidation) const final {
-        return requiredPrivilegesBasic(isMongos, bypassDocumentValidation);
-    }
 
     bool requiresAuthzChecks() const override {
         return false;

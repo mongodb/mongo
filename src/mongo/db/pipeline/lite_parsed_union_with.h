@@ -73,7 +73,7 @@ private:
 };
 
 class LiteParsedUnionWith final
-    : public LiteParsedDocumentSourceNestedPipelines<LiteParsedUnionWith> {
+    : public LiteParsedDocumentSourceSingleNestedPipeline<LiteParsedUnionWith> {
 public:
     static constexpr std::string_view kStageName = "$unionWith"sv;
 
@@ -86,8 +86,6 @@ public:
                         boost::optional<OwnedLiteParsedPipeline> pipeline,
                         std::vector<BSONObj> rawPipeline,
                         bool isHybridSearch);
-
-    PrivilegeVector requiredPrivileges(bool isMongos, bool bypassDocumentValidation) const final;
 
     bool requiresAuthzChecks() const override;
 

@@ -81,7 +81,7 @@ public:
  * Lite-parse representation of $graphLookup
  */
 class LiteParsedGraphLookUp final
-    : public LiteParsedDocumentSourceNestedPipelines<LiteParsedGraphLookUp> {
+    : public LiteParsedDocumentSourceSingleNestedPipeline<LiteParsedGraphLookUp> {
 public:
     static constexpr std::string_view kStageName = "$graphLookup"sv;
 
@@ -101,8 +101,6 @@ public:
                           const LiteParserOptions& options,
                           boost::optional<OwnedLiteParsedPipeline> fromPipeline = {});
 
-    PrivilegeVector requiredPrivileges(bool isMongos, bool bypassDocumentValidation) const final;
-
     const std::vector<std::string_view>& getInternalOnlyFieldNames() const final;
 
     Status checkShardedForeignCollAllowed(const NamespaceString& nss,
@@ -114,6 +112,21 @@ protected:
     bool needsViewSubpipelineMaterialized() const override {
         return _pipelines.empty();
     }
+
+    // find on the 'from' namespace is the correct and complete required privilege. MongoDB's
+    // view access control model gates access at the view boundary: find on the view is
+    // sufficient, and the view's underlying pipeline stages are checked at view creation time,
+    // not query time.
+    void _addForeignNssPrivileges(PrivilegeVector& requiredPrivileges,
+                                  bool /*bypassDocumentValidation*/) const override {
+        ActionSet actions{ActionType::find};
+        _addPrivilegesOnForeignNss(requiredPrivileges, std::move(actions));
+    }
+
+    // The 'from' namespace may resolve to a view, whose pipeline is materialized into '_pipelines'
+    // after authz has already run. Its stages are checked at view creation time, not query time,
+    // so they contribute no privileges here.
+    void _addSubpipelinePrivileges(PrivilegeVector&, bool, bool) const override {}
 
 private:
     boost::optional<FieldPath> _as;
