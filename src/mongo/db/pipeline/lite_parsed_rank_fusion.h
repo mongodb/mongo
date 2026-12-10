@@ -31,14 +31,21 @@ class Pipeline;
 class RankFusionStageParams : public StageParams {
 public:
     RankFusionStageParams(RankFusionSpec spec,
+                          const std::vector<std::string>& pipelineNames,
                           const std::vector<OwnedLiteParsedPipeline>& pipelines,
                           BSONObj originalBson)
-        : _spec(std::move(spec)), _originalBson(std::move(originalBson)) {
-        _pipelines.reserve(pipelines.size());
-        for (const auto& ownedPipeline : pipelines) {
-            _pipelines.push_back(ownedPipeline->clone());
-        }
-    }
+        : _spec(std::move(spec)),
+          _namedPipelines([&]() {
+              tassert(13075702,
+                      "$rankFusion: mismatch between pipelineNames and pipelines",
+                      pipelineNames.size() == pipelines.size());
+              std::map<std::string, LiteParsedPipeline> namedPipelines;
+              for (size_t idx = 0; idx < pipelineNames.size(); ++idx) {
+                  namedPipelines.insert_or_assign(pipelineNames[idx], pipelines[idx]->clone());
+              }
+              return namedPipelines;
+          }()),
+          _originalBson(std::move(originalBson)) {}
 
     static const Id& id;
     Id getId() const final {
@@ -48,24 +55,25 @@ public:
     const RankFusionSpec& getSpec() const {
         return _spec;
     }
-    const std::vector<LiteParsedPipeline>& getPipelines() const {
-        return _pipelines;
-    }
+
     BSONElement getOriginalBson() const {
         return _originalBson.firstElement();
     }
 
     /**
-     * Builds the input pipelines map from the already-validated LiteParsedPipelines stored on
-     * this object. Used by DocumentSourceRankFusion::createFromStageParams to avoid re-parsing
-     * the IDL.
+     * Builds the input pipelines map from the already-lite-parsed subpipelines forwarded on this
+     * object (see SERVER-121920), avoiding a second lite-parse of the IDL. Used by
+     * DocumentSourceRankFusion::createFromStageParams.
      */
     std::map<std::string, std::unique_ptr<Pipeline>> buildInputPipelines(
         const boost::intrusive_ptr<ExpressionContext>& pExpCtx) const;
 
 private:
     RankFusionSpec _spec;
-    std::vector<LiteParsedPipeline> _pipelines;
+    // Forwarded from LiteParsedRankFusion, keyed by pipeline name and stored in name-sorted
+    // (desugarer execution) order so it aligns with the name-sorted iteration in
+    // buildInputPipelines.
+    const std::map<std::string, LiteParsedPipeline> _namedPipelines;
     BSONObj _originalBson;
 };
 
@@ -73,7 +81,7 @@ private:
  * Lite-parsed representation of the $rankFusion stage.
  */
 class LiteParsedRankFusion final
-    : public LiteParsedDocumentSourceNestedPipelines<LiteParsedRankFusion> {
+    : public LiteParsedDocumentSourceOrderedNestedPipelines<LiteParsedRankFusion> {
 public:
     static std::unique_ptr<LiteParsedRankFusion> parse(const NamespaceString& nss,
                                                        const BSONElement& spec,
@@ -82,9 +90,9 @@ public:
     LiteParsedRankFusion(const BSONElement& spec,
                          const NamespaceString& nss,
                          RankFusionSpec parsedSpec,
-                         std::vector<OwnedLiteParsedPipeline> pipelines,
+                         std::map<std::string, OwnedLiteParsedPipeline> namedPipelines,
                          bool extensionsInHybridSearchEnabled = false)
-        : LiteParsedDocumentSourceNestedPipelines(spec, nss, std::move(pipelines)),
+        : LiteParsedDocumentSourceOrderedNestedPipelines(spec, nss, std::move(namedPipelines)),
           _parsedSpec(std::move(parsedSpec)),
           _extensionsInHybridSearchEnabled(extensionsInHybridSearchEnabled) {}
 
@@ -151,7 +159,7 @@ public:
 
     std::unique_ptr<StageParams> getStageParams() const override {
         return std::make_unique<RankFusionStageParams>(
-            _parsedSpec, _pipelines, getOriginalBson().wrap().getOwned());
+            _parsedSpec, _pipelineNames, _pipelines, getOriginalBson().wrap().getOwned());
     }
 
     const RankFusionSpec& getSpec() const {

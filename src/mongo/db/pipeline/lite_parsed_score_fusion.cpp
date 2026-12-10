@@ -9,6 +9,7 @@
 #include "mongo/db/extension/host/extension_search_server_status.h"
 #include "mongo/db/extension/host/extension_vector_search_server_status.h"
 #include "mongo/db/ifr_flag_retry_info.h"
+#include "mongo/db/pipeline/document_source_hybrid_scoring_util.h"
 #include "mongo/db/pipeline/document_source_score_fusion.h"
 #include "mongo/db/pipeline/field_path.h"
 #include "mongo/db/pipeline/owned_lite_parsed_pipeline.h"
@@ -35,19 +36,17 @@ std::unique_ptr<LiteParsedScoreFusion> LiteParsedScoreFusion::parse(
     auto parsedSpec = ScoreFusionSpec::parse(
         spec.embeddedObject(), IDLParserContext(DocumentSourceScoreFusion::kStageName));
 
-    auto inputPipesObj = parsedSpec.getInput().getPipelines();
-
     // Only parse input pipelines here. All semantic validation happens in validate().
-    std::vector<OwnedLiteParsedPipeline> ownedPipelines;
-    for (const auto& elem : inputPipesObj) {
-        auto bsonPipeline = parsePipelineFromBSON(elem);
-        ownedPipelines.emplace_back(nss, bsonPipeline, options);
-    }
-
+    // Parse the subpipelines into an alphabetically ordered vector, which ensures future checks
+    // involving the head pipeline are consistent with the desugarer's ordering.
+    auto namedPipelines = hybrid_scoring_util::getOrderedInputPipelines(
+        parsedSpec.getInput().getPipelines(), [&](const BSONElement& elem) {
+            return OwnedLiteParsedPipeline(nss, parsePipelineFromBSON(elem), options);
+        });
     return std::make_unique<LiteParsedScoreFusion>(spec,
                                                    nss,
                                                    std::move(parsedSpec),
-                                                   std::move(ownedPipelines),
+                                                   std::move(namedPipelines),
                                                    extensionsInHybridSearchEnabled);
 }
 
@@ -119,15 +118,13 @@ void LiteParsedScoreFusion::validate(const OperationContext* opCtx) const {
 std::map<std::string, std::unique_ptr<Pipeline>> ScoreFusionStageParams::buildInputPipelines(
     const boost::intrusive_ptr<ExpressionContext>& pExpCtx) const {
     tassert(12192010,
-            "$scoreFusion: mismatch between spec and parsed input pipelines",
-            static_cast<size_t>(_spec.getInput().getPipelines().nFields()) == _pipelines.size());
+            "$scoreFusion: mismatch between spec and forwarded lite-parsed pipelines",
+            static_cast<size_t>(_spec.getInput().getPipelines().nFields()) ==
+                _namedPipelines.size());
 
     std::map<std::string, std::unique_ptr<Pipeline>> inputPipelines;
-    size_t i = 0;
-    for (const auto& innerPipelineBsonElem : _spec.getInput().getPipelines()) {
-        auto pipeline = Pipeline::parseFromLiteParsed(_pipelines[i], pExpCtx);
-        inputPipelines[innerPipelineBsonElem.fieldName()] = std::move(pipeline);
-        ++i;
+    for (const auto& [name, liteParsedPipeline] : _namedPipelines) {
+        inputPipelines[name] = Pipeline::parseFromLiteParsed(liteParsedPipeline, pExpCtx);
     }
     return inputPipelines;
 }

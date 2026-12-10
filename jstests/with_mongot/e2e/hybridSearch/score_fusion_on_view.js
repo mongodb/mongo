@@ -366,6 +366,29 @@ const runScoreFusionViewTest = (
     );
 })();
 
+// Regression test: the desugarer picks the execution "head" input pipeline (spliced onto the
+// collection scan) by name-sorted order, while the view-resolution classifier used to inspect the
+// BSON-order-first pipeline. When those disagree, a $search decoy written first in the BSON could
+// make the classifier drop the view definition, while the actual head (a $match/$score pipeline)
+// executed unfiltered against the base collection -- leaking view-hidden documents.
+(function testScoreFusionViewPipelineOrderingCannotBypassViewFilter() {
+    // Leak pipeline (name-sorted first => desugarer head) matches documents of both a: "foo" and
+    // a: "bar"; the view only exposes a: "foo", so a leak surfaces the a: "bar" documents.
+    runScoreFusionViewTest(
+        "search_decoy_bson_first_score_leak_name_first",
+        {
+            zzz_search_decoy: [searchPipelineFoo],
+            aaa_leak_match: [
+                {$match: {$expr: {$gte: ["$x", 0]}}},
+                {$score: {score: "$x", normalization: "minMaxScaler"}},
+            ],
+        },
+        [{$match: {$expr: {$eq: ["$a", "foo"]}}}],
+        /*checkCorrectness=**/ true,
+        /*isMongotPipeline=**/ true,
+    );
+})();
+
 // Test a $unionWith following a $scoreFusion to verify that the $scoreFusion desugaring doesn't
 // interfere with view resolution of the user provided $unionWith.
 (function testScoreFusionViewWithSubsequentUnionOnSameView() {
