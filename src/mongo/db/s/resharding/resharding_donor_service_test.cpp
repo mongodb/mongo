@@ -721,6 +721,61 @@ TEST_F(ReshardingDonorServiceTest, PostValidationFailureBeforeBlockingWritesAbor
     }
 }
 
+TEST_F(ReshardingDonorServiceTest, PreValidationFailureBeforeDoneAborts) {
+    const std::vector<DonorStateEnum> throwingEdges{DonorStateEnum::kDonatingInitialData,
+                                                    DonorStateEnum::kDonatingOplogEntries,
+                                                    DonorStateEnum::kPreparingToBlockWrites,
+                                                    DonorStateEnum::kBlockingWrites};
+    for (const auto edge : throwingEdges) {
+        LOGV2(13798500,
+              "Forcing a pre-transition validation failure",
+              "edge"_attr = idl::serialize(edge));
+
+        FailPointEnableBlock failpoint("reshardingDonorCorruptContextBeforeValidation",
+                                       BSON("state" << static_cast<int>(edge)));
+        unittest::TassertGuard tassertGuard(1);
+
+        auto doc = makeStateDocument({.isAlsoRecipient = false, .performVerification = false});
+        auto opCtx = makeOperationContext();
+        createSourceCollection(opCtx.get(), doc);
+        DonorStateMachine::insertStateDocument(opCtx.get(), doc);
+        auto donor = DonorStateMachine::getOrCreate(opCtx.get(), _service, doc.toBSON());
+
+        if (edge > DonorStateEnum::kDonatingInitialData) {
+            notifyToStartChangeStreamsMonitor(opCtx.get(), *donor, doc);
+        }
+        if (edge >= DonorStateEnum::kDonatingOplogEntries) {
+            notifyRecipientsDoneCloningNoWait(*donor);
+        }
+        if (edge >= DonorStateEnum::kPreparingToBlockWrites) {
+            notifyToStartBlockingWritesNoWait(*donor);
+        }
+
+        ASSERT_OK(donor->awaitInBlockingWritesOrError().getNoThrow());
+
+        auto persisted = getPersistedDonorDocument(opCtx.get(), doc.getReshardingUUID());
+        ASSERT_EQ(persisted.getMutableState().getState(), DonorStateEnum::kError);
+        auto abortReason = persisted.getMutableState().getAbortReason();
+        ASSERT(abortReason);
+        ASSERT_EQ(abortReason->getIntField("code"), ErrorCodes::ReshardingPreconditionFailure);
+
+        // Only the kBlockingWrites edge fails after the critical section is acquired.
+        const auto critSecReason =
+            BSON("command" << "resharding_donor"
+                           << "collection" << doc.getSourceNss().toString_forTest());
+        auto* recoveryService = ShardingRecoveryService::get(opCtx.get());
+        ASSERT_EQ(
+            edge == DonorStateEnum::kBlockingWrites,
+            recoveryService->isCriticalSectionHeld(opCtx.get(), doc.getSourceNss(), critSecReason));
+
+        donor->abort(false);
+        ASSERT_OK(donor->getCompletionFuture().getNoThrow());
+        checkStateDocumentRemoved(opCtx.get());
+        ASSERT_FALSE(
+            recoveryService->isCriticalSectionHeld(opCtx.get(), doc.getSourceNss(), critSecReason));
+    }
+}
+
 TEST_F(ReshardingDonorServiceTest, PostValidationFailureAtBlockingWritesIsNonThrowing) {
     TestOptions testOptions{.isAlsoRecipient = false, .performVerification = false};
 

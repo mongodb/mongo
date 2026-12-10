@@ -109,9 +109,10 @@ MONGO_FAIL_POINT_DEFINE(removeDonorDocFailpoint);
 MONGO_FAIL_POINT_DEFINE(reshardingDonorFailsBeforeObtainingTimestamp);
 MONGO_FAIL_POINT_DEFINE(reshardingDonorFailsUpdatingChangeStreamsMonitorProgress);
 MONGO_FAIL_POINT_DEFINE(reshardingPauseDonorInAbortBeforePromiseSet);
-// The default mode corrupts the proposed context to fail the pre-check. With
-// {"post": true, "state": N} it corrupts the read-back context instead, failing only the
-// post-check for destination N (N is DonorStateEnum's integer value, not its IDL string).
+// The default mode corrupts the proposed context to fail the pre-check entering kError or kDone.
+// With {"state": N} it fails the pre-check for destination N instead. With
+// {"post": true, "state": N} it corrupts the read-back context, failing only the post-check for
+// destination N (N is DonorStateEnum's integer value, not its IDL string).
 MONGO_FAIL_POINT_DEFINE(reshardingDonorCorruptContextBeforeValidation);
 
 namespace {
@@ -130,8 +131,14 @@ bool isPostValidationCorruption(const BSONObj& data) {
     return data["post"].trueValue();
 }
 
-bool isPreValidationCorruption(const BSONObj& data) {
-    return !isPostValidationCorruption(data);
+bool isPreValidationCorruption(const BSONObj& data, DonorStateEnum to) {
+    if (isPostValidationCorruption(data)) {
+        return false;
+    }
+    if (data.hasField("state")) {
+        return data.getIntField("state") == static_cast<int>(to);
+    }
+    return to == DonorStateEnum::kError || to == DonorStateEnum::kDone;
 }
 
 primary_only_service_helpers::CancelState makeCancelState(const DonorShardContext& donorCtx) {
@@ -1423,6 +1430,15 @@ void ReshardingDonorService::DonorStateMachine::_validatePostTransition(
 void ReshardingDonorService::DonorStateMachine::_transitionState(
     DonorShardContext&& newDonorCtx,
     std::shared_ptr<HierarchicalCancelableOperationContextFactory> factory) {
+    const auto to = newDonorCtx.getState();
+    if (MONGO_unlikely(reshardingDonorCorruptContextBeforeValidation.shouldFail(
+            [to](const BSONObj& data) { return isPreValidationCorruption(data, to); }))) {
+        // Entering kDonatingInitialData checks the new clone stats, not that they are unchanged.
+        newDonorCtx.setBytesToClone(to == DonorStateEnum::kDonatingInitialData
+                                        ? -1
+                                        : newDonorCtx.getBytesToClone().value_or(0) + 1);
+    }
+
     const auto before = _donorCtx.get();
     const auto expectedAfter = newDonorCtx;
 
@@ -1488,10 +1504,6 @@ void ReshardingDonorService::DonorStateMachine::_transitionToError(
     auto newDonorCtx = _donorCtx.get();
     newDonorCtx.setState(DonorStateEnum::kError);
     resharding::emplaceTruncatedAbortReasonIfExists(newDonorCtx, abortReason);
-    if (MONGO_unlikely(
-            reshardingDonorCorruptContextBeforeValidation.shouldFail(isPreValidationCorruption))) {
-        newDonorCtx.setBytesToClone(newDonorCtx.getBytesToClone().value_or(0) + 1);
-    }
     _transitionState(std::move(newDonorCtx), factory);
 }
 
@@ -1502,10 +1514,6 @@ void ReshardingDonorService::DonorStateMachine::_transitionToDone(
     if (_cancelState.isAbortedOrSteppingDown() && !_cancelState.isSteppingDown()) {
         resharding::emplaceTruncatedAbortReasonIfExists(newDonorCtx,
                                                         resharding::kCoordinatorAbortedError);
-    }
-    if (MONGO_unlikely(
-            reshardingDonorCorruptContextBeforeValidation.shouldFail(isPreValidationCorruption))) {
-        newDonorCtx.setBytesToClone(newDonorCtx.getBytesToClone().value_or(0) + 1);
     }
     _transitionState(std::move(newDonorCtx), factory);
 }

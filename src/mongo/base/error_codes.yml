@@ -1411,14 +1411,10 @@ error_codes:
     }
 
   # A resharding participant or coordinator found its pre-transition state inconsistent.
-  - {code: 535, name: ReshardingPreconditionFailure, categories: [InternalOnly]}
+  - {code: 535, name: ReshardingPreconditionFailure}
 
   # A resharding participant or coordinator found its post-transition state inconsistent.
-  - {
-      code: 536,
-      name: ReshardingPostconditionFailure,
-      categories: [InternalOnly],
-    }
+  - {code: 536, name: ReshardingPostconditionFailure}
 
   # Internal kickback raised by the end-of-transaction synthesis stage on the router when a change
   # stream must look back to reconstruct its state. Caught and handled by the change stream
