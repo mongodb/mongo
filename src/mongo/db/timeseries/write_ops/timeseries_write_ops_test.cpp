@@ -416,5 +416,68 @@ TEST(MetaSortedBucketDocumentTest, BuildsDocumentWithNewFormat) {
                   oldDoc.removeFields(StringDataSet{kBucketIdFieldName, kBucketMetaFieldName})));
 }
 
+TEST(MetaSortedBucketDocumentTest, WriteRequestsAreKeyedOnPartitionedBucketId) {
+    using namespace timeseries;
+    bucket_catalog::TrackingContexts contexts;
+    bucket_catalog::ExecutionStats globalStats;
+    bucket_catalog::ExecutionStatsController stats{
+        std::make_shared<bucket_catalog::ExecutionStats>(), globalStats};
+    const storage::PartitionedBucketId bucketId{1, 2, 3, 4};
+    const auto metaObj = BSON("meta" << BSON("a" << 1));
+    const auto collectionUUID = UUID::gen();
+    const auto bucketsNs = NamespaceString::createNamespaceString_forTest("test.system.buckets.t");
+    bucket_catalog::BucketKey key{
+        collectionUUID,
+        bucket_catalog::BucketMetadata{
+            getTrackingContext(contexts, bucket_catalog::TrackingScope::kOpenBucketsByKey),
+            metaObj["meta"],
+            "meta"sv}};
+    bucket_catalog::PartitionedId partitionedId(
+        collectionUUID, bucketId, bucket_catalog::BucketKey::Signature{});
+    auto batch = std::make_shared<bucket_catalog::MetaSortedWriteBatch>(
+        contexts, partitionedId, std::move(key), OperationId{}, stats, "time"sv);
+
+    std::vector<mongo::write_ops::InsertCommandRequest> insertOps;
+    std::vector<mongo::write_ops::UpdateCommandRequest> updateOps;
+
+    // The first batch for a bucket becomes an insert keyed on the PartitionedBucketId.
+    batch->min = BSON("time" << Date_t::fromMillisSinceEpoch(1) << "x" << 1);
+    batch->max = BSON("time" << Date_t::fromMillisSinceEpoch(2) << "x" << 2);
+    batch->measurements.push_back(BSON("time" << Date_t::fromMillisSinceEpoch(1) << "x" << 1));
+    batch->measurements.push_back(BSON("time" << Date_t::fromMillisSinceEpoch(2) << "x" << 2));
+    write_ops_utils::makeMetaSortedWriteRequestFromBatch(batch, bucketsNs, &insertOps, &updateOps);
+    ASSERT_EQ(insertOps.size(), 1u);
+    ASSERT_EQ(updateOps.size(), 0u);
+    ASSERT_EQ(insertOps[0].getNamespace(), bucketsNs);
+    ASSERT_EQ(insertOps[0].getCollectionUUID(), collectionUUID);
+    ASSERT_OK(
+        storage::PartitionedBucketId::parse(insertOps[0].getDocuments()[0][kBucketIdFieldName]));
+
+    // A later batch for the same bucket becomes a compressed diff update that filters on the
+    // encoded PartitionedBucketId and does not set the legacy verifier.
+    batch->numPreviouslyCommittedMeasurements = 2;
+    batch->measurements.clear();
+    // Enough measurements for the column builders to have bytes to flush.
+    for (int i = 3; i < 100; ++i) {
+        batch->measurements.push_back(BSON("time" << Date_t::fromMillisSinceEpoch(i) << "x" << i));
+    }
+    batch->min = batch->measurements.front();
+    batch->max = batch->measurements.back();
+    write_ops_utils::makeMetaSortedWriteRequestFromBatch(batch, bucketsNs, &insertOps, &updateOps);
+    ASSERT_EQ(insertOps.size(), 1u);
+    ASSERT_EQ(updateOps.size(), 1u);
+    ASSERT_EQ(updateOps[0].getCollectionUUID(), collectionUUID);
+    const auto& entry = updateOps[0].getUpdates()[0];
+    ASSERT_BSONOBJ_EQ(entry.getQ(), BSON(kBucketIdFieldName << bucketId));
+    ASSERT_EQ(entry.getU().type(), mongo::write_ops::UpdateModification::Type::kDelta);
+    ASSERT_FALSE(entry.getU().verifierFunction);
+    // The diff must carry the new data: intermediate() is stateful, so building it twice would
+    // yield empty column diffs.
+    ASSERT_GT(batch->sizes.uncommittedVerifiedSize, 0);
+    ASSERT_FALSE(entry.getU().getDiff().getObjectField(kDataFieldNameDocDiff).isEmpty());
+    ASSERT_FALSE(entry.getMulti());
+    ASSERT_FALSE(entry.getUpsert());
+}
+
 }  // namespace
 }  // namespace mongo

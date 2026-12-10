@@ -17,6 +17,7 @@
 #include "mongo/db/timeseries/bucket_catalog/execution_stats.h"
 #include "mongo/db/timeseries/bucket_catalog/tracking_contexts.h"
 #include "mongo/db/timeseries/bucket_compression.h"
+#include "mongo/db/timeseries/storage/partitioned_bucket_id.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/db/timeseries/timeseries_options.h"
 #include "mongo/db/timeseries/timeseries_test_fixture.h"
@@ -414,6 +415,80 @@ TEST_F(TimeseriesWriteUtilTest, MakeTimeseriesCompressedDiffUpdateOpFromBatchWit
 
     // The update command request should return the document diff of the batch applied on the pre
     // image.
+    UnorderedFieldsBSONObjComparator comparator;
+    EXPECT_EQ(0, comparator.compare(updates[0].getU().getDiff(), expectedDiff));
+}
+
+/**
+ * Test that makeMetaSortedCompressedDiffUpdateOpFromBatch returns the same diff as the OID-based
+ * path for the same data, and that it filters on the encoded PartitionedBucketId.
+ */
+TEST_F(TimeseriesWriteUtilTest, MakeMetaSortedCompressedDiffUpdateOpFromBatch) {
+    const auto collectionUUID = UUID::gen();
+    const storage::PartitionedBucketId bucketId{1, 2, 3, 4};
+    bucket_catalog::ExecutionStats globalStats;
+    bucket_catalog::ExecutionStatsController stats(
+        std::make_shared<bucket_catalog::ExecutionStats>(), globalStats);
+    auto batch = std::make_shared<bucket_catalog::MetaSortedWriteBatch>(
+        _trackingContexts,
+        bucket_catalog::PartitionedId(
+            collectionUUID, bucketId, bucket_catalog::BucketKey::Signature{}),
+        bucket_catalog::BucketKey{
+            collectionUUID,
+            {bucket_catalog::getTrackingContext(_trackingContexts,
+                                                bucket_catalog::TrackingScope::kOpenBucketsByKey),
+             {},
+             boost::none}},
+        OperationId{},
+        stats,
+        _timeField);
+
+    const std::vector<BSONObj> measurements = {
+        fromjson(R"({"time":{"$date":"2022-06-06T15:34:30.000Z"},"a":0,"b":0})"),
+        fromjson(R"({"time":{"$date":"2022-06-06T15:34:34.000Z"},"a":4,"b":4})"),
+    };
+    batch->min = fromjson(R"({"u": {"time":{"$date":"2022-06-06T15:34:30.000Z"},"a":0,"b":0}})");
+    batch->max = fromjson(R"({"u": {"time":{"$date":"2022-06-06T15:34:34.000Z"},"a":4,"b":4}})");
+    batch->measurements = {measurements.begin(), measurements.end()};
+
+    const BSONObj uncompressedPreImage = fromjson(
+        R"({"_id":{"$oid":"629e1e680958e279dc29a517"},
+            "control":{"version":1,"min":{"time":{"$date":"2022-06-06T15:34:31.000Z"},"a":1,"b":1},
+                                   "max":{"time":{"$date":"2022-06-06T15:34:33.000Z"},"a":3,"b":3}},
+            "data":{"time":{"0":{"$date":"2022-06-06T15:34:31.000Z"},
+                            "1":{"$date":"2022-06-06T15:34:32.000Z"},
+                            "2":{"$date":"2022-06-06T15:34:33.000Z"}},
+                    "a":{"0":1,"1":2,"2":3},
+                    "b":{"0":1,"1":2,"2":3}}})");
+    const auto preImageCompressionResult = timeseries::compressBucket(
+        uncompressedPreImage, _timeField, _nsNoMeta, /*validateDecompression=*/true);
+    ASSERT_TRUE(preImageCompressionResult.compressedBucket);
+
+    batch->numPreviouslyCommittedMeasurements = 3;
+    BSONObj bucketDataDoc =
+        preImageCompressionResult.compressedBucket->getObjectField(kBucketDataFieldName).getOwned();
+    batch->measurementMap.initBuilders(bucketDataDoc, batch->numPreviouslyCommittedMeasurements);
+
+    // Identical to the expected diff of the OID-based test for the same data.
+    const BSONObj expectedDiff = fromjson(
+        R"({
+        "scontrol":{"u":{"count":5,"version":3},
+                    "smin":{"u":{"time":{"$date":"2022-06-06T15:34:30.000Z"},"a":0,"b":0}},
+                    "smax":{"u":{"time":{"$date":"2022-06-06T15:34:34.000Z"},"a":4,"b":4}}},
+        "sdata":{
+            "b":{"time":{"o":10,"d":{"$binary":"gAt9AAD8fGBtAA==","$type":"00"}},
+                 "a":{"o":6,"d":{"$binary":"gCsAEAAUABAAAA==","$type":"00"}},
+                 "b":{"o":6,"d":{"$binary":"gCsAEAAUABAAAA==","$type":"00"}}}}
+        })");
+
+    auto request = write_ops_utils::makeMetaSortedCompressedDiffUpdateOpFromBatch(
+        batch, _resolveTimeseriesNss(_nsNoMeta));
+    auto& updates = request.getUpdates();
+
+    ASSERT_EQ(updates.size(), 1);
+    ASSERT_EQ(request.getCollectionUUID(), collectionUUID);
+    ASSERT_BSONOBJ_EQ(updates[0].getQ(), BSON(kBucketIdFieldName << bucketId));
+    ASSERT_FALSE(updates[0].getU().verifierFunction);
     UnorderedFieldsBSONObjComparator comparator;
     EXPECT_EQ(0, comparator.compare(updates[0].getU().getDiff(), expectedDiff));
 }

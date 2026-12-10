@@ -383,6 +383,106 @@ void appendBucketData(
         dataBuilder.append(fieldName, columnBinary);
     }
 }
+
+// Inserts the batch's measurements, and appropriate skips, into all column builders.
+void insertBatchMeasurements(bucket_catalog::WriteBatch& batch) {
+    auto metaField = batch.bucketKey.metadata.getMetaField();
+    for (const auto& measurement : batch.measurements) {
+        batch.measurementMap.insertOne(measurement, metaField);
+    }
+}
+
+// Inserts the batch's measurements into its column builders and returns the intermediate
+// binaries, recording the compressed size delta on the batch. BSONColumnBuilder::intermediate()
+// only returns what was added since its previous call, so this must be called at most once per
+// batch, and not on the update path, where makeCompressedDiffUpdateDoc() takes the intermediates.
+std::vector<std::pair<std::string_view, BSONColumnBuilder<tracking::Allocator<void>>::BinaryDiff>>
+compressBatchMeasurements(bucket_catalog::WriteBatch& batch) {
+    insertBatchMeasurements(batch);
+    int32_t compressedSizeDelta;
+    auto intermediates = batch.measurementMap.intermediate(compressedSizeDelta);
+    batch.sizes.uncommittedVerifiedSize = compressedSizeDelta;
+    return intermediates;
+}
+
+// Returns whether the batch's measurements start before the last committed measurement.
+// Precondition: the batch is already sorted by time, so checking its first measurement suffices.
+bool doesBatchPrecedeCommittedMeasurements(const bucket_catalog::WriteBatch& batch) {
+    invariant(!batch.measurements.empty());
+    return batch.measurements[0][batch.timeField].date() <
+        batch.measurementMap.timeOfLastMeasurement(batch.timeField);
+}
+
+// Records that appending this batch converts its bucket from sorted to unsorted.
+void markBucketUnsorted(bucket_catalog::WriteBatch& batch) {
+    dassert(batch.bucketIsSortedByTime);
+    batch.bucketIsSortedByTime = false;
+    batch.stats.incNumCompressedBucketsConvertedToUnsorted();
+}
+
+// Builds the delta update document for a compressed bucket from the batch's builders. The only
+// differences from the committed bucket are the control min, max, count, and the version if it
+// was promoted to unsorted, plus the data columns.
+BSONObj makeCompressedDiffUpdateDoc(bucket_catalog::WriteBatch& batch, bool changedToUnsorted) {
+    BSONObjBuilder updateBuilder;
+    {
+        // Control builder.
+        BSONObjBuilder controlBuilder(updateBuilder.subobjStart(kControlFieldNameDocDiff));
+        BSONObjBuilder countAndVersionBuilder;
+        countAndVersionBuilder.append(kBucketControlCountFieldName,
+                                      static_cast<int>((batch.numPreviouslyCommittedMeasurements +
+                                                        batch.measurements.size())));
+        if (changedToUnsorted) {
+            countAndVersionBuilder.append(kBucketControlVersionFieldName,
+                                          kTimeseriesControlCompressedUnsortedVersion);
+        }
+        controlBuilder.append(doc_diff::kUpdateSectionFieldName, countAndVersionBuilder.obj());
+
+        if (!batch.min.isEmpty() || !batch.max.isEmpty()) {
+            if (!batch.min.isEmpty()) {
+                controlBuilder.append(kMinFieldNameDocDiff, batch.min);
+            }
+            if (!batch.max.isEmpty()) {
+                controlBuilder.append(kMaxFieldNameDocDiff, batch.max);
+            }
+        }
+    }
+
+    {
+        // Data builder.
+        BSONObjBuilder dataBuilder(updateBuilder.subobjStart(kDataFieldNameDocDiff));
+        BSONObjBuilder newDataFieldsBuilder;
+        BSONObjBuilder updatedDataFieldsBuilder;
+
+        int32_t compressedSizeDelta;
+        auto intermediates = batch.measurementMap.intermediate(compressedSizeDelta);
+        batch.sizes.uncommittedVerifiedSize = compressedSizeDelta;
+
+        for (const auto& [fieldName, diff] : intermediates) {
+            if (batch.newFieldNamesToBeInserted.count(fieldName)) {
+                // Insert new column.
+                invariant(diff.offset() == 0);
+                auto binary = BSONBinData(diff.data(), diff.size(), BinDataType::Column);
+                newDataFieldsBuilder.append(fieldName, binary);
+            } else {
+                // Update existing column.
+                BSONObj binaryObj = makeBSONColumnDocDiff(diff);
+                updatedDataFieldsBuilder.append(fieldName, binaryObj);
+            }
+        }
+
+        auto newDataFields = newDataFieldsBuilder.obj();
+        if (!newDataFields.isEmpty()) {
+            dataBuilder.append(doc_diff::kInsertSectionFieldName, newDataFields);
+        }
+
+        auto updatedDataFields = updatedDataFieldsBuilder.obj();
+        if (!updatedDataFields.isEmpty()) {
+            dataBuilder.append(doc_diff::kBinarySectionFieldName, updatedDataFields);
+        }
+    }
+    return updateBuilder.obj();
+}
 }  // namespace
 
 BSONObj makeTimeseriesInsertCompressedBucketDocument(
@@ -461,14 +561,8 @@ mongo::write_ops::InsertCommandRequest makeTimeseriesInsertOpFromBatch(
     if constexpr (kDebugBuild) {
         isMeasurementsSortedOnTime(batch);
     }
-    auto metaField = batch->bucketKey.metadata.getMetaField();
     // Insert measurements, and appropriate skips, into all column builders.
-    for (const auto& measurement : batch->measurements) {
-        batch->measurementMap.insertOne(measurement, metaField);
-    }
-    int32_t compressedSizeDelta;
-    auto intermediates = batch->measurementMap.intermediate(compressedSizeDelta);
-    batch->sizes.uncommittedVerifiedSize = compressedSizeDelta;
+    auto intermediates = compressBatchMeasurements(*batch);
     bucketToInsert = makeTimeseriesInsertCompressedBucketDocument(batch, intermediates);
 
     // Extra verification that the insert op decompresses to the same values put in.
@@ -533,27 +627,22 @@ mongo::write_ops::UpdateCommandRequest makeTimeseriesCompressedDiffUpdateOpFromB
     OperationContext* opCtx,
     std::shared_ptr<bucket_catalog::WriteBatch> batch,
     const NamespaceString& bucketsNs) {
-    invariant(batch->measurements.size() > 0);
-    const auto firstMeasurementTimestamp = batch->measurements[0][batch->timeField].date();
-    const bool changedToUnsorted = batch->bucketIsSortedByTime &&
-        firstMeasurementTimestamp < batch->measurementMap.timeOfLastMeasurement(batch->timeField);
-    if (changedToUnsorted) {
-        batch->bucketIsSortedByTime = false;
-        batch->stats.incNumCompressedBucketsConvertedToUnsorted();
+    const bool bucketChangedToUnsorted =
+        batch->bucketIsSortedByTime && doesBatchPrecedeCommittedMeasurements(*batch);
+    if (bucketChangedToUnsorted) {
+        markBucketUnsorted(*batch);
     }
     // Invariant that the measurements are sorted from buildBatchedInsertContexts.
     if constexpr (kDebugBuild) {
         isMeasurementsSortedOnTime(batch);
     }
-    auto metaField = batch->bucketKey.metadata.getMetaField();
     // Insert new measurements, and appropriate skips, into all column builders.
-    for (const auto& measurement : batch->measurements) {
-        batch->measurementMap.insertOne(measurement, metaField);
-    }
+    insertBatchMeasurements(*batch);
     // Generates a delta update request using the before and after compressed bucket documents' data
     // fields. The only other items that will be different are the min, max, and count fields in the
     // control block, and the version field if it was promoted to a v3 bucket.
-    const auto updateEntry = makeTimeseriesCompressedDiffEntry(opCtx, batch, changedToUnsorted);
+    const auto updateEntry =
+        makeTimeseriesCompressedDiffEntry(opCtx, batch, bucketChangedToUnsorted);
     mongo::write_ops::UpdateCommandRequest op(bucketsNs, {updateEntry});
     op.setWriteCommandRequestBase(makeTimeseriesWriteOpBase(std::move(batch->stmtIds)));
     op.setCollectionUUID(batch->bucketId.collectionUUID);
@@ -577,73 +666,84 @@ mongo::write_ops::UpdateOpEntry makeTimeseriesCompressedDiffEntry(
         verifierFunction = makeVerifierFunction(batch, OperationSource::kTimeseriesUpdate);
     }
 
-    BSONObjBuilder updateBuilder;
-    {
-        // Control builder.
-        BSONObjBuilder controlBuilder(updateBuilder.subobjStart(kControlFieldNameDocDiff));
-        BSONObjBuilder countAndVersionBuilder;
-        countAndVersionBuilder.append(kBucketControlCountFieldName,
-                                      static_cast<int>((batch->numPreviouslyCommittedMeasurements +
-                                                        batch->measurements.size())));
-        if (changedToUnsorted) {
-            countAndVersionBuilder.append(kBucketControlVersionFieldName,
-                                          kTimeseriesControlCompressedUnsortedVersion);
-        }
-        controlBuilder.append(doc_diff::kUpdateSectionFieldName, countAndVersionBuilder.obj());
-
-        if (!batch->min.isEmpty() || !batch->max.isEmpty()) {
-            if (!batch->min.isEmpty()) {
-                controlBuilder.append(kMinFieldNameDocDiff, batch->min);
-            }
-            if (!batch->max.isEmpty()) {
-                controlBuilder.append(kMaxFieldNameDocDiff, batch->max);
-            }
-        }
-    }
-
-    {
-        // Data builder.
-
-        BSONObjBuilder dataBuilder(updateBuilder.subobjStart(kDataFieldNameDocDiff));
-        BSONObjBuilder newDataFieldsBuilder;
-        BSONObjBuilder updatedDataFieldsBuilder;
-
-        int32_t compressedSizeDelta;
-        auto intermediates = batch->measurementMap.intermediate(compressedSizeDelta);
-        batch->sizes.uncommittedVerifiedSize = compressedSizeDelta;
-
-        for (const auto& [fieldName, diff] : intermediates) {
-            if (batch->newFieldNamesToBeInserted.count(fieldName)) {
-                // Insert new column.
-                invariant(diff.offset() == 0);
-                auto binary = BSONBinData(diff.data(), diff.size(), BinDataType::Column);
-                newDataFieldsBuilder.append(fieldName, binary);
-            } else {
-                // Update existing column.
-                BSONObj binaryObj = makeBSONColumnDocDiff(diff);
-                updatedDataFieldsBuilder.append(fieldName, binaryObj);
-            }
-        }
-
-        auto newDataFields = newDataFieldsBuilder.obj();
-        if (!newDataFields.isEmpty()) {
-            dataBuilder.append(doc_diff::kInsertSectionFieldName, newDataFields);
-        }
-
-        auto updatedDataFields = updatedDataFieldsBuilder.obj();
-        if (!updatedDataFields.isEmpty()) {
-            dataBuilder.append(doc_diff::kBinarySectionFieldName, updatedDataFields);
-        }
-    }
-
     mongo::write_ops::UpdateModification::DiffOptions options;
-    mongo::write_ops::UpdateModification u(
-        updateBuilder.obj(), mongo::write_ops::UpdateModification::DeltaTag{}, options);
+    mongo::write_ops::UpdateModification u(makeCompressedDiffUpdateDoc(*batch, changedToUnsorted),
+                                           mongo::write_ops::UpdateModification::DeltaTag{},
+                                           options);
     u.verifierFunction = std::move(verifierFunction);
     auto oid = batch->bucketId.oid;
     mongo::write_ops::UpdateOpEntry update(BSON("_id" << oid), std::move(u));
     invariant(!update.getMulti(), oid.toString());
     invariant(!update.getUpsert(), oid.toString());
+    return update;
+}
+
+void makeMetaSortedWriteRequestFromBatch(
+    std::shared_ptr<bucket_catalog::MetaSortedWriteBatch> batch,
+    const NamespaceString& bucketsNs,
+    std::vector<mongo::write_ops::InsertCommandRequest>* insertOps,
+    std::vector<mongo::write_ops::UpdateCommandRequest>* updateOps) {
+    if (batch->numPreviouslyCommittedMeasurements == 0) {
+        insertOps->push_back(makeMetaSortedTimeseriesInsertOpFromBatch(batch, bucketsNs));
+        return;
+    }
+    updateOps->push_back(makeMetaSortedCompressedDiffUpdateOpFromBatch(batch, bucketsNs));
+}
+
+mongo::write_ops::InsertCommandRequest makeMetaSortedTimeseriesInsertOpFromBatch(
+    std::shared_ptr<bucket_catalog::MetaSortedWriteBatch> batch, const NamespaceString& bucketsNs) {
+    invariant(!batch->isReopened);
+    // Invariant that the measurements are sorted from buildBatchedInsertContexts.
+    if constexpr (kDebugBuild) {
+        isMeasurementsSortedOnTime(batch);
+    }
+    auto intermediates = compressBatchMeasurements(*batch);
+    auto bucketToInsert = makeTimeseriesInsertMetaSortedBucketDocument(*batch, intermediates);
+
+    // The legacy data integrity verifier reports failures by OID bucket id, so it is not run for
+    // meta-sorted buckets.
+    // TODO(SERVER-141498): Build and integrate the data integrity verifier for meta-sorted
+    // buckets.
+    mongo::write_ops::InsertCommandRequest op{bucketsNs, {bucketToInsert}};
+    op.setWriteCommandRequestBase(makeTimeseriesWriteOpBase(std::move(batch->stmtIds)));
+    op.setCollectionUUID(batch->partitionedId.collectionUUID);
+    return op;
+}
+
+mongo::write_ops::UpdateCommandRequest makeMetaSortedCompressedDiffUpdateOpFromBatch(
+    std::shared_ptr<bucket_catalog::MetaSortedWriteBatch> batch, const NamespaceString& bucketsNs) {
+    const bool bucketChangedToUnsorted =
+        batch->bucketIsSortedByTime && doesBatchPrecedeCommittedMeasurements(*batch);
+    if (bucketChangedToUnsorted) {
+        markBucketUnsorted(*batch);
+    }
+    // Invariant that the measurements are sorted from buildBatchedInsertContexts.
+    if constexpr (kDebugBuild) {
+        isMeasurementsSortedOnTime(batch);
+    }
+    // Insert new measurements, and appropriate skips, into all column builders.
+    insertBatchMeasurements(*batch);
+    const auto updateEntry = makeMetaSortedCompressedDiffEntry(*batch, bucketChangedToUnsorted);
+    mongo::write_ops::UpdateCommandRequest op(bucketsNs, {updateEntry});
+    op.setWriteCommandRequestBase(makeTimeseriesWriteOpBase(std::move(batch->stmtIds)));
+    op.setCollectionUUID(batch->partitionedId.collectionUUID);
+    return op;
+}
+
+mongo::write_ops::UpdateOpEntry makeMetaSortedCompressedDiffEntry(
+    bucket_catalog::MetaSortedWriteBatch& batch, bool changedToUnsorted) {
+    // The legacy verifier asserts on the OID bucket id and the top-level meta field, neither of
+    // which exist for meta-sorted buckets, so no verifier function is set.
+    // TODO(SERVER-141498): Build and integrate the data integrity verifier for meta-sorted
+    // buckets.
+    mongo::write_ops::UpdateModification::DiffOptions options;
+    mongo::write_ops::UpdateModification u(makeCompressedDiffUpdateDoc(batch, changedToUnsorted),
+                                           mongo::write_ops::UpdateModification::DeltaTag{},
+                                           options);
+    const auto& id = batch.partitionedId.id;
+    mongo::write_ops::UpdateOpEntry update(BSON(kBucketIdFieldName << id), std::move(u));
+    invariant(!update.getMulti(), id.toString());
+    invariant(!update.getUpsert(), id.toString());
     return update;
 }
 

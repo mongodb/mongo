@@ -144,4 +144,23 @@ void makeWriteRequestFromBatch(OperationContext* opCtx,
                                std::vector<mongo::write_ops::InsertCommandRequest>* insertOps,
                                std::vector<mongo::write_ops::UpdateCommandRequest>* updateOps);
 
+/**
+ * Meta-sorted counterparts of the builders above. Buckets are identified by their encoded
+ * PartitionedBucketId rather than an OID, and the legacy data integrity verifier is not used.
+ */
+mongo::write_ops::InsertCommandRequest makeMetaSortedTimeseriesInsertOpFromBatch(
+    std::shared_ptr<bucket_catalog::MetaSortedWriteBatch> batch, const NamespaceString& bucketsNs);
+
+mongo::write_ops::UpdateCommandRequest makeMetaSortedCompressedDiffUpdateOpFromBatch(
+    std::shared_ptr<bucket_catalog::MetaSortedWriteBatch> batch, const NamespaceString& bucketsNs);
+
+mongo::write_ops::UpdateOpEntry makeMetaSortedCompressedDiffEntry(
+    bucket_catalog::MetaSortedWriteBatch& batch, bool changedToUnsorted);
+
+void makeMetaSortedWriteRequestFromBatch(
+    std::shared_ptr<bucket_catalog::MetaSortedWriteBatch> batch,
+    const NamespaceString& bucketsNs,
+    std::vector<mongo::write_ops::InsertCommandRequest>* insertOps,
+    std::vector<mongo::write_ops::UpdateCommandRequest>* updateOps);
+
 }  // namespace mongo::timeseries::write_ops_utils
