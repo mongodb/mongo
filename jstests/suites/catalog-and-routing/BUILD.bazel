@@ -440,6 +440,7 @@ resmoke_suite_test(
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/change_streams_pre_images_replica_sets_kill_secondary_jscore_passthrough.yml",
     shard_count = 10,
     tags = [
+        "change_streams",
         "ci-default",
     ],
     deps = [
@@ -454,6 +455,7 @@ resmoke_suite_test(
     config = "//buildscripts/resmokeconfig:matrix_suites/generated_suites/change_streams_pre_images_replica_sets_stepdown_primary_jscore_passthrough.yml",
     shard_count = 4,
     tags = [
+        "change_streams",
         "ci-default",
     ],
     deps = [
