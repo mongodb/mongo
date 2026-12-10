@@ -210,6 +210,10 @@ inline Atomic<bool>& gKnobNoTableScan = storageGlobalParams.noTableScan;
          kInternalQueryAnalyzeMaxFieldPathsName,                                          \
          internalQueryAnalyzeMaxFieldPaths,                                               \
          getAnalyzeMaxFieldPaths)                                                         \
+    KNOB(kMaxMcvCountersPerField,                                                         \
+         kInternalQueryMaxMcvCountersPerFieldName,                                        \
+         internalQueryMaxMcvCountersPerField,                                             \
+         getMaxMcvCountersPerField)                                                       \
     /* Pipeline rewrites */                                                               \
     KNOB(kEnablePathArrayness,                                                            \
          kInternalEnablePathArraynessName,                                                \

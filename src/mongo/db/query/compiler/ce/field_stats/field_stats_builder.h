@@ -37,6 +37,7 @@ public:
     SingleFieldStatsBuilder(const std::vector<FieldPath>& requiredFieldPaths,
                             const UUID& collectionUuid,
                             const CollatorInterface* collator,
+                            size_t maxMcvCountersPerField,
                             size_t maxFieldPaths = 0);
 
     void accumulate(const BSONObj& document);
@@ -46,8 +47,8 @@ public:
 
 private:
     struct FieldState {
-        explicit FieldState(const CollatorInterface* collator)
-            : ndv(1, collator), mcv(1, collator) {}
+        FieldState(const CollatorInterface* collator, size_t maxMcvCountersPerField)
+            : ndv(1, collator), mcv(1, collator, maxMcvCountersPerField) {}
 
         void observe(const BSONElement& element);
 
@@ -84,6 +85,7 @@ private:
 
     const UUID _collectionUuid;
     const CollatorInterface* const _collator;
+    const size_t _maxMcvCountersPerField;
     size_t _remainingAdditionalPaths;
     const Date_t _collectedAt = Date_t::now();
     std::int64_t _documentCount = 0;

@@ -19,6 +19,8 @@ namespace {
 
 using sbe::value::TagValueView;
 
+constexpr size_t kMaxCountersPerField = 1000;
+
 void accumulateTuple(McvSketchBuilder& builder, const BSONObj& tuple) {
     std::vector<TagValueView> values;
     for (const auto& element : tuple) {
@@ -65,7 +67,7 @@ TEST(McvSketchBuilderTest, SkipsNullishValuesWithoutShiftingOtherFields) {
                                    TagValueView{sbe::value::TypeTags::bsonUndefined, 0}};
     for (const auto value : nullishValues) {
         SCOPED_TRACE(value);
-        McvSketchBuilder builder(3, nullptr);
+        McvSketchBuilder builder(3, nullptr, kMaxCountersPerField);
         builder.accumulate(
             std::array{TagValueView::numberInt32(1), value, TagValueView::numberInt32(2)});
         assertSketches(builder.getStats(),
@@ -74,7 +76,7 @@ TEST(McvSketchBuilderTest, SkipsNullishValuesWithoutShiftingOtherFields) {
 }
 
 TEST(McvSketchBuilderTest, CountersAreIndependentPerField) {
-    McvSketchBuilder builder(2, nullptr);
+    McvSketchBuilder builder(2, nullptr, kMaxCountersPerField);
     accumulateTuple(builder, BSON("a" << 1 << "b" << 1));
     accumulateTuple(builder, BSON("a" << 1 << "b" << 2));
     accumulateTuple(builder, BSON("a" << 1 << "b" << 2));
@@ -86,7 +88,7 @@ TEST(McvSketchBuilderTest, CountersAreIndependentPerField) {
 TEST(McvSketchBuilderTest, SkipsOversizedValuesWithoutShiftingOtherFields) {
     const std::string oversized(1024, 'x');
     const auto retained = BSON("value" << std::string(1000, 'x'));
-    McvSketchBuilder builder(3, nullptr);
+    McvSketchBuilder builder(3, nullptr, kMaxCountersPerField);
     accumulateTuple(builder, BSON("a" << 1 << "b" << oversized << "c" << 2));
     accumulateTuple(builder, BSON("a" << 1 << "b" << retained.firstElement() << "c" << 2));
     assertSketches(builder.getStats(),
@@ -96,7 +98,7 @@ TEST(McvSketchBuilderTest, SkipsOversizedValuesWithoutShiftingOtherFields) {
 }
 
 TEST(McvSketchBuilderTest, CombinesNumericallyEqualValuesAcrossTypes) {
-    McvSketchBuilder builder(1, nullptr);
+    McvSketchBuilder builder(1, nullptr, kMaxCountersPerField);
     accumulateTuple(builder, BSON("a" << 7));
     accumulateTuple(builder, BSON("a" << 7LL));
     assertSketches(builder.getStats(), {{makeEntry(BSON("value" << 7), 2)}});
@@ -104,23 +106,34 @@ TEST(McvSketchBuilderTest, CombinesNumericallyEqualValuesAcrossTypes) {
 
 TEST(McvSketchBuilderTest, CombinesCollationEquivalentStrings) {
     const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
-    McvSketchBuilder builder(1, &collator);
+    McvSketchBuilder builder(1, &collator, kMaxCountersPerField);
     accumulateTuple(builder, BSON("a" << "ABC"));
     accumulateTuple(builder, BSON("a" << "abc"));
     assertSketches(builder.getStats(), {{makeEntry(BSON("value" << "ABC"), 2)}});
 }
 
 TEST(McvSketchBuilderTest, CapsCountersPerField) {
-    McvSketchBuilder builder(1, nullptr);
-    for (int i = 0; i < 101; ++i) {
+    McvSketchBuilder builder(1, nullptr, 3);
+    for (int i = 0; i < 4; ++i) {
         accumulateTuple(builder, BSON("a" << i));
     }
-    ASSERT_EQ(builder.getStats()[0].getEntries().size(), 100u);
+    ASSERT_EQ(builder.getStats()[0].getEntries().size(), 3u);
+}
+
+TEST(McvSketchBuilderTest, ZeroLimitProducesAnEmptySketchForEachField) {
+    McvSketchBuilder builder(2, nullptr, 0);
+    accumulateTuple(builder, BSON("a" << 1 << "b" << "value"));
+    assertSketches(builder.getStats(), {{}, {}});
+}
+
+TEST(McvSketchBuilderTest, ZeroLimitStillValidatesTupleSize) {
+    McvSketchBuilder builder(2, nullptr, 0);
+    ASSERT_TASSERT_CODE(accumulateTuple(builder, BSON("a" << 1)), 13794504);
 }
 
 TEST(McvSketchBuilderTest, MinimumSupportUsesAccumulatedValues) {
     // With 2000 accumulated values the minimum support is 2, so a value seen once is dropped.
-    McvSketchBuilder builder(1, nullptr);
+    McvSketchBuilder builder(1, nullptr, kMaxCountersPerField);
     accumulateTuple(builder, BSON("a" << 1));
     assertSketches(builder.getStats(), {{makeEntry(BSON("value" << 1))}});
     for (int i = 0; i < 2000; ++i) {
@@ -133,7 +146,7 @@ TEST(McvSketchBuilderTest, MismatchedTupleSizesLeaveExistingSketchesUnchanged) {
     for (const auto& tuple : {BSON("a" << 3), BSON("a" << 3 << "b" << 4 << "c" << 5)}) {
         SCOPED_TRACE(tuple);
 
-        McvSketchBuilder builder(2, nullptr);
+        McvSketchBuilder builder(2, nullptr, kMaxCountersPerField);
         accumulateTuple(builder, BSON("a" << 1 << "b" << 2));
 
         const auto before = toBSONs(builder.getStats());

@@ -487,6 +487,9 @@ TEST(MakeFieldStatsFromDocTest, TreatsAbsentMcvSketchAsEmpty) {
     ASSERT_OK(stats.getStatus());
     ASSERT_TRUE(stats.getValue().mcv.empty());
     ASSERT_EQ(stats.getValue().headDocsNum, 0U);
+    ASSERT_EQ(stats.getValue().ndv, 5.0);
+    ASSERT_EQ(stats.getValue().residualNdv(), 5.0);
+    ASSERT_EQ(stats.getValue().residualDocsNum(), 100.0);
 }
 
 // Returns a statistics document over 'fieldPaths' with one NDV sketch per value of 'ndvs'.

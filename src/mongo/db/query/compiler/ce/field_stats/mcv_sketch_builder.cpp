@@ -18,16 +18,17 @@
 namespace mongo::ce {
 namespace {
 
-constexpr size_t kMaxMcvCountersPerField = 100;
 // Bound retained memory and BSON output even when input values are large.
 constexpr int kMaxMcvValueSizeBytes = 1024;
 
 }  // namespace
 
-McvSketchBuilder::McvSketchBuilder(size_t numFields, const CollatorInterface* collator)
-    : _numAccumulated(numFields, 0) {
+McvSketchBuilder::McvSketchBuilder(size_t numFields,
+                                   const CollatorInterface* collator,
+                                   size_t maxCountersPerField)
+    : _maxCountersPerField(maxCountersPerField), _numAccumulated(numFields, 0) {
     for (size_t i = 0; i < numFields; ++i) {
-        _sketches.emplace_back(kMaxMcvCountersPerField, collator);
+        _sketches.emplace_back(_maxCountersPerField, collator);
     }
 }
 
@@ -35,6 +36,9 @@ void McvSketchBuilder::accumulate(std::span<const sbe::value::TagValueView> valu
     tassert(13794504,
             "MCV input must match the configured field count",
             values.size() == _sketches.size());
+    if (_maxCountersPerField == 0) {
+        return;
+    }
     for (size_t i = 0; i < _sketches.size(); ++i) {
         const auto value = values[i];
         if (sbe::value::isNullish(value.tag) ||

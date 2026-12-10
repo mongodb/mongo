@@ -302,15 +302,19 @@ auto scanCollectionForFieldStats(OperationContext* opCtx,
 
 std::pair<UUID, std::vector<BSONObj>> collectSingleFieldStatsDocuments(
     OperationContext* opCtx, const NamespaceString& nss, const std::vector<FieldPath>& paths) {
+    const auto maxMcvCountersPerField =
+        QueryKnobConfiguration::get(opCtx).getMaxMcvCountersPerField();
     auto makeBuilder = [&](const CollectionPtr& coll, const CollatorInterface* collator) {
         if (paths.empty()) {
             return ce::SingleFieldStatsBuilder(
                 getSingleFieldIndexPaths(coll),
                 coll->uuid(),
                 collator,
+                maxMcvCountersPerField,
                 QueryKnobConfiguration::get(opCtx).getAnalyzeMaxFieldPaths());
         }
-        return ce::SingleFieldStatsBuilder(paths, coll->uuid(), collator, 0);
+        return ce::SingleFieldStatsBuilder(
+            paths, coll->uuid(), collator, maxMcvCountersPerField, 0);
     };
     const auto [collUuid, stats] = scanCollectionForFieldStats(opCtx, nss, makeBuilder);
     std::vector<BSONObj> documents;
@@ -396,13 +400,23 @@ void persistFieldStatsDocuments(OperationContext* opCtx,
         nss.dbName(), NamespaceString::kStatsFieldStatsCollectionName);
 
     write_ops::UpdateCommandRequest request(statsNss);
+    size_t commandSize = write_ops::getUpdateHeaderSizeEstimate(request);
     std::vector<write_ops::UpdateOpEntry> entries;
     for (const auto& document : documents) {
         write_ops::UpdateOpEntry entry;
         entry.setQ(BSON("_id" << document["_id"]));
         entry.setU(write_ops::UpdateModification::parseFromClassicUpdate(document));
         entry.setUpsert(true);
+        commandSize +=
+            entry.toBSON().objsize() + write_ops::kWriteCommandBSONArrayPerElementOverheadBytes;
         entries.push_back(std::move(entry));
+    }
+    // MCVs are optional; omit them from the whole batch if it exceeds the BSON size limit.
+    if (commandSize > BSONObjMaxUserSize) {
+        for (size_t i = 0; i < documents.size(); ++i) {
+            entries[i].setU(write_ops::UpdateModification::parseFromClassicUpdate(
+                documents[i].removeField(ce::SingleFieldStatsDoc::kMcvSketchFieldName)));
+        }
     }
     request.setUpdates(std::move(entries));
     request.setOrdered(false);  // keep going if one entry fails; all errors are reported

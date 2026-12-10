@@ -16,12 +16,15 @@ namespace mongo::ce {
 
 /**
  * Computes independent per-field MCVs in tuple order, excluding null, undefined, and missing
- * values.
+ * values. Retains at most the configured number of counters per field; a zero limit produces
+ * one empty sketch per field.
  */
 class McvSketchBuilder {
 public:
     // A non-null collator must outlive the builder. nullptr selects binary comparison.
-    McvSketchBuilder(size_t numFields, const CollatorInterface* collator);
+    McvSketchBuilder(size_t numFields,
+                     const CollatorInterface* collator,
+                     size_t maxCountersPerField);
 
     /**
      * Values must follow the same field order on every call to match the corresponding sketches.
@@ -37,6 +40,8 @@ public:
     std::vector<McvSketch> getStats() const;
 
 private:
+    const size_t _maxCountersPerField;
+
     // Deque constructs nonmovable sketches in place without relocating existing elements.
     std::deque<stats::SpaceSavingSketch> _sketches;
 

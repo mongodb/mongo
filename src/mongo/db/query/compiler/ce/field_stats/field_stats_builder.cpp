@@ -67,9 +67,11 @@ std::vector<FieldPath> normalizeCompoundFieldStatsKeyPaths(std::vector<FieldPath
 SingleFieldStatsBuilder::SingleFieldStatsBuilder(const std::vector<FieldPath>& requiredFieldPaths,
                                                  const UUID& collectionUuid,
                                                  const CollatorInterface* collator,
+                                                 size_t maxMcvCountersPerField,
                                                  size_t maxFieldPaths)
     : _collectionUuid(collectionUuid),
       _collator(collator),
+      _maxMcvCountersPerField(maxMcvCountersPerField),
       _remainingAdditionalPaths(maxFieldPaths) {
     for (const auto& path : normalizeSingleFieldStatsKeyPaths(requiredFieldPaths)) {
         auto* node = _root.get();
@@ -85,7 +87,7 @@ SingleFieldStatsBuilder::SingleFieldStatsBuilder(const std::vector<FieldPath>& r
             }
             node = child;
         }
-        node->value->field = std::make_unique<FieldState>(_collator);
+        node->value->field = std::make_unique<FieldState>(_collator, _maxMcvCountersPerField);
     }
 }
 
@@ -150,7 +152,7 @@ void SingleFieldStatsBuilder::observeObject(PathNode& parent, const BSONObj& obj
         state.lastSeenDocument = _documentCount;
 
         if (!state.field && _remainingAdditionalPaths > 0) {
-            state.field = std::make_unique<FieldState>(_collator);
+            state.field = std::make_unique<FieldState>(_collator, _maxMcvCountersPerField);
             // Existing prefixes already counted toward the budget during construction.
             if (isNewPath) {
                 --_remainingAdditionalPaths;

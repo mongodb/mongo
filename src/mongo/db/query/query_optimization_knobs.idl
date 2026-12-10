@@ -1172,6 +1172,22 @@ server_parameters:
             query_knob:
                 wire_name: analyzeMaxFieldPaths
 
+    internalQueryMaxMcvCountersPerField:
+        description: >-
+            Maximum number of counters retained per field while building MCV statistics.
+            Zero disables MCV collection while preserving basic and NDV statistics.
+        set_at: [startup, runtime]
+        cpp_varname: internalQueryMaxMcvCountersPerField
+        cpp_vartype: Atomic<int>
+        default: 1000
+        validator:
+            gte: 0
+            lte: 10000
+        redact: false
+        annotations:
+            query_knob:
+                wire_name: maxMcvCountersPerField
+
     internalQueryNumWorksPerPlanForMPEstimation:
         description: >-
             Number of works per plan that the cost-based plan ranker choice should do to evaluate

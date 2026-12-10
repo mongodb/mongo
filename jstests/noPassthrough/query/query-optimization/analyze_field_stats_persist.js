@@ -259,6 +259,46 @@ describe("analyze field statistics", function () {
         ]);
     });
 
+    it("applies a positive MCV counter limit", function () {
+        // Repeat 8 so the retained entry passes heavy-hitter filtering.
+        assert.commandWorked(this.coll.insert([{a: 8}, {a: 8}]));
+        assert.commandWorked(
+            this.analyze(
+                {statType: "fieldStats", key: "a"},
+                {internalQueryMaxMcvCountersPerField: 1},
+            ),
+        );
+        assert.eq(
+            this.statsDocs()[0].mcvSketch.entries.map((entry) => entry.value),
+            [8],
+        );
+    });
+
+    it("omits MCVs from statistics writes over 16 MiB", function () {
+        assert.commandWorked(this.coll.deleteMany({}));
+        const paths = Array.from({length: 24}, (_, i) => `field${i}`);
+        // Each field has 1,000 distinct 900-byte values, repeated twice.
+        const documents = Array.from({length: 2000}, (_, i) =>
+            Object.fromEntries(paths.map((path) => [path, `${i % 1000}`.padEnd(900, "x")])),
+        );
+        assert.commandWorked(this.coll.insertMany(documents));
+
+        // A single field fits and retains its MCVs, but all fields together exceed 16 MiB.
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: paths[0]}));
+        const baseline = this.fieldStats.findOne();
+        assert.eq(baseline.mcvSketch.entries.length, 1000);
+        assert.gt(Object.bsonsize(baseline) * paths.length, 16 * 1024 * 1024);
+
+        assert.commandWorked(this.analyze({statType: "fieldStats", key: paths}));
+        const stats = this.statsDocs();
+        assert.eq(stats.length, paths.length);
+        for (const doc of stats) {
+            assert.eq(doc.mcvSketch, undefined);
+            assert.eq(doc.basicStatistics, baseline.basicStatistics);
+            assert.eq(doc.ndvSketch, baseline.ndvSketch);
+        }
+    });
+
     it("replaces the document when rerun and keys dotted paths separately", function () {
         assert.commandWorked(this.analyze({statType: "fieldStats", key: "a"}));
         const firstRun = this.statsDocs();

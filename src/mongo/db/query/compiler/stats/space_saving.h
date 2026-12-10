@@ -43,12 +43,6 @@ struct MCVEntry {
 };
 
 /**
- * Minimum number of counters a SpaceSavingSketch can hold; smaller arguments are
- * clamped up to this.
- */
-inline constexpr std::size_t kMinNumCounters = 10;
-
-/**
  * Estimates the top-k most frequent values in a stream of values with fixed memory,
  * using the paper's data structure in full: a hash table
  * for O(1) membership plus an intrusive doubly linked list of count buckets (front = minimum
@@ -64,8 +58,7 @@ inline constexpr std::size_t kMinNumCounters = 10;
 class SpaceSavingSketch {
 public:
     /**
-     * Creates a sketch holding at most 'k' counters. Values of 'k' below kMinNumCounters
-     * are clamped up to it, so the sketch always holds at least kMinNumCounters counters.
+     * Creates a sketch holding at most 'k' counters.
      *
      * If 'collator' is non-null, strings are compared and hashed under it, so values that are
      * equal under the collation share one counter. The reported value is then an arbitrary
@@ -184,10 +177,9 @@ private:
 struct MostCommonValues {
     /**
      * Given an array of values (treated as a stream in array order), compute the top-k most
-     * frequent values with the Space-Saving algorithm. Values of 'k' below kMinNumCounters are
-     * clamped up to it. If k is at least the number of distinct values, all values are returned
-     * with exact counts. If 'collator' is non-null, values are compared under it (see
-     * SpaceSavingSketch).
+     * frequent values with the Space-Saving algorithm. If k is at least the number of distinct
+     * values, all values are returned with exact counts. If 'collator' is non-null, values are
+     * compared under it (see SpaceSavingSketch).
      */
     static MostCommonValues make(const std::vector<SBEValue>& values,
                                  size_t k,

@@ -20,7 +20,7 @@ std::string MCVEntry::toString() const {
 }
 
 SpaceSavingSketch::SpaceSavingSketch(size_t k, const CollatorInterface* collator)
-    : _k(std::max(k, kMinNumCounters)),
+    : _k(k),
       _collator(collator),
       _table(0, sbe::value::ValueHash(collator), sbe::value::ValueEq(collator)) {
     _counters.reserve(_k);
@@ -55,6 +55,10 @@ void SpaceSavingSketch::_removeFromBucket(Element* element) {
 }
 
 void SpaceSavingSketch::increment(const SBEValue& value) {
+    if (_k == 0) {
+        return;
+    }
+
     const auto it = _table.find(value.get());
     if (it != _table.end()) {
         // Monitored value: move its counter from bucket with estimate 'c' to bucket with 'c + 1'.

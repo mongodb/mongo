@@ -152,7 +152,7 @@ TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsReturnsPersistedStats) {
 TEST_F(StatsCatalogFieldStatsTest, SingleFieldStatsCacheSeparatesCollations) {
     persistSingle("a", 2);
     const CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
-    SingleFieldStatsBuilder builder({"a"}, _uuid, &collator);
+    SingleFieldStatsBuilder builder({"a"}, _uuid, &collator, 1000);
     builder.accumulate(BSON("a" << "value"));
     insertStatsDoc(builder.getStats().front().toBSON());
 

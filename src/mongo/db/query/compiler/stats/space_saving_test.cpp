@@ -20,6 +20,8 @@
 namespace mongo::stats {
 namespace {
 
+constexpr size_t kNumCounters = 10;
+
 // The sketch threads raw pointers through its pool vectors, so moving it would leave the
 // moved-from sketch pointing into pools the destination owns. Moving must stay deleted.
 static_assert(!std::is_move_constructible_v<SpaceSavingSketch>);
@@ -61,10 +63,8 @@ size_t trueFreqOf(const std::vector<std::pair<SBEValue, size_t>>& freqs, const S
 }
 
 TEST(SpaceSavingTest, TopKSmallKnownInput) {
-    // 11 distinct values with k = kMinNumCounters forces one eviction. Values 1 and 2 are
-    // monitored with counts 2 and 3; when the 11th distinct value arrives, the minimum-count
-    // bucket's back element (value 3) is reused with estimate 2 (evicted count 1 plus 1) and
-    // error 1.
+    // 11 distinct values force one eviction. Values 1 and 2 are
+    // monitored with counts 2 and 3.
     std::vector<SBEValue> input = {intValue(1),
                                    intValue(1),
                                    intValue(2),
@@ -79,8 +79,8 @@ TEST(SpaceSavingTest, TopKSmallKnownInput) {
                                    intValue(9),
                                    intValue(10),
                                    intValue(11)};
-    const auto result = MostCommonValues::make(input, kMinNumCounters);
-    ASSERT_EQ(result._entries.size(), kMinNumCounters);
+    const auto result = MostCommonValues::make(input, kNumCounters);
+    ASSERT_EQ(result._entries.size(), kNumCounters);
 
     ASSERT_EQ(result._entries[0].value, intValue(2));
     ASSERT_EQ(result._entries[0].estFreq, 3);
@@ -103,7 +103,7 @@ TEST(SpaceSavingTest, KGreaterThanDistinctCountReturnsAllValuesExactly) {
     std::vector<SBEValue> input = {
         intValue(1), intValue(1), intValue(2), intValue(3), intValue(3), intValue(3), intValue(3)};
     const auto freqs = trueFrequencies(input);
-    const auto result = MostCommonValues::make(input, kMinNumCounters);
+    const auto result = MostCommonValues::make(input, kNumCounters);
     ASSERT_EQ(result._entries.size(), freqs.size());
     for (const auto& entry : result._entries) {
         ASSERT_EQ(entry.estFreq, trueFreqOf(freqs, entry.value));
@@ -112,19 +112,15 @@ TEST(SpaceSavingTest, KGreaterThanDistinctCountReturnsAllValuesExactly) {
 }
 
 TEST(SpaceSavingTest, PaperExampleEvictionErrorTerm) {
-    // Stream: values 1..kMinNumCounters each 3 times, then an 11th value once, with
-    // k = kMinNumCounters. All counters reach count 3; when the 11th value arrives, the
-    // minimum-count bucket's back element is the least recently updated counter (value 1), which is
-    // reused with estimate 4 and error 3.
     std::vector<SBEValue> input;
-    for (int32_t i = 1; i <= static_cast<int32_t>(kMinNumCounters); ++i) {
+    for (int32_t i = 1; i <= static_cast<int32_t>(kNumCounters); ++i) {
         input.insert(input.end(), 3, intValue(i));
     }
-    input.push_back(intValue(kMinNumCounters + 1));
-    const auto result = MostCommonValues::make(input, kMinNumCounters);
-    ASSERT_EQ(result._entries.size(), kMinNumCounters);
+    input.push_back(intValue(kNumCounters + 1));
+    const auto result = MostCommonValues::make(input, kNumCounters);
+    ASSERT_EQ(result._entries.size(), kNumCounters);
 
-    ASSERT_EQ(result._entries[0].value, intValue(kMinNumCounters + 1));
+    ASSERT_EQ(result._entries[0].value, intValue(kNumCounters + 1));
     ASSERT_EQ(result._entries[0].estFreq, 4);
     ASSERT_EQ(result._entries[0].err, 3);
     size_t cumulativeFreq = result._entries[0].estFreq;
@@ -184,18 +180,36 @@ TEST(SpaceSavingTest, MixedTypes) {
     }
 }
 
-TEST(SpaceSavingTest, SmallKIsClampedToMinimum) {
-    // A 'k' below kMinNumCounters is clamped up to it, so 30 distinct values fill exactly
-    // kMinNumCounters counters.
-    std::vector<SBEValue> input;
-    for (int32_t i = 0; i < 30; ++i) {
-        input.push_back(intValue(i));
+TEST(SpaceSavingTest, ZeroCapacityRetainsNoValues) {
+    SpaceSavingSketch sketch(0, nullptr);
+    sketch.increment(stringValue("value"));
+    ASSERT_TRUE(sketch.getTopK().empty());
+}
+
+TEST(SpaceSavingTest, SmallCapacitiesAreHonoredExactly) {
+    for (const int32_t k : {1, 9}) {
+        SCOPED_TRACE(k);
+        SpaceSavingSketch sketch(k, nullptr);
+        for (int32_t i = 0; i <= k; ++i) {
+            sketch.increment(intValue(i));
+        }
+        ASSERT_EQ(sketch.getTopK().size(), static_cast<size_t>(k));
     }
+}
+
+TEST(SpaceSavingTest, SingleCounterEvictionPreservesFrequencyBounds) {
+    const std::vector<SBEValue> input = {intValue(1), intValue(1), intValue(2), intValue(2)};
     SpaceSavingSketch sketch(1, nullptr);
     for (const auto& value : input) {
         sketch.increment(value);
     }
-    ASSERT_EQ(sketch.numCounters(), kMinNumCounters);
+    const auto entries = sketch.getTopK();
+    ASSERT_EQ(entries.size(), 1u);
+    const auto& entry = entries.front();
+    const auto freq = trueFreqOf(trueFrequencies(input), entry.value);
+    ASSERT_GT(freq, 0u);
+    ASSERT_LTE(entry.estFreq - entry.err, freq);
+    ASSERT_GTE(entry.estFreq, freq);
 }
 
 TEST(SpaceSavingTest, EmptyInput) {
@@ -214,7 +228,7 @@ TEST(SpaceSavingTest, ZipfianStreamErrorTermInvariant) {
     std::mt19937_64 gen(42);
     std::shuffle(input.begin(), input.end(), gen);
 
-    const size_t k = kMinNumCounters;
+    const size_t k = kNumCounters;
     const auto freqs = trueFrequencies(input);
     const auto result = MostCommonValues::make(input, k);
     ASSERT_EQ(result._entries.size(), k);
@@ -251,8 +265,8 @@ TEST(SpaceSavingTest, EvictionWithHeapAllocatedTypes) {
     input.push_back(SBEValue{sbe::value::makeCopyObjectId(bytes)});
     input.push_back(decimal);
 
-    const auto result = MostCommonValues::make(input, kMinNumCounters);
-    ASSERT_EQ(result._entries.size(), kMinNumCounters);
+    const auto result = MostCommonValues::make(input, kNumCounters);
+    ASSERT_EQ(result._entries.size(), kNumCounters);
 
     // The re-appeared decimal took over the evicted 'a'-string's counter.
     ASSERT_EQ(result._entries[0].value, decimalValue("1.5"));
@@ -283,7 +297,7 @@ TEST(SpaceSavingTest, ToStringVariousTypes) {
         SBEValue{sbe::value::TypeTags::Date, sbe::value::bitcastFrom<int64_t>(1000)},
         SBEValue{sbe::value::TypeTags::MinKey, 0},
         SBEValue{sbe::value::TypeTags::NumberDouble, sbe::value::bitcastFrom<double>(2.5)}};
-    const auto result = MostCommonValues::make(input, kMinNumCounters);
+    const auto result = MostCommonValues::make(input, kNumCounters);
     ASSERT_EQ(result._entries.size(), 3);
     const auto str = result.toString();
     ASSERT_NE(str.find("1000"), std::string::npos);
@@ -399,7 +413,7 @@ TEST(SpaceSavingTest, FilterHeavyHittersScansPastRemovedEntries) {
 
 TEST(SpaceSavingTest, CollatorMergesEquivalentStrings) {
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
-    SpaceSavingSketch sketch(kMinNumCounters, &collator);
+    SpaceSavingSketch sketch(kNumCounters, &collator);
     for (const char* s : {"a", "A", "a", "B"}) {
         sketch.increment(stringValue(s));
     }
@@ -411,7 +425,7 @@ TEST(SpaceSavingTest, CollatorMergesEquivalentStrings) {
 }
 
 TEST(SpaceSavingTest, WithoutCollatorCaseDiffers) {
-    SpaceSavingSketch sketch(kMinNumCounters, nullptr);
+    SpaceSavingSketch sketch(kNumCounters, nullptr);
     for (const char* s : {"a", "A", "a", "B"}) {
         sketch.increment(stringValue(s));
     }
@@ -421,26 +435,23 @@ TEST(SpaceSavingTest, WithoutCollatorCaseDiffers) {
 TEST(SpaceSavingTest, CollatorAlwaysEqualCollapsesToOneCounter) {
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kAlwaysEqual);
     const auto result = MostCommonValues::make(
-        {stringValue("x"), stringValue("y"), stringValue("z")}, kMinNumCounters, &collator);
+        {stringValue("x"), stringValue("y"), stringValue("z")}, kNumCounters, &collator);
     ASSERT_EQ(result._entries.size(), 1u);
     ASSERT_EQ(result._entries[0].estFreq, 3u);
 }
 
 TEST(SpaceSavingTest, CollatorEvictionKeepsErrorBound) {
-    // Each of the first kMinNumCounters counters is hit twice (lower and upper case); an extra
-    // distinct string then forces an eviction.
     CollatorInterfaceMock collator(CollatorInterfaceMock::MockType::kToLowerString);
-    SpaceSavingSketch sketch(kMinNumCounters, &collator);
-    for (size_t i = 0; i < kMinNumCounters; ++i) {
+    SpaceSavingSketch sketch(kNumCounters, &collator);
+    for (size_t i = 0; i < kNumCounters; ++i) {
         const std::string lower(1, static_cast<char>('a' + i));
         const std::string upper(1, static_cast<char>('A' + i));
         sketch.increment(stringValue(lower.c_str()));
         sketch.increment(stringValue(upper.c_str()));
     }
     sketch.increment(stringValue("zz"));
-    ASSERT_EQ(sketch.numCounters(), kMinNumCounters);
     const auto top = sketch.getTopK();
-    ASSERT_EQ(top.size(), kMinNumCounters);
+    ASSERT_EQ(top.size(), kNumCounters);
     for (const auto& entry : top) {
         const auto [tag, val] = entry.value.get();
         const auto str = sbe::value::getStringView(tag, val);

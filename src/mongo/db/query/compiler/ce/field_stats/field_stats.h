@@ -177,8 +177,8 @@ struct CompoundFieldStats {
 /**
  * Converts a single-field statistics document into SingleFieldStats.
  *
- * Returns an error for a document without exactly one NDV and one MCV sketch, an MCV entry whose
- * err exceeds its estFreq, duplicate MCV values, or statistics that fail
+ * An absent MCV sketch is treated as empty. Returns an error for a document without an NDV sketch,
+ * an MCV entry whose err exceeds its estFreq, duplicate MCV values, or statistics that fail
  * SingleFieldStats::validate().
  */
 StatusWith<SingleFieldStats> makeSingleFieldStatsFromDoc(const SingleFieldStatsDoc& doc);
