@@ -19,6 +19,7 @@ struct DonorTransitionFacts {
     bool allRecipientsDoneApplying = false;
     bool changeStreamsMonitorStarted = false;
     bool critSecWasAcquired = false;
+    bool registeredAsDonor = false;
     bool inDonatingOplogEntries = false;   // Post only.
     bool inBlockingWritesOrError = false;  // Post only.
     boost::optional<bool> critSecHeld;     // Unset if not read.

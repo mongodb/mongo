@@ -14,6 +14,7 @@
 #include "mongo/db/global_catalog/ddl/sharding_recovery_service.h"
 #include "mongo/db/global_catalog/sharding_catalog_client.h"
 #include "mongo/db/op_observer/op_observer.h"
+#include "mongo/db/op_observer/op_observer_noop.h"
 #include "mongo/db/op_observer/op_observer_registry.h"
 #include "mongo/db/persistent_task_store.h"
 #include "mongo/db/query/find_command.h"
@@ -22,14 +23,17 @@
 #include "mongo/db/repl/primary_only_service_test_fixture.h"
 #include "mongo/db/repl/storage_interface.h"
 #include "mongo/db/repl/storage_interface_mock.h"
+#include "mongo/db/s/resharding/local_resharding_operations_registry.h"
 #include "mongo/db/s/resharding/resharding_change_event_o2_field_gen.h"
 #include "mongo/db/s/resharding/resharding_data_copy_util.h"
+#include "mongo/db/s/resharding/resharding_op_observer.h"
 #include "mongo/db/s/resharding/resharding_service_test_helpers.h"
 #include "mongo/db/s/resharding/resharding_test_util.h"
 #include "mongo/db/s/resharding/resharding_util.h"
 #include "mongo/db/service_context.h"
 #include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
 #include "mongo/db/shard_role/shard_catalog/collection_options.h"
+#include "mongo/db/shard_role/transaction_resources.h"
 #include "mongo/idl/idl_parser.h"
 #include "mongo/logv2/log.h"
 #include "mongo/stdx/thread.h"
@@ -39,6 +43,7 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/clock_source.h"
+#include "mongo/util/concurrency/notification.h"
 #include "mongo/util/duration.h"
 #include "mongo/util/fail_point.h"
 #include "mongo/util/scopeguard.h"
@@ -47,6 +52,7 @@
 
 #include <functional>
 #include <initializer_list>
+#include <mutex>
 #include <ostream>
 #include <string>
 #include <utility>
@@ -175,6 +181,48 @@ private:
     std::shared_ptr<ExternalStateForTestImpl> _impl;
 };
 
+// Once armed with 'nss', blocks the next thread that drops it after the drop commits, until
+// 'resume' is set. Registered at setUp because observers cannot be added while others run.
+class PauseAfterDropOpObserver : public OpObserverNoop {
+public:
+    NamespaceFilters getNamespaceFilters() const override {
+        return {NamespaceFilter::kNone, NamespaceFilter::kNone};
+    }
+
+    void arm(const NamespaceString& nss) {
+        std::lock_guard lk(_mutex);
+        _nss = nss;
+    }
+
+    repl::OpTime onDropCollection(OperationContext* opCtx,
+                                  const NamespaceString& collectionName,
+                                  const UUID& uuid,
+                                  std::uint64_t numRecords,
+                                  bool markFromMigrate,
+                                  bool isTimeseries) override {
+        {
+            std::lock_guard lk(_mutex);
+            if (!_nss || *_nss != collectionName) {
+                return {};
+            }
+            _nss.reset();
+        }
+        shard_role_details::getRecoveryUnit(opCtx)->onCommit(
+            [this](OperationContext*, boost::optional<Timestamp>) {
+                paused.set();
+                resume.get();
+            });
+        return {};
+    }
+
+    Notification<void> paused;
+    Notification<void> resume;
+
+private:
+    std::mutex _mutex;
+    boost::optional<NamespaceString> _nss;
+};
+
 struct TestOptions {
     bool isAlsoRecipient;
     bool performVerification = true;
@@ -238,6 +286,8 @@ public:
         auto storageMock = std::make_unique<repl::StorageInterfaceMock>();
         repl::StorageInterface::set(serviceContext, std::move(storageMock));
 
+        // Maintains LocalReshardingOperationsRegistry from the donor document writes.
+        _opObserverRegistry->addObserver(std::make_unique<ReshardingOpObserver>());
         _controller = std::make_shared<DonorStateTransitionController>();
         _opObserverRegistry->addObserver(std::make_unique<OpObserverForTest>(
             _controller,
@@ -245,6 +295,9 @@ public:
             [](const ReshardingDonorDocument& donorDoc) {
                 return donorDoc.getMutableState().getState();
             }));
+        auto pauseAfterDrop = std::make_unique<PauseAfterDropOpObserver>();
+        _pauseAfterDrop = pauseAfterDrop.get();
+        _opObserverRegistry->addObserver(std::move(pauseAfterDrop));
     }
 
     DonorStateTransitionController* controller() {
@@ -480,6 +533,42 @@ public:
         checkStateDocumentRemoved(opCtx.get());
     }
 
+    // Steps down while the donor is paused after its last write before the kDone pre-check, then
+    // lets it validate against a registry that 'makeRegistryStale' changed as secondary oplog
+    // application would.
+    void runSteppedDownDonorWithStaleRegistryTest(
+        std::function<void(const ReshardingDonorDocument&)> makeRegistryStale) {
+        auto doc = makeStateDocument({.isAlsoRecipient = false, .performVerification = false});
+        auto opCtx = makeOperationContext();
+        createSourceCollection(opCtx.get(), doc);
+        DonorStateMachine::insertStateDocument(opCtx.get(), doc);
+        auto donor = DonorStateMachine::getOrCreate(opCtx.get(), _service, doc.toBSON());
+
+        notifyToStartChangeStreamsMonitor(opCtx.get(), *donor, doc);
+        notifyRecipientsDoneCloning(opCtx.get(), *donor);
+        notifyToStartBlockingWrites(opCtx.get(), *donor);
+        awaitChangeStreamsMonitorCompleted(opCtx.get(), *donor, doc);
+        ASSERT_OK(donor->awaitInBlockingWritesOrError().getNoThrow());
+
+        unittest::TassertGuard tassertGuard(0);
+        // Dropping the source collection is the donor's last write before entering kDone.
+        _pauseAfterDrop->arm(doc.getCommonReshardingMetadata().getSourceNss());
+        {
+            // A failure here must not leave the donor blocked holding locks.
+            ON_BLOCK_EXIT([&] { _pauseAfterDrop->resume.set(); });
+            notifyReshardingCommitting(opCtx.get(), *donor, doc);
+            _pauseAfterDrop->paused.get();
+            stepDown();
+            makeRegistryStale(doc);
+        }
+
+        ASSERT_EQ(donor->getCompletionFuture().getNoThrow(),
+                  ErrorCodes::InterruptedDueToReplStateChange);
+        // The completion future resolves on cancellation; joining the executor waits for the
+        // in-flight kDone attempt to finish inside the guard.
+        shutdown();
+    }
+
 private:
     void _advanceDonorToState(OperationContext* opCtx,
                               DonorStateMachine& donor,
@@ -500,6 +589,7 @@ private:
 
     std::shared_ptr<DonorStateTransitionController> _controller;
     std::shared_ptr<ExternalStateForTestImpl> _externalStateImpl;
+    PauseAfterDropOpObserver* _pauseAfterDrop = nullptr;  // Owned by _opObserverRegistry.
 
     // The number of writes after the clone timestamp.
     const int64_t _numInserts = 5;
@@ -698,6 +788,53 @@ TEST_F(ReshardingDonorServiceTest, FailedErrorPostValidationStillRecordsAbortRea
                                   // earlier would interrupt that read and skip the validation.
                                   failpoint.wait(opCtx, 1);
                               });
+}
+
+TEST_F(ReshardingDonorServiceTest, MissingRegistryEntryFailsDoneValidation) {
+    auto doc = makeStateDocument({.isAlsoRecipient = false, .performVerification = false});
+    auto opCtx = makeOperationContext();
+    createSourceCollection(opCtx.get(), doc);
+    DonorStateMachine::insertStateDocument(opCtx.get(), doc);
+    auto donor = DonorStateMachine::getOrCreate(opCtx.get(), _service, doc.toBSON());
+
+    notifyToStartChangeStreamsMonitor(opCtx.get(), *donor, doc);
+    notifyRecipientsDoneCloning(opCtx.get(), *donor);
+    notifyToStartBlockingWrites(opCtx.get(), *donor);
+    awaitChangeStreamsMonitorCompleted(opCtx.get(), *donor, doc);
+    // Critical section acquisition precedes the blocking-writes transition.
+    ASSERT_OK(donor->awaitInBlockingWritesOrError().getNoThrow());
+
+    // The blocking-writes post check may still be running; it has no registry rule.
+    LocalReshardingOperationsRegistry::get().unregisterOperation(
+        LocalReshardingOperationsRegistry::Role::kDonor, doc.getCommonReshardingMetadata());
+    unittest::TassertGuard tassertGuard(1);
+
+    notifyReshardingCommitting(opCtx.get(), *donor, doc);
+
+    ASSERT_OK(donor->getCompletionFuture().getNoThrow());
+    checkStateDocumentRemoved(opCtx.get());
+}
+
+TEST_F(ReshardingDonorServiceTest, SteppedDownDonorIgnoresRegistryEntryRemovedByNewPrimary) {
+    runSteppedDownDonorWithStaleRegistryTest([](const ReshardingDonorDocument& doc) {
+        LocalReshardingOperationsRegistry::get().unregisterOperation(
+            LocalReshardingOperationsRegistry::Role::kDonor, doc.getCommonReshardingMetadata());
+    });
+}
+
+TEST_F(ReshardingDonorServiceTest, SteppedDownDonorIgnoresAmbiguousRegistryNamespace) {
+    auto& registry = LocalReshardingOperationsRegistry::get();
+    boost::optional<CommonReshardingMetadata> other;
+    ON_BLOCK_EXIT([&] {
+        if (other) {
+            registry.unregisterOperation(LocalReshardingOperationsRegistry::Role::kDonor, *other);
+        }
+    });
+    runSteppedDownDonorWithStaleRegistryTest([&](const ReshardingDonorDocument& doc) {
+        other = doc.getCommonReshardingMetadata();
+        other->setReshardingUUID(UUID::gen());
+        registry.registerOperation(LocalReshardingOperationsRegistry::Role::kDonor, *other);
+    });
 }
 
 TEST_F(ReshardingDonorServiceTest, WritesNoOpOplogEntryOnReshardingBegin) {

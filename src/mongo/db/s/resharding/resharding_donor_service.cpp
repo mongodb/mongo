@@ -29,6 +29,7 @@
 #include "mongo/db/repl/wait_for_majority_service.h"
 #include "mongo/db/router_role/routing_cache/catalog_cache.h"
 #include "mongo/db/s/resharding/coordinator_document_gen.h"
+#include "mongo/db/s/resharding/local_resharding_operations_registry.h"
 #include "mongo/db/s/resharding/resharding_data_copy_util.h"
 #include "mongo/db/s/resharding/resharding_donor_recipient_common.h"
 #include "mongo/db/s/resharding/resharding_donor_transition_validation.h"
@@ -1323,6 +1324,10 @@ DonorTransitionFacts ReshardingDonorService::DonorStateMachine::_gatherTransitio
             isReadyAndSuccessful(_promises.getInBlockingWritesOrErrorFuture());
     }
 
+    const auto donor =
+        LocalReshardingOperationsRegistry::get().getDonorMetadata(_metadata.getSourceNss());
+    facts.registeredAsDonor = donor && donor->getReshardingUUID() == _metadata.getReshardingUUID();
+
     if (readCritSec) {
         facts.critSecHeld = ShardingRecoveryService::get(opCtx)->isCriticalSectionHeld(
             opCtx, _metadata.getSourceNss(), _critSecReason);
@@ -1339,6 +1344,13 @@ void ReshardingDonorService::DonorStateMachine::_validatePreTransition(
         {.before = before,
          .proposed = proposed,
          .facts = _gatherTransitionFacts(opCtx, canEnterErrorFlow /* readCritSec */)});
+    if (!result.status.isOK()) {
+        // Once this node steps down, oplog application can change the facts read above. The no-op
+        // write fails if this node is no longer primary, so the retry loop handles a stepdown
+        // instead of a false violation being reported.
+        resharding::doNoopWrite(
+            opCtx, "Resharding donor transition validation no-op", _metadata.getSourceNss());
+    }
     // Throwing while entering kError or kDone would prevent the donor from releasing the critical
     // section or recording its abort reason, so only fail the tripwire there.
     if (canEnterErrorFlow) {
@@ -1388,8 +1400,8 @@ void ReshardingDonorService::DonorStateMachine::_validatePostTransition(
         facts = _gatherTransitionFacts(opCtx, readCritSec);
     } catch (const DBException& ex) {
         LOGV2_WARNING(13798301,
-                      "Skipping donor post-transition validation because the critical section "
-                      "could not be read",
+                      "Skipping donor post-transition validation because runtime facts could not "
+                      "be read",
                       "reshardingUUID"_attr = _metadata.getReshardingUUID(),
                       "error"_attr = redact(ex.toStatus()));
         return;

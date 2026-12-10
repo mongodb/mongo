@@ -128,6 +128,14 @@ const DonorPreConstraint kAllRecipientsDoneApplying{
         return transitionViolation("recipients have not all reported done applying");
     }};
 
+const DonorPreConstraint kRegisteredAsDonor{
+    "registeredAsDonor", [](const DonorPreTransitionInput& in) -> Status {
+        if (in.facts.registeredAsDonor) {
+            return Status::OK();
+        }
+        return transitionViolation("operation is not registered as a donor");
+    }};
+
 const DonorPostConstraint kDurableMatchesProposed{
     "durableMatchesProposed", [](const DonorPostTransitionInput& in) -> Status {
         return checkBsonMatches("durable", in.durable.toBSON(), in.proposed.toBSON());
@@ -143,6 +151,7 @@ ConstraintResult validateEnteringDonatingInitialData(const DonorPreTransitionInp
         .require(kHasValidCloneStats)
         .require(kNoAbortReason)
         .require(kCritSecNotHeldBeforeBlockingWrites)
+        .require(kRegisteredAsDonor)
         .result();
 }
 
@@ -153,6 +162,7 @@ ConstraintResult validateEnteringDonatingOplogEntries(const DonorPreTransitionIn
         .require(kAllRecipientsDoneCloning)
         .require(kChangeStreamsMonitorStartedIfVerifying)
         .require(kCritSecNotHeldBeforeBlockingWrites)
+        .require(kRegisteredAsDonor)
         .result();
 }
 
@@ -162,6 +172,7 @@ ConstraintResult validateEnteringPreparingToBlockWrites(const DonorPreTransition
         .require(kNoAbortReason)
         .require(kAllRecipientsDoneApplying)
         .require(kCritSecNotHeldBeforeBlockingWrites)
+        .require(kRegisteredAsDonor)
         .result();
 }
 
@@ -170,6 +181,7 @@ ConstraintResult validateEnteringBlockingWrites(const DonorPreTransitionInput& i
         .require(kCloneDetailsUnchanged)
         .require(kNoAbortReason)
         .require(kCritSecBlocksWrites)
+        .require(kRegisteredAsDonor)
         .result();
 }
 
@@ -178,6 +190,7 @@ ConstraintResult validateEnteringError(const DonorPreTransitionInput& in) {
         .require(kHasAbortReason)
         .require(kExistingAbortReasonUnchanged)
         .require(kCloneDetailsUnchanged)
+        .require(kRegisteredAsDonor)
         .result();
 }
 
@@ -185,6 +198,7 @@ ConstraintResult validateEnteringDone(const DonorPreTransitionInput& in) {
     return preCheck(in)
         .require(kCloneDetailsUnchanged)
         .require(kExistingAbortReasonUnchanged)
+        .require(kRegisteredAsDonor)
         .result();
 }
 
@@ -260,6 +274,21 @@ ConstraintResult validatePostError(const DonorPostTransitionInput& in) {
         .result();
 }
 
+const DonorPostConstraint kUnregisteredAsDonorOnDone{
+    "unregisteredAsDonorOnDone", [](const DonorPostTransitionInput& in) -> Status {
+        if (!in.facts.registeredAsDonor) {
+            return Status::OK();
+        }
+        return transitionViolation("operation is still registered as a donor");
+    }};
+
+ConstraintResult validatePostDone(const DonorPostTransitionInput& in) {
+    return postCheck(in)
+        .require(kDurableMatchesProposed)
+        .require(kUnregisteredAsDonorOnDone)
+        .result();
+}
+
 using DonorTransitionEdge = std::pair<DonorStateEnum, DonorStateEnum>;
 using DonorPreTransitionValidator = ConstraintResult (*)(const DonorPreTransitionInput&);
 using DonorPostTransitionValidator = ConstraintResult (*)(const DonorPostTransitionInput&);
@@ -285,12 +314,12 @@ const std::map<DonorTransitionEdge, DonorTransitionValidators>& donorTransitionV
         {{kDonatingOplogEntries, kError}, {&validateEnteringError, &validatePostError}},
         {{kPreparingToBlockWrites, kError}, {&validateEnteringError, &validatePostError}},
         // kDone edges.
-        {{kPreparingToDonate, kDone}, {&validateEnteringDone}},
-        {{kDonatingInitialData, kDone}, {&validateEnteringDone}},
-        {{kDonatingOplogEntries, kDone}, {&validateEnteringDone}},
-        {{kPreparingToBlockWrites, kDone}, {&validateEnteringDone}},
-        {{kError, kDone}, {&validateEnteringDone}},
-        {{kBlockingWrites, kDone}, {&validateEnteringDone}},
+        {{kPreparingToDonate, kDone}, {&validateEnteringDone, &validatePostDone}},
+        {{kDonatingInitialData, kDone}, {&validateEnteringDone, &validatePostDone}},
+        {{kDonatingOplogEntries, kDone}, {&validateEnteringDone, &validatePostDone}},
+        {{kPreparingToBlockWrites, kDone}, {&validateEnteringDone, &validatePostDone}},
+        {{kError, kDone}, {&validateEnteringDone, &validatePostDone}},
+        {{kBlockingWrites, kDone}, {&validateEnteringDone, &validatePostDone}},
     };
     return *validators;
 }

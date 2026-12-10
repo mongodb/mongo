@@ -60,7 +60,8 @@ DonorShardContext withState(DonorShardContext ctx, DonorStateEnum state) {
 
 // The fewest runtime facts that satisfy the pre and post checks for entering 'destination'.
 DonorTransitionFacts factsFor(DonorStateEnum destination) {
-    DonorTransitionFacts facts{.performVerification = true, .critSecHeld = false};
+    DonorTransitionFacts facts{
+        .performVerification = true, .registeredAsDonor = true, .critSecHeld = false};
     switch (destination) {
         case kBlockingWrites:
             facts.critSecWasAcquired = true;
@@ -80,6 +81,15 @@ DonorTransitionFacts factsFor(DonorStateEnum destination) {
             break;
         default:
             break;
+    }
+    return facts;
+}
+
+// Post-transition facts. The kDone write unregisters the donor.
+DonorTransitionFacts postFactsFor(DonorStateEnum destination) {
+    auto facts = factsFor(destination);
+    if (destination == kDone) {
+        facts.registeredAsDonor = false;
     }
     return facts;
 }
@@ -105,7 +115,7 @@ ConstraintResult validateInstalled(const DonorShardContext& before,
 ConstraintResult validateInstalled(const DonorShardContext& before,
                                    const DonorShardContext& proposed,
                                    const DonorShardContext& durable) {
-    return validateInstalled(before, proposed, durable, factsFor(proposed.getState()));
+    return validateInstalled(before, proposed, durable, postFactsFor(proposed.getState()));
 }
 
 ConstraintResult validateInstalled(const DonorShardContext& before,
@@ -404,10 +414,47 @@ TEST(ReshardingDonorTransitionValidationTest, PostErrorRequiresBlockingWritesOrE
     }
 }
 
-TEST(ReshardingDonorTransitionValidationTest, PostDoneHasNoRuntimeRequirement) {
-    ASSERT_OK(
-        validateInstalled(progressing(kBlockingWrites), progressing(kDone), DonorTransitionFacts{})
-            .status);
+TEST(ReshardingDonorTransitionValidationTest, EveryEdgeRequiresDonorRegistration) {
+    const std::vector<std::pair<DonorShardContext, DonorShardContext>> edges{
+        // Forward edges.
+        {makeContext(kPreparingToDonate), progressing(kDonatingInitialData)},
+        {progressing(kDonatingInitialData), progressing(kDonatingOplogEntries)},
+        {progressing(kDonatingOplogEntries), progressing(kPreparingToBlockWrites)},
+        {progressing(kPreparingToBlockWrites), progressing(kBlockingWrites)},
+        // kError edges.
+        {makeContext(kPreparingToDonate), makeContext(kError, false, true)},
+        {progressing(kDonatingInitialData), aborted(kError)},
+        {progressing(kDonatingOplogEntries), aborted(kError)},
+        {progressing(kPreparingToBlockWrites), aborted(kError)},
+        // kDone edges.
+        {makeContext(kPreparingToDonate), makeContext(kDone)},
+        {progressing(kDonatingInitialData), withState(progressing(kDonatingInitialData), kDone)},
+        {progressing(kDonatingOplogEntries), withState(progressing(kDonatingOplogEntries), kDone)},
+        {progressing(kPreparingToBlockWrites),
+         withState(progressing(kPreparingToBlockWrites), kDone)},
+        {progressing(kBlockingWrites), withState(progressing(kBlockingWrites), kDone)},
+        {aborted(kError), withState(aborted(kError), kDone)},
+    };
+    for (const auto& [before, after] : edges) {
+        auto facts = factsFor(after.getState());
+        facts.registeredAsDonor = false;
+        const auto result = validate(before, after, facts);
+        assertViolated({"registeredAsDonor"}, result);
+        ASSERT_STRING_CONTAINS(result.status.reason(), "operation is not registered as a donor");
+    }
+}
+
+TEST(ReshardingDonorTransitionValidationTest, PostDoneRequiresDonorUnregistered) {
+    const auto before = progressing(kBlockingWrites);
+    const auto after = progressing(kDone);
+    ASSERT_OK(validateInstalled(before, after, postFactsFor(kDone)).status);
+
+    auto facts = postFactsFor(kDone);
+    facts.registeredAsDonor = true;
+    const auto result = validateInstalled(before, after, facts);
+    assertViolated(
+        {"unregisteredAsDonorOnDone"}, result, ErrorCodes::ReshardingPostconditionFailure);
+    ASSERT_STRING_CONTAINS(result.status.reason(), "operation is still registered as a donor");
 }
 
 TEST(ReshardingDonorTransitionValidationTest, DoneKeepsExistingAbortReason) {
