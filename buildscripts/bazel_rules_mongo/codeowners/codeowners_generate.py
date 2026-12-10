@@ -117,7 +117,9 @@ def validate_generated_codeowners(validator_path: str) -> int:
         if validation_result != 0:
             print("CODEOWNERS validation failed!")
             return validation_result
-        print("CODEOWNERS validation successful!")
+        # The aggregate verdict in post_generation_checks prints the overall
+        # success message; a success line here would be misleading when a later
+        # check fails.
         return 0
     except Exception as exc:
         print(f"Error during CODEOWNERS validation: {str(exc)}")
@@ -261,17 +263,42 @@ def post_generation_checks(
     branch: str,
     codeowners_file_path: str,
 ) -> int:
-    status = 0
-    if should_run_validation:
-        status |= validate_generated_codeowners(validator_path)
-    if should_check_new_files:
-        status |= check_new_files(codeowners_binary_path, expansions_file, branch)
-        status |= check_orphaned_files(
-            codeowners_binary_path, expansions_file, branch, codeowners_file_path
-        )
+    """
+    Run every check, then print a single aggregate verdict.
 
-    status |= check_banned_codeowners(codeowners_file_path)
-    return status
+    Checks all run even after one fails so the log shows every failure. The
+    verdict matters because some checks print success-adjacent output; without
+    a final line a passing subcheck can be mistaken for the overall result.
+    """
+    failed_checks = []
+    if should_run_validation:
+        if validate_generated_codeowners(validator_path) != 0:
+            failed_checks.append("generated CODEOWNERS validation")
+    if should_check_new_files:
+        if check_new_files(codeowners_binary_path, expansions_file, branch) != 0:
+            failed_checks.append("new files ownership")
+        if (
+            check_orphaned_files(
+                codeowners_binary_path, expansions_file, branch, codeowners_file_path
+            )
+            != 0
+        ):
+            failed_checks.append("orphaned files")
+    if check_banned_codeowners(codeowners_file_path) != 0:
+        failed_checks.append("banned codeowners")
+
+    if failed_checks:
+        # flush=True keeps the verdict ordered with any unflushed error output
+        # above it when the log is captured to a file.
+        print(
+            "CODEOWNERS validation FAILED! Failing checks: "
+            + ", ".join(failed_checks)
+            + ". See details above.",
+            flush=True,
+        )
+        return 1
+    print("CODEOWNERS validation successful!", flush=True)
+    return 0
 
 
 def get_banned_codeowners_file_path() -> Optional[str]:

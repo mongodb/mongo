@@ -37,10 +37,13 @@ def run_validator(validator_path: str) -> int:
             print(result.stdout)
         return 0
     except subprocess.CalledProcessError as exc:
+        # Print to stdout so the validator's diagnostic output shares one
+        # ordered stream with the rest of the script; stderr is unbuffered and
+        # interleaves out of order with buffered stdout in captured CI logs.
         if exc.stdout:
-            print(exc.stdout, file=sys.stderr)
+            print(exc.stdout)
         if exc.stderr:
-            print(exc.stderr, file=sys.stderr)
+            print("validator stderr:", exc.stderr)
         return exc.returncode
     except FileNotFoundError:
         print("Error: Failed to run codeowners-validator after installation", file=sys.stderr)
