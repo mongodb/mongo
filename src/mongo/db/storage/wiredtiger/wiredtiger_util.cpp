@@ -783,7 +783,12 @@ int mdb_handle_error_with_startup_suppression(WT_EVENT_HANDLER* handler,
         if (storageGlobalParams.repair) {
             return 0;
         }
-        fassert(50853, errorCode != WT_PANIC);
+        if (errorCode == WT_PANIC) {
+            LOGV2_FATAL(50853,
+                        "WiredTiger panic",
+                        "error"_attr = errorCode,
+                        "message"_attr = std::string_view(message));
+        }
     } catch (...) {
         std::terminate();
     }

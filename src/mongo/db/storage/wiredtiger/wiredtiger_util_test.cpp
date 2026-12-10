@@ -1745,5 +1745,14 @@ TEST(SimpleWiredTigerUtilTest, EncodePackedRecordIdErrorChecking) {
     ASSERT_THROWS(encode(std::numeric_limits<int64_t>::min(), sizeof(buffer)), AssertionException);
 }
 
+DEATH_TEST_REGEX(WiredTigerEventHandlerDeathTest,
+                 PanicLogsDedicatedFatalMessage,
+                 "WiredTiger panic.*read checksum error") {
+    WiredTigerEventHandler eventHandler;
+    WT_EVENT_HANDLER* handler = eventHandler.getWtEventHandler();
+    handler->handle_error(
+        handler, nullptr, WT_PANIC, R"({"category_id":12,"msg":"read checksum error"})");
+}
+
 }  // namespace
 }  // namespace mongo
