@@ -202,6 +202,8 @@ server_parameters:
         # We choose 2000 for (10 minute timeout) * (60 sec / min) * (50 MB / second) /
         #     (16 MB / document).
         default: 2000
+        validator:
+            gte: 0
         redact: false
 
     # From noop_writer.cpp

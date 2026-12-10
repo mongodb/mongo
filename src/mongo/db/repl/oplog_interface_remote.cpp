@@ -65,7 +65,9 @@ std::unique_ptr<OplogInterface::Iterator> OplogInterfaceRemote::makeIterator() c
     FindCommandRequest findRequest{NamespaceString::kRsOplogNamespace};
     findRequest.setProjection(BSON("ts" << 1 << "t" << 1LL));
     findRequest.setSort(BSON("$natural" << -1));
-    findRequest.setBatchSize(_batchSize);
+    if (_batchSize > 0) {
+        findRequest.setBatchSize(_batchSize);
+    }
     findRequest.setReadConcern(ReadConcernArgs::kLocal);
     return std::unique_ptr<OplogInterface::Iterator>(
         new OplogIteratorRemote(_getConnection()->find(std::move(findRequest))));

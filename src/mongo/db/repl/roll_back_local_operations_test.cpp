@@ -342,6 +342,7 @@ public:
     std::unique_ptr<DBClientCursor> find(FindCommandRequest findRequest,
                                          const ReadPreferenceSetting& readPref,
                                          ExhaustMode exhaustMode) override {
+        lastFindRequest = std::move(findRequest);
         if (_initFailuresLeft > 0) {
             _initFailuresLeft--;
             LOGV2(21657,
@@ -359,9 +360,33 @@ public:
         return std::make_unique<DBClientMockCursor>(this, builder.arr());
     }
 
+    boost::optional<FindCommandRequest> lastFindRequest;
+
 private:
     int _initFailuresLeft;
 };
+
+TEST_F(RollBackLocalOperationsTest, RemoteOplogZeroBatchSizeIsUnset) {
+    DBClientConnectionForTest conn(0);
+    OplogInterfaceRemote remoteOplog(
+        HostAndPort("229w43rd", 10036), [&]() -> DBClientBase* { return &conn; }, 0);
+
+    auto iterator = remoteOplog.makeIterator();
+    ASSERT_TRUE(conn.lastFindRequest);
+    ASSERT_FALSE(conn.lastFindRequest->getBatchSize());
+}
+
+TEST_F(RollBackLocalOperationsTest, RemoteOplogPositiveBatchSizeIsPreserved) {
+    DBClientConnectionForTest conn(0);
+    constexpr int batchSize = 42;
+    OplogInterfaceRemote remoteOplog(
+        HostAndPort("229w43rd", 10036), [&]() -> DBClientBase* { return &conn; }, batchSize);
+
+    auto iterator = remoteOplog.makeIterator();
+    ASSERT_TRUE(conn.lastFindRequest);
+    ASSERT_TRUE(conn.lastFindRequest->getBatchSize());
+    ASSERT_EQ(*conn.lastFindRequest->getBatchSize(), batchSize);
+}
 
 void checkRemoteIterator(int numNetworkFailures,
                          bool expectedToSucceed,
