@@ -80,6 +80,10 @@ struct ChangeStreamErrorState {
     boost::optional<Timestamp> oplogFloorAfterRollover;
     // Identity of the event currently in flight above the transform, used to attribute failures.
     boost::optional<Document> activeEvent;
+    // The event in flight is an operationType:"error" event (its identity is not recorded, so
+    // nothing else reveals it once a user stage strips 'operationType'). The oversized-event
+    // path checks this to fail closed instead of re-wrapping the error event.
+    bool activeEventIsErrorEvent = false;
     // Source of the in-flight recoverable failure; absent means user-pipeline.
     boost::optional<ChangeStreamErrorSource> activeErrorSource;
     // A resume gap built below the user stages, awaiting materialization above them.
@@ -872,10 +876,21 @@ public:
 
     void setActiveChangeStreamEvent(Document event) {
         _params.changeStreamErrorState.activeEvent = std::move(event);
+        _params.changeStreamErrorState.activeEventIsErrorEvent = false;
     }
 
     void clearActiveChangeStreamEvent() {
         _params.changeStreamErrorState.activeEvent = boost::none;
+        _params.changeStreamErrorState.activeEventIsErrorEvent = false;
+    }
+
+    bool activeChangeStreamEventIsErrorEvent() const {
+        return _params.changeStreamErrorState.activeEventIsErrorEvent;
+    }
+
+    void markActiveChangeStreamEventAsErrorEvent() {
+        _params.changeStreamErrorState.activeEvent = boost::none;
+        _params.changeStreamErrorState.activeEventIsErrorEvent = true;
     }
 
     // Source of the in-flight recoverable failure (see ChangeStreamErrorSource). Intended to be set

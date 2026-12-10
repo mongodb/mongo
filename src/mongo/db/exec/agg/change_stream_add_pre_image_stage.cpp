@@ -6,16 +6,20 @@
 #include "mongo/db/exec/agg/change_stream_check_resumability_stage.h"
 #include "mongo/db/exec/agg/document_source_to_stage_registry.h"
 #include "mongo/db/pipeline/change_stream_hashed_field_accessors.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/change_stream_preimage_gen.h"
 #include "mongo/db/pipeline/document_source_change_stream.h"
 #include "mongo/db/pipeline/document_source_change_stream_add_pre_image.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/str.h"
 
 #include <string_view>
 
 namespace mongo {
 using FieldAccessors = change_stream::HashedFieldAccessors;
+
+MONGO_FAIL_POINT_DEFINE(failChangeStreamPreImageLookup);
 
 boost::intrusive_ptr<exec::agg::Stage> documentSourceChangeStreamAddPreImageToStageFn(
     const boost::intrusive_ptr<DocumentSource>& documentSource) {
@@ -77,16 +81,24 @@ GetNextResult ChangeStreamAddPreImageStage::doGetNext() {
             "Expected pre-image id field to be a document",
             preImageId.getType() == BSONType::object);
 
-    // Obtain the pre-image document, if available, given the specified preImageId.
-    auto preImageDoc = lookupPreImage(pExpCtx, preImageId.getDocument());
-    uassert(
-        ErrorCodes::NoMatchingDocument,
-        str::stream() << "Change stream was configured to require a pre-image for all update, "
-                         "delete and replace events, but the pre-image was not found for event: "
-                      << makePreImageNotFoundErrorMsg(input.getDocument()),
-        preImageDoc ||
-            _fullDocumentBeforeChangeMode != FullDocumentBeforeChangeModeEnum::kRequired ||
-            isResumeTokenEvent);
+    // Obtain the pre-image document, or boost::none if unavailable.
+    auto preImageDoc = change_stream::runLookupAndClassifyFailure(
+        pExpCtx,
+        /*isRequiredMode=*/_fullDocumentBeforeChangeMode ==
+            FullDocumentBeforeChangeModeEnum::kRequired,
+        [&] {
+            auto preImageDoc = lookupPreImage(pExpCtx, preImageId.getDocument());
+            uassert(ErrorCodes::NoMatchingDocument,
+                    str::stream()
+                        << "Change stream was configured to require a pre-image for all update, "
+                           "delete and replace events, but the pre-image was not found for event: "
+                        << makePreImageNotFoundErrorMsg(input.getDocument()),
+                    preImageDoc ||
+                        _fullDocumentBeforeChangeMode !=
+                            FullDocumentBeforeChangeModeEnum::kRequired ||
+                        isResumeTokenEvent);
+            return preImageDoc;
+        });
 
     // Even if no pre-image was found, we have to populate the 'fullDocumentBeforeChange' field.
     MutableDocument outputDoc(input.releaseDocument());
@@ -113,6 +125,10 @@ std::string ChangeStreamAddPreImageStage::makePreImageNotFoundErrorMsg(const Doc
 
 boost::optional<Document> ChangeStreamAddPreImageStage::lookupPreImage(
     boost::intrusive_ptr<ExpressionContext> pExpCtx, const Document& preImageId) {
+    if (MONGO_unlikely(failChangeStreamPreImageLookup.shouldFail())) {
+        uasserted(ErrorCodes::FailPointEnabled, "failpoint failChangeStreamPreImageLookup");
+    }
+
     // Look up the pre-image document on the local node by id.
     auto lookedUpDoc = pExpCtx->getMongoProcessInterface()->lookupSingleDocumentLocally(
         pExpCtx,
@@ -126,8 +142,9 @@ boost::optional<Document> ChangeStreamAddPreImageStage::lookupPreImage(
 
     // Return "preImage" field value from the document.
     auto preImageField = lookedUpDoc->getField(FieldAccessors::kPreImage);
-    tassert(
-        6148000, "Pre-image document must contain the 'preImage' field", !preImageField.nullish());
+    tassert(6148000,
+            "Pre-image document must contain an object 'preImage' field",
+            !preImageField.nullish() && preImageField.getType() == BSONType::object);
     return preImageField.getDocument().getOwned();
 }
 

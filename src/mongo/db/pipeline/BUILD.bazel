@@ -1170,6 +1170,7 @@ mongo_cc_library(
         "//src/mongo/db/exec/agg:change_stream_add_post_image_stage.cpp",
         "//src/mongo/db/exec/agg:change_stream_add_post_image_stage_fn.cpp",
         "//src/mongo/db/exec/agg:change_stream_add_pre_image_stage.cpp",
+        "//src/mongo/db/exec/agg:change_stream_batched_enrichment_stage.cpp",
         "//src/mongo/db/exec/agg:change_stream_check_invalidate_stage.cpp",
         "//src/mongo/db/exec/agg:change_stream_check_resumability_stage.cpp",
         "//src/mongo/db/exec/agg:change_stream_convert_errors_stage.cpp",

@@ -6,9 +6,11 @@
 #include "mongo/db/exec/agg/change_stream_add_pre_image_stage.h"
 #include "mongo/db/exec/agg/change_stream_check_resumability_stage.h"
 #include "mongo/db/pipeline/change_stream_hashed_field_accessors.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/document_source_change_stream_add_post_image.h"
 #include "mongo/db/update/update_driver.h"
 #include "mongo/util/assert_util.h"
+#include "mongo/util/fail_point.h"
 #include "mongo/util/str.h"
 
 #include <string_view>
@@ -18,6 +20,8 @@ using FieldAccessors = change_stream::HashedFieldAccessors;
 
 namespace exec::agg {
 using namespace std::literals::string_view_literals;
+
+MONGO_FAIL_POINT_DEFINE(failChangeStreamPostImageLookup);
 
 namespace {
 constexpr auto makePostImageNotFoundErrorMsg =
@@ -74,13 +78,20 @@ GetNextResult ChangeStreamAddPostImageStage::doGetNext() {
 
     // Create a mutable output document from the input document.
     MutableDocument output(input.releaseDocument());
-    const auto postImageDoc = generatePostImage(output.peek());
-    uassert(ErrorCodes::NoMatchingDocument,
-            str::stream() << "Change stream was configured to require a post-image for all update "
-                             "events, but the post-image was not found for event: "
-                          << makePostImageNotFoundErrorMsg(output.peek()),
-            postImageDoc || _fullDocumentMode != FullDocumentModeEnum::kRequired ||
-                isResumeTokenEvent);
+    const auto postImageDoc = change_stream::runLookupAndClassifyFailure(
+        pExpCtx,
+        /*isRequiredMode=*/_fullDocumentMode == FullDocumentModeEnum::kRequired,
+        [&] {
+            auto postImageDoc = generatePostImage(output.peek());
+            uassert(ErrorCodes::NoMatchingDocument,
+                    str::stream()
+                        << "Change stream was configured to require a post-image for all update "
+                           "events, but the post-image was not found for event: "
+                        << makePostImageNotFoundErrorMsg(output.peek()),
+                    postImageDoc || _fullDocumentMode != FullDocumentModeEnum::kRequired ||
+                        isResumeTokenEvent);
+            return postImageDoc;
+        });
 
     // Even if no post-image was found, we have to populate the 'fullDocument' field.
     output[DocumentSourceChangeStreamAddPostImage::kFullDocumentFieldName] =
@@ -94,6 +105,10 @@ GetNextResult ChangeStreamAddPostImageStage::doGetNext() {
 
 boost::optional<Document> ChangeStreamAddPostImageStage::generatePostImage(
     const Document& updateOp) const {
+    if (MONGO_unlikely(failChangeStreamPostImageLookup.shouldFail())) {
+        uasserted(ErrorCodes::FailPointEnabled, "failpoint failChangeStreamPostImageLookup");
+    }
+
     auto fullDocumentBeforeChange =
         updateOp[DocumentSourceChangeStreamAddPostImage::kFullDocumentBeforeChangeFieldName];
 

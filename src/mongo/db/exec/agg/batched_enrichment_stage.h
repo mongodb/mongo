@@ -36,6 +36,10 @@ namespace mongo::exec::agg {
  * scopes, since the output-byte cap can suspend enrichment mid-input, so "batch" in
  * beginBatch/closeBatch is the enrich sub-batch, not the fill batch.
  *
+ * The base is executor- and feature-agnostic: it holds no per-feature state. Everything a consumer
+ * family needs around enrichment is expressed through the protected hooks, all of which have
+ * neutral defaults (observation points, exception deferral).
+ *
  * enrich() may drop an event by returning boost::none (e.g. $search idLookup drops a document whose
  * _id no longer resolves, or an orphan). A subclass may also cap its own output via
  * remainingDocumentsToEmit(): once it hits 0 the stage stops pulling upstream, drops any
@@ -135,6 +139,33 @@ protected:
     virtual boost::optional<Document> enrich(Document event) = 0;
 
     /**
+     * Kinds of deferred exceptions: where the failure was caught. Passed to
+     * aboutToSurfaceDeferredException() so the right stashed state is restored.
+     */
+    enum class DeferredExceptionKind { kEnrich, kUpstream };
+
+    // Observation hooks: before each event enters enrich(), and before each buffered event is
+    // returned to the caller.
+    virtual void aboutToEnrichEvent(const Document& event) {}
+    virtual void aboutToEmitEvent(const Document& event) {}
+
+    // Deferral hooks: return true to surface the failure after everything queued ahead of it, or
+    // false (the default) to rethrow immediately. 'hasBufferedInput' reports whether fill had
+    // already buffered events ahead of the failure.
+    virtual bool shouldDeferUpstreamException(const DBException& ex, bool hasBufferedInput) {
+        return false;
+    }
+    virtual bool shouldDeferEnrichException(const DBException& ex) {
+        return false;
+    }
+
+    // Runs just before a deferred failure is rethrown, after the results ahead of it drained.
+    virtual void aboutToSurfaceDeferredException(DeferredExceptionKind kind) {}
+
+    // Subclasses with their own state override this and call the base.
+    void doDispose() override;
+
+    /**
      * How many more documents this stage may still emit before it must stop, or boost::none for no
      * self-imposed cap (bounded only by upstream). One value drives two behaviours so a subclass
      * expresses its budget once:
@@ -174,7 +205,6 @@ private:
     enum class Phase { kBuffer, kEnrich, kEmit };
 
     GetNextResult doGetNext() final;
-    void doDispose() final;
 
     /**
      * Pulls upstream events into '_inputBuffer' until a fill cap trips or upstream yields a
@@ -205,6 +235,11 @@ private:
      * onExhausted() as it surfaces a terminating EOF.
      */
     GetNextResult emit();
+
+    /**
+     * Rethrows and clears a deferred failure, after letting the subclass restore its state.
+     */
+    void surfaceDeferredFailure(boost::optional<Status>& failure, DeferredExceptionKind kind);
 
     /**
      * Drops all still-buffered input events (accounting for the freed memory). Used when the emit
@@ -255,11 +290,20 @@ private:
     boost::optional<GetNextResult> _bufferedNonAdvancedResult;
 
     /**
-     * A "normal cursor lifecycle" exception caught by fillBatch() after at least one event was
-     * already buffered. Deferred so those already-buffered events are enriched and emitted first.
-     * Rethrown by emit() once both buffers are fully drained.
+     * Deferred failures. Both can be pending at once: an upstream failure ends the fill, while an
+     * enrich failure on event k leaves the events after k to enrich. The enrich failure always
+     * surfaces first.
+     *
+     * '_bufferedException': from upstream (or a cursor-lifecycle exception such as
+     * 'ChangeStreamInvalidated'), rethrown once both buffers drained.
      */
     boost::optional<Status> _bufferedException;
+
+    /**
+     * '_deferredEnrichException': from enrich(). '_inputBuffer' is kept, so enrichment resumes
+     * with the events after the failing one.
+     */
+    boost::optional<Status> _deferredEnrichException;
 
     /**
      * The phase doGetNext() resumes at. Starts at kBuffer (empty).

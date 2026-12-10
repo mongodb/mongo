@@ -59,7 +59,7 @@ GetNextResult BatchedEnrichmentStage::doGetNext() {
         }
         enrichBatch();
         if (_outputBuffer.empty() && !_bufferedNonAdvancedResult.has_value() &&
-            !_bufferedException.has_value()) {
+            !_bufferedException.has_value() && !_deferredEnrichException.has_value()) {
             tassert(12916809,
                     "input must be drained before refilling after a fully-dropped window",
                     _inputBuffer.empty());
@@ -73,7 +73,8 @@ void BatchedEnrichmentStage::fillBatch() {
     tassert(12916805,
             "fillBatch() runs only in the kBuffer phase with nothing buffered or pending",
             _phase == Phase::kBuffer && _outputBuffer.empty() && _inputBuffer.empty() &&
-                !_bufferedNonAdvancedResult.has_value() && !_bufferedException.has_value());
+                !_bufferedNonAdvancedResult.has_value() && !_bufferedException.has_value() &&
+                !_deferredEnrichException.has_value());
 
     // The subclass has capped its own output (e.g. idLookup's 'limit' is already met): don't pull
     // any more upstream. Queue EOF so emit() surfaces it (and fires onExhausted()). enrichBatch()
@@ -107,6 +108,14 @@ void BatchedEnrichmentStage::fillBatch() {
             _bufferedException = ex.toStatus();
             break;
         } catch (const ExceptionFor<ErrorCodes::CloseChangeStream>& ex) {
+            _bufferedException = ex.toStatus();
+            break;
+        } catch (const DBException& ex) {
+            // The subclass may defer the failure so the events already buffered here surface
+            // first. Returning false rethrows immediately.
+            if (!shouldDeferUpstreamException(ex, /*hasBufferedInput=*/!_inputBuffer.empty())) {
+                throw;
+            }
             _bufferedException = ex.toStatus();
             break;
         }
@@ -179,7 +188,20 @@ void BatchedEnrichmentStage::enrichBatch() {
         // Track pop then push so the net memory delta reflects any size change from enrichment.
         // enrich() may drop the event (boost::none), in which case nothing enters the output.
         trackPop(event.getDocument());
-        auto enriched = enrich(event.releaseDocument());
+        aboutToEnrichEvent(event.getDocument());
+        boost::optional<Document> enriched;
+        try {
+            enriched = enrich(event.releaseDocument());
+        } catch (const DBException& ex) {
+            // The subclass may defer the failure so the already-enriched prefix is emitted first
+            // (stream order); the failure is surfaced by emit() once the prefix drains. Returning
+            // false rethrows immediately.
+            if (!shouldDeferEnrichException(ex)) {
+                throw;
+            }
+            _deferredEnrichException = ex.toStatus();
+            break;
+        }
         if (!enriched) {
             continue;
         }
@@ -204,15 +226,24 @@ GetNextResult BatchedEnrichmentStage::emit() {
     // When entering kEmit phase the output buffer is empty only when fill stopped on a non-advanced
     // result or a buffered exception, or the subclass capped its output; one of those must be set.
     if (_outputBuffer.empty()) {
-        _phase = Phase::kBuffer;
-
-        if (_bufferedException.has_value()) {
-            // Rethrow the buffered exception. Every event buffered ahead of it has been emitted.
-            auto status = std::move(*_bufferedException);
-            _bufferedException.reset();
-            uassertStatusOK(status);
+        if (_deferredEnrichException.has_value()) {
+            // Resume with the events after the failed one, else whatever ended the fill.
+            if (!_inputBuffer.empty()) {
+                _phase = Phase::kEnrich;
+            } else if (_bufferedNonAdvancedResult.has_value() || _bufferedException.has_value()) {
+                _phase = Phase::kEmit;
+            } else {
+                _phase = Phase::kBuffer;
+            }
+            surfaceDeferredFailure(_deferredEnrichException, DeferredExceptionKind::kEnrich);
         }
 
+        if (_bufferedException.has_value()) {
+            _phase = Phase::kBuffer;
+            surfaceDeferredFailure(_bufferedException, DeferredExceptionKind::kUpstream);
+        }
+
+        _phase = Phase::kBuffer;
         tassert(12916808,
                 "a buffered non-advanced result must exist when the output buffer is empty",
                 _bufferedNonAdvancedResult.has_value());
@@ -233,10 +264,17 @@ GetNextResult BatchedEnrichmentStage::emit() {
     _outputBuffer.pop_front();
     trackPop(next.getDocument());
 
+    // The stage held this event back while enriching the batch, so anything the stages above
+    // attribute per-event must be re-established for it now.
+    aboutToEmitEvent(next.getDocument());
+
     // Resume the next call from what is still buffered: more output to drain, a window suspended by
     // the output-byte cap, a buffered non-advanced result or exception to surface, or nothing left
     // so refill.
     if (!_outputBuffer.empty()) {
+        _phase = Phase::kEmit;
+    } else if (_deferredEnrichException.has_value()) {
+        // Surface the deferred enrichment failure next, before resuming the remaining input.
         _phase = Phase::kEmit;
     } else if (!_inputBuffer.empty()) {
         _phase = Phase::kEnrich;
@@ -246,6 +284,15 @@ GetNextResult BatchedEnrichmentStage::emit() {
         _phase = Phase::kBuffer;
     }
     return next;
+}
+
+void BatchedEnrichmentStage::surfaceDeferredFailure(boost::optional<Status>& failure,
+                                                    DeferredExceptionKind kind) {
+    // Every event buffered ahead of the failure has been emitted.
+    aboutToSurfaceDeferredException(kind);
+    auto status = std::move(*failure);
+    failure.reset();
+    uassertStatusOK(status);
 }
 
 void BatchedEnrichmentStage::discardInputBuffer() {
@@ -268,6 +315,7 @@ void BatchedEnrichmentStage::doDispose() {
     _memTracker.set(0);
     _bufferedNonAdvancedResult.reset();
     _bufferedException.reset();
+    _deferredEnrichException.reset();
     _phase = Phase::kBuffer;
 }
 

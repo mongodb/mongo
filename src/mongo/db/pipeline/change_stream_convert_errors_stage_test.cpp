@@ -19,6 +19,7 @@
 #include "mongo/unittest/unittest.h"
 #include "mongo/util/assert_util.h"
 
+#include <string>
 #include <string_view>
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
@@ -125,6 +126,23 @@ TEST_F(ChangeStreamConvertErrorsStageTest, ReleasesPendingRouterErrorEventOnBypa
     auto result = converter->getNext();
     ASSERT_TRUE(result.isAdvanced());
     ASSERT_TRUE(result.getDocument()["bypass"].getBool());
+}
+
+// An oversized bypassed error event fails closed instead of being re-wrapped, even without an
+// 'operationType' field.
+TEST_F(ChangeStreamConvertErrorsStageTest, OversizedBypassedErrorEventIsNotRewrapped) {
+    enableErrorEvents();
+    // A single string this large is rejected, so split it.
+    const std::string half(BSONObjMaxInternalSize / 2, 'x');
+    _expCtx->setPendingChangeStreamRouterErrorEvent(Document{{"a"sv, half}, {"b"sv, half}});
+
+    auto throwing =
+        make_intrusive<ThrowingStage>(_expCtx, ErrorCodes::ChangeStreamErrorEventBypass);
+    auto converter = makeConverter();
+    exec::agg::MockStage::setSource_forTest(converter, throwing.get());
+
+    ASSERT_THROWS_CODE(
+        converter->getNext(), AssertionException, ErrorCodes::ChangeStreamFatalError);
 }
 
 // The bypass delivers an operationType:"error" event, which means the recorded identity and error

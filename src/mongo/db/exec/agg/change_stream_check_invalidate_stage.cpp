@@ -5,6 +5,7 @@
 
 #include "mongo/db/exec/agg/document_source_to_stage_registry.h"
 #include "mongo/db/pipeline/change_stream_hashed_field_accessors.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/change_stream_start_after_invalidate_info.h"
 #include "mongo/db/pipeline/document_source_change_stream.h"
 #include "mongo/db/pipeline/document_source_change_stream_check_invalidate.h"
@@ -91,6 +92,13 @@ GetNextResult ChangeStreamCheckInvalidateStage::doGetNext() {
     if (MONGO_unlikely(_queuedInvalidate)) {
         auto res = DocumentSource::GetNextResult(std::move(_queuedInvalidate.value()));
         _queuedInvalidate.reset();
+        // The stages above never saw this event when it was pulled from below (it was queued
+        // behind the invalidating event, which those stages may have discarded): record its
+        // identity now, so a failure on the invalidate is attributed to the invalidate and not
+        // to a stale identity left behind by a discarded event.
+        if (change_stream::changeStreamShowsErrorsAsEvents(pExpCtx)) {
+            change_stream::recordActiveEventIdentity(pExpCtx, res.getDocument());
+        }
         return res;
     }
 

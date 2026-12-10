@@ -214,6 +214,25 @@ bool shouldEmitCollectionUUIDForChangeEvent(const DocumentSourceChangeStreamSpec
 // attributed to a stale event.
 void recordActiveEventIdentity(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                                const Document& doc) {
+    // Enforce the contract documented in the header, so that every caller gets it:
+    //  - Error events are not recorded: a failure while one is in flight must fail the stream
+    //    closed rather than be attributed to it (or double-wrapped into a second error event).
+    //  - An event without a resume-token sort key cannot be described by an error event: clear
+    //    the recorded identity, so that a failure on it is never attributed to an earlier event.
+    const Value opType = doc[DocumentSourceChangeStream::kOperationTypeField];
+    const bool isErrorEvent = opType.getType() == BSONType::string &&
+        opType.getStringData() == DocumentSourceChangeStream::kErrorOpType;
+    const auto& metadata = doc.metadata();
+    const bool hasTokenSortKey = metadata.hasSortKey() && metadata.isSingleElementKey() &&
+        metadata.getSortKey().getType() == BSONType::object;
+    if (isErrorEvent) {
+        expCtx->markActiveChangeStreamEventAsErrorEvent();
+        return;
+    }
+    if (!hasTokenSortKey) {
+        expCtx->clearActiveChangeStreamEvent();
+        return;
+    }
     // Retain only the identity fields needed to reconstruct an error event, rather than the whole
     // event. Building a self-contained snapshot (fresh BSON storage) rather than a reference to
     // 'doc' keeps the in-flight event's shared storage refcount at 1, so a downstream stage that
@@ -233,10 +252,7 @@ void recordActiveEventIdentity(const boost::intrusive_ptr<ExpressionContext>& ex
 
     // Preserve the resume-token sort key: it attributes a later failure to this event and is what a
     // client resumes from after the resulting error event is emitted.
-    const auto& metadata = doc.metadata();
-    if (metadata.hasSortKey() && metadata.isSingleElementKey()) {
-        identity.metadata().setSortKey(metadata.getSortKey(), /* isSingleElementKey = */ true);
-    }
+    identity.metadata().setSortKey(metadata.getSortKey(), /* isSingleElementKey = */ true);
 
     expCtx->setActiveChangeStreamEvent(identity.freeze());
 }
@@ -244,6 +260,23 @@ void recordActiveEventIdentity(const boost::intrusive_ptr<ExpressionContext>& ex
 void clearActiveErrorState(const boost::intrusive_ptr<ExpressionContext>& expCtx) {
     expCtx->clearActiveChangeStreamEvent();
     expCtx->clearActiveChangeStreamErrorSource();
+}
+
+void classifyLookupFailure(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                           const DBException& ex,
+                           bool isRequiredImageFailure) {
+    if (!changeStreamShowsErrorsAsEvents(expCtx)) {
+        return;
+    }
+    // A required image or an internal check (location code) fails closed: clearing the identity
+    // stops the top from converting.
+    if (isRequiredImageFailure || isUnregisteredErrorCode(ex.code())) {
+        clearActiveErrorState(expCtx);
+        return;
+    }
+    if (isConvertibleChangeStreamError(ex.code())) {
+        expCtx->setActiveChangeStreamErrorSource(ChangeStreamErrorSource::kInternalPipeline);
+    }
 }
 
 boost::optional<Document> tryBuildErrorEvent(
@@ -333,7 +366,8 @@ boost::optional<Document> tryBuildOversizedEventError(
     // code and message with BSONObjectTooLarge. Fail the stream closed with ChangeStreamFatalError
     // (consistent with the sibling path below for a converted error event that is still too large)
     // rather than surfacing a misleading, retryable-looking BSONObjectTooLarge.
-    if (isErrorEvent(doc)) {
+    // The flag, unlike 'doc', survives a user stage reshaping the error event.
+    if (expCtx->activeChangeStreamEventIsErrorEvent()) {
         uasserted(ErrorCodes::ChangeStreamFatalError,
                   "the change stream error event exceeded the BSON size limit and must not be "
                   "re-wrapped");

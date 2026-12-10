@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "mongo/db/exec/agg/batched_enrichment_stage.h"
+#include "mongo/db/exec/agg/change_stream_batched_enrichment_stage.h"
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/exec/single_doc_lookup/scoped_batched_lookup.h"
 #include "mongo/db/exec/single_doc_lookup/single_document_lookup_executor.h"
@@ -25,12 +25,13 @@ namespace mongo::exec::agg {
  * DocumentSourceChangeStreamAddPostImage (in updateLookup mode), which handles the optimization
  * part.
  *
- * Built on BatchedEnrichmentStage: events are buffered and enriched in batches inside a single
- * resource scope, so the lookup executor never holds catalog state across upstream getNext() calls.
- * The production batch size is governed by the factory (batch-of-1 unless a caching executor makes
- * batching pay), so behaviour is byte-for-byte the per-event path; batching only changes when.
+ * Built on ChangeStreamBatchedEnrichmentStage (and thereby BatchedEnrichmentStage): events are
+ * buffered and enriched in batches inside a single resource scope, so the lookup executor never
+ * holds catalog state across upstream getNext() calls. The production batch size is governed by the
+ * factory (batch-of-1 unless a caching executor makes batching pay), so behaviour is byte-for-byte
+ * the per-event path; batching only changes when.
  */
-class ChangeStreamUpdateLookupStage final : public BatchedEnrichmentStage {
+class ChangeStreamUpdateLookupStage final : public ChangeStreamBatchedEnrichmentStage {
 public:
     ChangeStreamUpdateLookupStage(std::string_view stageName,
                                   const boost::intrusive_ptr<ExpressionContext>& pExpCtx,

@@ -6,7 +6,9 @@
 #include "mongo/bson/timestamp.h"
 #include "mongo/db/exec/agg/mock_stage.h"
 #include "mongo/db/exec/document_value/document.h"
+#include "mongo/db/exec/document_value/document_value_test_util.h"
 #include "mongo/db/exec/document_value/value.h"
+#include "mongo/db/pipeline/change_stream_helpers.h"
 #include "mongo/db/pipeline/change_stream_stage_test_fixture.h"
 #include "mongo/db/pipeline/change_stream_test_helpers.h"
 #include "mongo/db/pipeline/document_source_change_stream.h"
@@ -402,6 +404,58 @@ TEST_F(ChangeStreamCheckInvalidateStageTest, PreResumeEventKeepsStartAfterInvali
     // The resume-point invalidate must still be rethrown for resume-token verification rather than
     // queued as a new invalidation.
     ASSERT_THROWS_CODE(stage->getNext(), DBException, ErrorCodes::ChangeStreamStartAfterInvalidate);
+}
+
+// A queued invalidate was pulled from below long ago, and the stages that record event identities
+// may have discarded events since. When the queued invalidate is released, the identity must be
+// (re-)recorded for the invalidate, so a failure while it is in flight is attributed to it and not
+// to a stale, discarded event.
+TEST_F(ChangeStreamCheckInvalidateStageTest, ReRecordsIdentityWhenReleasingQueuedInvalidate) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(spec);
+
+    auto stage = makeStage(getExpCtx(), boost::none, boost::none);
+    auto mock =
+        setSource({GetNextResult(makeInvalidationEvent(Timestamp(99, 1)))}, getExpCtx(), stage);
+
+    // The invalidating command is forwarded and the invalidate notification is queued.
+    auto first = stage->getNext();
+    ASSERT_TRUE(first.isAdvanced());
+    ASSERT_EQ(operationTypeOf(first), DocumentSourceChangeStream::kDropCollectionOpType);
+
+    // Simulate the stages above discarding an unrelated event whose identity was recorded last.
+    auto staleEvent = makeInvalidationEvent(Timestamp(98, 1));
+    change_stream::recordActiveEventIdentity(getExpCtx(), staleEvent);
+
+    auto second = stage->getNext();
+    ASSERT_TRUE(second.isAdvanced());
+    ASSERT_EQ(operationTypeOf(second), DocumentSourceChangeStream::kInvalidateOpType);
+
+    const auto& identity = getExpCtx()->getActiveChangeStreamEvent();
+    ASSERT_TRUE(identity) << "the released invalidate's identity must be recorded";
+    ASSERT_VALUE_EQ((*identity)["_id"], second.getDocument()["_id"]);
+}
+
+// The re-recording only happens for streams opted in to 'showErrorsAsEvents': any other stream
+// leaves the identity slot untouched when the queued invalidate is released.
+TEST_F(ChangeStreamCheckInvalidateStageTest, NoIdentityRecordedForInvalidateWhenNotOptedIn) {
+    auto stage = makeStage(getExpCtx(), boost::none, boost::none);
+    auto mock =
+        setSource({GetNextResult(makeInvalidationEvent(Timestamp(99, 1)))}, getExpCtx(), stage);
+
+    ASSERT_TRUE(stage->getNext().isAdvanced());
+
+    auto staleEvent = makeInvalidationEvent(Timestamp(98, 1));
+    change_stream::recordActiveEventIdentity(getExpCtx(), staleEvent);
+
+    auto second = stage->getNext();
+    ASSERT_TRUE(second.isAdvanced());
+    ASSERT_EQ(operationTypeOf(second), DocumentSourceChangeStream::kInvalidateOpType);
+
+    const auto& identity = getExpCtx()->getActiveChangeStreamEvent();
+    ASSERT_TRUE(identity) << "the pre-existing identity must be untouched";
+    ASSERT_VALUE_EQ((*identity)["_id"], staleEvent["_id"]);
 }
 
 }  // namespace

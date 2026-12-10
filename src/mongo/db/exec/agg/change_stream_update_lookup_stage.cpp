@@ -26,6 +26,11 @@ namespace mongo::exec::agg {
 
 MONGO_FAIL_POINT_DEFINE(hangBeforeChangeStreamUpdateLookup);
 
+// Test-only injection of a lookup failure, so jstests can exercise the error-event conversion of a
+// real updateLookup lookup failure. The lookup is an in-process internal pipeline, which the
+// 'failCommand' failpoint cannot reach.
+MONGO_FAIL_POINT_DEFINE(failChangeStreamUpdateLookup);
+
 namespace {
 using namespace std::literals::string_view_literals;
 Value assertFieldHasType(const Document& fullDoc,
@@ -131,7 +136,7 @@ ChangeStreamUpdateLookupStage::ChangeStreamUpdateLookupStage(
     std::unique_ptr<SingleDocumentLookupExecutor> lookupExecutor,
     Limits limits,
     BatchedEnrichmentStatsRecorder batchStatsRecorder)
-    : BatchedEnrichmentStage(stageName, pExpCtx, limits, std::move(batchStatsRecorder)),
+    : ChangeStreamBatchedEnrichmentStage(stageName, pExpCtx, limits, std::move(batchStatsRecorder)),
       _lookupExecutor(std::move(lookupExecutor)),
       _changeStream(ChangeStream::buildFromExpressionContext(pExpCtx)) {
     tassert(12841000, "SingleDocumentLookupExecutor must be provided", _lookupExecutor);
@@ -166,6 +171,10 @@ boost::optional<Document> ChangeStreamUpdateLookupStage::performPostImageLookup(
             });
     }
 
+    if (MONGO_unlikely(failChangeStreamUpdateLookup.shouldFail())) {
+        uasserted(ErrorCodes::FailPointEnabled, "failpoint failChangeStreamUpdateLookup");
+    }
+
     try {
         auto result = _lookupExecutor->performLookup(
             pExpCtx, nss, std::move(collectionUUID), documentKey, getClusterTime(updateOp));
@@ -188,7 +197,10 @@ boost::optional<Document> ChangeStreamUpdateLookupStage::enrich(Document event) 
 
     // Create a mutable output document from the input document.
     MutableDocument output(std::move(event));
-    const auto postImageDoc = performPostImageLookup(output.peek());
+    // A missing document yields 'fullDocument: null' rather than throwing. TooManyMatchingDocuments
+    // is already a ChangeStreamFatalError, which is never converted.
+    const auto postImageDoc = change_stream::runLookupAndClassifyFailure(
+        pExpCtx, /*isRequiredMode=*/false, [&] { return performPostImageLookup(output.peek()); });
 
     // Even if no post-image was found, we have to populate the 'fullDocument' field.
     output[DocumentSourceChangeStreamAddPostImage::kFullDocumentFieldName] =

@@ -47,6 +47,7 @@ GetNextResult ChangeStreamConvertErrorsStage::doGetNext() {
     // Gather the document to return: a normal change event, or an error event converted from a
     // recoverable failure raised by the stages below.
     boost::optional<Document> event;
+    bool isDeliveredEvent = false;
     try {
         auto nextResult = pSource->getNext();
         while (nextResult.isPaused()) {
@@ -57,6 +58,7 @@ GetNextResult ChangeStreamConvertErrorsStage::doGetNext() {
             return nextResult;
         }
         event = nextResult.releaseDocument();
+        isDeliveredEvent = true;
     } catch (const ExceptionFor<ErrorCodes::ChangeStreamErrorEventBypass>&) {
         // An operationType:"error" event was thrown past the user stages that could not be pushed
         // to the shards; return it directly, preserving its sort-key metadata.
@@ -92,6 +94,11 @@ GetNextResult ChangeStreamConvertErrorsStage::doGetNext() {
     // a released bypass or gap event, or a converted error event. Every path that could leave it
     // empty returned or rethrew.
     tassert(13731903, "expected an event after the conversion branches", event.has_value());
+
+    // Any other branch produced an error event: flag it so it is never re-wrapped.
+    if (!isDeliveredEvent) {
+        pExpCtx->markActiveChangeStreamEventAsErrorEvent();
+    }
 
     // Serialize through the same helper the plan executor uses, then hand back a Document backed by
     // that BSON so the executor's own serialization is a cached no-op. All BSON-size handling

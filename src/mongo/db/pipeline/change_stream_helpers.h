@@ -169,6 +169,25 @@ Document makeResumeGapEvent(const ResumeTokenData& requested,
                             boost::optional<bool> lookback = boost::none,
                             boost::optional<Timestamp> resumeGapTimestamp = boost::none);
 
+// Classifies a failed enrichment lookup: marks it as an internal-pipeline error event, or makes the
+// stream fail closed (required image, internal check).
+void classifyLookupFailure(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                           const DBException& ex,
+                           bool isRequiredImageFailure);
+
+// Runs a lookup and classifies any failure before rethrowing it.
+template <typename Fn>
+auto runLookupAndClassifyFailure(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+                                 bool isRequiredMode,
+                                 Fn&& fn) -> decltype(fn()) {
+    try {
+        return fn();
+    } catch (const DBException& ex) {
+        classifyLookupFailure(expCtx, ex, isRequiredMode);
+        throw;
+    }
+}
+
 // Builds an operationType:"error" event for a recoverable failure, using the identity and error
 // source recorded on 'expCtx'. Returns boost::none when the stream is not opted in, no identity is
 // recorded, or the error is not convertible (the caller rethrows). Pure: it does not mutate
@@ -236,6 +255,13 @@ inline bool isTransientChangeStreamError(ErrorCodes::Error code) {
     }
 }
 
+// Returns true for a code absent from the ErrorCodes registry, i.e. a numeric tassert/uassert
+// location code. Only the enrichment lookups treat these as fail-closed internal checks: user
+// stages raise many document-scoped failures with location codes, which must stay convertible.
+inline bool isUnregisteredErrorCode(ErrorCodes::Error code) {
+    return ErrorCodes::fromString(ErrorCodes::errorString(code)) != code;
+}
+
 // Returns true if a document-scoped failure may be converted into an operationType:"error" event
 // when showErrorsAsEvents:true. False for infrastructure errors that must propagate regardless of
 // the option, and for server-internal errors that must never reach the client as an event.
@@ -271,6 +297,10 @@ inline bool isConvertibleChangeStreamError(ErrorCodes::Error code) {
     // Change stream control flow; never thrown by user stages.
     if (code == ErrorCodes::RetryChangeStream || code == ErrorCodes::ChangeStreamInvalidated ||
         code == ErrorCodes::ChangeStreamStartAfterInvalidate)
+        return false;
+    // Data corruption: never convert into an error event, which would silently skip the
+    // corrupted event -- the stream must fail closed instead.
+    if (code == ErrorCodes::DataCorruptionDetected)
         return false;
     return true;
 }

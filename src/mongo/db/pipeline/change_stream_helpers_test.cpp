@@ -256,6 +256,8 @@ TEST_F(ChangeStreamHelpersTest, OversizedErrorEventIsNotRewrapped) {
     md.addField(DocumentSourceChangeStream::kIdField, token);
     md.metadata().setSortKey(token, true /* isSingleElementKey */);
     const auto errorEvent = md.freeze();
+    // The convert stage flags every error event it returns.
+    getExpCtx()->markActiveChangeStreamEventAsErrorEvent();
 
     try {
         uasserted(ErrorCodes::BSONObjectTooLarge, "event too large");
@@ -266,6 +268,41 @@ TEST_F(ChangeStreamHelpersTest, OversizedErrorEventIsNotRewrapped) {
         ASSERT_THROWS_CODE(tryBuildOversizedEventError(ex, errorEvent, getExpCtx()),
                            AssertionException,
                            ErrorCodes::ChangeStreamFatalError);
+    }
+}
+
+// An error event is still recognized as one after a user stage strips its 'operationType':
+// an oversized result fails closed instead of being re-wrapped as oversizedEvent.
+TEST_F(ChangeStreamHelpersTest, OversizedErrorEventWithStrippedOperationTypeIsNotRewrapped) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(spec);
+
+    const Value token(Document{{"_id", 1}});
+    MutableDocument md;
+    md.addField(DocumentSourceChangeStream::kOperationTypeField,
+                Value(DocumentSourceChangeStream::kErrorOpType));
+    md.addField(DocumentSourceChangeStream::kIdField, token);
+    md.metadata().setSortKey(token, true /* isSingleElementKey */);
+    change_stream::recordActiveEventIdentity(getExpCtx(), md.freeze());
+
+    // The error event as the user's pipeline delivers it: reshaped, without 'operationType'.
+    const auto reshaped = eventDoc(token);
+
+    try {
+        uasserted(ErrorCodes::BSONObjectTooLarge, "event too large");
+    } catch (const DBException& ex) {
+        ASSERT_THROWS_CODE(tryBuildOversizedEventError(ex, reshaped, getExpCtx()),
+                           AssertionException,
+                           ErrorCodes::ChangeStreamFatalError);
+    }
+
+    // Recording a regular event resets the flag: that event's oversized result is converted.
+    change_stream::recordActiveEventIdentity(getExpCtx(), eventDoc(token));
+    try {
+        uasserted(ErrorCodes::BSONObjectTooLarge, "event too large");
+    } catch (const DBException& ex) {
+        ASSERT_TRUE(tryBuildOversizedEventError(ex, reshaped, getExpCtx()).has_value());
     }
 }
 
@@ -324,6 +361,8 @@ TEST_F(ChangeStreamHelpersTest, IsConvertible) {
                       ErrorCodes::RateLimitExceeded}) {          // SystemOverloadedError
         ASSERT_FALSE(isConvertibleChangeStreamError(code)) << code;
     }
+    // Corrupted stored images fail the stream closed, not converted into error events.
+    ASSERT_FALSE(isConvertibleChangeStreamError(ErrorCodes::DataCorruptionDetected));
     for (auto code : {ErrorCodes::TypeMismatch,
                       ErrorCodes::BadValue,
                       ErrorCodes::NoMatchingDocument,
@@ -564,6 +603,81 @@ TEST_F(ChangeStreamHelpersTest, BackfillRewriteReplacesExistingValuesOnRepeatedR
             request.getPipeline()[0]);
         ASSERT_BSONOBJ_EQ(downstreamStage, request.getPipeline()[1]);
     }
+}
+
+// classifyLookupFailure.
+
+TEST_F(ChangeStreamHelpersTest, ClassifyLookupFailureNoOpWhenNotOptedIn) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setShowErrorsAsEvents(false);
+    getExpCtx()->setChangeStreamSpec(spec);
+    const Value token(Document{{"_id", 42}});
+    change_stream::recordActiveEventIdentity(getExpCtx(), eventDoc(token));
+
+    change_stream::classifyLookupFailure(getExpCtx(),
+                                         ExceptionFor<ErrorCodes::BadValue>(Status(
+                                             ErrorCodes::BadValue, std::string("lookup failed"))),
+                                         false);
+
+    // Neither labelled nor failed closed: the rethrown failure escapes as-is.
+    ASSERT_FALSE(getExpCtx()->getActiveChangeStreamErrorSource().has_value());
+    ASSERT_TRUE(getExpCtx()->getActiveChangeStreamEvent().has_value());
+}
+
+TEST_F(ChangeStreamHelpersTest, ClassifyLookupFailureLabelsConvertibleFailureInternalPipeline) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(spec);
+    const Value token(Document{{"_id", 42}});
+    change_stream::recordActiveEventIdentity(getExpCtx(), eventDoc(token));
+
+    change_stream::classifyLookupFailure(getExpCtx(),
+                                         ExceptionFor<ErrorCodes::BadValue>(Status(
+                                             ErrorCodes::BadValue, std::string("lookup failed"))),
+                                         false);
+
+    // The failure is labelled internal-pipeline and keeps the event's identity, so the top
+    // conversion point builds the error event with the failed event's resume token.
+    const auto& source = getExpCtx()->getActiveChangeStreamErrorSource();
+    ASSERT_TRUE(source.has_value());
+    ASSERT_EQ(*source, ChangeStreamErrorSource::kInternalPipeline);
+    ASSERT_TRUE(getExpCtx()->getActiveChangeStreamEvent().has_value());
+}
+
+TEST_F(ChangeStreamHelpersTest, ClassifyLookupFailureNonConvertibleLeavesUnlabelled) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(spec);
+    const Value token(Document{{"_id", 42}});
+    change_stream::recordActiveEventIdentity(getExpCtx(), eventDoc(token));
+
+    change_stream::classifyLookupFailure(getExpCtx(),
+                                         ExceptionFor<ErrorCodes::Interrupted>(Status(
+                                             ErrorCodes::Interrupted, std::string("interrupted"))),
+                                         false);
+
+    // Infrastructure failures must reach the driver, not become error events.
+    ASSERT_FALSE(getExpCtx()->getActiveChangeStreamErrorSource().has_value());
+    ASSERT_TRUE(getExpCtx()->getActiveChangeStreamEvent().has_value());
+}
+
+TEST_F(ChangeStreamHelpersTest, ClassifyLookupFailureRequiredImageMissingFailsClosed) {
+    DocumentSourceChangeStreamSpec spec;
+    spec.setShowErrorsAsEvents(true);
+    getExpCtx()->setChangeStreamSpec(spec);
+    const Value token(Document{{"_id", 42}});
+    change_stream::recordActiveEventIdentity(getExpCtx(), eventDoc(token));
+
+    change_stream::classifyLookupFailure(
+        getExpCtx(),
+        ExceptionFor<ErrorCodes::NoMatchingDocument>(
+            Status(ErrorCodes::NoMatchingDocument, std::string("image missing"))),
+        true /* isRequiredImageMissing */);
+
+    // The user demanded the image: NoMatchingDocument is that contract's failure signal, so the
+    // identity is cleared and the top conversion point rethrows instead of converting.
+    ASSERT_FALSE(getExpCtx()->getActiveChangeStreamEvent().has_value());
+    ASSERT_FALSE(getExpCtx()->getActiveChangeStreamErrorSource().has_value());
 }
 
 }  // namespace
