@@ -78,7 +78,10 @@ typename HashAggBaseStage<Derived>::SpilledRow HashAggBaseStage<Derived>::deseri
     // Read the values and type bits out of the value part of the record.
     BufReader valReader(record.data.data(), record.data.size());
 
-    auto val = value::MaterializedRow::deserializeForSorter(valReader, {nullptr /*collator*/});
+    auto val = value::MaterializedRow::deserializeForSorter(
+        valReader, {nullptr /*collator*/, [opCtx = _opCtx] {
+                        opCtx->checkForInterrupt();
+                    }});
     auto typeBits =
         key_string::TypeBits::fromBuffer(key_string::Version::kLatestVersion, &valReader);
 

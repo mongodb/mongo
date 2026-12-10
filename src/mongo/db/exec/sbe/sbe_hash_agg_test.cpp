@@ -1512,6 +1512,76 @@ TEST_F(HashAggStageTest, SpilledMergeLoopChecksForInterruptEveryIteration) {
     stage->close();
 }
 
+TEST_F(HashAggStageTest, SpillLargeArrayChecksForInterruptWithinRecord) {
+    constexpr int kGroups = 4;
+    constexpr int kValuesPerGroup = 4096;
+    constexpr int64_t kInterruptCheckIntervalInElements = 128;
+
+    BSONArrayBuilder rows;
+    for (int group = 0; group < kGroups; ++group) {
+        for (int val = 0; val < kValuesPerGroup; ++val) {
+            rows.append(BSON_ARRAY(group << val));
+        }
+    }
+
+    auto [scanSlots, scanStage] = generateVirtualScanMulti(2, rows.arr());
+    auto valuesSlot = generateSlotId();
+    auto spillSlot = generateSlotId();
+    auto stage =
+        makeS<HashAggStage>(std::move(scanStage),
+                            makeSV(scanSlots[0]),
+                            makeSV(generateSlotId()),
+                            makeHashAggAccumulatorList(std::make_unique<CompiledHashAggAccumulator>(
+                                valuesSlot,
+                                spillSlot,
+                                makeFunction(EFn::kAddToArray, makeVariable(scanSlots[1])),
+                                makeFunction(EFn::kConcatArrays, makeVariable(spillSlot)))),
+                            true,
+                            boost::none,
+                            true /* allowDiskUse */,
+                            nullptr /* yieldPolicy */,
+                            kEmptyPlanNodeId);
+
+    auto ctx = makeCompileCtx();
+    auto valuesAccessor = prepareTree(ctx.get(), stage.get(), valuesSlot);
+
+    // The first result consumes one group, leaving the other groups available to force-spill.
+    ASSERT_EQ(PlanState::ADVANCED, stage->getNext());
+    auto [resTag, resVal] = valuesAccessor->getViewOfValue();
+    ASSERT_EQ(value::TypeTags::Array, resTag);
+    ASSERT_EQ(static_cast<size_t>(kValuesPerGroup), value::getArrayView(resVal)->size());
+
+    constexpr int kSpilledRecords = kGroups - 1;
+    SpillingStats expectedSpillingStats;
+    expectedSpillingStats.incrementSpills();
+    expectedSpillingStats.incrementSpilledRecords(kSpilledRecords);
+
+    auto* opCtx = operationContext();
+    const auto writeChecksBefore = opCtx->numInterruptChecks();
+    runAndAssertForceSpill(stage.get(), expectedSpillingStats);
+    const auto writeChecksDelta = opCtx->numInterruptChecks() - writeChecksBefore;
+
+    // Each spilled record contains one large array. Require more checks than the outer spill and
+    // merge loops can provide on their own, allowing slack for the interval-based checks.
+    constexpr int64_t kExpectedArrayChecks =
+        kSpilledRecords * kValuesPerGroup / kInterruptCheckIntervalInElements;
+    ASSERT_GTE(writeChecksDelta, kExpectedArrayChecks / 2);
+
+    const auto readChecksBefore = opCtx->numInterruptChecks();
+    size_t numResults = 1;
+    while (stage->getNext() == PlanState::ADVANCED) {
+        auto [tag, val] = valuesAccessor->getViewOfValue();
+        ASSERT_EQ(value::TypeTags::Array, tag);
+        ASSERT_EQ(static_cast<size_t>(kValuesPerGroup), value::getArrayView(val)->size());
+        ++numResults;
+    }
+    const auto readChecksDelta = opCtx->numInterruptChecks() - readChecksBefore;
+
+    ASSERT_EQ(static_cast<size_t>(kGroups), numResults);
+    ASSERT_GTE(readChecksDelta, kExpectedArrayChecks / 2);
+    stage->close();
+}
+
 class HashAggDelinquencyTest : public HashAggStageTest {
 public:
     Options makeServiceContextOptions() override {

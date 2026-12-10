@@ -74,7 +74,7 @@ int SpillingStore::upsertToRecordStore(OperationContext* opCtx,
                                        bool update) {
     BufBuilder buf;
     key.serializeForSorter(buf);
-    val.serializeForSorter(buf);
+    val.serializeForSorter(buf, [opCtx] { opCtx->checkForInterrupt(); });
     return upsertToRecordStore(opCtx, recordKey, buf, update);
 }
 
@@ -85,7 +85,7 @@ int SpillingStore::upsertToRecordStore(
     const key_string::TypeBits& typeBits,  // recover type of value.
     bool update) {
     BufBuilder bufValue;
-    val.serializeForSorter(bufValue);
+    val.serializeForSorter(bufValue, [opCtx] { opCtx->checkForInterrupt(); });
     // Append the 'typeBits' to the end of the val's buffer so the 'key' can be reconstructed when
     // draining HashAgg.
     bufValue.appendBuf(typeBits.getBuffer(), typeBits.getSize());

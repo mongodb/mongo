@@ -239,7 +239,9 @@ void GroupProcessor::spill() {
                                                          /*dbName=*/boost::none,
                                                          sorter::kLatestChecksumVersion);
     std::unique_ptr<SortedStorageWriter<Value, Value>> writer =
-        sorterStorage.makeWriter(SortOptions(), /*settings=*/{});
+        sorterStorage.makeWriter(SortOptions(), {{}, {[expCtx = _expCtx.get()] {
+                                                     expCtx->checkForInterrupt();
+                                                 }}});
     // Each write loop below can serialize and write up to a memory-limit's worth of groups
     // (hundreds of thousands of records) in a single check-free span. Check for interrupt
     // every kInterruptCheckPeriod records.

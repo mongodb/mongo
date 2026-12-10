@@ -329,7 +329,10 @@ HashAggBaseStage<HashAggStage>::SpilledRow HashAggStage::deserializeSpilledRecor
     // When a collator has been defined, both the key and the value are stored in the data part of
     // the record. First read the key and then read the value.
     auto key = value::MaterializedRow::deserializeForSorter(valReader, {&collator});
-    auto val = value::MaterializedRow::deserializeForSorter(valReader, {&collator});
+    auto val =
+        value::MaterializedRow::deserializeForSorter(valReader, {&collator, [opCtx = _opCtx] {
+                                                                     opCtx->checkForInterrupt();
+                                                                 }});
     return {std::move(key), std::move(val)};
 }
 

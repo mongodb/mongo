@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -88,10 +89,12 @@ public:
     // The following methods are used by the sorter only.
     struct SorterDeserializeSettings {
         const CollatorInterface* collator{nullptr};
+        std::function<void()> checkForInterrupt;
     };
     static void deserializeForSorterIntoRow(BufReader&, const SorterDeserializeSettings&, RowType&);
     static RowType deserializeForSorter(BufReader& buf, const SorterDeserializeSettings&);
-    void serializeForSorter(BufBuilder& buf) const;
+    void serializeForSorter(BufBuilder& buf,
+                            const std::function<void()>& checkForInterrupt = {}) const;
     int memUsageForSorter() const;
 
     /**

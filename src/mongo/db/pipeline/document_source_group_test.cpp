@@ -1123,6 +1123,45 @@ TEST_F(DocumentSourceGroupTest, PushMergePropagatesInterruptWithinPartial) {
     ASSERT_THROWS_CODE(accumulator.process(partial, true), DBException, ErrorCodes::Interrupted);
 }
 
+TEST_F(DocumentSourceGroupTest, SpillReadChecksForInterruptWithinRecord) {
+    auto expCtx = getExpCtx();
+    unittest::TempDir tempDir("GroupSpillReadInterrupt");
+    expCtx->setTempDir(tempDir.path());
+    expCtx->setAllowDiskUse(true);
+
+    auto&& [parser, _1, _2, _3] = AccumulationStatement::getParser("$push");
+    auto accumulatorArg = BSON("" << "$v");
+    auto accExpr = parser(expCtx.get(), accumulatorArg.firstElement(), expCtx->variablesParseState);
+
+    GroupProcessor processor(expCtx, MemoryUsageLimit{100 * 1024 * 1024});
+    processor.setIdExpression(
+        ExpressionFieldPath::parse(expCtx.get(), "$k", expCtx->variablesParseState));
+    processor.addAccumulationStatement({"values", accExpr});
+    processor.setExecutionStarted();
+
+    constexpr int kDocs = 8;
+    constexpr int kElementsPerDoc = 4096;
+    std::vector<Value> elements;
+    for (int i = 0; i < kElementsPerDoc; ++i) {
+        elements.emplace_back(i);
+    }
+    for (int i = 0; i < kDocs; ++i) {
+        Document doc{{"k", Value(1)}, {"v", Value(elements)}};
+        processor.add(processor.computeGroupKey(doc), doc);
+    }
+    processor.spill();
+
+    auto* opCtx = expCtx->getOperationContext();
+    const auto before = opCtx->numInterruptChecks();
+    processor.readyGroups();
+    auto result = processor.getNext();
+    const auto checks = opCtx->numInterruptChecks() - before;
+
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->getField("values").getArrayLength(), kDocs);
+    ASSERT_GT(checks, kDocs * kElementsPerDoc / ExpressionContext::kInterruptCheckPeriod / 2);
+}
+
 TEST_F(DocumentSourceGroupTest, SpillSortChecksForInterruptDuringComparisons) {
     auto expCtx = getExpCtx();
     unittest::TempDir tempDir("GroupSpillSortInterrupt");

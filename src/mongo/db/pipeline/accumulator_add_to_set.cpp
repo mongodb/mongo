@@ -48,6 +48,7 @@ void AccumulatorAddToSet::processInternal(const Value& input, bool merging) {
         assertMergingInputType(input, BSONType::array);
 
         for (auto&& val : input.getArray()) {
+            getExpressionContext()->checkForInterrupt();
             addValue(val);
         }
     }

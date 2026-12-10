@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -33,8 +34,12 @@
 
 namespace mongo::sbe::value {
 
-static std::pair<TypeTags, Value> deserializeValue(BufReader& buf,
-                                                   const CollatorInterface* collator) {
+constexpr size_t kInterruptCheckIntervalInElements = 128;
+
+static std::pair<TypeTags, Value> deserializeValue(
+    BufReader& buf,
+    const CollatorInterface* collator,
+    const std::function<void()>* checkForInterrupt = nullptr) {
     auto tag = static_cast<TypeTags>(buf.read<uint8_t>());
     Value val;
 
@@ -95,35 +100,40 @@ static std::pair<TypeTags, Value> deserializeValue(BufReader& buf,
         }
         case TypeTags::Array: {
             auto cnt = buf.read<LittleEndian<size_t>>();
-            auto [arrTag, arrVal] = makeNewArray();
-            auto arr = getArrayView(arrVal);
+            auto arrOwned = TagValueOwned::fromRaw(makeNewArray());
+            auto arr = getArrayView(arrOwned.value());
             if (cnt) {
                 arr->reserve(cnt);
                 for (size_t idx = 0; idx < cnt; ++idx) {
-                    auto [tag, val] = deserializeValue(buf, collator);
+                    if (checkForInterrupt && (idx + 1) % kInterruptCheckIntervalInElements == 0) {
+                        (*checkForInterrupt)();
+                    }
+                    auto [tag, val] = deserializeValue(buf, collator, checkForInterrupt);
                     arr->push_back_raw(tag, val);
                 }
             }
-            tag = arrTag;
-            val = arrVal;
+            std::tie(tag, val) = arrOwned.releaseToRaw();
             break;
         }
         case TypeTags::InternalHashSet: {
             // The first byte is a flag to tell us whether the InternalHashSet had a collation prior
             // to serialization.
             auto collated = buf.read<char>();
-            auto [arrTag, arrVal] = makeNewInternalHashSet(collated ? collator : nullptr);
+            auto arrOwned =
+                TagValueOwned::fromRaw(makeNewInternalHashSet(collated ? collator : nullptr));
             auto cnt = buf.read<LittleEndian<size_t>>();
-            auto arr = getInternalHashSetView(arrVal);
+            auto arr = getInternalHashSetView(arrOwned.value());
             if (cnt) {
                 arr->reserve(cnt);
                 for (size_t idx = 0; idx < cnt; ++idx) {
-                    auto [tag, val] = deserializeValue(buf, collator);
+                    if (checkForInterrupt && (idx + 1) % kInterruptCheckIntervalInElements == 0) {
+                        (*checkForInterrupt)();
+                    }
+                    auto [tag, val] = deserializeValue(buf, collator, checkForInterrupt);
                     arr->push_back_raw(tag, val);
                 }
             }
-            tag = arrTag;
-            val = arrVal;
+            std::tie(tag, val) = arrOwned.releaseToRaw();
             break;
         }
         case TypeTags::Object: {
@@ -218,9 +228,14 @@ static std::pair<TypeTags, Value> deserializeValue(BufReader& buf,
     return {tag, val};
 }
 
-static void serializeValue(BufBuilder& buf, TypeTags tag, Value val);
+static void serializeValue(BufBuilder& buf,
+                           TypeTags tag,
+                           Value val,
+                           const std::function<void()>* checkForInterrupt);
 
-static void serializeInternalHashSetValue(BufBuilder& buf, InternalHashSet* array) {
+static void serializeInternalHashSetValue(BufBuilder& buf,
+                                          InternalHashSet* array,
+                                          const std::function<void()>* checkForInterrupt) {
     // If an InternalHashSet has a collation, we serialize a byte which acts as a flag
     // as to whether the set should be created with a collation upon deserialization. Also, we
     // assume that the caller which does deserialization will have the context about what
@@ -228,12 +243,19 @@ static void serializeInternalHashSetValue(BufBuilder& buf, InternalHashSet* arra
     // description of the collation.
     buf.appendChar(array->getCollator() ? 1 : 0);
     buf.appendNum(array->size());
+    size_t idx = 0;
     for (auto& kv : array->values()) {
-        serializeValue(buf, kv.first, kv.second);
+        if (checkForInterrupt && (idx++ + 1) % kInterruptCheckIntervalInElements == 0) {
+            (*checkForInterrupt)();
+        }
+        serializeValue(buf, kv.first, kv.second, checkForInterrupt);
     }
 }
 
-static void serializeValue(BufBuilder& buf, TypeTags tag, Value val) {
+static void serializeValue(BufBuilder& buf,
+                           TypeTags tag,
+                           Value val,
+                           const std::function<void()>* checkForInterrupt = nullptr) {
     buf.appendUChar(static_cast<uint8_t>(tag));
 
     switch (tag) {
@@ -289,13 +311,16 @@ static void serializeValue(BufBuilder& buf, TypeTags tag, Value val) {
             auto arr = getArrayView(val);
             buf.appendNum(arr->size());
             for (size_t idx = 0; idx < arr->size(); ++idx) {
+                if (checkForInterrupt && (idx + 1) % kInterruptCheckIntervalInElements == 0) {
+                    (*checkForInterrupt)();
+                }
                 auto tagVal = arr->getAt(idx);
-                serializeValue(buf, tagVal.tag, tagVal.value);
+                serializeValue(buf, tagVal.tag, tagVal.value, checkForInterrupt);
             }
             break;
         }
         case TypeTags::InternalHashSet: {
-            serializeInternalHashSetValue(buf, getInternalHashSetView(val));
+            serializeInternalHashSetValue(buf, getInternalHashSetView(val), checkForInterrupt);
             break;
         }
         case TypeTags::Object: {
@@ -601,7 +626,10 @@ void RowBase<RowType>::deserializeForSorterIntoRow(BufReader& buf,
         row.resize(cnt);
     }
     for (size_t idx = 0; idx < cnt; ++idx) {
-        auto [tag, val] = deserializeValue(buf, settings.collator);
+        auto [tag, val] =
+            deserializeValue(buf,
+                             settings.collator,
+                             settings.checkForInterrupt ? &settings.checkForInterrupt : nullptr);
         row.reset(idx, TagValueOwned::fromRaw(tag, val));
     }
 }
@@ -616,13 +644,14 @@ RowType RowBase<RowType>::deserializeForSorter(BufReader& buf,
 }
 
 template <typename RowType>
-void RowBase<RowType>::serializeForSorter(BufBuilder& buf) const {
+void RowBase<RowType>::serializeForSorter(BufBuilder& buf,
+                                          const std::function<void()>& checkForInterrupt) const {
     const RowType& self = *static_cast<const RowType*>(this);
     buf.appendNum(self.size());
 
     for (size_t idx = 0; idx < self.size(); ++idx) {
         auto [tag, val] = self.getViewOfValue(idx);
-        serializeValue(buf, tag, val);
+        serializeValue(buf, tag, val, checkForInterrupt ? &checkForInterrupt : nullptr);
     }
 }
 

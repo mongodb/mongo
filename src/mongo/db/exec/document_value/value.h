@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <iosfwd>
 #include <string>
@@ -399,8 +400,10 @@ public:
     }
 
     /// members for Sorter
-    struct SorterDeserializeSettings {};  // unused
-    void serializeForSorter(BufBuilder& buf) const;
+    struct SorterDeserializeSettings {
+        std::function<void()> checkForInterrupt;
+    };
+    void serializeForSorter(BufBuilder& buf, const SorterDeserializeSettings& settings = {}) const;
     static Value deserializeForSorter(BufReader& buf, const SorterDeserializeSettings&);
     int memUsageForSorter() const {
         return getApproximateSize();

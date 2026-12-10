@@ -292,7 +292,13 @@ template <typename Key, typename Value>
 void SortedFileWriter<Key, Value>::addAlreadySorted(const Key& key, const Value& val) {
     // Add serialized key and value to the buffer.
     key.serializeForSorter(this->_buffer);
-    val.serializeForSorter(this->_buffer);
+    // TODO SERVER-141056: Make all serializeForSorter implementations take settings and remove
+    // this if constexpr.
+    if constexpr (requires { val.serializeForSorter(this->_buffer, this->_settings.second); }) {
+        val.serializeForSorter(this->_buffer, this->_settings.second);
+    } else {
+        val.serializeForSorter(this->_buffer);
+    }
 
     if (this->_buffer.len() > static_cast<int>(kSortedFileBufferSize))
         writeChunk();
