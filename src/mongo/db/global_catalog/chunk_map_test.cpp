@@ -1044,6 +1044,50 @@ TEST_F(ChunkMapWithGapsTest, TestNewShardChunkMigration) {
     ASSERT_EQ(chunksForShard(kAnotherShard, chunkMap).at(0), migratedChunk);
 }
 
+TEST_F(ChunkMapWithGapsTest, MoveRangeWithControlChunkAndTrailingGap) {
+    const auto& recipient = kThisShard;
+    const auto& donor = kAnotherShard;
+    const Timestamp recipientOwnedControlSince(2, 0);
+    const Timestamp donorOwnedControlSince(3, 0);
+    ChunkType controlChunk{uuid(), ChunkRange{key(50), key(100)}, version(2, 0), donor};
+    controlChunk.setOnCurrentShardSince(donorOwnedControlSince);
+    controlChunk.setHistory({ChunkHistory(donorOwnedControlSince, donor),
+                             ChunkHistory(recipientOwnedControlSince, recipient)});
+
+    const auto oldControl = std::make_shared<ChunkInfo>(controlChunk);
+    const auto chunk100To150 = makeChunkInfo(key(100), key(150), version(1, 1), recipient);
+    const auto chunk300To350 = makeChunkInfo(key(300), key(350), version(1, 2), recipient);
+    const auto chunk350To400 = makeChunkInfo(key(350), key(400), version(1, 3), recipient);
+    const auto recipientMap =
+        ChunkMap{collEpoch(), collTimestamp(), 2, true /* allowGaps */}.createMerged(
+            {oldControl, chunk100To150, chunk300To350, chunk350To400});
+
+    const auto& vectors = recipientMap.getChunkVectorMap();
+    ASSERT_EQ(vectors.size(), 2);
+    ASSERT_EQ(vectors.begin()->first, chunk100To150->getMaxKeyString());
+    ASSERT_EQ(vectors.rbegin()->first, chunk350To400->getMaxKeyString());
+    ASSERT(!recipientMap.findIntersectingChunk(key(450)));
+
+    const Timestamp moveTime(4, 0);
+    ChunkType migratedChunk{uuid(), ChunkRange{key(450), key(500)}, version(3, 0), recipient};
+    migratedChunk.setOnCurrentShardSince(moveTime);
+    migratedChunk.setHistory(
+        {ChunkHistory(moveTime, recipient), ChunkHistory(Timestamp(2, 0), donor)});
+    controlChunk.setVersion(version(3, 1));
+    ASSERT(controlChunk.isOwnedNowOrHistoricallyBy(recipient));
+
+    // One moveRange delivers both updates to the recipient. They are ordered by range, so
+    // the merge replaces the control chunk in the first vector before appending the migration
+    // beyond the last vector.
+    const auto bumpedControl = std::make_shared<ChunkInfo>(controlChunk);
+    const auto migrated = std::make_shared<ChunkInfo>(migratedChunk);
+    const auto updated = recipientMap.createMerged({bumpedControl, migrated});
+
+    validateChunkMap(updated,
+                     {bumpedControl, chunk100To150, chunk300To350, chunk350To400, migrated});
+    ASSERT(!updated.findIntersectingChunk(key(425)));
+}
+
 TEST_F(ChunkMapWithGapsTest, TestOldShardChunkMigration) {
     ChunkVersion version{{collEpoch(), collTimestamp()}, {2, 1}};
     auto chunkToMigrate =

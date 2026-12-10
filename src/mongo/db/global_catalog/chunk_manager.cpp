@@ -612,7 +612,9 @@ ChunkMap ChunkMap::_makeUpdated(ChunkVector&& updateChunks, bool forceAllowGaps)
                     // This is an optimization to skip vectors that are not affected by any updates.
                     auto nextOvelappingMapIt = newMap._chunkVectorMap.upper_bound(
                         ShardKeyPattern::toKeyString((*updateChunkIt)->getRange().getMin()));
-                    invariant(nextOvelappingMapIt != newMap._chunkVectorMap.end());
+                    // In a gapped map, the next update can start at or beyond the last vector's
+                    // max.
+                    invariant(allowGaps || nextOvelappingMapIt != newMap._chunkVectorMap.end());
                     return nextOvelappingMapIt;
                 }();
 
