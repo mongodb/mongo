@@ -1,4 +1,4 @@
-load("//bazel:mongo_src_rules.bzl", "mongo_cc_library", "mongo_cc_unit_test")
+load("//bazel:mongo_src_rules.bzl", "mongo_cc_benchmark", "mongo_cc_library", "mongo_cc_unit_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -99,5 +99,25 @@ mongo_cc_unit_test(
         "//src/mongo:base",
         "//src/mongo/db/shard_role/lock_manager",
         "//src/mongo/db/storage/key_string",
+    ],
+)
+
+# Separate binary: the test replaces ICU's allocator, which must happen before ICU is initialized.
+mongo_cc_unit_test(
+    name = "collator_interface_icu_heap_layout_test",
+    srcs = ["collator_interface_icu_heap_layout_test.cpp"],
+    tags = ["mongo_unittest_eighth_group"],
+    deps = [
+        ":collator_icu",
+        "//src/mongo:base",
+    ],
+)
+
+mongo_cc_benchmark(
+    name = "collator_interface_icu_bm",
+    srcs = ["collator_interface_icu_bm.cpp"],
+    tags = ["query_bm"],
+    deps = [
+        ":collator_icu",
     ],
 )

@@ -32,6 +32,7 @@ selector:
     - bazel-bin/**/ndv_hashing_bm*
     - bazel-bin/**/multi_bson_stream_cursor_bm*
     - bazel-bin/**/top_k_sort_optimization_bm*
+    - bazel-bin/**/collator_interface_icu_bm*
 
 executor:
   config: {}
