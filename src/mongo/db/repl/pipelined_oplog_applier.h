@@ -15,7 +15,6 @@
 #include "mongo/db/repl/pipelined_applier_worker_pool.h"
 #include "mongo/db/repl/replication_coordinator.h"
 #include "mongo/db/repl/storage_interface.h"
-#include "mongo/platform/atomic.h"
 #include "mongo/util/modules.h"
 
 #include <vector>
@@ -43,11 +42,15 @@ public:
 
     ~PipelinedOplogApplier() override;
 
-    // Requires a drained pipeline with dispatch paused throughout reset, normally in the
-    // synchronous drain-complete callback. Restores adoption barriers for the next secondary term.
-    void resetCheckpointValidator() override;
-
 private:
+    // A batch split into per-worker work items but not yet registered with the batch tracker.
+    struct RoutedBatch {
+        PipelinedApplierBatchTracker::InflightBatch batch;
+        std::vector<PipelinedApplierWorkerPool::WorkItem> items;
+        uint32_t participatingWorkers = 0;
+        int64_t opsDispatched = 0;
+    };
+
     void _run(OplogBuffer* oplogBuffer) override;
 
     // Waits for dispatch capacity.
@@ -57,19 +60,24 @@ private:
                                         std::vector<OplogEntry> ops) override;
 
     /**
-     * Performs the "drain, dispatch, drain" sequence for batches that must be applied serialized,
-     * otherwise dispatches the batch to the worker pool and returns immediately.
-     * Expects that the batch has been processed by the OplogApplierBatcher
-     * (i.e. DDL operations sit alone, etc).
+     * Dispatches the batch to the worker pool. Performs the "drain, dispatch, drain" sequence for
+     * batches that must be applied serialized. Before baseline adoption, a validation-enabled batch
+     * with a checkpoint also waits through its publication before returning. Otherwise, returns
+     * immediately after dispatch. Expects that the batch has been processed by the
+     * OplogApplierBatcher (i.e. DDL operations sit alone, etc).
      */
     void _dispatchBatch(OperationContext* opCtx, std::vector<OplogEntry> ops);
 
     /**
-     * Derives and routes one batch of oplog entries onto the workers and registers the batch with
-     * the batch tracker.
+     * Takes the batch's validation lock, then derives and splits its oplog entries into per-worker
+     * work items. Records the batch's checkpoint entries in the validator when validation is
+     * enabled for the batch.
      */
-    void _dispatchBatchToWorkers(OperationContext* opCtx,
-                                 PipelinedApplierBatchTracker::InflightBatch batch);
+    [[nodiscard]] RoutedBatch _routeBatch(OperationContext* opCtx,
+                                          PipelinedApplierBatchTracker::InflightBatch batch);
+
+    // Registers a routed batch with the batch tracker and enqueues its work items.
+    void _dispatchBatchToWorkers(RoutedBatch routed);
 
     // Waits for all worker tasks and publication side effects to finish with dispatch paused.
     void _drainWorkers();
@@ -83,12 +91,6 @@ private:
     bool _disableTransactionUpdateCoalescing = false;
 
     boost::optional<UUID> _oplogUuid;
-
-    // Before adoption, validation-enabled checkpoint batches wait through publication so later
-    // writes cannot affect the baseline scan. Other batches pipeline normally. The advancer sets
-    // this after adoption, allowing checkpoint batches to pipeline too. A drained reset clears it
-    // for the next secondary term.
-    Atomic<bool> _checkpointBaselineAdopted{false};
 
     // Tracks dispatched batches in FIFO order and signals when their workers finish.
     PipelinedApplierBatchTracker _batchTracker;

@@ -960,27 +960,35 @@ protected:
         "fassertOnPerCollectionContinuousInternodeValidationFailure", true};
 };
 
-TEST_F(SizeCountCheckpointValidatorRecoveryTest,
-       PendingCheckpointQueryRespectsBatchBoundaryAndReset) {
-    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
-    const auto checkpoint = makeCheckpointEntry(
-        {.validAsOf = kT1, .ts = kT3}, {{UUID::gen(), CollectionReplicatedMetadata{{10, 1}, 7}}});
-    validator.preprocessOplogEntry(makeWatermarkEntry(kT1));
-    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
-    validator.preprocessOplogEntry(checkpoint);
-    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kT1));
-    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kT2));
-    ASSERT_TRUE(validator.hasPendingCheckpointThrough(checkpoint.getTimestamp()));
-    validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT1);
-    ASSERT_FALSE(validator.hasBaseline());
-    ASSERT_TRUE(validator.hasPendingCheckpointThrough(checkpoint.getTimestamp()));
-    validator.mergeAndValidate(operationContext(), {}, oplogUuid, checkpoint.getTimestamp());
-    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
+TEST_F(SizeCountCheckpointValidatorRecoveryTest, HasAdoptionCandidateUntilBaselineAdopted) {
+    ASSERT_FALSE(validator.hasAdoptionCandidate());
+    // A checkpoint whose watermark was never seen is a candidate until it is processed without
+    // adoption.
     validator.preprocessOplogEntry(
-        makeCheckpointEntry(kT4, {{UUID::gen(), CollectionReplicatedMetadata{{20, 2}, 9}}}));
-    ASSERT_TRUE(validator.hasPendingCheckpointThrough(kEnd));
+        makeCheckpointEntry(kT0, {{UUID::gen(), CollectionReplicatedMetadata{{5, 1}, 3}}}));
+    ASSERT_TRUE(validator.hasAdoptionCandidate());
+    validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT0);
+    ASSERT_FALSE(validator.hasAdoptionCandidate());
+    validator.preprocessOplogEntry(makeWatermarkEntry(kT1));
+    ASSERT_FALSE(validator.hasAdoptionCandidate());
+    const auto checkpoint =
+        makeCheckpointEntry(kT1, {{UUID::gen(), CollectionReplicatedMetadata{{10, 1}, 7}}});
+    validator.preprocessOplogEntry(checkpoint);
+    ASSERT_TRUE(validator.hasAdoptionCandidate());
+    // A merge for an earlier batch does not process the checkpoint.
+    validator.mergeAndValidate(operationContext(), {}, oplogUuid, kT0);
+    ASSERT_TRUE(validator.hasAdoptionCandidate());
+    validator.mergeAndValidate(operationContext(), {}, oplogUuid, checkpoint.getTimestamp());
+    // After adoption, later checkpoints are not candidates.
+    const auto nextCheckpoint =
+        makeCheckpointEntry(kT4, {{UUID::gen(), CollectionReplicatedMetadata{{20, 2}, 9}}});
+    validator.preprocessOplogEntry(nextCheckpoint);
+    ASSERT_FALSE(validator.hasAdoptionCandidate());
+    // Reset clears the baseline, so checkpoints in the next secondary term are candidates again.
     validator.reset();
-    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
+    ASSERT_FALSE(validator.hasAdoptionCandidate());
+    validator.preprocessOplogEntry(nextCheckpoint);
+    ASSERT_TRUE(validator.hasAdoptionCandidate());
 }
 
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, BatchWithNoCheckpointNotAdopted) {
@@ -1005,19 +1013,18 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, BatchWithNoCheckpointNotAdopted
 }
 
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, CheckpointWithoutWatermarkNotAdopted) {
-    ASSERT_FALSE(validator.hasBaseline());
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
-    const auto checkpoint = makeCheckpointEntry(
-        kT1, {{uuid, CollectionReplicatedMetadata{.sizeCount = {.size = 10, .count = 1}}}});
-    validator.preprocessOplogEntry(checkpoint);
-    ASSERT_TRUE(validator.hasPendingCheckpointThrough(checkpoint.getTimestamp()));
-    validator.mergeAndValidate(operationContext(), {}, oplogUuid, checkpoint.getTimestamp());
-    ASSERT_FALSE(validator.hasPendingCheckpointThrough(kEnd));
+    applyBatch(
+        validator,
+        {makeCheckpointEntry(kT1,
+                             {{uuid,
+                               CollectionReplicatedMetadata{
+                                   .sizeCount = CollectionSizeCount{.size = 10, .count = 1}}}})},
+        {});
     // The checkpoint is skipped, and with no watermark nothing is recorded or evicted.
     expectValidatorMetrics(
         capturer, {.recorded = 0, .evicted = 0, .skipped = 1, .succeeded = 0, .failed = 0});
-    ASSERT_FALSE(validator.hasBaseline());
     applyBatch(
         validator,
         {makeWatermarkEntry(kT2),
@@ -1028,11 +1035,9 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, CheckpointWithoutWatermarkNotAd
         {});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 2, .succeeded = 0, .failed = 0});
-    ASSERT_TRUE(validator.hasBaseline());
 }
 
 TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointBatchAdopted) {
-    ASSERT_FALSE(validator.hasBaseline());
     otel::metrics::OtelMetricsCapturer capturer;
     const UUID uuid = UUID::gen();
     test_helpers::insertSizeCountEntry(
@@ -1055,7 +1060,6 @@ TEST_F(SizeCountCheckpointValidatorRecoveryTest, SingleCheckpointBatchAdopted) {
                                   .hash = 0b1111}}}});
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 1, .succeeded = 0, .failed = 0});
-    ASSERT_TRUE(validator.hasBaseline());
     applyBatch(validator,
                {makeWatermarkEntry(kEnd),
                 makeCheckpointEntry(kEnd,
@@ -1867,9 +1871,7 @@ TEST_F(SizeCountCheckpointValidatorTest, ResetBetweenSecondaryTermsAdoptsFreshHa
 
     // Between secondary terms, reset clears the validator's in-memory baseline, watermarks, and
     // deltas, not the persisted metadata. Validation must adopt a fresh checkpoint before resuming.
-    ASSERT_TRUE(validator.hasBaseline());
     validator.reset();
-    ASSERT_FALSE(validator.hasBaseline());
     expectValidatorMetrics(
         capturer, {.recorded = 1, .evicted = 1, .skipped = 0, .succeeded = 0, .failed = 0});
     test_helpers::insertSizeCountEntry(

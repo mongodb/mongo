@@ -132,11 +132,6 @@ PipelinedOplogApplier::PipelinedOplogApplier(executor::TaskExecutor* executor,
 
 PipelinedOplogApplier::~PipelinedOplogApplier() = default;
 
-void PipelinedOplogApplier::resetCheckpointValidator() {
-    OplogApplier::resetCheckpointValidator();
-    _checkpointBaselineAdopted.store(false);
-}
-
 void PipelinedOplogApplier::_run(OplogBuffer* oplogBuffer) {
     // The batcher may stop producing work before the workers shut down, so worker shutdown should
     // be last.
@@ -255,20 +250,24 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
     // noop, or a truncate — is applied serialized. This is done through a "drain, dispatch, drain"
     // sequence: drain everything in flight, dispatch the batch, then drain and wait for it to be
     // applied and published before resuming. If the batch doesn't require serialization, the batch
-    // is dispatched to the worker pool and pipelined with other batches. We pass in the current
-    // lastApplied opTime as a bound on the smallest opTime that can be run by a worker while this
-    // batch is executing. Since this is the LOWER bound, it's alright and expected if the
-    // lastApplied moves forward and the value passed in is stale.
-    if (batchMustBeAppliedSerialized(
-            getOptions().mode, _replCoord->getMyLastAppliedOpTime().getTimestamp(), batch.ops)) {
-        auto _ = PipelinedApplyOtelMetrics::Timers::serializedApplyMicros();
+    // is dispatched to the worker pool and pipelined with other batches. A batch that may adopt the
+    // internode validation baseline is also pipelined behind earlier batches, but is drained
+    // afterward. We pass in the current lastApplied opTime as a bound on the smallest opTime that
+    // can be run by a worker while this batch is executing. Since this is the LOWER bound, it's
+    // alright and expected if the lastApplied moves forward and the value passed in is stale.
+    const bool mustSerialize = batchMustBeAppliedSerialized(
+        getOptions().mode, _replCoord->getMyLastAppliedOpTime().getTimestamp(), batch.ops);
+    boost::optional<PipelinedApplyOtelMetrics::Timer> serializedTimer;
+    std::vector<std::pair<LogicalSessionId, TxnNumber>> splitReleases;
+    // This drain ensures all previous batches are applied and published.
+    if (mustSerialize) {
+        serializedTimer.emplace(PipelinedApplyOtelMetrics::Timers::serializedApplyMicros());
         _drainWorkers();
         // Prepared commit and abort oplog entries resolve the split sessions their prepare entry
         // created. Release them after the resolving batch is fully applied and published, before
         // dispatching another batch.
-        auto* splitSessManager = _replCoord->getSplitPrepareSessionManager();
-        std::vector<std::pair<LogicalSessionId, TxnNumber>> splitReleases;
         if (getOptions().mode == OplogApplication::Mode::kSecondary) {
+            auto* splitSessManager = _replCoord->getSplitPrepareSessionManager();
             for (const auto& op : batch.ops) {
                 if (op.isPreparedCommitOrAbort()) {
                     invariant(op.getSessionId());
@@ -279,20 +278,30 @@ void PipelinedOplogApplier::_dispatchBatch(OperationContext* opCtx, std::vector<
                 }
             }
         }
-        _dispatchBatchToWorkers(opCtx, std::move(batch));
-        if (MONGO_unlikely(hangBeforePipelinedApplierSerializedBatchDrain.shouldFail())) {
-            hangBeforePipelinedApplierSerializedBatchDrain.pauseWhileSet();
-        }
-        _drainWorkers();
-        for (auto& [lsid, txnNumber] : splitReleases) {
-            splitSessManager->releaseSplitSessions(lsid, txnNumber);
-        }
+    }
+
+    auto routed = _routeBatch(opCtx, std::move(batch));
+    // Internode validation adopts its metadata baseline while publishing a batch with an adoption
+    // candidate, by scanning the metadata store at the latest data. Drain after dispatching such a
+    // batch, so later batches cannot change the metadata store before the scan. Earlier batches
+    // are already published by then, so no drain is needed before dispatch.
+    const bool needsAdoptionBarrier = _checkpointValidator.hasAdoptionCandidate();
+    _dispatchBatchToWorkers(std::move(routed));
+    // Neither serialized nor awaiting baseline adoption, so later batches can pipeline behind it.
+    if (!mustSerialize && !needsAdoptionBarrier) {
         return;
     }
-    _dispatchBatchToWorkers(opCtx, std::move(batch));
+
+    if (MONGO_unlikely(hangBeforePipelinedApplierSerializedBatchDrain.shouldFail())) {
+        hangBeforePipelinedApplierSerializedBatchDrain.pauseWhileSet();
+    }
+    _drainWorkers();
+    for (auto& [lsid, txnNumber] : splitReleases) {
+        _replCoord->getSplitPrepareSessionManager()->releaseSplitSessions(lsid, txnNumber);
+    }
 }
 
-void PipelinedOplogApplier::_dispatchBatchToWorkers(
+PipelinedOplogApplier::RoutedBatch PipelinedOplogApplier::_routeBatch(
     OperationContext* opCtx, PipelinedApplierBatchTracker::InflightBatch batch) {
     using WorkItem = PipelinedApplierWorkerPool::WorkItem;
     const size_t numWorkers = _workerPool.numWorkers();
@@ -329,10 +338,6 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
         }
     }
 
-    // TODO(SERVER-139729): Fold this adoption decision into _dispatchBatch().
-    const bool needsAdoptionBarrier = batch.validatorBuffers &&
-        !_checkpointBaselineAdopted.load() &&
-        _checkpointValidator.hasPendingCheckpointThrough(batch.lastOpTime.opTime.getTimestamp());
     std::vector<WorkItem> items(numWorkers);
     uint32_t participatingWorkers = 0;
     int64_t opsDispatched = 0;
@@ -343,6 +348,17 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
         opsDispatched += writerVectors[workerIdx].size();
         items[workerIdx].ops = std::move(writerVectors[workerIdx]);
     }
+    return {.batch = std::move(batch),
+            .items = std::move(items),
+            .participatingWorkers = participatingWorkers,
+            .opsDispatched = opsDispatched};
+}
+
+void PipelinedOplogApplier::_dispatchBatchToWorkers(RoutedBatch routed) {
+    auto& batch = routed.batch;
+    auto& items = routed.items;
+    const size_t numWorkers = items.size();
+    auto _ = PipelinedApplyOtelMetrics::Timers::dispatchMicros();
 
     // Register the owned batch with the batch tracker. This is to
     // guarantee that the oplog entries in the batch are alive for the duration the workers apply
@@ -355,22 +371,14 @@ void PipelinedOplogApplier::_dispatchBatchToWorkers(
             items[workerIdx].validatorBuffer = &(*batch.validatorBuffers)[workerIdx];
         }
     }
-    auto remainingWorkers = _batchTracker.addBatch(std::move(batch), participatingWorkers);
-    PipelinedApplyOtelMetrics::addOpsDispatched(opsDispatched);
+    auto remainingWorkers = _batchTracker.addBatch(std::move(batch), routed.participatingWorkers);
+    PipelinedApplyOtelMetrics::addOpsDispatched(routed.opsDispatched);
     for (size_t workerIdx = 0; workerIdx < numWorkers; ++workerIdx) {
         if (!items[workerIdx].ops.empty()) {
             items[workerIdx].batchRemainingWorkers = remainingWorkers;
             items[workerIdx].multikeyPathInfo = &(*multikeyMetadata)[workerIdx];
             _workerPool.enqueue(workerIdx, std::move(items[workerIdx]));
         }
-    }
-    // TODO(SERVER-139729): Remove this drain once _dispatchBatch() owns adoption serialization.
-    if (needsAdoptionBarrier) {
-        // Wait through baseline adoption and publication before dispatching another batch.
-        if (MONGO_unlikely(hangBeforePipelinedApplierSerializedBatchDrain.shouldFail())) {
-            hangBeforePipelinedApplierSerializedBatchDrain.pauseWhileSet();
-        }
-        _drainWorkers();
     }
 }
 
@@ -405,16 +413,13 @@ void PipelinedOplogApplier::_publishBatch(
     UnreplicatedWritesBlock noRep(opCtx.get());
     setWorkerOpCtxStates(opCtx.get());
     if (batch.validatorBuffers) {
-        const bool hadBaseline = _checkpointBaselineAdopted.load();
         if (!_oplogUuid) {
             _oplogUuid = getOplogUuid(opCtx.get());
         }
         validatePipelinedBatch(opCtx.get(), batch, _checkpointValidator, *_oplogUuid);
-        if (!hadBaseline && _checkpointValidator.hasBaseline()) {
-            _checkpointBaselineAdopted.store(true);
-            // Release adoption's read snapshot before the multikey writes.
-            shard_role_details::getRecoveryUnit(opCtx.get())->abandonSnapshot();
-        }
+        // Release any read snapshot from validation, such as baseline adoption's metadata scan,
+        // before the multikey writes.
+        shard_role_details::getRecoveryUnit(opCtx.get())->abandonSnapshot();
     }
     const Timestamp lastApplied = _replCoord->getMyLastAppliedOpTime().getTimestamp();
     for (const auto& infoVector : *batch.multikeyMetadata) {

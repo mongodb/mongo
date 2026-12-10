@@ -395,6 +395,7 @@ void SizeCountCheckpointValidator::recordWatermark(Timestamp watermarkTs) {
 void SizeCountCheckpointValidator::recordCheckpoint(ParsedCheckpoint checkpoint) {
     std::lock_guard lk(_mutex);
     _checkpoints.push_back(std::move(checkpoint));
+    updateHasAdoptionCandidate(lk);
 }
 
 void SizeCountCheckpointValidator::recordRepairDelta(const BSONObj& o2, Timestamp ts) {
@@ -484,6 +485,7 @@ void SizeCountCheckpointValidator::mergeAndValidate(OperationContext* opCtx,
 
     if (!_baseline.has_value()) {
         adoptCheckpoint(opCtx, lastAppliedTs);
+        updateHasAdoptionCandidate(lk);
         recordValidatorCall(Milliseconds(timer.millis()));
         return;
     }
@@ -551,16 +553,15 @@ void SizeCountCheckpointValidator::reset() {
     _ongoing = {};
     _checkpoints.clear();
     refreshIntervalGauges(_intervals);
+    updateHasAdoptionCandidate(lk);
 }
 
-bool SizeCountCheckpointValidator::hasBaseline() const {
-    std::lock_guard lk(_mutex);
-    return _baseline.has_value();
+bool SizeCountCheckpointValidator::hasAdoptionCandidate() const {
+    return _hasAdoptionCandidate.load();
 }
 
-bool SizeCountCheckpointValidator::hasPendingCheckpointThrough(Timestamp batchEnd) const {
-    std::lock_guard lk(_mutex);
-    return !_checkpoints.empty() && _checkpoints.front().ts <= batchEnd;
+void SizeCountCheckpointValidator::updateHasAdoptionCandidate(WithLock) {
+    _hasAdoptionCandidate.store(!_baseline.has_value() && !_checkpoints.empty());
 }
 
 void SizeCountCheckpointValidator::merge(const ValidatorBuffers& threadRecords) {

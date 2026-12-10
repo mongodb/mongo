@@ -6,6 +6,8 @@
 #include "mongo/db/operation_context.h"
 #include "mongo/db/repl/oplog_entry.h"
 #include "mongo/db/replicated_fast_count/replicated_fast_size_count.h"
+#include "mongo/platform/atomic.h"
+#include "mongo/util/concurrency/with_lock.h"
 #include "mongo/util/uuid.h"
 
 #include <deque>
@@ -160,13 +162,11 @@ public:
      */
     void reset();
 
-    // May be queried concurrently with dispatcher preprocessing. Reset still requires a drained
-    // applier so that no batch from the previous secondary term can repopulate the validator.
-    bool hasBaseline() const;
-
-    // Whether preprocessing recorded a checkpoint at or before this batch boundary that has not
-    // yet been processed by mergeAndValidate().
-    bool hasPendingCheckpointThrough(Timestamp batchEnd) const;
+    /**
+     * Returns whether a recorded checkpoint may be adopted as the baseline by the next
+     * mergeAndValidate(). Call after preprocessing every entry in the batch.
+     */
+    bool hasAdoptionCandidate() const;
 
 private:
     /**
@@ -218,8 +218,11 @@ private:
      */
     void recordRepairDelta(const BSONObj& o2, Timestamp ts);
 
+    // Recomputes `_hasAdoptionCandidate` after `_baseline` or `_checkpoints` changes.
+    void updateHasAdoptionCandidate(WithLock);
+
     // Protects validator state shared by preprocessing, merging, and reset.
-    mutable std::mutex _mutex;
+    std::mutex _mutex;
 
     /**
      * Absolute replicated metadata values since the last `mergeAndValidate()`. Checkpoints in the
@@ -229,6 +232,10 @@ private:
      * `_baseline` is set to `boost::none` before it is initialized in `adoptCheckpoint()`.
      */
     boost::optional<absl::flat_hash_map<UUID, CollectionReplicatedMetadata>> _baseline;
+
+    // Equals `!_baseline && !_checkpoints.empty()`, so hasAdoptionCandidate() can read it without
+    // `_mutex`. Only written while holding `_mutex`, by updateHasAdoptionCandidate().
+    Atomic<bool> _hasAdoptionCandidate{false};
 
     /**
      * Queue of `ValidatorIntervals` which contain the replicated metadata deltas between

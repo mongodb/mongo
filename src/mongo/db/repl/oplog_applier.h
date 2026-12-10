@@ -178,7 +178,7 @@ public:
      * secondary term. The caller must keep dispatch paused throughout reset, not merely
      * observe an idle applier.
      */
-    virtual void resetCheckpointValidator();
+    void resetCheckpointValidator();
 
 private:
     /**
