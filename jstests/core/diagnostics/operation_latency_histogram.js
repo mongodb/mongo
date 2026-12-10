@@ -108,10 +108,10 @@ lastHistogram = assertHistogramDiffEq(testDB, testColl, lastHistogram, numRecord
 // GetMore
 for (var i = 0; i < numRecords / 2; i++) {
     // Trigger two getmore commands.
-    assert.eq(cursors[i].next()._id, i + 1);
-    assert.eq(cursors[i].next()._id, i + 2);
-    assert.eq(cursors[i].next()._id, i + 3);
-    assert.eq(cursors[i].next()._id, i + 4);
+    assert.eq(i + 1, cursors[i].next()._id);
+    assert.eq(i + 2, cursors[i].next()._id);
+    assert.eq(i + 3, cursors[i].next()._id);
+    assert.eq(i + 4, cursors[i].next()._id);
 }
 lastHistogram = assertHistogramDiffEq(testDB, testColl, lastHistogram, numRecords, 0, 0);
 

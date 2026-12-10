@@ -73,10 +73,10 @@ lastTop = assertTopDiffEq(testDB, testColl, lastTop, "queries", numRecords);
 
 // Getmore
 for (i = 0; i < numRecords / 2; i++) {
-    assert.eq(query[i].next()._id, i + 1);
-    assert.eq(query[i].next()._id, i + 2);
-    assert.eq(query[i].next()._id, i + 3);
-    assert.eq(query[i].next()._id, i + 4);
+    assert.eq(i + 1, query[i].next()._id);
+    assert.eq(i + 2, query[i].next()._id);
+    assert.eq(i + 3, query[i].next()._id);
+    assert.eq(i + 4, query[i].next()._id);
 }
 lastTop = assertTopDiffEq(testDB, testColl, lastTop, "getmore", numRecords);
 

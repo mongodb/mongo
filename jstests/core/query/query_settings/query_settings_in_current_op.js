@@ -102,7 +102,12 @@ describe("Query settings in $currentOp", function () {
             }
 
             // Find 'cmd' among the hanging ops by its unique comment.
-            const currentOps = waitForCurOpByComment(db, cmd.comment, {}, {localOps: true});
+            const currentOps = waitForCurOpByComment(
+                db,
+                cmd.comment,
+                {isFromUserConnection: true},
+                {localOps: true},
+            );
             assert.eq(currentOps.length, 1, "expected one currentOp", {currentOps});
             return currentOps[0].querySettings;
         } finally {
