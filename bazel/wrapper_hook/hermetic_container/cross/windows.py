@@ -110,6 +110,7 @@ WINDOWS_CROSS_REMOTE_EXECUTOR = "grpcs://sodalite.cluster.engflow.com"
 
 
 WINDOWS_CROSS_RBE_POOL = "x86_64"
+WINDOWS_CROSS_ARM_RBE_ENV = "MONGO_WINDOWS_CROSS_EVERGREEN_ARM_RBE"
 
 
 # The pinned LLVM archive requires GLIBC_2.34 and GLIBCXX_3.4.30.
@@ -587,6 +588,9 @@ def _prepare_windows_cross_env(
     ):
         return env
 
+    # Arguments to the executable must not affect the Bazel toolchain selection.
+    if _bazel_command(args) == "run" and "--" in args:
+        args = args[: args.index("--")]
     values = _windows_cross_repo_env_values(args, env, repo_root)
     prepared_env = dict(env)
     prepared_env.setdefault("MONGO_HERMETIC_CONTAINER_DOCKER_HOST_MODE", "")
@@ -610,9 +614,11 @@ def _prepare_windows_cross_env(
         and not repo_env.get("MONGO_WINDOWS_CROSS_LLVM_PATH")
         and not llvm_archive_configured
     ):
-        default_llvm_path = _windows_cross_default_llvm_path(repo_root)
-        if default_llvm_path is not None:
-            prepared_env["MONGO_WINDOWS_CROSS_LLVM_PATH"] = str(default_llvm_path)
+        _, arch, _ = _windows_cross_execution_selection(args, prepared_env, repo_root)
+        if arch == "x86_64":
+            default_llvm_path = _windows_cross_default_llvm_path(repo_root)
+            if default_llvm_path is not None:
+                prepared_env["MONGO_WINDOWS_CROSS_LLVM_PATH"] = str(default_llvm_path)
 
     sysroot_env = prepared_env.get("MONGO_WINDOWS_CROSS_SYSROOT_PATH")
     if sysroot_env and prepared_env.get("MONGO_HERMETIC_CONTAINER_DRY_RUN") != "1":
@@ -685,14 +691,29 @@ def _windows_cross_host_run_requested(
 
 def _windows_cross_execution_arch(env: Mapping[str, str]) -> str:
     arch = env.get("MONGO_WINDOWS_CROSS_EXEC_ARCH", "x86_64").lower()
-    if arch not in {"x86_64", "amd64"}:
-        raise RuntimeError(
-            "Windows host cross actions require MONGO_WINDOWS_CROSS_EXEC_ARCH=x86_64"
-        )
     pool = env.get(WINDOWS_CROSS_RBE_POOL_ENV, WINDOWS_CROSS_RBE_POOL)
+    if arch in {"arm64", "aarch64"} and pool.lower() == "default":
+        return "aarch64"
+    if arch not in {"x86_64", "amd64"}:
+        raise RuntimeError("Windows host Arm64 cross actions require the default EngFlow pool")
     if pool.lower() in {"arm64", "aarch64", "default"}:
         raise RuntimeError(f"Windows cross RBE pool {pool} is incompatible with x86_64 execution")
     return "x86_64"
+
+
+def _windows_cross_execution_selection(
+    args: Sequence[str], env: Mapping[str, str], repo_root: pathlib.Path
+) -> tuple[dict[str, str], str, bool]:
+    """Resolve the execution environment, CPU, and local action policy together."""
+    local_actions = _windows_cross_remote_execution_disabled(args, env, repo_root)
+    selection_env = {**env, **_repo_env_overrides_from_args(args)}
+    if not local_actions and _env_is_true(env.get(WINDOWS_CROSS_ARM_RBE_ENV)):
+        selection_env.setdefault("MONGO_WINDOWS_CROSS_EXEC_ARCH", "aarch64")
+        selection_env.setdefault(WINDOWS_CROSS_RBE_POOL_ENV, "default")
+    arch = _windows_cross_execution_arch(selection_env)
+    if arch == "aarch64" and local_actions:
+        raise RuntimeError("Windows host Arm64 cross actions require remote execution")
+    return selection_env, arch, local_actions
 
 
 def _windows_cross_rbe_exec_properties(
@@ -733,7 +754,8 @@ def _windows_cross_host_wrapper_action_args(
     env: Mapping[str, str],
     containers: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[str]:
-    local_actions = _windows_cross_remote_execution_disabled(args, env)
+    selection_env, arch, local_actions = _windows_cross_execution_selection(args, env, REPO_ROOT)
+    arm_rbe = arch == "aarch64"
     if not local_actions and _config_requested(
         args, "windows_unittest", env=env, repo_root=REPO_ROOT
     ):
@@ -744,14 +766,12 @@ def _windows_cross_host_wrapper_action_args(
         unix_root_option = f"--host_jvm_args=-Dbazel.windows_unix_root={WINDOWS_CROSS_UNIX_ROOT}"
         startup = [arg for arg in args[:command_index] if arg != unix_root_option]
         args = [*startup, unix_root_option, *args[command_index:]]
-    selection_env = {**env, **_repo_env_overrides_from_args(args)}
-    arch = _windows_cross_execution_arch(selection_env)
     exec_properties = _windows_cross_rbe_exec_properties(selection_env, containers=containers)
     platform_properties = dict(prop.split("=", 1) for prop in exec_properties)
     output_base = _bazel_output_base(args, env)
     if local_actions:
         link_options = []
-    elif _remote_link_requested(args, env=env, repo_root=REPO_ROOT):
+    elif arm_rbe or _remote_link_requested(args, env=env, repo_root=REPO_ROOT):
         link_options = ["--//bazel/config:remote_link=True", "--strategy=CppLink=remote"]
     else:
         link_options = _windows_container_action_options(output_base)
@@ -793,9 +813,9 @@ def _windows_cross_host_wrapper_action_args(
                 ]
             ),
             "--repo_env=MONGO_BAZEL_WASI_SDK_OS=linux",
-            "--repo_env=MONGO_WASI_SDK_EXEC_ARCH=x86_64",
+            f"--repo_env=MONGO_WASI_SDK_EXEC_ARCH={arch}",
             "--repo_env=MONGO_BAZEL_TOOLCHAIN_OS=linux",
-            "--repo_env=MONGO_BAZEL_TOOLCHAIN_ARCH=x86_64",
+            f"--repo_env=MONGO_BAZEL_TOOLCHAIN_ARCH={arch}",
             f"--repo_env=MONGO_BAZEL_TOOLCHAIN_DISTRO={_windows_cross_rbe_distro(selection_env, containers)}",
             "--shell_executable=/bin/bash",
             f"--action_env=PATH={_windows_cross_action_path(env)}",
@@ -825,7 +845,11 @@ def _windows_cross_host_wrapper_action_args(
             "--features=-thin_archive",
             "--test_strategy=standalone",
             "--strategy=TestRunner=standalone",
-            *_windows_cross_action_container_env_options(selection_env, containers=containers),
+            *(
+                _windows_cross_action_container_env_options(selection_env, containers=containers)
+                if not arm_rbe
+                else []
+            ),
         ],
     )
     if local_actions:
@@ -847,6 +871,18 @@ def _windows_cross_host_wrapper_action_args(
                 *[f"--strategy={mnemonic}=local" for mnemonic in WINDOWS_HOST_LOCAL_MNEMONICS],
                 "--test_strategy=standalone",
                 "--strategy=TestRunner=standalone",
+            ],
+        )
+    if arm_rbe:
+        # The compiler and linker are Linux Arm64 binaries. Keep the native
+        # Windows ZIP action on the client and bypass the local x86 container.
+        host_args = _append_bazel_command_options_last(
+            host_args,
+            [
+                "--//bazel/config:remote_link=True",
+                "--strategy=CppCompile=remote",
+                "--strategy=CppLink=remote",
+                "--strategy=PackageZip=local",
             ],
         )
     # The input contract must match the final ZIP strategy, including user
@@ -1131,7 +1167,7 @@ def _windows_cross_rbe_distro(
         and WINDOWS_CROSS_DEFAULT_EXEC_DISTRO in containers
     ):
         return WINDOWS_CROSS_DEFAULT_EXEC_DISTRO
-    return select_distro(containers, env=env, arch="x86_64")
+    return select_distro(containers, env=env, arch=_windows_cross_execution_arch(env))
 
 
 def _windows_cross_rbe_execution_platform(

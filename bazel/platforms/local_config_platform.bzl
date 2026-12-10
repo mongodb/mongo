@@ -14,8 +14,13 @@ def _write_windows_cross_execution_platform(ctx):
     if distro not in REMOTE_EXECUTION_CONTAINERS:
         fail("Unsupported Windows cross execution distro: %s" % distro)
     pool = ctx.os.environ.get("MONGO_WINDOWS_CROSS_RBE_POOL") or "x86_64"
-    if pool.lower() in ["arm64", "aarch64", "default"]:
-        fail("Windows cross execution requires an x86_64 pool")
+    arch = ctx.os.environ.get("MONGO_WINDOWS_CROSS_EXEC_ARCH", "x86_64").lower()
+    if arch in ["arm64", "aarch64"] and pool == "default":
+        platform_arch = "arm64"
+    elif arch in ["x86_64", "amd64"] and pool.lower() not in ["arm64", "aarch64", "default"]:
+        platform_arch = "amd64"
+    else:
+        fail("Incompatible Windows cross execution architecture and EngFlow pool: %s, %s" % (arch, pool))
     ctx.file("windows_cross/BUILD.bazel", """
 package(default_visibility = ["//visibility:public"])
 platform(
@@ -24,7 +29,7 @@ platform(
     exec_properties = %s,
 )
 """ % (
-        json.encode("@//bazel/platforms:%s_amd64_windows_cross_exec" % distro),
+        json.encode("@//bazel/platforms:%s_%s_windows_cross_exec" % (distro, platform_arch)),
         json.encode({"container-image": image, "Pool": pool, "dockerNetwork": "standard"}),
     ))
 
@@ -174,8 +179,8 @@ setup_local_config_platform = repository_rule(
         # Resolved Linux distro supplied by that wrapper; selects the execution platform's
         # parent constraints and compiler flags while preserving the Windows host platform.
         "MONGO_WINDOWS_CROSS_RBE_PLATFORM_DISTRO",
-        # EngFlow worker pool for Windows-cross actions. Defaults to x86_64; custom pools
-        # must provide Linux x86_64 workers for the cross toolchain.
+        # Execution CPU and EngFlow pool for the Windows wrapper's Linux actions.
+        "MONGO_WINDOWS_CROSS_EXEC_ARCH",
         "MONGO_WINDOWS_CROSS_RBE_POOL",
         # Set to 1 to select the native toolchain for the normal host platform instead of
         # configuring the managed MongoDB toolchain and its remote container image.

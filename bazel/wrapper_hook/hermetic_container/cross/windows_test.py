@@ -461,6 +461,86 @@ class WindowsCrossExecutionTest(CrossPlanningTestCase):
             with self.subTest(args=args, env=env), self.assertRaises(RuntimeError):
                 windows._windows_cross_host_wrapper_action_args(args, env, containers)
 
+    def test_evergreen_arm_rbe_preserves_native_windows_actions(self):
+        windows = cross_windows
+        env = {windows.WINDOWS_CROSS_ARM_RBE_ENV: "1"}
+        args = windows._windows_cross_host_wrapper_action_args(
+            ["build", "//target"], env, distro_module.load_remote_execution_containers()
+        )
+        self.assertIn("--remote_default_exec_properties=Pool=default", args)
+        self.assertIn("--repo_env=MONGO_WINDOWS_CROSS_EXEC_ARCH=aarch64", args)
+        self.assertIn("--repo_env=MONGO_WASI_SDK_EXEC_ARCH=aarch64", args)
+        self.assertIn("--repo_env=MONGO_BAZEL_TOOLCHAIN_ARCH=aarch64", args)
+        self.assertIn("--//bazel/config:macos_cross_linux_python_arch=aarch64", args)
+        self.assertIn("--strategy=CppCompile=remote", args)
+        self.assertIn("--strategy=CppLink=remote", args)
+        self.assertIn("--strategy=PackageZip=local", args)
+        self.assertIn("--strategy=WixLight=local", args)
+        self.assertIn("--strategy=TestRunner=standalone", args)
+        self.assertFalse(windows._windows_container_actions_requested(args))
+
+        local = windows._windows_cross_host_wrapper_action_args(
+            ["build", "--config=no-remote-exec", "//target"],
+            env,
+            distro_module.load_remote_execution_containers(),
+        )
+        self.assertIn("--repo_env=MONGO_WINDOWS_CROSS_EXEC_ARCH=x86_64", local)
+        self.assertTrue(windows._windows_container_actions_requested(local))
+
+    def test_cached_llvm_fallback_matches_selected_execution_arch(self):
+        windows = cross_windows
+        containers = distro_module.load_remote_execution_containers()
+        arm_rbe = {windows.WINDOWS_CROSS_ARM_RBE_ENV: "1"}
+        with tempfile.TemporaryDirectory() as directory:
+            repo_root = pathlib.Path(directory)
+            llvm_path = repo_root / ".tmp" / "hermetic_container" / "windows-cross-llvm-19"
+            (llvm_path / "bin").mkdir(parents=True)
+            for binary in ("clang", "clang-cl"):
+                (llvm_path / "bin" / binary).touch()
+
+            for command, flags, env, arch in (
+                (
+                    "build",
+                    [
+                        "--repo_env=MONGO_WINDOWS_CROSS_EXEC_ARCH=arm64",
+                        "--repo_env=MONGO_WINDOWS_CROSS_RBE_POOL=default",
+                    ],
+                    {},
+                    "aarch64",
+                ),
+                ("build", [], arm_rbe, "aarch64"),
+                ("build", ["--config=no-remote-exec"], arm_rbe, "x86_64"),
+                (
+                    "build",
+                    [
+                        "--repo_env=MONGO_WINDOWS_CROSS_EXEC_ARCH=amd64",
+                        "--repo_env=MONGO_WINDOWS_CROSS_RBE_POOL=x86_64",
+                    ],
+                    arm_rbe,
+                    "x86_64",
+                ),
+                ("run", ["--", "--repo_env=MONGO_WINDOWS_CROSS_EXEC_ARCH=arm64"], {}, "x86_64"),
+            ):
+                with self.subTest(command=command, flags=flags, env=env):
+                    args = [command, f"--config={windows.WINDOWS_CROSS_CONFIG}", "//target", *flags]
+                    prepared = windows._prepare_windows_cross_env(
+                        args,
+                        {**env, "MONGO_WINDOWS_CROSS_SYSROOT_PATH": str(repo_root)},
+                        repo_root,
+                        "Windows",
+                    )
+                    if command == "run":
+                        args = windows._windows_cross_host_run_plan(args).build_args
+                    args = windows._windows_cross_host_wrapper_action_args(
+                        args, prepared, containers
+                    )
+                    repo_env = bazelrc._repo_env_overrides_from_args(args)
+                    self.assertEqual(repo_env["MONGO_WASI_SDK_EXEC_ARCH"], arch)
+                    self.assertEqual(
+                        repo_env.get("MONGO_WINDOWS_CROSS_LLVM_PATH"),
+                        str(llvm_path) if arch == "x86_64" else None,
+                    )
+
     def test_run_hermetic_container_dry_run_plans_windows_cross_host_run(self):
         image = distro_module.parse_docker_image("quay.io/mongodb/rbe@sha256:abc123")
         config = config_module.HermeticContainerConfig(

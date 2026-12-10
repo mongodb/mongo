@@ -186,6 +186,7 @@ mongo_windows_cc_toolchain_config(
     cxx_builtin_include_directories = %{include_dirs},
     dbg_mode_debug_flag = "/DEBUG",
     default_compile_flags = [
+        "--target=x86_64-pc-windows-msvc",
         "-Xclang",
         "-ivfsoverlay",
         "-Xclang",

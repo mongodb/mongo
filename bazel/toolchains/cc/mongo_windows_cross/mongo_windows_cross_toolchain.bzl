@@ -5,8 +5,8 @@ x86_64. It is intentionally separate from the native Windows/MSVC toolchain so
 Windows developer builds keep their current host-local Visual Studio behavior.
 """
 
-# LLVM archive for Windows cross-compilation. The binaries execute in the
-# x86_64 Linux RBE action container and target Windows PE/COFF through clang-cl.
+# LLVM archives for Windows cross-compilation. The binaries execute in Linux
+# action containers and target Windows PE/COFF through clang-cl.
 #
 # The x86_64 archive is a repackaged subset of the official release
 # (https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-Linux-X64.tar.xz,
@@ -18,6 +18,10 @@ Windows developer builds keep their current host-local Visual Studio behavior.
 _LLVM_X64_URL = "https://mdb-build-public.s3.us-east-1.amazonaws.com/toolchains/llvm-19.1.7-windows-cross-x86_64-linux.tar.xz"
 _LLVM_X64_SHA256 = "95ff64067798030ee3cd16e2cb4e26c1bfbecc0591210b17b98f6164f1853b4d"
 _LLVM_X64_STRIP_PREFIX = "llvm-19.1.7-windows-cross-x86_64-linux"
+
+_LLVM_ARM64_URL = "https://mdb-build-public.s3.us-east-1.amazonaws.com/toolchains/llvm-19.1.7-windows-cross-aarch64-linux.tar.xz"
+_LLVM_ARM64_SHA256 = "f4d572b1df2ef3e21f264b1131afa4394298d494bb7c785864100268325404a0"
+_LLVM_ARM64_STRIP_PREFIX = "llvm-19.1.7-windows-cross-aarch64-linux"
 
 _SYSROOT_URL = ""
 _SYSROOT_SHA256 = ""
@@ -169,12 +173,18 @@ _EXEC_ARCH_ENV = "MONGO_WINDOWS_CROSS_EXEC_ARCH"
 _EXEC_ARCH_ENVS = [_EXEC_ARCH_ENV, "MONGO_WINDOWS_CROSS_RBE_POOL"]
 
 def _execution_arch(repository_ctx):
-    """Validates x86_64 execution for the LLVM archive and toolchain constraints."""
+    """Selects the execution CPU independently of the Windows target CPU."""
     env = repository_ctx.os.environ
     value = env.get(_EXEC_ARCH_ENV, "x86_64").lower()
-    if value not in ["x86_64", "amd64"]:
-        fail("Windows cross toolchains require " + _EXEC_ARCH_ENV + "=x86_64")
     pool = env.get("MONGO_WINDOWS_CROSS_RBE_POOL", "").lower()
+    if value in ["arm64", "aarch64"]:
+        if "windows" in repository_ctx.os.name.lower() and pool != "default":
+            fail("Arm64 Windows cross execution from a Windows client requires the default EngFlow pool")
+        if pool in ["x86_64", "amd64", "x86-64"]:
+            fail("Windows cross RBE pool " + pool + " is incompatible with Arm64 execution")
+        return "arm64"
+    if value not in ["x86_64", "amd64"]:
+        fail("Unsupported Windows cross execution architecture: " + value)
     if pool in ["arm64", "aarch64", "default"]:
         fail("Windows cross RBE pool " + pool + " is incompatible with x86_64 execution")
     return "x86_64"
@@ -241,7 +251,8 @@ def _archive_value(repository_ctx, env_name, default_value):
     return repository_ctx.os.environ.get(env_name, default_value)
 
 def _default_llvm_archive(repository_ctx):
-    _execution_arch(repository_ctx)
+    if _execution_arch(repository_ctx) == "arm64":
+        return _LLVM_ARM64_URL, _LLVM_ARM64_SHA256, _LLVM_ARM64_STRIP_PREFIX
     return _LLVM_X64_URL, _LLVM_X64_SHA256, _LLVM_X64_STRIP_PREFIX
 
 def _copy_tree(repository_ctx, source, output):
@@ -439,12 +450,15 @@ def _write_runtime_libs(repository_ctx, default_llvm_url, default_llvm_sha256):
     if "windows" not in repository_ctx.os.name.lower():
         return
 
-    # The pinned minimal x64 archive uses only the execution image's system libraries.
+    # The pinned minimal archives use only the execution image's system libraries.
     # Local trees and full archives still need their bundled shared libraries staged.
     llvm_url = _archive_value(repository_ctx, "MONGO_WINDOWS_CROSS_LLVM_URL", default_llvm_url)
     llvm_sha256 = _archive_value(repository_ctx, "MONGO_WINDOWS_CROSS_LLVM_SHA256", default_llvm_sha256)
     if (not repository_ctx.os.environ.get("MONGO_WINDOWS_CROSS_LLVM_PATH", "") and
-        llvm_url == _LLVM_X64_URL and llvm_sha256 == _LLVM_X64_SHA256):
+        (llvm_url, llvm_sha256) in [
+            (_LLVM_X64_URL, _LLVM_X64_SHA256),
+            (_LLVM_ARM64_URL, _LLVM_ARM64_SHA256),
+        ]):
         return
 
     repository_ctx.file(

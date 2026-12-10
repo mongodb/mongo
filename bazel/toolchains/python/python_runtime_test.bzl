@@ -2,7 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@py_windows_x86_64//:availability.bzl", WINDOWS_PYTHON_AVAILABLE = "PYTHON_RUNTIME_AVAILABLE")
-load("@py_linux_x86_64//:availability.bzl", LINUX_PYTHON_AVAILABLE = "PYTHON_RUNTIME_AVAILABLE")
+load(":windows_cross_test_platform.bzl", "WINDOWS_CROSS_LINUX_EXEC_PLATFORM", "WINDOWS_CROSS_LINUX_PYTHON_AVAILABLE", "WINDOWS_CROSS_LINUX_PYTHON_REPO")
 load("@rules_python//python:defs.bzl", "py_runtime", "py_runtime_pair")
 load(":runtime_toolchains.bzl", "python_runtime_toolchains")
 
@@ -26,13 +26,14 @@ def _test_impl(ctx):
     runtime = analysistest.target_under_test(env)[_RuntimeInfo]
     asserts.true(env, runtime.interpreter.endswith("/dist/python.exe"), runtime.interpreter)
     asserts.true(env, runtime.tool_interpreter.endswith("/dist/bin/python3"), runtime.tool_interpreter)
+    asserts.true(env, WINDOWS_CROSS_LINUX_PYTHON_REPO in runtime.tool_interpreter, runtime.tool_interpreter)
     return analysistest.end(env)
 
 _test = analysistest.make(
     _test_impl,
     config_settings = {
         "//command_line_option:platforms": "@@//bazel/platforms:windows_x86_64_cross",
-        "//command_line_option:extra_execution_platforms": ["@@//bazel/platforms:ubuntu24_amd64_windows_cross_exec"],
+        "//command_line_option:extra_execution_platforms": [WINDOWS_CROSS_LINUX_EXEC_PLATFORM],
     },
 )
 
@@ -42,7 +43,7 @@ def windows_cross_python_runtime_test(name):
     _test(
         name = name,
         target_under_test = ":" + name + "_probe",
-        target_compatible_with = [] if WINDOWS_PYTHON_AVAILABLE and LINUX_PYTHON_AVAILABLE else ["@platforms//:incompatible"],
+        target_compatible_with = [] if WINDOWS_PYTHON_AVAILABLE and WINDOWS_CROSS_LINUX_PYTHON_AVAILABLE else ["@platforms//:incompatible"],
     )
 
 def _execution_runtime_test_impl(ctx):

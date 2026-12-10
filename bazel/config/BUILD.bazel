@@ -3,6 +3,7 @@ load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 load("@rules_cc//cc/toolchains:cc_toolchain.bzl", "cc_toolchain")
 load(":toolchain_provenance.bzl", "toolchain_provenance")
 load("//bazel/toolchains/cc:mongo_compiler_flags.bzl", "MONGO_GLOBAL_LINKFLAGS")
+load("//bazel/toolchains/python:windows_cross_test_platform.bzl", "WINDOWS_CROSS_LINUX_PYTHON_AVAILABLE")
 load(":toolchain_versions_test.bzl", "disabled_linker_features_analysis_test", "local_cross_link_inputs_analysis_test", "macos_cross_compile_flags_analysis_test", "macos_cross_local_link_runtime_analysis_test", "macos_cross_remote_link_runtime_analysis_test", "macos_cross_toolchain_versions_analysis_test", "requested_linker_features_analysis_test", "toolchain_versions_analysis_test")
 load("@py_linux_arm64//:availability.bzl", ARM64_LINUX_PYTHON_AVAILABLE = "PYTHON_RUNTIME_AVAILABLE")
 load("@py_linux_x86_64//:availability.bzl", X86_64_LINUX_PYTHON_AVAILABLE = "PYTHON_RUNTIME_AVAILABLE")
@@ -199,7 +200,7 @@ runtime_pythonpath_test(name = "runtime_pythonpath_test")
 
 idl_wasi_python_runtime_analysis_test(
     name = "idl_wasi_python_runtime_analysis_test",
-    target_compatible_with = [] if X86_64_LINUX_PYTHON_AVAILABLE else ["@platforms//:incompatible"],
+    target_compatible_with = [] if WINDOWS_CROSS_LINUX_PYTHON_AVAILABLE else ["@platforms//:incompatible"],
     target_under_test = "//src/mongo/db/query:explain_verbosity_gen",
 )
 

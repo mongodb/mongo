@@ -1,4 +1,5 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("//bazel/toolchains/python:windows_cross_test_platform.bzl", "WINDOWS_CROSS_LINUX_EXEC_PLATFORM")
 
 def _wheel_installer_runfiles_test_impl(ctx):
     env = analysistest.begin(ctx)
@@ -34,6 +35,6 @@ wheel_installer_linux_runtime_analysis_test = analysistest.make(
     attrs = {"linux_runtime": attr.bool(default = True)},
     config_settings = {
         "//command_line_option:platforms": "@@//bazel/platforms:windows_x86_64_cross",
-        "//command_line_option:extra_execution_platforms": ["@@//bazel/platforms:ubuntu24_amd64_windows_cross_exec"],
+        "//command_line_option:extra_execution_platforms": [WINDOWS_CROSS_LINUX_EXEC_PLATFORM],
     },
 )

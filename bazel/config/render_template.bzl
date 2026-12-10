@@ -25,11 +25,12 @@ def _template_renderer_action(ctx, expanded_args, outputs):
     if use_windows_cross:
         # Windows py_binary launchers cannot run in the Linux RBE container.
         # Invoke the generator source with the Linux cross Python runtime.
+        arm = ctx.attr._macos_cross_linux_python_arch[BuildSettingInfo].value == "aarch64"
         python_interpreter, python_source, python_files, env = py_linux_python_action(
             ctx,
             ctx.attr.python_binary,
-            ctx.attr._linux_x86_64_python_interpreter,
-            ctx.attr._linux_x86_64_python_files,
+            ctx.attr._linux_aarch64_python_interpreter if arm else ctx.attr._linux_x86_64_python_interpreter,
+            ctx.attr._linux_aarch64_python_files if arm else ctx.attr._linux_x86_64_python_files,
         )
         executable = python_interpreter
         arguments = [python_source.path.replace("\\", "/")] + expanded_args
@@ -97,6 +98,11 @@ def _python_generator_attrs():
         "_windows_cross_host_path": attr.label(
             default = "//bazel/config:windows_cross_host_path",
         ),
+        "_macos_cross_linux_python_arch": attr.label(
+            default = "//bazel/config:macos_cross_linux_python_arch",
+        ),
+        "_linux_aarch64_python_files": attr.label(default = "@py_linux_arm64//:files"),
+        "_linux_aarch64_python_interpreter": attr.label(default = "@py_linux_arm64//:interpreter"),
         "_linux_x86_64_python_files": attr.label(
             default = "@py_linux_x86_64//:files",
         ),

@@ -1,6 +1,7 @@
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_python//python:py_info.bzl", "PyInfo")
 load("@rules_python//python:py_runtime_info.bzl", "PyRuntimeInfo")
+load("//bazel/toolchains/python:windows_cross_test_platform.bzl", "WINDOWS_CROSS_LINUX_EXEC_PLATFORM", "WINDOWS_CROSS_LINUX_PYTHON_REPO")
 load(":py_action_env.bzl", "py_action_env_pythonpath", "py_action_env_windows_dll_path", "py_runtime_pythonpath")
 
 def _runtime_pythonpath_test_impl(ctx):
@@ -77,6 +78,7 @@ def _config_header_linux_python_test_impl(ctx):
 config_header_linux_python_analysis_test = analysistest.make(
     _config_header_linux_python_test_impl,
     config_settings = {
+        str(Label("//bazel/config:macos_cross_linux_python_arch")): "x86_64",
         str(Label("//bazel/config:windows_cross_local_container_actions")): True,
     },
 )
@@ -106,6 +108,7 @@ def _template_renderer_linux_python_test_impl(ctx):
 template_renderer_linux_python_analysis_test = analysistest.make(
     _template_renderer_linux_python_test_impl,
     config_settings = {
+        str(Label("//bazel/config:macos_cross_linux_python_arch")): "x86_64",
         str(Label("//bazel/config:windows_cross_local_container_actions")): True,
     },
 )
@@ -151,6 +154,7 @@ python_genrule_linux_python_analysis_test = analysistest.make(
         "python_binary": attr.label(default = ":runfiles_generator_python", cfg = "exec"),
     },
     config_settings = {
+        str(Label("//bazel/config:macos_cross_linux_python_arch")): "x86_64",
         str(Label("//bazel/config:windows_cross_local_container_actions")): True,
     },
 )
@@ -190,7 +194,7 @@ def _idl_wasi_python_runtime_test_impl(ctx):
     env = analysistest.begin(ctx)
     actions = [action for action in analysistest.target_actions(env) if action.mnemonic == "IdlcGenerator"]
     asserts.equals(env, 1, len(actions))
-    asserts.true(env, "py_linux_x86_64" in actions[0].argv[0], "WASI generators must resolve an execution-platform Python runtime")
+    asserts.true(env, WINDOWS_CROSS_LINUX_PYTHON_REPO in actions[0].argv[0], "WASI generators must resolve an execution-platform Python runtime")
     asserts.true(env, ";" not in actions[0].env["PYTHONPATH"], "Linux generators must use Linux import-path separators")
     return analysistest.end(env)
 
@@ -198,7 +202,7 @@ idl_wasi_python_runtime_analysis_test = analysistest.make(
     _idl_wasi_python_runtime_test_impl,
     config_settings = {
         "//command_line_option:platforms": "@@//bazel/platforms:wasm32",
-        "//command_line_option:extra_execution_platforms": ["@@//bazel/platforms:ubuntu24_amd64_windows_cross_exec"],
+        "//command_line_option:extra_execution_platforms": [WINDOWS_CROSS_LINUX_EXEC_PLATFORM],
         "@@//bazel/config:windows_cross_local_container_actions": False,
         "@@//bazel/config:compiler_type": "clang",
     },

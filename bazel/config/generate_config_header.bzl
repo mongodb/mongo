@@ -121,11 +121,12 @@ def generate_config_header_impl(ctx):
         # A Windows py_binary produces a .exe launcher. ConfigHeaderGen is
         # routed to the Linux RBE container for Windows cross builds, so invoke
         # the generator source with the Linux cross Python runtime instead.
+        arm = ctx.attr._macos_cross_linux_python_arch[BuildSettingInfo].value == "aarch64"
         python_interpreter, generator_source, python_files, action_env = py_linux_python_action(
             ctx,
             ctx.attr.generator_script,
-            ctx.attr._linux_x86_64_python_interpreter,
-            ctx.attr._linux_x86_64_python_files,
+            ctx.attr._linux_aarch64_python_interpreter if arm else ctx.attr._linux_x86_64_python_interpreter,
+            ctx.attr._linux_aarch64_python_files if arm else ctx.attr._linux_x86_64_python_files,
         )
         generator_executable = python_interpreter
         generator_arguments = [generator_source.path.replace("\\", "/")]
@@ -264,6 +265,11 @@ generate_config_header_rule = rule(
             default = "//bazel/config:windows_cross_local_container_actions",
         ),
         "_windows_cross_host_path": attr.label(default = "//bazel/config:windows_cross_host_path"),
+        "_macos_cross_linux_python_arch": attr.label(
+            default = "//bazel/config:macos_cross_linux_python_arch",
+        ),
+        "_linux_aarch64_python_files": attr.label(default = "@py_linux_arm64//:files"),
+        "_linux_aarch64_python_interpreter": attr.label(default = "@py_linux_arm64//:interpreter"),
         "_linux_x86_64_python_files": attr.label(
             default = "@py_linux_x86_64//:files",
         ),

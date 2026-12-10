@@ -148,11 +148,14 @@ provide these runtime versions or newer. Command-line `--repo_env` overrides for
 pool, and image take precedence over exported environment variables for both local and remote
 actions.
 
-Windows cross toolchains require x86_64 Linux execution on both Windows and Linux clients.
-`MONGO_WINDOWS_CROSS_EXEC_ARCH` defaults to `x86_64` and also accepts `amd64`, independently of the
-client CPU and `BAZEL_ENGFLOW_POOL`. The Windows wrapper passes that repo input together with
-`MONGO_WINDOWS_CROSS_RBE_POOL`; ARM/default pools are rejected. Custom pool names must identify
-x86_64 workers.
+Windows cross toolchains build Windows x86-64 binaries on either x86-64 or Arm64 Linux workers.
+`MONGO_WINDOWS_CROSS_EXEC_ARCH` defaults to `x86_64` and also accepts `amd64`. Windows clients can
+select `arm64` or `aarch64` with `MONGO_WINDOWS_CROSS_RBE_POOL=default` when remote execution is
+enabled. Native Windows tests and MSI assembly still run on Windows.
+
+The off-host Windows release build uses the Ubuntu 24.04 Arm64 release distro on `m8g.4xlarge`. It
+selects `//bazel/platforms:ubuntu24_arm64_windows_cross_exec` and sets
+`MONGO_WINDOWS_CROSS_EXEC_ARCH=arm64` for local execution inside the pinned Linux build container.
 
 LLVM must be executable inside the Linux RBE/action container. Provide it as an archive or an
 unpacked directory:

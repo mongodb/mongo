@@ -329,22 +329,58 @@ class WindowsCrossToolchainTest(unittest.TestCase):
         ctx.os.environ = {}
         self.assertEqual(namespace["_execution_arch"](ctx), "x86_64")
 
-    def test_execution_architecture_rejects_arm_execution_and_pools(self):
+    def test_linux_arm_execution_uses_arm_llvm_and_keeps_the_x64_target(self):
+        namespace = self._load_toolchain_functions(
+            "_execution_arch",
+            "_default_llvm_archive",
+            "_windows_cross_toolchain_registration_impl",
+        )
+        for arch in ("arm64", "aarch64"):
+            with self.subTest(arch=arch):
+                files = {}
+                ctx = SimpleNamespace(
+                    os=SimpleNamespace(
+                        name="linux", environ={"MONGO_WINDOWS_CROSS_EXEC_ARCH": arch}
+                    ),
+                    file=lambda name, contents: files.update({name: contents}),
+                )
+                self.assertEqual(
+                    namespace["_default_llvm_archive"](ctx),
+                    tuple(
+                        namespace[f"_LLVM_ARM64_{field}"]
+                        for field in ("URL", "SHA256", "STRIP_PREFIX")
+                    ),
+                )
+                namespace["_windows_cross_toolchain_registration_impl"](ctx)
+                execution, target = files["BUILD.bazel"].split("target_compatible_with", 1)
+                self.assertIn('"@platforms//cpu:arm64"', execution)
+                self.assertIn('"@platforms//cpu:x86_64"', target)
+
+    def test_execution_architecture_rejects_unsupported_combinations(self):
         namespace = self._load_toolchain_functions("_execution_arch")
         namespace["fail"] = lambda message: (_ for _ in ()).throw(ValueError(message))
         for host in ("linux", "windows"):
             for environ in (
-                {"MONGO_WINDOWS_CROSS_EXEC_ARCH": "arm64"},
-                {"MONGO_WINDOWS_CROSS_EXEC_ARCH": "aarch64"},
                 {"MONGO_WINDOWS_CROSS_EXEC_ARCH": "unsupported"},
                 {"MONGO_WINDOWS_CROSS_RBE_POOL": "default"},
                 {"MONGO_WINDOWS_CROSS_RBE_POOL": "arm64"},
                 {"MONGO_WINDOWS_CROSS_RBE_POOL": "aarch64"},
+                {
+                    "MONGO_WINDOWS_CROSS_EXEC_ARCH": "arm64",
+                    "MONGO_WINDOWS_CROSS_RBE_POOL": "x86_64",
+                },
             ):
                 with self.subTest(host=host, environ=environ), self.assertRaises(ValueError):
                     namespace["_execution_arch"](
                         SimpleNamespace(os=SimpleNamespace(name=host, environ=environ))
                     )
+        for arch in ("arm64", "aarch64"):
+            env = {"MONGO_WINDOWS_CROSS_EXEC_ARCH": arch}
+            ctx = SimpleNamespace(os=SimpleNamespace(name="windows", environ=env))
+            with self.subTest(arch=arch), self.assertRaises(ValueError):
+                namespace["_execution_arch"](ctx)
+            env["MONGO_WINDOWS_CROSS_RBE_POOL"] = "default"
+            self.assertEqual(namespace["_execution_arch"](ctx), "arm64")
 
     def test_windows_wrapper_uses_hermetic_python_without_where(self):
         source = TOOLCHAIN_SOURCE.read_text(encoding="utf-8")

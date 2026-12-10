@@ -49,6 +49,31 @@ class WindowsCrossExecutionPlatformTest(unittest.TestCase):
             {"container-image": image, "Pool": "custom-x64", "dockerNetwork": "standard"},
         )
 
+    def test_arm_pool_inherits_arm_execution_constraints(self):
+        ctx = SimpleNamespace(
+            os=SimpleNamespace(
+                environ={
+                    "MONGO_WINDOWS_CROSS_RBE_PLATFORM_IMAGE": "docker://example.com/image",
+                    "MONGO_WINDOWS_CROSS_RBE_PLATFORM_DISTRO": "ubuntu24",
+                    "MONGO_WINDOWS_CROSS_EXEC_ARCH": "aarch64",
+                    "MONGO_WINDOWS_CROSS_RBE_POOL": "default",
+                }
+            ),
+            file=mock.Mock(),
+        )
+        self.namespace["_write_windows_cross_execution_platform"](ctx)
+        platform_rule = mock.Mock()
+        exec(ctx.file.call_args.args[1], {"package": mock.Mock(), "platform": platform_rule})
+        platform_rule.assert_called_once_with(
+            name="exec",
+            parents=["@//bazel/platforms:ubuntu24_arm64_windows_cross_exec"],
+            exec_properties={
+                "container-image": "docker://example.com/image",
+                "Pool": "default",
+                "dockerNetwork": "standard",
+            },
+        )
+
     def test_native_platform_generation_is_unchanged(self):
         ctx = SimpleNamespace(os=SimpleNamespace(environ={}), file=mock.Mock())
         self.namespace["_write_windows_cross_execution_platform"](ctx)

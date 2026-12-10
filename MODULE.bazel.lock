@@ -708,7 +708,7 @@
     },
     "//bazel/toolchains/cc/mongo_windows_cross:mongo_windows_cross_toolchain.bzl%setup_mongo_windows_cross_toolchain_extension": {
       "general": {
-        "bzlTransitiveDigest": "9289IGc3fFgDYuZfPATpx/pSbcQq5s0GtJIXvF9HooM=",
+        "bzlTransitiveDigest": "4stHDiERr6rxRE5qSGTfMO0MR2Iq9beCPeEPl9vwLAE=",
         "usagesDigest": "iG86megngEVgXydx1cO1sZKWh+DsjjQ1yq8w8E/LBIM=",
         "recordedInputs": [],
         "generatedRepoSpecs": {

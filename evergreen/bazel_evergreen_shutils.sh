@@ -27,6 +27,10 @@ bazel_evergreen_shutils::enable_windows_cross_container_rbe() {
     esac
     if bazel_evergreen_shutils::is_windows; then
         export evergreen_remote_exec=on
+        if [[ "${is_patch:-}" == "true" && "${windows_cross_arm_rbe:-}" == "true" ]]; then
+            export MONGO_WINDOWS_CROSS_EVERGREEN_ARM_RBE=1
+            echo "Windows cross RBE: Linux Arm64 workers (EngFlow Pool=default), native Windows tests"
+        fi
     fi
 }
 
