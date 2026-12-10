@@ -57,6 +57,22 @@
                 "CMAKE_C_COMPILER":   "$env{MONGODBTOOLCHAIN_BIN}/gcc",
                 "CMAKE_CXX_COMPILER": "$env{MONGODBTOOLCHAIN_BIN}/g++"
             }
+        },
+        {
+            "name": "windows-msvc",
+            "displayName": "Windows MSVC (x64)",
+            "inherits": "default",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "CMAKE_C_COMPILER": "cl.exe",
+                "CMAKE_CXX_COMPILER": "cl.exe",
+                "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
+                "VCPKG_TARGET_TRIPLET": "x64-windows-static-release"
+            }
         }
     ],
     "buildPresets": [

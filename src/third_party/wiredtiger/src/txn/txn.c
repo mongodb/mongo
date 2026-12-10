@@ -77,6 +77,7 @@ __txn_sort_snapshot(WT_SESSION_IMPL *session, uint32_t n, uint64_t snap_max)
 
     txn->snapshot_data.snapshot_count = n;
     txn->snapshot_data.snap_max = snap_max;
+    ++txn->snapshot_builds;
     txn->snapshot_data.snap_min = (n > 0 && txn->snapshot_data.snapshot[0] <= snap_max) ?
       txn->snapshot_data.snapshot[0] :
       snap_max;

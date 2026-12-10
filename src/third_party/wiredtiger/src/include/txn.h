@@ -432,6 +432,7 @@ struct __wt_txn {
 
     /* Snapshot data. */
     WT_TXN_SNAPSHOT snapshot_data;
+    uint64_t snapshot_builds; /* Count of snapshots built, to detect a rebuild */
 
     /*
      * When eviction reconciles a page using the published checkpoint snapshot, the page can be
