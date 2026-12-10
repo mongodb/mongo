@@ -744,8 +744,8 @@ void MoveRangeCoordinator::_finalizeMigration(OperationContext* opCtx) {
 
 void MoveRangeCoordinator::_releaseCriticalSectionAndFinalize(OperationContext* opCtx,
                                                               const Status& outcome) {
-    const bool isCompletingMigration =
-        _migrationAttempt || _getMigrationCoordinatorDocumentIfExists(opCtx).has_value();
+    const auto coordinatorDoc = _getMigrationCoordinatorDocumentIfExists(opCtx);
+    const bool isCompletingMigration = _migrationAttempt || coordinatorDoc.has_value();
 
     // Release the donor critical section (no-op if never acquired / already released).
     ShardingRecoveryService::get(opCtx)->releaseRecoverableCriticalSection(
@@ -784,6 +784,19 @@ void MoveRangeCoordinator::_releaseCriticalSectionAndFinalize(OperationContext* 
         if (!outcome.isOK()) {
             infoBuilder.append("errorCode", ErrorCodes::errorString(outcome.code()));
             infoBuilder.append("errorMsg", redact(outcome.reason()));
+        }
+        infoBuilder.append("namespace", nss().toStringForErrorMsg());
+        boost::optional<BSONObj> min = _request.getMin();
+        boost::optional<BSONObj> max = _request.getMax();
+        if (coordinatorDoc) {
+            min = coordinatorDoc->getRange().getMin();
+            max = coordinatorDoc->getRange().getMax();
+        }
+        if (min) {
+            infoBuilder.append("min", redact(*min));
+        }
+        if (max) {
+            infoBuilder.append("max", redact(*max));
         }
         _captureMigrationAttemptStats();
         _flushInFlightPhase();

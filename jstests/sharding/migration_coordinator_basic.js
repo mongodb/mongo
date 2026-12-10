@@ -180,6 +180,19 @@ function getMigrationTerminationInfo(conn, ns) {
     return info;
 }
 
+function getMigrationTerminationInfos(conn, ns, expectedCount) {
+    let infos = [];
+    assert.soon(
+        () => {
+            const messages = checkLog.getFilteredLogMessages(conn, 12960100, {namespace: ns});
+            infos = (messages || []).map((message) => message.attr.info);
+            return infos.length >= expectedCount;
+        },
+        "Could not find " + expectedCount + " migration termination logs for " + ns,
+    );
+    return infos;
+}
+
 (() => {
     const [collName, ns] = getNewNs(dbName);
     jsTest.log("Test end-to-end migration when migration commit succeeds, ns is " + ns);
@@ -257,6 +270,9 @@ function getMigrationTerminationInfo(conn, ns) {
     if (usesMoveRangeCoordinatorPath) {
         const info = getMigrationTerminationInfo(st.shard0, ns);
         assert.eq("success", info.status, tojson(info));
+        assert.eq(ns, info.namespace, tojson(info));
+        assert(info.hasOwnProperty("min"), tojson(info));
+        assert(info.hasOwnProperty("max"), tojson(info));
         assert(!info.hasOwnProperty("failedPhase"), tojson(info));
         assert.eq(false, info.lastPrimary.recoveredFromDisk, tojson(info));
         assert.eq(
@@ -374,6 +390,9 @@ function getMigrationTerminationInfo(conn, ns) {
     if (usesMoveRangeCoordinatorPath) {
         const info = getMigrationTerminationInfo(st.shard0, ns);
         assert.eq("failed", info.status, tojson(info));
+        assert.eq(ns, info.namespace, tojson(info));
+        assert(info.hasOwnProperty("min"), tojson(info));
+        assert(info.hasOwnProperty("max"), tojson(info));
         assert.eq("ConflictingOperationInProgress", info.errorCode, tojson(info));
         assert.neq("", info.errorMsg, tojson(info));
         assert.eq("globalCatalogCommit", info.failedPhase, tojson(info));
@@ -417,6 +436,66 @@ if (!usesMoveRangeCoordinatorPath) {
         );
 
         invalidChunkQueryFailPoint.off();
+    })();
+}
+
+if (usesMoveRangeCoordinatorPath) {
+    (() => {
+        const [collName, ns] = getNewNs(dbName);
+        jsTest.log(
+            "Test repeated failed migrations of the same chunk log the same identity, ns is " + ns,
+        );
+
+        assert.commandWorked(st.s.getDB(dbName).getCollection(collName).insert({_id: 0}));
+        assert.commandWorked(st.s.adminCommand({shardCollection: ns, key: {_id: 1}}));
+
+        setAllowChunkOperationsOnConfigsvr(st, ns, false);
+        for (let i = 0; i < 2; i++) {
+            assert.commandFailedWithCode(
+                st.s.adminCommand({moveChunk: ns, find: {_id: 0}, to: st.shard1.shardName}),
+                ErrorCodes.ConflictingOperationInProgress,
+            );
+        }
+        setAllowChunkOperationsOnConfigsvr(st, ns, true);
+
+        const [first, second] = getMigrationTerminationInfos(st.shard0, ns, 2);
+        assert.eq("failed", first.status, tojson(first));
+        assert.eq("failed", second.status, tojson(second));
+        assert.eq(ns, first.namespace, tojson(first));
+        assert.eq(first.namespace, second.namespace, tojson([first, second]));
+        assert(first.hasOwnProperty("min"), tojson(first));
+        assert(first.hasOwnProperty("max"), tojson(first));
+        assert.docEq(first.min, second.min);
+        assert.docEq(first.max, second.max);
+    })();
+}
+
+if (usesMoveRangeCoordinatorPath) {
+    (() => {
+        const [collName, ns] = getNewNs(dbName);
+        jsTest.log("Test single-bound moveRange failures log the resolved range, ns is " + ns);
+
+        assert.commandWorked(st.s.getDB(dbName).getCollection(collName).insert({_id: 0}));
+        assert.commandWorked(st.s.adminCommand({shardCollection: ns, key: {_id: 1}}));
+
+        setAllowChunkOperationsOnConfigsvr(st, ns, false);
+        assert.commandFailedWithCode(
+            st.s.adminCommand({moveRange: ns, min: {_id: MinKey}, toShard: st.shard1.shardName}),
+            ErrorCodes.ConflictingOperationInProgress,
+        );
+        assert.commandFailedWithCode(
+            st.s.adminCommand({moveRange: ns, max: {_id: MaxKey}, toShard: st.shard1.shardName}),
+            ErrorCodes.ConflictingOperationInProgress,
+        );
+        setAllowChunkOperationsOnConfigsvr(st, ns, true);
+
+        const infos = getMigrationTerminationInfos(st.shard0, ns, 2);
+        for (const info of infos) {
+            assert.eq("failed", info.status, tojson(info));
+            assert.eq(ns, info.namespace, tojson(info));
+            assert.docEq({_id: {$minKey: 1}}, info.min);
+            assert.docEq({_id: {$maxKey: 1}}, info.max);
+        }
     })();
 }
 
