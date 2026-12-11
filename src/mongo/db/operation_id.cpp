@@ -5,6 +5,7 @@
 
 #include "mongo/db/client.h"
 #include "mongo/db/operation_context.h"
+#include "mongo/db/operation_id_parameters_gen.h"
 #include "mongo/db/service_context.h"
 #include "mongo/platform/overflow_arithmetic.h"
 #include "mongo/util/assert_util.h"
@@ -17,9 +18,20 @@
 
 namespace mongo {
 
+Status validateOperationIdLeaseSize(const int& leaseSize) {
+    switch (leaseSize) {
+        case 1024:
+        case 2048:
+        case 4096:
+            return Status::OK();
+        default:
+            return Status{ErrorCodes::BadValue,
+                          "operationIdLeaseSize must be one of 1024, 2048, or 4096"};
+    }
+}
+
 namespace {
 const auto getOperationIdManager = ServiceContext::declareDecoration<OperationIdManager>();
-constexpr auto kTimeUntilReuse = Seconds{3600};  // 1 hour
 
 TickSource::Tick durationToTicks(TickSource* tickSource, Seconds duration) {
     return static_cast<TickSource::Tick>(duration.count() * tickSource->getTicksPerSecond());
@@ -36,10 +48,12 @@ struct Lease {
 
 struct ReleasedLease {
     Lease lease;
-    TickSource::Tick reuseAfter;
+    TickSource::Tick releasedAt;
 };
 
 struct OperationIdManager::IdPool {
+    explicit IdPool(size_t leaseSize) : _leaseSize(leaseSize) {}
+
     Lease lease(TickSource* tickSource) {
         if (_exhaustedUniqueIds) {
             invariant(!_released.empty(),
@@ -48,9 +62,14 @@ struct OperationIdManager::IdPool {
             return _reuseOldestLease();
         }
 
-        // If enough time has elapsed, reuse a lease instead of getting a new one.
-        if (!_released.empty() && tickSource->getTicks() >= _released.front().reuseAfter) {
-            return _reuseOldestLease();
+        // Check to see if we can reuse a lease instead of getting a new one.
+        if (gAllowReusingOperationIds.loadRelaxed() && !_released.empty()) {
+            const auto now = tickSource->getTicks();
+            const auto waitPeriodTicks =
+                durationToTicks(tickSource, Seconds{gOperationIdReuseWaitPeriodSecs.loadRelaxed()});
+            if (now - _released.front().releasedAt >= waitPeriodTicks) {
+                return _reuseOldestLease();
+            }
         }
 
         auto leaseStart = _nextId;
@@ -64,8 +83,7 @@ struct OperationIdManager::IdPool {
     }
 
     void releaseLease(TickSource* tickSource, Lease lease) {
-        _released.push_back(
-            {lease, tickSource->getTicks() + durationToTicks(tickSource, kTimeUntilReuse)});
+        _released.push_back({lease, tickSource->getTicks()});
     }
 
     void setLeaseSize_forTest(size_t size) {
@@ -83,13 +101,22 @@ private:
 
     bool _exhaustedUniqueIds{false};
     OperationId _nextId{0};
-    // Stores leases that have already been used. Such leases can be reused after kTimeUntilReuse
-    // has elapsed. The next ready ReleasedLease will always be at the front.
+    // Stores leases that have already been used. By default, leases are only reused once we have
+    // exhausted the set of unique ids. If gAllowReusingOperationIds is set, we may also reuse
+    // leases gOperationIdReuseWaitPeriodSecs seconds after it had been released. The next ready
+    // ReleasedLease will always be at the front.
     std::deque<ReleasedLease> _released;
-    size_t _leaseSize = OperationIdManager::kDefaultLeaseSize;
+    size_t _leaseSize;
 };
 
-OperationIdManager::OperationIdManager() : _pool(std::make_unique<OperationIdManager::IdPool>()) {}
+OperationIdManager::OperationIdManager() {
+    const auto leaseSize = gOperationIdLeaseSize;
+    invariant(validateOperationIdLeaseSize(leaseSize),
+              "Invalid value configured for the operationIdLeaseSize server parameter");
+    _leaseSize = static_cast<size_t>(leaseSize);
+    _leaseStartBitMask = ~(_leaseSize - 1);
+    _pool = std::make_unique<OperationIdManager::IdPool>(_leaseSize);
+}
 
 #define VERIFY_LEASE_START(start, bitmask) invariant((start & ~bitmask) == 0)
 

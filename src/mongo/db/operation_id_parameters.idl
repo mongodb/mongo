@@ -1,0 +1,44 @@
+# Copyright (c) MongoDB, Inc.
+# SPDX-License-Identifier: SSPL-1.0
+
+global:
+    cpp_namespace: "mongo"
+    mod_visibility: public
+    cpp_includes:
+        - "mongo/db/operation_id.h"
+
+server_parameters:
+    allowReusingOperationIds:
+        description: >-
+            Enable reusing OperationId leases that were released after
+            operationIdReuseWaitPeriodSecs, instead of only reusing released leases once the process
+            has exhausted all fresh OperationIds.
+        set_at: [startup, runtime]
+        cpp_vartype: Atomic<bool>
+        cpp_varname: gAllowReusingOperationIds
+        default: false
+        redact: false
+
+    operationIdReuseWaitPeriodSecs:
+        description: >-
+            How long, in seconds, an OperationId lease must have been released before it can be
+            reused. Only in effect when allowReusingOperationIds is enabled.
+        set_at: [startup, runtime]
+        cpp_vartype: Atomic<int>
+        cpp_varname: gOperationIdReuseWaitPeriodSecs
+        default: 3600
+        validator:
+            gte: 3600
+        redact: false
+
+    operationIdLeaseSize:
+        description: >-
+            The number of OperationIds issued to each client per lease. Must be one of 1024, 2048,
+            or 4096.
+        set_at: startup
+        cpp_vartype: int
+        cpp_varname: gOperationIdLeaseSize
+        default: 1024
+        validator:
+            callback: "validateOperationIdLeaseSize"
+        redact: false

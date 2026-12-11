@@ -1776,6 +1776,11 @@ idl_generator(
     src = "operation_context_options.idl",
 )
 
+idl_generator(
+    name = "operation_id_parameters_gen",
+    src = "operation_id_parameters.idl",
+)
+
 mongo_cc_library(
     name = "service_context",
     srcs = [
@@ -1791,6 +1796,7 @@ mongo_cc_library(
         "operation_context_options_gen",
         "operation_cpu_timer.cpp",
         "operation_id.cpp",
+        "operation_id_parameters_gen",
         "operation_key_manager.cpp",
         "server_recovery.cpp",
         "service_context.cpp",

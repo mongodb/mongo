@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "mongo/base/static_assert.h"
+#include "mongo/base/status.h"
 #include "mongo/stdx/unordered_map.h"
 #include "mongo/util/modules.h"
 
@@ -29,12 +29,6 @@ using OperationId = uint32_t;
  */
 class OperationIdManager {
 public:
-    // Supports up to 1,048,576 clients for 32-bit id types.
-    // Maximum # of clients = MAX_VALUE(OperationId) / leaseSize
-    static constexpr size_t kDefaultLeaseSize = 4096;
-    MONGO_STATIC_ASSERT_MSG((kDefaultLeaseSize & (kDefaultLeaseSize - 1)) == 0,
-                            "Lease size must be a power of two");
-
     OperationIdManager();
 
     static OperationIdManager& get(ServiceContext*);
@@ -70,8 +64,14 @@ private:
     std::unique_ptr<IdPool> _pool;
     stdx::unordered_map<OperationId, Client*> _clientByOperationId;
 
-    size_t _leaseSize = kDefaultLeaseSize;
-    size_t _leaseStartBitMask = ~(kDefaultLeaseSize - 1);
+    size_t _leaseSize;
+    size_t _leaseStartBitMask;
 };
+
+/**
+ * Validates the operationIdLeaseSize server parameter. The lease size must be one of the following
+ * values: 1024, 2048, 4096.
+ */
+Status validateOperationIdLeaseSize(const int& leaseSize);
 
 }  // namespace mongo
