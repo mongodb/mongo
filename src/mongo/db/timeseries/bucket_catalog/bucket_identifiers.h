@@ -115,6 +115,13 @@ struct PartitionedId {
 };
 
 /**
+ * Derives the BucketId under which a meta-sorted bucket (and its write batches) is tracked in the
+ * BucketStateRegistry. The 64-bit packed PartitionedBucketId is encoded big-endian into the first
+ * 8 bytes of the OID, so the result is unique per PartitionedId.
+ */
+BucketId toBucketId(const PartitionedId& partitionedId);
+
+/**
  * Hasher to support pre-computed hash lookup for bucket keys and identifiers.
  */
 struct BucketHasher {

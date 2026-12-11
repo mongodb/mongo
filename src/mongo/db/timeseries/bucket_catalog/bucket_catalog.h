@@ -19,6 +19,7 @@
 #include "mongo/db/timeseries/storage/partitioned_bucket_id_allocator.h"
 #include "mongo/db/timeseries/timeseries_gen.h"
 #include "mongo/platform/atomic.h"
+#include "mongo/util/concurrency/with_lock.h"
 #include "mongo/util/modules.h"
 #include "mongo/util/tracking/btree_map.h"
 #include "mongo/util/tracking/flat_hash_set.h"
@@ -440,6 +441,18 @@ StatusWith<Bucket*> potentiallyReopenBucket(
     bool& bucketOpenedDueToMetadata);
 
 /**
+ * Returns an open meta-sorted bucket from 'stripe' for the window containing
+ * 'measurementTimestamp', or nullptr if there is none. Rolls over (closes, or marks for closure
+ * once its batches finish) any bucket for 'bucketKey' that has a rollover reason. Buckets for other
+ * time windows are left open. A bucket whose state conflicts with inserts is aborted and removed.
+ */
+MetaSortedBucket* findOpenMetaSortedBucketForMeasurement(BucketCatalog& catalog,
+                                                         Stripe& stripe,
+                                                         WithLock stripeLock,
+                                                         const BucketKey& bucketKey,
+                                                         const Date_t& measurementTimestamp);
+
+/**
  * Returns a bucket where 'measurement' can be inserted. Attempts to get the bucket with the steps:
  *  1. Finds an open bucket from 'stripe'.
  *  2. Reopens a bucket from 'bucketsColl'.
@@ -464,6 +477,27 @@ Bucket& getEligibleBucket(OperationContext* opCtx,
                           AllowQueryBasedReopening allowQueryBasedReopening,
                           ExecutionStatsController& stats,
                           bool& bucketOpenedDueToMetadata);
+
+/**
+ * Returns an open meta-sorted bucket for the window containing 'measurementTimestamp' that can
+ * accept further inserts for 'bucketKey', allocating a new one if there is none:
+ *  1. Finds an open bucket from 'stripe'.
+ *  2. Allocates a new bucket.
+ *
+ * This is the simplified staging path: it does not reopen or archive buckets (both are future
+ * work), and it does not check whether a particular measurement fits
+ * (stageInsertBatchIntoEligibleBucket() does that and marks the bucket for rollover). A bucket
+ * marked that way is rolled over the next time this runs, so callers must call this again if
+ * staging returns without inserting a measurement.
+ */
+MetaSortedBucket& getEligibleMetaSortedBucket(BucketCatalog& catalog,
+                                              Stripe& stripe,
+                                              WithLock stripeLock,
+                                              const BucketKey& bucketKey,
+                                              const Date_t& measurementTimestamp,
+                                              const TimeseriesOptions& options,
+                                              const StringDataComparator* comparator,
+                                              ExecutionStatsController& stats);
 
 /**
  * Given a batch of user measurements for a collection that does not have a metaField value, returns

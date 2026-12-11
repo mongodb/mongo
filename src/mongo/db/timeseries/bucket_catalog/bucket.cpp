@@ -68,13 +68,7 @@ MetaSortedBucket::MetaSortedBucket(TrackingContexts& trackingContexts,
                                    std::string_view tf,
                                    Date_t mt,
                                    BucketStateRegistry& bsr)
-    : Bucket(trackingContexts,
-             BucketId{pId.collectionUUID, OID{}, pId.keySignature},
-             std::move(k),
-             tf,
-             mt,
-             bsr),
-      partitionedId(pId) {}
+    : Bucket(trackingContexts, toBucketId(pId), std::move(k), tf, mt, bsr), partitionedId(pId) {}
 
 bool allCommitted(const Bucket& bucket) {
     return bucket.batches.empty() && !bucket.preparedBatch;

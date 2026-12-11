@@ -49,6 +49,9 @@ constexpr std::string_view kNumClosedDueToReopening = "numBucketsClosedDueToReop
 constexpr std::string_view kNumClosedDueToTimeForward = "numBucketsClosedDueToTimeForward"sv;
 constexpr std::string_view kNumClosedDueToMemoryThreshold =
     "numBucketsClosedDueToMemoryThreshold"sv;
+constexpr std::string_view kNumClosedDueToCount = "numBucketsClosedDueToCount"sv;
+constexpr std::string_view kNumClosedDueToSize = "numBucketsClosedDueToSize"sv;
+constexpr std::string_view kNumClosedDueToCachePressure = "numBucketsClosedDueToCachePressure"sv;
 
 class BucketCatalogTest : public TimeseriesTestFixture {
 protected:
@@ -63,6 +66,20 @@ protected:
 
     std::pair<ServiceContext::UniqueClient, ServiceContext::UniqueOperationContext>
     _makeOperationContext();
+
+    // Meta-sorted helpers for tests that use META_SORTED_TEST_CTX. They operate on the series and
+    // stripe described by 'ctx' and always use _ns1's collator.
+    //
+    // Allocates a new meta-sorted bucket for the window containing 'time'.
+    MetaSortedBucket& _allocateMetaSortedBucket(BatchedInsertContext& ctx, Date_t time);
+
+    // Returns the eligible meta-sorted bucket for 'ctx.key' at 'time', allocating one if needed.
+    MetaSortedBucket& _getEligibleMetaSortedBucket(BatchedInsertContext& ctx, Date_t time);
+
+    // As above, but for 'key' instead of 'ctx.key'.
+    MetaSortedBucket& _getEligibleMetaSortedBucket(BatchedInsertContext& ctx,
+                                                   const BucketKey& key,
+                                                   Date_t time);
 
     void _commit(const NamespaceString& ns,
                  const std::shared_ptr<WriteBatch>& batch,
@@ -312,6 +329,37 @@ BucketCatalogTest::_makeOperationContext() {
     auto client = getServiceContext()->getService()->makeClient("BucketCatalogTest");
     auto opCtx = client->makeOperationContext();
     return {std::move(client), std::move(opCtx)};
+}
+
+MetaSortedBucket& BucketCatalogTest::_allocateMetaSortedBucket(BatchedInsertContext& ctx,
+                                                               Date_t time) {
+    return internal::allocateBucket(internal::MetaSortedTag{},
+                                    *_bucketCatalog,
+                                    *_bucketCatalog->stripes[ctx.stripeNumber],
+                                    WithLock::withoutLock(),
+                                    ctx.key,
+                                    ctx.options,
+                                    time,
+                                    _getCollator(_ns1),
+                                    ctx.stats);
+}
+
+MetaSortedBucket& BucketCatalogTest::_getEligibleMetaSortedBucket(BatchedInsertContext& ctx,
+                                                                  Date_t time) {
+    return _getEligibleMetaSortedBucket(ctx, ctx.key, time);
+}
+
+MetaSortedBucket& BucketCatalogTest::_getEligibleMetaSortedBucket(BatchedInsertContext& ctx,
+                                                                  const BucketKey& key,
+                                                                  Date_t time) {
+    return getEligibleMetaSortedBucket(*_bucketCatalog,
+                                       *_bucketCatalog->stripes[ctx.stripeNumber],
+                                       WithLock::withoutLock(),
+                                       key,
+                                       time,
+                                       ctx.options,
+                                       _getCollator(_ns1),
+                                       ctx.stats);
 }
 
 void BucketCatalogTest::_commit(const NamespaceString& ns,
@@ -5594,6 +5642,526 @@ TEST_F(BucketCatalogTest, StageInsertBatchIntoEligibleMetaSortedBucketNonTimeRol
         EXPECT_EQ(bucket.rolloverReason, RolloverReason::kCount);
     }
 }
+
+// Builds the BatchedInsertContext for a single measurement at 'time' with the given meta value.
+// The context holds a reference to the timeseries options, so the macro keeps them alive in
+// NAME##Options.
+// Returned by value; the contexts keep stripe/key/stats needed by the meta-sorted staging calls.
+#define META_SORTED_TEST_CTX(NAME, NS, TIME, META)                              \
+    std::vector<WriteStageErrorAndIndex> NAME##Errors;                          \
+    const auto NAME##Options = _getTimeseriesOptions(NS);                       \
+    const std::vector<BSONObj> NAME##Measurements{                              \
+        BSON(_timeField << (TIME) << _metaField << (META) << "v" << 1)};        \
+    auto NAME##Contexts = buildBatchedInsertContexts(*_bucketCatalog,           \
+                                                     _uuid1,                    \
+                                                     NAME##Options,             \
+                                                     NAME##Measurements,        \
+                                                     /*startIndex=*/0,          \
+                                                     NAME##Measurements.size(), \
+                                                     /*indices=*/{},            \
+                                                     NAME##Errors);             \
+    ASSERT_TRUE(NAME##Errors.empty());                                          \
+    ASSERT_EQ(NAME##Contexts.size(), 1U);                                       \
+    auto& NAME = NAME##Contexts[0];                                             \
+    [[maybe_unused]] auto& NAME##Stripe = *_bucketCatalog->stripes[NAME.stripeNumber];
+
+TEST_F(BucketCatalogTest, AllocateMetaSortedBucketRegistersInCatalog) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart + Minutes{5}, _metaValue);
+
+    auto& bucket = _allocateMetaSortedBucket(ctx, windowStart + Minutes{5});
+
+    EXPECT_EQ(bucket.minTime, windowStart);
+    EXPECT_EQ(bucket.partitionedId.collectionUUID, _uuid1);
+    EXPECT_EQ(bucket.partitionedId.id.getCounter(), 0U);
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsById.contains(bucket.partitionedId));
+    ASSERT_TRUE(ctxStripe.openMetaSortedBucketsByKey.contains(ctx.key));
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsByKey.at(ctx.key).contains(&bucket));
+
+    // The bucket is tracked in the state registry and is eligible for inserts.
+    auto state = materializeAndGetBucketState(_bucketCatalog->bucketStateRegistry, &bucket);
+    ASSERT_TRUE(state.has_value());
+    EXPECT_FALSE(conflictsWithInsertions(*state));
+
+    // The regular bucket maps (the feature-flag-off path) are untouched.
+    EXPECT_TRUE(ctxStripe.openBucketsById.empty());
+    EXPECT_TRUE(ctxStripe.openBucketsByKey.empty());
+    EXPECT_TRUE(ctxStripe.idleBuckets.empty());
+}
+
+TEST_F(BucketCatalogTest, AllocateMetaSortedBucketSameWindowGetsDistinctIds) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    auto& first = _allocateMetaSortedBucket(ctx, windowStart);
+    auto& second = _allocateMetaSortedBucket(ctx, windowStart);
+
+    EXPECT_NE(&first, &second);
+    EXPECT_NE(first.partitionedId, second.partitionedId);
+    EXPECT_EQ(second.partitionedId.id.getCounter(), first.partitionedId.id.getCounter() + 1);
+    // Each bucket is tracked separately in the state registry.
+    EXPECT_NE(first.bucketId, second.bucketId);
+    EXPECT_TRUE(materializeAndGetBucketState(_bucketCatalog->bucketStateRegistry, &first));
+    EXPECT_TRUE(materializeAndGetBucketState(_bucketCatalog->bucketStateRegistry, &second));
+    EXPECT_EQ(internal::findOpenBuckets(
+                  internal::MetaSortedTag{}, ctxStripe, WithLock::withoutLock(), ctx.key)
+                  .size(),
+              2U);
+}
+
+TEST_F(BucketCatalogTest, AllocateMetaSortedBucketRetriesPastRejectedIds) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    auto freezeNthNextId = [&](uint32_t n) {
+        const auto next = _bucketCatalog->partitionedBucketIdAllocator.allocateBucketId(
+            _uuid1, windowStart, ctx.key.metadata.toBSON());
+        const storage::PartitionedBucketId id(next.getTimePartition(),
+                                              next.getMetaIndex(),
+                                              next.getTimeIndex(),
+                                              next.getCounter() + n);
+        freezeBucket(_bucketCatalog->bucketStateRegistry,
+                     toBucketId(PartitionedId{_uuid1, id, ctx.key.signature()}));
+        return id;
+    };
+
+    // The registry rejects the next two ids, so allocation moves on to the third.
+    freezeNthNextId(0);
+    freezeNthNextId(1);
+    auto& bucket = _allocateMetaSortedBucket(ctx, windowStart);
+    EXPECT_EQ(bucket.partitionedId.id.getCounter(), 2U);
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.size(), 1U);
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsByKey.at(ctx.key).size(), 1U);
+}
+
+TEST_F(BucketCatalogTest, AllocateMetaSortedBucketFailsAfterMaxRetries) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    const auto first = _bucketCatalog->partitionedBucketIdAllocator.allocateBucketId(
+        _uuid1, windowStart, ctx.key.metadata.toBSON());
+    for (int i = 0; i < gTimeseriesInsertMaxRetriesOnDuplicates.load(); ++i) {
+        const storage::PartitionedBucketId id(first.getTimePartition(),
+                                              first.getMetaIndex(),
+                                              first.getTimeIndex(),
+                                              first.getCounter() + i);
+        freezeBucket(_bucketCatalog->bucketStateRegistry,
+                     toBucketId(PartitionedId{_uuid1, id, ctx.key.signature()}));
+    }
+
+    ASSERT_THROWS_CODE(_allocateMetaSortedBucket(ctx, windowStart), DBException, 14092300);
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsById.empty());
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsByKey.empty());
+}
+
+TEST_F(BucketCatalogTest, FindOpenMetaSortedBuckets) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx1, _ns1, windowStart, _metaValue);
+    META_SORTED_TEST_CTX(ctx2, _ns1, windowStart, _metaValue2);
+
+    EXPECT_TRUE(internal::findOpenBuckets(
+                    internal::MetaSortedTag{}, ctx1Stripe, WithLock::withoutLock(), ctx1.key)
+                    .empty());
+
+    auto& bucket = _allocateMetaSortedBucket(ctx1, windowStart);
+
+    auto found = internal::findOpenBuckets(
+        internal::MetaSortedTag{}, ctx1Stripe, WithLock::withoutLock(), ctx1.key);
+    ASSERT_EQ(found.size(), 1U);
+    EXPECT_EQ(found[0], &bucket);
+    // A different series does not find it, and regular bucket lookup does not either.
+    EXPECT_TRUE(internal::findOpenBuckets(
+                    internal::MetaSortedTag{}, ctx2Stripe, WithLock::withoutLock(), ctx2.key)
+                    .empty());
+    EXPECT_TRUE(internal::findOpenBuckets(ctx1Stripe, WithLock::withoutLock(), ctx1.key).empty());
+}
+
+TEST_F(BucketCatalogTest, RemoveMetaSortedBucket) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    auto& first = _allocateMetaSortedBucket(ctx, windowStart);
+    auto& second = _allocateMetaSortedBucket(ctx, windowStart);
+    const auto firstId = first.partitionedId;
+    const auto firstBucketId = first.bucketId;
+    const auto secondId = second.partitionedId;
+
+    internal::removeBucket(*_bucketCatalog, ctxStripe, WithLock::withoutLock(), first, ctx.stats);
+
+    // The key's set survives while another bucket remains, and registry state is dropped only for
+    // the removed bucket.
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(firstId));
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsById.contains(secondId));
+    ASSERT_TRUE(ctxStripe.openMetaSortedBucketsByKey.contains(ctx.key));
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsByKey.at(ctx.key).size(), 1U);
+    EXPECT_FALSE(getBucketState(_bucketCatalog->bucketStateRegistry, firstBucketId));
+    EXPECT_TRUE(materializeAndGetBucketState(_bucketCatalog->bucketStateRegistry, &second));
+
+    internal::removeBucket(*_bucketCatalog, ctxStripe, WithLock::withoutLock(), second, ctx.stats);
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsById.empty());
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsByKey.contains(ctx.key));
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketReusesOpenBucketInWindow) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    auto& first = _getEligibleMetaSortedBucket(ctx, windowStart + Minutes{1});
+    EXPECT_EQ(&_getEligibleMetaSortedBucket(ctx, windowStart + Minutes{30}), &first);
+    EXPECT_EQ(&_getEligibleMetaSortedBucket(ctx, windowStart + Minutes{59}), &first);
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.size(), 1U);
+
+    // A measurement in the next hourly window gets its own bucket; the first stays open.
+    auto& next = _getEligibleMetaSortedBucket(ctx, windowStart + Hours{1});
+    EXPECT_NE(&next, &first);
+    EXPECT_EQ(next.partitionedId.id.getTimeIndex(), first.partitionedId.id.getTimeIndex() + 1);
+    EXPECT_EQ(next.minTime, windowStart + Hours{1});
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.size(), 2U);
+    EXPECT_EQ(&_getEligibleMetaSortedBucket(ctx, windowStart + Minutes{2}), &first);
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketSkipsIneligibleBuckets) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    // A bucket marked for rollover is closed and replaced.
+    auto& first = _getEligibleMetaSortedBucket(ctx, windowStart);
+    const auto firstId = first.partitionedId;
+    first.rolloverReason = RolloverReason::kCount;
+    auto& second = _getEligibleMetaSortedBucket(ctx, windowStart);
+    const auto secondId = second.partitionedId;
+    EXPECT_NE(secondId, firstId);
+    EXPECT_EQ(secondId.id.getCounter(), 1U);
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(firstId));
+    EXPECT_EQ(&_getEligibleMetaSortedBucket(ctx, windowStart), &second);
+
+    // A bucket that the registry reports as cleared is removed and replaced.
+    clearBucketState(_bucketCatalog->bucketStateRegistry, second.bucketId);
+    auto& third = _getEligibleMetaSortedBucket(ctx, windowStart);
+    EXPECT_NE(third.partitionedId, secondId);
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(secondId));
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketRollsOverMarkedBuckets) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    // With nothing uncommitted, a marked bucket is removed from the catalog entirely, even when
+    // the measurement is for a different window, so that it does not leak.
+    auto& idle = _getEligibleMetaSortedBucket(ctx, windowStart);
+    const auto idleId = idle.partitionedId;
+    const auto idleBucketId = idle.bucketId;
+    idle.rolloverReason = RolloverReason::kSize;
+    auto& other = _getEligibleMetaSortedBucket(ctx, windowStart + Hours{2});
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(idleId));
+    EXPECT_FALSE(getBucketState(_bucketCatalog->bucketStateRegistry, idleBucketId));
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsById.contains(other.partitionedId));
+
+    // With an outstanding batch, the bucket must stay until the batch finishes. It is only
+    // marked, and a new bucket is used for the next measurement.
+    auto& busy = _getEligibleMetaSortedBucket(ctx, windowStart);
+    size_t curPosition = 0;
+    auto writeBatch = internal::stageInsertBatchIntoEligibleBucket(*_bucketCatalog,
+                                                                   _opCtx->getOpID(),
+                                                                   _getCollator(_ns1),
+                                                                   ctx,
+                                                                   WithLock::withoutLock(),
+                                                                   _storageCacheSizeBytes,
+                                                                   busy,
+                                                                   curPosition);
+    ASSERT_TRUE(writeBatch);
+    ASSERT_FALSE(busy.batches.empty());
+    const auto busyId = busy.partitionedId;
+    busy.rolloverReason = RolloverReason::kCount;
+
+    auto& replacement = _getEligibleMetaSortedBucket(ctx, windowStart);
+    EXPECT_NE(replacement.partitionedId, busyId);
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsById.contains(busyId));
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.at(busyId)->rolloverReason,
+              RolloverReason::kCount);
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketCleansUpConflictingBucketsInAnyWindow) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    auto& otherWindow = _getEligibleMetaSortedBucket(ctx, windowStart + Hours{3});
+    const auto otherWindowId = otherWindow.partitionedId;
+    freezeBucket(_bucketCatalog->bucketStateRegistry, otherWindow.bucketId);
+
+    // A measurement for a different window still cleans up the conflicting bucket, as it does for
+    // regular buckets.
+    auto& bucket = _getEligibleMetaSortedBucket(ctx, windowStart);
+    EXPECT_NE(bucket.partitionedId, otherWindowId);
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(otherWindowId));
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.size(), 1U);
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketCleansUpConflictingRolloverMarkedBuckets) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    // A bucket that is both marked for a soft close and in a conflicting state is aborted once,
+    // not removed a second time by the rollover.
+    auto& marked = _getEligibleMetaSortedBucket(ctx, windowStart);
+    const auto markedId = marked.partitionedId;
+    marked.rolloverReason = RolloverReason::kTimeForward;
+    freezeBucket(_bucketCatalog->bucketStateRegistry, marked.bucketId);
+
+    auto& replacement = _getEligibleMetaSortedBucket(ctx, windowStart);
+    EXPECT_NE(replacement.partitionedId, markedId);
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(markedId));
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.size(), 1U);
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketKeepsConflictingBucketWithPreparedBatch) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    auto& busy = _getEligibleMetaSortedBucket(ctx, windowStart);
+    const auto busyId = busy.partitionedId;
+    const auto busyBucketId = busy.bucketId;
+    size_t curPosition = 0;
+    auto writeBatch = internal::stageInsertBatchIntoEligibleBucket(*_bucketCatalog,
+                                                                   _opCtx->getOpID(),
+                                                                   _getCollator(_ns1),
+                                                                   ctx,
+                                                                   WithLock::withoutLock(),
+                                                                   _storageCacheSizeBytes,
+                                                                   busy,
+                                                                   curPosition);
+    ASSERT_TRUE(writeBatch);
+    // Prepare the batch by hand: preparing meta-sorted batches is not implemented yet.
+    busy.batches.clear();
+    busy.preparedBatch = writeBatch;
+    freezeBucket(_bucketCatalog->bucketStateRegistry, busyBucketId);
+
+    // The bucket cannot be removed while a batch is prepared, so it stays in the catalog, and a
+    // new bucket is used for the next measurement.
+    auto& replacement = _getEligibleMetaSortedBucket(ctx, windowStart);
+    EXPECT_NE(replacement.partitionedId, busyId);
+    ASSERT_TRUE(ctxStripe.openMetaSortedBucketsById.contains(busyId));
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsById.at(busyId)->preparedBatch);
+
+    // Let go of the prepared batch so that the bucket is not left with an outstanding batch.
+    ctxStripe.openMetaSortedBucketsById.at(busyId)->preparedBatch.reset();
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketSeparatesSeries) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx1, _ns1, windowStart, _metaValue);
+    META_SORTED_TEST_CTX(ctx2, _ns1, windowStart, _metaValue2);
+
+    auto& bucket1 = _getEligibleMetaSortedBucket(ctx1, windowStart);
+    auto& bucket2 = _getEligibleMetaSortedBucket(ctx2, windowStart);
+    EXPECT_NE(&bucket1, &bucket2);
+    EXPECT_NE(bucket1.partitionedId.id.getMetaIndex(), bucket2.partitionedId.id.getMetaIndex());
+}
+
+TEST(BucketIdentifiersTest, ToBucketIdEncodesPartitionedId) {
+    const auto uuid = UUID::gen();
+    const BucketKey::Signature signature = 0xABCD1234;
+    const storage::PartitionedBucketId id(/*timePartition=*/1, /*metaIdx=*/2, /*timeIdx=*/3, 4);
+    const PartitionedId partitionedId(uuid, id, signature);
+
+    const auto bucketId = toBucketId(partitionedId);
+    EXPECT_EQ(bucketId.collectionUUID, uuid);
+    EXPECT_EQ(bucketId.keySignature, signature);
+    // The packed 64-bit id is stored big-endian in the first 8 bytes; the remaining 4 are zero.
+    EXPECT_EQ(bucketId.oid.toString(), fmt::format("{:016x}00000000", id.getValue()));
+
+    // Deterministic, and sensitive to every component of the id and to the signature.
+    EXPECT_EQ(toBucketId(partitionedId), bucketId);
+    EXPECT_NE(toBucketId(PartitionedId(uuid, {1, 2, 3, 5}, signature)), bucketId);
+    EXPECT_NE(toBucketId(PartitionedId(uuid, {1, 2, 4, 4}, signature)), bucketId);
+    EXPECT_NE(toBucketId(PartitionedId(uuid, {1, 3, 3, 4}, signature)), bucketId);
+    EXPECT_NE(toBucketId(PartitionedId(uuid, {2, 2, 3, 4}, signature)), bucketId);
+    EXPECT_NE(toBucketId(PartitionedId(uuid, id, signature + 1)), bucketId);
+    EXPECT_NE(toBucketId(PartitionedId(UUID::gen(), id, signature)), bucketId);
+}
+
+TEST_F(BucketCatalogTest, MetaSortedBucketActiveBucketStats) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    EXPECT_EQ(_getExecutionStat(_uuid1, kNumActiveBuckets), 0);
+    auto& first = _allocateMetaSortedBucket(ctx, windowStart);
+    auto& second = _allocateMetaSortedBucket(ctx, windowStart);
+    EXPECT_EQ(_getExecutionStat(_uuid1, kNumActiveBuckets), 2);
+
+    internal::removeBucket(*_bucketCatalog, ctxStripe, WithLock::withoutLock(), first, ctx.stats);
+    EXPECT_EQ(_getExecutionStat(_uuid1, kNumActiveBuckets), 1);
+    internal::removeBucket(*_bucketCatalog, ctxStripe, WithLock::withoutLock(), second, ctx.stats);
+    EXPECT_EQ(_getExecutionStat(_uuid1, kNumActiveBuckets), 0);
+
+    // The regular-bucket open counters are never touched by meta-sorted buckets.
+    EXPECT_EQ(ctxStripe.numOpenBucketsByIdCount.load(), 0);
+    EXPECT_EQ(ctxStripe.numOpenBucketsByKeyCount.load(), 0);
+}
+
+TEST_F(BucketCatalogTest, MetaSortedBucketFailedAllocationDoesNotChangeActiveBucketStats) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    const auto first = _bucketCatalog->partitionedBucketIdAllocator.allocateBucketId(
+        _uuid1, windowStart, ctx.key.metadata.toBSON());
+    for (int i = 0; i < gTimeseriesInsertMaxRetriesOnDuplicates.load(); ++i) {
+        const storage::PartitionedBucketId id(first.getTimePartition(),
+                                              first.getMetaIndex(),
+                                              first.getTimeIndex(),
+                                              first.getCounter() + i);
+        freezeBucket(_bucketCatalog->bucketStateRegistry,
+                     toBucketId(PartitionedId{_uuid1, id, ctx.key.signature()}));
+    }
+    ASSERT_THROWS_CODE(_allocateMetaSortedBucket(ctx, windowStart), DBException, 14092300);
+    EXPECT_EQ(_getExecutionStat(_uuid1, kNumActiveBuckets), 0);
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketRolloverReasonsCloseBucketsAndUpdateStats) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    // Every rollover action closes a meta-sorted bucket, since there is no archiving. A reason
+    // with a rollover stat increments that stat once.
+    const std::vector<std::pair<RolloverReason, boost::optional<std::string_view>>> cases{
+        {RolloverReason::kCount, kNumClosedDueToCount},
+        {RolloverReason::kSize, kNumClosedDueToSize},
+        {RolloverReason::kSchemaChange, kNumSchemaChanges},
+        {RolloverReason::kCachePressure, kNumClosedDueToCachePressure},
+        {RolloverReason::kTimeForward, kNumClosedDueToTimeForward},
+        {RolloverReason::kTimeBackward, boost::none},
+    };
+    auto& initial = _getEligibleMetaSortedBucket(ctx, windowStart);
+    auto* current = &initial;
+    for (const auto& [reason, statName] : cases) {
+        const auto markedId = current->partitionedId;
+        const auto statBefore = statName ? _getExecutionStat(_uuid1, *statName) : 0;
+        current->rolloverReason = reason;
+
+        current = &_getEligibleMetaSortedBucket(ctx, windowStart);
+
+        EXPECT_NE(current->partitionedId, markedId) << static_cast<int>(reason);
+        EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(markedId))
+            << static_cast<int>(reason);
+        EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.size(), 1U) << static_cast<int>(reason);
+        EXPECT_EQ(_getExecutionStat(_uuid1, kNumActiveBuckets), 1) << static_cast<int>(reason);
+        if (statName) {
+            EXPECT_EQ(_getExecutionStat(_uuid1, *statName), statBefore + 1)
+                << static_cast<int>(reason);
+        }
+    }
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketSkipsFrozenAndDirectWriteBuckets) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    auto& frozen = _getEligibleMetaSortedBucket(ctx, windowStart);
+    const auto frozenId = frozen.partitionedId;
+    freezeBucket(_bucketCatalog->bucketStateRegistry, frozen.bucketId);
+    auto& directWrite = _getEligibleMetaSortedBucket(ctx, windowStart);
+    EXPECT_NE(directWrite.partitionedId, frozenId);
+
+    const auto directWriteId = directWrite.partitionedId;
+    directWriteStart(_bucketCatalog->bucketStateRegistry, directWrite.bucketId);
+    auto& usable = _getEligibleMetaSortedBucket(ctx, windowStart);
+    EXPECT_NE(usable.partitionedId, frozenId);
+    EXPECT_NE(usable.partitionedId, directWriteId);
+
+    // Buckets in a conflicting state are aborted and removed, so only the usable one is left.
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(frozenId));
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(directWriteId));
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.size(), 1U);
+    // The usable bucket is returned from now on.
+    EXPECT_EQ(&_getEligibleMetaSortedBucket(ctx, windowStart), &usable);
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketWithSeveralEligibleBucketsDoesNotAllocate) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    auto& first = _allocateMetaSortedBucket(ctx, windowStart);
+    auto& second = _allocateMetaSortedBucket(ctx, windowStart);
+    // The iteration order is unspecified, so either bucket may be returned, but none is added.
+    auto& chosen = _getEligibleMetaSortedBucket(ctx, windowStart);
+    EXPECT_TRUE(&chosen == &first || &chosen == &second);
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.size(), 2U);
+
+    // With one of the two marked for rollover, the other is the only candidate and the marked one
+    // is closed.
+    const auto markedId = first.partitionedId;
+    const auto otherId = second.partitionedId;
+    first.rolloverReason = RolloverReason::kCount;
+    EXPECT_EQ(_getEligibleMetaSortedBucket(ctx, windowStart).partitionedId, otherId);
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(markedId));
+    EXPECT_EQ(ctxStripe.openMetaSortedBucketsById.size(), 1U);
+}
+
+TEST_F(BucketCatalogTest, GetEligibleMetaSortedBucketAcrossPartitionAndCollectionBoundaries) {
+    // The last hour of one weekly time partition and the first hour of the next.
+    const Date_t lastHour =
+        Date_t::fromMillisSinceEpoch(Milliseconds{Hours{7 * 24 - 1}}.count() + 30 * 60 * 1000);
+    const Date_t nextPartition = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{7 * 24}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, lastHour, _metaValue);
+
+    auto& before = _getEligibleMetaSortedBucket(ctx, ctx.key, lastHour);
+    auto& after = _getEligibleMetaSortedBucket(ctx, ctx.key, nextPartition);
+    EXPECT_NE(&before, &after);
+    EXPECT_EQ(before.partitionedId.id.getTimePartition(), 0U);
+    EXPECT_EQ(before.partitionedId.id.getTimeIndex(), 167U);
+    EXPECT_EQ(after.partitionedId.id.getTimePartition(), 1U);
+    EXPECT_EQ(after.partitionedId.id.getTimeIndex(), 0U);
+    EXPECT_EQ(after.minTime, nextPartition);
+    EXPECT_EQ(&_getEligibleMetaSortedBucket(ctx, ctx.key, lastHour), &before);
+
+    // The same metadata in another collection never shares a bucket.
+    const BucketKey otherCollectionKey(UUID::gen(), ctx.key.metadata);
+    auto& otherCollection = _getEligibleMetaSortedBucket(ctx, otherCollectionKey, lastHour);
+    EXPECT_NE(&otherCollection, &before);
+    EXPECT_EQ(otherCollection.partitionedId.collectionUUID, otherCollectionKey.collectionUUID);
+}
+
+TEST_F(BucketCatalogTest, CloseOpenMetaSortedBucketTolerantOfFrozenAndDirectWriteStates) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    // Same post-conditions as closing a regular bucket: a frozen bucket, or one with an untracked
+    // direct write in flight, may leave state behind in the registry.
+    auto& frozen = _allocateMetaSortedBucket(ctx, windowStart);
+    const auto frozenId = frozen.partitionedId;
+    const auto frozenBucketId = frozen.bucketId;
+    freezeBucket(_bucketCatalog->bucketStateRegistry, frozenBucketId);
+    internal::closeOpenBucket(
+        *_bucketCatalog, ctxStripe, WithLock::withoutLock(), frozen, ctx.stats);
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(frozenId));
+    EXPECT_TRUE(getBucketState(_bucketCatalog->bucketStateRegistry, frozenBucketId));
+
+    auto& directWrite = _allocateMetaSortedBucket(ctx, windowStart);
+    const auto directWriteId = directWrite.partitionedId;
+    directWriteStart(_bucketCatalog->bucketStateRegistry, directWrite.bucketId);
+    internal::closeOpenBucket(
+        *_bucketCatalog, ctxStripe, WithLock::withoutLock(), directWrite, ctx.stats);
+    EXPECT_FALSE(ctxStripe.openMetaSortedBucketsById.contains(directWriteId));
+    EXPECT_TRUE(ctxStripe.openMetaSortedBucketsById.empty());
+}
+
+TEST_F(BucketCatalogTest, RemoveMetaSortedBucketUnlinksFromIdleList) {
+    const Date_t windowStart = Date_t::fromMillisSinceEpoch(Milliseconds{Hours{10}}.count());
+    META_SORTED_TEST_CTX(ctx, _ns1, windowStart, _metaValue);
+
+    auto& bucket = _allocateMetaSortedBucket(ctx, windowStart);
+    // Nothing marks meta-sorted buckets idle today, but if something does, removal must not leave
+    // a dangling pointer behind in the idle list.
+    internal::markBucketIdle(ctxStripe, WithLock::withoutLock(), bucket);
+    ASSERT_EQ(ctxStripe.idleBuckets.size(), 1U);
+
+    internal::removeBucket(*_bucketCatalog, ctxStripe, WithLock::withoutLock(), bucket, ctx.stats);
+    EXPECT_TRUE(ctxStripe.idleBuckets.empty());
+    EXPECT_EQ(ctxStripe.numIdleBucketsCount.load(), 0);
+}
+
+#undef META_SORTED_TEST_CTX
+
 
 TEST_F(BucketCatalogTest, PrepareInsertsToBucketsSimpleOneFullBucket) {
     auto tsOptions = _getTimeseriesOptions(_ns1);

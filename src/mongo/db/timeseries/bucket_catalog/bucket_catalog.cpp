@@ -14,6 +14,7 @@
 #include "mongo/db/timeseries/bucket_catalog/global_bucket_catalog.h"
 #include "mongo/db/timeseries/bucket_catalog/rollover.h"
 #include "mongo/db/timeseries/bucket_compression.h"
+#include "mongo/db/timeseries/storage/time_partition.h"
 #include "mongo/db/timeseries/timeseries_constants.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/fail_point.h"
@@ -692,6 +693,59 @@ Bucket* findOpenBucketForMeasurement(BucketCatalog& catalog,
     return nullptr;
 }
 
+MetaSortedBucket* findOpenMetaSortedBucketForMeasurement(BucketCatalog& catalog,
+                                                         Stripe& stripe,
+                                                         WithLock stripeLock,
+                                                         const BucketKey& bucketKey,
+                                                         const Date_t& measurementTimestamp) {
+    const auto [timePartition, timeIndex] = storage::getTimePartitionAndIndex(measurementTimestamp);
+
+    MetaSortedBucket* eligibleBucket = nullptr;
+    for (MetaSortedBucket* openBucket :
+         internal::findOpenBuckets(internal::MetaSortedTag{}, stripe, stripeLock, bucketKey)) {
+        auto reason = openBucket->rolloverReason;
+        switch (getRolloverAction(reason)) {
+            case RolloverAction::kNone: {
+                // Buckets whose state conflicts with inserts are aborted and removed here,
+                // whatever window they cover.
+                auto bucketState = internal::isBucketStateEligibleForInsertsAndCleanup(
+                    catalog, stripe, stripeLock, openBucket);
+                if (bucketState != internal::BucketStateForInsertAndCleanup::kEligibleForInsert) {
+                    break;
+                }
+                // Each bucket covers one time window, so only a bucket for the measurement's
+                // window is eligible. Buckets for other windows stay open for their own windows.
+                const auto& id = openBucket->partitionedId.id;
+                if (id.getTimePartition() == timePartition && id.getTimeIndex() == timeIndex &&
+                    !eligibleBucket) {
+                    eligibleBucket = openBucket;
+                }
+                break;
+            }
+            case RolloverAction::kHardClose: {
+                internal::rollover(catalog, stripe, stripeLock, *openBucket, reason);
+                break;
+            }
+            // Archiving and reopening meta-sorted buckets is future work, so these close the
+            // bucket (or mark it to be closed once its outstanding batches finish) as well.
+            case RolloverAction::kArchive:
+            case RolloverAction::kSoftClose: {
+                auto bucketState = internal::isBucketStateEligibleForInsertsAndCleanup(
+                    catalog, stripe, stripeLock, openBucket);
+                if (bucketState == internal::BucketStateForInsertAndCleanup::kInsertionConflict) {
+                    // We will have aborted the bucket within
+                    // isBucketStateEligibleForInsertsAndCleanup. Rolling it over as well would
+                    // remove it twice.
+                    break;
+                }
+                internal::rollover(catalog, stripe, stripeLock, *openBucket, reason);
+                break;
+            }
+        }
+    }
+    return eligibleBucket;
+}
+
 StatusWith<tracking::unique_ptr<Bucket>> getReopenedBucket(
     OperationContext* opCtx,
     BucketCatalog& catalog,
@@ -870,6 +924,32 @@ Bucket& getEligibleBucket(OperationContext* opCtx,
 
     return internal::allocateBucket(
         catalog, stripe, stripeLock, bucketKey, options, measurementTimestamp, comparator, stats);
+}
+
+MetaSortedBucket& getEligibleMetaSortedBucket(BucketCatalog& catalog,
+                                              Stripe& stripe,
+                                              WithLock stripeLock,
+                                              const BucketKey& bucketKey,
+                                              const Date_t& measurementTimestamp,
+                                              const TimeseriesOptions& options,
+                                              const StringDataComparator* comparator,
+                                              ExecutionStatsController& stats) {
+    // 1. Try to find an eligible open bucket for the next measurement.
+    if (auto eligibleBucket = findOpenMetaSortedBucketForMeasurement(
+            catalog, stripe, stripeLock, bucketKey, measurementTimestamp)) {
+        return *eligibleBucket;
+    }
+
+    // 2. Reopening meta-sorted buckets is future work, so allocate a new bucket.
+    return internal::allocateBucket(internal::MetaSortedTag{},
+                                    catalog,
+                                    stripe,
+                                    stripeLock,
+                                    bucketKey,
+                                    options,
+                                    measurementTimestamp,
+                                    comparator,
+                                    stats);
 }
 
 StatusWith<Bucket*> potentiallyReopenBucket(

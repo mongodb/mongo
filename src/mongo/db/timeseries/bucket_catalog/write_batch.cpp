@@ -40,13 +40,7 @@ MetaSortedWriteBatch::MetaSortedWriteBatch(TrackingContexts& tcs,
                                            OperationId o,
                                            ExecutionStatsController& s,
                                            std::string_view timeField)
-    : WriteBatch(tcs,
-                 BucketId{pId.collectionUUID, OID{}, pId.keySignature},
-                 std::move(k),
-                 o,
-                 s,
-                 timeField),
-      partitionedId(pId) {}
+    : WriteBatch(tcs, toBucketId(pId), std::move(k), o, s, timeField), partitionedId(pId) {}
 
 BSONObj WriteBatch::toBSON() const {
     auto toFieldName = [](const auto& nameHashPair) {

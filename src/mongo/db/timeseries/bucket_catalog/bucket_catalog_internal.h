@@ -87,11 +87,28 @@ Bucket* useBucketAndChangePreparedState(BucketStateRegistry& registry,
                                         BucketPrepareAction prepare);
 
 /**
+ * Tag selecting the meta-sorted overload of functions whose parameters are otherwise identical to
+ * the regular-bucket version (C++ cannot overload on return type alone).
+ */
+struct MetaSortedTag {
+    explicit constexpr MetaSortedTag() = default;
+};
+
+/**
  * Retrieve all open buckets from 'stripe' given a bucket key.
  */
 std::vector<Bucket*> findOpenBuckets(Stripe& stripe,
                                      WithLock stripeLock,
                                      const BucketKey& bucketKey);
+
+/**
+ * Retrieve all open meta-sorted buckets from 'stripe' given a bucket key. Meta-sorted buckets are
+ * tracked separately from regular buckets, so this never returns a regular bucket.
+ */
+std::vector<MetaSortedBucket*> findOpenBuckets(MetaSortedTag,
+                                               Stripe& stripe,
+                                               WithLock stripeLock,
+                                               const BucketKey& bucketKey);
 
 /**
  * Returns kEligibleForInsert if a given bucket's state is eligible for new inserts. If the bucket
@@ -104,6 +121,15 @@ BucketStateForInsertAndCleanup isBucketStateEligibleForInsertsAndCleanup(BucketC
                                                                          Bucket* bucket);
 
 /**
+ * As above, for a meta-sorted 'bucket'. A bucket with an insertion conflict is aborted and removed
+ * from the meta-sorted maps.
+ */
+BucketStateForInsertAndCleanup isBucketStateEligibleForInsertsAndCleanup(BucketCatalog& catalog,
+                                                                         Stripe& stripe,
+                                                                         WithLock stripeLock,
+                                                                         MetaSortedBucket* bucket);
+
+/**
  * Rollover 'bucket' according to 'reason' and will update rollover stats if the bucket does not
  * contain uncommitted measurements. Mark the bucket's 'rolloverReason' otherwise.
  */
@@ -111,6 +137,17 @@ void rollover(BucketCatalog& catalog,
               Stripe& stripe,
               WithLock stripeLock,
               Bucket& bucket,
+              RolloverReason reason);
+
+/**
+ * Rollover the meta-sorted 'bucket' according to 'reason'. Same contract as above, except that
+ * meta-sorted buckets are not yet archived or reopened, so every rollover action closes the bucket.
+ * Archiving and reopening meta-sorted buckets is future work.
+ */
+void rollover(BucketCatalog& catalog,
+              Stripe& stripe,
+              WithLock stripeLock,
+              MetaSortedBucket& bucket,
               RolloverReason reason);
 
 /**
@@ -195,12 +232,34 @@ void removeBucket(BucketCatalog& catalog,
                   ExecutionStatsController& stats);
 
 /**
+ * Removes the given meta-sorted bucket from the bucket catalog's internal data structures,
+ * including statistics.
+ *
+ * Overload resolution uses the static type, so a MetaSortedBucket must be passed as a
+ * MetaSortedBucket& and never through a Bucket&, or the regular-bucket logic would run on it.
+ */
+void removeBucket(BucketCatalog& catalog,
+                  Stripe& stripe,
+                  WithLock stripeLock,
+                  MetaSortedBucket& bucket,
+                  ExecutionStatsController& stats);
+
+/**
  * Removes the given bucket from the bucket catalog's internal data structures.
  */
 void removeBucketWithoutStats(BucketCatalog& catalog,
                               Stripe& stripe,
                               WithLock stripeLock,
                               Bucket& bucket);
+
+/**
+ * Removes the given meta-sorted bucket from the bucket catalog's internal data structures,
+ * including the bucket state registry. See the note on the MetaSortedBucket removeBucket().
+ */
+void removeBucketWithoutStats(BucketCatalog& catalog,
+                              Stripe& stripe,
+                              WithLock stripeLock,
+                              MetaSortedBucket& bucket);
 
 /**
  * Archives the given bucket, minimizing the memory footprint but retaining the necessary
@@ -285,6 +344,17 @@ void abort(BucketCatalog& catalog,
            const Status& status);
 
 /**
+ * As above, for a meta-sorted 'bucket'. The bucket is removed from the meta-sorted maps.
+ */
+void abort(BucketCatalog& catalog,
+           Stripe& stripe,
+           WithLock stripeLock,
+           MetaSortedBucket& bucket,
+           ExecutionStatsController& stats,
+           std::shared_ptr<WriteBatch> batch,
+           const Status& status);
+
+/**
  * Adds the bucket to a list of idle buckets to be expired at a later date.
  */
 void markBucketIdle(Stripe& stripe, WithLock stripeLock, Bucket& bucket);
@@ -327,6 +397,23 @@ Bucket& allocateBucket(BucketCatalog& catalog,
                        const Date_t& time,
                        const StringDataComparator* comparator,
                        ExecutionStatsController& stats);
+
+/**
+ * Allocates a new meta-sorted bucket for the window containing 'time', registers it in the bucket
+ * state registry, and adds it to the catalog. The bucket's PartitionedBucketId comes from the
+ * catalog's PartitionedBucketIdAllocator. Does not expire idle buckets: meta-sorted buckets are not
+ * tracked in the idle list.
+ */
+[[MONGO_MOD_PARENT_PRIVATE]]
+MetaSortedBucket& allocateBucket(MetaSortedTag,
+                                 BucketCatalog& catalog,
+                                 Stripe& stripe,
+                                 WithLock stripeLock,
+                                 const BucketKey& key,
+                                 const TimeseriesOptions& timeseriesOptions,
+                                 const Date_t& time,
+                                 const StringDataComparator* comparator,
+                                 ExecutionStatsController& stats);
 
 /**
  * Determines if and why 'bucket' needs to be rolled over to accommodate 'doc'.
@@ -401,6 +488,16 @@ void closeOpenBucket(BucketCatalog& catalog,
                      Stripe& stripe,
                      WithLock stripeLock,
                      Bucket& bucket,
+                     ExecutionStatsController& stats);
+
+/**
+ * Close an open meta-sorted bucket, setting the state appropriately and removing it from the
+ * catalog.
+ */
+void closeOpenBucket(BucketCatalog& catalog,
+                     Stripe& stripe,
+                     WithLock stripeLock,
+                     MetaSortedBucket& bucket,
                      ExecutionStatsController& stats);
 
 /**

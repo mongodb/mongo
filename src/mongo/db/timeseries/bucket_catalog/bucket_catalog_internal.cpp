@@ -213,10 +213,49 @@ std::vector<Bucket*> findOpenBuckets(Stripe& stripe,
     return openBuckets;
 }
 
+std::vector<MetaSortedBucket*> findOpenBuckets(MetaSortedTag,
+                                               Stripe& stripe,
+                                               WithLock stripeLock,
+                                               const BucketKey& bucketKey) {
+    std::vector<MetaSortedBucket*> openBuckets;
+    if (const auto it = stripe.openMetaSortedBucketsByKey.find(bucketKey);
+        it != stripe.openMetaSortedBucketsByKey.end()) {
+        openBuckets.assign(it->second.begin(), it->second.end());
+    }
+    return openBuckets;
+}
+
 BucketStateForInsertAndCleanup isBucketStateEligibleForInsertsAndCleanup(BucketCatalog& catalog,
                                                                          Stripe& stripe,
                                                                          WithLock stripeLock,
                                                                          Bucket* bucket) {
+    auto state = materializeAndGetBucketState(catalog.bucketStateRegistry, bucket);
+    if (!state) {
+        invariant(bucket->preparedBatch);
+        return BucketStateForInsertAndCleanup::kNoState;
+    }
+
+    if (conflictsWithInsertions(state.value())) {
+        // Clean up buckets ineligible for inserts.
+        ExecutionStatsController statsStorage =
+            getExecutionStats(catalog, bucket->bucketId.collectionUUID);
+        abort(catalog,
+              stripe,
+              stripeLock,
+              *bucket,
+              statsStorage,
+              /*batch=*/nullptr,
+              getTimeseriesBucketClearedError(bucket->bucketId.oid));
+        return BucketStateForInsertAndCleanup::kInsertionConflict;
+    }
+
+    return BucketStateForInsertAndCleanup::kEligibleForInsert;
+}
+
+BucketStateForInsertAndCleanup isBucketStateEligibleForInsertsAndCleanup(BucketCatalog& catalog,
+                                                                         Stripe& stripe,
+                                                                         WithLock stripeLock,
+                                                                         MetaSortedBucket* bucket) {
     auto state = materializeAndGetBucketState(catalog.bucketStateRegistry, bucket);
     if (!state) {
         invariant(bucket->preparedBatch);
@@ -636,6 +675,15 @@ void removeBucket(BucketCatalog& catalog,
     stats.decNumActiveBuckets();
 }
 
+void removeBucket(BucketCatalog& catalog,
+                  Stripe& stripe,
+                  WithLock stripeLock,
+                  MetaSortedBucket& bucket,
+                  ExecutionStatsController& stats) {
+    removeBucketWithoutStats(catalog, stripe, stripeLock, bucket);
+    stats.decNumActiveBuckets();
+}
+
 void removeBucketWithoutStats(BucketCatalog& catalog,
                               Stripe& stripe,
                               WithLock stripeLock,
@@ -672,6 +720,45 @@ void removeBucketWithoutStats(BucketCatalog& catalog,
 
     stripe.openBucketsById.erase(allIt);
     stripe.numOpenBucketsByIdCount.subtractAndFetch(1);
+}
+
+void removeBucketWithoutStats(BucketCatalog& catalog,
+                              Stripe& stripe,
+                              WithLock stripeLock,
+                              MetaSortedBucket& bucket) {
+    invariant(bucket.batches.empty());
+    invariant(!bucket.preparedBatch);
+
+    // Clear out all open bucket state in the Stripe & Registry.
+    auto allIt = stripe.openMetaSortedBucketsById.find(bucket.partitionedId);
+    invariant(allIt != stripe.openMetaSortedBucketsById.end());
+    invariant(allIt->second.get() == &bucket);
+
+    // Meta-sorted buckets are not expected to be on the idle list, but unlinking is a no-op for a
+    // bucket that is not, and it keeps 'idleBuckets' free of dangling pointers if one ever is.
+    markBucketNotIdle(stripe, stripeLock, bucket);
+
+    // Removes the state associated with this open bucket, leaving behind the BucketKey & set if
+    // there is another bucket for the same key still tracked by the Stripe.
+    auto openIt = stripe.openMetaSortedBucketsByKey.find(bucket.key);
+    if (openIt != stripe.openMetaSortedBucketsByKey.end()) {
+        auto& openSet = openIt->second;
+        auto bucketIt = openSet.find(&bucket);
+        if (bucketIt != openSet.end()) {
+            if (openSet.size() == 1) {
+                stripe.openMetaSortedBucketsByKey.erase(openIt);
+            } else {
+                // Can't delete the set, only remove 'bucket'.
+                openSet.erase(bucketIt);
+            }
+        }
+    }
+
+    // Remove the bucket from the bucket state registry.
+    stopTrackingBucketState(catalog.bucketStateRegistry, bucket.bucketId);
+
+    // The numOpenBuckets*Count counters are not maintained for meta-sorted buckets.
+    stripe.openMetaSortedBucketsById.erase(allIt);
 }
 
 void archiveBucket(BucketCatalog& catalog,
@@ -871,6 +958,41 @@ void abort(BucketCatalog& catalog,
     }
 }
 
+void abort(BucketCatalog& catalog,
+           Stripe& stripe,
+           WithLock stripeLock,
+           MetaSortedBucket& bucket,
+           ExecutionStatsController& stats,
+           std::shared_ptr<WriteBatch> batch,
+           const Status& status) {
+    // Abort any unprepared batches. This should be safe since we have a lock on the stripe,
+    // preventing anyone else from using these.
+    for (const auto& [_, current] : bucket.batches) {
+        abortWriteBatch(*current, status);
+    }
+    bucket.batches.clear();
+
+    bool doRemove = true;  // We shouldn't remove the bucket if there's a prepared batch outstanding
+                           // and it's not the one we manage. In that case, we don't know what the
+                           // user is doing with it, but we need to keep the bucket around until
+                           // that batch is finished.
+    if (auto& prepared = bucket.preparedBatch) {
+        if (batch && prepared == batch) {
+            // We own the prepared batch, so we can go ahead and abort it and remove the bucket.
+            abortWriteBatch(*prepared, status);
+            prepared.reset();
+        } else {
+            doRemove = false;
+        }
+    }
+
+    if (doRemove) {
+        removeBucket(catalog, stripe, stripeLock, bucket, stats);
+    } else {
+        clearBucketState(catalog.bucketStateRegistry, bucket.bucketId);
+    }
+}
+
 void markBucketIdle(Stripe& stripe, WithLock stripeLock, Bucket& bucket) {
     invariant(!bucket.idleListEntry.has_value());
     invariant(allCommitted(bucket));
@@ -1000,6 +1122,80 @@ void resetBucketOIDCounter() {
     _bucketIdGenCounter.store(static_cast<uint64_t>(_bucketIdGenPRNG.nextInt64()));
 }
 
+MetaSortedBucket& allocateBucket(MetaSortedTag,
+                                 BucketCatalog& catalog,
+                                 Stripe& stripe,
+                                 WithLock stripeLock,
+                                 const BucketKey& key,
+                                 const TimeseriesOptions& timeseriesOptions,
+                                 const Date_t& time,
+                                 const StringDataComparator* comparator,
+                                 ExecutionStatsController& stats) {
+    // Unlike allocateBucket() for regular buckets, this does not expireIdleBuckets(): meta-sorted
+    // buckets are not tracked in the idle list.
+
+    // The bucket covers the whole hour-long window that 'time' falls in.
+    const auto [timePartition, timeIndex] = storage::getTimePartitionAndIndex(time);
+    constexpr int64_t kHoursPerTimePartition = 7 * 24;
+    const Date_t roundedTime = Date_t::fromMillisSinceEpoch(Milliseconds{
+        Hours{static_cast<int64_t>(timePartition) * kHoursPerTimePartition +
+              timeIndex}}.count());
+
+    // The ID comes from the allocator's counter, so it cannot collide with an open bucket unless
+    // the allocator and the catalog disagree or the registry rejects it (e.g. a frozen bucket). We
+    // perform a limited number of retries, each with the next counter, to mirror the regular path.
+    auto maxRetries = gTimeseriesInsertMaxRetriesOnDuplicates.load();
+    tracking::unordered_map<PartitionedId, tracking::unique_ptr<MetaSortedBucket>, BucketHasher>::
+        iterator it;
+    bool successfullyAllocatedBucket = false;
+    for (int retryAttempts = 0; !successfullyAllocatedBucket && retryAttempts < maxRetries;
+         ++retryAttempts) {
+        // TODO(SERVER-140708): Use the normalized metadata once the meta dictionary tables exist.
+        const auto bucketId = catalog.partitionedBucketIdAllocator.allocateBucketId(
+            key.collectionUUID, time, key.metadata.toBSON());
+        const PartitionedId partitionedId{key.collectionUUID, bucketId, key.signature()};
+        bool successfullyInsertedBucketId = false;
+        std::tie(it, successfullyInsertedBucketId) = stripe.openMetaSortedBucketsById.try_emplace(
+            partitionedId,
+            tracking::make_unique<MetaSortedBucket>(
+                getTrackingContext(catalog.trackingContexts, TrackingScope::kOpenBucketsById),
+                catalog.trackingContexts,
+                partitionedId,
+                key,
+                timeseriesOptions.getTimeField(),
+                roundedTime,
+                catalog.bucketStateRegistry));
+        if (successfullyInsertedBucketId) {
+            MetaSortedBucket* bucket = it->second.get();
+            auto status = initializeBucketState(catalog.bucketStateRegistry, bucket->bucketId);
+            if (status.isOK()) {
+                successfullyAllocatedBucket = true;
+            } else {
+                // We successfully inserted the partitionedId into the openMetaSortedBucketsById
+                // map but failed to initialize the bucket - remove the entry from the map.
+                stripe.openMetaSortedBucketsById.erase(it);
+            }
+        }
+        // Whether or not this ID was usable, never hand it out again. This plays the role of
+        // resetBucketOIDCounter() in the regular path: the next attempt gets the next counter.
+        catalog.partitionedBucketIdAllocator.noteBucketUsed(key.collectionUUID, bucketId);
+    }
+    uassert(14092300,
+            "Unable to allocate a bucket ID for the insert. Increase the value of server "
+            "parameter 'timeseriesInsertMaxRetriesOnDuplicates' and try again",
+            successfullyAllocatedBucket);
+
+    MetaSortedBucket* bucket = it->second.get();
+    auto [elem, inserted] = stripe.openMetaSortedBucketsByKey.try_emplace(key);
+    elem->second.emplace(bucket);
+
+    stats.incNumActiveBuckets();
+    // Make sure we set the control.min time field to match the rounded window start.
+    auto controlDoc = buildControlMinTimestampDoc(timeseriesOptions.getTimeField(), roundedTime);
+    bucket->minmax.update(controlDoc, /*metaField=*/boost::none, comparator);
+    return *bucket;
+}
+
 Bucket& allocateBucket(BucketCatalog& catalog,
                        Stripe& stripe,
                        WithLock stripeLock,
@@ -1090,6 +1286,25 @@ void rollover(BucketCatalog& catalog,
         } else {
             closeOpenBucket(catalog, stripe, stripeLock, bucket, stats);
         }
+    } else {
+        // We must keep the bucket around until all measurements are committed, just mark
+        // the reason we chose now so we know what to do when the last batch finishes.
+        bucket.rolloverReason = reason;
+    }
+}
+
+void rollover(BucketCatalog& catalog,
+              Stripe& stripe,
+              WithLock stripeLock,
+              MetaSortedBucket& bucket,
+              const RolloverReason reason) {
+    invariant(reason != RolloverReason::kNone);
+    if (allCommitted(bucket)) {
+        ExecutionStatsController stats = getExecutionStats(catalog, bucket.bucketId.collectionUUID);
+        updateRolloverStats(stats, reason);
+        // The bucket does not contain any measurements that are yet to be committed, so we can
+        // take action now. Archiving meta-sorted buckets is future work, so always close.
+        closeOpenBucket(catalog, stripe, stripeLock, bucket, stats);
     } else {
         // We must keep the bucket around until all measurements are committed, just mark
         // the reason we chose now so we know what to do when the last batch finishes.
@@ -1349,6 +1564,32 @@ void closeOpenBucket(BucketCatalog& catalog,
                      Stripe& stripe,
                      WithLock stripeLock,
                      Bucket& bucket,
+                     ExecutionStatsController& stats) {
+    // Make a copy since bucket will be destroyed in removeBucket.
+    BucketId bucketId = bucket.bucketId;
+
+    removeBucket(catalog, stripe, stripeLock, bucket, stats);
+
+    // Perform these safety checks after stopTrackingBucketState.
+    auto state = getBucketState(catalog.bucketStateRegistry, bucketId);
+    // When removing a closed bucket, the BucketStateRegistry may contain state for this
+    // bucket due to an untracked ongoing direct write (such as TTL delete).
+    if (state.has_value()) {
+        std::visit(OverloadedVisitor{[&](const DirectWriteCounter& value) {
+                                         invariant(value < 0, bucketStateToString(*state));
+                                     },
+                                     [&](const BucketState& value) {
+                                         invariant(value == BucketState::kFrozen,
+                                                   bucketStateToString(*state));
+                                     }},
+                   state.value());
+    }
+}
+
+void closeOpenBucket(BucketCatalog& catalog,
+                     Stripe& stripe,
+                     WithLock stripeLock,
+                     MetaSortedBucket& bucket,
                      ExecutionStatsController& stats) {
     // Make a copy since bucket will be destroyed in removeBucket.
     BucketId bucketId = bucket.bucketId;

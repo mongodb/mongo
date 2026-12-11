@@ -18,6 +18,15 @@ PartitionedId::PartitionedId(const UUID& u,
                              BucketKey::Signature k)
     : collectionUUID{u}, id{i}, keySignature{k}, hash{absl::Hash<PartitionedId>{}(*this)} {}
 
+BucketId toBucketId(const PartitionedId& partitionedId) {
+    unsigned char bytes[OID::kOIDSize] = {};
+    const uint64_t packed = partitionedId.id.getValue();
+    for (int i = 0; i < 8; ++i) {
+        bytes[i] = static_cast<unsigned char>(packed >> (8 * (7 - i)));
+    }
+    return BucketId{partitionedId.collectionUUID, OID{bytes}, partitionedId.keySignature};
+}
+
 std::size_t BucketHasher::operator()(const BucketKey& key) const {
     return key.hash;
 }
