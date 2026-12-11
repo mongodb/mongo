@@ -242,7 +242,7 @@ function runBulkWriteTests(ctxFn) {
         assert.eq({batchSize: "?number"}, withBatchSize[0].key.cursor, rows);
     });
 
-    // TODO SERVER-137428 Expect findAndModify to be recorded.
+    // TODO SERVER-137429 Expect findAndModify to be recorded.
     it("does not record findAndModify", function () {
         const {conn, testDB, collName} = ctxFn();
         assert.commandWorked(
