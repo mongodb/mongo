@@ -229,7 +229,10 @@ function runTest(conn) {
 
 {
     jsTest.log("Test standalone");
-    const conn = MongoRunner.runMongod({});
+    // Make sampled-only profiler fields deterministic in the field-filter checks.
+    const conn = MongoRunner.runMongod({
+        setParameter: {overdueInterruptCheckSamplingRate: 1.0},
+    });
     runTest(conn);
     MongoRunner.stopMongod(conn);
 }
