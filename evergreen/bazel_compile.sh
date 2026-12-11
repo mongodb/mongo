@@ -261,6 +261,10 @@ bazel_evergreen_shutils::ensure_server_and_print_pid "$BAZEL_BINARY"
 
 set +o errexit
 
+# A full BEP can be left behind by a task that was killed before it got to remove it. A task group
+# reuses its working directory, so drop it: only this build's invocation may be priced below.
+rm -f "${BEP_FULL}"
+
 export RETRY_ON_FAIL=1
 bazel_evergreen_shutils::retry_bazel_cmd 3 "$BAZEL_BINARY" \
     build ${ALL_FLAGS} ${targets} ${RELEASE_LOCAL_SAFETY_FLAGS}
@@ -271,6 +275,9 @@ bazel_evergreen_shutils::write_last_engflow_link
 # Extract just the optionsParsed event from the full BEP JSON.
 # This keeps the uploaded compile BEP artifact small while preserving existing BEP consumers.
 if [[ -f "${BEP_FULL}" ]]; then
+    # Price the remote execution before the full BEP, which holds its invocation id and remote
+    # action count, is dropped.
+    bazel_evergreen_shutils::report_remote_execution_cost "${BEP_FULL}"
     grep '"optionsParsed"' "${BEP_FULL}" >"${BEP_OUT}" || true
     rm -f "${BEP_FULL}"
 fi

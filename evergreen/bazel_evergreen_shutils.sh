@@ -830,6 +830,30 @@ bazel_evergreen_shutils::write_last_engflow_link() {
     echo ${engflow_link} >.engflow_link
 }
 
+# Logs the estimated $ spend of the EngFlow remote execution of the given bazel invocations, and
+# reports it to Evergreen as the EngFlow cost of this task. Takes the invocations' BEP files; files
+# that are missing or empty are skipped. A retried bazel command only has its last attempt priced,
+# since each attempt overwrites the BEP file. Evergreen replaces the task's cost with every report,
+# so the script keeps what the task has reported so far and reports the total: a task can call this
+# once per bazel command. Best-effort: failing to price the task must not fail it. Must run from
+# the src directory, with the venv active and the task's expansions set.
+bazel_evergreen_shutils::report_remote_execution_cost() {
+    local bep
+    local bep_args=()
+    for bep in "$@"; do
+        if [[ -s "$bep" ]]; then
+            bep_args+=(--build-events-file "$bep")
+        fi
+    done
+    if [[ "${#bep_args[@]}" -eq 0 || -z "${task_id:-}" ]]; then
+        return 0
+    fi
+    python buildscripts/engflow_invocation_cost.py "${bep_args[@]}" \
+        --report-to-evergreen --task-id "${task_id}" --execution "${execution:-0}" ||
+        echo "WARNING: could not report the remote execution spend of this task to Evergreen."
+    return 0
+}
+
 # Generic retry wrapper:
 #   $1: attempts
 #   $3: bazel binary

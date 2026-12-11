@@ -4,7 +4,9 @@ import json
 import os
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+from typer.testing import CliRunner
 
 from buildscripts import engflow_invocation_cost as under_test
 
@@ -496,6 +498,244 @@ class TestFormatReport(unittest.TestCase):
         report = under_test.format_report([under_test.InvocationUsage("uuid", {})])
 
         self.assertIn("$0.00", report.splitlines()[0])
+
+
+class TestEvergreenCostReport(unittest.TestCase):
+    def test_sums_the_cost_and_worker_hours_of_every_invocation(self):
+        spend = {
+            "build-uuid": under_test.InvocationSpend(estimated_cost_usd=0.5, worker_hours=1.0),
+            "test-uuid": under_test.InvocationSpend(estimated_cost_usd=2.5, worker_hours=2.0),
+        }
+
+        report = under_test.evergreen_cost_report(spend, execution=3)
+
+        self.assertEqual(
+            {
+                "execution": 3,
+                "engflow_invocation_ids": ["build-uuid", "test-uuid"],
+                "estimated_cost_usd": 3.0,
+                "worker_hours": 3.0,
+                "rate_usd_per_worker_hour": 1.0,
+            },
+            report,
+        )
+
+    def test_invocations_without_remote_execution_cost_nothing(self):
+        spend = under_test.invocation_spend(
+            under_test.InvocationUsage("uuid", {}, expected_actions=0)
+        )
+
+        report = under_test.evergreen_cost_report({"uuid": spend}, execution=0)
+
+        self.assertEqual(0, report["estimated_cost_usd"])
+        self.assertEqual(0.0, report["rate_usd_per_worker_hour"])
+
+    def test_names_only_as_many_invocations_as_evergreen_accepts(self):
+        spend = {
+            f"uuid-{number}": under_test.InvocationSpend(estimated_cost_usd=1.0, worker_hours=1.0)
+            for number in range(under_test.MAX_REPORTED_INVOCATION_IDS + 2)
+        }
+
+        report = under_test.evergreen_cost_report(spend, execution=0)
+
+        # The latest invocations are named, and the amounts still cover every invocation.
+        self.assertEqual(
+            under_test.MAX_REPORTED_INVOCATION_IDS, len(report["engflow_invocation_ids"])
+        )
+        self.assertEqual("uuid-2", report["engflow_invocation_ids"][0])
+        self.assertEqual(under_test.MAX_REPORTED_INVOCATION_IDS + 2, report["estimated_cost_usd"])
+
+    def test_report_is_posted_to_the_tasks_engflow_cost_route(self):
+        evg_api = MagicMock()
+        evg_api._create_url.side_effect = lambda path: f"https://evergreen/rest/v2{path}"
+        evg_api._call_api.return_value.json.return_value = {"outcome": "success", "reason": ""}
+        report = {"execution": 0, "estimated_cost_usd": 1.5}
+
+        reason = under_test.report_to_evergreen(evg_api, "task_1", report)
+
+        self.assertEqual("", reason)
+        evg_api._call_api.assert_called_once_with(
+            "https://evergreen/rest/v2/task/task_1/engflow_cost",
+            method="POST",
+            data=json.dumps(report),
+        )
+
+    def test_returns_the_reason_evergreen_ignored_the_report(self):
+        evg_api = MagicMock()
+        evg_api._call_api.return_value.json.return_value = {
+            "outcome": "success",
+            "reason": "completion is for execution 0 but the task is on execution 1",
+        }
+
+        self.assertIn("execution 1", under_test.report_to_evergreen(evg_api, "task_1", {}))
+
+
+class TestInvocationSpend(unittest.TestCase):
+    def test_prices_each_pool_by_its_vcpus(self):
+        spend = under_test.invocation_spend(
+            under_test.InvocationUsage(
+                "uuid",
+                {
+                    "default": under_test.PoolUsage(actions=10, worker_seconds=3600),
+                    "test_runner_arm64_2core": under_test.PoolUsage(actions=4, worker_seconds=7200),
+                },
+            )
+        )
+
+        # 1 vCPU-hour in the default pool and 2 worker-hours x 2 vCPUs: 5 vCPU-hours.
+        self.assertAlmostEqual(5 * under_test.blended_usd_per_vcpu_hour(), spend.estimated_cost_usd)
+        self.assertAlmostEqual(3.0, spend.worker_hours)
+
+
+class TestRecordTaskSpend(unittest.TestCase):
+    def setUp(self):
+        self.spend_file = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "spend")
+
+    @staticmethod
+    def _invocation(invocation_id, worker_seconds):
+        return under_test.InvocationUsage(
+            invocation_id,
+            {"default": under_test.PoolUsage(actions=1, worker_seconds=worker_seconds)},
+        )
+
+    def _record(self, task_id, execution, *invocations):
+        return under_test.record_task_spend(self.spend_file, task_id, execution, list(invocations))
+
+    def test_later_commands_of_a_task_add_to_what_earlier_ones_recorded(self):
+        # A task such as hydrate_bazel_profile_fastbuild runs bazel_compile.sh twice. Evergreen
+        # replaces the task's cost with every report, so the second one must hold both.
+        self._record("task_1", 0, self._invocation("compile", 3600))
+
+        spend = self._record("task_1", 0, self._invocation("compiledb", 0))
+
+        self.assertEqual(["compile", "compiledb"], list(spend))
+        report = under_test.evergreen_cost_report(spend, execution=0)
+        self.assertEqual(["compile", "compiledb"], report["engflow_invocation_ids"])
+        self.assertEqual(1.0, report["worker_hours"])
+        self.assertEqual(
+            round(under_test.blended_usd_per_vcpu_hour(), 4), report["estimated_cost_usd"]
+        )
+
+    def test_an_invocation_recorded_again_is_not_counted_twice(self):
+        self._record("task_1", 0, self._invocation("uuid", 1800))
+
+        spend = self._record("task_1", 0, self._invocation("uuid", 3600))
+
+        self.assertEqual(["uuid"], list(spend))
+        self.assertAlmostEqual(1.0, spend["uuid"].worker_hours)
+
+    def test_the_spend_of_another_task_in_the_same_directory_is_dropped(self):
+        self._record("task_1", 0, self._invocation("previous-task", 3600))
+
+        spend = self._record("task_2", 0, self._invocation("uuid", 1800))
+
+        self.assertEqual(["uuid"], list(spend))
+
+    def test_the_spend_of_another_execution_of_the_task_is_dropped(self):
+        self._record("task_1", 0, self._invocation("first-execution", 3600))
+
+        spend = self._record("task_1", 1, self._invocation("uuid", 1800))
+
+        self.assertEqual(["uuid"], list(spend))
+
+    def test_an_unreadable_file_counts_as_nothing_recorded(self):
+        for content in ("", "{", "[]", '{"task_id": "task_1", "execution": 0}'):
+            with self.subTest(content=content):
+                with open(self.spend_file, "w") as file:
+                    file.write(content)
+
+                spend = self._record("task_1", 0, self._invocation("uuid", 1800))
+
+                self.assertEqual(["uuid"], list(spend))
+
+
+class TestReportToEvergreenCommand(unittest.TestCase):
+    """Run the command the way a task does: once after each of its bazel commands."""
+
+    def setUp(self):
+        self.dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.evg_api = MagicMock()
+        self.evg_api._create_url.side_effect = lambda path: path
+        self.evg_api._call_api.return_value.json.return_value = {}
+        self.enterContext(patch.object(under_test, "make_evergreen_api", return_value=self.evg_api))
+        self.enterContext(patch.object(under_test, "make_session", return_value=MagicMock()))
+        # Every remote action holds a 1 vCPU worker for an hour.
+        self.enterContext(
+            patch.object(
+                under_test,
+                "fetch_invocation_usage",
+                side_effect=lambda session, bep: under_test.InvocationUsage(
+                    bep.invocation_id,
+                    {
+                        "default": under_test.PoolUsage(
+                            bep.remote_actions, 3600 * bep.remote_actions
+                        )
+                    },
+                    expected_actions=bep.remote_actions,
+                ),
+            )
+        )
+
+    def _bep(self, invocation_id: str, remote_actions: int) -> str:
+        path = os.path.join(self.dir, f"{invocation_id}.json")
+        with open(path, "w") as bep:
+            for event in (
+                {"id": {"started": {}}, "started": {"uuid": invocation_id}},
+                build_metrics(remote_actions),
+            ):
+                bep.write(json.dumps(event) + "\n")
+        return path
+
+    def _report(self, task_id: str, *beps: str, execution: int = 0):
+        args = ["--report-to-evergreen", "--task-id", task_id, "--execution", str(execution)]
+        args += ["--task-spend-file", os.path.join(self.dir, "spend.json")]
+        for bep in beps:
+            args += ["--build-events-file", bep]
+        return CliRunner().invoke(under_test.app, args)
+
+    def _last_report(self) -> dict:
+        return json.loads(self.evg_api._call_api.call_args.kwargs["data"])
+
+    def test_each_report_of_a_task_holds_the_spend_of_its_earlier_commands(self):
+        hour = round(under_test.blended_usd_per_vcpu_hour(), 4)
+
+        result = self._report("task_1", self._bep("compile", 2))
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(["compile"], self._last_report()["engflow_invocation_ids"])
+        self.assertEqual(
+            round(2 * under_test.blended_usd_per_vcpu_hour(), 4),
+            self._last_report()["estimated_cost_usd"],
+        )
+
+        # The second command executed nothing remotely. Its report replaces the task's cost in
+        # Evergreen, so it must still hold what the first command spent.
+        result = self._report("task_1", self._bep("compiledb", 0))
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(["compile", "compiledb"], self._last_report()["engflow_invocation_ids"])
+        self.assertEqual(2.0, self._last_report()["worker_hours"])
+        self.assertEqual(hour, self._last_report()["rate_usd_per_worker_hour"])
+        self.assertEqual("/task/task_1/engflow_cost", self.evg_api._call_api.call_args.args[0])
+
+    def test_a_report_that_evergreen_did_not_take_is_made_up_for_by_the_next(self):
+        self.evg_api._call_api.side_effect = RuntimeError("503")
+        result = self._report("task_1", self._bep("build", 1))
+        self.assertEqual(1, result.exit_code, result.output)
+
+        self.evg_api._call_api.side_effect = None
+        result = self._report("task_1", self._bep("test", 3))
+
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(["build", "test"], self._last_report()["engflow_invocation_ids"])
+        self.assertEqual(4.0, self._last_report()["worker_hours"])
+
+    def test_the_next_task_in_the_same_directory_starts_from_nothing(self):
+        self._report("task_1", self._bep("previous-task", 5))
+
+        result = self._report("task_2", self._bep("build", 1))
+
+        self.assertEqual(0, result.exit_code, result.output)
+        self.assertEqual(["build"], self._last_report()["engflow_invocation_ids"])
+        self.assertEqual(1.0, self._last_report()["worker_hours"])
 
 
 if __name__ == "__main__":

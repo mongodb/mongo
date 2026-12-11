@@ -906,6 +906,32 @@ EOF
     assert_contains "$(cat "$GATHER_LAUNCH_LOG")" 'C:/task bin/bazelisk.py' "native Windows Python should receive a native Bazel path"
 )
 
+test_report_remote_execution_cost_reports_existing_beps_and_never_fails() (
+    local dir
+    dir="$(new_tmpdir)"
+    cd "$dir"
+    echo '{}' >bep.json
+    : >empty.json
+    PYTHON_LOG="$dir/python.log"
+    stub_function python 'printf "%s\n" "$*" >>"$PYTHON_LOG"; return 1;'
+    export task_id=task_1 execution=2
+
+    bazel_evergreen_shutils::report_remote_execution_cost missing.json empty.json bep.json \
+        >output.log || fail "a failed report should not fail the task"
+    assert_eq \
+        "buildscripts/engflow_invocation_cost.py --build-events-file bep.json --report-to-evergreen --task-id task_1 --execution 2" \
+        "$(cat "$PYTHON_LOG")" "only the non-empty BEP files should be priced, for this task and execution"
+    assert_contains "$(cat output.log)" "WARNING" "a failed report should be called out"
+
+    : >"$PYTHON_LOG"
+    bazel_evergreen_shutils::report_remote_execution_cost missing.json empty.json
+    assert_eq "" "$(cat "$PYTHON_LOG")" "a task without BEP files has nothing to price"
+
+    unset task_id
+    bazel_evergreen_shutils::report_remote_execution_cost bep.json
+    assert_eq "" "$(cat "$PYTHON_LOG")" "there is no task to report to without a task id"
+)
+
 test_gather_failed_tests_uses_task_python_and_absolute_bazel
 test_pid_is_live_detects_live_and_dead_pids_on_posix
 test_pid_is_live_uses_tasklist_on_windows
@@ -932,3 +958,4 @@ test_retry_bazel_cmd_starts_missing_server_with_neutral_message
 test_retry_bazel_cmd_restarts_server_after_unexpected_death
 test_retry_bazel_cmd_fails_fast_when_regular_retries_are_disabled
 test_retry_bazel_cmd_does_not_retry_or_sleep_after_final_failure
+test_report_remote_execution_cost_reports_existing_beps_and_never_fails

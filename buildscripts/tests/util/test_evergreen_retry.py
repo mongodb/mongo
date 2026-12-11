@@ -69,6 +69,49 @@ class TestGetEvergreenApi(unittest.TestCase):
         )
 
 
+class TestGetBestEffortEvergreenApi(unittest.TestCase):
+    def get_api(self):
+        real_api = RetryingEvergreenApi(api_server=API_SERVER)
+        with patch.object(
+            under_test.RetryingEvergreenApi, "get_api", return_value=real_api
+        ) as mock_get_api:
+            evg_api = under_test.get_best_effort_evergreen_api("/path/to/.evergreen.yml")
+        return evg_api, mock_get_api
+
+    def test_a_missing_route_or_task_is_not_retried(self):
+        # get_extra_retry_evergreen_api waits six minutes on a 404. A call that the task can do
+        # without must give up on it at once.
+        evg_api, _ = self.get_api()
+
+        retry = evg_api.session.get_adapter(API_SERVER).max_retries
+        self.assertNotIsInstance(retry, under_test.TransientAuthRetry)
+        for status in sorted(under_test.TRANSIENT_AUTH_HTTP_RETRY_CODES):
+            with self.subTest(status=status):
+                self.assertFalse(retry.is_retry("POST", status))
+
+    def test_transient_codes_get_a_few_quick_retries_of_a_post(self):
+        evg_api, _ = self.get_api()
+
+        retry = evg_api.session.get_adapter(API_SERVER).max_retries
+        self.assertEqual(under_test.BEST_EFFORT_HTTP_RETRY_ATTEMPTS, retry.total)
+        self.assertTrue(retry.is_retry("POST", 503))
+        total_sleep = 0.0
+        for _ in range(under_test.BEST_EFFORT_HTTP_RETRY_ATTEMPTS):
+            retry = retry.increment("POST", "/url", response=FakeResponse(503))
+            total_sleep += retry.get_backoff_time()
+        self.assertLess(total_sleep, 15)
+        with self.assertRaises(MaxRetryError):
+            retry.increment("POST", "/url", response=FakeResponse(503))
+
+    def test_get_api_called_with_config_file_and_short_timeout(self):
+        _, mock_get_api = self.get_api()
+
+        mock_get_api.assert_called_once_with(
+            config_file="/path/to/.evergreen.yml",
+            timeout=under_test.BEST_EFFORT_NETWORK_TIMEOUT_SEC,
+        )
+
+
 class FakeResponse:
     """Minimal stand-in for a urllib3 response, which is all Retry.increment() touches."""
 

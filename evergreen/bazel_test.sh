@@ -62,11 +62,16 @@ ALL_FLAGS="--verbose_failures ${LOCAL_ARG} ${MONGO_VERSION_ARG} ${bazel_args:-} 
 echo "${ALL_FLAGS}" >.bazel_build_flags
 
 SPLIT_WINDOWS_TESTS=false
-BUILD_BEP_FLAG=""
+# The build phase's BEP records its invocation id and remote actions, for report_remote_execution_cost.
+BUILD_BEP_FLAG="--build_event_json_file=build_events.build.json"
 if bazel_evergreen_shutils::is_windows && [[ "${task_name:-}" == unit_tests ]]; then
     SPLIT_WINDOWS_TESTS=true
-    BUILD_BEP_FLAG="--build_event_json_file=build_events.build.json"
 fi
+
+# A task group reuses its working directory, and the test phase, which writes build_events.json,
+# only runs when the build succeeds. Drop the BEPs of whatever ran here before, so that only this
+# task's invocations are priced and only its failed tests are gathered.
+rm -f build_events.json build_events.build.json
 
 # to capture exit codes
 set +o errexit
@@ -146,6 +151,10 @@ if [[ "$RET" == "0" ]]; then
 fi
 
 bazel_evergreen_shutils::write_last_engflow_link
+
+# The test phase's BEP is build_events.json, which holds the Windows groups' BEPs concatenated.
+bazel_evergreen_shutils::report_remote_execution_cost build_events.build.json build_events.json
+rm -f build_events.build.json
 
 set -o errexit
 

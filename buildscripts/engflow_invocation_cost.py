@@ -26,7 +26,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Annotated, Callable, Iterable, Optional
 
 import requests
@@ -89,6 +89,15 @@ FETCH_TIMEOUT_SECONDS = (10, 180)
 PROFILE_POLL_SECONDS = 15
 PROFILE_FETCHES = 13
 
+# Where tasks write the credentials of the service user that reports to Evergreen.
+EVG_CONFIG_FILE = "./.evergreen.yml"
+# Where a host task keeps the spend of the invocations it has reported to Evergreen so far.
+# Evergreen overwrites a task's EngFlow cost with every report, and a task can run several bazel
+# commands that each report, so every report has to carry the total of the task.
+TASK_SPEND_FILE = "engflow_task_spend.json"
+# Evergreen rejects a report that names more invocations than this.
+MAX_REPORTED_INVOCATION_IDS = 100
+
 app = typer.Typer(pretty_exceptions_show_locals=False)
 
 
@@ -126,6 +135,14 @@ class TargetCost:
             "worker_hours": round(self.worker_hours, 4),
             "rate_usd_per_worker_hour": round(self.usd_per_worker_hour, 4),
         }
+
+
+@dataclass
+class InvocationSpend:
+    """Estimated remote execution spend of one invocation."""
+
+    estimated_cost_usd: float
+    worker_hours: float
 
 
 @dataclass
@@ -357,6 +374,100 @@ def make_session(cert: str, key: str) -> Optional[requests.Session]:
     return session
 
 
+def invocation_spend(invocation: InvocationUsage) -> InvocationSpend:
+    """Return the estimated spend of an invocation."""
+    return InvocationSpend(
+        estimated_cost_usd=sum(
+            pool_cost_usd(pool, usage) for pool, usage in invocation.pools.items()
+        ),
+        worker_hours=sum(usage.worker_hours for usage in invocation.pools.values()),
+    )
+
+
+def read_task_spend(spend_file: str, task_id: str, execution: int) -> dict[str, InvocationSpend]:
+    """Return the spend this execution of the task has recorded so far, keyed by invocation.
+
+    A task group reuses its working directory, so a file left by another task or execution, or
+    one that cannot be read, counts as nothing recorded.
+    """
+    try:
+        with open(spend_file) as file:
+            recorded = json.load(file)
+        if recorded["task_id"] != task_id or recorded["execution"] != execution:
+            return {}
+        return {
+            invocation_id: InvocationSpend(
+                float(spend["estimated_cost_usd"]), float(spend["worker_hours"])
+            )
+            for invocation_id, spend in recorded["invocations"].items()
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def record_task_spend(
+    spend_file: str, task_id: str, execution: int, invocations: list[InvocationUsage]
+) -> dict[str, InvocationSpend]:
+    """Add the invocations to the spend recorded for this execution of the task.
+
+    Returns the spend of every invocation the execution has recorded, oldest first. An invocation
+    that was recorded before has its spend replaced.
+    """
+    spend = read_task_spend(spend_file, task_id, execution)
+    for invocation in invocations:
+        spend[invocation.invocation_id] = invocation_spend(invocation)
+    recorded = {
+        "task_id": task_id,
+        "execution": execution,
+        "invocations": {invocation_id: asdict(each) for invocation_id, each in spend.items()},
+    }
+    # Replace the file in one step, so that a killed task cannot leave half of it behind.
+    partial_file = f"{spend_file}.partial"
+    with open(partial_file, "w") as file:
+        json.dump(recorded, file)
+    os.replace(partial_file, spend_file)
+    return spend
+
+
+def evergreen_cost_report(spend: dict[str, InvocationSpend], execution: int) -> dict:
+    """Return the body of the request that reports a host task's EngFlow spend to Evergreen.
+
+    Takes the spend of every invocation of the task, since the report replaces the task's cost.
+    """
+    worker_hours = sum(each.worker_hours for each in spend.values())
+    cost = sum(each.estimated_cost_usd for each in spend.values())
+    return {
+        "execution": execution,
+        # The amounts cover every invocation even when only the latest ones can be named.
+        "engflow_invocation_ids": list(spend)[-MAX_REPORTED_INVOCATION_IDS:],
+        "estimated_cost_usd": round(cost, 4),
+        "worker_hours": round(worker_hours, 4),
+        # Pools differ in vCPUs, so the rate of the task is the average of its worker hours.
+        "rate_usd_per_worker_hour": round(cost / worker_hours, 4) if worker_hours else 0.0,
+    }
+
+
+def make_evergreen_api(evergreen_config: str):
+    """Return the Evergreen client to report with.
+
+    Reporting must not hold up its task, so the client gives up quickly, and at once when the task
+    or the route is missing (404). Imported here because only reporting needs evergreen.py.
+    """
+    from buildscripts.util.evergreen_retry import get_best_effort_evergreen_api
+
+    return get_best_effort_evergreen_api(evergreen_config)
+
+
+def report_to_evergreen(evg_api, task_id: str, report: dict) -> str:
+    """Report the EngFlow spend of a host task to Evergreen, which shows it as the task's cost.
+
+    Returns the reason Evergreen gave for ignoring the report, if it did.
+    """
+    url = evg_api._create_url(f"/task/{task_id}/engflow_cost")
+    response = evg_api._call_api(url, method="POST", data=json.dumps(report))
+    return response.json().get("reason", "")
+
+
 def format_report(invocations: list[InvocationUsage]) -> str:
     """Render the spend of a task's invocations as the message to log."""
     rate = blended_usd_per_vcpu_hour()
@@ -410,6 +521,26 @@ def main(
     ],
     cert: Annotated[str, typer.Option(help="EngFlow client certificate.")] = "engflow.cert",
     key: Annotated[str, typer.Option(help="EngFlow client key.")] = "engflow.key",
+    report_to_evergreen_flag: Annotated[
+        bool,
+        typer.Option(
+            "--report-to-evergreen/--no-report-to-evergreen",
+            help="Also report the spend to Evergreen as the EngFlow cost of --task-id. For host "
+            "tasks; virtual result tasks report theirs when they are push-completed.",
+        ),
+    ] = False,
+    task_id: Annotated[str, typer.Option(help="Evergreen task to report the spend to.")] = "",
+    execution: Annotated[int, typer.Option(help="Execution of --task-id.")] = 0,
+    evergreen_config: Annotated[
+        str, typer.Option(help="Location of evergreen configuration file.")
+    ] = EVG_CONFIG_FILE,
+    task_spend_file: Annotated[
+        str,
+        typer.Option(
+            help="Where to keep the spend reported for --task-id so far. Each report adds the "
+            "given invocations to it and sends Evergreen the total, which replaces the task's cost."
+        ),
+    ] = TASK_SPEND_FILE,
 ) -> None:
     """Log the estimated remote execution spend of the given invocations."""
     beps = [bep for bep in map(read_bep, build_events_file) if bep]
@@ -417,13 +548,19 @@ def main(
         print("No bazel invocations to price; not estimating the remote execution spend.")
         return
 
-    session = make_session(cert, key)
-    if session is None:
-        print("No EngFlow credentials found; not estimating the remote execution spend.")
-        raise typer.Exit(code=1)
+    # An invocation that executed nothing remotely has no profile to fetch.
+    session = None
+    if any(bep.remote_actions != 0 for bep in beps):
+        session = make_session(cert, key)
+        if session is None:
+            print("No EngFlow credentials found; not estimating the remote execution spend.")
+            raise typer.Exit(code=1)
 
     invocations = []
     for bep in beps:
+        if bep.remote_actions == 0:
+            invocations.append(InvocationUsage(bep.invocation_id, {}, expected_actions=0))
+            continue
         try:
             invocations.append(fetch_invocation_usage(session, bep))
         except ProfileUnavailable as err:
@@ -431,6 +568,24 @@ def main(
             raise typer.Exit(code=1)
 
     print(format_report(invocations))
+
+    if report_to_evergreen_flag:
+        if not task_id:
+            print("No --task-id to report the remote execution spend to.")
+            raise typer.Exit(code=1)
+        try:
+            # Recorded before it is sent, so that a later report makes up for one that failed.
+            spend = record_task_spend(task_spend_file, task_id, execution, invocations)
+            report = evergreen_cost_report(spend, execution)
+            reason = report_to_evergreen(make_evergreen_api(evergreen_config), task_id, report)
+        except Exception as err:
+            print(f"Could not report the remote execution spend to Evergreen: {err!r}")
+            raise typer.Exit(code=1)
+        print(
+            f"Reported ${report['estimated_cost_usd']:.2f} to Evergreen as the remote execution "
+            f"spend of the {len(spend)} invocation(s) this task has priced so far"
+            f"{f' ({reason})' if reason else ''}."
+        )
 
 
 if __name__ == "__main__":
