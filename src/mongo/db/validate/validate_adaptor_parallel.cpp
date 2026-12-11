@@ -114,7 +114,8 @@ boost::optional<Record> SliceValidateCursor::seek(const RecordId& recordId) {
 }
 
 boost::optional<Record> SliceValidateCursor::next() {
-    return _cursor->next();
+    static constexpr size_t maxBatch{128};
+    return _cursor->next(maxBatch);
 }
 
 void SliceValidateCursor::yield() {
