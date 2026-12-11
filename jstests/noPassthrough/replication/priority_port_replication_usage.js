@@ -200,6 +200,17 @@ describe("Tests for priority port usage within replication internals", function 
         });
         killAllOplogFetchings(this.rs);
 
+        // Killing the fetcher's cursor doesn't force a new sync source choice: the OplogFetcher
+        // restarts in place and only re-chooses if that restart fails (which it does while the
+        // primary is not ahead of us). Wait for the failpoint-driven choice before writing.
+        jsTest.log.info("Wait for the secondary to select the forced sync source before writing");
+        assert.soon(() => {
+            let status = assert.commandWorked(secondary.adminCommand({replSetGetStatus: 1}));
+            return status.members.some((member) => {
+                return member.self && member.syncSourceHost == primaryHostAndPort;
+            });
+        }, "secondary did not select the forced sync source after its oplog fetcher was killed");
+
         jsTest.log.info("Do some writes and check replication works");
         doWritesAndCheckReplication(this.rs.getPrimary(), this.rs.getSecondaries());
 
@@ -209,6 +220,8 @@ describe("Tests for priority port usage within replication internals", function 
             status.members.some((member) => {
                 return member.self && member.syncSourceHost == primaryHostAndPort;
             }),
+            "secondary is not syncing from the forced sync source",
+            {status},
         );
 
         fp.off();
