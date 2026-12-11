@@ -3,6 +3,20 @@
 
 #include "mongo/db/ttl/ttl_collection_cache.h"
 
+#include "mongo/bson/bsonobjbuilder.h"
+#include "mongo/bson/timestamp.h"
+#include "mongo/db/namespace_string.h"
+#include "mongo/db/operation_context.h"
+#include "mongo/db/repl/storage_interface.h"
+#include "mongo/db/repl/timestamp_block.h"
+#include "mongo/db/shard_role/lock_manager/lock_manager_defs.h"
+#include "mongo/db/shard_role/shard_catalog/catalog_test_fixture.h"
+#include "mongo/db/shard_role/shard_catalog/collection.h"
+#include "mongo/db/shard_role/shard_catalog/collection_options.h"
+#include "mongo/db/shard_role/shard_catalog/index_catalog.h"
+#include "mongo/db/shard_role/shard_role.h"
+#include "mongo/db/shard_role/transaction_resources.h"
+#include "mongo/db/storage/recovery_unit.h"
 #include "mongo/unittest/unittest.h"
 
 #include <absl/container/node_hash_map.h>
@@ -159,6 +173,87 @@ TEST(TTLCollectionCacheTest, DeregisterUntrackedIndexWithClusteredIndexDoesNotTh
     ASSERT_TRUE(infos.contains(uuid));
     ASSERT_EQ(infos[uuid].size(), 1U);
     EXPECT_TRUE(infos[uuid][0].isClustered());
+}
+
+class TTLCollectionCacheCatalogTest : public CatalogTestFixture {
+public:
+    Options makeServiceContextOptions() override {
+        // WiredTiger discards timestamps for logged tables.
+        return CatalogTestFixture::makeServiceContextOptions().forceDisableTableLogging();
+    }
+};
+
+TEST_F(TTLCollectionCacheCatalogTest, PointInTimeOpenDoesNotRegisterTTLIndex) {
+    auto* opCtx = operationContext();
+    auto* storage = storageInterface();
+    const auto nss = NamespaceString::createNamespaceString_forTest("test.ttl");
+    constexpr auto kTTLIndexName = "expiresAt_1";
+    constexpr auto kLaterIndexName = "value_1";
+
+    {
+        repl::UnreplicatedWritesBlock unreplicatedWrites(opCtx);
+        {
+            TimestampBlock timestamp(opCtx, Timestamp(10, 10));
+            ASSERT_OK(storage->createCollection(opCtx, nss, {}));
+        }
+        {
+            TimestampBlock timestamp(opCtx, Timestamp(20, 20));
+            ASSERT_OK(storage->createIndexesOnEmptyCollection(
+                opCtx,
+                nss,
+                {BSON("v" << 2 << "name" << kTTLIndexName << "key" << BSON("expiresAt" << 1)
+                          << "expireAfterSeconds" << 60)}));
+        }
+        {
+            TimestampBlock timestamp(opCtx, Timestamp(30, 30));
+            ASSERT_OK(storage->createIndexesOnEmptyCollection(
+                opCtx,
+                nss,
+                {BSON("v" << 2 << "name" << kLaterIndexName << "key" << BSON("value" << 1))}));
+        }
+    }
+
+    const auto request =
+        CollectionAcquisitionRequest::fromOpCtx(opCtx, nss, AcquisitionPrerequisites::kRead);
+    const auto uuid = [&] {
+        const auto latest = acquireCollection(opCtx, request, MODE_IS);
+        ASSERT_TRUE(latest.exists());
+        const auto* indexes = latest.getCollectionPtr()->getIndexCatalog();
+        ASSERT_TRUE(indexes->findIndexByName(opCtx, kTTLIndexName));
+        ASSERT_TRUE(indexes->findIndexByName(opCtx, kLaterIndexName));
+        return latest.uuid();
+    }();
+
+    const auto assertSingleTTLRegistration = [&] {
+        const auto infos = TTLCollectionCache::get(getServiceContext()).getTTLInfos();
+        const auto it = infos.find(uuid);
+        ASSERT_TRUE(it != infos.end());
+        ASSERT_EQ(it->second.size(), 1U);
+        const auto& info = it->second.front();
+        ASSERT_FALSE(info.isClustered());
+        ASSERT_EQ(info.getIndexName(), kTTLIndexName);
+        ASSERT_FALSE(info.isExpireAfterSecondsInvalid());
+        ASSERT_FALSE(info.isExpireAfterSecondsNonInt());
+    };
+    assertSingleTTLRegistration();
+
+    // Read between the two index commits to force a snapshot-local catalog.
+    auto* ru = shard_role_details::getRecoveryUnit(opCtx);
+    ru->abandonSnapshot();
+    ru->setTimestampReadSource(RecoveryUnit::ReadSource::kProvided, Timestamp(25, 25));
+    for (int i = 0; i < 2; ++i) {
+        {
+            const auto historical = acquireCollection(opCtx, request, MODE_IS);
+            ASSERT_TRUE(historical.exists());
+            ASSERT_EQ(historical.uuid(), uuid);
+            const auto* indexes = historical.getCollectionPtr()->getIndexCatalog();
+            ASSERT_TRUE(indexes->findIndexByName(opCtx, kTTLIndexName));
+            ASSERT_FALSE(indexes->findIndexByName(
+                opCtx, kLaterIndexName, IndexCatalog::InclusionPolicy::kAll));
+        }
+        ru->abandonSnapshot();
+        assertSingleTTLRegistration();
+    }
 }
 
 }  // namespace

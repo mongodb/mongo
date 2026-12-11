@@ -72,7 +72,10 @@ mongo_cc_unit_test(
         "//src/mongo/db/index_builds:index_build_entry_helpers",
         "//src/mongo/db/index_builds:index_builds_coordinator_mongod",
         "//src/mongo/db/repl:replmocks",
+        "//src/mongo/db/repl:storage_interface",
+        "//src/mongo/db/repl:timestamp_block",
         "//src/mongo/db/shard_role",
+        "//src/mongo/db/shard_role/shard_catalog:catalog_test_fixture",
         "//src/mongo/otel/metrics:metrics_test_util",
     ],
 )

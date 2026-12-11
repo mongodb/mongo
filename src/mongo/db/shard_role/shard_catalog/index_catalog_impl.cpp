@@ -289,21 +289,25 @@ void IndexCatalogImpl::init(OperationContext* opCtx,
                     "index"_attr = indexName,
                     "spec"_attr = spec);
             }
-            // Note that TTL deletion is supported on capped clustered collections via bounded
-            // collection scan, which does not use an index.
-            if (shard_role_details::getLocker(opCtx)->inAWriteUnitOfWork()) {
-                shard_role_details::getRecoveryUnit(opCtx)->onCommit(
-                    [svcCtx = opCtx->getServiceContext(),
-                     uuid = collection->uuid(),
-                     indexName,
-                     expireAfterSecondsType](OperationContext*, boost::optional<Timestamp>) {
-                        TTLCollectionCache::get(svcCtx).registerTTLInfo(
-                            uuid, TTLCollectionCache::Info{indexName, expireAfterSecondsType});
-                    });
-            } else {
-                TTLCollectionCache::get(opCtx->getServiceContext())
-                    .registerTTLInfo(collection->uuid(),
-                                     TTLCollectionCache::Info{indexName, expireAfterSecondsType});
+            // Only live catalogs register indexes for the TTL monitor.
+            if (!isPointInTimeRead) {
+                // Note that TTL deletion is supported on capped clustered collections via bounded
+                // collection scan, which does not use an index.
+                if (shard_role_details::getLocker(opCtx)->inAWriteUnitOfWork()) {
+                    shard_role_details::getRecoveryUnit(opCtx)->onCommit(
+                        [svcCtx = opCtx->getServiceContext(),
+                         uuid = collection->uuid(),
+                         indexName,
+                         expireAfterSecondsType](OperationContext*, boost::optional<Timestamp>) {
+                            TTLCollectionCache::get(svcCtx).registerTTLInfo(
+                                uuid, TTLCollectionCache::Info{indexName, expireAfterSecondsType});
+                        });
+                } else {
+                    TTLCollectionCache::get(opCtx->getServiceContext())
+                        .registerTTLInfo(
+                            collection->uuid(),
+                            TTLCollectionCache::Info{indexName, expireAfterSecondsType});
+                }
             }
         }
 
